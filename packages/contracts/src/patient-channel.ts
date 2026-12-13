@@ -41,6 +41,170 @@ export const confirmResultSchema = z.strictObject({
 export type ConfirmResult = z.infer<typeof confirmResultSchema>
 export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })
 
+const followupId = z.string().check(z.minLength(1), z.maxLength(128), z.refine(value => value.trim().length > 0))
+const followupText = z.string().check(z.minLength(1), z.maxLength(1000), z.refine(value => value.trim().length > 0))
+const followupAnswerText = z.string().check(z.minLength(1), z.maxLength(2000), z.refine(value => value.trim().length > 0))
+const followupReason = z.string().check(z.minLength(1), z.maxLength(500), z.refine(value => value.trim().length > 0))
+
+export const patientFollowupCollectionItemSchema = z.strictObject({
+  id: followupId,
+  kind: z.enum(['symptom-question', 'measurement', 'medication-adherence', 'recheck-reminder']),
+  choiceMode: z.optional(z.enum(['medication-adherence', 'discontinuation-intent'])),
+  label: label,
+  required: z.boolean(),
+  unit: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+})
+export type PatientFollowupCollectionItem = z.infer<typeof patientFollowupCollectionItemSchema>
+
+export const patientFollowupCardSchema = z.strictObject({
+  protocolTitle: label,
+  timepointLabel: label,
+  mandatoryInPerson: z.boolean(),
+  collectionItems: z.array(patientFollowupCollectionItemSchema).check(z.minLength(1), z.maxLength(32)),
+  educationNodes: z.array(z.strictObject({
+    title: label,
+    summary: followupText,
+  })).check(z.maxLength(32)),
+})
+export type PatientFollowupCard = z.infer<typeof patientFollowupCardSchema>
+
+export const patientFollowupReplySummarySchema = z.strictObject({
+  repliedAt: z.iso.datetime(),
+  triageSeverity: z.enum(['routine', 'same-day-manual', 'urgent-red-flag']),
+  medicalGuidance: z.nullable(followupText),
+  items: z.array(z.strictObject({
+    collectionItemId: followupId,
+    label: label,
+    answerText: followupAnswerText,
+  })),
+})
+export type PatientFollowupReplySummary = z.infer<typeof patientFollowupReplySummarySchema>
+
+export const patientFollowupHistoryItemSchema = z.strictObject({
+  attemptId: followupId,
+  recordedAt: z.iso.datetime(),
+  kind: z.enum(['reply', 'handoff', 'manual-contact']),
+  summary: followupAnswerText,
+  items: z.optional(z.array(z.strictObject({
+    label: label,
+    answerText: followupAnswerText,
+  }))),
+})
+export type PatientFollowupHistoryItem = z.infer<typeof patientFollowupHistoryItemSchema>
+
+export const patientFollowupSchema = z.strictObject({
+  workItemId: followupId,
+  planId: z.nullable(followupId),
+  planTitle: label,
+  planStatus: z.enum(['active', 'on-hold', 'completed', 'revoked']),
+  workItemStatus: z.enum([
+    'scheduled',
+    'pending-contact',
+    'dispatched',
+    'awaiting-patient',
+    'auto-completed',
+    'pending-escalation',
+    'in-progress',
+    'resolved',
+    'cancelled-opt-out',
+    'superseded-by-revision',
+    'cancelled',
+  ]),
+  workItemTier: z.enum([
+    'urgent-red-flag',
+    'conflict-and-recall',
+    'unreachable-overdue',
+    'same-day-manual',
+    'routine',
+    'scheduled',
+  ]),
+  consentStatus: channelConsentSchema.shape.status,
+  aiDisclosure: z.strictObject({
+    assistantName: label,
+    summary: followupText,
+  }),
+  goals: z.array(followupText).check(z.maxLength(32)),
+  card: z.nullable(patientFollowupCardSchema),
+  canSubmitReply: z.boolean(),
+  canRequestHandoff: z.boolean(),
+  canWithdrawPlan: z.boolean(),
+  canOptOutAll: z.boolean(),
+  replySummary: z.nullable(patientFollowupReplySummarySchema),
+  handoffRequested: z.boolean(),
+  history: z.array(patientFollowupHistoryItemSchema),
+})
+export type PatientFollowup = z.infer<typeof patientFollowupSchema>
+
+export const patientFollowupConsentRequestSchema = z.strictObject({
+  agree: z.literal(true),
+  idempotencyKey: z.optional(followupId),
+})
+export type PatientFollowupConsentRequest = z.infer<typeof patientFollowupConsentRequestSchema>
+
+export const patientFollowupReplyAnswerSchema = z.strictObject({
+  collectionItemId: followupId,
+  answerKind: z.enum(['option', 'measurement', 'text', 'unknown']),
+  presence: z.enum(['present', 'absent', 'unknown']),
+  numericValue: z.optional(z.number()),
+  unit: z.optional(z.string().check(z.minLength(1), z.maxLength(64), z.refine(value => value.trim().length > 0))),
+  textValue: z.optional(followupText),
+  booleanValue: z.optional(z.boolean()),
+  adherenceStatus: z.optional(z.enum(['adherent', 'non-adherent', 'discontinuation-inquiry'])),
+  unknownReason: z.optional(z.enum(['cant-remember', 'not-checked'])),
+  rawAnswerText: followupAnswerText,
+})
+export type PatientFollowupReplyAnswer = z.infer<typeof patientFollowupReplyAnswerSchema>
+
+export const patientFollowupReplyRequestSchema = z.strictObject({
+  idempotencyKey: followupId,
+  items: z.array(patientFollowupReplyAnswerSchema).check(
+    z.minLength(1),
+    z.maxLength(64),
+    z.refine(items => new Set(items.map(item => item.collectionItemId)).size === items.length),
+  ),
+})
+export type PatientFollowupReplyRequest = z.infer<typeof patientFollowupReplyRequestSchema>
+
+export const patientFollowupReplyResponseSchema = z.strictObject({
+  attemptId: followupId,
+  workItemId: followupId,
+  repliedAt: z.iso.datetime(),
+  triageSeverity: z.enum(['routine', 'same-day-manual', 'urgent-red-flag']),
+  medicalGuidance: z.nullable(followupText),
+  escalated: z.boolean(),
+})
+export type PatientFollowupReplyResponse = z.infer<typeof patientFollowupReplyResponseSchema>
+
+export const patientFollowupHandoffRequestSchema = z.strictObject({
+  idempotencyKey: followupId,
+  reason: z.optional(followupReason),
+})
+export type PatientFollowupHandoffRequest = z.infer<typeof patientFollowupHandoffRequestSchema>
+
+export const patientFollowupHandoffResponseSchema = z.strictObject({
+  attemptId: followupId,
+  workItemId: followupId,
+  status: patientFollowupSchema.shape.workItemStatus,
+  tier: patientFollowupSchema.shape.workItemTier,
+  handedOff: z.literal(true),
+})
+export type PatientFollowupHandoffResponse = z.infer<typeof patientFollowupHandoffResponseSchema>
+
+export const patientFollowupWithdrawPlanRequestSchema = z.strictObject({
+  confirmed: z.literal(true),
+  idempotencyKey: followupId,
+  reason: z.optional(followupReason),
+})
+export type PatientFollowupWithdrawPlanRequest = z.infer<typeof patientFollowupWithdrawPlanRequestSchema>
+
+export const patientFollowupWithdrawPlanResponseSchema = z.strictObject({
+  planId: followupId,
+  planStatus: z.literal('revoked'),
+  cancelledWorkItemIds: z.array(followupId),
+  cancelledOutreachAttemptIds: z.array(followupId),
+})
+export type PatientFollowupWithdrawPlanResponse = z.infer<typeof patientFollowupWithdrawPlanResponseSchema>
+
 const key = z.string().check(z.regex(/^[a-z][a-z0-9-]{0,63}$/))
 const hasControlCharacter = (value: string) => {
   for (let index = 0; index < value.length; index += 1) {

@@ -166,7 +166,7 @@ screens:
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
-      | [btnListCarePlans] [cmpCarePlanDetails] [cmpCareWorkItemSummary] [cmpCareWorkItemDetail] |
+      | [btnListCarePlans] [cmpCarePlanDetails] [cmpCareWorkItemSummary] [cmpCareWorkItemDetail] [cmpCareWorkItemOutreach] |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
@@ -313,6 +313,14 @@ screens:
       - elementId: cmpCareWorkItemDetail
         name: 随访工作项详情
         label: 随访工作项详情
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: cmpCareWorkItemOutreach
+        name: 随访外发与原始问答记录
+        label: 随访外发与原始问答
         elementType: OTHER
         io: OUT
         actionType: QUERY
@@ -572,6 +580,15 @@ screens:
           - stepOrder: 1
             stepType: REPORT_CALL
             refId: RPT-WORK-ITEM-READ
+      - eventId: EV-DOC-WORK-ITEM-OUTREACH-LIST
+        name: 读取随访外发与原始问答记录
+        triggerElementId: cmpCareWorkItemOutreach
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-OUTREACH-LIST
       - eventId: EV-DOC-CLOSURE-EDIT
         name: 保存完整闭环动作组
         triggerElementId: btnEditClosure

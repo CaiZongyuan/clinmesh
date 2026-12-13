@@ -14,11 +14,13 @@ import {
   ASSEMBLY_PRESET_DEFINITIONS,
   ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
+  CAPABILITY_OUTREACH_MODES,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
   CAPABILITY_SYNC_STATUSES,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   agentWriteApprovalConfigSchema,
@@ -31,6 +33,7 @@ import {
   capabilityDeploymentPolicyItemSchema,
   capabilityMatrixItemSchema,
   capabilityMatrixResponseSchema,
+  capabilityOutreachModeSchema,
   capabilityPluginStatusSchema,
   capabilityPortKeySchema,
   capabilityProviderSchema,
@@ -59,6 +62,7 @@ import {
   type CapabilityDeploymentPolicyItem,
   type CapabilityMatrixItem,
   type CapabilityMatrixResponse,
+  type CapabilityOutreachMode,
   type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityProvider,
@@ -95,6 +99,7 @@ export {
   ASSEMBLY_PRESET_DEFINITIONS,
   ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
+  CAPABILITY_OUTREACH_MODES,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
   CAPABILITY_SYNC_STATUSES,
@@ -103,6 +108,7 @@ export {
   CLINMESH_MODULE_IDS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   MODULE_LAYER_MAP,
@@ -116,6 +122,7 @@ export {
   capabilityDeploymentPolicyItemSchema,
   capabilityMatrixItemSchema,
   capabilityMatrixResponseSchema,
+  capabilityOutreachModeSchema,
   capabilityPluginStatusSchema,
   capabilityPortKeySchema,
   capabilityProviderSchema,
@@ -147,6 +154,7 @@ export {
   type CapabilityDeploymentPolicyItem,
   type CapabilityMatrixItem,
   type CapabilityMatrixResponse,
+  type CapabilityOutreachMode,
   type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityProvider,
@@ -209,21 +217,29 @@ export function buildCapabilityMatrix(
     const syncStatusField = syncStatus === undefined ? {} : { syncStatus }
     const binding = bindings[portKey]
     if (binding === undefined) {
+      const isPatientChannel = portKey === 'patient-channel'
       return {
         portKey,
         provider: 'unconnected' as const,
         accessLevel: 'L0.5-upload' as const,
         readOnly: true,
-        sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+        sourceLabelZh: isPatientChannel
+          ? DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH
+          : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+        ...(isPatientChannel ? { outreachMode: 'manual-contact' as const } : {}),
         ...syncStatusField,
       }
     }
+    const outreachModeField = portKey === 'patient-channel'
+      ? { outreachMode: binding.provider === 'external-adapter' ? ('automatic-port' as const) : ('manual-contact' as const) }
+      : {}
     return {
       portKey,
       provider: binding.provider,
       accessLevel: binding.accessLevel,
       readOnly: computeCapabilityReadOnly(binding.provider, binding.accessLevel),
       sourceLabelZh: binding.sourceLabelZh,
+      ...outreachModeField,
       ...syncStatusField,
     }
   })

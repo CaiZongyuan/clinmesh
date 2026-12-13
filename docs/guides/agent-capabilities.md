@@ -18,7 +18,7 @@
 
 ## 随访工作项
 
-门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal work-item list --patient-id <patient-id>` 与 `clinmesh longitudinal work-item read --work-item-id <work-item-id>` 只读查看随访工作项。认领（`claim`）、人工联系与入口交付登记（`record-contact`）、升级责任医生（`escalate`）与结案（`resolve`）均仅限有权人类本人执行，具体示例与错误合同见 `clinmesh-followup` Skill 与[随访工作项查询与人工处置边界](../architecture/agent-integration.md#随访工作项查询与人工处置边界)。
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal work-item list --patient-id <patient-id>`、`clinmesh longitudinal work-item read --work-item-id <work-item-id>` 与 `clinmesh longitudinal work-item outreach list --work-item-id <work-item-id>` 只读查看随访工作项及外发／原始问答记录。认领（`claim`）、人工联系与入口交付登记（`record-contact`）、升级责任医生（`escalate`）与结案（`resolve`）均仅限有权人类本人执行，具体示例与错误合同见 `clinmesh-followup` Skill 与[随访工作项查询与人工处置边界](../architecture/agent-integration.md#随访工作项查询与人工处置边界)。
 
 ## 业务会话与能力策略
 

@@ -327,6 +327,7 @@ describe('W3-2 & W4-24a followup-nurse role migration, contract, seeding, launch
     const referencingTables = findReferencingTables(freshDb, 'practitioner_role_binding')
     expect(referencingTables).toEqual([
       'agent_capability_grant',
+      'care_outreach_attempt',
       'care_plan',
       'care_plan_revision',
       'care_team_assignment',
@@ -398,7 +399,7 @@ describe('W3-2 & W4-24a followup-nurse role migration, contract, seeding, launch
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql', '0181_care-work-item.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
@@ -410,7 +411,7 @@ describe('W3-2 & W4-24a followup-nurse role migration, contract, seeding, launch
     const post0148EmptyTables = new Set([
       'clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry',
       'diagnostic_closure', 'diagnostic_closure_report_link',
-      'care_plan', 'care_plan_revision', 'care_work_item',
+      'care_plan', 'care_plan_revision', 'care_work_item', 'care_outreach_attempt',
     ])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(

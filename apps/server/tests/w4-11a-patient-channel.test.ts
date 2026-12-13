@@ -419,7 +419,11 @@ it('通道同意不从兑换推定，患者只能读本人状态', async () => {
 
 it('未接入拒绝签发；结果及随访从患者资源核对出生日期，失败跨请求，锁定不可换领绕过', async () => {
   const { channel, patient, issue, token, post } = await setup()
-  for (const kind of ['result', 'followup'] as const) {
+  // followup 已由 longitudinal-care 正式注册：无对应工作项拒绝签发，且重复注册 fail-closed
+  await rejected(await issue('followup', 'missing-work-item'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
+  expect(() => channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true })))
+    .toThrow('Duplicate patient channel resolver: followup')
+  for (const kind of ['result'] as const) {
     await rejected(await issue(kind, 'r'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
     channel.registerResolver(kind, target => ({ patientId: patient.id, canIssue: target.scopeId !== 'forbidden' }))
     await rejected(await issue(kind, 'forbidden'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')

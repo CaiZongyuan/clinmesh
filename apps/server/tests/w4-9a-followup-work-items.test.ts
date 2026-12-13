@@ -270,7 +270,11 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     const afterUnreachable = workItemMutationOutput.parse(await unreachableRes.json()).data.workItem
     expect(afterUnreachable).toMatchObject({ status: 'pending-contact', deliveredAt: null, replyDeadlineAt: null, revision: 3 })
 
-    // 9. 首次实际通知并交付入口 -> 写入 deliveredAt 与 replyDeadlineAt，重放与再次登记均不续期
+    // 9. 签发随访入口后首次实际通知并交付入口 -> 写入 deliveredAt 与 replyDeadlineAt，重放与再次登记均不续期
+    const issueEntryRes = await postNurse('/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: t7Item.workItemId },
+    })
+    expect(issueEntryRes.status, await issueEntryRes.clone().text()).toBe(200)
     const deliverKey = randomUUID()
     const deliverRes = await postNurse(`/api/his/v1/longitudinal/work-items/${t7Item.workItemId}/record-contact`, {
       input: {
@@ -430,9 +434,6 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     expect(t14RoutineAfterEscalate.triageResult.severity).toBe('same-day-manual')
 
     // 13. 经公开患者通道接口完成全渠道退订（不直接改库）-> 阻断自动触达 409 PATIENT_CHANNEL_OPTED_OUT；死亡阻断返回 409 CARE_PLAN_PATIENT_DECEASED
-    channelPort.registerResolver('followup', (target) => (
-      target.scopeId === t7Item.workItemId ? { patientId, canIssue: true } : undefined
-    ))
     const entryIssueRes = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
       method: 'POST',
       headers: { ...doctor.headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },

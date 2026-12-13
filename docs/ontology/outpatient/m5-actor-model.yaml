@@ -316,7 +316,7 @@ permissions:
     targetRef: BEH-QRY-WORK-ITEM-READ
     dataScope: SELF
     targetAggregate: AGG-CARE-WORK-ITEM
-    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ]
+    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ, BEH-QRY-WORK-ITEM-OUTREACH-LIST]
     abacCondition: workspace_epoch_match && care_work_item_subject_read
   - id: PERM-WORK-ITEM-DISPOSE
     name: 人类本人认领、登记人工联系交付、升级与结案随访工作项

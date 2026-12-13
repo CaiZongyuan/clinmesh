@@ -788,6 +788,16 @@ behaviors:
     description: 读取单个随访工作项的确定性结构化随访卡、交付计时、联系记录与回复分档。
     requiredPermissions: [PERM-WORK-ITEM-READ]
 
+  - id: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    name: 查询随访外发与原始问答记录
+    alias: 随访外发与原始问答记录
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-OUTREACH-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-OUTREACH-LIST]
+    description: 按随访工作项读取人工联系交付证据、外发状态与患者原始问答记录，绝不返回明文入口令牌或 Cookie。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
   - id: BEH-WORK-ITEM-CLAIM
     name: 人类本人认领随访工作项
     alias: 认领随访工作项

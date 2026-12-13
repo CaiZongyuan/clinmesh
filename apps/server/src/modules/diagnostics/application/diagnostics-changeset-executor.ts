@@ -389,11 +389,14 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
 
   async prepareInpatientInvestigation(
     _context: ActorContext,
-    _input: {
+    input: {
       readonly admissionId: string
       readonly investigationKind: 'laboratory' | 'examination' | 'imaging' | null
     },
   ): Promise<DiagnosticsPreparedBatchContext> {
+    if (input.investigationKind !== 'imaging') {
+      return {}
+    }
     const imagingReadyExamCodes = await this.#externalResolvers.imagingReadyExamCodes()
     return { imagingReadyExamCodes }
   }

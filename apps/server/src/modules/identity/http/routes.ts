@@ -231,7 +231,7 @@ export function createIdentityRouter(deps: {
   }))
   router.post('/api/patient-channel/exchange', patientWrite(exchangeEntrySchema, (context, input, source) => {
     const { cookie, pageId, secure, data } = channel().exchange(input.entryToken, source, input.birthDate)
-    if (data.scopeKind === 'result' || data.scopeKind === 'previsit') context.header('X-Patient-Page', pageId)
+    if (data.scopeKind === 'result' || data.scopeKind === 'previsit' || data.scopeKind === 'followup') context.header('X-Patient-Page', pageId)
     setCookie(context, 'cm_patient', cookie, { path: '/api/patient-channel', httpOnly: true, sameSite: 'Strict', secure })
     return context.json(data)
   }))

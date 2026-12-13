@@ -15,6 +15,7 @@ import {
   type ModuleRegistrationContext,
 } from '../../../kernel/index.ts'
 import { apiErrorBody, invalidInputResponse, requestIdempotencyKey } from '../../../http/http-helpers.ts'
+import { ClinicalFactLedgerError } from '../../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError } from '../../identity/ports.ts'
 import { WorkItemError } from '../domain/work-item-rules.ts'
 import type { WorkItemService } from '../infra/work-item-service.ts'
@@ -28,7 +29,7 @@ function handleWorkItemRouteError(request: Context, error: unknown): Response {
   if (error instanceof IdentityError) {
     return request.json(apiErrorBody(request, error.code, error.message), error.status)
   }
-  if (error instanceof WorkItemError) {
+  if (error instanceof WorkItemError || error instanceof ClinicalFactLedgerError) {
     return request.json(apiErrorBody(request, error.code, error.message), error.status)
   }
   if (
@@ -65,6 +66,17 @@ export function mountWorkItemRoutes(context: ModuleRegistrationContext, service:
       const actor = await identity.resolveRequestActor(request.req.raw.headers, request.req.raw.method, request.req.path)
       const { workItemId } = workItemReadInput.parse(request.req.param())
       return request.json(service.read(actor, workItemId))
+    } catch (error) {
+      return handleWorkItemRouteError(request, error)
+    }
+  })
+
+  router.get('/api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts', async (request) => {
+    request.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveRequestActor(request.req.raw.headers, request.req.raw.method, request.req.path)
+      const { workItemId } = workItemReadInput.parse(request.req.param())
+      return request.json(service.listOutreachAttempts(actor, workItemId))
     } catch (error) {
       return handleWorkItemRouteError(request, error)
     }

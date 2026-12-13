@@ -306,6 +306,113 @@ export const workItemPatientReplyInputSchema = z.strictObject({
   replyId: id,
   sourceReference: z.string().trim().min(1).max(512),
   sourceVersion: z.string().trim().min(1).max(64),
-  items: z.array(workItemReplyItemSchema).min(1).max(64),
+  items: z.array(workItemReplyItemSchema)
+    .min(1)
+    .max(64)
+    .refine(
+      items => new Set(items.map(item => item.collectionItemId)).size === items.length,
+      '同一随访回复中禁止重复提交相同采集项',
+    ),
 })
 export type WorkItemPatientReplyInput = z.infer<typeof workItemPatientReplyInputSchema>
+
+export const careOutreachKindSchema = z.enum(['message', 'phone-call'])
+export type CareOutreachKind = z.infer<typeof careOutreachKindSchema>
+
+export const careOutreachChannelSchema = z.enum([
+  'patient-inbox',
+  'manual-phone',
+  'manual-in-person',
+  'manual-other',
+  'external-port',
+])
+export type CareOutreachChannel = z.infer<typeof careOutreachChannelSchema>
+
+export const careOutreachTriggerSourceSchema = z.enum([
+  'manual-contact',
+  'patient-channel-reply',
+  'patient-handoff',
+  'patient-plan-withdraw',
+  'scheduler',
+  'external-port',
+])
+export type CareOutreachTriggerSource = z.infer<typeof careOutreachTriggerSourceSchema>
+
+export const careOutreachStatusSchema = z.enum([
+  'generated',
+  'queued',
+  'sent',
+  'delivered',
+  'read',
+  'replied',
+  'unreachable',
+  'failed',
+  'cancelled',
+])
+export type CareOutreachStatus = z.infer<typeof careOutreachStatusSchema>
+
+export const careOutreachQaItemSchema = z.strictObject({
+  collectionItemId: id,
+  labelZh: z.string().trim().min(1).max(200),
+  conceptCode: id.optional(),
+  presence: clinicalFactPresenceSchema,
+  numericValue: z.number().finite().optional(),
+  textValue: z.string().trim().min(1).max(1000).optional(),
+  booleanValue: z.boolean().optional(),
+  adherenceStatus: z.enum(['adherent', 'non-adherent', 'discontinuation-inquiry']).optional(),
+  unit: z.string().trim().min(1).max(64).optional(),
+  originalNumericValue: z.number().finite().optional(),
+  originalUnit: z.string().trim().min(1).max(64).optional(),
+  rawAnswerText: z.string().trim().min(1).max(2000),
+  reportedFactId: id.optional(),
+})
+export type CareOutreachQaItem = z.infer<typeof careOutreachQaItemSchema>
+
+export const careOutreachQaPayloadSchema = z.strictObject({
+  protocolTitleZh: z.string().trim().min(1).max(200),
+  timepointLabelZh: z.string().trim().min(1).max(200),
+  items: z.array(careOutreachQaItemSchema).min(1).max(64),
+  triageResult: workItemTriageResultSchema.optional(),
+})
+export type CareOutreachQaPayload = z.infer<typeof careOutreachQaPayloadSchema>
+
+export const careOutreachAttemptSchema = z.strictObject({
+  attemptId: id,
+  patientId: id,
+  workItemId: id.nullable(),
+  closureId: id.nullable(),
+  outreachKind: careOutreachKindSchema,
+  channel: careOutreachChannelSchema,
+  triggerSource: careOutreachTriggerSourceSchema,
+  status: careOutreachStatusSchema,
+  generatedAt: isoDatetime,
+  sentAt: isoDatetime.nullable(),
+  deliveredAt: isoDatetime.nullable(),
+  readAt: isoDatetime.nullable(),
+  repliedAt: isoDatetime.nullable(),
+  cancelledAt: isoDatetime.nullable(),
+  deliveryBasis: z.string().nullable(),
+  deliveryReceiptRef: z.string().nullable(),
+  deliveredByRoleId: id.nullable(),
+  recordedByRoleId: id.nullable(),
+  recordedByActorId: id,
+  patientChannelSessionId: id.nullable(),
+  callConnected: z.boolean().nullable(),
+  callSummary: z.string().nullable(),
+  qaPayload: careOutreachQaPayloadSchema.nullable(),
+  cancellationReason: z.string().nullable(),
+  createdAt: isoDatetime,
+  updatedAt: isoDatetime,
+})
+export type CareOutreachAttempt = z.infer<typeof careOutreachAttemptSchema>
+
+export const workItemOutreachListInput = z.strictObject({
+  workItemId: id,
+})
+export type WorkItemOutreachListInput = z.infer<typeof workItemOutreachListInput>
+
+export const workItemOutreachListOutput = z.strictObject({
+  workItemId: id,
+  attempts: z.array(careOutreachAttemptSchema),
+})
+export type WorkItemOutreachListOutput = z.infer<typeof workItemOutreachListOutput>

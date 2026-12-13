@@ -7,6 +7,7 @@ import {
   workItemListInput,
   workItemListOutput,
   workItemMutationDataSchema,
+  workItemOutreachListOutput,
   workItemPatientReplyInputSchema,
   workItemReadOutput,
   workItemRecordContactBodySchema,
@@ -50,6 +51,7 @@ import {
   mergeMonotonicTriageResult,
   normalizeFollowUpReplyItemUnit,
 } from '../domain/work-item-rules.ts'
+import { outreachStore } from './outreach-store.ts'
 import { workItemStore, type DueFollowupCandidatePayload } from './work-item-store.ts'
 
 const VITAL_CONCEPT_CODES = new Set(['8480-6', '8462-4', '8867-4', '29463-7', '8310-5', '9279-1', '2708-6'])
@@ -69,6 +71,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
   const team = context.ports.resolve(CARE_TEAM_SERVICE_PORT)
   const getChannel = () => context.ports.tryResolve(PATIENT_CHANNEL_PORT)
   const store = workItemStore(database, fhir, access, getChannel)
+  const outreach = outreachStore(database)
 
   function assertReadRole(actor: ActorContext) {
     if (!['outpatient-doctor', 'followup-nurse'].includes(actor.roleCode)) {
@@ -227,6 +230,21 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       return output
     } catch (error) {
       commands.auditRead(actor, 'longitudinal.work-item.read', input, 'failed')
+      throw error
+    }
+  }
+
+  function listOutreachAttempts(actor: ActorContext, workItemId: string) {
+    const input = { workItemId }
+    try {
+      assertReadRole(actor)
+      requireAccessibleItem(actor, workItemId, 'read')
+      const attempts = outreach.listByWorkItem(actor, workItemId)
+      const output = workItemOutreachListOutput.parse({ workItemId, attempts })
+      commands.auditRead(actor, 'longitudinal.work-item.outreach.list', input, 'success')
+      return output
+    } catch (error) {
+      commands.auditRead(actor, 'longitudinal.work-item.outreach.list', input, 'failed')
       throw error
     }
   }
@@ -481,6 +499,16 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       if (store.isPatientDeceasedOrClosed(actor, current.patientId)) {
         throw new WorkItemError('CARE_PLAN_PATIENT_DECEASED', 409, '患者已死亡或通道已关闭，禁止继续外发交付')
       }
+      const activeSessionId = getChannel()?.activeEntrySessionId({
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+        patientId: current.patientId,
+        scopeKind: 'followup',
+        scopeId: workItemId,
+      })
+      if (body.entryDelivered && getChannel() && !activeSessionId) {
+        throw new WorkItemError('WORKFLOW_CONFLICT', 409, '尚未签发有效随访入口或入口已过期/锁定，请先签发或换领随访入口后再登记交付')
+      }
       const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
       const contactRecord = {
         contactId: randomUUID(),
@@ -528,9 +556,50 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         now,
       })
       if (!updated) throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本冲突')
+
+      const attemptChannel = body.deliveryChannel ?? 'manual-phone'
+      const outreachKind = attemptChannel === 'manual-phone' ? 'phone-call' : 'message'
+      const attemptStatus = !body.connected
+        ? 'unreachable'
+        : body.entryDelivered
+          ? 'delivered'
+          : body.outcome === 'phone-verified'
+            ? 'replied'
+            : 'sent'
+      outreach.insert(actor, {
+        attemptId: contactRecord.contactId,
+        patientId: current.patientId,
+        workItemId,
+        closureId: null,
+        outreachKind,
+        channel: attemptChannel,
+        triggerSource: 'manual-contact',
+        status: attemptStatus,
+        generatedAt: now,
+        sentAt: body.notified || body.entryDelivered ? now : null,
+        deliveredAt: body.entryDelivered ? now : null,
+        readAt: null,
+        repliedAt: !body.entryDelivered && body.outcome === 'phone-verified' ? now : null,
+        cancelledAt: null,
+        deliveryBasis: body.deliveryBasis ?? null,
+        deliveryReceiptRef: body.entryDelivered ? `ContactRecord/${contactRecord.contactId}` : null,
+        deliveredByRoleId: body.entryDelivered ? practitionerRoleId : null,
+        recordedByRoleId: practitionerRoleId,
+        recordedByActorId: actor.actorId,
+        patientChannelSessionId: body.entryDelivered ? (activeSessionId ?? null) : null,
+        callConnected: body.connected,
+        callSummary: body.phoneVerificationSummary ?? null,
+        qaPayloadJson: null,
+        cancellationReason: null,
+        now,
+      })
+
       return {
         data: { workItem: updated },
-        effects: [{ kind: 'updated' as const, reference: `CareWorkItem/${workItemId}`, versionId: String(updated.revision) }],
+        effects: [
+          { kind: 'updated' as const, reference: `CareWorkItem/${workItemId}`, versionId: String(updated.revision) },
+          { kind: 'created' as const, reference: `CareOutreachAttempt/${contactRecord.contactId}`, versionId: '1' },
+        ],
       }
     })
   }
@@ -953,8 +1022,10 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
 
   return {
     store,
+    outreach,
     list,
     read,
+    listOutreachAttempts,
     claim,
     recordContact,
     escalate,
