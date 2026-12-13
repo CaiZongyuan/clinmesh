@@ -920,6 +920,21 @@ aggregates:
         violationMessage: 仅 prepaid-v1 策略下的门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金后方可放行；external-v1、waived-v1 或关闭收费模块经 payment-gate-policy 放行时无内置缴费状态。
         enforcedAt: ON_UPDATE
 
+  - id: AGG-EXTERNAL-DOCUMENT
+    name: ExternalDocument
+    alias: 患者上传的外院资料
+    aggregateType: AGGREGATE_ROOT
+    description: 患者经诊前入口提交的未核对原件。补件独立登记并引用原件历史版本。保留期届满只影响原件可用性，忽略归档追加版本。
+    lifecycle: [current, superseded]
+    tags: [clinical-business, fhir-native]
+    attributes:
+      - { name: documentId, label: 外院资料标识, type: String, required: true }
+      - { name: patientId, label: 所属患者, type: AggregateRootRef, targetAggregate: AGG-PATIENT, required: true }
+      - { name: registrationId, label: 提交时挂号, type: AggregateRootRef, targetAggregate: AGG-REGISTRATION, required: true }
+      - { name: version, label: 资源版本, type: Integer, required: true }
+      - { name: supplements, label: 被补充的原件, type: AggregateRootRef, targetAggregate: AGG-EXTERNAL-DOCUMENT, required: false }
+      - { name: source, label: 患者上传来源, type: String, required: true }
+
   - id: AGG-DIAGNOSTIC-CLOSURE
     name: DiagnosticClosure
     alias: 检查结果闭环

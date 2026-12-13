@@ -36,7 +36,11 @@ import {
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
+import { defaultPatientDocumentPolicy } from '@clinmesh/contracts/runtime-assembly'
+import { patientDocumentRoutes } from './http/patient-documents.ts'
+import { doctorDocumentRoutes } from './http/doctor-documents.ts'
+import { PatientDocumentStore } from './infra/patient-document-store.ts'
 import { ClinicalEvidenceService } from './application/clinical-evidence-service.ts'
 import {
   ClinicalFactLedgerService,
@@ -291,6 +295,7 @@ export function createClinicalEvidenceModule(
       let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
       let cdsReadRef: ClinicalEvidenceCdsReadPort | undefined
       let outpatientContextRef: ClinicalEvidenceOutpatientContext | undefined
+      let documentStore: PatientDocumentStore | undefined
 
       if (isInjectedClinicalEvidenceOptions(options)) {
         clinicalEvidence = options.clinicalEvidence
@@ -299,6 +304,18 @@ export function createClinicalEvidenceModule(
           throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
         }
         const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+        if (channel) {
+          documentStore = new PatientDocumentStore(database)
+          context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, (actor, caseId) => {
+            if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
+            outpatientContextRef.assertCaseResponsibility(actor, caseId)
+            const visit = outpatientResolverRef?.resolveOutpatientSubject(actor, caseId)
+            return visit?.writable ? visit : undefined
+          }))
+          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore,
+            () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy))
+        }
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
@@ -776,6 +793,7 @@ export function createClinicalEvidenceModule(
           review?.start()
         },
         shutdown() {
+          clearInterval(documentStore?.timer)
           unregisterFeed?.()
           review?.close()
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)

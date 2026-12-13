@@ -4,6 +4,10 @@
 
 <a id="7-agent-适配器与能力边界"></a>
 
+## 外院资料权限
+
+`evidence.document.list` 与 `evidence.document.archive` 仅限当前责任门诊医生本人使用，均不向助手或委托会话开放。原件检视只在[接诊右栏](examinations-and-reports.md#外院资料原件)提供，原件内容不得进入模型上下文。
+
 ## 检查结果闭环查询
 
 `longitudinal-care` 启用时，门诊医生与随访护士可由人类或获授权智能体调用 `longitudinal.closure.list`（可选 `patientId`）和 `longitudinal.closure.read`（必填 `closureId`）。两者均为只读查询，受[当前岗位与闭环主体裁决](security-and-reliability.md#认证授权与审计)约束，未开放签批或放行权限。`longitudinal.closure.review` 仅允许承担当前闭环责任的人类门诊医生执行，禁止授予 Agent。命令见[能力指南](../guides/agent-capabilities.md#检查结果闭环)。

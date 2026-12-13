@@ -47,6 +47,11 @@ actors:
     roles:
       - ROLE-LIS-SYSTEM
     description: 由持久 outbox 调度的检验受控系统执行者（lis-system），负责预付费放行后的检验受理与报告发布。
+  - id: ACT-SYS-PATIENT-CHANNEL
+    name: 患者渠道代办主体
+    actorType: SYSTEM
+    roles: [ROLE-PATIENT-CHANNEL]
+    description: 在有效诊前会话范围内代办患者上传与补件。
   - id: ACT-SYS-PREVISIT-INTAKE
     name: 诊前入站数据流系统主体
     actorType: SYSTEM
@@ -98,6 +103,7 @@ roles:
       - PERM-DOCTOR-DIAGNOSIS
       - PERM-DOCTOR-INVESTIGATION
       - PERM-DOCTOR-CLOSURE
+      - PERM-DOCTOR-EXTERNAL-DOCUMENT
       - PERM-DOCTOR-PRESCRIPTION
       - PERM-DOCTOR-CARE-TEAM-LIST
       - PERM-DOCTOR-CARE-TEAM-TRANSFER
@@ -144,6 +150,12 @@ roles:
     dataScope: ALL
     abacCondition: outbox_lease_valid == true && epoch == workspace.activeEpoch
     description: 内部受控系统执行角色（lis-system），禁止任何普通人类或客户端请求体伪造声明。
+  - id: ROLE-PATIENT-CHANNEL
+    name: 患者渠道系统岗位
+    code: patient-channel-system
+    permissions: [PERM-CHANNEL-UPLOAD]
+    dataScope: SELF
+    description: 由有效会话锁定工作区、纪元、患者与挂号事项。
   - id: ROLE-PREVISIT-INTAKE-SYSTEM
     name: 诊前入站数据流系统岗位
     code: previsit-intake-system
@@ -286,6 +298,24 @@ permissions:
       - btnIssueLabRequest
       - btnCancelLabRequest
       - btnAckLabReport
+  - id: PERM-CHANNEL-UPLOAD
+    name: 诊前渠道代办上传
+    code: clinical.document.upload
+    targetType: BEHAVIOR
+    targetRef: BEH-UPLOAD-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-UPLOAD-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && active_previsit_session && patient_registration_match
+  - id: PERM-DOCTOR-EXTERNAL-DOCUMENT
+    name: 责任医生检视与忽略归档外院资料
+    code: evidence.document.archive
+    targetType: BEHAVIOR
+    targetRef: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    dataScope: SELF
+    targetAggregate: AGG-EXTERNAL-DOCUMENT
+    allowedBehaviors: [BEH-QRY-EXTERNAL-DOCUMENTS, BEH-ARCHIVE-EXTERNAL-DOCUMENT]
+    abacCondition: workspace_epoch_match && human_actor && active_case_responsibility && patient_registration_match
   - id: PERM-DOCTOR-CLOSURE
     name: 责任医生本人编辑预演与签批闭环动作组
     code: longitudinal.action.apply

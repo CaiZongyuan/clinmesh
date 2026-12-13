@@ -1,4 +1,5 @@
 import type { PatientSummary, SessionContext } from '@clinmesh/contracts/his'
+import { PatientEntry } from './result-entry.tsx'
 import type { SyntheticCaseRegistrationSummary } from '@clinmesh/contracts/scenario'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -448,6 +449,8 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
           <AlertTitle>{text('挂号已完成，患者已进入分诊待办队列', 'Registration complete; patient entered triage queue')}</AlertTitle>
           <AlertDescription>{text('已完成门诊挂号，可继续登记下一位患者或通知患者前往分诊台测量生命体征。', 'Outpatient registration is complete. Continue with the next patient or direct the patient to triage.')}</AlertDescription>
         </Alert>
+        <PatientEntry key={completedReceipt.registrationId} scopeKind="previsit" scopeId={completedReceipt.registrationId}
+          role={session.actor.practitionerRoleId} zh={locale === 'zh-CN'} />
         <dl className="grid grid-cols-2 gap-3 rounded-lg border bg-card p-3 text-sm sm:grid-cols-3">
           <div className="flex flex-col gap-1">
             <dt className="text-xs text-muted-foreground">{text('挂号凭条号', 'Receipt ID')}</dt>

@@ -7,10 +7,24 @@ import {
   diseasePackToggleResponseSchema,
 } from '@clinmesh/contracts/disease-pack'
 import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
 import { createCliProgram } from '../src/cli.ts'
 import { CliProblem, assertCliOperationPolicy } from '../src/operation-policy.ts'
+
+it('管理员原件策略示例通过目录校验，患者上传和原件读取不进入 CLI', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const example = skill.match(/`(\{"patientDocuments":\{[^`]+\}\})`/)?.[1]
+  expect(example).toBeDefined()
+  const update = getHisOperation('admin.deployment-policy.update')
+  expect(update).toMatchObject({ skill: 'clinmesh-administrator', roles: ['administrator'], identities: ['human'], risk: 'high-risk-write' })
+  expect(update.input.parse(JSON.parse(example!))).toEqual({ patientDocuments: {
+    fileBytes: 8388608, sessionBytes: 33554432, retentionDays: 30,
+  } })
+  expect(listHisOperations().map(operation => operation.id)).not.toContain('clinical.document.upload')
+  expect(listHisOperations().map(operation => operation.id)).not.toContain('evidence.document.original')
+})
 
 it('keeps ambient dictation out of the assistant and bound to the treating doctor', async () => {
   const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
@@ -283,6 +297,34 @@ const expectedSkills = [
   'clinmesh-shared',
   'clinmesh-triage',
 ]
+
+it('责任医生外院资料示例绑定人类专属目录，归档必须提供确切版本', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(skill.includes('复用列表查询时传入的 `caseId`')).toBe(true)
+  const query = { caseId: 'case-961' }
+  const list = getHisOperation('evidence.document.list')
+  expect(list.input.parse(query)).toEqual(query)
+  const response = externalDocumentsSchema.parse(list.output.parse({ documents: [{
+    documentId: crypto.randomUUID(), version: 1, source: 'patient-upload', mediaType: 'application/pdf',
+    uploadedAt: new Date().toISOString(), size: 1024, available: true, supplements: null,
+  }] }))
+  const { documentId, version } = response.documents[0]!
+  const archive = getHisOperation('evidence.document.archive')
+  const input = archive.input.parse({ ...query, documentId, version })
+  expect(archive.http.encodeBody?.(input)).toEqual({ input: { documentId, version } })
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const id of ['evidence.document.list', 'evidence.document.archive'] as const) {
+    const operation = getHisOperation(id)
+    const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+    expect(line).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(id)
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [id], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+    if (id === 'evidence.document.archive') {
+      expect(line).toContain('--yes')
+      expect(operation.input.safeParse({ caseId: 'case', documentId: crypto.randomUUID() }).success).toBe(false)
+    }
+  }
+})
 
 it('挂号 Skill 的一次性入口仅人类可签发，不允许指定患者或自报核对结果', async () => {
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
@@ -2004,6 +2046,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'evidence.document.list',
     'personal-item.list',
     'voice.ambient-scribe.read',
     'workspace.events',

@@ -901,7 +901,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 43,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 125,
+      'clinmesh-doctor': 127,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,
@@ -962,6 +962,7 @@ describe('HIS operation catalog', () => {
       'inbound.dead-letters.list',
     ])
     const humanOnlyQueryIds = new Set([
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',
@@ -1027,6 +1028,7 @@ describe('HIS operation catalog', () => {
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
       'clinical-changeset.sign.preview',
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',

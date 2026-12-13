@@ -3,6 +3,10 @@ import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
 import { resultConfirmationSchema, confirmResultSchema, patientSessionSchema, patientResultsSchema, type PatientResults } from '@clinmesh/contracts/patient-channel'
 import './style.css'
+import { patientDocumentsSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
+import { Upload, type UploadDraft } from './upload.tsx'
+
+let draft: UploadDraft = {}
 
 let entryToken = ''
 let page = ''
@@ -12,10 +16,13 @@ const busy = signal(false)
 const confirming = signal('')
 const message = signal('')
 const results = signal<PatientResults>()
+const documents = signal<PatientDocuments>()
+const previsit = location.pathname === '/p/previsit'
+if (previsit) document.title = '诊前资料'
 let request: AbortController | undefined
 let timer: number | undefined
 
-const restoreKey = 'patient-result-page'
+const restoreKey = previsit ? 'patient-previsit-page' : 'patient-result-page'
 const bindingSchema = z.strictObject({ page: z.uuid(), nonce: z.string().check(z.minLength(1)) })
 
 function restoredPage() {
@@ -42,26 +49,39 @@ function clear() {
   const input = main.querySelector('input')
   if (input) input.value = ''
   results.value = undefined
+  documents.value = undefined
   main.hidden = true
 }
 
 async function refresh(focusRelease?: string, failed = false) {
   if (document.hidden || !page) return
+  clearTimeout(timer)
+  request?.abort()
   const controller = new AbortController()
   request = controller
   const deadline = setTimeout(() => controller.abort(), 4000)
   try {
-    const response = await fetch('/api/patient-channel/results', {
+    const response = await fetch(previsit ? '/api/patient-channel/documents' : '/api/patient-channel/results', {
       cache: 'no-store', headers: { 'X-Patient-Page': page }, signal: controller.signal,
     })
     if (response.status === 401 || response.status === 403) {
       if (controller === request) {
         page = ''
+        draft = {}
         history.replaceState(null, '', location.pathname)
       }
       throw new Error()
     }
     if (!response.ok) throw new Error()
+    if (previsit) {
+      const data = patientDocumentsSchema.parse(await response.json())
+      if (controller !== request) return
+      if (!data.verified && draft.target) draft = {}
+      documents.value = data
+      message.value = ''
+      timer = window.setTimeout(refresh, 15_000)
+      return
+    }
     const data = patientResultsSchema.parse(await response.json())
     if (controller !== request) return
     results.value = data
@@ -74,6 +94,7 @@ async function refresh(focusRelease?: string, failed = false) {
   } catch {
     if (controller !== request) return
     results.value = undefined
+    documents.value = undefined
     message.value = page ? '暂时无法更新，请检查网络后重试。' : '请联系医院重新获取链接。'
   } finally {
     clearTimeout(deadline)
@@ -81,8 +102,8 @@ async function refresh(focusRelease?: string, failed = false) {
   }
 }
 
-async function exchange(birthDate: string) {
-  if (busy.value || !z.iso.date().safeParse(birthDate).success) return
+async function exchange(birthDate?: string) {
+  if (busy.value || (!previsit && !z.iso.date().safeParse(birthDate).success)) return
   const controller = new AbortController()
   exchangeRequest = controller
   busy.value = true
@@ -93,13 +114,13 @@ async function exchange(birthDate: string) {
     })
     if (controller !== exchangeRequest) return
     if (!response.ok) {
-      message.value = '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
+      message.value = previsit ? '链接已使用或已过期，请联系医院。' : '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
       return
     }
     const session = patientSessionSchema.parse(await response.json())
     if (controller !== exchangeRequest) return
     entryToken = ''
-    if (!session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) throw new Error()
+    if (previsit ? session.scopeKind !== 'previsit' : !session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) throw new Error()
     page = z.uuid().parse(response.headers.get('x-patient-page'))
     bindPage()
     message.value = ''
@@ -168,6 +189,15 @@ function Cards({ data }: { data: PatientResults }) {
 }
 
 function App() {
+  if (previsit) return <>
+    <h1>诊前资料</h1>
+    {entryToken ? <section><p>请仅提交本次就诊本人的外院资料。</p>
+      <button disabled={busy.value} onClick={() => void exchange()}>进入诊前上传</button></section>
+      : documents.value ? <Upload key={`${page}:${documents.value.verified}`} page={page} data={documents.value} draft={draft} refresh={refresh} />
+      : page && !message.value && <p>正在更新…</p>}
+    <p role="status">{message.value || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+    {message.value && page && <button onClick={() => void refresh()}>重新加载</button>}
+  </>
   return <>
     <h1>检查结果</h1>
     {results.value ? <Cards data={results.value} /> : entryToken ?
@@ -187,6 +217,16 @@ function App() {
 }
 
 function restore() {
+  if (previsit && page && documents.value && (!history.state || restoredPage() === page)) {
+    main.hidden = true
+    clearTimeout(timer)
+    request?.abort()
+    request = undefined
+    const birth = main.querySelector<HTMLInputElement>('input[type="date"]')
+    if (birth) birth.value = ''
+    if (!document.hidden) void refresh()
+    return
+  }
   if (document.hidden) return clear()
   if (page && history.state && restoredPage() !== page) return navigate()
   if (!page) {
@@ -198,6 +238,7 @@ function restore() {
 }
 
 function navigate() {
+  draft = {}
   clear()
   exchangeRequest?.abort()
   exchangeRequest = undefined

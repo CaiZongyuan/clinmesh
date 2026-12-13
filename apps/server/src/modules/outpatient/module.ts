@@ -584,6 +584,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       context.ports.register(
         CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
         {
+          isActiveResponsibleCase: (actor, caseId) => cases.isActiveResponsibleCase(actor, caseId),
           assertRole: (actor, roles) => workflowContext.assertRole(actor, roles),
           requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
           assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),

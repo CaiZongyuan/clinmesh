@@ -748,6 +748,31 @@ behaviors:
     uiEventRefs:
       - EV-DOC-ACK-LAB-REPORT
 
+  - id: BEH-UPLOAD-EXTERNAL-DOCUMENT
+    name: 诊前上传外院资料或补件
+    alias: 外院资料上传
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 患者渠道仅代办当前挂号的上传。只有服务端已核对的复诊会话可查看本人资料状态并按原件版本补交完整报告。
+    requiredPermissions: [PERM-CHANNEL-UPLOAD]
+
+  - id: BEH-QRY-EXTERNAL-DOCUMENTS
+    name: 查询本次挂号的外院资料
+    alias: 外院资料列表
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: QUERY
+    description: 责任医生查看待核对资料的来源、版本与可用状态。打开原件时再次核验责任、患者、挂号和确切版本。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+    queryReportRef: RPT-EXTERNAL-DOCUMENTS
+
+  - id: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    name: 忽略归档无关外院资料
+    alias: 外院资料归档
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 当前责任医生本人按资料标识和确切版本忽略归档，保留历史与审计，不生成本院报告或观察。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+
   - id: BEH-CLOSURE-EDIT
     name: 编辑检查结果闭环随访动作组
     alias: 编辑闭环动作组

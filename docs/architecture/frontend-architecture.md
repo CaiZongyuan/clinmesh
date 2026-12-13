@@ -87,7 +87,9 @@ packages/agent-mirage    ──> packages/contracts
 
 `apps/patient-h5` 独立挂载在 `/p/`。Preact 与 Signals 只渲染通过 `@clinmesh/contracts/patient-channel` 的 Zod Mini 校验的固定卡片。同一标签切换入口时清空内容，取消旧请求和轮询，移除令牌片段并重新核验。前进和后退均按各自历史项的页面标识重查，后台或离页清空未提交的出生日期。会话与更正见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
-生产验收通过 `pnpm verify:patient-entry` 合并入口静态依赖和实际加载到结果可读的脚本，按资源去重并逐份 gzip 后求和，最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
+同一外壳的 `/p/previsit` 提供中文诊前上传和复诊核对。浏览器把可解码图片按长边最多 2400 像素重绘到画布，编码为 JPEG 并剥离原始元数据。PDF 直接上传。页面按会话、补件目标及版本、文件类型和提交内容分别记住未确认的幂等键，收到有效回执后只清除对应意图。切换或取消补件时清空文件选择器。原件和重试意图仅驻留当前页面内存，整页重载后无法恢复。页面重新可见时校验会话。医生在接诊页按需打开[外院资料右栏](examinations-and-reports.md#外院资料原件)。
+
+生产验收通过 `pnpm verify:patient-entry` 分别合并结果和诊前任务的入口静态依赖和实际加载脚本，按资源去重并逐份 gzip 后求和，每项最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
 
 ## 构建和发布
 

@@ -51,6 +51,8 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.patient.disease-pack-binding.exit-impact.read',
   'doctor.patient.disease-pack-binding.read',
   'doctor.patient.disease-pack-binding.subject.read',
+  'evidence.document.archive',
+  'evidence.document.list',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
   'evidence.finding-link.list',
@@ -144,8 +146,10 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(337)
+    expect(operations).toHaveLength(339)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/doctor/cases/:caseId/external-documents',
+      'POST /api/his/v1/doctor/cases/:caseId/external-documents/archive',
       'GET /api/his/v1/workspace/events',
       'POST /api/his/v1/longitudinal/closures/:closureId/actions/review',
       'GET /api/his/v1/longitudinal/closures',

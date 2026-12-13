@@ -290,6 +290,9 @@ _Avoid_: Lot number, product code
 
 ## 专病能力平台
 
+**External Document**（外院资料原件）：
+患者经诊前入口提交的图片或 PDF，以 `DocumentReference` 标记患者来源和版本。已核对的复诊患者可补交完整报告，补件独立登记并关联被补充的历史版本。当前责任医生可以检视或忽略归档。归档保留历史，原件到期只停止提供文件。上传与归档均不构成本院采信。见[外院资料原件](../../architecture/examinations-and-reports.md#外院资料原件)。
+
 **Clinical Reported Fact**:
 诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。[口述查体专道](../../architecture/outpatient-workflows.md#门诊知情听写与医生口述)事实不能单独或批量采信，只能由医生在中栏核对原句后逐条采纳或指定草稿修改采纳。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
 

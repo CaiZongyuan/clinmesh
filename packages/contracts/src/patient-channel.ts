@@ -40,3 +40,13 @@ export const confirmResultSchema = z.strictObject({
 })
 export type ConfirmResult = z.infer<typeof confirmResultSchema>
 export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })
+
+export const documentReceiptSchema = z.strictObject({ documentId: z.uuid(), version: z.int().check(z.positive()) })
+export const patientDocumentsSchema = z.strictObject({
+  verified: z.boolean(), fileBytes: z.int().check(z.positive()),
+  documents: z.array(z.extend(documentReceiptSchema, {
+    uploadedAt: z.iso.datetime(), status: z.enum(['pending', 'archived', 'expired']),
+    supplements: z.nullable(z.uuid()),
+  })),
+})
+export type PatientDocuments = z.infer<typeof patientDocumentsSchema>

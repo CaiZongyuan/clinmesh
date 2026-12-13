@@ -157,6 +157,7 @@ export interface ClinicalEvidenceInpatientHost {
 }
 
 export interface ClinicalEvidenceOutpatientContext {
+  isActiveResponsibleCase?(context: ActorContext, caseId: string): boolean
   assertRole(context: ActorContext, roles: readonly string[]): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void

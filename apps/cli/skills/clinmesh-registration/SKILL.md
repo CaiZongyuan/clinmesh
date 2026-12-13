@@ -24,6 +24,8 @@ clinmesh identity patient-channel entry issue --input @entry.json --idempotency-
 clinmesh command receipt get --operation-id identity.patient-channel.entry.issue --idempotency-key <key>
 ```
 
+诊前签发成功时仅将 `entryPath` 对应的 `/p/previsit` 链接交给本人。原件由患者在独立 H5 提交，禁止放进命令参数、日志或对话。复诊补件以服务器核对结果为准。
+
 For a generated case with an active successful Patient Brief, search the registrar queue by name or medical record number, then start the normal outpatient flow. The queue returns the identity and Case/Brief/Profile revisions required for registration; it does not expose Case Truth, source Bundles, or generation configuration. Do not use the retired Virtual Patient or Scenario Dataset entrypoints.
 
 ```bash
