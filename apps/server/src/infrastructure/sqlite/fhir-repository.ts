@@ -648,6 +648,7 @@ function localReferences(value: unknown): string[] {
 
 const databasesWithSourceModuleColumn = new WeakSet<ClinMeshDatabase>()
 const writeSequences = new WeakMap<ClinMeshDatabase['driver'], Map<string, number>>()
+let batchSavepointSequence = 0
 
 export class FhirRepository {
   readonly #cursorSecret: string | undefined
@@ -812,116 +813,126 @@ export class FhirRepository {
 
     const hasSourceModule = this.#hasSourceModuleColumn()
     const sourceModuleSelect = hasSourceModule ? ', resource.source_module' : ''
-    const existingRows = this.#database.driver.prepare(`
-      SELECT resource.resource_type, resource.resource_id, resource.deleted, resource.version_id${sourceModuleSelect}
-      FROM json_each(?) AS requested
-      JOIN fhir_resource AS resource
-        ON resource.workspace_id = ? AND resource.epoch = ?
-       AND resource.resource_type = json_extract(requested.value, '$.resourceType')
-       AND resource.resource_id = json_extract(requested.value, '$.id')
-    `).all(
-      JSON.stringify(parsedResources.map(resource => ({
-        id: resource.id,
-        resourceType: resource.resourceType,
-      }))),
-      context.workspaceId,
-      context.epoch,
-    ) as Array<{
-      deleted: number
-      resource_id: string
-      resource_type: string
-      source_module?: string
-      version_id: number
-    }>
-    const existingByKey = new Map(existingRows.map(row => [`${row.resource_type}/${row.resource_id}`, row]))
+    const alreadyInTransaction = this.#database.driver.inTransaction
+    const savepointName = alreadyInTransaction
+      ? `clinmesh_fhir_batch_sp_${++batchSavepointSequence}`
+      : undefined
+    let savepointOpen = false
 
-    const prepared: Array<{
-      committed: FhirResource
-      content: string
-      hash: string
-      recreated: boolean
-      sourceModule: FhirSourceModule
-      versionId: number
-    }> = []
+    if (savepointName !== undefined) {
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
+    } else {
+      this.#database.driver.exec('BEGIN IMMEDIATE')
+    }
+    try {
+      const existingRows = this.#database.driver.prepare(`
+        SELECT resource.resource_type, resource.resource_id, resource.deleted, resource.version_id${sourceModuleSelect}
+        FROM json_each(?) AS requested
+        JOIN fhir_resource AS resource
+          ON resource.workspace_id = ? AND resource.epoch = ?
+         AND resource.resource_type = json_extract(requested.value, '$.resourceType')
+         AND resource.resource_id = json_extract(requested.value, '$.id')
+      `).all(
+        JSON.stringify(parsedResources.map(resource => ({
+          id: resource.id,
+          resourceType: resource.resourceType,
+        }))),
+        context.workspaceId,
+        context.epoch,
+      ) as Array<{
+        deleted: number
+        resource_id: string
+        resource_type: string
+        source_module?: string
+        version_id: number
+      }>
+      const existingByKey = new Map(existingRows.map(row => [`${row.resource_type}/${row.resource_id}`, row]))
 
-    for (const resource of parsedResources) {
-      const key = `${resource.resourceType}/${resource.id}`
-      const existing = existingByKey.get(key)
-      let versionId = 1
-      let targetSourceModule: FhirSourceModule
-      let recreated = false
-      if (existing !== undefined) {
-        if (existing.deleted === 0) {
-          throw new FhirRepositoryError('CONFLICT', `${key} already exists`)
-        }
-        const existingSourceModule = normalizeStoredSourceModule(existing.source_module)
-        if (
-          this.#sourceModule !== undefined
-          && options?.sourceModule !== undefined
-          && options.sourceModule !== this.#sourceModule
-        ) {
-          throw new FhirRepositoryError(
-            'CROSS_MODULE_WRITE_FORBIDDEN',
-            `Module "${this.#sourceModule}" cannot impersonate "${options.sourceModule}" when recreating ${key}`,
-            {
-              existingSourceModule,
-              resourceId: resource.id,
-              resourceType: resource.resourceType,
-              writerModule: this.#sourceModule,
-            },
+      const prepared: Array<{
+        committed: FhirResource
+        content: string
+        hash: string
+        recreated: boolean
+        sourceModule: FhirSourceModule
+        versionId: number
+      }> = []
+
+      for (const resource of parsedResources) {
+        const key = `${resource.resourceType}/${resource.id}`
+        const existing = existingByKey.get(key)
+        let versionId = 1
+        let targetSourceModule: FhirSourceModule
+        let recreated = false
+        if (existing !== undefined) {
+          if (existing.deleted === 0) {
+            throw new FhirRepositoryError('CONFLICT', `${key} already exists`)
+          }
+          const existingSourceModule = normalizeStoredSourceModule(existing.source_module)
+          if (
+            this.#sourceModule !== undefined
+            && options?.sourceModule !== undefined
+            && options.sourceModule !== this.#sourceModule
+          ) {
+            throw new FhirRepositoryError(
+              'CROSS_MODULE_WRITE_FORBIDDEN',
+              `Module "${this.#sourceModule}" cannot impersonate "${options.sourceModule}" when recreating ${key}`,
+              {
+                existingSourceModule,
+                resourceId: resource.id,
+                resourceType: resource.resourceType,
+                writerModule: this.#sourceModule,
+              },
+            )
+          }
+          const writerModule = this.#sourceModule ?? options?.sourceModule
+          targetSourceModule = this.#assertCrossModuleWriteAllowed(
+            resource.resourceType,
+            resource.id,
+            existingSourceModule,
+            writerModule,
           )
+          versionId = existing.version_id + 1
+          recreated = true
+        } else {
+          if (
+            options?.sourceModule !== undefined
+            && options.sourceModule !== this.#sourceModule
+            && !isModuleAuthorizedForLegacyFhirResource(resource.resourceType, options.sourceModule)
+          ) {
+            throw new FhirRepositoryError(
+              'CROSS_MODULE_WRITE_FORBIDDEN',
+              `Module "${this.#sourceModule ?? 'root'}" cannot assign ownership of ${key} to unauthorized module "${options.sourceModule}"`,
+              {
+                existingSourceModule: FHIR_LEGACY_SOURCE_MODULE,
+                resourceId: resource.id,
+                resourceType: resource.resourceType,
+                writerModule: this.#sourceModule ?? options.sourceModule,
+              },
+            )
+          }
+          targetSourceModule = options?.sourceModule ?? this.#sourceModule ?? FHIR_LEGACY_SOURCE_MODULE
         }
-        const writerModule = this.#sourceModule ?? options?.sourceModule
-        targetSourceModule = this.#assertCrossModuleWriteAllowed(
-          resource.resourceType,
-          resource.id,
-          existingSourceModule,
-          writerModule,
-        )
-        versionId = existing.version_id + 1
-        recreated = true
-      } else {
-        if (
-          options?.sourceModule !== undefined
-          && options.sourceModule !== this.#sourceModule
-          && !isModuleAuthorizedForLegacyFhirResource(resource.resourceType, options.sourceModule)
-        ) {
-          throw new FhirRepositoryError(
-            'CROSS_MODULE_WRITE_FORBIDDEN',
-            `Module "${this.#sourceModule ?? 'root'}" cannot assign ownership of ${key} to unauthorized module "${options.sourceModule}"`,
-            {
-              existingSourceModule: FHIR_LEGACY_SOURCE_MODULE,
-              resourceId: resource.id,
-              resourceType: resource.resourceType,
-              writerModule: this.#sourceModule ?? options.sourceModule,
-            },
-          )
-        }
-        targetSourceModule = options?.sourceModule ?? this.#sourceModule ?? FHIR_LEGACY_SOURCE_MODULE
+
+        const committed = fhirResourceSchema.parse({
+          ...resource,
+          meta: {
+            ...resource.meta,
+            lastUpdated: this.#now().toISOString(),
+            versionId: String(versionId),
+          },
+        })
+        const content = JSON.stringify(committed)
+        prepared.push({
+          committed,
+          content,
+          hash: contentHash(content),
+          recreated,
+          sourceModule: targetSourceModule,
+          versionId,
+        })
       }
 
-      const committed = fhirResourceSchema.parse({
-        ...resource,
-        meta: {
-          ...resource.meta,
-          lastUpdated: this.#now().toISOString(),
-          versionId: String(versionId),
-        },
-      })
-      const content = JSON.stringify(committed)
-      prepared.push({
-        committed,
-        content,
-        hash: contentHash(content),
-        recreated,
-        sourceModule: targetSourceModule,
-        versionId,
-      })
-    }
-
-    const ownsTransaction = !this.#database.driver.inTransaction
-    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
-    try {
       const chunkSize = 100
       for (let offset = 0; offset < prepared.length; offset += chunkSize) {
         const chunk = prepared.slice(offset, offset + chunkSize)
@@ -997,7 +1008,6 @@ export class FhirRepository {
         }
       }
 
-      const sequences = writeSequences.get(this.#database.driver)
       const externalRefs = new Map<string, { id: string; resourceType: string }>()
       const searchEntries: Array<{
         exactValue: string
@@ -1008,7 +1018,6 @@ export class FhirRepository {
       }> = []
 
       for (const item of prepared) {
-        sequences?.set(item.committed.resourceType, (sequences.get(item.committed.resourceType) ?? 0) + 1)
         for (const reference of new Set(localReferences(item.committed))) {
           if (batchKeySet.has(reference)) continue
           const match = localReferencePattern.exec(reference)
@@ -1073,10 +1082,28 @@ export class FhirRepository {
         `).run(...params)
       }
 
-      if (ownsTransaction) this.#database.driver.exec('COMMIT')
+      const sequences = writeSequences.get(this.#database.driver)
+      if (sequences !== undefined) {
+        for (const item of prepared) {
+          sequences.set(item.committed.resourceType, (sequences.get(item.committed.resourceType) ?? 0) + 1)
+        }
+      }
+
+      if (savepointName !== undefined) {
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        savepointOpen = false
+      } else {
+        this.#database.driver.exec('COMMIT')
+      }
       return prepared.map(item => item.committed)
     } catch (error) {
-      if (ownsTransaction && this.#database.driver.inTransaction) {
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+      } else if (this.#database.driver.inTransaction) {
         this.#database.driver.exec('ROLLBACK')
       }
       throw error
