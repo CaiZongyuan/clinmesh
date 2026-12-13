@@ -415,6 +415,61 @@ it('住院签批异常 4xx 保留原键，重查失败后仍禁止重复签批',
   expect(screen.queryByRole('button', { name: '签批 (1)' })).toBeNull()
 })
 
+it.each(['failed', 'ambiguous'] as const)('住院签批中断后刷新，明确查无回执且执行结束才可人工处置 %s 原组', async status => {
+  const user = userEvent.setup()
+  const signs: (string | null)[] = [], reads: string[] = []
+  function onRequest(path: string, init?: RequestInit) {
+    if (path.endsWith('/actions/sign')) {
+      signs.push(new Headers(init?.headers).get('idempotency-key'))
+      throw new TypeError('签批期间服务中断')
+    }
+    if (path.includes('/command-receipts?')) {
+      reads.push(path)
+      if (reads.length === 1) throw new TypeError('服务尚未恢复')
+      return Response.json({ error: { code: 'COMMAND_RECEIPT_NOT_FOUND', message: '未找到回执' } }, { status: 404 })
+    }
+    return undefined
+  }
+  const first = mountSingleTrack('investigations', { onRequest })
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  await user.click(await screen.findByRole('button', { name: '选择血常规' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await screen.findByRole('button', { name: '重查签批回执' })
+  const draft = first.readChangeset()!, group = draft.groups[0]!
+  const external = status === 'ambiguous'
+  const interrupted = clinicalChangesetViewSchema.parse({ ...draft, status: 'attention-required',
+    attentionReason: external ? 'outcome-ambiguous' : 'group-failed', groups: [{ ...group, status,
+      executionBinding: external ? 'external-write-port' : 'internal-command', attemptActorId: session.actor.actorId,
+      executionIdempotencyKey: 'original-execution-key', ...(external ? { reconciliationState: 'frozen' } : {}),
+      error: { code: 'CHANGESET_PROCESS_INTERRUPTED', message: '执行中断' } }] })
+  const name = external ? '确认医院系统未生效' : '原键重试'
+  await first.updateChangeset(interrupted)
+  expect(await screen.findByRole('button', { name })).toHaveProperty('disabled', true)
+  first.unmount()
+  const restored = mountSingleTrack('investigations', { onRequest, changeset: { ...interrupted, status: 'executing' } })
+  await screen.findByText(/未查到签批回执/)
+  expect(await screen.findByRole('button', { name })).toHaveProperty('disabled', true)
+  await restored.updateChangeset(interrupted)
+  const action = screen.getByRole('button', { name })
+  await waitFor(() => expect(action).toHaveProperty('disabled', false))
+  expect(action.hasAttribute('data-agent-confirm')).toBe(true)
+  if (external) expect(screen.queryByRole('button', { name: '原键重试' })).toBeNull()
+  expect(restored.recoveries).toEqual([])
+  await user.click(action)
+  await within(screen.getByRole('region', { name: '待处理签批异常' })).findByText('恢复操作未完成')
+  expect(restored.recoveries).toEqual([{ subjectKind: 'inpatient', subjectId: admission.id, groupId: group.groupId,
+    expectedGroupStatus: status, expectedAttemptActorId: session.actor.actorId,
+    ...(external ? { action: 'reconcile-verdict', reconciliationVerdict: 'confirmed-not-applied' } : { action: 'retry-original-key' }) }])
+  restored.unmount()
+  mountSingleTrack('investigations', { onRequest, changeset: interrupted })
+  await screen.findByText(/未查到签批回执/)
+  expect(signs).toHaveLength(1)
+  expect(signs[0]).toBeTruthy()
+  expect(reads).toEqual(Array(3).fill(`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${signs[0]}`))
+})
+
 it('住院签批明确查无回执且丢弃最后草稿后可处理退回组，刷新仍查原键', async () => {
   const user = userEvent.setup()
   const reads: string[] = [], signs: (string | null)[] = []

@@ -67,11 +67,13 @@ export function InpatientChangesetSigning({ session, locale, disabled = false }:
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   if (controller.receipt.status === 'checking' || controller.receipt.status === 'pending') return <Alert><AlertDescription>
     {t('签批结果尚未确认，请勿重复签批。', 'Signing result unconfirmed. Do not sign again.')}
-    <Button variant="outline" disabled={controller.receipt.status === 'checking'} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
+    <Button agentResponsibility variant="outline" disabled={controller.receipt.status === 'checking'} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
   </AlertDescription></Alert>
   return <>{controller.receipt.status === 'missing' ? <Alert><AlertDescription>
-    {t('未查到签批回执，请重新核对并确认签批。', 'No receipt found. Review and confirm signing again.')}
-    <Button variant="outline" disabled={controller.signMutation.isPending} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
+    {listAttentionGroups(controller.changeset).length > 0
+      ? t('未查到签批回执，请先核对并处理执行中断或失败的组。', 'No receipt found. Review and resolve interrupted or failed groups first.')
+      : t('未查到签批回执，请重新核对并确认签批。', 'No receipt found. Review and confirm signing again.')}
+    <Button agentResponsibility variant="outline" disabled={controller.signMutation.isPending} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
   </AlertDescription></Alert> : null}
   <ClinicalSignBar key={`${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
     previewPending={controller.previewSignMutation.isPending} signPending={controller.signMutation.isPending}
@@ -97,11 +99,12 @@ export function InpatientChangesetRecovery({ session, locale, disabled = false }
   const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const conflict = controller.pendingEditError instanceof ApiClientError && controller.pendingEditError.status === 409
+  const canRecover = controller.receipt.status === 'idle' || controller.receipt.status === 'missing'
   return <>
     {controller.hasPendingEditFailure ? <Alert variant="destructive"><AlertDescription>{locale === 'zh-CN' ? '有修改尚未保存，请重试后再签批。' : 'Some edits are not saved. Retry before signing.'}{conflict ? <details><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary>{controller.changeset?.groups.filter(group => group.status === 'draft').map(group => <p key={group.groupId}>{groupLabel(group)} · {Object.entries(group.payload).filter(([key, value]) => ['doseText', 'doseQuantity', 'reason', 'indication', 'followUpPlan', 'dischargeSummary', 'medicationsNote'].includes(key) && (typeof value === 'string' || typeof value === 'number')).map(([, value]) => String(value)).join(' · ')}</p>)}</details> : null}<Button data-agent-responsibility="" variant="outline" disabled={controller.editMutation.isPending} onClick={() => { void controller.retryFailedEdits().catch(() => {}) }}>{locale === 'zh-CN' ? conflict ? '核对后重试保存' : '重试保存' : 'Retry saving'}</Button></AlertDescription></Alert> : null}
     {controller.changesetQuery.error ? <Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(controller.changesetQuery.error, getWorkspaceMessages(locale))}<Button variant="outline" onClick={() => { void controller.changesetQuery.refetch() }}>{locale === 'zh-CN' ? '重试待签批变更' : 'Reload pending changes'}</Button></AlertDescription></Alert> : null}
     <ChangesetRecoveryPanel getGroupLabel={groupLabel} groups={listAttentionGroups(controller.changeset)} currentActorId={session.actor.actorId} locale={locale}
-      disabled={disabled || controller.receipt.status !== 'idle' || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending} pendingGroupId={controller.recoverMutation.isPending ? controller.recoverMutation.variables?.groupId : null}
+      disabled={!canRecover || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending} pendingGroupId={controller.recoverMutation.isPending ? controller.recoverMutation.variables?.groupId : null}
       errorMessage={controller.recoverMutation.error ? getWorkspaceErrorMessage(controller.recoverMutation.error, getWorkspaceMessages(locale)) : null}
       onRecover={({ group, action, reconciliationVerdict, externalReceiptId, reason }) => controller.recoverMutation.mutate({ groupId: group.groupId, expectedGroupStatus: group.status, action, ...(group.attemptActorId ? { expectedAttemptActorId: group.attemptActorId } : {}), ...(reconciliationVerdict ? { reconciliationVerdict } : {}), ...(externalReceiptId ? { externalReceiptId } : {}), ...(reason ? { reason } : {}) })} />
   </>
