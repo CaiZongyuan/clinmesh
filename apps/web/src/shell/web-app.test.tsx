@@ -688,6 +688,19 @@ describe('Web application shell', () => {
     expect((await screen.findByRole('menuitem', { name: '门诊挂号' })).getAttribute('aria-current')).toBe('page')
   })
 
+  it('redirects from the root path to the active role workspace without remounting the shell or refetching session context', async () => {
+    window.history.replaceState(null, '', '/')
+
+    await renderWebApp()
+
+    expect(await screen.findByRole('heading', { name: '门诊挂号' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/registration')
+    const authCalls = vi.mocked(fetch).mock.calls.filter(([input]) =>
+      new URL(String(input), 'http://localhost').pathname === '/api/auth/context',
+    )
+    expect(authCalls).toHaveLength(1)
+  })
+
   it('opens the user preference menu without rendering a placeholder notifications entry', async () => {
     const user = userEvent.setup()
     await renderWebApp()
