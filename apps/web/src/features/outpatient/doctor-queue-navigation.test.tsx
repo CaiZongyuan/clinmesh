@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
+import { WorkspaceHeaderActionsSlot, WorkspaceHeaderProvider } from '../../shell/workspace-card-layout.tsx'
 import { examinationFixture } from './examination.test-support.ts'
 
 const clients: QueryClient[] = []
@@ -53,6 +54,48 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   unmount()
   expect(nextList.isConnected).toBe(false)
   expect(nextHost.isConnected).toBe(false)
+})
+
+function renderPersonalWorkspace() {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const session: SessionContext = {
+    actor: { actorId: 'doc', epoch: 'one', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'demo' },
+    availableRoles: [], user: { id: 'doc', email: 'doctor@example.test', name: '合成医生' },
+  }
+  render(<QueryClientProvider client={client}><WorkspaceHeaderProvider><WorkspaceHeaderActionsSlot />
+    <DoctorWorkspace locale="zh-CN" session={session} /></WorkspaceHeaderProvider></QueryClientProvider>)
+  return userEvent.setup()
+}
+
+it('本人事项顶栏与工作列表共享授权查询，过期后不打开病例且两处清零', async () => {
+  const key = 'a'.repeat(64)
+  const item = { kind: 'downstream-return', key, patientName: '合成甲', target: { subjectId: 'other', groupId: 'group', changesetId: 'set',
+    downstreamStatusSeq: 1, section: 'prescription', investigationKind: null } }
+  let expired = false
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    requests.push(url.pathname + url.search)
+    if (url.pathname.endsWith('/my-items')) {
+      if (url.searchParams.get('key') === key) {
+        expired = true
+        return Response.json({ code: 'CHANGESET_NOT_FOUND', message: '已失效' }, { status: 404 })
+      }
+      return Response.json({ items: expired ? [] : [item] })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  const bell = await screen.findByRole('button', { name: '本人事项 1' })
+  const row = screen.getByRole('button', { name: /合成甲.*处方退回/ })
+  expect(requests.filter(path => path.endsWith('/my-items'))).toHaveLength(1)
+  await user.click(row)
+  await waitFor(() => expect(bell.isConnected).toBe(false))
+  expect(row.isConnected).toBe(false)
+  expect(requests).toContain(`/api/his/v1/clinical-changesets/my-items?key=${key}`)
+  expect(requests).not.toContain('/api/his/v1/doctor/cases/other')
 })
 
 function buildQueueItem(caseId: string, patientName: string, status: 'first-visit' | 'awaiting-doctor') {
@@ -105,6 +148,83 @@ function buildCaseDetail(caseId: string, patientName: string, status: 'first-vis
     },
   }
 }
+
+it.each(['切换病例', '切换队列'])('本人事项详情迟到时不打断%s，仍可再次选择事项', async action => {
+  const item = { kind: 'downstream-return', key: 'c'.repeat(64), patientName: '合成甲', target: { subjectId: 'other', groupId: 'group',
+    changesetId: 'set', downstreamStatusSeq: 1, section: 'prescription', investigationKind: null } }
+  const queue = [buildQueueItem('first', '合成首位', 'first-visit'), buildQueueItem('next', '合成次位', 'first-visit')]
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const cases: string[] = []
+  let checks = 0
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) {
+      if (url.searchParams.has('key') && ++checks === 1) await delayed
+      return Response.json({ items: [item] })
+    }
+    if (url.pathname.includes('/doctor/cases/')) cases.push(url.pathname)
+    const items = url.pathname.endsWith('/doctor/queue') && url.searchParams.get('view') === 'active' ? queue : []
+    return Response.json({ items, page: 1, pageSize: 20, total: items.length })
+  })
+  const user = renderPersonalWorkspace()
+  const row = await screen.findByRole('button', { name: /合成甲.*处方退回/ })
+  await user.click(row)
+  expect(checks).toBe(1)
+  if (action === '切换病例') {
+    await user.click(await screen.findByRole('button', { name: /合成次位/ }))
+    await waitFor(() => expect(cases).toContain('/api/his/v1/doctor/cases/next'))
+  } else {
+    await user.click(screen.getByRole('tab', { name: '待诊' }))
+  }
+  await act(async () => release())
+  expect(cases).not.toContain('/api/his/v1/doctor/cases/other')
+  await user.click(row)
+  await waitFor(() => expect(cases).toContain('/api/his/v1/doctor/cases/other'))
+  expect(checks).toBe(2)
+})
+
+it('本人事项两入口重新鉴权后均定位到队列外病例的指定退回组', async () => {
+  const items = ['first', 'second'].map((groupId, index) => ({ kind: 'downstream-return', key: (index ? 'b' : 'a').repeat(64),
+    patientName: '合成乙', target: { subjectId: 'other', groupId, changesetId: 'set',
+      downstreamStatusSeq: 2, section: 'prescription', investigationKind: null } }))
+  const detail = { ...buildCaseDetail('other', '合成乙'), taskId: 'task-other', taskVersion: '1', priorFacts: [], consultation: { turns: [], version: 1 } }
+  const stamp = '2026-08-24T01:00:00.000Z'
+  let checks = 0
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) {
+      const key = url.searchParams.get('key')
+      if (key) checks++
+      return Response.json({ items: key ? items.filter(item => item.key === key) : items })
+    }
+    if (url.pathname.endsWith('/doctor/cases/other')) return Response.json(detail)
+    if (url.pathname.endsWith('/catalogs/clinical')) return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+    if (url.pathname.endsWith('/clinical-changesets')) return Response.json({ subjectId: 'other', subjectKind: 'outpatient', changeset: {
+      subjectId: 'other', subjectKind: 'outpatient', changesetId: 'set', patientId: 'pat-other', rev: 3, status: 'attention-required',
+      attentionReason: 'downstream-returned', openedByActorId: 'doc', lastPreviewAt: null, lastPreviewRev: null, closedAt: null, closedReason: null,
+      updatedAt: stamp, createdAt: stamp, groups: ['first', 'second'].map((groupId, index) => ({ groupId, groupKind: 'prescription-sheet',
+        investigationKind: null, orderAction: null, downstreamStatusSeq: 2, stepNo: 3, createdSeq: index + 1, status: 'committed',
+        executionBinding: 'internal-command', payload: {}, lockedFieldPaths: [], agentDrafts: [], downstreamStatus: 'returned',
+        downstreamSource: 'internal-pharmacist-review', downstreamReason: groupId, returnResolution: null, createdAt: stamp, updatedAt: stamp })),
+    } })
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  const bell = await screen.findByRole('button', { name: '本人事项 2' })
+  for (const group of ['second', 'first']) {
+    await user.click(bell)
+    for (const role of ['dialog', 'region']) {
+      const panel = await screen.findByRole(role, { name: '本人事项' })
+      await user.click(within(panel).getByRole('button', { name: new RegExp(`合成乙.*处方退回.*组号：${group}`) }))
+      const element = await screen.findByText(group)
+      await waitFor(() => expect(element.closest('section')?.dataset.proposalLocateFlash).toBe('true'))
+      expect(screen.getByText(group === 'second' ? 'first' : 'second').closest('section')?.dataset.proposalLocateFlash).toBeUndefined()
+      element.closest('section')?.removeAttribute('data-proposal-locate-flash')
+    }
+  }
+  expect(checks).toBe(4)
+})
 
 it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份）', async count => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

@@ -30,6 +30,8 @@ import {
   proposeClinicalChangesetDataSchema,
   proposeClinicalChangesetInputSchema,
   readClinicalChangesetQuerySchema,
+  personalItemsResponseSchema,
+  type PersonalItemsResponse,
   readClinicalChangesetResponseSchema,
   recoverClinicalChangesetDataSchema,
   recoverClinicalChangesetInputSchema,
@@ -170,6 +172,7 @@ import {
   type ClinicalChangesetRow,
   type ClinicalDirectiveReceiptRow,
 } from '../infra/clinical-proposal-repository.ts'
+import { collectPersonalItems, type PersonalItemSource } from '../ports.ts'
 import type {
   ClinicalProposalPort,
   ClinicalProposalTestHooks,
@@ -861,6 +864,33 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   readSessionReference(scope: RepositoryContext, query: { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }) {
     return this.#repository.findSessionReference(scope, query)
+  }
+
+  readonly #itemSources = new Set<PersonalItemSource>()
+
+  registerPersonalItemSource(source: PersonalItemSource) {
+    this.#itemSources.add(source)
+    return () => { this.#itemSources.delete(source) }
+  }
+
+  personalItems(context: ActorContext, key?: string) {
+    const lookup = this.#optional.outpatientScopeLookup
+    const items: PersonalItemsResponse['items'] = collectPersonalItems(context, this.#itemSources).filter(item => !key || key === item.key)
+    const role = context.practitionerRoleId
+    if (lookup && role && context.roleCode === 'outpatient-doctor' && resolveActorKind(context) === 'human') {
+      const cases = lookup.listResponsibleCaseIds(context, role)
+      for (const { patientId, ...source } of this.#repository.pendingOutpatientReturns(context, cases)) {
+        if (!lookup.isActiveResponsibleCase(context, source.subjectId)) continue
+        const access = this.#accessJudgment.evaluateSubjectAccess(context, { subjectKind: 'outpatient', subjectId: source.subjectId, patientId })
+        if (!access.canWrite || !access.canRead) continue
+        const itemKey = computeGroupPayloadSha256({ workspace: context.workspaceId, epoch: context.epoch, role, ...source })
+        if (!key || key === itemKey) items.push({ key: itemKey, kind: 'downstream-return', patientName: lookup.patientDisplayName(context, patientId),
+          target: { ...source, section: source.investigationKind ? 'laboratory' : 'prescription' } })
+      }
+    }
+    if (key && !items.length) throw new ClinicalProposalError(CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND, '事项已失效', 404)
+    this.#commands.auditRead(context, 'personal-item.list', { key }, 'success')
+    return personalItemsResponseSchema.parse({ items })
   }
 
   readChangeset(

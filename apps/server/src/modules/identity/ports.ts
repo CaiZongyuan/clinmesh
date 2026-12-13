@@ -580,6 +580,7 @@ export type CareTeamTransferBlocker = (
 ) => CareTeamTransferBlockReason | void
 
 export interface CareTeamServicePort extends CareTeamWritePort {
+  findOutpatientCaseId(scope: Pick<ActorContext, 'workspaceId' | 'epoch'>, assignmentId: string): string | undefined
   listAssignments(
     actor: ActorContext,
     query: ListCareTeamAssignmentsQuery,

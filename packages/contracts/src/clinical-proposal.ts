@@ -223,6 +223,26 @@ export const changesetReturnSourceSchema = z.object({
 }).strict()
 export type ChangesetReturnSource = z.infer<typeof changesetReturnSourceSchema>
 
+const personalItemKey = z.string().regex(/^[a-f0-9]{64}$/)
+export const personalItemsQuerySchema = z.object({ key: personalItemKey.optional() }).strict()
+export const personalReturnSchema = z.object({
+  key: personalItemKey,
+  kind: z.literal('downstream-return'),
+  patientName: z.string().min(1),
+  target: changesetReturnSourceSchema.extend({ subjectId: z.string().min(1),
+    section: z.enum(['prescription', 'laboratory']), investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+  }),
+}).strict()
+export const personalDomainItemSchema = z.object({
+  key: personalItemKey,
+  kind: z.enum(['closure-review', 'followup-escalation', 'post-visit-return', 'previsit-red-flag']),
+  target: z.object({ reference: z.string().min(1).max(128), revision: z.number().int().nonnegative() }).strict(),
+}).strict()
+export type PersonalDomainItem = z.infer<typeof personalDomainItemSchema>
+export const personalItemsResponseSchema = z.object({ items: z.array(z.union([personalReturnSchema, personalDomainItemSchema])) }).strict()
+export type PersonalReturn = z.infer<typeof personalReturnSchema>
+export type PersonalItemsResponse = z.infer<typeof personalItemsResponseSchema>
+
 export function downstreamReturnDraftGroupId(
   group: { readonly groupId: string; readonly createdSeq: number },
   groups: readonly { readonly groupId: string; readonly status: ClinicalChangesetGroupStatus }[] = [],
@@ -724,7 +744,10 @@ export const changesetAgentDraftKindSchema = z.enum([
 ])
 export type ChangesetAgentDraftKind = z.infer<typeof changesetAgentDraftKindSchema>
 
+export const committedDraftRowSchema = z.union([diagnosisGroupItemSchema, investigationBatchItemSchema, prescriptionGroupItemSchema])
+
 export const changesetAgentDraftEntrySchema = z.object({
+  committedRow: committedDraftRowSchema.optional(),
   draftId: z.string().min(1),
   turnId: z.string().min(1),
   fieldPath: z.string().min(1),

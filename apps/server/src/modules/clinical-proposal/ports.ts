@@ -13,6 +13,7 @@ import type {
   ProposeClinicalChangesetInput,
   ProposeClinicalChangesetResponse,
   ReadClinicalChangesetQuery,
+  PersonalItemsResponse,
   ReadClinicalChangesetResponse,
   RecoverClinicalChangesetInput,
   RecoverClinicalChangesetResponse,
@@ -21,6 +22,7 @@ import type {
 } from '@clinmesh/contracts/clinical-proposal'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import { ClinicalProposalError, type ClinicalProposalErrorCode, type ClinicalProposalErrorStatus } from './domain/errors.ts'
+import type { PersonalItemSource } from './domain/personal-items.ts'
 
 export {
   ClinicalProposalError,
@@ -94,7 +96,11 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export { collectPersonalItems, type PersonalItemSource } from './domain/personal-items.ts'
+
 export interface ClinicalProposalPort {
+  registerPersonalItemSource(source: PersonalItemSource): () => void
+  personalItems(context: ActorContext, key?: string): PersonalItemsResponse
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined

@@ -50,7 +50,7 @@ import type { OutpatientInvestigationActionContext } from '../diagnostics/index.
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -504,7 +504,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
   }, [pathologyGroup?.payload.items])
 
   const safeDrafts = useMemo(
-    () => (pathologyGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', pathologyGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(pathologyGroup),
     [pathologyGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(pathologyGroup)

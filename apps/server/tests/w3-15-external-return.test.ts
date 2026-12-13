@@ -74,7 +74,7 @@ async function setup() {
   const read = async () => readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encounter.caseId}`, { headers: { cookie: doctor } })).json()).changeset!
   const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
   const ingest = async (raw: unknown) => runtime.inboundReliability.ingestRawMessage({ ...scope, portKey: 'external-clinical-write', sourceSystem: 'reference-hospital-clinical-write', rawPayload: JSON.stringify(raw) })
-  return { runtime: runtime as ClinMeshSliceRuntime, adapter, doctor, post, read, scope, ingest, encounter, group }
+  return { runtime: runtime as ClinMeshSliceRuntime, adapter, doctor, registrar, post, read, scope, ingest, encounter, group }
 }
 
 async function advanceMinute(s: Awaited<ReturnType<typeof setup>>) {
@@ -421,6 +421,15 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   const s = await setup()
   const returned = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '医院审方退回', returnedBy: '医院药房', stateSequence: 2 })
   expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'accepted' })
+  expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'duplicate' })
+  const query = (cookie: string, suffix = '') => s.runtime.app.request(`/api/his/v1/clinical-changesets/my-items${suffix}`, { headers: { cookie } })
+  const list = await query(s.doctor)
+  expect(list.status).toBe(200)
+  const { items: [item] } = z.object({ items: z.tuple([z.object({ key: z.string(), kind: z.literal('downstream-return') })]) }).parse(await list.json())
+  const detail = `?key=${item.key}`
+  expect(await (await query(s.doctor, detail)).json()).toMatchObject({ items: [{ target: { subjectId: s.encounter.caseId, groupId: s.group.groupId, downstreamStatusSeq: 2, section: 'prescription' } }] })
+  expect((await query(s.registrar, detail)).status).toBe(403)
+  expect((await query(s.doctor, '?actorId=other')).status).toBe(400)
   if (resolution === 'abandoned') {
     const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: s.group.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
     expect(response.status).toBe(200)
@@ -437,6 +446,8 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   }
   const resolved = (await s.read()).groups.find(group => group.groupId === s.group.groupId)!
   expect(resolved.returnResolution).toBe(resolution)
+  expect(await (await query(s.doctor)).json()).toEqual({ items: [] })
+  expect((await query(s.doctor, detail)).status).toBe(404)
   const accepted = s.adapter.transitionDownstreamStatus(s.group.executionIdempotencyKey!, { status: 'accepted', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
   if (resolution === 'abandoned') {
     const now = s.runtime.businessClock.now(s.scope)

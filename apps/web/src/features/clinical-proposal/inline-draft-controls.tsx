@@ -311,6 +311,30 @@ export function InlineDraftFieldWrapper({
   )
 }
 
+export function CommittedRowRemoval({
+  draft, locale, disabled, pending, onDismiss,
+}: {
+  readonly draft: ChangesetAgentDraftEntry
+  readonly locale: WorkspaceLocale
+  readonly disabled: boolean
+  readonly pending: boolean
+  readonly onDismiss: (draftId: string) => void
+}) {
+  const row = draft.committedRow
+  if (!row) return null
+  const code = 'catalogItemId' in row ? row.catalogItemId : row.serviceId
+  return (
+    <InlineDraftListRow
+      mode="agent-remove" fieldPath={draft.fieldPath} locale={locale} disabled={disabled}
+      pending={pending} onDismiss={() => onDismiss(draft.draftId)}
+    >
+      {locale === 'zh-CN'
+        ? `${code}（${row.rowId}）已签批，移除建议已失效`
+        : `${code} (${row.rowId}) was signed. Removal no longer applies.`}
+    </InlineDraftListRow>
+  )
+}
+
 /**
  * 列表类（诊断、四类检查、处方、住院医嘱）原位草稿行容器（B1）：
  * - 助手新增行以淡色底 + 左侧细竖线插入（不贴「助手建议」文字标签），支持逐行采纳或丢弃；

@@ -27,7 +27,7 @@ export function subscribeDoctorEvents(
     cursor = frame.cursor
     delay = 500
     if (frame.type === 'heartbeat') return
-    for (const family of ['doctor-queue', 'doctor-completed-cases']) {
+    for (const family of ['doctor-queue', 'doctor-completed-cases', 'personal-items']) {
       void client.invalidateQueries({ queryKey: [family, ...scope] })
     }
     const caseId = getActiveCaseId()
