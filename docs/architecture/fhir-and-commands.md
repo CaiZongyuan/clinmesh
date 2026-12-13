@@ -94,7 +94,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `Patient` `name`（NFKC 归一化、小写化前缀匹配）与 `identifier`（归一化精确匹配）。
 - `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
 - `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、DocumentReference（经 `context` 索引）、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `Task` `focus`：接受 Encounter、ServiceRequest、MedicationRequest 或 DiagnosticReport 引用。检查结果闭环跟踪在途申请时指向 `ServiceRequest`，回报后指向 `DiagnosticReport`，`output` 保留版本引用。搜索、实例、历史与版本读取均按[闭环主体访问规则](security-and-reliability.md#认证授权与审计)裁决。
+- `Task` `focus`：接受 Encounter、ServiceRequest、MedicationRequest 或 DiagnosticReport 引用。检查结果闭环跟踪在途申请时指向 `ServiceRequest`，回报后指向 `DiagnosticReport`，`output` 保留版本引用。本人首次核对该版本时，在同一事务递增闭环修订号，向 `Task.note` 追加执业岗位、业务时间和报告历史引用。重复核对不新增 Task 版本。搜索、实例、历史与版本读取均按[闭环主体访问规则](security-and-reliability.md#认证授权与审计)裁决。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
 - `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、MedicationRequest、Observation、ServiceRequest、Specimen 或 Task 引用。
@@ -106,6 +106,12 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自内核 `BusinessClock`（`sandbox` 为虚拟时钟、`live` 为墙钟）的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
 
 ## 接口设计
+
+### 检查闭环命令与投影
+
+`POST /api/his/v1/longitudinal/closures/` 下的 `claim-orphan`、`abnormal-followup`、`issue-external`、`return-visit` 接收 `{ input }` 和 `Idempotency-Key`，仅限人类门诊医生。命令返回持久回执、审计编号和资源变更。权限与时限见[报告追踪](examinations-and-reports.md#医生认领异常随访与外送追踪)与[闭环回诊](outpatient-workflows.md#闭环回诊)。
+
+FHIR R5 `Task.basedOn` 保留原 `ServiceRequest`，`focus` 指向待回申请或已回 `DiagnosticReport`，`output.valueReference` 指向具体报告历史版本，`requestedPeriod.end` 表达有期限的追踪。新回诊 `Encounter` 的 `return-origin` 扩展引用原就诊，`payment-gate-policy` 扩展记录挂号免收。
 
 `identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
 

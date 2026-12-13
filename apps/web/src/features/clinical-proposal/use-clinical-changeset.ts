@@ -1,3 +1,4 @@
+import { currentPreview, invalidatesPreview, matchesPreviewScope } from './current-preview.ts'
 import type { AgentActionProposal, AgentActionProposalSubjectKind } from '@clinmesh/contracts/agent-actions'
 import {
   CLINICAL_PROPOSAL_ERROR_CODES,
@@ -48,12 +49,19 @@ export interface ClinicalEditOptions {
 }
 
 interface SubjectEditQueue {
-  readonly ownRevisions: Map<number, number>
+  readonly ownRevisions: Map<number, { rev: number; adopted: string[] }>
   readonly rev: { current: number }
   readonly chain: { current: Promise<ClinicalChangesetView | null> }
   readonly failure: { current: { version: number; error: unknown } }
   readonly flushCallbacks: { current: Set<() => Promise<void> | void> }
   readonly failedEdits: Map<string, { edit: EditGroupInput; error: unknown }>
+}
+
+export function rejectedStaleDraftId(error: unknown): string | undefined {
+  if (!(error instanceof ApiClientError) || error.status !== 409
+    || error.code !== CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED) return undefined
+  const id = error.details?.draftId
+  return typeof id === 'string' && id.length > 0 ? id : undefined
 }
 
 function editGroupKey(edit: EditGroupInput): string {
@@ -138,7 +146,9 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     retry: false,
   })
 
-  const changeset = changesetQuery.data?.changeset ?? null
+  const loaded = changesetQuery.data?.changeset
+  const changeset = loaded && loaded.subjectKind === subjectKind && loaded.subjectId === safeSubjectId
+    && (!patientId || loaded.patientId === patientId) ? loaded : null
   const pendingActionProposals: readonly AgentActionProposal[] = actionProposalsQuery.data?.filter(item => {
     if (!active || item.status !== 'pending' || (patientId && item.patientId !== patientId)) return false
     if (item.subjectKind === subjectKind) return item.subjectId === safeSubjectId
@@ -179,16 +189,13 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
 
   const refreshChangeset = useCallback(async () => {
     if (!active) return null
-    const fresh = await readClinicalChangeset(subjectKind, safeSubjectId)
-    if (fresh.changeset !== null) {
-      latestRevRef.current = fresh.changeset.rev
-    } else {
-      latestRevRef.current = 0
-    }
-    queryClient.setQueryData<ReadClinicalChangesetResponse>(
-      clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId),
-      fresh,
-    )
+    const queryKey = clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId)
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    const fresh = await queryClient.fetchQuery({
+      queryKey, staleTime: 0, retry: false,
+      queryFn: ({ signal }) => readClinicalChangeset(subjectKind, safeSubjectId, signal),
+    })
+    latestRevRef.current = fresh.changeset?.rev ?? 0
     return fresh.changeset
   }, [active, queryClient, safeSubjectId, subjectKind, latestRevRef])
 
@@ -212,18 +219,35 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       let expectedRev = editOptions.expectedRev ?? latestRevRef.current
       const runEdit = async (): Promise<ClinicalChangesetView> => {
         if (editFailureRef.current.version !== failureVersion || (editOptions.automatic && editFailureRef.current.error !== null)) throw editFailureRef.current.error
-        while (ownRevisions.has(expectedRev)) expectedRev = ownRevisions.get(expectedRev)!
+        // 只沿当前就诊自己的成功修订消除在途连续输入中的重复采纳。失败或其他人的写入不会消费来源。
+        const consumed = new Set<string>()
+        for (let prior = ownRevisions.get(expectedRev); prior; prior = ownRevisions.get(expectedRev)) {
+          for (const key of prior.adopted) consumed.add(key)
+          expectedRev = prior.rev
+        }
+        const adopted: string[] = []
+        const queuedEdits = edits.map(edit => {
+          if (!edit.operations) return edit
+          const operations = edit.operations.map(operation => {
+            if (operation.kind !== 'set' || operation.adoptedFromDraftId === undefined) return operation
+            const key = JSON.stringify([editGroupKey(edit), operation.fieldPath, operation.adoptedFromDraftId])
+            if (consumed.has(key)) return { kind: operation.kind, fieldPath: operation.fieldPath, value: operation.value }
+            adopted.push(key)
+            return operation
+          })
+          return { ...edit, operations }
+        })
         const executeOnce = async () => {
           const response = await editClinicalChangeset(
             {
               subjectKind,
               subjectId: safeSubjectId,
               expectedRev,
-              edits: [...edits],
+              edits: queuedEdits,
             },
             newIdempotencyKey(),
           )
-          ownRevisions.set(expectedRev, response.data.changeset.rev)
+          ownRevisions.set(expectedRev, { rev: response.data.changeset.rev, adopted })
           syncChangesetCache(response.data.changeset)
           editFailureRef.current = { version: failureVersion, error: null }
           return response.data.changeset
@@ -235,7 +259,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           if (
             error instanceof ApiClientError
             && error.status === 409
-            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
+            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
           ) {
             await refreshChangeset().catch(() => {})
           }
@@ -294,15 +318,27 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     return cached ?? settled
   }, [queryClient, safeSubjectId, subjectKind, editChainRef, editFailureRef, flushCallbacksRef, failedEdits, retainFailedEdits])
 
+  const staleRetry = Array.from(failedEdits.values()).find(({ edit, error }) => {
+    const operation = edit.operations?.[0]
+    return operation?.kind === 'set' && operation.adoptedFromDraftId !== undefined
+      && operation.adoptedFromDraftId === rejectedStaleDraftId(error)
+  })
   const retryFailedEdits = useCallback(async () => {
+    // 只确认医生刚看到的那一条，输入变动或刷新失败队列后需重新核对。
+    if (staleRetry && !Array.from(failedEdits.values()).includes(staleRetry)) return
     const grouped = new Map<string, EditGroupInput>()
-    for (const { edit } of failedEdits.values()) {
+    for (const failure of failedEdits.values()) {
+      const { edit } = failure
+      const operation = edit.operations?.[0]
+      const operations = failure === staleRetry && operation?.kind === 'set'
+        ? [{ ...operation, confirmStale: true }]
+        : edit.operations
       const key = editGroupKey(edit), prior = grouped.get(key)
-      grouped.set(key, { ...edit, ...(edit.operations ? { operations: [...prior?.operations ?? [], ...edit.operations] } : {}) })
+      grouped.set(key, { ...edit, ...(operations ? { operations: [...prior?.operations ?? [], ...operations] } : {}) })
     }
     const edits = [...grouped.values()]
     for (let index = 0; index < edits.length; index += 16) await enqueueEdit(edits.slice(index, index + 16), { expectedRev: latestRevRef.current })
-  }, [enqueueEdit, failedEdits, latestRevRef])
+  }, [enqueueEdit, failedEdits, latestRevRef, staleRetry])
 
   const adoptMutation = useMutation({
     mutationFn: async (
@@ -388,13 +424,20 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       if (rev <= 0) {
         throw new Error('当前没有已保存的待签批变更')
       }
-      return previewClinicalChangesetSign({
+      const preview = await previewClinicalChangesetSign({
         subjectKind,
         subjectId: safeSubjectId,
         expectedRev: rev,
         selectedGroupIds: input.selectedGroupIds,
         ...(input.expectedVersions === undefined ? {} : { expectedVersions: input.expectedVersions }),
       })
+      const view = await refreshChangeset()
+      const published = currentPreview(view)
+      if (!view || !matchesPreviewScope(view, preview) || view.patientId !== latest?.patientId
+        || published?.payloadDigest !== preview.payloadDigest || published.checkedAt !== preview.checkedAt) {
+        throw new ApiClientError(409, 'CHANGESET_PREVIEW_STALE', '预演快照已变化，请重新预演后再签批')
+      }
+      return preview
     },
   })
 
@@ -403,6 +446,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       input: Omit<SignClinicalChangesetInput, 'subjectKind' | 'subjectId'>,
     ) => {
       if (!active) throw new Error('当前病例不可签批')
+      const submitted = currentPreview(readCachedChangeset())
       await flushPendingEdits()
       const response = await signClinicalChangeset(
         {
@@ -411,7 +455,19 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           subjectId: safeSubjectId,
         },
         newIdempotencyKey(),
-      )
+      ).catch(async (error: unknown) => {
+        if (invalidatesPreview(error) && submitted?.payloadDigest === input.previewDigest
+          && submitted.rev === input.expectedRev && currentPreview(readCachedChangeset()) === submitted) {
+          // 阻止签批前发出的读取重新填回旧问题。等待取消时也可能收到另一窗口的新快照。
+          await queryClient.cancelQueries({ queryKey: changesetQueryKey, exact: true })
+          queryClient.setQueryData<ReadClinicalChangesetResponse>(changesetQueryKey, cached => {
+            const view = cached?.changeset
+            if (!cached || !view || view.lastPreview !== submitted) return undefined
+            return { ...cached, changeset: { ...view, lastPreview: null, lastPreviewRev: null, lastPreviewAt: null } }
+          })
+        }
+        throw error
+      })
       syncChangesetCache(response.data.changeset)
       return response.data
     },
@@ -497,6 +553,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
 
   return {
     changeset,
+    previewResult: currentPreview(changeset),
     changesetQuery,
     approvalScope: JSON.stringify([patientId, subjectKind, subjectId]),
     pendingActionProposals,
@@ -504,6 +561,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     refreshChangeset,
     registerBeforeSignFlush,
     readCachedChangeset,
+    staleRetry: staleRetry?.edit.operations?.[0],
     retryFailedEdits,
     hasPendingEditFailure: retainFailedEdits && failedEdits.size > 0,
     pendingEditError: retainFailedEdits ? failedEdits.values().next().value?.error : null,
@@ -512,6 +570,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     editMutation,
     adoptMutation,
     dismissMutation,
+    dismissDraft: (groupId: string, draftId: string) => dismissMutation.mutate({ mode: 'entries', groupId, draftIds: [draftId] }),
     previewSignMutation,
     signMutation,
     recoverMutation,

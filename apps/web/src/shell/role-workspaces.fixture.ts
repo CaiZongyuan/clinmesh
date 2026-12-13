@@ -662,6 +662,7 @@ export function createMockChangesetRouter(options: {
           unadoptedAgentDraftCount: 0,
         })),
       }
+      bySubject.set(input.subjectId, { ...current, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt })
       return Response.json(preview)
     }
     if (url.pathname === '/api/his/v1/clinical-changesets/actions/sign' && init?.method === 'POST') {

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, proposeClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
-import { reviewInpatientChangeset, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../../server/src/modules/diagnostics/ports.ts'
+import { issueClinicalAssistGrant, reviewInpatientChangeset, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
@@ -39,56 +40,6 @@ async function startSingleTrackServer(webRoot: string) {
   })
 }
 
-async function issueOutpatientAssistGrant(
-  server: Awaited<ReturnType<typeof startBrowserServer>>,
-): Promise<string> {
-  const adminSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: server.origin },
-    body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: server.password }),
-  })
-  expect(adminSignIn.status).toBe(200)
-  const adminCookie = adminSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
-  expect(adminCookie).not.toBe('')
-
-  const doctorSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: server.origin },
-    body: JSON.stringify({ email: 'doctor@demo.clinmesh.local', password: server.password }),
-  })
-  expect(doctorSignIn.status).toBe(200)
-  const doctorCookie = doctorSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
-  const doctorContextRes = await server.runtime.app.request('/api/auth/context', {
-    headers: { cookie: doctorCookie },
-  })
-  expect(doctorContextRes.status).toBe(200)
-  const doctorContext = await doctorContextRes.json() as {
-    actor: { practitionerRoleId: string }
-  }
-  const adminHeaders = new Headers({
-    cookie: adminCookie,
-    origin: server.origin,
-    'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
-  })
-  const client = await server.runtime.identity.createAgentClient(
-    adminHeaders,
-    { name: `e2e-outpatient-agent-${randomUUID().slice(0, 8)}` },
-    randomUUID(),
-  )
-  const grant = await server.runtime.identity.createAgentGrant(
-    adminHeaders,
-    {
-      agentClientId: client.agentClientId,
-      operationIds: ['clinical-changeset.propose', 'clinical-changeset.read'],
-      practitionerRoleId: doctorContext.actor.practitionerRoleId,
-      purpose: 'assist',
-      ttlSeconds: 3_600,
-    },
-    randomUUID(),
-  )
-  return grant.token
-}
-
 const test = base.extend<{
   singleTrackServer: Awaited<ReturnType<typeof startBrowserServer>>
   outpatientCase: Awaited<ReturnType<typeof startConsultationCase>>
@@ -124,6 +75,42 @@ async function openStartedOutpatientCase(
   await expectConsultationStarted(page)
   await closeQueue(page)
 }
+
+test('W3-23 门诊预填遇新报告后保留修改，医生核对并追加才采纳', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const token = await issueClinicalAssistGrant(server)
+  const proposal = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
+    headers: { origin: server.origin, authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+    data: { input: { subjectKind: 'outpatient', subjectId, expectedRev: 0, turnId: 'turn-932',
+      proposals: [{ groupKind: 'clinical-note', entries: [{
+        draftId: 'hpi-932', fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '合成病史补充',
+      }] }] } },
+  })
+  expect(proposal.status(), await proposal.text()).toBe(200)
+  await openWorkspaceTab(page, '病历记录')
+  const history = page.getByLabel('现病史', { exact: true })
+  await expect(history).toHaveValue('合成病史补充')
+  const cookie = (await page.context().cookies(server.origin)).map(item => `${item.name}=${item.value}`).join('; ')
+  const { runtime } = server
+  const context = await runtime.identity.resolveActorContext(new Headers({ cookie }), 'clinical-changeset.read')
+  runtime.commands.runInTransaction(() => runtime.commands.inTransactionHooks.publish(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+    context, caseId: subjectId, kind: 'laboratory', reportReference: 'DiagnosticReport/synthetic-932',
+  }, { transaction: { enqueue: () => undefined, fhir: runtime.fhir, onCommit: () => undefined, publishHook: () => undefined } }))
+  const edit = () => page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
+  const rejected = edit()
+  await history.fill('医生核对意见')
+  expect((await rejected).status()).toBe(409)
+  expect(await (await rejected).json()).toMatchObject({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED' } })
+  await expect(history).toHaveValue('医生核对意见')
+  await page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness').click()
+  const saved = edit()
+  await page.getByRole('button', { name: '核对并追加', exact: true }).click()
+  const result = editClinicalChangesetResponseSchema.parse(await (await saved).json()).data
+  expect(result.adoptedEntries).toMatchObject([{ draftId: 'hpi-932', mode: 'direct-edit', staleConfirmed: true }])
+  expect(result.changeset.groups[0]?.payload.presentIllness).toBe('医生核对意见\n合成病史补充')
+  await expect(history).toHaveValue('医生核对意见\n合成病史补充')
+})
 
 test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及原签批历史', async ({ page, singleTrackServer: server, outpatientCase }) => {
   await openStartedOutpatientCase(page, server.origin, server.password)
@@ -306,7 +293,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   )
   const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
   const labItem = catalog.laboratory[0]!
-  const agentToken = await issueOutpatientAssistGrant(server)
+  const agentToken = await issueClinicalAssistGrant(server)
 
   expect((await subscribed).request().headers()['x-clinmesh-practitioner-role']).toBe('practitioner-role-outpatient-doctor')
   const waitForDraftRead = (minimumRev: number) => page.waitForResponse(async response => {
@@ -616,6 +603,54 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   expect(detail.examinationRequests?.requests[0]?.service.name).toBe('常规十二导联心电图')
 })
 
+test('W3-24 直接修改当前预填后独立手写，另一位提出者的建议仍可单独丢弃', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const endpoint = `${server.origin}/api/his/v1/clinical-changesets/actions`
+  const propose = async (expectedRev: number, draftId: string, value: string) => {
+    const token = await issueClinicalAssistGrant(server)
+    const response = await page.request.post(`${endpoint}/propose`, {
+      headers: { origin: server.origin, 'idempotency-key': randomUUID(), authorization: `Bearer ${token}` },
+      data: { input: { subjectKind: 'outpatient', subjectId, expectedRev, turnId: draftId,
+        proposals: [{ groupKind: 'clinical-note', entries: [{ draftId, fieldPath: 'clinicalNote.presentIllness', operation: 'set', value }] }],
+      } },
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    return proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  }
+  const first = await propose(0, 'history-one', '第一份合成病史')
+  const second = await propose(first.rev, 'history-two', '第二份合成病史')
+  const { groupId, agentDrafts } = second.groups[0]!
+  expect(new Set(agentDrafts.map(draft => draft.proposedByActorId)).size).toBe(2)
+  await page.reload()
+  await openWorkspaceTab(page, '病历记录')
+  const history = page.getByLabel('现病史', { exact: true })
+  await expect(history).toHaveValue('第二份合成病史')
+  const edit = async (value: string) => {
+    const saved = page.waitForResponse(response => response.url() === `${endpoint}/edit` && response.request().method() === 'POST')
+    await history.fill(value)
+    await history.blur()
+    return editClinicalChangesetResponseSchema.parse(await (await saved).json()).data
+  }
+  const direct = await edit('第二份合成病史，医生核对')
+  expect(direct.adoptedEntries).toMatchObject([{ groupId, draftId: 'history-two', proposedByActorId: agentDrafts[1]!.proposedByActorId }])
+  const suggestion = page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')
+  await expect(suggestion).toBeVisible()
+  const manual = await edit('医生独立手写病史')
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]!.agentDrafts).toEqual([agentDrafts[0]])
+  await suggestion.click()
+  const compare = page.getByTestId('draft-suggestion-compare-clinicalNote.presentIllness')
+  await expect(compare).toContainText('第一份合成病史')
+  const dismissed = page.waitForResponse(response => response.url() === `${endpoint}/dismiss` && response.request().method() === 'POST')
+  await compare.getByRole('button', { name: '忽略', exact: true }).click()
+  const response = await dismissed
+  expect(response.status()).toBe(200)
+  expect(response.request().postDataJSON()).toMatchObject({ input: { groupId, mode: 'entries', draftIds: ['history-one'] } })
+  await expect(suggestion).toHaveCount(0)
+  await expect(history).toHaveValue('医生独立手写病史')
+})
+
 test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可继续采纳修订', async ({ page, singleTrackServer: server, outpatientCase }) => {
   await openStartedOutpatientCase(page, server.origin, server.password)
   const subjectId = outpatientCase.outpatientCaseId
@@ -639,7 +674,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   })
   expect(edit.status(), await edit.text()).toBe(200)
   const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
-  const token = await issueOutpatientAssistGrant(server)
+  const token = await issueClinicalAssistGrant(server)
   const proposal = await page.request.post(`${baseUrl}/clinical-changesets/actions/propose`, {
     headers: { origin: server.origin, 'idempotency-key': randomUUID(), authorization: `Bearer ${token}` },
     data: { input: {

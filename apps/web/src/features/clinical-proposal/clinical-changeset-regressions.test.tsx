@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { previewClinicalChangesetSignResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { Button } from '@clinmesh/ui/components/button'
@@ -39,6 +40,98 @@ function setup(conflictCode = 'CHANGESET_REV_CONFLICT') {
   })
   return { ...hook, router, writes, setFailure: (value: boolean) => { fail = value } }
 }
+
+it.each(['CHANGESET_PREVIEW_STALE', 'EXPECTED_VERSION_CONFLICT', 'CHANGESET_REV_CONFLICT', 'PRESCRIPTION_ALLERGY_CONFLICT'])(
+  '签批拒绝后重取失败也清除失效问题 %s', async code => {
+    const state = setup()
+    await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+    const original = state.router.getChangeset('case-conflict')!
+    const selectedGroupIds = [original.groups[0]!.groupId]
+    const preview = await state.result.current.previewSignMutation.mutateAsync({ selectedGroupIds })
+    preview.groups[0]!.issues.push({
+      severity: 'warning', code: 'RENAL_CREATININE_MISSING', message: '需评估', overridable: true, source: 'cds',
+    })
+    state.router.setChangeset('case-conflict', { ...original, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt })
+    await act(async () => { await state.result.current.changesetQuery.refetch() })
+    await waitFor(() => expect(state.result.current.previewResult).toEqual(preview))
+    const send = globalThis.fetch
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const url = String(args[0])
+      if (url.endsWith('/actions/sign')) {
+        const details = code === 'PRESCRIPTION_ALLERGY_CONFLICT' ? { groupId: selectedGroupIds[0], overridable: false } : undefined
+        return Response.json({ error: { code, message: '签批被拒绝', details } }, { status: 409 })
+      }
+      if (url.includes('/clinical-changesets?')) return new Response(null, { status: 503 })
+      return send(...args)
+    })
+    await act(async () => {
+      await expect(state.result.current.signMutation.mutateAsync({
+        expectedRev: preview.rev, selectedGroupIds, previewDigest: preview.payloadDigest,
+      })).rejects.toMatchObject({ code })
+    })
+    await waitFor(() => expect(state.result.current.changesetQuery.isError).toBe(true))
+    expect(state.result.current.previewResult).toBeNull()
+    expect(state.result.current.changeset).toEqual({ ...original, lastPreview: null, lastPreviewRev: null, lastPreviewAt: null })
+  },
+)
+
+it('旧签批被拒且重取失败时保留另一窗口同摘要的新快照', async () => {
+  const state = setup('CHANGESET_PREVIEW_STALE')
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const original = state.router.getChangeset('case-conflict')!
+  const selectedGroupIds = [original.groups[0]!.groupId]
+  const preview = await state.result.current.previewSignMutation.mutateAsync({ selectedGroupIds })
+  const other = { ...preview, checkedAt: '2030-01-01T00:00:00Z' }
+  state.router.setChangeset('case-conflict', { ...original, lastPreview: other, lastPreviewRev: preview.rev, lastPreviewAt: other.checkedAt })
+  state.setFailure(true)
+  const send = globalThis.fetch
+  let rejected = false
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    const url = String(args[0])
+    if (url.endsWith('/actions/sign')) {
+      await state.result.current.changesetQuery.refetch()
+      rejected = true
+    }
+    if (rejected && url.includes('/clinical-changesets?')) return new Response(null, { status: 503 })
+    return send(...args)
+  })
+  await act(async () => {
+    await expect(state.result.current.signMutation.mutateAsync({
+      expectedRev: preview.rev, selectedGroupIds, previewDigest: preview.payloadDigest,
+    })).rejects.toMatchObject({ code: 'CHANGESET_PREVIEW_STALE' })
+  })
+  await waitFor(() => expect(state.result.current.changesetQuery.isError).toBe(true))
+  expect(state.result.current.previewResult).toEqual(other)
+})
+
+it.each(['payloadDigest', 'checkedAt'])('迟到的预演响应不能覆盖另一窗口同修订的新预演 %s', async field => {
+  const state = setup()
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const original = state.router.getChangeset('case-conflict')!
+  let notify!: (response: Response) => void
+  let release!: () => void
+  const arrived = new Promise<Response>(resolve => { notify = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  const send = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    const response = await send(...args)
+    if (String(args[0]).endsWith('/preview-sign')) {
+      notify(response.clone())
+      await held
+    }
+    return response
+  })
+  const pending = state.result.current.previewSignMutation.mutateAsync({ selectedGroupIds: [original.groups[0]!.groupId] })
+  const first = previewClinicalChangesetSignResponseSchema.parse(await (await arrived).json())
+  const other = { ...first, [field]: field === 'payloadDigest' ? 'f'.repeat(64) : '2030-01-01T00:00:00Z' }
+  state.router.setChangeset('case-conflict', { ...original, lastPreview: other, lastPreviewRev: original.rev, lastPreviewAt: other.checkedAt })
+  await act(async () => {
+    await state.result.current.changesetQuery.refetch()
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'CHANGESET_PREVIEW_STALE' })
+  })
+  await waitFor(() => expect(state.result.current.previewResult).toEqual(other))
+})
 
 it.each([
   ['edit', 'CHANGESET_REV_CONFLICT'], ['adopt', 'CHANGESET_REV_CONFLICT'], ['dismiss', 'CHANGESET_REV_CONFLICT'],

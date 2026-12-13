@@ -1,4 +1,5 @@
-import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { issueClinicalAssistGrant, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { expectInpatientBedCleared } from './inpatient-clearance.fixture.ts'
 import { openInpatientDisclosure, selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
@@ -9,7 +10,7 @@ import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/con
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientSettlementResponseSchema, inpatientSettlementPreviewSchema, inpatientPaymentsSchema, inpatientPaymentResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 
-async function setup(page: Page, app: { origin: string; password: string }, withCharge = false) {
+async function prepareDischarge(page: Page, app: { origin: string; password: string }, withCharge = false) {
   let first = true, activeRole = ''
   const login = async (name: string) => {
     if (!first) { await page.getByRole('button', { name: '用户菜单' }).click(); await page.getByRole('menuitem', { name: '退出登录' }).click() }
@@ -47,6 +48,46 @@ async function setup(page: Page, app: { origin: string; password: string }, with
     await page.getByRole('button', { name: /合成出院患者/ }).click()
   }
   await login('inpatient-doctor')
+  return { path, login, select, request, subjectId: admission.id }
+}
+
+test('W3-23 住院独立手写保留新鲜建议，追加只采纳所选建议一次', async ({ page, browserApp }) => {
+  const { select, subjectId, request } = await prepareDischarge(page, browserApp)
+  const fieldPath = 'inpatientDischarge.reason'
+  const initial = await request('/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'inpatient', subjectId, expectedRev: 0,
+    edits: [{ groupKind: 'inpatient-discharge', operations: [{ kind: 'set', fieldPath, value: '原说明' }] }] })
+  const expectedRev = editClinicalChangesetResponseSchema.parse(await initial.json()).data.changeset.rev
+  const token = await issueClinicalAssistGrant(browserApp, 'inpatient-doctor')
+  const proposal = await page.request.post(`${browserApp.origin}/api/his/v1/clinical-changesets/actions/propose`, {
+    headers: { origin: browserApp.origin, authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+    data: { input: { subjectKind: 'inpatient', subjectId, expectedRev, turnId: 'ip-turn-932',
+      proposals: [{ groupKind: 'inpatient-discharge', entries: [{
+        draftId: 'ip-932', fieldPath, operation: 'set', value: '合成出院补充',
+      }] }] } },
+  })
+  expect(proposal.status(), await proposal.text()).toBe(200)
+  await select()
+  await selectInpatientStage(page, '出院')
+  const note = page.getByLabel('出院处理说明', { exact: true })
+  await expect(note).toHaveValue('原说明')
+  const edit = () => page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
+  const manual = edit()
+  await note.fill('医生独立手写')
+  await note.blur()
+  const written = editClinicalChangesetResponseSchema.parse(await (await manual).json()).data
+  expect(written.adoptedEntries).toEqual([])
+  expect(written.changeset.groups[0]?.agentDrafts).toMatchObject([{ draftId: 'ip-932' }])
+  await page.getByTestId('draft-suggestion-trigger-inpatientDischarge.reason').click()
+  const appended = edit()
+  await page.getByRole('button', { name: '追加', exact: true }).click()
+  const saved = editClinicalChangesetResponseSchema.parse(await (await appended).json()).data
+  expect(saved.adoptedEntries).toMatchObject([{ draftId: 'ip-932', mode: 'direct-edit', staleConfirmed: false }])
+  expect(saved.changeset.groups[0]?.payload.reason).toBe('医生独立手写\n合成出院补充')
+  await expect(note).toHaveValue('医生独立手写\n合成出院补充')
+})
+
+async function setup(page: Page, app: { origin: string; password: string }, withCharge = false) {
+  const { path, login, select, request } = await prepareDischarge(page, app, withCharge)
   await select()
   await selectInpatientStage(page, "出院")
   await page.getByLabel('出院处理说明', { exact: true }).fill('治疗完成')

@@ -1,6 +1,7 @@
 import { useSignItemName } from './use-sign-item-name.ts'
-import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
+import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
+import { ClosureActions } from './closure-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
@@ -88,6 +89,12 @@ function clearConsumedLaunchCaseParams(): void {
 
 export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
   const actor = props.session.actor
+  const outpatient = useModuleEnabled('outpatient', props.session)
+  const longitudinal = useModuleEnabled('longitudinal-care', props.session)
+  if (!outpatient && longitudinal) return <section className="p-4">
+    <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
+    <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
+  </section>
   const launchCaseId = readLaunchCaseIdFromUrl(actor.practitionerRoleId)
   return (
     <DoctorWorkspaceScope
@@ -310,10 +317,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
     canCorrectReports,
   } = model
   const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
-  const [activeSignPreview, setActiveSignPreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
-  useEffect(() => {
-    setActiveSignPreview(null)
-  }, [activeCaseId])
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -358,7 +361,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
       }
     },
   })
-  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN', catalog.isError)
+  const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN', catalog.isError)
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -406,7 +409,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
   return (
     <OutpatientChangesetProvider value={{
       controller: changesetController,
-      previewResult: activeSignPreview,
+      previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
       currentActorId: session.actor.actorId,
     }}><DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
@@ -441,7 +444,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               scrollAndFlashProposalElement(recoveryEl ?? null)
             }}
             onNavigateToSection={section => setActiveCaseSection(section)}
-            onPreviewResultChange={setActiveSignPreview}
             onPreviewSign={selectedGroupIds => changesetController.previewSignMutation.mutateAsync({
               selectedGroupIds: [...selectedGroupIds],
             })}
@@ -545,8 +547,11 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
-              patientActions={!canWrite ? null : <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
-                patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}
+              patientActions={!canWrite ? null : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
+                requests={[...detail.data.laboratoryRequests?.requests ?? [], ...detail.data.examinationRequests?.requests ?? [],
+                  ...detail.data.imagingRequests?.requests ?? [], ...detail.data.pathologyRequests?.requests ?? []]} />
+                <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
+                  patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} /></>}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}
               recommendationScope={pageScope}

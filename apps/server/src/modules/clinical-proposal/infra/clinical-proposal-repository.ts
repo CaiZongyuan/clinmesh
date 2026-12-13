@@ -809,6 +809,16 @@ export class ClinicalProposalRepository {
     return updatedEntries
   }
 
+  clearMatchingPreview(scope: ClinicalProposalScope, original: ClinicalChangesetRow): void {
+    // 重演期间可能已有另一窗口发布，连同检查时间一起比较原快照。
+    this.#database.driver.prepare(`
+      UPDATE clinical_changeset
+      SET last_preview_rev = NULL, last_preview_json = NULL, last_preview_at = NULL
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND rev = ? AND last_preview_rev = rev AND last_preview_json = ?
+    `).run(scope.workspaceId, scope.epoch, original.changeset_id, original.rev, original.last_preview_json)
+  }
+
   saveLastPreview(
     scope: ClinicalProposalScope,
     input: {

@@ -1682,6 +1682,37 @@ export class OutpatientLaboratoryService {
     })
   }
 
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>
+  }) {
+    this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+    this.#outpatientHost.assertExpectedVersions(
+      input.expectedVersions,
+      [`DiagnosticReport/${input.diagnosticReportId}`],
+    )
+    const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+    if (request === undefined) {
+      throw createDiagnosticsWorkflowError(
+        this.#contextPort,
+        'WORKFLOW_CONFLICT',
+        'The laboratory request was not found',
+      )
+    }
+    return this.#requests.acknowledge(
+      laboratoryRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
+        diagnosticReportId: input.diagnosticReportId,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#contextPort.virtualTime(input.context),
+      },
+    )
+  }
+
   acknowledgeLaboratoryReport(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -1739,31 +1770,7 @@ export class OutpatientLaboratoryService {
       },
       operation: 'laboratory-report.acknowledge',
     }, (transaction) => {
-      this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-      this.#outpatientHost.assertExpectedVersions(
-        input.expectedVersions,
-        [`DiagnosticReport/${input.diagnosticReportId}`],
-      )
-      const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-      if (request === undefined) {
-        throw createDiagnosticsWorkflowError(
-          this.#contextPort,
-          'WORKFLOW_CONFLICT',
-          'The laboratory request was not found',
-        )
-      }
-      const acknowledgement = this.#requests.acknowledge(
-        laboratoryRequestPolicy,
-        transaction,
-        input.context,
-        request,
-        {
-          assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          now: this.#contextPort.virtualTime(input.context),
-        },
-      )
+      const acknowledgement = this.applyAcknowledgement(transaction, input)
       return {
         data: {
           acknowledgementId: acknowledgement.acknowledgementId,
@@ -2777,6 +2784,10 @@ export class OutpatientLaboratoryService {
     const facts = laboratoryResultsFactSchema.parse(JSON.parse(hiddenFactJson))
     if (catalogItemId === 'lab-cbc' || catalogItemId === 'lab-crp') return facts[catalogItemId]
     return undefined
+  }
+
+  readReviewReport(context: ActorContext, requestId: string, reportId: string, serviceRequestId: string) {
+    return this.#laboratoryReportVersions(context, requestId, reportId, serviceRequestId).at(-1)
   }
 
   #laboratoryReportVersions(

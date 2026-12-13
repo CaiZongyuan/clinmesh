@@ -52,7 +52,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, init })
     const intercepted = await options.onRequest?.(path, init)
-    if (intercepted) return intercepted
+    if (intercepted && !path.endsWith('/clinical-changesets/actions/preview-sign')) return intercepted
     if (path === '/api/auth/context') return Response.json(session)
     if (path === '/api/auth/sign-out') return Response.json({})
     if (path.includes('/clinical-changesets?')) return Response.json({ subjectKind: 'inpatient', subjectId: admission.id, changeset })
@@ -65,7 +65,11 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
     if (path.endsWith('/clinical-changesets/actions/preview-sign')) {
       const { input } = previewClinicalChangesetSignRequestSchema.parse(JSON.parse(String(init?.body)))
       if (!changeset) throw new Error('Missing changeset')
-      return Response.json(singleTrackPreview(changeset, [], input.selectedGroupIds))
+      if (intercepted && !intercepted.ok) return intercepted
+      const preview = intercepted ? previewClinicalChangesetSignResponseSchema.parse(await intercepted.json())
+        : singleTrackPreview(changeset, [], input.selectedGroupIds)
+      changeset = { ...changeset, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt }
+      return Response.json(preview)
     }
     if (path.endsWith('/clinical-changesets/actions/sign')) {
       const { input } = signClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))
@@ -83,14 +87,16 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
       let groups = [...changeset?.groups ?? []]
       for (const edit of input.edits) {
         const prior = groups.find(group => group.groupId === edit.groupId), payload = { ...prior?.payload }
+        let agentDrafts = prior?.agentDrafts ?? []
         for (const op of edit.operations ?? []) {
+          if (op.kind === 'set' && op.adoptedFromDraftId) agentDrafts = agentDrafts.filter(draft => draft.draftId !== op.adoptedFromDraftId)
           if (op.kind === 'set') payload[op.fieldPath.split('.')[1]!] = op.value
           if (op.kind === 'clear') delete payload[op.fieldPath.split('.')[1]!]
         }
         if (edit.groupKind !== 'inpatient-order' && edit.groupKind !== 'inpatient-discharge') throw new Error(`Unexpected inpatient group ${edit.groupKind}`)
         const validation = validateChangesetGroupPayload(edit.groupKind, payload, { orderAction: edit.orderAction, investigationKind: edit.investigationKind })
         if (!validation.success) return Response.json({ error: { code: 'CHANGESET_INVALID_FIELD_PATH', message: `医生编辑后的组载荷不符合 schema：${validation.issues.join('；')}` } }, { status: 400 })
-        groups = [...groups.filter(group => group.groupId !== edit.groupId), { returnSource: edit.returnSource ?? prior?.returnSource, groupId: edit.groupId ?? crypto.randomUUID(), groupKind: edit.groupKind, orderAction: edit.orderAction ?? null, investigationKind: null, stepNo: edit.groupKind === 'inpatient-discharge' ? 6 : 5, createdSeq: prior?.createdSeq ?? groups.length + 1, status: edit.action === 'discard-group' ? 'discarded' : 'draft', payload, lockedFieldPaths: [...prior?.lockedFieldPaths ?? [], ...edit.operations?.map(op => op.fieldPath) ?? []], agentDrafts: prior?.agentDrafts ?? [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }]
+        groups = [...groups.filter(group => group.groupId !== edit.groupId), { returnSource: edit.returnSource ?? prior?.returnSource, groupId: edit.groupId ?? crypto.randomUUID(), groupKind: edit.groupKind, orderAction: edit.orderAction ?? null, investigationKind: null, stepNo: edit.groupKind === 'inpatient-discharge' ? 6 : 5, createdSeq: prior?.createdSeq ?? groups.length + 1, status: edit.action === 'discard-group' ? 'discarded' : 'draft', payload, lockedFieldPaths: [...prior?.lockedFieldPaths ?? [], ...edit.operations?.map(op => op.fieldPath) ?? []], agentDrafts, executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }]
       }
       changeset = clinicalChangesetViewSchema.parse({ changesetId: 'changeset-1', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: (changeset?.rev ?? 0) + 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, createdAt: now, updatedAt: now, closedAt: null, groups })
       return Response.json({ auditId: 'audit-1', requestId: 'request-1', effects: [], warnings: [], data: { changeset, importedLegacyGroupKinds: [], adoptedEntries: [] } })

@@ -31,20 +31,23 @@ interface ReaderProps { context: OutpatientInvestigationActionContext; detail: D
 export function OutpatientReportReader(props: ReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
-function ReportPreview({ record, locale, onReady }: { record: ReportRecord; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
+export function ReportPreview({ record, locale, onReady }: {
+  record: { title: string; request: Pick<ReportRecord['request'], 'report'> }; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const report = record.request.report
   const studyId = imagingViewerEnabled && report && 'studyId' in report ? report.studyId : undefined
   const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', studyId ?? 'none'], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
+  const generation = useRef(0)
   const shown = useRef(false)
+  const frameGeneration = generation.current
   useEffect(() => {
     if (report && ('results' in report || studyId === undefined)) onReady(true)
-    else if (study.isError || study.data?.available !== true) { shown.current = false; onReady(false) }
+    else if (study.isError || study.data?.available !== true) { generation.current++; shown.current = false; onReady(false) }
     else if (shown.current) onReady(true)
   }, [report, studyId, study.isError, study.data?.available, onReady])
-  const frameShown = useCallback(() => { shown.current = true; onReady(study.data?.available === true && !study.isError) }, [onReady, study.data?.available, study.isError])
+  const frameShown = useCallback(() => { if (frameGeneration !== generation.current) return; shown.current = true; onReady(study.data?.available === true && !study.isError) }, [frameGeneration, onReady, study.data?.available, study.isError])
   if (!report) return null
   return <article aria-label={locale === 'zh-CN' ? '当前报告全文' : 'Current full report'} className="min-w-0 space-y-3">
     <h3 className="font-semibold">{record.title}</h3>

@@ -1,3 +1,4 @@
+import type { LaboratoryReport, ImagingReport, PathologyReport, ExaminationReport } from '@clinmesh/contracts/his'
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type {
@@ -542,6 +543,10 @@ export interface DiagnosticsPort {
 
   // Shared clinical request kernel helpers
   supersededReportId(context: ActorContext, reportId: string): string | undefined
+  readReviewReport(context: ActorContext, reportId: string, version: number):
+    LaboratoryReport | ImagingReport | PathologyReport | ExaminationReport | undefined
+  prepareReportAcknowledgement(context: ActorContext, reportId: string, version: number):
+    Promise<((transaction: CommandTransaction) => CommandEffect[]) | undefined>
   isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
   pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
@@ -1274,7 +1279,7 @@ export interface DiagnosticsScopeLookupPort {
   findRequestScopeByServiceRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     serviceRequestId: string,
-  ): { readonly caseId: string } | undefined
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined
   findRequestScopeByRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     requestId: string,

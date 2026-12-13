@@ -798,7 +798,7 @@ function LaboratoryRequestEditor({
       }}
       onDiscardAllAdopted={() => { void discardAllLab() }}
       onDismissDraft={(draftId) => {
-        controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
+        if (labGroup) controller?.dismissDraft(labGroup.groupId, draftId)
       }}
       onRemoveAdoptedRow={(rowId) => { void removeLabRow(rowId) }}
       onUndoTurn={(turnId) => {

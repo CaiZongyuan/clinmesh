@@ -281,6 +281,9 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
             issues: [{ severity: red ? 'hard-block' : 'warning', code: red ? 'MEDICATION_ALLERGY_CONFLICT' : 'RENAL_CREATININE_MISSING', message: red ? '合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。' : '尚未检出近期血肌酐记录，请核对肾功能依据。', overridable: !red, source: 'cds' }],
           }],
         }
+        router.setChangeset(changeset.subjectId, {
+          ...changeset, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt,
+        })
         return Response.json(preview)
       },
       onSign: () => signCalls.length === 1 ? Response.json({ error: { code: 'CLINICAL_QUALITY_ALERT', message: '执行时请再次核对肾功能依据', clinicalQuality: { ...sampleRedLineCheck, status: 'alert', redLines: [], alerts: [{ code: 'RENAL_CREATININE_MISSING', tier: 'alert', catalogItemId: sampleOutpatientMedication.id, message: '执行时请再次核对肾功能依据', evidence: [] }] } } }, { status: 409 }) : undefined,
@@ -370,14 +373,17 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
       summary = await screen.findByRole('alertdialog')
       expect(within(summary).getByText('尚未检出近期血肌酐检验结果，请核实肾功能。')).toBeDefined()
       expect(within(summary).getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+      expect(within(summary).getByLabelText('临床放行说明')).toHaveProperty('value', '')
+      expect(within(summary).getByLabelText('临床放行原因').textContent).toContain('临床综合判断')
       await user.click(within(summary).getByLabelText('临床放行原因'))
       await user.click(await screen.findByRole('option', { name: '结果待回并将随访复核' }))
       await user.type(within(summary).getByLabelText('临床放行说明'), '已同步开立急查肾功能电解质并监测尿量')
       await user.click(within(summary).getByRole('button', { name: '确认签批' }))
       await waitFor(() => expect(calls).toHaveLength(attempt + 1))
       if (attempt === 0) {
-        expect(await within(summary).findByText('请重新核对后签批')).toBeDefined()
-        await user.click(within(summary).getByRole('button', { name: '返回修改' }))
+        expect(await screen.findByText('请重新核对后签批')).toBeDefined()
+        expect(screen.queryByRole('alertdialog')).toBeNull()
+        expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
       }
     }
     expect(calls[0]!.key).toBeTruthy(); expect(calls[1]!.key).not.toBe(calls[0]!.key)
@@ -638,14 +644,17 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
       const summary = await screen.findByRole('alertdialog')
       for (const alert of sampleDischargeAlertCheck.alerts) expect(within(summary).getByText(alert.message)).toBeDefined()
       expect(within(summary).getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+      expect(within(summary).getByLabelText('临床放行说明')).toHaveProperty('value', '')
+      expect(within(summary).getByLabelText('临床放行原因').textContent).toContain('临床综合判断')
       await user.click(within(summary).getByLabelText('临床放行原因'))
       await user.click(await screen.findByRole('option', { name: '已记录特殊情况／禁忌评估' }))
       await user.type(within(summary).getByLabelText('临床放行说明'), '合并活动性上消化道出血，暂缓双抗与他汀')
       await user.click(within(summary).getByRole('button', { name: '确认签批' }))
       await waitFor(() => expect(calls).toHaveLength(attempt + 1))
       if (attempt === 0) {
-        expect(await within(summary).findByText('请重新核对出院说明')).toBeDefined()
-        await user.click(within(summary).getByRole('button', { name: '返回修改' }))
+        expect(await screen.findByText('请重新核对出院说明')).toBeDefined()
+        expect(screen.queryByRole('alertdialog')).toBeNull()
+        expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
       }
     }
     expect(calls[0]!.key).toBeTruthy(); expect(calls[1]!.key).not.toBe(calls[0]!.key)
