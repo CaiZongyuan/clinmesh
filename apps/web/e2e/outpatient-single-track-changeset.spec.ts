@@ -162,6 +162,26 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   }
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
   await returnPrescription(detail.medicationConclusion!.prescription!.id, detail.medicationConclusion!.prescription!.version)
+  const bell = page.getByRole('button', { name: '本人事项 1', exact: true })
+  const list = page.getByRole('region', { name: '本人事项', exact: true })
+  const returned = page.locator(`[data-returned-group-id="${original.groupId}"]`)
+  const myItems = '/api/his/v1/clinical-changesets/my-items'
+  const openItem = async (entry: import('@playwright/test').Locator) => {
+    const request = page.waitForResponse(response => response.url().includes(`${myItems}?key=`) && response.ok())
+    await entry.click()
+    const response = await request
+    expect(await response.json()).toMatchObject({ items: [{ target: { subjectId, groupId: original.groupId } }] })
+    await expect(returned).toBeVisible()
+    await expect(returned).toHaveAttribute('data-proposal-locate-flash', 'true')
+    return new URL(response.url()).search
+  }
+  await bell.click()
+  const keyQuery = await openItem(page.getByRole('dialog', { name: '本人事项' }).getByRole('button', { name: /处方退回/ }))
+  expect((await server.runtime.app.request(myItems + keyQuery, { headers: { cookie, 'x-clinmesh-practitioner-role': actor.practitionerRoleId! } })).status).toBe(403)
+  await openWorkspaceTab(page, '病历记录')
+  await openQueue(page)
+  expect(await openItem(list.getByRole('button', { name: /处方退回/ }))).toBe(keyQuery)
+  await closeQueue(page)
   const readCurrent = async () => readClinicalChangesetResponseSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subjectId}`)).json()).changeset!
   const independent = await post('/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'outpatient', subjectId, expectedRev: (await readCurrent()).rev,
     edits: [{ groupKind: 'prescription-sheet', operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'new-rx', value: { catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 6, courseDays: 3 } }] }] })
@@ -169,7 +189,6 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   const beforeConflict = await readCurrent()
   await page.reload()
   await openWorkspaceTab(page, '处方')
-  const returned = page.locator(`[data-returned-group-id="${original.groupId}"]`)
   await expect(returned).toContainText('药师请核对疗程与数量')
   await expect(returned).toContainText('药师审方')
   await returned.getByRole('button', { name: '修改后重签', exact: true }).click()
@@ -186,6 +205,11 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await page.reload()
   await openWorkspaceTab(page, '处方')
   await signInpatientChangeset(page, 1)
+  await expect(bell).toHaveCount(0)
+  await openQueue(page)
+  await expect(list).toHaveCount(0)
+  await closeQueue(page)
+  expect((await page.request.get(`${server.origin}${myItems}${keyQuery}`, { headers: await currentRoleHeader(page, server.origin) })).status()).toBe(404)
   const historyToggle = page.locator('[data-downstream-returns] summary')
   await expect(historyToggle).toContainText('退回历史 (1)')
   await expect(returned).toBeHidden()

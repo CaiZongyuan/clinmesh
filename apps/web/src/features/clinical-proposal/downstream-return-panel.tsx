@@ -89,7 +89,7 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   const renderGroup = (group: ClinicalChangesetGroupView) => {
     const draft = !readOnly && !group.returnResolution ? existingDraft(group) : undefined
     const linked = draft && isLinkedDraft(draft, group)
-    return <section key={`${group.groupId}:${group.downstreamStatusSeq}`} data-returned-group-id={group.groupId} data-returned-seq={group.downstreamStatusSeq} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
+    return <section tabIndex={-1} key={`${group.groupId}:${group.downstreamStatusSeq}`} data-returned-group-id={group.groupId} data-returned-seq={group.downstreamStatusSeq} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)}</span>
         <Badge variant={group.returnResolution || readOnly ? 'outline' : 'warning'}>{group.downstreamStatus === 'cancelled' ? (zh ? '下游已取消' : 'Cancelled downstream') : (zh ? '已退回' : 'Returned')}</Badge>

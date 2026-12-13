@@ -70,6 +70,8 @@
 
 ## 异常、冲突与恢复
 
+职工本人可运行 `clinmesh personal-item list` 查看当前岗位待办，助手不能代查。用 `clinmesh personal-item list --key <item-key>` 打开前会重新核对权限；若返回 404，刷新列表，不再使用旧键。详见[本人事项查询边界](../architecture/agent-integration.md)。
+
 遇到[下游退回或取消](../architecture/orders-and-pharmacy.md#下游退回与新组重签)，助手可提示来源和理由，只有医生本人能选择原组并建立重签关系。已有独立草稿时由医生查看、签批或丢弃，助手不自动关联；外部已受理但来源变化时由医生核对回执，不重复发送。
 
 - 委托会话失效后重新登录并核查已有草稿／提议，不通过换工具或页面点击绕过授权。

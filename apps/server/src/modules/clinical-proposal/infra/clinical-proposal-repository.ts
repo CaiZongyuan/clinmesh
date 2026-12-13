@@ -238,6 +238,22 @@ export class ClinicalProposalRepository {
       groupIds: groups.map(group => group.group_id) }
   }
 
+  pendingOutpatientReturns(scope: ClinicalProposalScope, caseIds: readonly string[]) {
+    return z.array(z.object({
+      subjectId: z.string(), patientId: z.string(), changesetId: z.string(), groupId: z.string(),
+      downstreamStatusSeq: z.number().int(), investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+    })).parse(this.#database.driver.prepare(`
+      SELECT c.subject_id AS subjectId, c.patient_id AS patientId, c.changeset_id AS changesetId,
+        g.group_id AS groupId, g.downstream_status_seq AS downstreamStatusSeq, g.investigation_kind AS investigationKind
+      FROM clinical_changeset c JOIN clinical_changeset_group g USING (workspace_id, epoch, changeset_id)
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.subject_kind = 'outpatient'
+        AND c.subject_id IN (SELECT value FROM json_each(?)) AND c.status IN ('open', 'attention-required')
+        AND g.status = 'committed' AND g.return_resolution IS NULL AND g.downstream_status IN ('returned', 'cancelled')
+        AND g.group_kind IN ('prescription-sheet', 'investigation-batch')
+      ORDER BY g.downstream_updated_at DESC, c.changeset_id, g.group_id
+    `).all(scope.workspaceId, scope.epoch, JSON.stringify(caseIds)))
+  }
+
   findOpenChangesetBySubject(
     scope: ClinicalProposalScope,
     subjectKind: ClinicalChangesetSubjectKind,
