@@ -303,6 +303,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       if (this.database.driver.inTransaction) {
         this.database.driver.exec('ROLLBACK')
       }
+      const pendingFailedAttempt = commandScopeOpen ? this.commands.takePendingFailedAttempt() : undefined
       if (commandScopeOpen) {
         commandScopeOpen = false
         this.commands.rollbackTransactionScope()
@@ -310,6 +311,9 @@ export class SqliteUnitOfWork implements UnitOfWork {
       if (tickScopeOpen) {
         tickScopeOpen = false
         virtualClock!.rollbackTransactionTickScope()
+      }
+      if (options?.auditFailedCommand === true && pendingFailedAttempt !== undefined) {
+        this.commands.persistFailedAttempt(pendingFailedAttempt)
       }
       throw error
     }

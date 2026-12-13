@@ -1161,7 +1161,7 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
         target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
       }
     })()
-    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0181_care-work-item.sql'])
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0179_previsit-intake.sql', '0181_care-work-item.sql'])
     target.transaction(() => {
       const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
       expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)

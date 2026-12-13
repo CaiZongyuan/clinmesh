@@ -77,13 +77,15 @@ it('人类挂号员签发诊前入口，回执不重发令牌，并发兑换只�
   const headers = commandHeaders(registrarCookie)
   const issue = () => runtime.app.request(issuePath, { method: 'POST', headers, body: JSON.stringify({ input }) })
   const response = await issue()
-  const { entryToken, ...receipt } = await issued(response)
+  const { entryToken, entryPath, ...receipt } = await issued(response)
+  expect(entryPath).toBe(`/p/previsit#${entryToken}`)
   const { data } = receipt
   expect(data.expiresAt).toBe('2026-08-24T16:00:00.000Z')
   const replay = await issue()
   expect(replay.status).toBe(200)
   const body = await replay.json()
   expect(body).not.toHaveProperty('entryToken')
+  expect(body).not.toHaveProperty('entryPath')
   expect(issueEntryResponseSchema.parse(body)).toEqual(receipt)
   const exchange = () => runtime.app.request(`${prefix}/exchange`, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }),

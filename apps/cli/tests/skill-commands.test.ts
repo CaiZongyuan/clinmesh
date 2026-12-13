@@ -1571,6 +1571,7 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
 
   for (const [skill, path, id] of [
     [doctorSkill, 'catalog order-set-templates list', 'catalog.order-set-templates.list'],
+    [doctorSkill, 'doctor case previsit get', 'outpatient.previsit.read'],
     [doctorSkill, 'doctor case clinical-scores get', 'doctor.case.clinical-scores.read'],
     [doctorSkill, 'doctor case clinical-fact-ledger get', 'doctor.case.clinical-fact-ledger.read'],
     [doctorSkill, 'doctor case clinical-fact-verification record', 'doctor.case.clinical-fact-verification.record'],
@@ -1594,6 +1595,15 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
   expect(getHisOperation('inpatient.risk-assessment.record').summary).toContain('INPATIENT_RISK_ASSESSMENT_CONFLICT')
   expect(inpatientSkill).toContain('INPATIENT_VITAL_SIGNS_CONFLICT')
   expect(inpatientSkill).toContain('INPATIENT_RISK_ASSESSMENT_CONFLICT')
+  expect(getHisOperation('outpatient.previsit.read')).toMatchObject({
+    cliPath: ['doctor', 'case', 'previsit', 'get'],
+    mode: 'query',
+    risk: 'read',
+    roles: ['outpatient-doctor'],
+    skill: 'clinmesh-doctor',
+  })
+  expect(doctorSkill).toContain('outpatient.previsit.read')
+  expect(doctorSkill).toContain('WORKFLOW_CONFLICT')
 
   const doctorJson = JSON.parse(doctorSkill.slice(doctorSkill.indexOf('`risk-assessment.json`')).match(/```json\n([^]*?)\n```/)![1]!)
   expect(getHisOperation('encounter.risk-assessment.record').input.safeParse(doctorJson).success).toBe(true)

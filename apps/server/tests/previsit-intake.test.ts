@@ -1,0 +1,386 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, type TestContext } from 'vitest'
+import { doctorQueueSchema } from '@clinmesh/contracts/his'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
+import { commandHeaders, createTriagedCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { backupDatabase, canonicalStateHash, expectedSchemaVersion, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
+
+async function setup(context: TestContext, options: { future?: boolean; gender?: 'male' | 'female'; earlierVisit?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'previsit-'))
+  const password = 'Synthetic-Intake-978!'
+  const origin = 'http://localhost'
+  const runtime = await createTestClinMeshRuntime({ databasePath: join(root, 'db.sqlite'), migrationMode: 'apply',
+    demoPassword: password, authBaseUrl: origin, trustedOrigins: [origin],
+    authSecret: 'synthetic-previsit-auth-secret-978', cursorSecret: 'synthetic-previsit-cursor-secret-978' })
+  context.onTestFinished(async () => { await runtime.close(); rmSync(root, { recursive: true, force: true }) })
+  let visit = await createTriagedCase(runtime, password, options.gender)
+  if (options.earlierVisit) {
+    const other = await createTriagedCase(runtime, password)
+    const queue = await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&pageSize=2', { headers: { cookie: visit.doctorCookie } })
+    const cases = doctorQueueSchema.parse(await queue.json()).items
+    expect(cases.map(item => item.caseId).sort()).toEqual([visit.caseId, other.caseId].sort())
+    if (cases[1]!.caseId === other.caseId) visit = other
+  }
+  if (options.future) {
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+    const department = { resourceType: 'Organization', id: 'department-general-medicine', active: true, name: '合成全科',
+      partOf: { reference: 'Organization/organization-clinmesh' } }
+    const original = runtime.fhir.tryRead(actor, 'Organization', department.id)
+    if (original) runtime.fhir.update(actor, { ...original, ...department }, original.meta?.versionId ?? '1')
+    else runtime.fhir.create(actor, department)
+    runtime.database.driver.prepare(`UPDATE registration SET visit_date='2026-08-25' WHERE registration_id=?`).run(visit.registration.registrationId)
+    const duty = await runtime.app.request('/api/his/v1/admin/duty-roster', { method: 'POST', headers: commandHeaders(admin),
+      body: JSON.stringify({ input: { practitionerRoleId: actor.practitionerRoleId, organizationId: 'department-general-medicine',
+        dutyKind: 'on-duty', startsAt: '2026-08-23T16:00:00.000Z', endsAt: '2026-08-24T16:00:00.000Z' } }) })
+    expect(duty.status, await duty.text()).toBe(200)
+  }
+  const issue = () => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+    method: 'POST', headers: commandHeaders(visit.registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+  })
+  const entry = issueEntryResponseSchema.parse(await (await issue()).json())
+  expect(entry.entryPath).toBe(`/p/previsit#${entry.entryToken}`)
+  const headers = { origin, 'content-type': 'application/json' }
+  const exchange = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST', headers,
+    body: JSON.stringify({ entryToken: entry.entryToken }) })
+  expect(exchange.headers.get('x-patient-page')).toBe(entry.data.sessionId)
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const request = (body?: unknown, page = entry.data.sessionId) => runtime.app.request('/api/patient-channel/previsit', {
+    headers: { ...headers, cookie, 'x-patient-page': page },
+    ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
+  })
+  async function answer(value: unknown) {
+    const view = intakeViewSchema.parse(await (await request()).json())
+    if (view.status !== 'active') throw new Error('未进入答题')
+    return request({ action: 'answer', cardId: view.card.id, version: view.card.version, revision: view.revision, value })
+  }
+  const startVisit = () => runtime.app.request(`/api/his/v1/encounters/${visit.registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${visit.registration.encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+    } }),
+  })
+  const read = (cookie = visit.doctorCookie) => runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/previsit`, { headers: { cookie } })
+  const facts = async () => {
+    const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-ledger`, { headers: { cookie: visit.doctorCookie } })
+    return clinicalFactLedgerSchema.parse(await response.json()).facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-previsit-intake')
+  }
+  return { runtime, visit, request, answer, startVisit, read, facts, issue }
+}
+
+it('未核对家属仅见当前挂号的首张卡，错页拒绝，身份不计轮次', async context => {
+  const { request } = await setup(context)
+  expect((await request(undefined, 'other')).status).toBe(403)
+  expect(await (await request()).json()).toEqual({ status: 'identity', revision: 0 })
+  const start = { action: 'start', revision: 0, respondent: 'family' }
+  const denied = await request(start, 'other')
+  expect(denied.status).toBe(403)
+  expect(await denied.json()).toMatchObject({ error: { code: 'PATIENT_CHANNEL_SCOPE_DENIED' } })
+  for (const field of ['workspaceId', 'epoch', 'patientId', 'scopeId', 'visitId', 'sessionId']) {
+    const response = await request({ ...start, [field]: 'other' })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: { code: 'PATIENT_CHANNEL_SCOPE_DENIED' } })
+  }
+  const first = await (await request(start)).json()
+  expect(first).toMatchObject({ status: 'active', revision: 1, rounds: 0, card: { kind: 'text', question: expect.stringContaining('患者') } })
+  expect(await (await request(start)).json()).toEqual(first)
+  expect((await request({ ...start, respondent: 'self' })).ok).toBe(false)
+})
+
+it('跨日红旗按当前科室值班投递本人事项，重放不重复，接诊消项', async context => {
+  const { runtime, visit, request, startVisit } = await setup(context, { future: true })
+  const items = async () => (await runtime.app.request('/api/his/v1/clinical-changesets/my-items', { headers: { cookie: visit.doctorCookie } })).json()
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  const answer = { action: 'answer', revision: 1, cardId: 'complaint', version: 1, value: '晕厥' }
+  for (const response of await Promise.all([request(answer), request(answer)])) expect(await response.json()).toEqual({ status: 'submitted', urgent: true })
+  expect(await items()).toEqual({ items: [expect.objectContaining({ kind: 'previsit-red-flag' })] })
+  expect((await startVisit()).status).toBe(200)
+  expect(await items()).toEqual({ items: [] })
+})
+
+it('持续胸痛立即停止追问，接诊后仅医生读到家属原话和待补问', async context => {
+  const { request, answer, startVisit, read, visit } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family' })
+  expect(await (await answer('持续胸痛半小时')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect((await read()).ok).toBe(false)
+  expect((await startVisit()).status).toBe(200)
+  expect((await read(visit.registrarCookie)).status).toBe(403)
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ respondent: 'family', flags: ['持续胸痛'],
+    summary: expect.stringContaining('持续胸痛半小时'), unresolved: expect.arrayContaining([expect.stringContaining('什么时候')]),
+    sources: [expect.objectContaining({ quote: '持续胸痛半小时' })] }] })
+  expect((await request()).ok).toBe(false)
+})
+
+it('家属按主诉填答，五次对话后静态整屏仅计一轮，互斥拒绝后可改正', async context => {
+  const { request, answer, startVisit, read, facts } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family' })
+  for (const [value, kind] of [['发热', 'time'], ['2026-08-23T12:30', 'single'], ['continuous', 'number'], [4, 'multiple'], [['cough'], 'history']] as const) {
+    expect(await (await answer(value)).json()).toMatchObject({ card: { kind, question: expect.stringContaining('患者') } })
+  }
+  const groups = { past: ['surgery'], medication: ['unchecked'], allergy: ['none'], family: ['unsure'], personal: ['smoking'] }
+  expect((await answer({ ...groups, allergy: ['drug', 'none'] })).ok).toBe(false)
+  expect(await (await answer(groups)).json()).toEqual({ status: 'submitted', urgent: false })
+  expect(await (await request()).json()).toEqual({ status: 'submitted', urgent: false })
+  expect((await startVisit()).status).toBe(200)
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ rounds: 6 }] })
+  const ledger = await facts()
+  expect(ledger.every(fact => !fact.eligibleForScoringAndRedLine && fact.value.respondent === 'family' && fact.institutionScope === 'local')).toBe(true)
+  expect(Object.fromEntries(ledger.map(fact => [fact.itemCode.code, fact.presence]))).toMatchObject({
+    'past-surgery': 'present', 'medication-regular': 'unknown', 'allergy-drug': 'absent', 'personal-alcohol': 'not-asked',
+  })
+})
+
+it('文本不详保留原话，提前提交后只示收到，未问项目不作否认', async context => {
+  const { request, answer, startVisit, facts } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family' })
+  expect((await answer('<script>code</script>')).status).toBe(400)
+  expect((await answer('javascript:alert(1)')).status).toBe(400)
+  expect((await answer({ component: 'input' })).status).toBe(400)
+  expect((await answer('记不清')).status).toBe(200)
+  expect(await (await request({ action: 'submit', revision: 2 })).json()).toEqual({ status: 'submitted', urgent: false })
+  expect((await startVisit()).status).toBe(200)
+  const ledger = await facts()
+  expect(ledger.find(item => item.itemCode.code === 'complaint')).toMatchObject({ presence: 'unknown', value: { rawText: '记不清' } })
+  expect(ledger.find(item => item.itemCode.code === 'allergy-drug')?.presence).toBe('not-asked')
+  expect(ledger.some(item => item.itemCode.code.startsWith('menstrual-'))).toBe(false)
+})
+
+it('适用的月经婚育史逐组校验，重签后旧页失效并保留已答出处', async context => {
+  const { request, answer, issue, startVisit, facts } = await setup(context, { gender: 'female' })
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['发热', 'unsure', 'hours', 2, ['none']]) expect((await answer(value)).status).toBe(200)
+  const groups = { past: ['none'], medication: ['none'], allergy: ['none'], family: ['none'], personal: ['none'] }
+  expect((await answer(groups)).status).toBe(400)
+  expect((await answer({ ...groups, menstrual: ['irregular'], obstetric: ['none'] })).status).toBe(200)
+  expect((await issue()).status).toBe(200)
+  expect((await request()).status).toBe(401)
+  expect((await startVisit()).status).toBe(200)
+  expect(Object.fromEntries((await facts()).map(fact => [fact.itemCode.code, fact.presence]))).toMatchObject({
+    'menstrual-irregular': 'present', 'obstetric-birth': 'absent',
+  })
+})
+
+it('红旗挂号在候诊队列分页之前置顶', async context => {
+  const { request, answer, runtime, visit } = await setup(context, { earlierVisit: true })
+  const first = async () => doctorQueueSchema.parse(await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&pageSize=1', {
+    headers: { cookie: visit.doctorCookie },
+  })).json()).items[0]!.caseId
+  expect(await first()).not.toBe(visit.caseId)
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  expect(await (await answer('呕血')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect(await first()).toBe(visit.caseId)
+})
+
+it('同句否认其他症状不掩盖进行性呼吸困难', async context => {
+  const { request, answer } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  expect(await (await answer('没有发烧但呼吸越来越困难')).json()).toEqual({ status: 'submitted', urgent: true })
+})
+
+it('持续胸痛跨轮结合主诉、部位、性质与持续时间触发红旗', async context => {
+  const first = await setup(context)
+  await first.request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['疼痛', 'unsure', '胸口', 'other']) {
+    expect(await (await first.answer(value)).json()).toMatchObject({ status: 'active' })
+  }
+  expect(await (await first.answer('continuous')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect((await first.startVisit()).status).toBe(200)
+  expect(await (await first.read()).json()).toMatchObject({ sessions: [{ flags: ['持续胸痛'] }] })
+
+  const second = await setup(context)
+  await second.request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['胸闷', 'unsure', '胸骨后', 'pressure']) {
+    expect(await (await second.answer(value)).json()).toMatchObject({ status: 'active' })
+  }
+  expect(await (await second.answer('continuous')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect((await second.startVisit()).status).toBe(200)
+  expect(await (await second.read()).json()).toMatchObject({ sessions: [{ flags: ['持续胸痛'] }] })
+
+  const third = await setup(context)
+  await third.request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['一直持续疼痛', 'unsure']) {
+    expect(await (await third.answer(value)).json()).toMatchObject({ status: 'active' })
+  }
+  expect(await (await third.answer('胸口')).json()).toEqual({ status: 'submitted', urgent: true })
+
+  const nonChest = await setup(context)
+  await nonChest.request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['疼痛', 'unsure', '额头', 'sharp', 'continuous']) {
+    expect(await (await nonChest.answer(value)).json()).toMatchObject({ status: 'active' })
+  }
+})
+
+it('并列症状明确否认不误触发红旗，转折后肯定准确触发', async context => {
+  const denied = await setup(context)
+  await denied.request({ action: 'start', revision: 0, respondent: 'self' })
+  expect(await (await denied.answer('发热，没有晕厥、呕血或黑便')).json()).toMatchObject({ status: 'active', card: { id: 'onset' } })
+
+  const contrast = await setup(context)
+  await contrast.request({ action: 'start', revision: 0, respondent: 'self' })
+  expect(await (await contrast.answer('没有晕厥、呕血或黑便，不过呼吸越来越困难')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect((await contrast.startVisit()).status).toBe(200)
+  expect(await (await contrast.read()).json()).toMatchObject({ sessions: [{ flags: ['进行性呼吸困难'] }] })
+
+  const chestContrast = await setup(context)
+  await chestContrast.request({ action: 'start', revision: 0, respondent: 'self' })
+  expect(await (await chestContrast.answer('否认晕厥、呕血或黑便，但有持续胸痛')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect((await chestContrast.startVisit()).status).toBe(200)
+  expect(await (await chestContrast.read()).json()).toMatchObject({ sessions: [{ flags: ['持续胸痛'] }] })
+})
+
+it('疼痛主诉补问部位性质，第八轮停止，两主体分别审计', async context => {
+  const { request, answer, startVisit, read, runtime } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  for (const value of ['头疼', 'unsure', '额头', 'sharp', 'brief', 3, ['none']]) expect((await answer(value)).status).toBe(200)
+  expect(await (await answer({ past: ['none'], medication: ['none'], allergy: ['none'], family: ['none'], personal: ['none'] })).json())
+    .toEqual({ status: 'submitted', urgent: false })
+  expect((await startVisit()).status).toBe(200)
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ rounds: 8 }] })
+  expect(runtime.database.driver.prepare(`SELECT operation,actor_id,count(*) AS total FROM audit_log WHERE operation IN
+    ('outpatient.previsit.answer','outpatient.previsit.record') GROUP BY operation,actor_id ORDER BY operation`).all()).toEqual([
+    { operation: 'outpatient.previsit.answer', actor_id: 'system:patient-channel', total: 9 },
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 9 },
+  ])
+})
+
+it('登记审计故障回滚原答、事实和轮次，恢复后业务哈希保留', async context => {
+  const { runtime, request, answer } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  const { database } = runtime
+  const before = canonicalStateHash(database)
+  database.driver.exec(`CREATE TEMP TRIGGER fail_previsit BEFORE INSERT ON audit_log
+    WHEN NEW.operation='outpatient.previsit.record' BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END`)
+  expect((await answer('黑便')).status).toBe(500)
+  expect(canonicalStateHash(database)).toBe(before)
+  database.driver.exec('DROP TRIGGER fail_previsit')
+  expect((await answer('黑便')).status).toBe(200)
+  expect(canonicalStateHash(database)).not.toBe(before)
+  const authorityDatabasePath = database.databasePath
+  const backupPath = authorityDatabasePath + '.backup'
+  const snapshot = await backupDatabase(database, backupPath)
+  expect(await restoreDatabase({ authorityDatabasePath, backupPath, destinationPath: authorityDatabasePath + '.restored',
+    busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })).toEqual(snapshot)
+})
+
+it('接诊与下一答竞争时已完成的原话始终保留，接诊后不再接受答案', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  await answer('胃部不适')
+  const next = { action: 'answer', cardId: 'onset', version: 1, revision: 2, value: 'unsure' }
+  const [visit, reply] = await Promise.all([startVisit(), request(next)])
+  expect(visit.status).toBe(200)
+  expect([200, 401, 403]).toContain(reply.status)
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ rounds: reply.ok ? 2 : 1, summary: expect.stringContaining('胃部不适') }] })
+  expect((await request(next)).ok).toBe(false)
+})
+
+it('未完成会话直接接诊补登记剩余适用项目为未问，并发接诊不重复登记', async context => {
+  const { request, answer, startVisit, read, facts } = await setup(context, { gender: 'female' })
+  await request({ action: 'start', revision: 0, respondent: 'family' })
+  expect((await answer('发热')).status).toBe(200)
+  const [first, second] = await Promise.all([startVisit(), startVisit()])
+  expect([first.status, second.status].sort((a, b) => a - b)).toEqual([200, 409])
+  const summary = await (await read()).json() as { sessions: Array<{ sessionId: string; rounds: number }> }
+  const session = summary.sessions[0]!
+  expect(session.rounds).toBe(1)
+  const ledger = await facts()
+  expect(new Set(ledger.map(item => item.itemCode.code)).size).toBe(ledger.length)
+  expect(ledger.find(item => item.itemCode.code === 'complaint')).toMatchObject({
+    presence: 'present',
+    value: { respondent: 'family', rawText: '发热' },
+    provenance: { recordId: `PrevisitIntake/${session.sessionId}/turn/1`, recordVersion: '1' },
+  })
+  const unaskedCodes = ['onset', 'duration', 'severity', 'allergy-drug', 'menstrual-irregular', 'obstetric-birth']
+  for (const code of unaskedCodes) {
+    expect(ledger.find(item => item.itemCode.code === code)).toMatchObject({
+      presence: 'not-asked',
+      eligibleForScoringAndRedLine: false,
+      institutionScope: 'local',
+      value: { respondent: 'family', rawText: '', normalizedValue: null },
+      provenance: { recordId: `PrevisitIntake/${session.sessionId}/encounter-bind`, recordVersion: '3' },
+    })
+  }
+})
+
+it('提前提交的未问事实区分提交事件与真实答题轮次，出处不指向不存在轮次', async context => {
+  const { request, answer, startVisit, read, facts } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family' })
+  expect((await answer('记不清')).status).toBe(200)
+  expect(await (await request({ action: 'submit', revision: 2 })).json()).toEqual({ status: 'submitted', urgent: false })
+  expect((await startVisit()).status).toBe(200)
+  const summary = await (await read()).json() as { sessions: Array<{ sessionId: string; rounds: number }> }
+  const session = summary.sessions[0]!
+  expect(session.rounds).toBe(1)
+  const ledger = await facts()
+  const complaint = ledger.find(item => item.itemCode.code === 'complaint')
+  expect(complaint).toMatchObject({
+    presence: 'unknown',
+    provenance: { recordId: `PrevisitIntake/${session.sessionId}/turn/1`, recordVersion: '1' },
+  })
+  const unaskedFacts = ledger.filter(item => item.presence === 'not-asked')
+  expect(unaskedFacts.length).toBeGreaterThan(0)
+  for (const fact of unaskedFacts) {
+    expect(fact.provenance.recordId).toBe(`PrevisitIntake/${session.sessionId}/submission`)
+    expect(fact.provenance.recordVersion).toBe('3')
+    expect(fact.provenance.recordId).not.toContain('/turn/')
+  }
+  for (const fact of ledger) {
+    const turnMatch = fact.provenance.recordId.match(/\/turn\/(\d+)$/)
+    if (turnMatch) {
+      const turnNumber = Number(turnMatch[1])
+      expect(turnNumber).toBeGreaterThanOrEqual(1)
+      expect(turnNumber).toBeLessThanOrEqual(session.rounds)
+    }
+  }
+})
+
+it('诊前命令版本冲突、同键异载荷与互斥校验失败均写入统一失败审计与操作轨迹', async context => {
+  const { runtime, request, answer } = await setup(context)
+  const failedAudit = () => runtime.database.driver.prepare(`SELECT operation, actor_id, count(*) AS total FROM audit_log
+    WHERE operation IN ('outpatient.previsit.answer', 'outpatient.previsit.record') AND outcome='failed'
+    GROUP BY operation, actor_id ORDER BY operation`).all()
+  const failedTrace = () => runtime.database.driver.prepare(`SELECT operation, actor_id, count(*) AS total FROM action_trace
+    WHERE operation IN ('outpatient.previsit.answer', 'outpatient.previsit.record') AND outcome='failed'
+    GROUP BY operation, actor_id ORDER BY operation`).all()
+
+  await request({ action: 'start', revision: 0, respondent: 'self' })
+  expect((await answer('发热')).status).toBe(200)
+
+  const stale = await request({ action: 'answer', cardId: 'onset', version: 1, revision: 3, value: 'unsure' })
+  expect(stale.status).toBe(409)
+  expect(failedAudit()).toEqual([
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 1 },
+  ])
+  expect(failedTrace()).toEqual([
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 1 },
+  ])
+
+  const conflictPayload = await request({ action: 'answer', cardId: 'complaint', version: 1, revision: 1, value: '咳嗽' })
+  expect(conflictPayload.status).toBe(409)
+  expect(failedAudit()).toEqual([
+    { operation: 'outpatient.previsit.answer', actor_id: 'system:patient-channel', total: 1 },
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 1 },
+  ])
+
+  for (const value of ['unsure', 'hours', 3, ['cough']] as const) {
+    expect((await answer(value)).status).toBe(200)
+  }
+  const exclusiveConflict = await answer({ past: ['none'], medication: ['none'], allergy: ['drug', 'none'], family: ['none'], personal: ['none'] })
+  expect(exclusiveConflict.status).toBe(400)
+  expect(failedAudit()).toEqual([
+    { operation: 'outpatient.previsit.answer', actor_id: 'system:patient-channel', total: 1 },
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 2 },
+  ])
+  expect(failedTrace()).toEqual([
+    { operation: 'outpatient.previsit.answer', actor_id: 'system:patient-channel', total: 1 },
+    { operation: 'outpatient.previsit.record', actor_id: 'actor-previsit-intake-system', total: 2 },
+  ])
+
+  expect(await (await answer({ past: ['none'], medication: ['none'], allergy: ['none'], family: ['none'], personal: ['none'] })).json())
+    .toEqual({ status: 'submitted', urgent: false })
+})

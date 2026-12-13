@@ -107,6 +107,7 @@ export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
     roleCode: 'previsit-intake-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
+      'outpatient.previsit.record': ['previsit-intake'],
       'outpatient.case.direct-intake': ['outpatient-case'],
     },
   },
@@ -131,6 +132,7 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
     roleCode: 'patient-channel-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
+      'outpatient.previsit.answer': ['previsit-intake'],
       'identity.patient-channel.opt-out': ['patient-channel-consent'],
       'longitudinal.result.confirm': ['diagnostic-closure'],
       'longitudinal.result.read': ['diagnostic-closure'],
