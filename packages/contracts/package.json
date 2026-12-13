@@ -84,6 +84,7 @@
     "./duty-roster": "./src/duty-roster.ts",
     "./longitudinal-care": "./src/longitudinal-care.ts",
     "./care-plan": "./src/care-plan.ts",
+    "./previsit-summary": "./src/previsit-summary.ts",
     "./patient-channel": "./src/patient-channel.ts",
     "./patient-channel-issue": "./src/patient-channel-issue.ts",
     "./clinical-proposal": "./src/clinical-proposal.ts"

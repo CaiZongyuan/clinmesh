@@ -15,4 +15,12 @@ input, button { display: block; width: 100%; min-width: 0; min-height: 52px; pad
 input { margin: .5rem 0 1.5rem; color: inherit; background: white; border: 1px solid #789491; }
 button { border: none; color: white; background: #05675f; font-weight: bold; }
 :focus-visible { outline: 3px solid #005bc4; outline-offset: 4px; }
+.intake button { margin-top: .8rem; }
+.intake .secondary { background: #e8f3f1; color: #075b54; }
+.intake fieldset { margin: 1.2rem 0; padding: 0; border: none; }
+.intake legend { font-weight: bold; }
+.intake fieldset label { display: flex; align-items: center; gap: .8rem; margin: 0; min-height: 48px; }
+.intake input[type=checkbox] { width: 1.4rem; height: 1.4rem; min-height: 0; margin: 0; accent-color: #05675f; }
+.intake [role=alert] { color: #932919; font-weight: bold; }
+.intake button:disabled { opacity: .6; }
 article button { margin-top: 1rem; }
