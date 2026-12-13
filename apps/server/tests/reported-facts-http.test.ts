@@ -9,6 +9,7 @@ import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema, registrationResponseSchema, triageResponseSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { ambientSessionSchema } from '@clinmesh/contracts/voice'
+import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../src/modules/diagnostics/ports.ts'
 import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IdentityError } from '../src/modules/identity/ports.ts'
@@ -165,6 +166,34 @@ it('听写专道逐条确认，手填不采信，重复回调复用原句事实�
   const direct = editClinicalChangesetResponseSchema.parse(await (await edit(bulk.changeset.rev, 'exam')).json()).data
   expect(direct.adoptedEntries).toMatchObject([{ draftId: 'exam', mode: 'direct-edit' }])
   expect((await facts()).every(fact => fact.eligibleForScoringAndRedLine)).toBe(true)
+})
+
+it('新报告后修改听写须逐操作核对，缺少确认时整批回滚且不采信事实', async () => {
+  const { runtime, context, subject, exam, history, facts, proposeEntries, post, headers } = await ambientFixture()
+  const before = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam, history])).json()).data.changeset
+  runtime.commands.runInTransaction(() => runtime.commands.inTransactionHooks.publish(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+    caseId: subject.subjectId, context, kind: 'laboratory', reportReference: 'DiagnosticReport/synthetic-932',
+  }, { transaction: { enqueue: () => undefined, fhir: runtime.fhir, onCommit: () => undefined, publishHook: () => undefined } }))
+  const edits = (confirmExam: boolean) => [{ groupKind: 'clinical-note' as const, action: 'patch' as const,
+    operations: [history, exam].map(entry => ({ kind: 'set' as const, fieldPath: entry.fieldPath, value: '医生复核后修改',
+      adoptedFromDraftId: entry.draftId, confirmStale: entry === history || confirmExam })) }]
+  const edit = (confirmExam: boolean) => post('edit', { ...subject, expectedRev: before.rev, edits: edits(confirmExam) })
+  const rejected = await edit(false)
+  expect(rejected.status).toBe(409)
+  expect(await rejected.json()).toMatchObject({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', details: { draftId: exam.draftId } } })
+  const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subject.subjectId}`, { headers })
+  const after = readClinicalChangesetResponseSchema.parse(await read.json()).changeset!
+  expect(after.rev).toBe(before.rev)
+  expect(after.groups[0]).toMatchObject({ payload: before.groups[0]!.payload, lockedFieldPaths: [], agentDrafts: [{ stale: true }, { stale: true }] })
+  expect((await facts()).map(row => row.clinicianVerification.verified)).toEqual([false, false])
+  const port = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  expect(() => port.edit({ context: { ...context, epoch: 'epoch-other' }, idempotencyKey: randomUUID(),
+    body: { ...subject, subjectKind: 'outpatient', expectedRev: after.rev, edits: edits(true) } })).toThrow(expect.objectContaining({ cause: expect.objectContaining({ code: 'CONTEXT_INACTIVE' }) }))
+  const confirmed = editClinicalChangesetResponseSchema.parse(await (await edit(true)).json())
+  expect(confirmed.data.adoptedEntries).toMatchObject([history, exam].map(entry => ({
+    draftId: entry.draftId, staleConfirmed: true, adoptedByActorId: context.actorId,
+  })))
+  expect((await facts()).map(row => row.clinicianVerification.verified)).toEqual([true, true])
 })
 
 it('听写拒绝幽灵、跨诊次、非专道、非定稿、时间或内容失配，禁止普通引用绕过专道', async () => {
@@ -360,8 +389,15 @@ it('直接修改草稿同步采信，丢弃不采信；漂移引用即使确认�
     .every(row => !row.clinicianVerification.verified)).toBe(true)
   const other = register('clinmesh-followup-reply')
   const latest = await propose([{ factId: other.reportedFactId, sourceReference: other.sourceReference, sourceVersion: '1' }], unchanged.rev + 1)
-  const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: latest.rev,
-    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史' }] }] })
+  const manual = editClinicalChangesetResponseSchema.parse(await (await post('edit', {
+    subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: latest.rev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生独立手写' }] }],
+  })).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]!.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
+  expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(false)
+  const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: manual.changeset.rev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
   expect(edited.status).toBe(200)
   expect(editClinicalChangesetResponseSchema.parse(await edited.json()).data.adoptedEntries[0]?.mode).toBe('direct-edit')
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(true)
@@ -817,6 +853,10 @@ it('采纳多引用中任何一项失败时连已成功核验的事实也回滚�
   const foreign = register('clinmesh-external-manual-entry', { patientId: other.patient.id, subjectKind: 'outpatient', subjectId: other.caseId })
   const foreignDraft = await propose([{ factId: foreign.reportedFactId, sourceReference: foreign.sourceReference, sourceVersion: '1' }], updated.rev)
   const foreignAdopt = await post('adopt', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: foreignDraft.rev, scope: 'entry', draftId: 'hpi' })
+  const foreignEdit = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: foreignDraft.rev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness',
+      value: '医生复核', adoptedFromDraftId: 'hpi', confirmStale: true }] }] })
+  expect(foreignEdit.status).toBe(422)
   expect(foreignAdopt.status).toBe(422)
   expect((await ledger()).facts.some(row => row.factId === foreign.reportedFactId)).toBe(false)
 })

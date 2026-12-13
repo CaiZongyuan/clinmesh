@@ -157,7 +157,7 @@ it.each([501, 2001])('出院字段超出 schema 上限（%i 字）时关联具�
   await waitFor(() => expect(note.getAttribute('aria-invalid')).not.toBe('true'))
 })
 
-it.each([false, true])('追加建议保留医生本地输入，首个保存请求在途=%s', async inFlight => {
+it.each([[false, false], [true, false], [true, true]])('追加建议保留医生本地输入，首个保存请求在途=%s，过期=%s', async (inFlight, stale) => {
   let releaseSave: (() => void) | undefined
   const held = new Promise<void>(resolve => { releaseSave = resolve })
   let holdNext = false
@@ -170,7 +170,7 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
   fireEvent.change(note, { target: { value: '已保存的原说明' } }); fireEvent.blur(note)
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('已保存的原说明'))
   const prior = s.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
-  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
   await user.click(await screen.findByRole('button', { name: '有补充建议 · 查看' }))
   holdNext = inFlight
   fireEvent.change(note, { target: { value: '医生刚新增的重要说明' } })
@@ -179,13 +179,106 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
     fireEvent.blur(note)
     await waitFor(() => expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(2))
   }
-  fireEvent.click(screen.getByRole('button', { name: '追加' }))
+  fireEvent.click(screen.getByRole('button', { name: stale ? '核对并追加' : '追加' }))
   releaseSave?.()
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生刚新增的重要说明\n助手补充'))
   expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
   const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
   expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
-  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充' })
+  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充', adoptedFromDraftId: 'supplement-reason', ...(stale ? { confirmStale: true } : {}) })
+})
+
+async function prepareDischargeDraft(s: ReturnType<typeof mountSingleTrack>, stale: boolean, suggestion = false) {
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  fireEvent.change(note, { target: { value: '初稿' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('初稿'))
+  const prior = s.readChangeset()!, now = '2026-08-24T01:00:00Z'
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{
+    ...prior.groups[0]!, payload: suggestion ? { reason: '初稿' } : {}, lockedFieldPaths: suggestion ? ['inpatientDischarge.reason'] : [], agentDrafts: [{
+      draftId: 'ip-932', turnId: 'turn-932', fieldPath: 'inpatientDischarge.reason', kind: suggestion ? 'suggestion' : 'fill', value: '助手补充',
+      proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: null, proposedAt: now,
+      sourceReferences: [], stale, staleReason: stale ? 'report' : null, staleDetectedAt: stale ? now : null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] },
+    }],
+  }] })
+  if (suggestion) await screen.findByRole('button', { name: '有补充建议 · 查看' })
+  else await waitFor(() => expect(note).toHaveProperty('value', '助手补充'))
+  const edits = () => s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request =>
+    editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits[0]?.operations)
+  return { note, edits }
+}
+
+it('住院新鲜预填保存尚在途时连续编辑只采纳一次', async () => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let hold = false
+  const s = mountSingleTrack('discharge', { onRequest: async path => {
+    if (hold && path.endsWith('/actions/edit')) await held
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, false)
+  hold = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(edits()[1]).toContainEqual({
+    kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932',
+  }))
+  fireEvent.change(note, { target: { value: '医生继续修改' } })
+  fireEvent.blur(note)
+  release()
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生继续修改'))
+  expect(edits()[2]).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生继续修改' }])
+})
+
+it('住院首次追加被拒后核对并追加仅拼接一次', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (reject && path.endsWith('/actions/edit')) {
+      reject = false
+      return Response.json({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对' } }, { status: 409 })
+    }
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, false, true)
+  const trigger = () => screen.getByTestId('draft-suggestion-trigger-inpatientDischarge.reason')
+  await userEvent.click(trigger())
+  reject = true
+  await userEvent.click(screen.getByRole('button', { name: '追加' }))
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  const operation = { kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '初稿\n助手补充', adoptedFromDraftId: 'ip-932' }
+  expect(edits()[1]).toEqual([operation])
+  const current = s.readChangeset()!
+  await s.updateChangeset({ ...current, groups: current.groups.map(group => ({
+    ...group, agentDrafts: group.agentDrafts.map(draft => ({ ...draft, stale: true })),
+  })) })
+  await userEvent.click(trigger())
+  await userEvent.click(await screen.findByRole('button', { name: '核对并追加' }))
+  await waitFor(() => expect(edits()[2]).toEqual([{ ...operation, confirmStale: true }]))
+  expect(note).toHaveProperty('value', operation.value)
+})
+
+it('住院修改预填被拒后核对并追加保留医生输入', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (reject && path.endsWith('/actions/edit')) {
+      reject = false
+      return Response.json({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对' } }, { status: 409 })
+    }
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, true)
+  reject = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  const operation = { kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932' }
+  expect(edits()[1]).toContainEqual(operation)
+  await userEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+  await userEvent.click(screen.getByRole('button', { name: '核对并追加' }))
+  await waitFor(() => expect(edits()[2]).toContainEqual({ ...operation, value: '医生修改\n助手补充', confirmStale: true }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生修改\n助手补充'))
 })
 
 it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {
@@ -227,7 +320,7 @@ it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', v
   await user.click(within(compare).getByRole('button', { name: '替换' }))
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
   const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
-  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value })
+  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
 })
 
 it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {

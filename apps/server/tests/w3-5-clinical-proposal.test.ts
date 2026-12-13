@@ -1113,6 +1113,7 @@ describe('clinical-proposal outpatient HTTP runtime: changeset lifecycle, lockin
             operations: [{
               kind: 'set',
               fieldPath: 'clinicalNote.presentIllness',
+              adoptedFromDraftId: 'draft-hpi',
               value: '患者两天前起阵发性咳嗽，伴发热最高 38.4°C，无明显气促。',
             }],
           }],
@@ -2259,6 +2260,40 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
       currentObs.meta!.versionId,
     )
 
+    const [noteId, rowId] = validPropose.data.appliedDraftIds
+    const editStale = (operations: unknown[], groupKind = 'clinical-note') =>
+      runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+        method: 'POST',
+        headers: commandHeaders(doctorCookie),
+        body: JSON.stringify({ input: {
+          subjectKind: 'outpatient', subjectId: claimed.caseId, expectedRev: validPropose.data.changeset.rev,
+          edits: [{ groupKind, operations }],
+        } }),
+      })
+    const noteEdit = { kind: 'set', fieldPath: 'clinicalNote.assessment', value: '医生修改', adoptedFromDraftId: noteId }
+    const wrongField = await editStale([{ ...noteEdit, fieldPath: 'clinicalNote.presentIllness', confirmStale: true }])
+    expect(wrongField.status).toBe(409)
+    expect(await wrongField.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+    const rejected = await editStale([noteEdit])
+    expect(rejected.status).toBe(409)
+    expect(await rejected.json()).toMatchObject({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
+      details: { draftId: noteId, staleReason: `referenced-resource-updated:Observation/${claimed.triageObservationId}` },
+    } })
+
+    const rowEdit = {
+      kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-stale-row', adoptedFromDraftId: rowId,
+      value: { rowId: 'dx-stale-row', catalogItemId: 'diagnosis-fever', role: 'primary' },
+    }
+    const wrongRow = await editStale([{ ...rowEdit, rowId: 'dx-other', value: { ...rowEdit.value, rowId: 'dx-other' }, confirmStale: true }], 'diagnosis-set')
+    expect(wrongRow.status).toBe(409)
+    expect(await wrongRow.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+    const rejectedRow = await editStale([rowEdit], 'diagnosis-set')
+    expect(rejectedRow.status).toBe(409)
+    expect(await rejectedRow.json()).toMatchObject({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', details: { draftId: rowId },
+    } })
+
     // scope: 'field' 未传 confirmStale: true -> 409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED 且透传 details
     const staleFieldRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
       method: 'POST',
@@ -2354,6 +2389,22 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
     expect(dismissHeaderRes.headers.get('cache-control')).toBe('no-store')
     dismissClinicalChangesetResponseSchema.parse(await dismissHeaderRes.json())
 
+    const rowKey = randomUUID()
+    const saveRow = () => runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: { ...commandHeaders(doctorCookie), 'idempotency-key': rowKey },
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: claimed.caseId, expectedRev: afterEditRev,
+        edits: [{ groupKind: 'diagnosis-set', operations: [{ ...rowEdit, confirmStale: true }] }],
+      } }),
+    })
+    const [savedRow, replay] = await Promise.all([saveRow(), saveRow()])
+    expect(savedRow.status).toBe(200)
+    expect(replay.status).toBe(200)
+    const receipt = editClinicalChangesetResponseSchema.parse(await savedRow.json())
+    expect(receipt.data.adoptedEntries).toMatchObject([{ draftId: rowId, mode: 'direct-edit', staleConfirmed: true }])
+    expect(editClinicalChangesetResponseSchema.parse(await replay.json()).data).toEqual(receipt.data)
+
     // 4. 院内报告发布按 patientId 跨主体标过期：为同一患者创建住院记录并挂入未决智能体草稿，随后由门诊 caseId 触发院内报告发布钩子
     const patientFhir = fhirResourceSchema.parse(
       await (await runtime.app.request(`/fhir/R5/Patient/${claimed.patientId}`, {
@@ -2438,6 +2489,23 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
     const ipDraft = ipAfterHook.groups.find(g => g.groupKind === 'inpatient-discharge')!.agentDrafts[0]!
     expect(ipDraft.stale).toBe(true)
     expect(ipDraft.staleReason).toBe('diagnostics-report-published:DiagnosticReport/dr-patient-wide-1')
+
+    const port = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    const context = await runtime.identity.resolveActorContext(new Headers(commandHeaders(inpatientDoctorCookie)), 'clinical-changeset.edit')
+    const discharge = { kind: 'set' as const, fieldPath: ipDraft.fieldPath, value: '医生独立书写' }
+    const editDischarge = (expectedRev: number, adoption: { adoptedFromDraftId?: string; confirmStale?: boolean }) => port.edit({
+      context, idempotencyKey: randomUUID(),
+      body: { subjectKind: 'inpatient', subjectId: samePatientAdmission.id, expectedRev,
+        edits: [{ groupKind: 'inpatient-discharge', action: 'patch', operations: [{ ...discharge, ...adoption }] }] },
+    }).data
+    expect(() => editDischarge(ipAfterHook.rev, { adoptedFromDraftId: ipDraft.draftId })).toThrow(
+      expect.objectContaining({ code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED' }),
+    )
+    const handwritten = editDischarge(ipAfterHook.rev, {})
+    expect(handwritten.adoptedEntries).toEqual([])
+    expect(handwritten.changeset.groups[0]).toMatchObject({ payload: { reason: discharge.value }, agentDrafts: [ipDraft] })
+    const confirmed = editDischarge(handwritten.changeset.rev, { adoptedFromDraftId: ipDraft.draftId, confirmStale: true })
+    expect(confirmed.adoptedEntries).toMatchObject([{ draftId: ipDraft.draftId, staleConfirmed: true, adoptedByActorId: context.actorId }])
 
     // 5. 变更修订号已推进且引用 Observation 已更新后，HTTP 幂等重放仍原样返回既有回执；
     // 随后将 Scenario Run 置为终态（completed），通过端口调用 propose 同样在 assertActive 之前原样重放

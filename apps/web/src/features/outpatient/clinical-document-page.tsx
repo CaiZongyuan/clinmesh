@@ -138,6 +138,7 @@ interface PendingFieldEdit {
   readonly sequence: number
   readonly value: string
   readonly adoptedFromDraftId?: string | undefined
+  readonly confirmStale?: true | undefined
 }
 
 interface LocalFieldEdit extends PendingFieldEdit {
@@ -210,7 +211,7 @@ export function ClinicalDocumentPage({
   const latestEditsRef = useRef(new Map<keyof ClinicalDocumentContent, PendingFieldEdit>())
   const editSequenceRef = useRef(0)
   const saveErrorRef = useRef<Error | null>(null)
-  const conflictErrorRef = useRef<Error | null>(null)
+  const conflictErrorRef = useRef<ApiClientError | null>(null)
   const debounceTimerRef = useRef<number | undefined>(undefined)
 
   // 切病例时清空本地防抖缓存
@@ -329,6 +330,7 @@ export function ClinicalDocumentPage({
           kind: 'set',
           fieldPath,
           value: entry.value,
+          ...(entry.confirmStale ? { confirmStale: true } : {}),
           ...(entry.adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId: entry.adoptedFromDraftId }),
         })
       }
@@ -424,7 +426,7 @@ export function ClinicalDocumentPage({
     adoptedFromDraftId?: string,
   ) => {
     onDocumentChange({ ...workingDocument, [field]: nextValue })
-    const existingPending = pendingEditsRef.current.get(field)
+    const existingPending = latestEditsRef.current.get(field)
     const entry: PendingFieldEdit = {
       revision: latestEditsRef.current.get(field)?.revision ?? controller?.changeset?.rev ?? 0,
       sequence: ++editSequenceRef.current,
@@ -471,6 +473,7 @@ export function ClinicalDocumentPage({
     field: keyof ClinicalDocumentContent,
     draft: ChangesetAgentDraftEntry,
     nextValue: string,
+    confirmStale?: true,
   ) => {
     onDocumentChange({ ...workingDocument, [field]: nextValue })
     const entry: PendingFieldEdit = {
@@ -478,11 +481,14 @@ export function ClinicalDocumentPage({
       sequence: ++editSequenceRef.current,
       value: nextValue,
       adoptedFromDraftId: draft.draftId,
+      confirmStale,
     }
     setLocalEdits(prev => ({ ...prev, [field]: entry }))
     pendingEditsRef.current.set(field, entry)
     latestEditsRef.current.set(field, entry)
-    void flushEdits(false).catch(() => {})
+    const retry = confirmStale === true && pendingEditsRef.current.size === 1
+      && conflictErrorRef.current?.code === 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED'
+    void flushEdits(false, retry).catch(() => {})
   }, [controller, flushEdits, onDocumentChange, workingDocument])
 
   const handleAdoptAll = useCallback(() => {
@@ -964,7 +970,7 @@ function ClinicalRecordEditor({
   measurementDrafts: ReturnType<typeof extractPhysicalExamMeasurementDrafts>
   messages: ReturnType<typeof getWorkspaceMessages>
   onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
-  onApplySuggestion: (field: keyof ClinicalDocumentContent, draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  onApplySuggestion: (field: keyof ClinicalDocumentContent, draft: ChangesetAgentDraftEntry, nextValue: string, confirmStale?: true) => void
   onBlur: () => void
   onChange: (field: keyof ClinicalDocumentContent, value: string, adoptedFromDraftId?: string) => void
   onDismissDraft: (draftId: string) => void
@@ -1022,9 +1028,9 @@ function ClinicalRecordEditor({
           fieldPath={fieldPath}
           locale={locale}
           onAdoptFill={onAdoptFill}
-          onAppendSuggestion={(draft, nextValue) => onApplySuggestion(field, draft, nextValue)}
+          onAppendSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
           onDismissDraft={onDismissDraft}
-          onReplaceWithSuggestion={(draft, nextValue) => onApplySuggestion(field, draft, nextValue)}
+          onReplaceWithSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}
           pending={pending}
           resolution={resolution}
         >

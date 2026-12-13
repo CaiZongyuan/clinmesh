@@ -244,7 +244,7 @@ export function PrescriptionPage({
         : (modeOverride ?? 'prescription')
 
   const [localNoMedReason, setLocalNoMedReason] = useState<string | undefined>(undefined)
-  const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined } | undefined>(undefined)
+  const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined; confirmStale?: true | undefined } | undefined>(undefined)
   const noMedSequenceRef = useRef(0)
   const noMedSaveFailedRef = useRef(false)
   const noMedInFlightRef = useRef<{ sequence: number; promise: Promise<boolean> } | undefined>(undefined)
@@ -358,15 +358,15 @@ export function PrescriptionPage({
     }
   }
 
-  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string, confirmRetry = false): Promise<boolean> => {
+  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string, confirmRetry = false, confirmStale?: true): Promise<boolean> => {
     if (noMedSaveFailedRef.current && !confirmRetry) return false
     if (noMedReasonTimerRef.current !== undefined) {
       window.clearTimeout(noMedReasonTimerRef.current)
       noMedReasonTimerRef.current = undefined
     }
     let entry = noMedEditRef.current
-    if (entry === undefined || entry.value !== value) {
-      entry = { value, revision: controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
+    if (entry === undefined || entry.value !== value || adoptedFromDraftId !== undefined && (entry.adoptedFromDraftId !== adoptedFromDraftId || entry.confirmStale !== confirmStale)) {
+      entry = { value, revision: controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId, confirmStale }
       noMedEditRef.current = entry
       setLocalNoMedReason(value)
     }
@@ -381,6 +381,7 @@ export function PrescriptionPage({
             kind: 'set',
             fieldPath: 'medicationConclusion.reason',
             value: trimmed,
+            ...(snapshot.confirmStale ? { confirmStale: true } : {}),
             ...(snapshot.adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId: snapshot.adoptedFromDraftId }),
           },
     ]
@@ -411,7 +412,7 @@ export function PrescriptionPage({
   }, [controller, flushNoMedReason, readOnly, zh])
 
   const handleNoMedReasonChange = (nextValue: string, adoptedFromDraftId?: string) => {
-    noMedEditRef.current = { value: nextValue, revision: noMedEditRef.current?.revision ?? controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
+    noMedEditRef.current = { value: nextValue, revision: noMedEditRef.current?.revision ?? controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId: adoptedFromDraftId ?? noMedEditRef.current?.adoptedFromDraftId }
     setLocalNoMedReason(nextValue)
     if (adoptedFromDraftId !== undefined) {
       void flushNoMedReason(nextValue, adoptedFromDraftId)
@@ -762,14 +763,14 @@ export function PrescriptionPage({
               ...(confirmStale ? { confirmStale: true } : {}),
             })
           }}
-          onAppendSuggestion={(draft, nextValue) => {
-            void flushNoMedReason(nextValue, draft.draftId)
+          onAppendSuggestion={(draft, nextValue, confirmStale) => {
+            void flushNoMedReason(nextValue, draft.draftId, confirmStale === true, confirmStale)
           }}
           onDismissDraft={(draftId) => {
             controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
           }}
-          onReplaceWithSuggestion={(draft, nextValue) => {
-            void flushNoMedReason(nextValue, draft.draftId)
+          onReplaceWithSuggestion={(draft, nextValue, confirmStale) => {
+            void flushNoMedReason(nextValue, draft.draftId, confirmStale === true, confirmStale)
           }}
           pending={mutationPending}
           resolution={noMedReasonResolution}

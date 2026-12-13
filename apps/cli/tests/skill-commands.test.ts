@@ -2807,6 +2807,15 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.edit') {
+      expect(parsedInput.edits[0].operations[0]).toMatchObject({ adoptedFromDraftId: '<draft-id>', confirmStale: true })
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toContain('独立手写')
+        expect(text).toContain('adoptedFromDraftId')
+        expect(text).toContain('confirmStale')
+        expect(text).toContain('CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED')
+      }
+    }
     if (opId === 'clinical-changeset.sign') {
       expect(parsedInput).not.toHaveProperty('expectedVersions')
       expect(parsedInput.previewDigest).toMatch(/^[a-f0-9]{64}$/)

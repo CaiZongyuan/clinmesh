@@ -866,7 +866,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；普通首次编辑导入旧草稿，不触发预演；医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
+    summary: '医生编辑内容并锁定字段。set / upsert-row 独立手写不采纳建议，用 adoptedFromDraftId 指定同组同字段或同行的唯一建议，过期返回 409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED，医生核对后仅该操作传 confirmStale: true。直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；普通首次编辑导入旧草稿，不触发预演；医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
     version: 1,
   },
   {

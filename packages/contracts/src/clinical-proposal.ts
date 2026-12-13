@@ -1027,6 +1027,7 @@ export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
     fieldPath: z.string().trim().min(1).max(256),
     value: z.unknown(),
     adoptedFromDraftId: z.string().trim().min(1).max(128).optional(),
+    confirmStale: z.boolean().optional(),
   }).strict(),
   z.object({
     kind: z.literal('clear'),
@@ -1038,6 +1039,7 @@ export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
     rowId: changesetRowIdSchema,
     value: z.record(z.string(), z.unknown()),
     adoptedFromDraftId: z.string().trim().min(1).max(128).optional(),
+    confirmStale: z.boolean().optional(),
   }).strict(),
   z.object({
     kind: z.literal('delete-row'),
