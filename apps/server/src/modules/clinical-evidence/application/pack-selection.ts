@@ -90,9 +90,6 @@ export class PackSelection {
     const patientId = this.resolvePatient(context, handler.sourceSystem, externalPatientId, patientIdentifierSystem)
     const encounter = z.object({ subject: reference, status: z.string() }).safeParse(fhir.tryRead(context, 'Encounter', externalEncounterId)).data
     if (!patientId || !encounter || encounter.subject.reference !== `Patient/${patientId}`) return unmatched
-    if (declaration.status === 'active' && (['cancelled', 'entered-in-error', 'completed', 'discharged', 'planned'].includes(encounter.status)
-      || ['encounter-cancelled', 'encounter-discharged', 'discharge-summary-snapshot', 'patient-merged'].includes(payload.eventType)
-      || (payload.encounterStatus && payload.encounterStatus !== 'in-progress'))) return unmatched
     const outpatientVisit = outpatient()?.listPatientOutpatientEncounters(context, patientId).find(row => row.encounter_id === externalEncounterId)
     const admission = inpatient()?.resolveInpatientSubject(context, externalEncounterId)
     const visit: PackVisit | undefined = outpatientVisit ? { patientId, kind: 'outpatient', id: outpatientVisit.case_id }
@@ -111,6 +108,11 @@ export class PackSelection {
           throw new InboundMessageProcessingError('idempotency-conflict', '医院入组同版本内容冲突')
         }
         return { data: { patientId, fingerprint, outcome: previous.sourceVersion === declaration.sourceVersion ? 'duplicate' : 'ignored-stale' }, effects: [] }
+      }
+      if (declaration.status === 'active' && (['cancelled', 'entered-in-error', 'completed', 'discharged', 'planned'].includes(encounter.status)
+        || ['encounter-cancelled', 'encounter-discharged', 'discharge-summary-snapshot', 'patient-merged'].includes(payload.eventType)
+        || (payload.encounterStatus && payload.encounterStatus !== 'in-progress'))) {
+        throw new InboundMessageProcessingError(unmatched.failureKind, unmatched.failureSummary)
       }
       if (Date.parse(declaration.effectiveAt) > Date.parse(now(context))) throw new InboundMessageProcessingError('unsupported-status', '医院入组尚未生效')
       const effects: CommandEffect[] = [{ kind: previous ? 'updated' : 'created', reference: sourceReference, versionId: sourceVersion }]

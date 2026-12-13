@@ -464,6 +464,12 @@ it('W5-4e 医院入组只接受匹配的就诊，撤销后保留长期决定并�
   expect((await send(2, 'revoked')).outcome).toBe('dead-lettered')
   expect((await send(4, 'revoked')).outcome).toBe('accepted')
   expect((await send(3)).outcome).toBe('ignored-stale')
+  const encounter = world.runtime.fhir.read(world.doctor.actor, 'Encounter', encounterId)
+  world.runtime.fhir.update(world.doctor.actor, { ...encounter, status: 'completed' }, encounter.meta!.versionId!)
+  expect((await send(2)).outcome).toBe('ignored-stale')
+  expect((await send(4, 'revoked')).outcome).toBe('duplicate')
+  expect((await send(4)).deadLetter?.failureKind).toBe('idempotency-conflict')
+  expect((await send(5)).deadLetter?.failureKind).toBe('patient-unmatched')
   expect(await read()).toMatchObject([{ status: 'active', revision: 1 }])
   const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
   const subject = declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items.find(item => item.binding.packId === 'coronary-cad')!.binding
