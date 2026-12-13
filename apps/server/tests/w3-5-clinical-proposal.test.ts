@@ -354,7 +354,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
 
     const upgradeApplied = applyMigrations(upgradeDb)
     expect(upgradeApplied).toEqual({
-      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql'],
+      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(upgradeDb)).toEqual({
@@ -781,15 +781,14 @@ describe('clinical-proposal outpatient HTTP runtime: changeset lifecycle, lockin
     expect(emptyReadRes.status).toBe(200)
     expect(readClinicalChangesetResponseSchema.parse(await emptyReadRes.json()).changeset).toBeNull()
 
-    // 2. W4 预留拦截：主体类别与 longitudinal-action 均返回 422 CHANGESET_GROUP_KIND_NOT_ENABLED
     for (const w4Subject of ['patient', 'care-plan', 'diagnostic-closure'] as const) {
       const w4Read = await runtime.app.request(
         `/api/his/v1/clinical-changesets?subjectKind=${w4Subject}&subjectId=sub-1`,
         { headers: { cookie: doctorCookie } },
       )
-      expect(w4Read.status).toBe(422)
+      expect(w4Read.status).toBe(w4Subject === 'diagnostic-closure' ? 422 : 403)
       expect(apiErrorSchema.parse(await w4Read.json())).toMatchObject({
-        error: { code: 'CHANGESET_GROUP_KIND_NOT_ENABLED' },
+        error: { code: w4Subject === 'diagnostic-closure' ? 'CHANGESET_GROUP_KIND_NOT_ENABLED' : 'ROLE_NOT_ALLOWED' },
       })
     }
     const w4Edit = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {

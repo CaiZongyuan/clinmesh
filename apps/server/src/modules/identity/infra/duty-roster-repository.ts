@@ -72,6 +72,16 @@ export class DutyRosterRepository {
     return this.find(scope, entry.rosterEntryId)!
   }
 
+  triageRoles(workspaceId: string, departmentId: string) {
+    return z.array(z.string().min(1)).parse(this.database.driver.prepare(`SELECT DISTINCT role.practitioner_role_id
+      FROM practitioner_role_binding role JOIN membership_practitioner_role grant_role USING(workspace_id,practitioner_role_id)
+      JOIN workspace_membership member USING(workspace_id,membership_id)
+      JOIN workspace_actor actor ON actor.workspace_id=member.workspace_id AND actor.actor_id=member.actor_id
+      WHERE role.workspace_id=? AND role.organization_id=? AND role.role_code='triage-nurse' AND role.active=1
+        AND actor.status='active' AND actor.kind='human' AND member.status='active' ORDER BY role.practitioner_role_id`)
+      .pluck().all(workspaceId, departmentId))
+  }
+
   listOnDuty(scope: Scope, organizationId: string, at: string): DutyRosterEntry[] {
     return this.database.driver.prepare(`SELECT * FROM duty_roster_entry
       WHERE workspace_id = ? AND epoch = ? AND organization_id = ? AND duty_kind = 'on-duty'

@@ -356,6 +356,8 @@ clinmesh doctor completed-cases get --case-id <case-id>
 
 ## Clinical risk assessment, deterministic clinical scores, guideline topics, and order set templates
 
+接诊后用 `outpatient.previsit.read` 读取当前病例的诊前小结。核对 `respondent` 和 `sources`，将 `unresolved` 留作当面补问。红旗先处理，待采信的自述不可直接计入评分或红线。接诊前出现 `WORKFLOW_CONFLICT` 时等医生接诊，权限拒绝时停止读取。
+
 门诊医生可按当前 `Encounter` 版本与 `expectedRevision` 显式录入受审计 `Clinical Risk Assessment`（`killipClass`、`cardiacArrestOnAdmission`、`anginaEpisodes24h`、`stSegmentDeviation`、`aspirinUsedLast7Days`、`smokingStatus`、`familyHistoryPrematureCad`、`knownCoronaryStenosisGe50`、`priorBleedingHistory`）；未传字段保留既有值或未记录语义，不推断默认阴性。通用床旁问答清单可通过 `doctor case bedside-questionnaire get` 按当前已激活专病包动态聚合并去重（未询问项目呈现 `没问到` / `not-asked`），门诊返回的 `packMissing` 恒为空（床旁缺项只在住院提示），通过 `doctor case bedside-questionnaire record` 按版本录入答案并保持与 9 项专病风险评估双向同步。`catalog disease-packs list` 返回已注册 v2 专病包的 `formatVersion`、`publisher`、`trustLevel`、`contentHash`（及等值兼容别名 `fingerprint`）、`status`、`packType`、`supportedTasks` 及可选的进程内只读算子故障降级状态 `degradation`（不入库、不改 `contentHash`）；`doctor case disease-packs list` 同样在只读评估结果中附带可选 `degradation`（含降级算子、原因与时间），而 `doctor case disease-packs toggle` 写命令响应与持久化回执不含 `degradation`；`catalog concept-vocabulary get` 支持按 `--as-of`（`YYYY-MM-DD` 或带时区偏移 ISO 时间戳）、`--hospital-id`、`--pack-id` 与 `--query` 读取三层受控概念词表及 `approved + exact` 资格认定与检索同义词扩展（仅临床与护理/病案岗位只读访问，其余返回 `ROLE_NOT_ALLOWED`）。仅当前病例责任医生可调用 `doctor case clinical-scores get`、`doctor case guideline-topics get`、`doctor case order-set-drafts get`、`doctor case disease-packs knowledge` 与 `encounter clinical-quality get`（非责任医生返回 `ROLE_NOT_ALLOWED`），且上述临床读接口返回所属专病包来源元数据（可选 `packId`、`packVersion`、`sourcePacks`）：`doctor case disease-packs knowledge` 支持 `--as-of <YYYY-MM-DDTHH:mm:ss+08:00>`（带时区偏移完整时间戳，无对应时点快照返回 `404 KNOWLEDGE_SNAPSHOT_NOT_FOUND`）、`--include-retired` 与 `--recheck-latest`，处于 `auto-verified` 状态的专题/主张显式标为 `试用版` 并强制附带 `未经医生检查，仅用于仿真` 免责声明，原文锚点失配或来源撤回立即停用；`clinical-scores get` 从当前就诊已落库客观记录计算六项确定性算子（`ckd-epi-2021-egfr`、`cockcroft-gault-crcl`、`grace-acs`、`timi-ua-nstemi`、`precise-dapt`、`ascvd-ldl-target`），缺项返回 `status: 'incomplete'` 与具体 `missingInputs`；`guideline-topics get` 同步读取已注册 `Guideline Topic`（`acute-chest-pain-acs`、`coronary-revascularization-indication`、`pci-stent`、`contrast-kidney-hydration`、`cad-dapt-and-secondary-prevention`、`t2dm-renal-medication`）经 SHA-256、物理页码与片段完整性核验的原文段落、限定语及当前患者客观指标与缺项，不发起模型请求，来源缺失、撤回、页码片段残缺、人群隔离或超出 48 KiB 预算时返回 `status: 'unavailable'` 与原因；`catalog order-set-templates list`（operation v3）查询共享版本指纹的六套 `Order Set Template`（`chest-pain-stat-workup`、`cad-admission-baseline`、`cin-perioperative-hydration`、`cad-pci-secondary-prevention`，以及住院专用的 `pci-postop-standard`、`general-surgery-postop-standard`），`doctor case order-set-drafts get` 按患者有效确认药物过敏、`ckd-epi-2021-egfr` 与分诊结构化体征预筛门诊适用组套（传入仅限住院的模板返回 `WORKFLOW_CONFLICT` 与 `reason: ORDER_SET_SCOPE_NOT_APPLICABLE`），缺少体征或肾功输入时标为 `needs-review`（`pending-verification`）而不按正常值处理，调用本身零正式副作用，返回的 `ready`／经核实的候选沿既有检验、功能检查和处方草稿与签发命令完成开立。
 
 ```bash
@@ -365,6 +367,7 @@ clinmesh catalog disease-packs list --subject-kind outpatient --subject-id <case
 clinmesh catalog concept-vocabulary get --as-of 2026-08-24
 clinmesh doctor case bedside-questionnaire get --case-id <case-id>
 clinmesh doctor case bedside-questionnaire record --input @bedside-questionnaire.json --idempotency-key <key>
+clinmesh doctor case previsit get --case-id <case-id>
 clinmesh doctor case clinical-scores get --case-id <case-id>
 clinmesh doctor case clinical-fact-ledger get --case-id <case-id> --as-of 2026-08-24T10:00:00+08:00
 clinmesh doctor case clinical-fact-verification record --input @fact-verification.json --idempotency-key <key> --yes
@@ -558,6 +561,17 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 `clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不采纳，省略这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
+
+## 照护计划
+
+`longitudinal.care-plan.list` 和 `longitudinal.care-plan.read` 允许有计划读取责任的人类或智能体查询。门诊医生列出患者计划时可同时传 `--subject-kind outpatient --subject-id <case-id>`，无就诊时用 `--subject-kind patient --subject-id <patient-id>`。只从 `candidates` 中选择 `adopted` 为真的确切方案。候选给出 `decisionId` 时必须原样使用，同一决定仅选一项。没有明确替代关系时，按独立目的保留选择，不按类别推断互斥。
+
+助手通过 `clinical-changeset.propose` 提议一个 `longitudinal-action` 组，字段 `longitudinal.actions` 使用 `set`。值包含 `patientId` 和非空 `actions`。每项填 `kind=activate`、`packId`、`packVersion`、`bindingRevision`、稳定的 `decisionId`、完整 `protocol`、`goals` 和 `reason`。可指定 `attendingRoleId`、`nurseRoleId` 或 `unitPool`。由责任医生本人编辑、预演并按摘要签批。失权或采用版本变化时停止，重新读取。结果未知时用原键恢复，禁止助手代签。
+
+```bash
+clinmesh longitudinal care-plan list --patient-id <patient-id>
+clinmesh longitudinal care-plan read --plan-id <plan-id>
+```
 
 ## 在途检查结果闭环
 

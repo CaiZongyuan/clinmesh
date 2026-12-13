@@ -52,6 +52,7 @@ export interface OutpatientWorkflowContextOptions {
   readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly billing: BillingPort
+  readonly bindPrevisit?: ((context: ActorContext, caseId: string, now: string) => void) | undefined
   readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
@@ -78,6 +79,7 @@ export class OutpatientWorkflowContext {
   #accessJudgment: AccessJudgmentPort | undefined
   #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
   #billing: BillingPort
+  readonly #bindPrevisit: ((context: ActorContext, caseId: string, now: string) => void) | undefined
   #careTeamWrite: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
@@ -108,6 +110,7 @@ export class OutpatientWorkflowContext {
     this.#accessJudgment = options.accessJudgment
     this.#agentActionProposalLifecycle = options.agentActionProposalLifecycle
     this.#billing = options.billing
+    this.#bindPrevisit = options.bindPrevisit
     this.#careTeamWrite = options.careTeamWrite
     this.catalog = options.catalog
     this.cases = options.cases
@@ -213,6 +216,14 @@ export class OutpatientWorkflowContext {
 
   get billing(): BillingPort {
     return this.#billing
+  }
+
+  bindPrevisit(context: ActorContext, caseId: string, now: string): void {
+    if (this.#bindPrevisit !== undefined) {
+      this.#bindPrevisit(context, caseId, now)
+      return
+    }
+    this.cases.bindPrevisit(context, caseId, now)
   }
 
   get careTeamWrite(): CareTeamWritePort | undefined {

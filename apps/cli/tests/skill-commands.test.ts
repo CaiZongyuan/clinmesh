@@ -1570,6 +1570,7 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
 
   for (const [skill, path, id] of [
     [doctorSkill, 'catalog order-set-templates list', 'catalog.order-set-templates.list'],
+    [doctorSkill, 'doctor case previsit get', 'outpatient.previsit.read'],
     [doctorSkill, 'doctor case clinical-scores get', 'doctor.case.clinical-scores.read'],
     [doctorSkill, 'doctor case clinical-fact-ledger get', 'doctor.case.clinical-fact-ledger.read'],
     [doctorSkill, 'doctor case clinical-fact-verification record', 'doctor.case.clinical-fact-verification.record'],
@@ -1593,6 +1594,15 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
   expect(getHisOperation('inpatient.risk-assessment.record').summary).toContain('INPATIENT_RISK_ASSESSMENT_CONFLICT')
   expect(inpatientSkill).toContain('INPATIENT_VITAL_SIGNS_CONFLICT')
   expect(inpatientSkill).toContain('INPATIENT_RISK_ASSESSMENT_CONFLICT')
+  expect(getHisOperation('outpatient.previsit.read')).toMatchObject({
+    cliPath: ['doctor', 'case', 'previsit', 'get'],
+    mode: 'query',
+    risk: 'read',
+    roles: ['outpatient-doctor'],
+    skill: 'clinmesh-doctor',
+  })
+  expect(doctorSkill).toContain('outpatient.previsit.read')
+  expect(doctorSkill).toContain('WORKFLOW_CONFLICT')
 
   const doctorJson = JSON.parse(doctorSkill.slice(doctorSkill.indexOf('`risk-assessment.json`')).match(/```json\n([^]*?)\n```/)![1]!)
   expect(getHisOperation('encounter.risk-assessment.record').input.safeParse(doctorJson).success).toBe(true)
@@ -2722,6 +2732,17 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
     'external_document_extraction',
   ]) {
     expect(adminSkill).toContain(term)
+  }
+})
+
+it('W4-8a 计划示例仅供有权的人类和智能体查询', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const [action, field] of [['read', 'plan'], ['list', 'patient']]) {
+    const line = `clinmesh longitudinal care-plan ${action} --${field}-id <${field}-id>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation).toMatchObject({ id: `longitudinal.care-plan.${action}`,
+      identities: ['agent', 'human'], roles: ['outpatient-doctor', 'followup-nurse'], risk: 'read' })
   }
 })
 

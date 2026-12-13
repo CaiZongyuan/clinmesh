@@ -374,6 +374,13 @@ export class CareTeamService implements CareTeamServicePort {
     })
   }
 
+  assertPlanRole(actor: ActorContext, roleId: string, code: 'outpatient-doctor' | 'followup-nurse', organizationId: string) {
+    const role = this.#repository.findPractitionerRoleForTransfer(actor.workspaceId, roleId)
+    if (!role?.active || role.hasSuspendedOnlyMembership || role.roleCode !== code || role.organizationId !== organizationId) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '计划责任岗位不可用')
+    }
+  }
+
   activeClosureBackup(actor: ActorContext, closureId: string) {
     return this.#repository.listAssignmentsBySubject(actor, {
       subjectKind: 'diagnostic-closure', subjectId: closureId, status: 'active',

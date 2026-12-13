@@ -136,7 +136,7 @@ export async function presetSmokeLogin(runtime: PresetSmokeRuntime, email: strin
 
 export type PresetSmokeLogin = Awaited<ReturnType<typeof presetSmokeLogin>>
 
-export async function presetSmokeDoctor(runtime: PresetSmokeRuntime, admin: PresetSmokeLogin, withAdministratorRole = false) {
+export async function presetSmokeDoctor(runtime: PresetSmokeRuntime, admin: PresetSmokeLogin, withAdministratorRole = false, seedCatalog = true) {
   if (runtime.worldMode === 'sandbox') return presetSmokeLogin(runtime, 'doctor@demo.clinmesh.local', 'outpatient-doctor')
   const email = `doctor-${randomUUID()}@w313.example`
   const response = await admin.post('/api/his/v1/identity/staff-accounts', { input: {
@@ -158,7 +158,7 @@ export async function presetSmokeDoctor(runtime: PresetSmokeRuntime, admin: Pres
   staffActivationCompleteResponseSchema.parse(await activation.json())
   const doctor = await presetSmokeLogin(runtime, email, 'outpatient-doctor')
   const { workspaceId, epoch } = doctor.context.actor
-  runtime.resolvePort(HOSPITAL_CATALOG_REPOSITORY_PORT).seedEpochDiagnosisCatalog(workspaceId, epoch, [
+  if (seedCatalog) runtime.resolvePort(HOSPITAL_CATALOG_REPOSITORY_PORT).seedEpochDiagnosisCatalog(workspaceId, epoch, [
     ['diagnosis-influenza', 'http://hl7.org/fhir/sid/icd-10', 'J10.1', '流感伴呼吸道表现', 'Influenza'],
   ])
   return doctor

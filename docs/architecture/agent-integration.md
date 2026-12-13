@@ -10,6 +10,12 @@
 
 受委托的助手可经 `clinical-changeset.propose` 为 `diagnostic-closure` 提交一个 `longitudinal-action` 组。唯一字段为 `longitudinal.actions`，值含闭环 `revision` 和 `actions`，只接受逐版放行建议。已有草稿时拒绝覆盖。`longitudinal.action.edit`、`longitudinal.action.preview`、`longitudinal.action.apply` 仅供当前负有责任的门诊医生本人使用，所有 Agent Grant 均排除。见[闭环逐版放行与更正追回](examinations-and-reports.md#闭环逐版放行与更正追回)。
 
+## 照护计划查询与提议
+
+启用 `longitudinal-care` 后，门诊医生、随访护士及其获授权智能体可调用 `longitudinal.care-plan.list`（`patientId`）和 `longitudinal.care-plan.read`（`planId`）。查询按计划责任和当前值班窗口裁决。医生列出候选时须同时传入 `subjectKind` 和 `subjectId`，使用 `outpatient` 与病例编号或 `patient` 与患者编号。
+
+受委托助手经 `clinical-changeset.propose` 提议一个 `longitudinal-action` 组，用一次 `set` 设置 `longitudinal.actions`。值含 `patientId` 与非空 `actions`，每项包含 `kind=activate`、`packId`、`packVersion`、`bindingRevision`、`decisionId`、完整 `protocol`、`goals` 和 `reason`，可指定 `attendingRoleId`、`nurseRoleId` 或 `unitPool`。只能选已采用的确切方案，每个决定限选一次。门诊全部采纳可同时处理病历和计划建议。责任医生本人单独预演和签批计划组，助手不能执行 `longitudinal.action.apply`。
+
 ## 内置临床助手运行时（`pi-durable`）
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。
@@ -96,6 +102,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 [下游退回重签](orders-and-pharmacy.md#下游退回与新组重签)的替代关系只能由医生本人通过 `clinical-changeset.edit` 在创建新组时指定。助手不得代建关联、覆盖冲突草稿或代做外部对账；来源失效时由医生刷新核实。
 
 `clinmesh identity patient-channel entry issue` 只允许经授权的人类职工执行。`identity.patient-channel.entry.issue` 不可授予任何 Agent Grant（包括 sandbox evaluation），也不投影为助手工具。一次性令牌只在首次成功响应中返回，幂等重放与持久回执都不能恢复明文，详见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
+`outpatient.previsit.read`（`clinmesh doctor case previsit get --case-id <case-id>`）是仅限 `outpatient-doctor` 岗位的只读查询，允许人类门诊医生、受委托的内置临床助手及获授权智能体在接诊后按照当前病例照护权限读取已绑定的诊前小结、填写人、逐轮原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`，越权读取返回权限拒绝。诊前登记的本院自报事实在医生采信或采纳草稿前保持待采信状态，不得直接进入评分或红线规则，详见[诊前补充病史](outpatient-workflows.md#诊前补充病史)。
 
 `apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 

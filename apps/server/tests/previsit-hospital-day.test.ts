@@ -152,6 +152,11 @@ it.for(['sandbox', 'live'] as const)('%s 按北京时间挂号、签发和兑换
     const pending = await issueToken(intake.registrationId, expiresAt)
     if (!yesterday) {
       const cookie = session.headers.get('set-cookie')!.split(';')[0]!
+      const pageHeaders = { ...json, cookie, 'x-patient-page': session.headers.get('x-patient-page')! }
+      const start = await post('/api/patient-channel/previsit', { action: 'start', revision: 0, respondent: 'self' }, pageHeaders)
+      expect(await start.json()).toMatchObject({ status: 'active', rounds: 0 })
+      const answer = await post('/api/patient-channel/previsit', { action: 'answer', revision: 1, cardId: 'complaint', version: 1, value: '发热' }, pageHeaders)
+      expect(await answer.json()).toMatchObject({ status: 'active', rounds: 1 })
       yesterday = { day, scopeId, entryToken: pending, cookie }
     } else {
       const second = await exchange(pending)

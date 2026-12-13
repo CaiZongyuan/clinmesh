@@ -166,6 +166,7 @@ screens:
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
+      | [btnListCarePlans] [cmpCarePlanDetails]                                 |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
@@ -285,6 +286,22 @@ screens:
         actionType: DELETE
         required: false
         permissionRef: PERM-DOCTOR-INVESTIGATION
+      - elementId: btnListCarePlans
+        name: 读取计划
+        label: 读取计划
+        elementType: BUTTON
+        io: ACTION
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-CARE-PLAN-READ
+      - elementId: cmpCarePlanDetails
+        name: 展开计划详情
+        label: 展开计划详情
+        elementType: OTHER
+        io: ACTION
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-CARE-PLAN-READ
       - elementId: btnEditClosure
         name: 编辑闭环随访动作组
         label: 保存动作组
@@ -503,6 +520,24 @@ screens:
           - stepOrder: 1
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-CANCEL
+      - eventId: EV-DOC-CARE-PLAN-LIST
+        name: 读取计划
+        triggerElementId: btnListCarePlans
+        triggerAction: CLICK
+        permissions: [PERM-CARE-PLAN-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-CARE-PLAN-LIST
+      - eventId: EV-DOC-CARE-PLAN-READ
+        name: 展开计划详情
+        triggerElementId: cmpCarePlanDetails
+        triggerAction: CLICK
+        permissions: [PERM-CARE-PLAN-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-CARE-PLAN-READ
       - eventId: EV-DOC-CLOSURE-EDIT
         name: 保存完整闭环动作组
         triggerElementId: btnEditClosure

@@ -84,6 +84,10 @@ export class DutyRosterService implements DutyRosterServicePort {
     return this.#repository.findBackup(input, input.organizationId, at)
   }
 
+  triageRoles(input: Parameters<DutyRosterPort['triageRoles']>[0]) {
+    return this.#repository.triageRoles(input.workspaceId, input.organizationId)
+  }
+
   listOnDuty(input: Parameters<DutyRosterPort['listOnDuty']>[0]) {
     const at = dutyRosterTimestampSchema.parse(input.at)
     return this.#repository.listOnDuty(input, input.organizationId, at)

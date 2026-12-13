@@ -24,6 +24,12 @@ export function closureChangesets(database: ClinMeshDatabase, clock: BusinessClo
   }
   return {
     read,
+    hasPlanDraft(actor) {
+      return db.prepare(`SELECT 1 FROM clinical_changeset c JOIN clinical_changeset_group g
+        ON g.workspace_id=c.workspace_id AND g.epoch=c.epoch AND g.changeset_id=c.changeset_id
+        WHERE c.workspace_id=? AND c.epoch=? AND c.subject_kind IN ('outpatient','patient') AND c.status!='closed'
+        AND g.group_kind='longitudinal-action' AND g.status='draft' LIMIT 1`).get(actor.workspaceId, actor.epoch) !== undefined
+    },
     attachReceipt(actor, changesetId, key, { auditId, requestId }) {
       const result = db.prepare(`UPDATE clinical_changeset_group SET receipt_json=? WHERE workspace_id=? AND epoch=?
         AND changeset_id=? AND execution_idempotency_key=? AND approved_by_actor_id=? AND approved_by_practitioner_role_id=?
