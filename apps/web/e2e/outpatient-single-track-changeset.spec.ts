@@ -616,6 +616,54 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   expect(detail.examinationRequests?.requests[0]?.service.name).toBe('常规十二导联心电图')
 })
 
+test('W3-24 直接修改当前预填后独立手写，另一位提出者的建议仍可单独丢弃', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const endpoint = `${server.origin}/api/his/v1/clinical-changesets/actions`
+  const propose = async (expectedRev: number, draftId: string, value: string) => {
+    const token = await issueOutpatientAssistGrant(server)
+    const response = await page.request.post(`${endpoint}/propose`, {
+      headers: { origin: server.origin, 'idempotency-key': randomUUID(), authorization: `Bearer ${token}` },
+      data: { input: { subjectKind: 'outpatient', subjectId, expectedRev, turnId: draftId,
+        proposals: [{ groupKind: 'clinical-note', entries: [{ draftId, fieldPath: 'clinicalNote.presentIllness', operation: 'set', value }] }],
+      } },
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    return proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  }
+  const first = await propose(0, 'history-one', '第一份合成病史')
+  const second = await propose(first.rev, 'history-two', '第二份合成病史')
+  const { groupId, agentDrafts } = second.groups[0]!
+  expect(new Set(agentDrafts.map(draft => draft.proposedByActorId)).size).toBe(2)
+  await page.reload()
+  await openWorkspaceTab(page, '病历记录')
+  const history = page.getByLabel('现病史', { exact: true })
+  await expect(history).toHaveValue('第二份合成病史')
+  const edit = async (value: string) => {
+    const saved = page.waitForResponse(response => response.url() === `${endpoint}/edit` && response.request().method() === 'POST')
+    await history.fill(value)
+    await history.blur()
+    return editClinicalChangesetResponseSchema.parse(await (await saved).json()).data
+  }
+  const direct = await edit('第二份合成病史，医生核对')
+  expect(direct.adoptedEntries).toMatchObject([{ groupId, draftId: 'history-two', proposedByActorId: agentDrafts[1]!.proposedByActorId }])
+  const suggestion = page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')
+  await expect(suggestion).toBeVisible()
+  const manual = await edit('医生独立手写病史')
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]!.agentDrafts).toEqual([agentDrafts[0]])
+  await suggestion.click()
+  const compare = page.getByTestId('draft-suggestion-compare-clinicalNote.presentIllness')
+  await expect(compare).toContainText('第一份合成病史')
+  const dismissed = page.waitForResponse(response => response.url() === `${endpoint}/dismiss` && response.request().method() === 'POST')
+  await compare.getByRole('button', { name: '忽略', exact: true }).click()
+  const response = await dismissed
+  expect(response.status()).toBe(200)
+  expect(response.request().postDataJSON()).toMatchObject({ input: { groupId, mode: 'entries', draftIds: ['history-one'] } })
+  await expect(suggestion).toHaveCount(0)
+  await expect(history).toHaveValue('医生独立手写病史')
+})
+
 test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可继续采纳修订', async ({ page, singleTrackServer: server, outpatientCase }) => {
   await openStartedOutpatientCase(page, server.origin, server.password)
   const subjectId = outpatientCase.outpatientCaseId

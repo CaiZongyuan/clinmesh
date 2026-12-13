@@ -381,7 +381,7 @@ export function ExaminationPage({
               }}
               onDiscardAllAdopted={() => { void discardAllExaminations() }}
               onDismissDraft={(draftId) => {
-                controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
+                if (examGroup) controller?.dismissDraft(examGroup.groupId, draftId)
               }}
               onRemoveAdoptedRow={(rowId) => { void removeExaminationRow(rowId) }}
               onUndoTurn={(turnId) => {

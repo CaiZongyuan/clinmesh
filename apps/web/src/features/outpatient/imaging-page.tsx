@@ -673,7 +673,7 @@ export function ImagingPage({
       }}
       onDiscardAllAdopted={() => { void discardAllImaging() }}
       onDismissDraft={(draftId) => {
-        controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
+        if (imagingGroup) controller?.dismissDraft(imagingGroup.groupId, draftId)
       }}
       onRemoveAdoptedRow={(rowId) => { void removeImagingRow(rowId) }}
       onUndoTurn={(turnId) => {

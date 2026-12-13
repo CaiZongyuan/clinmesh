@@ -388,7 +388,7 @@ export function PrescriptionPage({
     if (rxGroup !== undefined) {
       edits.push({ groupKind: 'prescription-sheet', action: 'discard-group' })
     }
-    edits.push({ groupKind: 'medication-conclusion', action: 'patch', operations })
+    edits.push({ groupKind: 'medication-conclusion', ...(noMedGroup ? { groupId: noMedGroup.groupId } : {}), action: 'patch', operations })
     const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: confirmRetry ? controller?.changeset?.rev ?? 0 : snapshot.revision }).then(ok => {
       if (!ok) noMedSaveFailedRef.current = true
       if (ok && noMedEditRef.current?.sequence === snapshot.sequence) {
@@ -400,7 +400,7 @@ export function PrescriptionPage({
     })
     noMedInFlightRef.current = { sequence: snapshot.sequence, promise }
     return promise
-  }, [controller, runEdits, rxGroup])
+  }, [controller, noMedGroup, runEdits, rxGroup])
 
   useEffect(() => {
     if (controller === undefined || readOnly) return
@@ -766,7 +766,7 @@ export function PrescriptionPage({
             void flushNoMedReason(nextValue, draft.draftId)
           }}
           onDismissDraft={(draftId) => {
-            controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
+            if (noMedGroup) controller?.dismissDraft(noMedGroup.groupId, draftId)
           }}
           onReplaceWithSuggestion={(draft, nextValue) => {
             void flushNoMedReason(nextValue, draft.draftId)
@@ -965,7 +965,7 @@ export function PrescriptionPage({
           {expiredRemovals.map(draft => (
             <CommittedRowRemoval
               key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
-              pending={mutationPending} onDismiss={draftId => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+              pending={mutationPending} onDismiss={draftId => rxGroup && controller?.dismissDraft(rxGroup.groupId, draftId)}
             />
           ))}
           {adoptedItems.map((item) => {
@@ -1032,7 +1032,7 @@ export function PrescriptionPage({
                 onDismiss={
                   removeDraft === undefined
                     ? undefined
-                    : () => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [removeDraft.draftId] })
+                    : () => rxGroup && controller?.dismissDraft(rxGroup.groupId, removeDraft.draftId)
                 }
                 pending={mutationPending}
                 stale={removeDraft?.stale ?? false}
@@ -1078,7 +1078,7 @@ export function PrescriptionPage({
                   })
                 }}
                 onDismiss={() => {
-                  controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draft.draftId] })
+                  if (rxGroup) controller?.dismissDraft(rxGroup.groupId, draft.draftId)
                 }}
                 pending={mutationPending}
                 stale={draft.stale}

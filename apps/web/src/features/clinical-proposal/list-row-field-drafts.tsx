@@ -47,7 +47,7 @@ export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled 
       const displayed = resolution.mode === 'fill' ? resolution.draftValue : current === undefined || current === null ? '' : String(current)
       return <InlineDraftFieldWrapper key={field} fieldPath={fieldPath} currentDoctorValue={current === undefined || current === null ? '' : String(current)} resolution={resolution} locale={locale} disabled={disabled} pending={pending} allowAppend={appendable.has(field)}
         onAdoptFill={(draft, confirmStale) => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId, ...(confirmStale ? { confirmStale: true } : {}) })}
-        onDismissDraft={draftId => controller.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+        onDismissDraft={draftId => controller.dismissDraft(group.groupId, draftId)}
         onReplaceWithSuggestion={draft => { void apply(fieldPath, draft.draftId, draft.value) }}
         onAppendSuggestion={(draft, nextValue) => { void apply(fieldPath, draft.draftId, nextValue) }}>
         <span className="break-words text-xs text-muted-foreground">{locale === 'zh-CN' ? labels[field] ?? field : field}{locale === 'zh-CN' ? '：' : ': '}{displayed}</span>

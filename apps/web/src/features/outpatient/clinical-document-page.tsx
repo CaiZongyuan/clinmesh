@@ -363,6 +363,7 @@ export function ClinicalDocumentPage({
       const saved = await controller.enqueueEdit([
         {
           groupKind: 'clinical-note',
+          ...(currentGroup ? { groupId: currentGroup.groupId } : {}),
           action: 'patch',
           operations,
         },
@@ -429,7 +430,7 @@ export function ClinicalDocumentPage({
       revision: latestEditsRef.current.get(field)?.revision ?? controller?.changeset?.rev ?? 0,
       sequence: ++editSequenceRef.current,
       value: nextValue,
-      adoptedFromDraftId: adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
+      adoptedFromDraftId: nextValue.trim() === '' ? undefined : adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
     }
     setLocalEdits(prev => ({ ...prev, [field]: entry }))
     pendingEditsRef.current.set(field, entry)
@@ -460,12 +461,9 @@ export function ClinicalDocumentPage({
   }, [controller, noteGroup])
 
   const handleDismissDraft = useCallback((draftId: string) => {
-    if (controller === undefined) return
-    controller.dismissMutation.mutate({
-      mode: 'entries',
-      draftIds: [draftId],
-    })
-  }, [controller])
+    if (controller === undefined || noteGroup === undefined) return
+    controller.dismissDraft(noteGroup.groupId, draftId)
+  }, [controller, noteGroup])
 
   const handleApplySuggestion = useCallback((
     field: keyof ClinicalDocumentContent,

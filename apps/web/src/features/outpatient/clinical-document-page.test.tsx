@@ -366,11 +366,12 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
     const expected = `${action === '追加' ? '医生已写主诉。\n' : ''}补充主诉建议：发热伴咳嗽 2 天。`
     await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.chiefComplaint).toBe(expected))
     expect(recorder.current!.edits).toHaveLength(1)
+    expect(recorder.current!.edits[0]).toMatchObject([{ groupId: 'grp-note-1', operations: [{ adoptedFromDraftId: 'd-suggest-cc' }] }])
     expect(recorder.current!.dismissals).toEqual([])
   } else {
     await waitFor(() => expect(recorder.current!.dismissals).toEqual([action === '撤销本轮'
       ? { mode: 'turn', turnId: 'turn-1' }
-      : { mode: 'entries', draftIds: [action === '忽略' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
+      : { mode: 'entries', groupId: 'grp-note-1', draftIds: [action === '忽略' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
     expect(recorder.current!.edits).toEqual([])
   }
 })
@@ -394,6 +395,23 @@ it('editing one fill leaves the other unadopted and dismissing it restores blank
   expect(history.closest('[data-changeset-field]')?.getAttribute('data-changeset-draft-mode')).toBe('fill')
   await user.click(within(history.closest<HTMLElement>('[data-changeset-field]')!).getByRole('button', { name: '丢弃' }))
   await waitFor(() => expect(history.value).toBe(''))
+})
+
+it('修改预填保存失败后清空重写，重试只保存医生手写内容', async () => {
+  const { props } = setup(), user = userEvent.setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
+    { initialChangeset: assistantNoteChangeset(), recorder })
+  recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+  const history = screen.getByLabelText('现病史')
+  await user.type(history, '补')
+  const retry = await screen.findByRole('button', { name: '重试保存' })
+  expect(recorder.current!.edits[0]).toMatchObject([{ operations: [{ adoptedFromDraftId: 'd-fill-hpi' }] }])
+  await user.clear(history)
+  await user.type(history, '独立手写')
+  await user.click(retry)
+  await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.presentIllness).toBe('独立手写'))
+  expect(recorder.current!.edits.at(-1)?.[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '独立手写' })
+  expect(recorder.current!.getChangeset()?.groups[0]?.agentDrafts.map(draft => draft.draftId)).toContain('d-fill-hpi')
 })
 
 it('keeps a nonempty working field when a fill arrives and offers it for comparison', () => {

@@ -1141,6 +1141,7 @@ export const dismissClinicalChangesetInputSchema = z.object({
   subjectId: z.string().trim().min(1).max(128),
   expectedRev: z.number().int().positive(),
   mode: z.enum(['entries', 'turn']),
+  groupId: z.string().trim().min(1).max(128).optional(),
   draftIds: z.array(z.string().trim().min(1).max(128)).min(1).max(64).optional(),
   turnId: z.string().trim().min(1).max(128).optional(),
 }).strict().superRefine((value, ctx) => {
@@ -1149,6 +1150,9 @@ export const dismissClinicalChangesetInputSchema = z.object({
   }
   if (value.mode === 'turn' && value.turnId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['turnId'], message: 'turnId is required when mode is turn' })
+  }
+  if (value.mode === 'turn' && (value.groupId !== undefined || value.draftIds !== undefined)) {
+    ctx.addIssue({ code: 'custom', message: '整轮撤销不能指定组或草稿编号' })
   }
 })
 export type DismissClinicalChangesetInput = z.infer<typeof dismissClinicalChangesetInputSchema>
