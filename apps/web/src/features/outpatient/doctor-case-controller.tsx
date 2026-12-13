@@ -1,3 +1,4 @@
+import { useSignItemName } from './use-sign-item-name.ts'
 import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -357,6 +358,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
       }
     },
   })
+  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN')
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -425,6 +427,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending

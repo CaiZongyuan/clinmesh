@@ -1601,6 +1601,42 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(afterFencing.groups.find(g => g.groupId === dxId)?.status).toBe('failed')
   })
 
+  it('第二项检验目录无效时，预演将拦截定位到失败行并保留同批第一项', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    const edit = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        ...subject, expectedRev: 0, edits: [
+          { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+          { groupKind: 'diagnosis-set', action: 'patch', operations: [{
+            kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx',
+            value: { catalogItemId: 'diagnosis-influenza', role: 'primary' },
+          }] },
+          { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'patch',
+            operations: ['lab-cbc', 'lab-missing'].map((catalogItemId, index) => ({
+              kind: 'upsert-row', fieldPath: 'investigation.items', rowId: `lab-${index + 1}`,
+              value: { catalogItemId, indicationCode: 'fever' },
+            })),
+          },
+        ],
+      } }),
+    })
+    const cs = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...subject, expectedRev: cs.rev, selectedGroupIds: cs.groups.map(group => group.groupId) } }),
+    })
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await response.json())
+    expect(preview.canSign).toBe(false)
+    expect(preview.groups.find(group => group.groupKind === 'investigation-batch')?.issues).toMatchObject([
+      { severity: 'hard-block', overridable: false, fieldPath: 'investigation.items[lab-2]' },
+    ])
+  })
+
   it('stops on group failure, rolls back multi-item investigation-batch atomically, reverts queued groups to draft, and avoids duplicate orders upon re-signing', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
@@ -1953,6 +1989,17 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
               operations: [{
                 kind: 'upsert-row',
                 fieldPath: 'prescription.items',
+                rowId: 'rx-safe',
+                value: {
+                  catalogItemId: 'medication-acetaminophen',
+                  doseText: '0.5 g',
+                  frequencyCode: 'PRN',
+                  routeCode: 'PO',
+                  quantity: 3,
+                },
+              }, {
+                kind: 'upsert-row',
+                fieldPath: 'prescription.items',
                 rowId: 'rx-1',
                 value: {
                   catalogItemId: 'medication-oseltamivir',
@@ -2000,6 +2047,8 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const rxPrev = prev.groups.find(g => g.groupKind === 'prescription-sheet')!
     expect(rxPrev.status).toBe('blocked')
     expect(rxPrev.issues.some(issue => issue.severity === 'hard-block' && !issue.overridable)).toBe(true)
+    expect(rxPrev.issues.filter(issue => issue.severity === 'hard-block').map(issue => issue.fieldPath))
+      .toEqual(degraded ? ['prescription.items[rx-1]', 'prescription.items[rx-1]'] : ['prescription.items[rx-1]'])
     expect(prev.expectedVersions).toEqual(firstWindow.expectedVersions)
     const oldWindow = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
       method: 'POST', headers: commandHeaders(doctorCookie),

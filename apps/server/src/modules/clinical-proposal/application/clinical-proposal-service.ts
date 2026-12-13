@@ -2934,7 +2934,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                   unadoptedAgentDraftCount: unadoptedCount,
                 })
               } catch (error) {
-                const classified = classifyPreviewExecutionError(error)
+                const classified = classifyPreviewExecutionError(error, plan)
                 if (classified.rethrow) throw error
                 const issues: ChangesetSignPreviewIssue[] = [...classified.issues]
                 if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
