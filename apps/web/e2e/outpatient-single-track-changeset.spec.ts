@@ -608,7 +608,7 @@ test('W3-24 直接修改当前预填后独立手写，另一位提出者的建�
   const subjectId = outpatientCase.outpatientCaseId
   const endpoint = `${server.origin}/api/his/v1/clinical-changesets/actions`
   const propose = async (expectedRev: number, draftId: string, value: string) => {
-    const token = await issueOutpatientAssistGrant(server)
+    const token = await issueClinicalAssistGrant(server)
     const response = await page.request.post(`${endpoint}/propose`, {
       headers: { origin: server.origin, 'idempotency-key': randomUUID(), authorization: `Bearer ${token}` },
       data: { input: { subjectKind: 'outpatient', subjectId, expectedRev, turnId: draftId,
