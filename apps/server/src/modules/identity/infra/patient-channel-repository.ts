@@ -48,6 +48,16 @@ export class PatientChannelRepository {
     return true
   }
 
+  findActiveSessionId(binding: PatientChannelBinding, now: string): string | undefined {
+    const row = z.object({ sessionId: z.string() }).optional().parse(this.database.driver.prepare(`
+      SELECT session_id AS sessionId FROM patient_channel_session
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND scope_kind=? AND scope_id=?
+        AND revoked_at IS NULL AND locked_at IS NULL AND expires_at > ?
+      ORDER BY issued_at DESC, rowid DESC LIMIT 1
+    `).get(binding.workspaceId, binding.epoch, binding.patientId, binding.scopeKind, binding.scopeId, now))
+    return row?.sessionId
+  }
+
   find(digest: string, kind: 'entry' | 'cookie') {
     const predicate = kind === 'entry' ? 'entry_hash=? AND exchanged_at IS NULL' : 'cookie_hash=?'
     return sessionSchema.optional().parse(this.database.driver.prepare(`

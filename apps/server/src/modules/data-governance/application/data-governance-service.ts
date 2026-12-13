@@ -50,6 +50,7 @@ import {
   CLINMESH_MODULE_CATALOG,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
   DeploymentPolicyService,
   ModuleGraphError,
   capabilityMatrixResponseSchema,
@@ -1193,11 +1194,16 @@ export class DataGovernanceService implements DataGovernancePort {
         : {}
 
       if (actualProvider === 'unconnected') {
+        const isPatientChannel = portKey === 'patient-channel'
         const sourceLabelZh = configuredProvider === 'external-adapter' && configured !== undefined
-          ? `未接入（已配置外部适配器：${configured.sourceLabelZh}，未注入实现）`
+          ? (isPatientChannel
+              ? `未接入（已配置外部适配器：${configured.sourceLabelZh}，未注入实现；采用人工触达）`
+              : `未接入（已配置外部适配器：${configured.sourceLabelZh}，未注入实现）`)
           : configuredProvider === 'unconnected' && configured !== undefined
             ? configured.sourceLabelZh
-            : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH
+            : isPatientChannel
+              ? DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH
+              : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH
         return {
           portKey,
           provider: 'unconnected' as const,
@@ -1205,6 +1211,7 @@ export class DataGovernanceService implements DataGovernancePort {
           accessLevel: 'L0.5-upload' as const,
           readOnly: true,
           sourceLabelZh,
+          ...(isPatientChannel ? { outreachMode: 'manual-contact' as const } : {}),
           ...syncStatusField,
         }
       }
@@ -1242,6 +1249,7 @@ export class DataGovernanceService implements DataGovernancePort {
         accessLevel,
         readOnly: computeCapabilityReadOnly('external-adapter', accessLevel),
         sourceLabelZh,
+        ...(portKey === 'patient-channel' ? { outreachMode: 'automatic-port' as const } : {}),
         ...syncStatusField,
       }
     })

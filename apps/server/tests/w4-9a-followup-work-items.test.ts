@@ -252,7 +252,11 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     const afterUnreachable = workItemMutationOutput.parse(await unreachableRes.json()).data.workItem
     expect(afterUnreachable).toMatchObject({ status: 'pending-contact', deliveredAt: null, replyDeadlineAt: null, revision: 3 })
 
-    // 9. 首次实际通知并交付入口 -> 写入 deliveredAt 与 replyDeadlineAt，重放与再次登记均不续期
+    // 9. 签发随访入口后首次实际通知并交付入口 -> 写入 deliveredAt 与 replyDeadlineAt，重放与再次登记均不续期
+    const issueEntryRes = await postNurse('/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: t7Item.workItemId },
+    })
+    expect(issueEntryRes.status, await issueEntryRes.clone().text()).toBe(200)
     const deliverKey = randomUUID()
     const deliverRes = await postNurse(`/api/his/v1/longitudinal/work-items/${t7Item.workItemId}/record-contact`, {
       input: {

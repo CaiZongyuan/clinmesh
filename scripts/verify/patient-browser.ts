@@ -4,7 +4,9 @@ import { expect } from 'vitest'
 import { observeStaffScripts } from './staff-entry-scripts.ts'
 
 export async function checkPatientPage(origin: string, issue: (otherPatient?: boolean) => Promise<string>, correct: (otherPatient?: boolean) => Promise<void>) {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+  })
   try {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true,
       isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })

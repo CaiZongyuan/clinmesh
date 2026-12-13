@@ -70,6 +70,17 @@ export function mountWorkItemRoutes(context: ModuleRegistrationContext, service:
     }
   })
 
+  router.get('/api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts', async (request) => {
+    request.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveRequestActor(request.req.raw.headers, request.req.raw.method, request.req.path)
+      const { workItemId } = workItemReadInput.parse(request.req.param())
+      return request.json(service.listOutreachAttempts(actor, workItemId))
+    } catch (error) {
+      return handleWorkItemRouteError(request, error)
+    }
+  })
+
   router.post('/api/his/v1/longitudinal/work-items/:workItemId/claim', async (request) => {
     request.header('Cache-Control', 'no-store')
     try {

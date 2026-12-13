@@ -304,7 +304,7 @@ permissions:
     targetRef: BEH-QRY-WORK-ITEM-READ
     dataScope: SELF
     targetAggregate: AGG-CARE-WORK-ITEM
-    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ]
+    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ, BEH-QRY-WORK-ITEM-OUTREACH-LIST]
     abacCondition: workspace_epoch_match && care_work_item_subject_read
   - id: PERM-DOCTOR-CLOSURE
     name: 责任医生本人编辑预演与签批闭环动作组

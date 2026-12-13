@@ -200,7 +200,92 @@ export function workItemStore(
     subjectFor,
     isPatientDeceasedOrClosed,
     readActivePlanSnapshot,
-    readPlanRevisionSnapshot,
+    readPlanRevisionSnapshot(
+      scope: { workspaceId: string; epoch: string },
+      planId: string,
+      version: number,
+    ): CarePlan | undefined {
+      return readPlanRevisionSnapshot(scope, planId, version)
+    },
+
+    readPlanState(
+      scope: { workspaceId: string; epoch: string },
+      planId: string,
+    ): {
+      readonly planId: string
+      readonly patientId: string
+      readonly status: 'draft' | 'active' | 'on-hold' | 'completed' | 'revoked'
+      readonly currentVersion: number
+      readonly goals: readonly string[]
+      readonly snapshot: CarePlan
+    } | undefined {
+      const row = db.prepare(`
+        SELECT p.plan_id, p.patient_id, p.status, p.current_version, p.goals_json, r.snapshot_json
+        FROM care_plan p
+        JOIN care_plan_revision r
+          ON p.workspace_id = r.workspace_id AND p.epoch = r.epoch AND p.plan_id = r.plan_id AND p.current_version = r.version
+        WHERE p.workspace_id = ? AND p.epoch = ? AND p.plan_id = ?
+      `).get(scope.workspaceId, scope.epoch, planId) as {
+        plan_id: string
+        patient_id: string
+        status: 'draft' | 'active' | 'on-hold' | 'completed' | 'revoked'
+        current_version: number
+        goals_json: string
+        snapshot_json: string
+      } | undefined
+      if (!row) return undefined
+      return {
+        planId: row.plan_id,
+        patientId: row.patient_id,
+        status: row.status,
+        currentVersion: row.current_version,
+        goals: z.array(z.string()).parse(JSON.parse(row.goals_json)),
+        snapshot: carePlanSchema.parse({ ...JSON.parse(row.snapshot_json), status: row.status }),
+      }
+    },
+
+    revokePlan(
+      scope: { workspaceId: string; epoch: string },
+      planId: string,
+      terminationReason: string,
+    ): boolean {
+      return db.prepare(`
+        UPDATE care_plan
+        SET status = 'revoked', termination_reason = ?
+        WHERE workspace_id = ? AND epoch = ? AND plan_id = ? AND status = 'active'
+      `).run(terminationReason, scope.workspaceId, scope.epoch, planId).changes === 1
+    },
+
+    cancelOpenWorkItemsForPlan(
+      scope: { workspaceId: string; epoch: string },
+      planId: string,
+      now: string,
+    ): Array<{ workItemId: string; revision: number }> {
+      const openRows = db.prepare(`
+        SELECT work_item_id, revision FROM care_work_item
+        WHERE workspace_id = ? AND epoch = ? AND care_plan_id = ?
+          AND status NOT IN ('auto-completed', 'resolved', 'cancelled-opt-out', 'superseded-by-revision', 'cancelled')
+        ORDER BY due_at ASC, work_item_id ASC
+      `).all(scope.workspaceId, scope.epoch, planId) as Array<{ work_item_id: string; revision: number }>
+      if (openRows.length === 0) return []
+      db.prepare(`
+        UPDATE care_work_item
+        SET status = 'cancelled-opt-out', revision = revision + 1, updated_at = ?
+        WHERE workspace_id = ? AND epoch = ? AND care_plan_id = ?
+          AND status NOT IN ('auto-completed', 'resolved', 'cancelled-opt-out', 'superseded-by-revision', 'cancelled')
+      `).run(now, scope.workspaceId, scope.epoch, planId)
+      return openRows.map(row => ({ workItemId: row.work_item_id, revision: row.revision + 1 }))
+    },
+
+    listWorkItemIdsForPlan(
+      scope: { workspaceId: string; epoch: string },
+      planId: string,
+    ): string[] {
+      const rows = db.prepare(
+        'SELECT work_item_id FROM care_work_item WHERE workspace_id = ? AND epoch = ? AND care_plan_id = ? ORDER BY work_item_id ASC',
+      ).all(scope.workspaceId, scope.epoch, planId) as Array<{ work_item_id: string }>
+      return rows.map(row => row.work_item_id)
+    },
 
     findPatientId(scope: { workspaceId: string; epoch: string }, workItemId: string): string | undefined {
       const row = db.prepare(

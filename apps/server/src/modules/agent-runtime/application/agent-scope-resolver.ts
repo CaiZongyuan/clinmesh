@@ -516,7 +516,7 @@ function assertSubResourceOwnership(
     return
   }
 
-  if (operationId === 'longitudinal.work-item.read') {
+  if (operationId === 'longitudinal.work-item.read' || operationId === 'longitudinal.work-item.outreach.list') {
     const id = trimOrNull(input.workItemId)
     const ownerPatientId = id ? requirePorts().getLongitudinal?.()?.findWorkItemPatientId(ws, id) : undefined
     if (!ownerPatientId || !bound.patientId || ownerPatientId !== bound.patientId) {

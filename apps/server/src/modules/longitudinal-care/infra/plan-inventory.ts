@@ -5,11 +5,11 @@ import { LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT, PACK_BINDING_PLAN_IMPACT_P
 import type { AccessJudgmentPort } from '../../identity/ports.ts'
 
 export function readCurrentPlanRows(database: ClinMeshDatabase, actor: ActorContext, input: { planId: string } | { patientId: string }) {
-  const rows = database.driver.prepare(`SELECT p.plan_id,p.patient_id,r.snapshot_json FROM care_plan p JOIN care_plan_revision r
+  const rows = database.driver.prepare(`SELECT p.plan_id,p.patient_id,p.status,r.snapshot_json FROM care_plan p JOIN care_plan_revision r
     ON p.workspace_id=r.workspace_id AND p.epoch=r.epoch AND p.plan_id=r.plan_id AND p.current_version=r.version
     WHERE p.workspace_id=? AND p.epoch=? AND ${'planId' in input ? 'p.plan_id' : 'p.patient_id'}=? ORDER BY p.plan_id`)
     .all(actor.workspaceId, actor.epoch, 'planId' in input ? input.planId : input.patientId)
-  return z.array(z.object({ plan_id: z.string(), patient_id: z.string(), snapshot_json: z.string() })).parse(rows)
+  return z.array(z.object({ plan_id: z.string(), patient_id: z.string(), status: z.string(), snapshot_json: z.string() })).parse(rows)
 }
 
 export function registerPlanInventory(context: Parameters<ModuleDefinition['register']>[0], database: ClinMeshDatabase, access: AccessJudgmentPort) {
