@@ -24,7 +24,11 @@ const disposition = z.object({
   kind: z.literal('disposition'), contact: closureHeaderSchema.shape.contact,
   responsibility: z.enum(['open', 'resolved', 'transferred']),
 }).strict()
-const events = z.tuple([received], disposition)
+const review = z.object({
+  kind: z.literal('review'), actorId: z.string().min(1), reviewedByRoleId: z.string().min(1),
+  reviewedAt: z.iso.datetime({ offset: true }),
+}).strict()
+const events = z.tuple([received], z.discriminatedUnion('kind', [disposition, review]))
 
 export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository, team: CareTeamWritePort, clock: BusinessClock) {
   const db = database.driver
@@ -44,7 +48,8 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       if (row.status !== 'reported') return []
       const [event, ...history] = events.parse(JSON.parse(row.events))
       return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
-        external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
+        external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, reviews: history.filter(e => e.kind === 'review'),
+        disposition: history.filter(e => e.kind === 'disposition').at(-1) }]
     })
     const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
     return {
@@ -122,5 +127,26 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
         receipt.diagnosticReportVersion, receipt.reportStatus, receipt.receiptId)
     },
   }
-  return { publish, cancel, links, find, external }
+  function recordReview(actor: ActorContext, closureId: string, taskId: string, reportId: string, version: number) {
+    const now = clock.now(actor)
+    const event = review.parse({ kind: 'review', actorId: actor.actorId, reviewedByRoleId: actor.practitionerRoleId, reviewedAt: now })
+    const scope = [actor.workspaceId, actor.epoch, closureId]
+    const result = db.prepare(`UPDATE diagnostic_closure_report_link
+      SET reviewed_by_role_id=?, reviewed_at=?, events_json=json_insert(events_json,'$[#]',json(?))
+      WHERE workspace_id=? AND epoch=? AND closure_id=? AND report_id=? AND report_version=? AND status='reported'`)
+      .run(event.reviewedByRoleId, now, JSON.stringify(event), ...scope, reportId, version)
+    if (result.changes !== 1) throw new Error('复核报告关联已失效')
+    db.prepare(`UPDATE diagnostic_closure SET updated_at=?,revision=revision+1
+      WHERE workspace_id=? AND epoch=? AND closure_id=?`).run(now, ...scope)
+    const task = fhir.read(actor, 'Task', taskId)
+    const note = z.array(z.record(z.string(), z.unknown())).default([]).parse(task.note)
+    const updated = fhir.update(actor, {
+      ...task, lastModified: now, note: [...note, {
+        authorReference: { reference: `PractitionerRole/${event.reviewedByRoleId}` },
+        time: now, text: `已核对 DiagnosticReport/${reportId}/_history/${version}`,
+      }],
+    }, task.meta!.versionId!)
+    return { reviewedAt: now, effect: { kind: 'updated' as const, reference: `Task/${taskId}`, versionId: updated.meta!.versionId! } }
+  }
+  return { publish, cancel, links, find, external, recordReview }
 }

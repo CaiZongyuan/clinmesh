@@ -2,6 +2,7 @@ import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care
 import { createReferenceNarrowPortAdapterSuite } from '../src/adapters/index.ts'
 import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { personalItemsResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -1070,8 +1071,38 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await receipts()).toMatchObject([{ placerOrderNo: 'A', serviceRequestId: request, orphanQueued: false }])
       expect(await list()).toMatchObject([{ status: 'pending-review', pendingRequestIds: [],
         reports: [{ reportVersion: 1, pendingReview: true }] }])
+      const first = (await list())[0]!.reports[0]!
+      const review = (key = randomUUID(), patientId = 'pat') => runtime.app.request(
+        `/api/his/v1/longitudinal/closures/${rows[0]!.closureId}/actions/review`, {
+          method: 'POST', headers: commandHeaders(doctor.doctorCookie, key),
+          body: JSON.stringify({ expectedVersions: { [`DiagnosticReport/${first.reportId}`]: '1' },
+            input: { patientId, reportId: first.reportId, reportVersion: 1 } }),
+        })
+      expect((await review(randomUUID(), 'another')).status).toBe(403)
+      const itemPath = '/api/his/v1/clinical-changesets/my-items'
+      const items = async () => personalItemsResponseSchema.parse(await (await runtime.app.request(itemPath,
+        { headers: commandHeaders(doctor.doctorCookie) })).json()).items
+      const reviewItems = await items()
+      expect(reviewItems).toMatchObject([{ kind: 'closure-review', target: { reference: rows[0]!.closureId + '/' + first.reportId, revision: 1 } }])
+      const detail = await runtime.app.request('/api/his/v1/longitudinal/closures/' + rows[0]!.closureId,
+        { headers: commandHeaders(doctor.doctorCookie) })
+      expect(await detail.json()).toMatchObject({ closure: { reviewTasks: [{ reportId: first.reportId, reportVersion: 1, conclusion: '合成结果' }] } })
+      const key1 = randomUUID()
+      const responses = await Promise.all([review(key1), review(key1), review()])
+      for (const r of responses) expect(r.status, await r.clone().text()).toBe(200)
+      const data = await Promise.all(responses.map(async r => z.object({ data: z.record(z.string(), z.unknown()) }).parse(await r.json()).data))
+      expect(data[0]).toMatchObject({ reportVersion: 1, reviewedByRoleId: practitionerRoleId })
+      expect(data).toEqual([data[0], data[0], data[0]])
+      expect(await items()).toEqual([])
+      expect((await runtime.app.request(itemPath + '?key=' + reviewItems[0]!.key, { headers: commandHeaders(doctor.doctorCookie) })).status).toBe(404)
+      expect(runtime.fhir.read(scope, 'Task', rows[0]!.taskId)).toMatchObject({ meta: { versionId: '3' },
+        note: [{ authorReference: { reference: 'PractitionerRole/' + practitionerRoleId } }] })
+      expect((await list())[0]!.reports[0]!.pendingReview).toBe(false)
       await report('A', 'amended', 2)
       await report('A', 'corrected', 3)
+      expect((await review()).status).toBe(409)
+      expect((await review(key1)).status).toBe(409)
+      expect(await items()).toMatchObject([{ kind: 'closure-review', target: { revision: 3 } }])
       expect((await list())[0]!.reports).toMatchObject([
         { reportStatus: 'final', pendingReview: false },
         { reportStatus: 'amended', pendingReview: false },
@@ -1166,6 +1197,24 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await report(undefined, 'final', 1, 'missing-with-id', request)
       expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'missing-with-id' }))
       expect(runtime.fhir.readSourceModule(scope, 'ServiceRequest', request)).toBe('longitudinal-care')
+      send('partial-review')
+      await poll()
+      await report('partial-review', 'partial', 1, 'partial-lab')
+      const open = (await list()).find(c => c.status === 'partial-reported')!
+      const early = open.reports[0]!
+      const confirmed = await runtime.app.request(`/api/his/v1/longitudinal/closures/${open.closureId}/actions/review`, {
+        method: 'POST', headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({ expectedVersions: { [`DiagnosticReport/${early.reportId}`]: '1' },
+          input: { patientId: open.patientId, reportId: early.reportId, reportVersion: 1 } }),
+      })
+      expect(confirmed.status, await confirmed.clone().text()).toBe(200)
+      expect((await list()).find(c => c.closureId === open.closureId)).toMatchObject({
+        status: 'partial-reported', pendingRequestIds: open.pendingRequestIds, reports: [{ pendingReview: false }], reviewTasks: [],
+      })
+      await report('partial-review', 'final', 1, 'later-lab')
+      expect((await list()).find(c => c.closureId === open.closureId)).toMatchObject({
+        status: 'pending-review', pendingRequestIds: [], reviewTasks: [{ reportStatus: 'final' }],
+      })
       const beforeRetry = await list()
       const role = { practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }
       const staff = { actorId, practitionerId, active: true, displayName: '合成医生', externalStaffId: 'D2' }

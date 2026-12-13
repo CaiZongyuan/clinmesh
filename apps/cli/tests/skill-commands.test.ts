@@ -2714,6 +2714,17 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('闭环逐版复核示例仅绑定人类医生高风险命令', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const line = 'clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>'
+  expect(commandLines(skill)).toContain(line)
+  expect(inspectExample(program, line).operation).toMatchObject({
+    id: 'longitudinal.closure.review', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor'],
+    requirements: { expectedVersions: true, idempotency: 'required' },
+  })
+})
+
 it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
