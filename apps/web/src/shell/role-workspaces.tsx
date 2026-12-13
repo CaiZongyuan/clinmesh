@@ -1,5 +1,6 @@
 import { loadInpatientPharmacy, loadPharmacyWorkspace } from '../features/pharmacy/index.ts'
 import { loadInpatientWorkspace } from '../features/inpatient/index.ts'
+import { loadCareOperationsWorkspace } from '../features/longitudinal-care/index.ts'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { WorkspaceSection } from './workspace-shell.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
@@ -17,14 +18,16 @@ const BillingWorkspace = lazyWorkspace(loadBillingWorkspace)
 const PharmacyWorkspace = lazyWorkspace(loadPharmacyWorkspace)
 const InpatientPharmacy = lazyWorkspace(loadInpatientPharmacy)
 const ScenarioDataWorkspace = lazyWorkspace(loadScenarioDataWorkspace)
+const CareOperationsWorkspace = lazyWorkspace(loadCareOperationsWorkspace)
 
 interface RoleWorkspaceProps {
   activeSection: WorkspaceSection
   locale: WorkspaceLocale
+  onNavigate?: (path: string) => void
   session: SessionContext
 }
 
-export function RoleWorkspace({ activeSection, locale, session }: RoleWorkspaceProps): React.JSX.Element {
+export function RoleWorkspace({ activeSection, locale, onNavigate, session }: RoleWorkspaceProps): React.JSX.Element {
   const role = session.actor.roleCode
   if (role === 'registrar' || role === 'cashier' || role === 'pharmacist') {
     const section = role === 'registrar' ? 'registration' : role === 'cashier' ? 'billing' : 'pharmacy'
@@ -56,6 +59,20 @@ export function RoleWorkspace({ activeSection, locale, session }: RoleWorkspaceP
     && activeSection === 'consultation'
   ) {
     return <DoctorWorkspace locale={locale} session={session} />
+  }
+  if (
+    (session.actor.roleCode === 'followup-nurse' || session.actor.roleCode === 'outpatient-doctor')
+    && activeSection === 'careOperations'
+  ) {
+    return (
+      <CareOperationsWorkspace
+        locale={locale}
+        onReturnToConsultation={session.actor.roleCode === 'outpatient-doctor' && onNavigate !== undefined
+          ? () => onNavigate('/consultation')
+          : undefined}
+        session={session}
+      />
+    )
   }
   return <div />
 }

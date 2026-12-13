@@ -1,11 +1,17 @@
 import { planListInput, planListOutput, planReadInput, planReadOutput } from './care-plan.ts'
 import {
+  workItemClaimInput, workItemEscalateInput, workItemListInput, workItemListOutput,
+  workItemMutationOutput, workItemOutreachListInput, workItemOutreachListOutput,
+  workItemReadInput, workItemReadOutput,
+  workItemRecordContactInput, workItemResolveInput,
+} from './care-work-item.ts'
+import {
   actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
+import { consultationModeInputSchema, consultationModeResponseSchema, issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { previsitSummarySchema } from './previsit-summary.ts'
-import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
 import {
@@ -313,7 +319,7 @@ import {
   acknowledgeLaboratoryReportRequestSchema,
   acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
   billingQueueSchema,
   billingCaseSchema,
   cancelLaboratoryRequestRequestSchema,
@@ -515,6 +521,8 @@ const triageRecordInputSchema = z.object({
   temperatureC: z.number(),
   weightKg: z.number().finite().min(1).max(400).optional(),
 }).strict()
+
+import { archiveDocumentInputSchema, archiveDocumentResponseSchema, externalDocumentsSchema } from './external-documents.ts'
 
 const caseIdInputSchema = z.object({
   caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/),
@@ -1770,6 +1778,25 @@ const rawOperationRuntimeDefinitions = [
     output: createStaffAccountResponseSchema,
   },
   {
+    id: 'evidence.document.list',
+    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/external-documents' },
+    input: caseIdInputSchema, output: externalDocumentsSchema,
+  },
+  {
+    id: 'evidence.document.archive',
+    http: { method: 'POST', path: '/api/his/v1/doctor/cases/:caseId/external-documents/archive', encodeBody: raw => {
+      const { documentId, version } = archiveDocumentInputSchema.parse(raw)
+      return { input: { documentId, version } }
+    } },
+    input: archiveDocumentInputSchema, output: archiveDocumentResponseSchema,
+  },
+  {
+    id: 'admin.consultation-mode.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/consultation-mode', encodeBody: raw => ({ input: consultationModeInputSchema.parse(raw) }) },
+    input: consultationModeInputSchema,
+    output: consultationModeResponseSchema,
+  },
+  {
     id: 'identity.patient-channel.entry.issue',
     http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
     input: issueEntryInputSchema,
@@ -1847,6 +1874,50 @@ const rawOperationRuntimeDefinitions = [
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans/:planId' },
     id: 'longitudinal.care-plan.read', input: planReadInput, output: planReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items' },
+    id: 'longitudinal.work-item.list', input: workItemListInput, output: workItemListOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId' },
+    id: 'longitudinal.work-item.read', input: workItemReadInput, output: workItemReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts' },
+    id: 'longitudinal.work-item.outreach.list', input: workItemOutreachListInput, output: workItemOutreachListOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/claim',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemClaimInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.claim', input: workItemClaimInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/record-contact',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemRecordContactInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.record-contact', input: workItemRecordContactInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/escalate',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemEscalateInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.escalate', input: workItemEscalateInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/resolve',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemResolveInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.resolve', input: workItemResolveInput, output: workItemMutationOutput,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
@@ -2239,7 +2310,7 @@ const rawOperationRuntimeDefinitions = [
     },
     id: 'encounter.consultation.ask',
     input: consultationMessageInputSchema,
-    output: sendConsultationMessageResponseSchema,
+    output: consultationQuestionResponseSchema,
   },
   {
     http: {

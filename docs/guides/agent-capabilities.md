@@ -4,6 +4,10 @@
 
 <a id="业务会话"></a>
 
+## 外院资料
+
+责任医生本人可在接诊右栏打开原件。使用 CLI 时，按[医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)查询本次挂号的资料列表，确认无关后按确切版本忽略归档。助手不能代办这两项操作，详见[外院资料权限](../architecture/agent-integration.md#外院资料权限)。
+
 ## 检查结果闭环
 
 门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。本人负责的医生核对详情后，可用 `clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>` 提交闭环编号、患者编号、报告编号和版本，字段见 [医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。
@@ -15,6 +19,10 @@
 门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal care-plan list --patient-id <patient-id>` 查询当前岗位有权读取的计划，用 `clinmesh longitudinal care-plan read --plan-id <plan-id>` 核对签批目标和方案。
 
 门诊医生查询候选时附加 `--subject-kind outpatient --subject-id <case-id>`。无当前就诊时可用 `--subject-kind patient --subject-id <patient-id>`。助手从已采用的候选中起草[计划建议](../architecture/agent-integration.md#照护计划查询与提议)，医生核对个体目标、日程、异常升级和责任分配后采纳或编辑。采纳后仍需责任医生本人单独预演并签批计划组。预演结果变化时重新核对摘要，助手和护士均不可代签。
+
+## 随访工作项
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal work-item list --patient-id <patient-id>`、`clinmesh longitudinal work-item read --work-item-id <work-item-id>` 与 `clinmesh longitudinal work-item outreach list --work-item-id <work-item-id>` 只读查看随访工作项及外发／原始问答记录。认领（`claim`）、人工联系与入口交付登记（`record-contact`）、升级责任医生（`escalate`）与结案（`resolve`）均仅限有权人类本人执行，具体示例与错误合同见 `clinmesh-followup` Skill 与[随访工作项查询与人工处置边界](../architecture/agent-integration.md#随访工作项查询与人工处置边界)。
 
 ## 业务会话与能力策略
 

@@ -22,6 +22,7 @@ import {
   CAPABILITY_PROVIDERS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
   MEDICATION_LIST_PORT,
   RuntimeAssemblyStore,
   WorldModeBootError,
@@ -203,7 +204,8 @@ describe('Runtime Assembly Profile v2 schema, v1 read-upgrade, and capability ma
       provider: 'unconnected',
       accessLevel: 'L0.5-upload',
       readOnly: true,
-      sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+      outreachMode: 'manual-contact',
+      sourceLabelZh: DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH,
     })
   })
 
@@ -841,13 +843,17 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       const kernelUnconnectedByDefault = new Set(['external-clinical-write', 'patient-channel'])
       for (const item of adminProfile.capabilityMatrix) {
         if (kernelUnconnectedByDefault.has(item.portKey)) {
+          const isPatientChannel = item.portKey === 'patient-channel'
           expect(item).toEqual({
             portKey: item.portKey,
             provider: 'unconnected',
             configuredProvider: 'internal',
             accessLevel: 'L0.5-upload',
             readOnly: true,
-            sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+            ...(isPatientChannel ? { outreachMode: 'manual-contact' } : {}),
+            sourceLabelZh: isPatientChannel
+              ? DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH
+              : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
           })
         } else {
           expect(item).toEqual({
@@ -888,19 +894,22 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(doctorCap.launchSignature).toBe('disabled')
       for (const item of doctorCap.items) {
         if (kernelUnconnectedByDefault.has(item.portKey)) {
-          expect(Object.keys(item).toSorted()).toEqual([
-            'accessLevel',
-            'configuredProvider',
-            'portKey',
-            'provider',
-            'readOnly',
-            'sourceLabelZh',
-          ])
+          const isPatientChannel = item.portKey === 'patient-channel'
+          expect(Object.keys(item).toSorted()).toEqual(
+            isPatientChannel
+              ? ['accessLevel', 'configuredProvider', 'outreachMode', 'portKey', 'provider', 'readOnly', 'sourceLabelZh']
+              : ['accessLevel', 'configuredProvider', 'portKey', 'provider', 'readOnly', 'sourceLabelZh'],
+          )
           expect(item.provider).toBe('unconnected')
           expect(item.configuredProvider).toBe('internal')
           expect(item.accessLevel).toBe('L0.5-upload')
           expect(item.readOnly).toBe(true)
-          expect(item.sourceLabelZh).toBe(DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH)
+          expect(item.sourceLabelZh).toBe(
+            isPatientChannel
+              ? DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH
+              : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+          )
+          if (isPatientChannel) expect(item.outreachMode).toBe('manual-contact')
         } else {
           expect(Object.keys(item).toSorted()).toEqual([
             'accessLevel',

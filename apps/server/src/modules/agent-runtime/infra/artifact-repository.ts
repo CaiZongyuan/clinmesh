@@ -211,7 +211,7 @@ export class ArtifactRepository {
     return { rows, total: countRow.count, hasMore }
   }
 
-  listScopedArtifacts(input: {
+  listAllScopedArtifacts(input: {
     workspaceId: string
     epoch: string
     roleCodes: readonly string[]
@@ -220,12 +220,10 @@ export class ArtifactRepository {
     caseId?: string | null | undefined
     kind?: ArtifactKind | undefined
     search?: string | undefined
-    limit: number
-    offset: number
-  }): { rows: ArtifactRow[]; total: number } {
+  }): ArtifactRow[] {
     const uniqueRoles = [...new Set(input.roleCodes.filter(role => role.length > 0))]
     if (uniqueRoles.length === 0) {
-      return { rows: [], total: 0 }
+      return []
     }
     const roleClause = uniqueRoles.length === 1
       ? 'role_code = ?'
@@ -235,7 +233,7 @@ export class ArtifactRepository {
       'epoch = ?',
       roleClause,
       'archived_at IS NULL',
-      // Case/patient-bound artifacts are shared across accessible role sessions of that clinical context;
+      // Case/patient-bound artifacts are further filtered by AccessJudgmentPort in ArtifactService;
       // unbound general artifacts stay private to the owning actor.
       '((encounter_id IS NOT NULL OR case_id IS NOT NULL OR patient_id IS NOT NULL) OR actor_id = ?)',
     ]
@@ -267,18 +265,11 @@ export class ArtifactRepository {
     }
 
     const where = clauses.join(' AND ')
-    const countRow = this.#database.driver.prepare(
-      `SELECT COUNT(*) AS count FROM agent_artifacts WHERE ${where}`,
-    ).get(...params) as { count: number }
-
-    const rows = this.#database.driver.prepare(`
+    return this.#database.driver.prepare(`
       SELECT * FROM agent_artifacts
       WHERE ${where}
       ORDER BY updated_at DESC, id DESC
-      LIMIT ? OFFSET ?
-    `).all(...params, input.limit, input.offset) as ArtifactRow[]
-
-    return { rows, total: countRow.count }
+    `).all(...params) as ArtifactRow[]
   }
 
   createArtifactTx(input: {

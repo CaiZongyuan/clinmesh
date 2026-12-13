@@ -267,6 +267,129 @@ export function changesetGroupSlotKey(
   return `${slotGroup}:${investigationKind ?? ''}`
 }
 
+function hasNonEmptyDraftValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value === 'boolean') return true
+  if (Array.isArray(value)) return value.length > 0
+  if (typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some(hasNonEmptyDraftValue)
+  }
+  return true
+}
+
+/**
+ * 判断草稿组的医生内容层（`payload`）是否包含任意非空字段。
+ * 与“是否可签批”语义（`hasAdoptedGroupContent`）独立：例如 `medication-conclusion`
+ * 仅含非空 `reason` 尚未设 `decision` 时不可签批，但已包含医生内容，不可视为可自动丢弃的空草稿。
+ */
+export function hasDraftClinicianContent(
+  groupKind: ClinicalChangesetGroupKind,
+  payload: Record<string, unknown>,
+): boolean {
+  switch (groupKind) {
+    case 'diagnosis-set':
+    case 'investigation-batch':
+    case 'prescription-sheet':
+      return (Array.isArray(payload.items) && payload.items.length > 0)
+        || Object.entries(payload).some(([key, value]) => key !== 'items' && hasNonEmptyDraftValue(value))
+    case 'medication-conclusion':
+      return payload.decision === 'no-medication'
+        || (typeof payload.reason === 'string' && payload.reason.trim().length > 0)
+        || Object.entries(payload).some(
+          ([key, value]) => key !== 'decision' && key !== 'reason' && hasNonEmptyDraftValue(value),
+        )
+    case 'clinical-note':
+    case 'inpatient-order':
+    case 'inpatient-discharge':
+    case 'longitudinal-action':
+      return Object.values(payload).some(hasNonEmptyDraftValue)
+  }
+}
+
+export function isEmptyDraftGroup(
+  groupKind: ClinicalChangesetGroupKind,
+  payload: Record<string, unknown>,
+  agentDraftCount: number,
+): boolean {
+  return agentDraftCount === 0 && !hasDraftClinicianContent(groupKind, payload)
+}
+
+export interface DownstreamReturnCandidateGroup {
+  readonly groupId: string
+  readonly groupKind: ClinicalChangesetGroupKind
+  readonly investigationKind: ClinicalChangesetInvestigationKind | null
+  readonly status: ClinicalChangesetGroupStatus
+  readonly payload: Record<string, unknown>
+  readonly agentDraftCount: number
+  readonly returnSource?: Pick<ChangesetReturnSource, 'groupId' | 'downstreamStatusSeq'> | undefined
+}
+
+export interface DownstreamReturnTargetRef {
+  readonly groupId: string
+  readonly groupKind: ClinicalChangesetGroupKind
+  readonly investigationKind: ClinicalChangesetInvestigationKind | null
+  readonly downstreamStatusSeq?: number | null | undefined
+}
+
+export function isDownstreamReturnLinkedGroup(
+  candidate: Pick<DownstreamReturnCandidateGroup, 'returnSource'>,
+  target: Pick<DownstreamReturnTargetRef, 'groupId' | 'downstreamStatusSeq'>,
+): boolean {
+  return target.downstreamStatusSeq !== undefined
+    && target.downstreamStatusSeq !== null
+    && candidate.returnSource?.groupId === target.groupId
+    && candidate.returnSource.downstreamStatusSeq === target.downstreamStatusSeq
+}
+
+const OPEN_SLOT_GROUP_STATUSES: ReadonlySet<ClinicalChangesetGroupStatus> = new Set([
+  'draft',
+  'queued',
+  'executing',
+  'failed',
+  'ambiguous',
+])
+
+/**
+ * 统一判定下游退回重签的占位冲突与可自动清理的空草稿组，供服务端 `edit(returnSource)` 与前端
+ * `DownstreamReturnPanel` 共用，确保包括 `inpatient-order` 在内的所有组类型判定完全对称。
+ */
+export function inspectDownstreamReturnOccupancy<T extends DownstreamReturnCandidateGroup>(
+  target: DownstreamReturnTargetRef,
+  groups: readonly T[],
+): {
+  readonly blockingGroups: readonly T[]
+  readonly blockingDraft: T | undefined
+  readonly autoDiscardableEmptyDrafts: readonly T[]
+} {
+  const targetSlotKey = changesetGroupSlotKey(target.groupKind, target.investigationKind)
+  const blockingGroups: T[] = []
+  const autoDiscardableEmptyDrafts: T[] = []
+
+  for (const group of groups) {
+    if (group.status === 'discarded' || group.status === 'skipped') continue
+    const linked = isDownstreamReturnLinkedGroup(group, target)
+    const occupiesSlot = targetSlotKey !== null
+      && OPEN_SLOT_GROUP_STATUSES.has(group.status)
+      && changesetGroupSlotKey(group.groupKind, group.investigationKind) === targetSlotKey
+    if (!linked && !occupiesSlot) continue
+
+    if (group.status === 'draft' && isEmptyDraftGroup(group.groupKind, group.payload, group.agentDraftCount)) {
+      autoDiscardableEmptyDrafts.push(group)
+    } else {
+      blockingGroups.push(group)
+    }
+  }
+
+  const blockingDraft = blockingGroups.find(group => group.status === 'draft')
+  return {
+    blockingGroups,
+    blockingDraft,
+    autoDiscardableEmptyDrafts,
+  }
+}
+
 // ── Canonical Field Identifiers & Group Payload Schemas ──────────────────────
 
 export const changesetRowIdSchema = z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/)

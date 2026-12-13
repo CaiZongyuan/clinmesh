@@ -748,6 +748,31 @@ behaviors:
     uiEventRefs:
       - EV-DOC-ACK-LAB-REPORT
 
+  - id: BEH-UPLOAD-EXTERNAL-DOCUMENT
+    name: 诊前上传外院资料或补件
+    alias: 外院资料上传
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 患者渠道仅代办当前挂号的上传。只有服务端已核对的复诊会话可查看本人资料状态并按原件版本补交完整报告。
+    requiredPermissions: [PERM-CHANNEL-UPLOAD]
+
+  - id: BEH-QRY-EXTERNAL-DOCUMENTS
+    name: 查询本次挂号的外院资料
+    alias: 外院资料列表
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: QUERY
+    description: 责任医生查看待核对资料的来源、版本与可用状态。打开原件时再次核验责任、患者、挂号和确切版本。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+    queryReportRef: RPT-EXTERNAL-DOCUMENTS
+
+  - id: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    name: 忽略归档无关外院资料
+    alias: 外院资料归档
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 当前责任医生本人按资料标识和确切版本忽略归档，保留历史与审计，不生成本院报告或观察。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+
   - id: BEH-QRY-CARE-PLAN-LIST
     name: 查询照护计划列表
     alias: 照护计划列表
@@ -767,6 +792,72 @@ behaviors:
     uiEventRefs: [EV-DOC-CARE-PLAN-READ]
     description: 以计划主体核验当前岗位责任，读取签批方案、个体目标及责任分配。
     requiredPermissions: [PERM-CARE-PLAN-READ]
+
+  - id: BEH-QRY-WORK-ITEM-LIST
+    name: 查询随访工作项列表
+    alias: 随访工作项列表
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-LIST, EV-CARE-OPS-LOAD-QUEUE]
+    description: 按照护团队访问裁决列出当前岗位有权访问的随访工作项摘要（时点、状态、分档与到期时间）。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-QRY-WORK-ITEM-READ
+    name: 读取随访工作项详情
+    alias: 随访工作项详情
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-READ
+    uiEventRefs: [EV-DOC-WORK-ITEM-READ]
+    description: 读取单个随访工作项的确定性结构化随访卡、交付计时、联系记录与回复分档。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    name: 查询随访外发与原始问答记录
+    alias: 随访外发与原始问答记录
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-OUTREACH-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-OUTREACH-LIST]
+    description: 按随访工作项读取人工联系交付证据、外发状态与患者原始问答记录，绝不返回明文入口令牌或 Cookie。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-WORK-ITEM-CLAIM
+    name: 人类本人认领随访工作项
+    alias: 认领随访工作项
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-CLAIM]
+    description: 随访护士本人认领随访工作项并同步写入 followup-claim 照护团队记录，建立个人责任写权限。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-RECORD-CONTACT
+    name: 人类本人登记人工联系与入口交付
+    alias: 登记人工联系交付
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-RECORD-CONTACT]
+    description: 登记未接通、已通知未交付、入口已交付或电话核实摘要；仅首次实际交付写入交付时间与回复截止且重放不续期。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-ESCALATE
+    name: 人类本人将随访工作项升级给责任医生
+    alias: 升级给责任医生
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-ESCALATE]
+    description: 随访护士将需医生处理的异常或风险事项升级给照护计划责任医生并置为待认领升级。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
+
+  - id: BEH-WORK-ITEM-RESOLVE
+    name: 人类本人处置结案随访工作项
+    alias: 随访处置结案
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: COMMAND
+    uiEventRefs: [EV-CARE-OPS-RESOLVE]
+    description: 人工结案随访工作项并更新当日已处理量；面对面随访禁自动完成。
+    requiredPermissions: [PERM-WORK-ITEM-DISPOSE]
 
   - id: BEH-CLOSURE-EDIT
     name: 编辑检查结果闭环随访动作组

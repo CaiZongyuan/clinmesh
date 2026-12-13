@@ -16,6 +16,7 @@ import {
   type RestoreArtifactVersionRequest,
 } from '@clinmesh/contracts/artifacts'
 import type { ActorContext } from '../../../kernel/index.ts'
+import { IdentityError, type AccessJudgmentPort } from '../../identity/ports.ts'
 import {
   ArtifactRepository,
   mapArtifactRow,
@@ -25,18 +26,48 @@ import {
 } from '../infra/artifact-repository.ts'
 import {
   ArtifactServiceError,
+  type AgentScopeResolverPort,
+  type ArtifactActorContext,
   type ArtifactServiceErrorCode,
   type ArtifactSessionScope,
 } from '../ports.ts'
 
 export { ArtifactServiceError, type ArtifactServiceErrorCode, type ArtifactSessionScope }
 
-export type ArtifactActor = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
-  /**
-   * Authenticated clinician role grants visible together (e.g. a dual-role doctor holding
-   * both `outpatient-doctor` and `inpatient-doctor`).
-   */
-  readonly accessibleRoleCodes?: readonly string[] | undefined
+export type ArtifactActor = ArtifactActorContext
+
+export interface ArtifactServiceOptions {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
+  readonly scopeResolver?: Pick<AgentScopeResolverPort, 'resolveClinicalSubject'> | undefined
+}
+
+function isBoundClinicalScope(scope: {
+  readonly encounterId: string | null
+  readonly caseId: string | null
+  readonly patientId: string | null
+}): boolean {
+  return scope.encounterId !== null || scope.caseId !== null || scope.patientId !== null
+}
+
+function toActorContext(actor: ArtifactActor): ActorContext {
+  return {
+    actorId: actor.actorId,
+    workspaceId: actor.workspaceId,
+    epoch: actor.epoch,
+    roleCode: actor.roleCode,
+    scenarioRunId: actor.scenarioRunId ?? '',
+    ...(actor.actorKind === undefined ? {} : { actorKind: actor.actorKind }),
+    ...(actor.agentGrantId === undefined ? {} : { agentGrantId: actor.agentGrantId }),
+    ...(actor.agentGrantPurpose === undefined ? {} : { agentGrantPurpose: actor.agentGrantPurpose }),
+    ...(actor.autoProposalId === undefined ? {} : { autoProposalId: actor.autoProposalId }),
+    ...(actor.delegatedSessionId === undefined ? {} : { delegatedSessionId: actor.delegatedSessionId }),
+    ...(actor.delegatingActorId === undefined ? {} : { delegatingActorId: actor.delegatingActorId }),
+    ...(actor.locationId === undefined ? {} : { locationId: actor.locationId }),
+    ...(actor.organizationId === undefined ? {} : { organizationId: actor.organizationId }),
+    ...(actor.practitionerId === undefined ? {} : { practitionerId: actor.practitionerId }),
+    ...(actor.practitionerRoleId === undefined ? {} : { practitionerRoleId: actor.practitionerRoleId }),
+    ...(actor.systemScope === undefined ? {} : { systemScope: actor.systemScope }),
+  }
 }
 
 function resolveAllowedRoleCodes(actor: ArtifactActor): readonly string[] {
@@ -102,31 +133,106 @@ function normalizeSources(rawSources: readonly ArtifactSource[] | undefined): Ar
 
 export class ArtifactService {
   readonly #repository: ArtifactRepository
+  #accessJudgment: AccessJudgmentPort | undefined
+  #scopeResolver: Pick<AgentScopeResolverPort, 'resolveClinicalSubject'> | undefined
 
-  constructor(repository: ArtifactRepository) {
+  constructor(repository: ArtifactRepository, options?: ArtifactServiceOptions) {
     this.#repository = repository
+    this.#accessJudgment = options?.accessJudgment
+    this.#scopeResolver = options?.scopeResolver
+  }
+
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
+  }
+
+  attachScopeResolver(scopeResolver: Pick<AgentScopeResolverPort, 'resolveClinicalSubject'> | undefined): void {
+    this.#scopeResolver = scopeResolver
+  }
+
+  #canAccessBoundScope(
+    actor: ArtifactActor,
+    scope: { readonly encounterId: string | null; readonly caseId: string | null; readonly patientId: string | null },
+    mode: 'read' | 'write',
+    cache?: Map<string, boolean>,
+  ): boolean {
+    if (!isBoundClinicalScope(scope)) return true
+    if (this.#accessJudgment === undefined) return false
+
+    const cacheKey = `${mode}:${scope.caseId ?? ''}:${scope.encounterId ?? ''}:${scope.patientId ?? ''}`
+    const cached = cache?.get(cacheKey)
+    if (cached !== undefined) return cached
+
+    const resolved = this.#scopeResolver?.resolveClinicalSubject?.({
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      patientId: scope.patientId,
+      encounterId: scope.encounterId,
+      caseId: scope.caseId,
+    }) ?? (
+      scope.caseId === null && scope.encounterId === null && scope.patientId !== null
+        ? { subjectKind: 'patient' as const, subjectId: scope.patientId, patientId: scope.patientId }
+        : null
+    )
+
+    let allowed = false
+    if (resolved !== null) {
+      const actorCtx = toActorContext(actor)
+      if (resolved.subjectKind === 'patient') {
+        const decision = this.#accessJudgment.evaluatePatientAccess(actorCtx, resolved.patientId)
+        allowed = mode === 'read' ? decision.canRead : decision.canWrite
+      } else {
+        const decision = this.#accessJudgment.evaluateSubjectAccess(actorCtx, resolved)
+        allowed = mode === 'read' ? decision.canRead : decision.canWrite
+      }
+    }
+    cache?.set(cacheKey, allowed)
+    return allowed
+  }
+
+  #assertBoundScopeAccess(
+    actor: ArtifactActor,
+    scope: { readonly encounterId: string | null; readonly caseId: string | null; readonly patientId: string | null },
+    mode: 'read' | 'write',
+  ): void {
+    if (!this.#canAccessBoundScope(actor, scope, mode)) {
+      throw new IdentityError(
+        'ROLE_NOT_ALLOWED',
+        mode === 'write'
+          ? '当前执业岗位无权修改该病例或患者的临床产物。'
+          : '当前执业岗位无权访问该病例或患者的临床产物。',
+      )
+    }
   }
 
   assertCanAccessArtifact(
     actor: ArtifactActor,
     artifact: ArtifactRow,
     sessionScope?: ArtifactSessionScope,
+    mode: 'read' | 'write' = 'read',
   ): void {
     if (artifact.archived_at !== null) {
       throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
     }
-    const allowedRoleCodes = resolveAllowedRoleCodes(actor)
-    if (
-      artifact.workspace_id !== actor.workspaceId
-      || artifact.epoch !== actor.epoch
-      || !allowedRoleCodes.includes(artifact.role_code)
-    ) {
+    if (artifact.workspace_id !== actor.workspaceId || artifact.epoch !== actor.epoch) {
       throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他工作区、纪元或角色的产物。', 403)
     }
 
-    const artifactIsUnbound = artifact.encounter_id === null
-      && artifact.case_id === null
-      && artifact.patient_id === null
+    const artifactScope = {
+      encounterId: artifact.encounter_id,
+      caseId: artifact.case_id,
+      patientId: artifact.patient_id,
+    }
+    const artifactIsUnbound = !isBoundClinicalScope(artifactScope)
+    if (!artifactIsUnbound) {
+      this.#assertBoundScopeAccess(actor, artifactScope, mode)
+    }
+
+    const allowedRoleCodes = resolveAllowedRoleCodes(actor)
+    if (!allowedRoleCodes.includes(artifact.role_code)) {
+      throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他工作区、纪元或角色的产物。', 403)
+    }
+
     if (artifactIsUnbound && artifact.actor_id !== actor.actorId) {
       throw new ArtifactServiceError('ARTIFACT_FORBIDDEN', '无权访问其他账号创建的通用产物。', 403)
     }
@@ -172,7 +278,7 @@ export class ArtifactService {
     const rawOffset = query.cursor !== undefined ? Number(query.cursor) : 0
     const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
 
-    const { rows, total } = this.#repository.listScopedArtifacts({
+    const candidates = this.#repository.listAllScopedArtifacts({
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
       roleCodes: resolveAllowedRoleCodes(actor),
@@ -181,10 +287,23 @@ export class ArtifactService {
       caseId: query.caseId,
       kind: query.kind,
       search: query.search,
-      limit,
-      offset,
     })
 
+    const accessCache = new Map<string, boolean>()
+    const visible = candidates.filter((row) => {
+      const rowScope = {
+        encounterId: row.encounter_id,
+        caseId: row.case_id,
+        patientId: row.patient_id,
+      }
+      if (!isBoundClinicalScope(rowScope)) {
+        return row.actor_id === actor.actorId
+      }
+      return this.#canAccessBoundScope(actor, rowScope, 'read', accessCache)
+    })
+
+    const total = visible.length
+    const rows = visible.slice(offset, offset + limit)
     const nextOffset = offset + rows.length
     return {
       items: rows.map(mapArtifactRow),
@@ -279,7 +398,7 @@ export class ArtifactService {
   }
 
   createArtifact(input: {
-    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'>
+    actor: ArtifactActor
     scope: ArtifactSessionScope
     originatingSessionId: string
     originatingCallId: string | null
@@ -292,6 +411,14 @@ export class ArtifactService {
     idempotencyScope: string
     idempotencyKey: string
   }): ArtifactMutationResponse {
+    const normalizedScope = {
+      encounterId: input.scope.encounterId,
+      caseId: input.scope.caseId,
+      patientId: input.scope.patientId ?? null,
+    }
+    if (isBoundClinicalScope(normalizedScope)) {
+      this.#assertBoundScopeAccess(input.actor, normalizedScope, 'write')
+    }
     const kindParsed = artifactKindSchema.safeParse(input.kind)
     if (!kindParsed.success) {
       throw new ArtifactServiceError('ARTIFACT_INVALID', '不支持的产物类型。', 400)
@@ -356,7 +483,7 @@ export class ArtifactService {
     if (existing === undefined) {
       throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
     }
-    this.assertCanAccessArtifact(input.actor, existing, input.sessionScope)
+    this.assertCanAccessArtifact(input.actor, existing, input.sessionScope, 'write')
 
     const currentVersion = this.#repository.getVersionById(existing.id, existing.current_version_id)
     const title = input.title !== undefined ? normalizeTitle(input.title) : existing.title
@@ -421,7 +548,7 @@ export class ArtifactService {
     if (existing === undefined) {
       throw new ArtifactServiceError('ARTIFACT_NOT_FOUND', '未找到指定的产物。', 404)
     }
-    this.assertCanAccessArtifact(actor, existing)
+    this.assertCanAccessArtifact(actor, existing, undefined, 'write')
 
     const targetVersion = this.#repository.getVersionById(existing.id, targetVersionId)
     if (targetVersion === undefined) {

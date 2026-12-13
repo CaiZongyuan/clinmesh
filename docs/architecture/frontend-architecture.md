@@ -7,7 +7,7 @@
 ## 包拓扑与依赖方向
 
 ```text
-apps/web    (Vite + React 19: shell/ + 12 features/* + 4 lazy plugins/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
+apps/web    (Vite + React 19: shell/ + 13 features/* + 4 lazy plugins/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
                                                                             ├──> packages/core            (无平台领域纯函数与 API client)
                                                                             └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
 
@@ -39,7 +39,7 @@ packages/agent-mirage    ──> packages/contracts
 
 ### Web（`apps/web`）
 
-`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/`、12 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`clinical-proposal`、`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`）与 4 个可独立删除的懒加载前端插件目录 `apps/web/src/plugins/*`（`collaboration-canvas`、`remote-distribution`、`imaging-viewer`、`lakehouse`）：
+`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十一个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/`、13 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`clinical-proposal`、`longitudinal-care`、`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`）与 4 个可独立删除的懒加载前端插件目录 `apps/web/src/plugins/*`（`collaboration-canvas`、`remote-distribution`、`imaging-viewer`、`lakehouse`）：
 
 - **多空间应用壳层、导航与插件插槽（`apps/web/src/shell/`）**：`workspace-shell.tsx` 与 `app-rail.tsx` 提供常驻左侧主导航轨（`56px` 图标轨 / `198px` 展开 / 专注隐藏）与统一 `AppShellCard` 浮卡壳层，连接临床工作台、全屏聊天（`/chat`）、个人智能体（`/agents`）、设置中心（`/settings`）以及随 `lakehouse` 插件显隐的临床科研空间（`/research`），配顶部 `2px` `NavigationProgress`、`space-navigation-store.ts` 路径记忆与全局 `Ctrl+K` `command-palette.tsx`（详见[多空间导航轨与主题引擎决策](../decisions/implemented/architecture/2026-11-28-app-shell-rail-and-appearance-system.md)）。`plugin-registry.tsx` 基于 `GET /api/his/v1/operations` 的 `bootedModules` 与 `import.meta.glob` 懒加载插槽动态挂载 4 个前端可选插件，确保核心页面与主入口包零静态导入重型插件依赖（详见[可选插件迁出与预设默认状态统一决策](../decisions/implemented/architecture/2026-12-08-optional-plugins-extraction-and-preset-defaults.md)）。
 - **模块装配与离仓分发设置（`features/settings/` + `features/data-governance/` + `plugins/remote-distribution/`）**：设置中心提供 `modulesAndPacks`（展示 [后端模块依赖拓扑](system.md#模块化单体)，执行诚实开关契约——`core`/`domain` 模块锁定 ON，未安装的可选插件锁定并提示未安装，已安装的 8 个 `optional` 插件可切换，支持实时关闭依赖链校验、待重启横幅、受管运行器一键安全重启 `exit code 75`、启动失败 `last-known-good` 回滚告警以及声明式数据包按新 `Epoch` 热切换）；启用 `remote-distribution` 插件后通过懒加载插槽暴露 `artifactRemotes`（配置 Local / S3(R2) / Hugging Face / 只读 HTTPS 远端、执行 `clinmesh.pack.v1` 推送拉取与 fail-closed 可见性守卫）。
@@ -47,7 +47,7 @@ packages/agent-mirage    ──> packages/contracts
 - **内置语音交互（`features/voice/`）**：封装 16 kHz PCM 采音、阿里云百炼 Paraformer 实时 STT WebSocket 客户端、Sambert WAV 播放与浏览器 Web Speech 自动回退，接入患者问诊栏（`consultation-voice-bar.tsx`）与助手输入栏（`assistant-voice-dictate-button.tsx`）。
 - **HTTP 适配与错误恢复（`shell/api-client.ts`）**：Web HTTP adapter 为 fetch、完整响应体读取和 schema 校验设置 30 秒统一期限，将网络、超时、取消、非 JSON 与 schema 失配转换为 `ApiClientError`。岗位页面只从受控错误 code 与 conflict 字段生成本地化反馈；住院与批量写入遵循[绑定原意图的恢复](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)，根 Error Boundary 捕获渲染异常而不自动重放写请求。
 
-岗位与空间在会话、岗位、世界模式及模块可用性裁决后按需加载；工作面加载失败时由局部错误边界重试，助手复用侧栏边界，收起时静默。常驻外壳登记全部业务私稿命名空间，退出先作废再由各模块清理；未装入模块在下次读写前按原业务规则清理，并保留未知结果恢复所需的原尝试与关联证据。清理失败不得回显旧私稿，也不得阻止退出。首屏计量见[测试合同](../TESTING.md#性能合同)。
+岗位与空间在会话、岗位、世界模式及模块可用性裁决后按需加载：岗位工作区映射采用“默认工作区 + 允许进入工作区集合”（`roleWorkspaceAccess`），随访护士默认且仅允许 `/care-operations`（仍严格隔离门诊、住院与临床签批），门诊医生默认 `/consultation` 且在 `longitudinal-care` 启用时允许跨工作区进入 `/care-operations` 只读查看并返回接诊台；`longitudinal-care` 关闭（如 `P-01`）时导航、角色切换器、职工创建下拉与路由守卫自动隐藏或拦截随访入口。工作面加载失败时由局部错误边界重试，助手复用侧栏边界，收起时静默。常驻外壳登记全部业务私稿命名空间，退出先作废再由各模块清理；未装入模块在下次读写前按原业务规则清理，并保留未知结果恢复所需的原尝试与关联证据。清理失败不得回显旧私稿，也不得阻止退出。首屏计量见[测试合同](../TESTING.md#性能合同)与[随访运营台与多工作区路由决策](../decisions/implemented/architecture/2026-12-13-care-operations-multi-workspace-entry.md)。
 
 ### Server（`apps/server`）
 
@@ -77,6 +77,7 @@ packages/agent-mirage    ──> packages/contracts
 
 - **TanStack Query** 是服务端状态的唯一客户端缓存；Command 成功后精确失效相关 Query，并结合聚焦刷新和短间隔轮询同步跨岗位状态。
 - **待签批变更与医生输入**：共享控制器按病例隔离串行编辑队列；本地输入绑定编辑时所读修订，只传导本队列成功写入产生的修订，后台刷新不能升级旧表单的写入条件。任何保存失败均保留输入并阻断自动重提、签批预演与执行，仅医生显式重试恢复；响应按输入序号清理，不能清除更新的本地值；病历还须等 Query 投影已经渲染保存回执所对应或更新的修订，才能移除该本地值。病历和无需用药跨页签保留 flush 回调，签批前排空连续编辑并补齐首次病历预填字段。开具表单等待服务端成功后才清空或关闭，列表行字段草稿复用比较与采纳交互。住院目录检索在草稿保存期间保持可编辑，只禁用候选加入；保存回执不得清空当前查询。组套禁忌及待核实行在显式重套时退出可签批载荷；住院逐条核实只追加当前项，保留此前已核实项及医生编辑，完整重套仍按当前住院与目标手术清理受限项；检验名称与价格恢复按缺失编号遍历目录分页。测试保留真实 QueryClient 与控制器，替身仅位于 HTTP 边界，取舍见[门诊共享单轨决策](../decisions/implemented/architecture/2026-12-10-outpatient-shared-single-track-editing.md)。
+- **用药签批核对**：单组原位确认与多组汇总均按本次预演选中的组，从同一修订的医生载荷读取剂量、频次和给药途径。门诊按处方行显示药名、数量、疗程及用药说明，住院按开立组显示药名、每次数量、长期或临时类型及原因。住院签批与药事执行共用时效和频次换算规则，`duration: 'prn'` 显示为临时医嘱，优先显示显式频次，缺省时显示 `PRN`。药名由对应目录解析，首次加载、缺项或刷新失败时禁止确认，缓存旧药名不能放行。未采纳建议不进入明细，修改后按新预演重新核对。
 - **Zustand** 只保存纯客户端视图状态（队列收起、页签、空间路径记忆、按身份隔离的门诊／住院模式、外观与 Agent Presence 覆盖层瞬时态），绝不镜像服务端业务 payload。
 - **住院医生待签批变更（`features/clinical-proposal/`）**：同一次住院的普通医嘱、停嘱、检查、术后重整与出院共用服务端待签批变更及底部签批栏，服务端快照由 TanStack Query 持有。客户端仅暂存尚未保存的输入意图、选择与定位状态；保存失败必须由医生显式处理后再预演，409 仅刷新已保存内容；核对后重试遵循首次编辑修订与按主体隔离队列，保留尚未保存的最新字段意图。助手草稿原位采纳或丢弃，比较内容包含当前输入缓冲；追加前排空编辑队列，基于已确认的最新字段值拼接，并保留输入序号及首次修订约束。字段错误复用现行载荷 schema，关联到对应控件的无效标记与具体错误；网络等非字段错误继续显示通用告警。单轨字段禁止表单代填，回执按本次实际应用草稿的独立医嘱组计数，定位和后台刷新保持输入焦点。业务执行与恢复合同见[处方与医嘱](orders-and-pharmacy.md#住院长期与临时医嘱生命周期)及[住院单轨签批决策](../decisions/implemented/architecture/2026-12-11-inpatient-single-track-and-investigation-actions.md)。
 - **其余未提交批量私稿与持久写意图** 保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文、患者与就诊隔离，退出登录时执行待清理阻断。当前账号与完整 Actor 绑定的原回执恢复请求在途时，页头暂禁切岗与退出，待原回执请求与本地结算完成或失败后解除，不等待后续界面投影重读；普通发送与结果未知状态不额外锁定身份入口。强制卸载或外部身份变化仍按原合同保留未结算意图，由原身份恢复。详见[浏览器未提交私稿](storage.md#浏览器未提交私稿)与[连续办理与原回执恢复决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
@@ -87,7 +88,9 @@ packages/agent-mirage    ──> packages/contracts
 
 `apps/patient-h5` 独立挂载在 `/p/`。Preact 与 Signals 只渲染通过 `@clinmesh/contracts/patient-channel` 的 Zod Mini 校验的固定卡片。同一标签切换入口时清空内容，取消旧请求和轮询，移除令牌片段并重新核验。前进和后退均按各自历史项的页面标识重查，后台或离页清空未提交的出生日期。会话与更正见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
-生产验收通过 `pnpm verify:patient-entry` 合并入口静态依赖和实际加载到结果可读的脚本，按资源去重并逐份 gzip 后求和，最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
+同一外壳的 `/p/previsit` 提供中文诊前上传和复诊核对。浏览器把可解码图片按长边最多 2400 像素重绘到画布，编码为 JPEG 并剥离原始元数据。PDF 直接上传。页面按会话、补件目标及版本、文件类型和提交内容分别记住未确认的幂等键，收到有效回执后只清除对应意图。切换或取消补件时清空文件选择器。原件和重试意图仅驻留当前页面内存，整页重载后无法恢复。页面重新可见时校验会话。医生在接诊页按需打开[外院资料右栏](examinations-and-reports.md#外院资料原件)。
+
+生产验收通过 `pnpm verify:patient-entry` 分别合并结果和诊前任务的入口静态依赖和实际加载脚本，按资源去重并逐份 gzip 后求和，每项最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
 
 ## 构建和发布
 

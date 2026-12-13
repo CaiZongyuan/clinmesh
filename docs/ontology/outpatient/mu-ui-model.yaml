@@ -4,6 +4,23 @@ version: "5.0"
 domain: clinmesh-outpatient-walkin
 
 screens:
+  - screenId: SCR-PREVISIT-DOCUMENTS
+    name: 诊前资料
+    screenType: FORM
+    route: /p/previsit
+    roleRefs: [ROLE-PATIENT-CHANNEL]
+    description: 患者使用挂号签发的受限入口上传资料，已核对的复诊患者可选定原件版本补件。
+    layout: "[btnUploadDocument]"
+    elements:
+      - { elementId: btnUploadDocument, name: 提交外院资料或补件, label: 上传资料, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-CHANNEL-UPLOAD }
+    events:
+      - eventId: EV-PREVISIT-UPLOAD-DOCUMENT
+        name: 上传资料或补件
+        triggerElementId: btnUploadDocument
+        triggerAction: CLICK
+        permissions: [PERM-CHANNEL-UPLOAD]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-UPLOAD-EXTERNAL-DOCUMENT }
   - screenId: SCR-REGISTRAR-WORKBENCH
     name: 门诊挂号工作台
     screenType: LIST_MAINTENANCE
@@ -166,8 +183,9 @@ screens:
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
-      | [btnListCarePlans] [cmpCarePlanDetails]                                 |
+      | [btnListCarePlans] [cmpCarePlanDetails] [cmpCareWorkItemSummary] [cmpCareWorkItemDetail] [cmpCareWorkItemOutreach] |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
+      | [btnExternalDocuments] [btnArchiveDocument]                             |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
@@ -286,6 +304,8 @@ screens:
         actionType: DELETE
         required: false
         permissionRef: PERM-DOCTOR-INVESTIGATION
+      - { elementId: btnExternalDocuments, name: 查看外院资料, label: 外院资料, elementType: BUTTON, io: ACTION, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
+      - { elementId: btnArchiveDocument, name: 忽略归档外院资料, label: 忽略归档, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
       - elementId: btnListCarePlans
         name: 读取计划
         label: 读取计划
@@ -302,6 +322,30 @@ screens:
         actionType: QUERY
         required: false
         permissionRef: PERM-CARE-PLAN-READ
+      - elementId: cmpCareWorkItemSummary
+        name: 随访工作项摘要
+        label: 随访工作项摘要
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: cmpCareWorkItemDetail
+        name: 随访工作项详情
+        label: 随访工作项详情
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: cmpCareWorkItemOutreach
+        name: 随访外发与原始问答记录
+        label: 随访外发与原始问答
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
       - elementId: btnEditClosure
         name: 编辑闭环随访动作组
         label: 保存动作组
@@ -520,6 +564,20 @@ screens:
           - stepOrder: 1
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-CANCEL
+      - eventId: EV-DOC-LIST-EXTERNAL-DOCUMENTS
+        name: 列出外院资料
+        triggerElementId: btnExternalDocuments
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-QRY-EXTERNAL-DOCUMENTS }
+      - eventId: EV-DOC-ARCHIVE-EXTERNAL-DOCUMENT
+        name: 忽略归档外院资料
+        triggerElementId: btnArchiveDocument
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-ARCHIVE-EXTERNAL-DOCUMENT }
       - eventId: EV-DOC-CARE-PLAN-LIST
         name: 读取计划
         triggerElementId: btnListCarePlans
@@ -538,6 +596,33 @@ screens:
           - stepOrder: 1
             stepType: REPORT_CALL
             refId: RPT-CARE-PLAN-READ
+      - eventId: EV-DOC-WORK-ITEM-LIST
+        name: 读取随访工作项摘要
+        triggerElementId: cmpCareWorkItemSummary
+        triggerAction: LOAD
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-LIST
+      - eventId: EV-DOC-WORK-ITEM-READ
+        name: 读取随访工作项详情
+        triggerElementId: cmpCareWorkItemDetail
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-READ
+      - eventId: EV-DOC-WORK-ITEM-OUTREACH-LIST
+        name: 读取随访外发与原始问答记录
+        triggerElementId: cmpCareWorkItemOutreach
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-OUTREACH-LIST
       - eventId: EV-DOC-CLOSURE-EDIT
         name: 保存完整闭环动作组
         triggerElementId: btnEditClosure
@@ -952,6 +1037,109 @@ screens:
           - stepOrder: 4
             stepType: SCENARIO_CALL
             refId: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
+
+  - screenId: SCR-CARE-OPERATIONS
+    name: 随访运营台
+    screenType: MASTER_DETAIL_FORM
+    route: /care-operations
+    description: 随访护士默认工作区（按路由懒加载，门诊医生可跨工作区只读查看并返回接诊台）：左栏四档队列（紧急红旗、待联系（未交付入口）、常规待处置、已排期）与只读当日已处理量，中栏工作项详情与人类本人认领、签发/换领患者随访入口、人工联系与交付登记、升级责任医生与处置结案，右栏患者原始随访回复、外发与联系记录及责任流转时间线。
+    roleRefs:
+      - ROLE-FOLLOWUP-NURSE
+      - ROLE-OUTPATIENT-DOCTOR
+    layout: |
+      +-----------------------------------------------------------------------+
+      | 随访运营台                                                            |
+      | @tblCareOperationsQueue                                               |
+      | [btnClaimWorkItem] [btnRecordWorkItemContact] [btnEscalateWorkItem] [btnResolveWorkItem] |
+      +-----------------------------------------------------------------------+
+    elements:
+      - elementId: tblCareOperationsQueue
+        name: 随访分档队列
+        label: 紧急红旗、待联系（未交付入口）、常规待处置与已排期队列
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: CareWorkItem.status
+        dataSource: RPT-WORK-ITEM-LIST
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: btnClaimWorkItem
+        name: 认领随访工作项按钮
+        label: 认领工作项
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnRecordWorkItemContact
+        name: 登记人工联系与入口交付按钮
+        label: 登记联系记录
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnEscalateWorkItem
+        name: 升级给责任医生按钮
+        label: 升级给责任医生
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnResolveWorkItem
+        name: 人工处置结案按钮
+        label: 处置结案
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+    events:
+      - eventId: EV-CARE-OPS-LOAD-QUEUE
+        name: 加载随访运营台分档队列
+        triggerElementId: SCR-CARE-OPERATIONS
+        triggerAction: LOAD
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-LIST
+      - eventId: EV-CARE-OPS-CLAIM
+        name: 随访护士认领工作项
+        triggerElementId: btnClaimWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-CLAIM
+      - eventId: EV-CARE-OPS-RECORD-CONTACT
+        name: 随访护士登记人工联系与入口交付
+        triggerElementId: btnRecordWorkItemContact
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-RECORD-CONTACT
+      - eventId: EV-CARE-OPS-ESCALATE
+        name: 随访护士将工作项升级给责任医生
+        triggerElementId: btnEscalateWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-ESCALATE
+      - eventId: EV-CARE-OPS-RESOLVE
+        name: 随访护士人工结案工作项
+        triggerElementId: btnResolveWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-RESOLVE
 
 navigation_edges:
   - id: NAV-REG-TO-TRIAGE

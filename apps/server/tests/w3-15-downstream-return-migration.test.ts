@@ -46,7 +46,7 @@ it('四表完整重建保留既有记录与执行外键；新建、升级、备�
   const { database, directory } = await setup(true)
   const tables = ['prescription', 'prescription_review', 'inpatient_order', 'inpatient_execution']
   const before = tables.map(table => database.driver.prepare(`SELECT * FROM ${table}`).all())
-  expect(applyMigrations(database)).toEqual({ applied: [migration, '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(database)).toEqual({ applied: [migration, '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'], schemaVersion: expectedSchemaVersion() })
   expect(tables.map(table => database.driver.prepare(`SELECT * FROM ${table}`).all())).toEqual(before)
   const { database: fresh } = await setup()
   seedPatientChannelPrincipals(fresh)
@@ -79,7 +79,7 @@ it('旧库撤回处方释放当前病例绑定，保留撤回与草稿后可重�
   const draft = pharmacy.findPrescriptionDraftState(scope, 'case')
   expect(draft).toMatchObject({ version: 3, draft_json: expect.any(String) })
   expect(database.driver.pragma('foreign_key_check')).toEqual([])
-  expect(applyMigrations(database)).toEqual({ applied: [migration, '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(database)).toEqual({ applied: [migration, '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'], schemaVersion: expectedSchemaVersion() })
   expect(database.driver.prepare("SELECT status FROM prescription WHERE prescription_id = 'rx'").get()).toEqual({ status: 'withdrawn' })
   expect(database.driver.prepare("SELECT prescription_id FROM outpatient_case WHERE case_id = 'case'").get()).toEqual({ prescription_id: null })
   expect(database.driver.prepare("SELECT prescription_id FROM outpatient_case WHERE case_id = 'active-case'").get()).toEqual({ prescription_id: 'active-rx' })

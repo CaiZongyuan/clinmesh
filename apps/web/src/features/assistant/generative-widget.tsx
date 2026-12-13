@@ -319,6 +319,7 @@ export function GenerativeWidgetCard({
                 </Button>
               ) : (
                 <Button
+                  agentResponsibility
                   className="h-6 gap-1 px-1.5 text-[11px]"
                   disabled={promoteMutation.isPending}
                   onClick={() => promoteMutation.mutate()}
@@ -332,6 +333,7 @@ export function GenerativeWidgetCard({
               )}
               {onOpenArtifact ? (
                 <Button
+                  agentResponsibility
                   aria-label={zh ? '在产物工作区展开' : 'Expand in artifact panel'}
                   className="h-6 gap-1 px-1.5 text-[11px]"
                   disabled={promoteMutation.isPending}

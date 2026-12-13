@@ -256,8 +256,8 @@ export function LegacyDraftMigrationBanner({ caseId, encounterId, changeset, loc
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2 text-foreground"><ArchiveRestoreIcon className="size-4 shrink-0 text-info" aria-hidden="true" /><span className="font-medium">{zh ? `发现未提交的本地草稿（${detected.itemCount} 项）` : `Unsubmitted local drafts found (${detected.itemCount})`}</span></div>
       <div className="flex items-center gap-2">
-        <Button type="button" size="sm" disabled={disabled || migrating} onClick={() => { void migrate() }}>{migrating ? (zh ? '迁入中…' : 'Migrating…') : (zh ? '迁入' : 'Migrate')}</Button>
-        <Button type="button" size="sm" variant="outline" disabled={disabled || migrating} onClick={() => { clearOutpatientLegacyDrafts(detected.matchedKeys); setDetected(detectOutpatientLegacyDrafts({ caseId, encounterId })); setErrorMessage(null) }}><Trash2Icon className="mr-1 size-3.5" aria-hidden="true" />{zh ? '丢弃' : 'Discard'}</Button>
+        <Button agentResponsibility type="button" size="sm" disabled={disabled || migrating} onClick={() => { void migrate() }}>{migrating ? (zh ? '迁入中…' : 'Migrating…') : (zh ? '迁入' : 'Migrate')}</Button>
+        <Button agentResponsibility type="button" size="sm" variant="outline" disabled={disabled || migrating} onClick={() => { clearOutpatientLegacyDrafts(detected.matchedKeys); setDetected(detectOutpatientLegacyDrafts({ caseId, encounterId })); setErrorMessage(null) }}><Trash2Icon className="mr-1 size-3.5" aria-hidden="true" />{zh ? '丢弃' : 'Discard'}</Button>
       </div>
     </div>
     {errorMessage === null ? null : <Alert variant="destructive" className="py-1.5"><AlertDescription className="text-xs">{errorMessage}</AlertDescription></Alert>}

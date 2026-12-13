@@ -904,12 +904,27 @@ describe('HIS operation catalog', () => {
         skill: 'clinmesh-doctor', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
         cliPath: ['longitudinal', 'care-plan', query], mode: 'query', risk: 'read',
       })
+      expect(getHisOperation(`longitudinal.work-item.${query}`)).toMatchObject({
+        skill: 'clinmesh-followup', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+        cliPath: ['longitudinal', 'work-item', query], mode: 'query', risk: 'read',
+      })
+    }
+    expect(getHisOperation('longitudinal.work-item.outreach.list')).toMatchObject({
+      skill: 'clinmesh-followup', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+      cliPath: ['longitudinal', 'work-item', 'outreach', 'list'], mode: 'query', risk: 'read',
+    })
+    for (const command of ['claim', 'record-contact', 'escalate', 'resolve']) {
+      expect(getHisOperation(`longitudinal.work-item.${command}`)).toMatchObject({
+        skill: 'clinmesh-followup', roles: ['followup-nurse', 'outpatient-doctor'], identities: ['human'],
+        cliPath: ['longitudinal', 'work-item', command], mode: 'command', risk: 'write',
+      })
     }
     expect(counts).toEqual({
-      'clinmesh-administrator': 43,
+      'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 128,
+      'clinmesh-doctor': 130,
       'clinmesh-fhir': 5,
+      'clinmesh-followup': 7,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,
       'clinmesh-registration': 11,
@@ -969,6 +984,7 @@ describe('HIS operation catalog', () => {
       'inbound.dead-letters.list',
     ])
     const humanOnlyQueryIds = new Set([
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',
@@ -1034,6 +1050,7 @@ describe('HIS operation catalog', () => {
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
       'clinical-changeset.sign.preview',
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',
@@ -1043,6 +1060,7 @@ describe('HIS operation catalog', () => {
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',
       'admin.authored-case-pack.read',
+      'admin.consultation-mode.set',
       'admin.disease-packs.dev-reload',
       'admin.pci-case.prepare',
       'encounter.consultation.ask',

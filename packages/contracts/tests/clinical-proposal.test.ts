@@ -3,6 +3,9 @@ import {
   CHANGESET_GROUP_STEP_NO,
   acknowledgeClinicalDirectiveInputSchema,
   changesetGroupSlotKey,
+  hasDraftClinicianContent,
+  inspectDownstreamReturnOccupancy,
+  isEmptyDraftGroup,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
   isPhysicalExamFindingFieldPath,
@@ -10,6 +13,7 @@ import {
   parseChangesetFieldPath,
   recoverClinicalChangesetInputSchema,
   validateChangesetGroupPayload,
+  type ClinicalChangesetGroupKind,
 } from '../src/clinical-proposal.ts'
 import { isHardBlacklistedHisOperation } from '../src/agent-capabilities.ts'
 import { getHisOperation, isHumanOnlyNoAgentGrantOperation } from '../src/his-operations.ts'
@@ -255,5 +259,127 @@ describe('clinical-proposal contracts', () => {
     expect(
       validateChangesetGroupPayload('inpatient-discharge', { reason: '病情好转出院' }).success,
     ).toBe(true)
+  })
+
+  it('independently detects doctor draft content and empty draft groups across all 8 group kinds and unifies downstream-return occupancy', () => {
+    const emptyCases: ReadonlyArray<readonly [ClinicalChangesetGroupKind, Record<string, unknown>]> = [
+      ['clinical-note', {}],
+      ['clinical-note', { chiefComplaint: '   ', physicalExamMeasurements: [] }],
+      ['diagnosis-set', {}],
+      ['diagnosis-set', { items: [] }],
+      ['investigation-batch', {}],
+      ['investigation-batch', { items: [] }],
+      ['prescription-sheet', {}],
+      ['prescription-sheet', { items: [] }],
+      ['medication-conclusion', {}],
+      ['medication-conclusion', { reason: '   ' }],
+      ['inpatient-order', {}],
+      ['inpatient-order', { reason: '   ' }],
+      ['inpatient-discharge', {}],
+      ['inpatient-discharge', { reason: '   ', followUpPlan: '' }],
+      ['longitudinal-action', {}],
+    ]
+    for (const [kind, payload] of emptyCases) {
+      expect(hasDraftClinicianContent(kind, payload), `${kind} empty payload`).toBe(false)
+      expect(isEmptyDraftGroup(kind, payload, 0), `${kind} empty draft`).toBe(true)
+      expect(isEmptyDraftGroup(kind, payload, 1), `${kind} with unadopted agent draft`).toBe(false)
+    }
+
+    const nonEmptyCases: ReadonlyArray<readonly [ClinicalChangesetGroupKind, Record<string, unknown>]> = [
+      ['clinical-note', { followUp: '一周后复诊' }],
+      ['clinical-note', {
+        physicalExamMeasurements: [{
+          rowId: 'm-1',
+          code: 'temperature',
+          value: 37.8,
+          unit: '°C',
+          sourceReference: 'Observation/obs-1',
+        }],
+      }],
+      ['diagnosis-set', { items: [{ rowId: 'dx-1', catalogItemId: 'diag-1', role: 'primary' }] }],
+      ['investigation-batch', { items: [{ rowId: 'lab-1', catalogItemId: 'lab-cbc', indicationCode: 'fever' }] }],
+      ['prescription-sheet', {
+        items: [{
+          rowId: 'rx-1',
+          catalogItemId: 'med-1',
+          doseText: '100 mg',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          quantity: 14,
+        }],
+      }],
+      ['medication-conclusion', { reason: '症状轻微，观察随访' }],
+      ['medication-conclusion', { decision: 'no-medication' }],
+      ['inpatient-order', { reason: '拟调整剂量' }],
+      ['inpatient-order', { kind: 'medication' }],
+      ['inpatient-order', { orderId: 'ord-1' }],
+      ['inpatient-order', { catalogItemId: 'lab-cbc' }],
+      ['inpatient-discharge', { reason: '病情好转出院' }],
+      ['inpatient-discharge', { medicationsNote: '带药 7 天' }],
+      ['longitudinal-action', { patientId: 'pat-1', actions: [] }],
+    ]
+    for (const [kind, payload] of nonEmptyCases) {
+      expect(hasDraftClinicianContent(kind, payload), `${kind} non-empty payload`).toBe(true)
+      expect(isEmptyDraftGroup(kind, payload, 0), `${kind} non-empty draft`).toBe(false)
+    }
+
+    // 统一退回占位判定：medication-conclusion 仅含 reason 阻断同槽处方重签；inpatient-order 空关联草稿可自动清理
+    const rxReturnTarget = {
+      groupId: 'rx-orig',
+      groupKind: 'prescription-sheet' as const,
+      investigationKind: null,
+      downstreamStatusSeq: 1,
+    }
+    const mcOccupancy = inspectDownstreamReturnOccupancy(rxReturnTarget, [{
+      groupId: 'mc-reason',
+      groupKind: 'medication-conclusion',
+      investigationKind: null,
+      status: 'draft',
+      payload: { reason: '症状轻微，观察随访' },
+      agentDraftCount: 0,
+    }])
+    expect(mcOccupancy.blockingDraft?.groupId).toBe('mc-reason')
+    expect(mcOccupancy.autoDiscardableEmptyDrafts).toEqual([])
+
+    const ipReturnTarget = {
+      groupId: 'ip-orig',
+      groupKind: 'inpatient-order' as const,
+      investigationKind: null,
+      downstreamStatusSeq: 1,
+    }
+    const ipEmptyOccupancy = inspectDownstreamReturnOccupancy(ipReturnTarget, [
+      {
+        groupId: 'ip-unrelated-draft',
+        groupKind: 'inpatient-order',
+        investigationKind: null,
+        status: 'draft',
+        payload: { reason: '其他医嘱草稿' },
+        agentDraftCount: 0,
+      },
+      {
+        groupId: 'ip-linked-empty',
+        groupKind: 'inpatient-order',
+        investigationKind: null,
+        status: 'draft',
+        payload: {},
+        agentDraftCount: 0,
+        returnSource: { groupId: 'ip-orig', downstreamStatusSeq: 1 },
+      },
+    ])
+    expect(ipEmptyOccupancy.blockingGroups).toEqual([])
+    expect(ipEmptyOccupancy.blockingDraft).toBeUndefined()
+    expect(ipEmptyOccupancy.autoDiscardableEmptyDrafts.map(g => g.groupId)).toEqual(['ip-linked-empty'])
+
+    const ipPartialOccupancy = inspectDownstreamReturnOccupancy(ipReturnTarget, [{
+      groupId: 'ip-linked-partial',
+      groupKind: 'inpatient-order',
+      investigationKind: null,
+      status: 'draft',
+      payload: { reason: '仅写了理由' },
+      agentDraftCount: 0,
+      returnSource: { groupId: 'ip-orig', downstreamStatusSeq: 1 },
+    }])
+    expect(ipPartialOccupancy.blockingDraft?.groupId).toBe('ip-linked-partial')
+    expect(ipPartialOccupancy.autoDiscardableEmptyDrafts).toEqual([])
   })
 })

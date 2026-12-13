@@ -1398,6 +1398,22 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         admission_route, ward_id, organization_id, status, registered_at
       ) VALUES ('workspace-demo', 'epoch-1', 'adm-dual-2', 'pat-dual-2', 'IP-DUAL-002', 'direct', ?, ?, 'admitted', '2026-08-25T08:00:00.000Z')
     `).run(wardRow.ward_id, wardRow.organization_id)
+    const dualSeedActor = runtime.database.driver.prepare(`
+      SELECT actor_id FROM workspace_actor WHERE workspace_id = 'workspace-demo' LIMIT 1
+    `).get() as { actor_id: string }
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', 'cta-adm-dual-2', 'pat-dual-2', 'inpatient', 'adm-dual-2',
+        'unit-pool', ?, ?, NULL, 'active',
+        NULL, 'inpatient-admission', 'Encounter/adm-dual-2', NULL,
+        ?, '2026-08-25T08:00:00.000Z', NULL
+      )
+    `).run(wardRow.organization_id, wardRow.ward_id, dualSeedActor.actor_id)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
     const singleDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
 

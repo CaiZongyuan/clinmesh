@@ -20,6 +20,10 @@
 
 #### 患者通道认证
 
+挂号回执签发 `previsit`，只在首次成功时交付 `/p/previsit` 片段链接。兑换后的 `GET /api/patient-channel/documents` 和同路径 `POST` 都要求独立 Cookie 和 `X-Patient-Page` 对应同一有效诊前会话。写请求必须有可信 Origin，带 Origin 的读取也校验来源。工作区、Epoch、患者和挂号均来自 identity。初诊和未核对复诊只得到上传限制和空列表。复诊核对后可以查看本人资料的提交时间、版本、补件关系和状态。患者端没有原件读取接口。
+
+上传使用原始 JPEG 或 PDF 请求体和 UUID `Idempotency-Key`。补交完整报告另传 `X-Supplements` 和 `X-Document-Version`。身份由服务端复查，越域返回 403 `PATIENT_CHANNEL_SCOPE_DENIED`，版本或同键内容冲突返回 409，超限返回 413 或 429，类型不符返回 415。仅本次同步命令可使用 `system:patient-channel` 的 `clinical.document.upload` 权限。对象与事务边界见[患者原件](storage.md#患者原件)。
+
 诊前答题由身份模块锁定通道、页面、患者、挂号、工作区和 Epoch，复核后为同步调用签发专用进程内授权。`system:patient-channel` 提交 `outpatient.previsit.answer`，`actor-previsit-intake-system` 通过 `outpatient.previsit.record` 登记轮次和派生内容。两份审计与事实写入一同提交或回滚。命令键按会话、版本、操作区分，重复提交不能覆盖原答。患者页从不接受客户端指定的核对状态。
 
 检查结果签发绑定 `result` 和 `closure/<闭环 ID>`。首次成功返回的 `entryPath` 形如 `/p/results#<一次性令牌>`。浏览器启动即移除片段，仅在内存保留令牌用于核对出生日期。兑换成功后，页面历史状态只保存 `X-Patient-Page` 的会话标识和随机恢复标记。标签页的 sessionStorage 只存该随机标记，打开新链接即清除，核验失败或后退时旧页无法恢复。标签页存储不可用时刷新需重新取得入口。读取 `GET /api/patient-channel/results` 和确认 `POST /api/patient-channel/results/confirm` 均要求该标识和独立 Cookie 所认证的已核对会话一致，避免同浏览器其他标签换领后串读或代写。职工端一次性链接限本次弹窗使用，仅交给患者本人。再次签发会吊销同事项旧入口与旧会话。确认使用既有会话写入配额，仅允许受限主体 `system:patient-channel` 在本次同步事务内对 `diagnostic-closure` 执行 `longitudinal.result.confirm`。
@@ -32,7 +36,7 @@
 
 患者通过独立 Cookie 访问 `GET /api/patient-channel/consent`，仅返回本人的通道状态。`POST /api/patient-channel/consent/opt-out` 要求受信 Origin 和空 JSON 对象。身份模块在同一事务内复核会话、领域对象与患者，以 `system:patient-channel` 全渠道退订。权限仅在同步命令内有效，模型和职工均无代写入口。退订不改变任何计划的签批。死亡关闭吊销会话并阻止再次签发。
 
-诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访主体 `system:followup` 操作白名单为空，未启用工作项解析器或代办动作。后台同步主体不代理退订。
+诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访作用域 `followup` 绑定单个随访工作项，由 `longitudinal-care` 注册解析器并允许有权 `followup-nurse` 或责任 `outpatient-doctor` 签发或换领 7 天一次性入口 `/p/followup#<一次性令牌>`，兑换时下发 `X-Patient-Page`；患者对 `/api/patient-channel/followup*` 的全部读写经 `PatientChannelPort.withFollowup` 锁定单人单工作项与 `system:patient-channel` 进程内白名单执行并完整审计。后台同步主体不代理退订。
 
 #### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
 
@@ -62,7 +66,7 @@ AND workflow state and target references
 
 当前没有 SMART/resource scope、标准 Patient compartment 或通用字段策略引擎。Agent Capability Grant 是 ClinMesh task authority，不等同于通用 delegation grant；未来引入标准 scope 或字段策略时只能继续收窄以上权限。
 
-人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理、诊前直入、随访、患者通道七个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`、`actor-previsit-intake-system`、`system:followup`、`system:patient-channel`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
+人类医院岗位由 `RoleCode` 定义，覆盖 11 个岗位：`registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance`、`followup-nurse` 与 `administrator`（其中 `followup-nurse` 在 `sandbox` 预置合成账号 `followup@demo.clinmesh.local` 并经预哈希零运行时 `scrypt` 播种，仅在 `longitudinal-care` 启用时开放诊间拉起分流至 `/care-operations`、导航入口与职工创建下拉，且始终被隔离在门诊/住院单元池与临床签批之外）。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理、诊前直入、随访、患者通道七个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`、`actor-previsit-intake-system`、`system:followup`、`system:patient-channel`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
 
 只有 `administrator` 能 reset Scenario、管理 Agent Client/Grant、触发入站补拉／死信处置或发起检验、放射与病理报告更正；报告更正直接以管理员本人及 `administrator` 角色执行并落库 `Provenance`、审计记录与命令回执（管理员可按本人身份查询该回执），不再改写为系统角色。`actor-system-background`、`lis-system`、`ris-system`、`pathology-system` 与 `previsit-intake-system` 等受控系统执行者不具有交互式登录、`PractitionerRole` 绑定或任意患者搜索能力；后台自动医技回报、入站数据流分派与外部同步门诊直入接诊（`outpatient.case.direct-intake`）等允许的系统操作必须经身份层显式系统主体入口校验 `workspace_actor` 中存在且满足 `kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单，越权或未激活主体确定性拒绝。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单（`AGENT_HARD_BLACKLIST_RULES` 动态同步 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
 
@@ -70,7 +74,7 @@ AND workflow state and target references
 
 岗位权限与患者责任范围必须同时满足。`identity` 在业务生命周期事务内维护 `care_team_assignment`；门诊显式转交同步更新主诊责任，交接只读窗口为 72 小时，不转让原签名。随访护士（`followup-nurse`）不因团队成员身份获得医生签署权。
 
-`ACCESS_JUDGMENT_PORT` 分层核对系统主体范围、管理员隔离、个人责任、科室或病区单元池与业务模块贡献的关联任务，分别裁决读、写和认领。管理员不因管理权限获得全院临床读写权。列表先用 SQL 限定范围再排序、分页与统计；FHIR 读取、检索、历史和关联展开遵守同一范围，越界单资源读取返回 404。
+`ACCESS_JUDGMENT_PORT` 分层核对系统主体范围、管理员隔离、个人责任、科室或病区单元池与业务模块贡献的关联任务，分别裁决读、写和认领。管理员不因管理权限获得全院临床读写权。列表先用 SQL 限定范围再排序、分页与统计；FHIR 读取、检索、历史和关联展开遵守同一范围，越界单资源读取返回 404。外围临床数据面同样强制接入 `ACCESS_JUDGMENT_PORT`：绑定病例／患者的 `/api/artifacts*`（列表按可读过滤并修正总数与分页，详情／导出／版本要求读权限，新建／更新／恢复要求写权限）、非管理员访问 `/api/sim/v1/synthetic-cases/:caseId*`（移除 `registrar`，仅放行当前有权读取对应物化主体的临床岗位）、`POST /api/agents/sessions` 与 `POST /api/agents/side-question` 临床主体绑定、`GET /api/his/v1/patients/:patientId/clinical-fact-ledger` 的非患者主体参数（同步校验归属 422 与主体读权限 403）以及 `POST /api/data/v1/lakehouse/research/export.csv` 的服务端患者检索均按同一照护团队边界裁决，无权返回 403 `ROLE_NOT_ALLOWED` 或仅导出当前可读患者。
 
 ### 科室值班与备班
 

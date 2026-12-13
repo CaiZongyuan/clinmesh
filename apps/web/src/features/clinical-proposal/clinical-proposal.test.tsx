@@ -659,6 +659,25 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(screen.getByText('合成病历摘要')).toBeDefined()
   })
 
+  it.each([false, true])('门诊签批按行区分同药同剂量的用法与数量（多组=%s）', async multiple => {
+    const item = { rowId: 'a', catalogItemId: 'med', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 3 }
+    const prescription = makeGroup({ groupKind: 'prescription-sheet', payload: { items: [item,
+      { ...item, rowId: 'b', frequencyCode: 'BID', routeCode: 'SL', quantity: 6, courseDays: 3, instructions: '合成说明' },
+    ] }, agentDrafts: [makeDraft({ fieldPath: 'prescription.items[a].frequencyCode', value: 'TID' })] })
+    const groups = multiple ? [prescription, makeGroup({ groupId: 'note', payload: { chiefComplaint: '合成主诉' } })] : [prescription]
+    const preview = makePreview({ selectedGroupIds: groups.map(group => group.groupId),
+      groups: groups.map(({ groupId, groupKind }) => ({ ...makePreview().groups[0]!, groupId, groupKind })) })
+    render(<ClinicalSignBar changeset={makeChangeset(groups)} locale="zh-CN" pendingActionProposals={[]}
+      getItemName={() => '合成药甲'} onPreviewSign={async () => preview} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: `签批 (${groups.length})` }))
+    await screen.findByRole('button', { name: '确认签批' })
+    const confirmation = multiple ? within(screen.getByRole('alertdialog')) : screen
+    expect(confirmation.getByText('合成药甲 · 5 mg · 频次 QD · 途径 PO · 数量 3')).toBeDefined()
+    expect(confirmation.getByText('合成药甲 · 5 mg · 频次 BID · 途径 SL · 数量 6 · 疗程 3 天 · 合成说明')).toBeDefined()
+    expect(confirmation.queryByText(/TID/)).toBeNull()
+  })
+
   it('门诊签批明细在无提示原位确认中随重新预演更新药名与剂量', async () => {
     const view = (rev: number, catalogItemId: string, doseText: string) => {
       const group = makeGroup({ groupKind: 'prescription-sheet', payload: { items: [
@@ -970,7 +989,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
     await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
 
-    expect(screen.getByText('合成药甲 · 100mg')).toBeTruthy()
+    expect(screen.getByText('合成药甲 · 100mg · 频次 qd · 途径 PO · 数量 1')).toBeTruthy()
     expect(screen.getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
     expect(document.body.textContent).not.toContain('internal cds timeout')
     expect(screen.getByText(/另有 3 条未处理草稿/)).toBeTruthy()

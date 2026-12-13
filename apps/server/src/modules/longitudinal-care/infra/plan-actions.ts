@@ -5,7 +5,8 @@ import { resolveActorKind, type ActorContext, type CommandEffect, type ModuleReg
 import { DISEASE_PACK_DECLARATION_READ_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT, SUBJECT_PACK_TRANSACTION_PORT } from '../../clinical-evidence/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../../hospital-catalog/ports.ts'
 import { HOSPITAL_CATALOG_REPOSITORY_PORT } from '../../hospital-catalog/index.ts'
-import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IdentityError } from '../../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../../identity/ports.ts'
+import { WorkItemError } from '../domain/work-item-rules.ts'
 import type { PlanActions } from '../ports.ts'
 
 class PlanConflict extends Error {
@@ -96,6 +97,13 @@ export function planActions(context: ModuleRegistrationContext): PlanActions {
   function prepare(actor: ActorContext, source: PlanSource, draft: PlanDraft) {
     const { patientId } = draft
     const { scope, transaction, bindings, enabled, organizationId, authorRoleId, originEncounterId, decisionFor } = resolve(actor, source, patientId)
+    const patientResource = fhir.tryRead(actor, 'Patient', patientId)
+    const channelStatus = ports.tryResolve(PATIENT_CHANNEL_PORT)?.consentState({
+      workspaceId: actor.workspaceId, epoch: actor.epoch, patientId,
+    }).status
+    if (patientResource?.deceasedBoolean === true || Boolean(patientResource?.deceasedDateTime) || channelStatus === 'death-closed') {
+      throw new WorkItemError('CARE_PLAN_PATIENT_DECEASED', 409, '患者已死亡，禁止创建或生效照护计划')
+    }
     const versions: Record<string, string> = {}
     const entries = draft.actions.map(action => {
       const { packId, packVersion, protocol, bindingRevision, nurseRoleId } = action

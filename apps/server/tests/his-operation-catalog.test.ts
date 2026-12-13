@@ -51,6 +51,8 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.patient.disease-pack-binding.exit-impact.read',
   'doctor.patient.disease-pack-binding.read',
   'doctor.patient.disease-pack-binding.subject.read',
+  'evidence.document.archive',
+  'evidence.document.list',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
   'evidence.finding-link.list',
@@ -81,6 +83,7 @@ const EXPECTED_CDS_PROMPT_OPERATIONS = [
 const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
   'admin.authored-case-pack.prepare',
   'admin.authored-case-pack.read',
+  'admin.consultation-mode.set',
   'admin.disease-packs.dev-reload',
   'admin.pci-case.prepare',
   'encounter.consultation.ask',
@@ -144,14 +147,24 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(340)
+    expect(operations).toHaveLength(350)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/doctor/cases/:caseId/external-documents',
+      'POST /api/his/v1/doctor/cases/:caseId/external-documents/archive',
+      'POST /api/his/v1/admin/consultation-mode',
       'GET /api/his/v1/doctor/cases/:caseId/previsit',
       'GET /api/his/v1/workspace/events',
       'POST /api/his/v1/longitudinal/closures/:closureId/actions/review',
       'GET /api/his/v1/longitudinal/closures',
       'GET /api/his/v1/longitudinal/care-plans',
       'GET /api/his/v1/longitudinal/care-plans/:planId',
+      'GET /api/his/v1/longitudinal/work-items',
+      'GET /api/his/v1/longitudinal/work-items/:workItemId',
+      'GET /api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts',
+      'POST /api/his/v1/longitudinal/work-items/:workItemId/claim',
+      'POST /api/his/v1/longitudinal/work-items/:workItemId/record-contact',
+      'POST /api/his/v1/longitudinal/work-items/:workItemId/escalate',
+      'POST /api/his/v1/longitudinal/work-items/:workItemId/resolve',
       'POST /api/his/v1/longitudinal/closures/abnormal-followup',
       'POST /api/his/v1/longitudinal/closures/issue-external',
       'POST /api/his/v1/longitudinal/closures/return-visit',

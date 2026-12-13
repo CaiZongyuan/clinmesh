@@ -83,7 +83,7 @@ import type {
 import type {
   RoleCode,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type { z } from 'zod'
@@ -140,6 +140,12 @@ export interface ResolvedPatientScope {
   readonly caseId: string | null
 }
 
+export interface ResolvedClinicalSubject {
+  readonly subjectKind: 'outpatient' | 'inpatient' | 'patient'
+  readonly subjectId: string
+  readonly patientId: string
+}
+
 export interface AgentScopeResolverPort {
   resolveAuthoritativeSessionScope(input: {
     workspaceId: string
@@ -148,6 +154,13 @@ export interface AgentScopeResolverPort {
     encounterId: string | null
     caseId: string | null
   }): ResolvedPatientScope
+  resolveClinicalSubject?(input: {
+    workspaceId: string
+    epoch: string
+    patientId: string | null
+    encounterId: string | null
+    caseId: string | null
+  }): ResolvedClinicalSubject | null
   assertBoundPatientScopeForOperation(
     auth: AssistantSessionScope,
     operationId: string | undefined,
@@ -494,6 +507,18 @@ export function modelTaskOutcomeUnknown(error: unknown): boolean {
 }
 
 export type ArtifactActorContext = Pick<ActorContext, 'workspaceId' | 'epoch' | 'roleCode' | 'actorId'> & {
+  readonly actorKind?: ActorContext['actorKind'] | undefined
+  readonly agentGrantId?: string | undefined
+  readonly agentGrantPurpose?: ActorContext['agentGrantPurpose'] | undefined
+  readonly autoProposalId?: string | undefined
+  readonly delegatedSessionId?: string | null | undefined
+  readonly delegatingActorId?: string | null | undefined
+  readonly locationId?: string | undefined
+  readonly organizationId?: string | undefined
+  readonly practitionerId?: string | undefined
+  readonly practitionerRoleId?: string | undefined
+  readonly scenarioRunId?: string | undefined
+  readonly systemScope?: ActorContext['systemScope'] | undefined
   readonly accessibleRoleCodes?: readonly string[] | undefined
 }
 
@@ -905,7 +930,7 @@ export interface ConsultationDialoguePort {
     idempotencyKey: string
     message: string
     llmHeaders?: Headers
-  }): Promise<z.infer<typeof sendConsultationMessageResponseSchema>>
+  }): Promise<z.infer<typeof consultationQuestionResponseSchema>>
   retryReply(input: {
     context: ActorContext
     encounterId: string

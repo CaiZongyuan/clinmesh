@@ -1,4 +1,11 @@
-import { changesetGroupSlotKey, CHANGESET_GROUP_ROOT_PREFIX, downstreamReturnDraftGroupId, type ClinicalChangesetGroupView, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
+import {
+  CHANGESET_GROUP_ROOT_PREFIX,
+  downstreamReturnDraftGroupId,
+  inspectDownstreamReturnOccupancy,
+  isDownstreamReturnLinkedGroup,
+  type ClinicalChangesetGroupView,
+  type EditGroupInput,
+} from '@clinmesh/contracts/clinical-proposal'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { useState } from 'react'
@@ -25,8 +32,7 @@ function resubmissionEdit(group: ClinicalChangesetGroupView, groups: readonly Cl
 }
 
 function isLinkedDraft(draft: ClinicalChangesetGroupView, original: ClinicalChangesetGroupView) {
-  return draft.returnSource?.groupId === original.groupId
-    && draft.returnSource.downstreamStatusSeq === original.downstreamStatusSeq
+  return isDownstreamReturnLinkedGroup(draft, original)
 }
 
 export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = false, disabled = false, onResubmit, onAbandon }: {
@@ -75,11 +81,14 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   }
   const unresolved = returned.filter(group => !group.returnResolution)
   const history = returned.filter(group => group.returnResolution)
-  const existingDraft = (group: ClinicalChangesetGroupView) => groups.find(draft => draft.status === 'draft' && (
-    group.groupKind === 'inpatient-order'
-      ? isLinkedDraft(draft, group)
-      : changesetGroupSlotKey(draft.groupKind, draft.investigationKind) === changesetGroupSlotKey(group.groupKind, group.investigationKind)
-  ))
+  const occupancyCandidates = groups.map(candidate => ({
+    ...candidate,
+    agentDraftCount: candidate.agentDrafts.length,
+  }))
+  const existingDraft = (group: ClinicalChangesetGroupView) => inspectDownstreamReturnOccupancy(
+    group,
+    occupancyCandidates,
+  ).blockingDraft
   const showDraft = (draft: ClinicalChangesetGroupView) => {
     const selector = draft.investigationKind ? `[data-changeset-investigation="${draft.investigationKind}"]` : '[data-changeset-section="prescription"]'
     const target = document.querySelector<HTMLElement>(selector) ?? document.querySelector<HTMLElement>('[data-changeset-sign-bar]')

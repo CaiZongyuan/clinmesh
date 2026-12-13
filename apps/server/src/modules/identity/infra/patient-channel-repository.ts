@@ -48,6 +48,16 @@ export class PatientChannelRepository {
     return true
   }
 
+  findActiveSessionId(binding: PatientChannelBinding, now: string): string | undefined {
+    const row = z.object({ sessionId: z.string() }).optional().parse(this.database.driver.prepare(`
+      SELECT session_id AS sessionId FROM patient_channel_session
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND scope_kind=? AND scope_id=?
+        AND revoked_at IS NULL AND locked_at IS NULL AND expires_at > ?
+      ORDER BY issued_at DESC, rowid DESC LIMIT 1
+    `).get(binding.workspaceId, binding.epoch, binding.patientId, binding.scopeKind, binding.scopeId, now))
+    return row?.sessionId
+  }
+
   find(digest: string, kind: 'entry' | 'cookie') {
     const predicate = kind === 'entry' ? 'entry_hash=? AND exchanged_at IS NULL' : 'cookie_hash=?'
     return sessionSchema.optional().parse(this.database.driver.prepare(`
@@ -70,6 +80,12 @@ export class PatientChannelRepository {
     return this.database.driver.prepare(`UPDATE patient_channel_session SET ${increment}
       WHERE workspace_id=? AND epoch=? AND session_id=? AND revoked_at IS NULL AND ${capacity}`)
       .run(session.workspaceId, session.epoch, session.sessionId).changes === 1
+  }
+
+  revokeRoleplay(workspaceId: string, epoch: string, caseId: string, now: string) {
+    this.database.driver.prepare(`UPDATE patient_channel_session SET revoked_at=?
+      WHERE workspace_id=? AND epoch=? AND scope_kind='roleplay' AND scope_id=? AND revoked_at IS NULL`)
+      .run(now, workspaceId, epoch, caseId)
   }
 
   revoke(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>, now: string) {

@@ -2,7 +2,55 @@ import { createPortToken, type ActorContext, type CommandResponse } from '../../
 import type { closureChangesetSchema, closureCommandSchema, closureDraftSchema, closureResultSchema } from '@clinmesh/contracts/longitudinal-care'
 import type { z } from 'zod'
 import type { PlanCandidate, PlanDraft, PlanSource } from '@clinmesh/contracts/care-plan'
+import type { CareWorkItem, WorkItemPatientReplyInput, WorkItemTriageResult } from '@clinmesh/contracts/care-work-item'
 import type { CommandEffect } from '../../kernel/index.ts'
+
+export interface LongitudinalScopeLookupPort {
+  findWorkItemPatientId(scope: { workspaceId: string; epoch: string }, workItemId: string): string | undefined
+  findWorkItemSubject(scope: { workspaceId: string; epoch: string }, workItemId: string): {
+    readonly subjectKind: 'care-plan' | 'diagnostic-closure' | 'patient'
+    readonly subjectId: string
+    readonly patientId: string
+  } | undefined
+}
+
+export const LONGITUDINAL_SCOPE_LOOKUP_PORT = createPortToken<LongitudinalScopeLookupPort>('longitudinal-care.scope-lookup', {
+  owner: 'longitudinal-care',
+  description: '只读解析随访工作项所属患者，用于智能体会话患者作用域校验',
+})
+
+export interface CareWorkItemPort {
+  assertAutomaticOutreachEligible(
+    scope: { workspaceId: string; epoch: string; scenarioRunId?: string },
+    workItemId: string,
+  ): {
+    readonly mode: 'manual-pending-contact' | 'external-port'
+    readonly canAutoDispatch: boolean
+    readonly workItem: CareWorkItem
+  }
+  recordPatientReplyInTransaction(
+    actor: ActorContext,
+    input: WorkItemPatientReplyInput,
+  ): {
+    readonly workItem: CareWorkItem
+    readonly reportedFactIds: readonly string[]
+    readonly triageResult: WorkItemTriageResult
+  }
+  recordPatientReply(
+    scope: { workspaceId: string; epoch: string; scenarioRunId?: string },
+    input: WorkItemPatientReplyInput,
+    idempotencyKey: string,
+  ): {
+    readonly workItem: CareWorkItem
+    readonly reportedFactIds: readonly string[]
+    readonly triageResult: WorkItemTriageResult
+  }
+}
+
+export const CARE_WORK_ITEM_PORT = createPortToken<CareWorkItemPort>('longitudinal-care.work-items', {
+  owner: 'longitudinal-care',
+  description: '随访工作项自动触达安全复核与受控事务患者回复分档端口',
+})
 
 export interface PlanActions {
   candidates(actor: ActorContext, source: PlanSource, patientId: string): PlanCandidate[]
@@ -20,6 +68,7 @@ export interface ClosureChangesets {
   read(actor: ActorContext, id: string): z.infer<typeof closureChangesetSchema> | undefined
   stage(actor: ActorContext, id: string, input: z.infer<typeof closureCommandSchema>, key: string): z.infer<typeof closureChangesetSchema>
   close(actor: ActorContext, id: string, cancelled: boolean): void
+  closeCarePlan(actor: ActorContext, planId: string, cancelled: boolean): void
   attachReceipt(actor: ActorContext, changesetId: string, key: string, receipt: { auditId: string; requestId: string }): void
 }
 export interface ClosureActionPort {

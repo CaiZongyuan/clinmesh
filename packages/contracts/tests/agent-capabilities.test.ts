@@ -213,6 +213,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'evidence.document.archive',
       'longitudinal.closure.review',
       'longitudinal.action.edit', 'longitudinal.action.preview', 'longitudinal.action.apply',
       'admin.disease-packs.dev-reload',
@@ -235,6 +236,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'clinical-changeset.directive.acknowledge',
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
+      'admin.consultation-mode.set',
       'identity.patient-channel.entry.issue',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',
@@ -246,6 +248,10 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'longitudinal.closure.claim-orphan',
       'longitudinal.closure.return-visit',
       'longitudinal.closure.abnormal-followup',
+      'longitudinal.work-item.claim',
+      'longitudinal.work-item.record-contact',
+      'longitudinal.work-item.escalate',
+      'longitudinal.work-item.resolve',
       'prescription.return',
       'inpatient.order.return',
       'inpatient.dispense.return',
@@ -257,6 +263,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'agent-action.reject',
     ] as const
     const humanOnlyBlacklistedReadIds = [
+      'evidence.document.list',
       'voice.ambient-scribe.read',
       'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',

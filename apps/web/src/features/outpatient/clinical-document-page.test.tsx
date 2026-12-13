@@ -594,3 +594,139 @@ it('writes in-progress single-track edits to clinical-note changeset, handles as
   expect(recorder.current?.getChangeset()?.groups[0]?.payload.presentIllness).toBe('助手起草现病史。医生复核补充。')
   expect(recorder.current?.getChangeset()?.groups[0]?.agentDrafts.some(d => d.draftId === 'd-fill-hpi')).toBe(false)
 })
+
+it('W3-27 手写、普通建议与听写/口述查体建议共存部分采纳后，卸载重挂恢复手写、已采纳与剩余草稿', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  const initialChangeset = assistantNoteChangeset()
+  const noteGroup = initialChangeset.groups[0]!
+  const templateDraft = noteGroup.agentDrafts[0]!
+  noteGroup.payload = { chiefComplaint: '医生手写主诉：间断胸闷 3 天。' }
+  noteGroup.lockedFieldPaths = ['clinicalNote.chiefComplaint']
+  noteGroup.agentDrafts = [
+    {
+      ...templateDraft,
+      draftId: 'd-normal-past',
+      fieldPath: 'clinicalNote.pastHistory',
+      kind: 'fill',
+      value: '普通建议既往史：高血压病史 5 年。',
+      proposedByActorId: 'actor-agent-normal',
+      turnId: 'turn-normal-1',
+      stale: false,
+    },
+    {
+      ...templateDraft,
+      draftId: 'd-normal-family-unadopted',
+      fieldPath: 'clinicalNote.familyHistory',
+      kind: 'fill',
+      value: '普通建议家族史：父亲有高血压。',
+      proposedByActorId: 'actor-agent-normal-2',
+      turnId: 'turn-normal-2',
+      stale: false,
+    },
+    {
+      ...templateDraft,
+      draftId: 'd-ambient-hpi',
+      fieldPath: 'clinicalNote.presentIllness',
+      kind: 'fill',
+      value: '听写现病史：近三天活动后胸闷伴气短。',
+      proposedByActorId: 'actor-clinician-assistant',
+      turnId: 'turn-ambient-1',
+      stale: false,
+      ambientSource: {
+        sessionId: 'amb-session-1',
+        streamId: 'amb-stream-1',
+        seq: 1,
+        text: '听写现病史：近三天活动后胸闷伴气短。',
+        finalized: true,
+        examLane: false,
+        startMs: 100,
+        endMs: 2200,
+      },
+      reportedFactReferences: [{
+        factId: 'fact-ambient-1',
+        sourceReference: 'AmbientScribeSegment/amb-session-1:1',
+        sourceVersion: 'amb-stream-1',
+      }],
+    },
+    {
+      ...templateDraft,
+      draftId: 'd-ambient-exam-unadopted',
+      fieldPath: 'clinicalNote.physicalExamination',
+      kind: 'suggestion',
+      value: '双肺呼吸音清，未闻及干湿性啰音。',
+      proposedByActorId: 'actor-clinician-assistant',
+      turnId: 'turn-ambient-2',
+      stale: false,
+      ambientSource: {
+        sessionId: 'amb-session-1',
+        streamId: 'amb-stream-1',
+        seq: 2,
+        text: '双肺呼吸音清，未闻及干湿性啰音。',
+        finalized: true,
+        examLane: true,
+        startMs: 2500,
+        endMs: 4200,
+      },
+      reportedFactReferences: [{
+        factId: 'fact-ambient-2',
+        sourceReference: 'AmbientScribeSegment/amb-session-1:2',
+        sourceVersion: 'amb-stream-1',
+      }],
+    },
+  ]
+
+  const firstView = render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={blankDocument}
+    />,
+    { initialChangeset, recorder },
+  )
+
+  // 医生手写主诉保留；普通建议、普通听写与口述查体建议同时可见（口述查体为补充建议不自动填入文本框）
+  expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('医生手写主诉：间断胸闷 3 天。')
+  expect((screen.getByLabelText('既往史') as HTMLTextAreaElement).value).toBe('普通建议既往史：高血压病史 5 年。')
+  expect((screen.getByLabelText('家族史') as HTMLTextAreaElement).value).toBe('普通建议家族史：父亲有高血压。')
+  expect((screen.getByLabelText('现病史') as HTMLTextAreaElement).value).toBe('听写现病史：近三天活动后胸闷伴气短。')
+  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+  expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeTruthy()
+
+  // 仅采纳普通听写现病史（逐条采纳），普通既往史/家族史与口述查体暂不采纳
+  const hpiActions = screen.getByTestId('draft-field-actions-clinicalNote.presentIllness')
+  await user.click(within(hpiActions).getByRole('button', { name: '采纳' }))
+
+  await waitFor(() => {
+    const cs = recorder.current!.getChangeset()!
+    expect(cs.groups[0]!.payload.presentIllness).toBe('听写现病史：近三天活动后胸闷伴气短。')
+    expect(cs.groups[0]!.lockedFieldPaths).toContain('clinicalNote.presentIllness')
+    expect(cs.groups[0]!.agentDrafts.map(d => d.draftId).sort()).toEqual([
+      'd-ambient-exam-unadopted',
+      'd-normal-family-unadopted',
+      'd-normal-past',
+    ])
+  })
+
+  // 模拟页面刷新（卸载后用服务端最新 changeset 重挂）
+  const persistedAfterPartialAdopt = structuredClone(recorder.current!.getChangeset()!)
+  firstView.unmount()
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={blankDocument}
+    />,
+    { initialChangeset: persistedAfterPartialAdopt },
+  )
+
+  // 刷新后手写内容、已采纳的听写现病史、以及未采纳的普通建议与口述查体建议均完整恢复
+  expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('医生手写主诉：间断胸闷 3 天。')
+  expect((screen.getByLabelText('现病史') as HTMLTextAreaElement).value).toBe('听写现病史：近三天活动后胸闷伴气短。')
+  expect(screen.queryByTestId('draft-field-actions-clinicalNote.presentIllness')).toBeNull()
+  expect((screen.getByLabelText('既往史') as HTMLTextAreaElement).value).toBe('普通建议既往史：高血压病史 5 年。')
+  expect((screen.getByLabelText('家族史') as HTMLTextAreaElement).value).toBe('普通建议家族史：父亲有高血压。')
+  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+  expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeTruthy()
+})

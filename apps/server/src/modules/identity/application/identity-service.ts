@@ -856,9 +856,10 @@ export class IdentityService implements IdentityPort {
 
   async resolveActorContext(
     headers: Headers,
-    operationId: string,
+    requestedOperation: string,
     options?: Pick<ResolveSessionContextOptions, 'requirePractitionerRoleHeader'>,
   ): Promise<ActorContext> {
+    const operationId = requestedOperation === 'evidence.document.original' ? 'evidence.document.list' : requestedOperation
     const dispatch = getInProcessProposalDispatchContext(headers)
     if (dispatch !== undefined) {
       return this.#resolveInProcessProposalActor(dispatch, operationId)
@@ -880,6 +881,7 @@ export class IdentityService implements IdentityPort {
       })
       this.#assertHumanOperationAllowed(session.actor, operationId, {
         auditDeniedRead: true,
+        auditOperation: requestedOperation,
         currentWorld: session.worldMode,
       })
       return session.actor
@@ -1507,6 +1509,20 @@ export class IdentityService implements IdentityPort {
     return this.#repository.hasActiveAdministrator(workspaceId)
   }
 
+  responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null) {
+    const prior = previousActor ? this.#repository.listActiveMembershipRolesForActor(scope.workspaceId, previousActor)
+      .find(row => row.practitioner_role_id === roleId && row.role_code === 'outpatient-doctor') : undefined
+    const row = prior ?? this.#repository.activeDoctorForRole(scope.workspaceId, roleId)
+    if (!row) return
+    const actor: ActorContext = {
+      workspaceId: scope.workspaceId, epoch: scope.epoch, scenarioRunId: scope.scenarioRunId,
+      actorId: row.actor_id, actorKind: 'human', roleCode: row.role_code,
+      practitionerId: row.practitioner_id, practitionerRoleId: roleId,
+      organizationId: row.organization_id, locationId: row.location_id,
+    }
+    return this.doctorTaskContextStatus(actor) === 'active' ? actor : undefined
+  }
+
   activeStaffRoles(workspaceId: string, actorId: string) {
     return this.#repository.listActiveMembershipRolesForActor(workspaceId, actorId).map(row => ({
       practitionerId: row.practitioner_id, practitionerRoleId: row.practitioner_role_id,
@@ -2039,10 +2055,12 @@ export class IdentityService implements IdentityPort {
     }
 
     const candidates = this.#resolveAuthorizedLaunchCandidates(workspace.workspaceId, staff)
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates,
       ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
       ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+      longitudinalCareEnabled,
       ...(input.request.selectedPractitionerRoleId === undefined
         ? {}
         : { selectedPractitionerRoleId: input.request.selectedPractitionerRoleId }),
@@ -2199,8 +2217,10 @@ export class IdentityService implements IdentityPort {
     const narrowedCandidates = activeCandidates.filter(
       candidate => allowedSet.has(candidate.practitionerRoleId),
     )
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates: narrowedCandidates,
+      longitudinalCareEnabled,
       selectedPractitionerRoleId: input.request.selectedPractitionerRoleId,
     })
     if (matchResult.kind !== 'selected') {
@@ -2974,7 +2994,7 @@ export class IdentityService implements IdentityPort {
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,
-    options: { readonly auditDeniedRead: boolean; readonly currentWorld: HisOperationWorld },
+    options: { readonly auditDeniedRead: boolean; readonly currentWorld: HisOperationWorld; readonly auditOperation?: string },
   ): void {
     const operation = this.#requireOperation(operationId)
     assertOperationGatewayPolicy({
@@ -2983,7 +3003,7 @@ export class IdentityService implements IdentityPort {
       onRoleDenied: () => {
         if (options.auditDeniedRead && operation.risk === 'read') {
           try {
-            this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
+            this.#commands.auditRead(actor, options.auditOperation ?? operation.id, { roleCode: actor.roleCode }, 'failed')
           } catch {
             // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
           }

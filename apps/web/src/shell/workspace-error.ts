@@ -213,6 +213,11 @@ export function getWorkspaceErrorMessage(
   }
   if (error.code === 'INSURANCE_SOURCE_STALE') return messages.insuranceSourceStaleDescription
   if (error.code === 'INSURANCE_BALANCE_CONFLICT') return messages.insuranceBalanceConflictDescription
+  if (error.code === 'INVESTIGATION_REVIEW_CHANGED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '申请内容或状态已变化，请重新核对；该项未发送。'
+      : 'Request content or status changed. Review again; this item was not sent.'
+  }
   const inpatientMessages: Record<string, string> = {
     INPATIENT_INVESTIGATION_NOT_FOUND: messages.inpatientInvestigationConflictDescription,
     INPATIENT_INVESTIGATION_VERSION_CONFLICT: messages.inpatientInvestigationConflictDescription,
@@ -317,6 +322,31 @@ export function getWorkspaceErrorMessage(
   }
   if (error.code === 'LABORATORY_REQUEST_VERSION_CONFLICT') {
     return messages.laboratoryRequestVersionConflictDescription
+  }
+  if (error.code === 'WORK_ITEM_IN_PERSON_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '面对面随访工作项禁止自动完成，须完成真实复诊核销或人工处置结案。'
+      : 'In-person follow-up work items cannot be auto-completed; verify the visit or resolve manually.'
+  }
+  if (error.code === 'CARE_PLAN_PATIENT_DECEASED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '患者已死亡或通道已关闭，禁止继续外发或交付随访入口。'
+      : 'The patient is deceased or the channel is closed; outbound delivery is blocked.'
+  }
+  if (error.code === 'WORK_ITEM_NOT_FOUND') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '未找到该随访工作项，请刷新随访队列后重试。'
+      : 'Follow-up work item was not found. Refresh the queue and try again.'
+  }
+  if (error.code === 'PATIENT_CHANNEL_SCOPE_DENIED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前账号无权签发或访问该患者通道入口，请核对权限与工作项状态后重试。'
+      : 'Not authorized to issue or access this patient channel entry. Check permissions and item status.'
+  }
+  if (error.code === 'PATIENT_CHANNEL_RATE_LIMITED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '患者入口签发或核对过于频繁，请稍后重试。'
+      : 'Too many patient channel requests. Wait a moment and try again.'
   }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription

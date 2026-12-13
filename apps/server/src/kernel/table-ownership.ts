@@ -196,6 +196,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   disease_pack_version: { owner: 'clinical-evidence' },
   disease_pack_stage_audit: { owner: 'clinical-evidence' },
   external_report_receipt: { owner: 'clinical-evidence' },
+  patient_document: { owner: 'clinical-evidence' },
   local_ingestion_batch: { owner: 'clinical-evidence' },
   local_ingestion_quarantine: { owner: 'clinical-evidence' },
   local_ingestion_record: { owner: 'clinical-evidence' },
@@ -262,6 +263,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   diagnostic_closure: { owner: 'longitudinal-care' },
   care_plan: { owner: 'longitudinal-care' },
   care_plan_revision: { owner: 'longitudinal-care' },
+  care_work_item: { owner: 'longitudinal-care' },
+  care_outreach_attempt: { owner: 'longitudinal-care' },
   diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)

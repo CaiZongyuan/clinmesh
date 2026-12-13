@@ -53,18 +53,26 @@ export interface AgentActionPendingApprovalsPanelProps {
   readonly scope: 'non-patient' | 'role-summary'
 }
 
-export function AgentActionPendingApprovalsPanel({
+export function AgentActionPendingApprovalsPanel(
+  props: AgentActionPendingApprovalsPanelProps,
+): React.JSX.Element {
+  const { scope, session } = props
+  const queryScopeKey = `${scope}:${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}`
+  return <AgentActionPendingApprovalsPanelContent key={queryScopeKey} {...props} queryScopeKey={queryScopeKey} />
+}
+
+function AgentActionPendingApprovalsPanelContent({
   locale,
   session,
   scope,
-}: AgentActionPendingApprovalsPanelProps): React.JSX.Element {
+  queryScopeKey,
+}: AgentActionPendingApprovalsPanelProps & { readonly queryScopeKey: string }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([])
   const [lastBatchResults, setLastBatchResults] = useState<readonly AgentActionApproveItemResult[] | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const queryScopeKey = `${scope}:${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}`
   const proposalsQuery = useQuery({
     queryKey: dataGovernanceQueryKeys.agentActionProposals(queryScopeKey),
     queryFn: ({ signal }) => listAgentActionProposals(

@@ -39,7 +39,7 @@ export const workspaceEventFrameSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('invalidate'), cursor: workspaceCursorSchema,
     event: z.strictObject({
-      family: z.enum(['clock', 'outpatient', 'queue']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
+      family: z.enum(['clock', 'outpatient', 'queue', 'longitudinal']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
     }),
   }),
 ])
@@ -1281,6 +1281,7 @@ export const consultationTurnSchema = z.object({
     'persona-opening',
     'report-card',
     'legacy-question-answer',
+    'patient-channel',
     'asr-import',
     'external-sync',
   ]),
@@ -1309,6 +1310,12 @@ export const sendConsultationMessageResponseSchema = commandResponseSchema(z.obj
   doctorTurn: consultationTurnSchema,
   patientTurn: consultationTurnSchema,
 }).strict())
+
+export const consultationQuestionResponseSchema = commandResponseSchema(z.union([
+  sendConsultationMessageResponseSchema.shape.data,
+  z.strictObject({ caseId: z.string().min(1), consultationVersion: z.int().positive(),
+    doctorTurn: consultationTurnSchema, pending: z.literal(true) }),
+]))
 
 export const retryConsultationReplyResponseSchema = commandResponseSchema(z.object({
   caseId: z.string().min(1),
@@ -2386,6 +2393,7 @@ export const doctorCaseDetailSchema = z.object({
   consultation: z.object({
     turns: z.array(consultationTurnSchema),
     version: z.number().int().positive(),
+    awaitingHuman: z.literal(true).optional(),
     replyAttempt: consultationReplyAttemptSchema.optional(),
   }).strict().optional(),
   diagnosis: diagnosisStateSchema.optional(),

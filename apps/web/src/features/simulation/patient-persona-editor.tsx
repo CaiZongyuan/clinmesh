@@ -73,7 +73,7 @@ export function PatientPersonaEditor({ caseId, content = emptyPersona, locale, s
         </Alert>}
         {write.pending !== null && !save.isPending ? <Alert><AlertDescription>
           <p>{zh ? '原档案操作结果待确认，已保留当时内容。' : 'The original persona operation is unconfirmed; its contents are retained.'}</p>
-          <Button onClick={() => save.mutate(undefined)} type="button" variant="outline">{zh ? '恢复原档案操作' : 'Recover persona operation'}</Button>
+          <Button agentResponsibility onClick={() => save.mutate(undefined)} type="button" variant="outline">{zh ? '恢复原档案操作' : 'Recover persona operation'}</Button>
         </AlertDescription></Alert> : null}
         <div className="flex flex-wrap justify-end gap-2">
           <Button disabled={write.blocked} onClick={onCancel} type="button" variant="outline">{zh ? '取消' : 'Cancel'}</Button>

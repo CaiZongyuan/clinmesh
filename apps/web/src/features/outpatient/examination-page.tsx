@@ -338,6 +338,7 @@ export function ExaminationPage({
               </Field>
               {service ? <InvestigationPrice locale={locale} price={service.outpatientBilling} /> : null}
               <Button
+                agentResponsibility
                 disabled={readOnly || mutationPending || indication.trim().length < 2 || !service}
                 onClick={() => { void addExaminationToChangeset() }}
                 type="button"

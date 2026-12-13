@@ -5,6 +5,8 @@ import {
   canonicalJsonStringify,
   committedDraftRowSchema,
   changesetSignGroupErrorSchema,
+  hasDraftClinicianContent,
+  isEmptyDraftGroup,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
   isPhysicalExamFindingFieldPath,
@@ -762,6 +764,8 @@ export function hasAdoptedGroupContent(
     return true
   })
 }
+
+export { hasDraftClinicianContent, isEmptyDraftGroup }
 
 export function computeGroupPayloadSha256(payload: Record<string, unknown>): string {
   return createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex')

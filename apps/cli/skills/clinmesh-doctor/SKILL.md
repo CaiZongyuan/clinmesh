@@ -451,7 +451,7 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 
 ## 患者级临床事实总账与跨期病灶定锚
 
-临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`）。
+临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`；传入非患者主体或非本人 `subjectId` 时服务端强制校验主体归属与照护团队读权限，不匹配返 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，无权返 `403 ROLE_NOT_ALLOWED`）。
 
 无当前就诊时，`evidence.patient.clinical-fact-verification.record` 供医生本人单独采信未引用事实，属于 `command · high-risk-write`，仅 `human`、`outpatient-doctor` / `inpatient-doctor`，要求请求级岗位、主体写权与 `expectedSourceVersion`。`patient` 主体编号等于患者编号；`care-plan` / `diagnostic-closure` 由 owning 模块解析归属，无法解析返回 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，版本变化返回 `409 CLINICAL_FACT_VERSION_CONFLICT`。患者可读不代表主体可写。患者级、门诊与住院三个事实采信操作均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由医生本人执行；内置助手及全部外部 Agent Grant（包括 `sandbox` `evaluation`）均禁止调用，不能通过审批卡片代为采信。四类自报来源保持真实本院／外院标签，均待采信；未知、未问、无效单位与被取代版本采信后仍不能计算。
 
@@ -472,6 +472,13 @@ clinmesh command receipt get --operation-id evidence.patient.clinical-fact-verif
   "expectedSourceVersion": "1",
   "note": "医生核对患者陈述与出处后采信"
 }
+```
+
+外院资料仅限当前责任门诊医生本人处理。`evidence.document.list` 返回本次挂号的来源和版本，原件只在接诊右栏检视。`evidence.document.archive` 为 `high-risk-write`。确认无关后，复用列表查询时传入的 `caseId`，连同选中 `documents` 条目的 `documentId` 和数字 `version` 写入 `archive.json`。遇到 `DOCUMENT_CONFLICT` 重新读取，失去责任即停止。仅回放同一意图时复用原键。
+
+```bash
+clinmesh evidence document list --case-id <case-id>
+clinmesh evidence document archive --input @archive.json --idempotency-key <key> --yes
 ```
 
 跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对执业医生开放只读并支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行；若目标 `Observation` 或来源 `DiagnosticReport`/`DocumentReference` 状态为 `entered-in-error`、`cancelled` 等无效态则拒绝并报 `409 FINDING_REFERENCE_INVALID_STATUS`。
@@ -558,7 +565,7 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 - `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部未处理退回、失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
 
-`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不传这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
+`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不采纳，省略这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
@@ -657,7 +664,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-edit.json` 合成示例（仅限医生本人核对过期建议后调用）：
+`changeset-edit.json` 合成示例（仅限人类医生调用）。医生手写处置意见，修改现病史建议，并已核对主诉所引用的更新资料。
 
 ```json
 {
@@ -670,6 +677,17 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
       "groupId": "<clinical-note-group-id>",
       "action": "patch",
       "operations": [
+        {
+          "kind": "set",
+          "fieldPath": "clinicalNote.disposition",
+          "value": "建议复诊"
+        },
+        {
+          "kind": "set",
+          "fieldPath": "clinicalNote.presentIllness",
+          "value": "阵发性咳嗽三日，伴低热一天。",
+          "adoptedFromDraftId": "draft-hpi"
+        },
         {
           "kind": "set",
           "fieldPath": "clinicalNote.chiefComplaint",
@@ -772,3 +790,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 
 - 门诊医生可通过主归属 `clinmesh-shared` 的 `agent-action.list`（例如 `clinmesh agent-action list --subject-kind outpatient --subject-id <case-id> --status pending`）查看本人访问范围内（照护团队有效授权）的待批准提议，并经 `clinmesh agent-action approve --input @action-approve.json --idempotency-key <key>` 与 `clinmesh agent-action reject --proposal-id <proposal-id> --idempotency-key <key>` 完成单条或批量确认；非本病例访问范围的医生无法查看或批准（`403 ROLE_NOT_ALLOWED`），自批返回 `403 PROPOSAL_SELF_APPROVAL_FORBIDDEN`。
 - 门诊完诊（`encounter.complete`）时，服务端在同一闭环中自动将该病例尚未处理的 `pending` 提议置为 `expired`，后续批准或拒绝均返回 `409 PROPOSAL_NOT_PENDING`；在 `auto` 模式下执行 `encounter.consultation.ask` 等受理后异步操作时，事务提交与受理回执原子绑定，重启恢复按原受理回执回填且绝不重复向患者发问。
+
+## Waiting for the patient
+
+When the ask receipt contains `pending: true`, the question is saved and there is no patientTurn yet. Re-read the case for the current answer. While `consultation.awaitingHuman` is true, do not resend the question or run retry-reply with a new key. Original keys recover their original outcome. After a mode change, read the current consultation version and replyAttempt before deciding whether to retry.

@@ -527,4 +527,324 @@ describe('FHIR Resource Store', () => {
 
     database.close()
   })
+
+  it('creates FHIR resources atomically via createBatch with reference validation and conflict checks', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-batch-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    applyMigrations(database)
+    const workspaces = new WorkspaceRepository(database)
+    const context = { epoch: 'epoch-batch', workspaceId: 'workspace-batch' }
+    workspaces.install({
+      ...context,
+      scenarioId: 'batch-contract',
+      scenarioRunId: 'run-batch',
+      workspaceName: '合成批量工作区',
+    })
+    const repository = new FhirRepository(database, {
+      now: () => new Date('2026-08-24T01:00:00.000Z'),
+    })
+
+    const created = repository.createBatch(context, [
+      {
+        resourceType: 'Organization',
+        id: 'org-1',
+        active: true,
+        name: '合成医院',
+      },
+      {
+        resourceType: 'Location',
+        id: 'loc-1',
+        status: 'active',
+        name: '随访工作区',
+        managingOrganization: { reference: 'Organization/org-1' },
+      },
+      {
+        resourceType: 'Practitioner',
+        id: 'prac-1',
+        active: true,
+        name: [{ text: '合成随访护士' }],
+      },
+      {
+        resourceType: 'PractitionerRole',
+        id: 'role-1',
+        active: true,
+        practitioner: { reference: 'Practitioner/prac-1' },
+        organization: { reference: 'Organization/org-1' },
+        location: [{ reference: 'Location/loc-1' }],
+      },
+      {
+        resourceType: 'Patient',
+        id: 'patient-batch-1',
+        active: true,
+        name: [{ text: '合成批量患者' }],
+      },
+    ])
+    expect(created.map(item => `${item.resourceType}/${item.id}`)).toEqual([
+      'Organization/org-1',
+      'Location/loc-1',
+      'Practitioner/prac-1',
+      'PractitionerRole/role-1',
+      'Patient/patient-batch-1',
+    ])
+    expect(repository.read(context, 'PractitionerRole', 'role-1')?.meta?.versionId).toBe('1')
+    expect(repository.search(context, 'Patient', new URLSearchParams('name=合成批量患者')).resources.map(item => item.id)).toEqual([
+      'patient-batch-1',
+    ])
+
+    // Duplicate ID inside existing DB fails with CONFLICT
+    expect(() => repository.createBatch(context, [
+      { resourceType: 'Organization', id: 'org-1', active: true, name: '重复医院' },
+    ])).toThrow(/already exists/i)
+
+    // Broken local reference rolls back the entire batch atomically
+    expect(() => repository.createBatch(context, [
+      { resourceType: 'Practitioner', id: 'prac-rollback', active: true, name: [{ text: '回滚测试' }] },
+      {
+        resourceType: 'PractitionerRole',
+        id: 'role-broken',
+        active: true,
+        practitioner: { reference: 'Practitioner/missing-prac' },
+      },
+    ])).toThrow(/reference target was not found/i)
+    expect(() => repository.read(context, 'Practitioner', 'prac-rollback')).toThrow(/was not found/i)
+
+    database.close()
+  })
+
+  it('rolls back createBatch via SAVEPOINT inside an outer transaction without leaving residue when mid-batch validation or indexing fails', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-batch-sp-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(database)
+      const workspaces = new WorkspaceRepository(database)
+      const context = { epoch: 'epoch-batch-sp', workspaceId: 'workspace-batch-sp' }
+      workspaces.install({
+        ...context,
+        scenarioId: 'batch-savepoint',
+        scenarioRunId: 'run-batch-sp',
+        workspaceName: '合成批量保存点工作区',
+      })
+      const repository = new FhirRepository(database, {
+        now: () => new Date('2026-08-24T01:00:00.000Z'),
+      })
+
+      database.driver.exec(`
+        CREATE TRIGGER reject_batch_patient_search
+        BEFORE INSERT ON fhir_sp_string
+        WHEN NEW.resource_id = 'patient-sp-index-fail'
+        BEGIN
+          SELECT RAISE(ABORT, 'injected batch index failure');
+        END
+      `)
+
+      database.driver.exec('BEGIN IMMEDIATE')
+      repository.create(context, {
+        resourceType: 'Patient',
+        id: 'patient-outer-before',
+        active: true,
+        name: [{ text: '外层前置患者' }],
+      })
+
+      const seqPatientBefore = repository.writeSequence('Patient')
+      const seqPracBefore = repository.writeSequence('Practitioner')
+      const seqRoleBefore = repository.writeSequence('PractitionerRole')
+
+      // Mid-batch external reference failure inside an outer transaction must roll back via SAVEPOINT
+      expect(() => repository.createBatch(context, [
+        {
+          resourceType: 'Patient',
+          id: 'patient-sp-ref-fail',
+          active: true,
+          name: [{ text: '坏引用半批患者' }],
+        },
+        {
+          resourceType: 'Practitioner',
+          id: 'prac-sp-ref-fail',
+          active: true,
+          name: [{ text: '坏引用半批医生' }],
+        },
+        {
+          resourceType: 'PractitionerRole',
+          id: 'role-sp-ref-fail',
+          active: true,
+          practitioner: { reference: 'Practitioner/missing-outer-prac' },
+        },
+      ])).toThrow(/reference target was not found/i)
+      expect(database.driver.inTransaction).toBe(true)
+
+      // Mid-batch search index constraint failure inside an outer transaction must also roll back cleanly
+      expect(() => repository.createBatch(context, [
+        {
+          resourceType: 'Practitioner',
+          id: 'prac-sp-index-fail',
+          active: true,
+          name: [{ text: '索引失败半批医生' }],
+        },
+        {
+          resourceType: 'Patient',
+          id: 'patient-sp-index-fail',
+          active: true,
+          name: [{ text: '索引失败半批患者' }],
+        },
+      ])).toThrow('injected batch index failure')
+      expect(database.driver.inTransaction).toBe(true)
+
+      // Outer transaction catches errors, continues with a valid batch, and commits
+      const committedAfterRecovery = repository.createBatch(context, [
+        {
+          resourceType: 'Practitioner',
+          id: 'prac-outer-after',
+          active: true,
+          name: [{ text: '外层恢复后医生' }],
+        },
+        {
+          resourceType: 'PractitionerRole',
+          id: 'role-outer-after',
+          active: true,
+          practitioner: { reference: 'Practitioner/prac-outer-after' },
+        },
+      ])
+      expect(committedAfterRecovery.map(item => `${item.resourceType}/${item.id}`)).toEqual([
+        'Practitioner/prac-outer-after',
+        'PractitionerRole/role-outer-after',
+      ])
+      database.driver.exec('COMMIT')
+
+      // Outer writes before and after recovery are committed
+      expect(repository.read(context, 'Patient', 'patient-outer-before').meta?.versionId).toBe('1')
+      expect(repository.read(context, 'Practitioner', 'prac-outer-after').meta?.versionId).toBe('1')
+      expect(repository.read(context, 'PractitionerRole', 'role-outer-after').meta?.versionId).toBe('1')
+
+      // Failed batch resources have zero residue across fhir_resource, fhir_history, and fhir_sp_string
+      const failedKeys: ReadonlyArray<readonly [string, string]> = [
+        ['Patient', 'patient-sp-ref-fail'],
+        ['Practitioner', 'prac-sp-ref-fail'],
+        ['PractitionerRole', 'role-sp-ref-fail'],
+        ['Practitioner', 'prac-sp-index-fail'],
+        ['Patient', 'patient-sp-index-fail'],
+      ]
+      for (const [resourceType, resourceId] of failedKeys) {
+        expect(() => repository.read(context, resourceType, resourceId)).toThrow(/was not found/i)
+        expect(repository.history(context, resourceType, resourceId)).toEqual([])
+      }
+      const residueSearchRows = database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM fhir_sp_string
+        WHERE workspace_id = ? AND epoch = ?
+          AND resource_id IN (
+            'patient-sp-ref-fail',
+            'prac-sp-ref-fail',
+            'role-sp-ref-fail',
+            'prac-sp-index-fail',
+            'patient-sp-index-fail'
+          )
+      `).get(context.workspaceId, context.epoch) as { count: number }
+      expect(residueSearchRows.count).toBe(0)
+
+      expect(repository.writeSequence('Patient')).toBe(seqPatientBefore)
+      expect(repository.writeSequence('Practitioner')).toBe(seqPracBefore + 1)
+      expect(repository.writeSequence('PractitionerRole')).toBe(seqRoleBefore + 1)
+    } finally {
+      if (database.driver.inTransaction) {
+        database.driver.exec('ROLLBACK')
+      }
+      database.close()
+    }
+  })
+
+  it('keeps writeSequence unchanged when standalone createBatch rolls back on bad reference or conflict', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-batch-seq-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(database)
+      const workspaces = new WorkspaceRepository(database)
+      const context = { epoch: 'epoch-batch-seq', workspaceId: 'workspace-batch-seq' }
+      workspaces.install({
+        ...context,
+        scenarioId: 'batch-write-sequence',
+        scenarioRunId: 'run-batch-seq',
+        workspaceName: '合成批量序列工作区',
+      })
+      const repository = new FhirRepository(database, {
+        now: () => new Date('2026-08-24T01:00:00.000Z'),
+      })
+
+      // Initialize sequence tracking before writes
+      expect(repository.writeSequence('Organization')).toBe(0)
+      expect(repository.writeSequence('Practitioner')).toBe(0)
+      expect(repository.writeSequence('PractitionerRole')).toBe(0)
+
+      repository.createBatch(context, [
+        {
+          resourceType: 'Organization',
+          id: 'org-seq-1',
+          active: true,
+          name: '序列测试医院',
+        },
+      ])
+      expect(repository.writeSequence('Organization')).toBe(1)
+
+      // Standalone bad reference rolls back DB and must not increment writeSequence
+      expect(() => repository.createBatch(context, [
+        {
+          resourceType: 'Practitioner',
+          id: 'prac-seq-rollback',
+          active: true,
+          name: [{ text: '序列回滚医生' }],
+        },
+        {
+          resourceType: 'PractitionerRole',
+          id: 'role-seq-rollback',
+          active: true,
+          practitioner: { reference: 'Practitioner/missing-seq-prac' },
+        },
+      ])).toThrow(/reference target was not found/i)
+      expect(database.driver.inTransaction).toBe(false)
+      expect(repository.writeSequence('Practitioner')).toBe(0)
+      expect(repository.writeSequence('PractitionerRole')).toBe(0)
+      expect(() => repository.read(context, 'Practitioner', 'prac-seq-rollback')).toThrow(/was not found/i)
+      expect(repository.history(context, 'Practitioner', 'prac-seq-rollback')).toEqual([])
+
+      // Standalone conflict inside lock must roll back transaction cleanly and keep writeSequence unchanged
+      expect(() => repository.createBatch(context, [
+        {
+          resourceType: 'Organization',
+          id: 'org-seq-1',
+          active: true,
+          name: '冲突医院',
+        },
+      ])).toThrow(/already exists/i)
+      expect(database.driver.inTransaction).toBe(false)
+      expect(repository.writeSequence('Organization')).toBe(1)
+
+      // Subsequent valid batch succeeds and increments writeSequence accurately
+      const ok = repository.createBatch(context, [
+        {
+          resourceType: 'Practitioner',
+          id: 'prac-seq-ok',
+          active: true,
+          name: [{ text: '正常批量医生' }],
+        },
+        {
+          resourceType: 'PractitionerRole',
+          id: 'role-seq-ok',
+          active: true,
+          practitioner: { reference: 'Practitioner/prac-seq-ok' },
+          organization: { reference: 'Organization/org-seq-1' },
+        },
+      ])
+      expect(ok.map(item => `${item.resourceType}/${item.id}`)).toEqual([
+        'Practitioner/prac-seq-ok',
+        'PractitionerRole/role-seq-ok',
+      ])
+      expect(database.driver.inTransaction).toBe(false)
+      expect(repository.writeSequence('Practitioner')).toBe(1)
+      expect(repository.writeSequence('PractitionerRole')).toBe(1)
+    } finally {
+      database.close()
+    }
+  })
 })

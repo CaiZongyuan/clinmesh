@@ -16,6 +16,7 @@ import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import {
   BotIcon,
   CheckIcon,
+  ClipboardCheckIcon,
   ClockIcon,
   MessageSquareIcon,
   MicroscopeIcon,
@@ -30,6 +31,7 @@ import {
 import { useState } from 'react'
 import { useAppearance } from './appearance-context.tsx'
 import {
+  isModuleEnabled,
   isPathEnabled,
   isSettingsSearchItemEnabled,
   useActiveEnabledModules,
@@ -54,6 +56,8 @@ export default function CommandPaletteContent({
   const recentVisits = useSpaceNavigationStore(s => s.recentVisits)
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const careOperationsShortcutEnabled = session?.actor?.roleCode === 'outpatient-doctor'
+    && isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
   const visibleRecentVisits = recentVisits
     .slice(1)
     .filter(visit => isPathEnabled(visit.path, enabledModules, runtimeDisabled))
@@ -176,6 +180,17 @@ export default function CommandPaletteContent({
                 <CommandItemText>{zh ? '前往临床工作台' : 'Go to Clinical Workbench'}</CommandItemText>
                 <CommandShortcut shortcut="alt+1" />
               </CommandItem>
+              {careOperationsShortcutEnabled ? (
+                <CommandItem
+                  keywords={['care-operations', 'followup', '随访', '随访运营台']}
+                  label={zh ? '前往随访运营台' : 'Go to Care Operations'}
+                  onSelect={() => { onNavigate('/care-operations'); closePalette() }}
+                  value="space:care-operations"
+                >
+                  <ClipboardCheckIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <CommandItemText>{zh ? '前往随访运营台' : 'Go to Care Operations'}</CommandItemText>
+                </CommandItem>
+              ) : null}
               {chatEnabled ? (
                 <CommandItem
                   keywords={['chat', 'conversation', 'pi-durable', '聊天', '对话']}

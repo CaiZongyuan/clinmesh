@@ -11,6 +11,7 @@ import {
   CommandExecutor,
   DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS,
   FhirRepository,
+  ModuleHost,
   SqliteUnitOfWork,
   WorkspaceRepository,
   applyMigrations,
@@ -1374,6 +1375,13 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     const password = `Test-${randomUUID()}-Aa1!`
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const intervals = vi.spyOn(globalThis, 'setInterval')
+    const startedTaskNames: string[] = []
+    const realStartKernelTasks = ModuleHost.prototype.startKernelTasks
+    vi.spyOn(ModuleHost.prototype, 'startKernelTasks').mockImplementation(function (this: ModuleHost, tasks) {
+      const list: readonly { readonly name: string }[] = tasks
+      startedTaskNames.push(...list.map(task => task.name))
+      return realStartKernelTasks.call(this, tasks)
+    })
     const runtime = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
@@ -1384,7 +1392,9 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       trustedOrigins: ['http://localhost'],
     })
     openRuntimes.push(runtime)
-    expect(intervals.mock.calls.some(([, interval]) => interval === DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)).toBe(false)
+    expect(startedTaskNames).not.toContain('business-clock-pump')
+    expect(startedTaskNames).toContain('patient-document-retention-timer')
+    expect(intervals.mock.calls.filter(([, interval]) => interval === DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)).toHaveLength(1)
 
     const signIn = await runtime.app.request('/api/auth/sign-in/email', {
       body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),

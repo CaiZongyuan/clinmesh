@@ -108,6 +108,8 @@ pnpm test:e2e --workers=1
 
 ## 性能合同
 
+`pnpm verify:patient-entry` 使用生产 H5、真实签发和兑换，在手机微信浏览器模拟环境和候诊平板视口验证合成图片上传、复诊核对、PDF 补件与失效清空。预算见[患者检查结果页](architecture/frontend-architecture.md#患者检查结果页)。职工入口在完成接诊首屏计量后打开外院资料右栏，按版本检视并忽略归档。只断言请求结果、文字和元素数量，禁用截图、录像和跟踪。
+
 职工首屏由 `pnpm test:e2e` 在生产构建和合成会话中采集：门诊病例深链须显示当前患者、诊断页签与当前操作区，全部脚本响应成功且连续 500 ms 没有新脚本请求后，将本次浏览器脚本与同一构建的 Vite 清单、模块归属表对照，按产物路径去重并递归计入静态依赖，按未压缩文件字节数降序报告。新脚本请求打断静默窗口，响应完成后重新计时，持续连接的事件流不参与计时。主脚本与目标控制器必须均被实际请求，缺失归属、未知脚本、其他岗位工作台或未用重型组件回流均失败。新增职工入口复用同一计量器并提供独立控制器、业务就绪断言与 `@staff-entry-budget` 标签。
 
 职工各入口首屏 JS 必须严格小于 **2 MB（十进制，2,000,000 B，未压缩）**。`pnpm check` 和 CI `checks` 在构建后通过 `pnpm verify:prod-artifacts` 直接使用本次 `apps/web/dist`。CI 在执行生产检查前准备 Chromium。常规 `pnpm test:e2e` 和独立 `pnpm verify:staff-entry` 执行相同硬门禁。计入实际请求的动态块及其静态依赖，静态闭包只能给出下限。`scripts/verify/staff-entry-budget.spec.ts` 覆盖 1,999,999 B 通过、2,000,000 B 和 2,000,001 B 拒绝，以及动态块补足等号、共享块去重与禁入模块回流。患者端仅有[独立规划目标](ROADMAP.md#规划方向总览)，本门禁不验证患者端。取舍见[职工工作面懒加载与首屏计量](decisions/implemented/architecture/2026-12-13-staff-workspace-loading.md)。

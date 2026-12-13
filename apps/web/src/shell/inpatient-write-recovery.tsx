@@ -14,7 +14,7 @@ export function InpatientWriteRecovery({ write, locale }: { write: ReturnType<ty
     <p>{isPending
       ? (zh ? '正在核对原操作结果…' : 'Checking the original result…')
       : (zh ? '原操作结果待确认，已保留当时的信息。请先恢复，再办理新操作。' : 'The original result is unconfirmed. Recover the saved operation before starting another.')}</p>
-    <Button data-agent-confirm={highRisk ? (zh ? '恢复原住院操作' : 'Recover inpatient operation') : undefined} disabled={isPending} type="button" variant="outline" onClick={() => write.mutation.mutate(undefined)}>
+    <Button agentResponsibility data-agent-confirm={highRisk ? (zh ? '恢复原住院操作' : 'Recover inpatient operation') : undefined} disabled={isPending} type="button" variant="outline" onClick={() => write.mutation.mutate(undefined)}>
       {clock ? (zh ? '恢复原时间推进' : 'Recover time advance') : (zh ? '恢复原住院操作' : 'Recover inpatient operation')}
     </Button>
     <ContinuationDraftRecovery write={write} locale={locale} />

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import { agentOutputScoreResultSchema } from '@clinmesh/contracts/agent-output-scorer'
-import { adoptClinicalChangesetResponseSchema, dismissClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { adoptClinicalChangesetResponseSchema, dismissClinicalChangesetResponseSchema, editClinicalChangesetInputSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema, registrationResponseSchema, triageResponseSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { AuditQuery, DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
@@ -235,6 +235,11 @@ it('同组同号旧草稿拒绝原编号，重读后可按稳定编号逐条采�
   runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
     .run(JSON.stringify(agentDrafts.map(draft => ({ ...draft, draftId: 'legacy' }))), groupId)
   const target = { ...subject, expectedRev: second.rev, groupId }
+  const duplicate = await post('edit', { ...subject, expectedRev: second.rev, edits: [{ groupKind: 'clinical-note', operations: [
+    { kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生修改', adoptedFromDraftId: 'legacy' },
+  ] }] })
+  expect(duplicate.status).toBe(409)
+  expect(await duplicate.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
   const conflict = await post('dismiss', { ...target, mode: 'entries', draftIds: ['legacy'] })
   expect(conflict.status).toBe(409)
   expect(await conflict.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT', message: expect.stringContaining('新编号') } })
@@ -535,6 +540,64 @@ it('真实 propose 不采信，医生 adopt 同事务采信确切引用并保留
   })
 })
 
+it('处方同行手写保留建议，原键重放只采纳一次', async () => {
+  const { visit, post, proposeEntries, runtime, headers, context } = await setup()
+  const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+  const row = { rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 }
+  const response = await proposeEntries([
+    { draftId: 'rx', fieldPath: 'prescription.items', operation: 'list-add', rowId: row.rowId, value: row },
+  ], 0, false, 'prescription-sheet')
+  const proposal = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  const edit = (expectedRev: number, rowId: string, adoptedFromDraftId?: string) => ({ ...subject, expectedRev,
+    edits: [{ groupKind: 'prescription-sheet', operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId, value: { ...row, rowId }, adoptedFromDraftId }] }],
+  })
+  const manual = editClinicalChangesetResponseSchema.parse(await (await post('edit', edit(proposal.rev, 'rx-1'))).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups.find(group => group.groupKind === 'prescription-sheet')?.agentDrafts).toMatchObject([{ draftId: 'rx' }])
+  const wrongRow = await post('edit', edit(manual.changeset.rev, 'rx-2', 'rx'))
+  expect(wrongRow.status).toBe(409)
+  expect(await wrongRow.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+  const key = randomUUID()
+  const submit = async () => editClinicalChangesetResponseSchema.parse(await (await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': key }, body: JSON.stringify({ input: edit(manual.changeset.rev, 'rx-1', 'rx') }),
+  })).json())
+  const [saved, replay] = await Promise.all([submit(), submit()])
+  expect(saved.data.adoptedEntries).toMatchObject([{ draftId: 'rx', mode: 'direct-edit' }])
+  expect(replay.auditId).toBe(saved.auditId)
+  expect(replay.data).toEqual(saved.data)
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local', 'ClinMesh-823-Synthetic-Password-Aa1!')
+  const reset = await runtime.app.request(`/api/sim/v1/scenario-runs/${context.scenarioRunId}/actions/reset`, {
+    method: 'POST', headers: commandHeaders(admin), body: JSON.stringify({}),
+  })
+  expect(reset.status).toBe(200)
+  const nextContext = await runtime.identity.resolveRequestActor(headers, 'POST', '/api/his/v1/clinical-changesets/actions/edit')
+  expect(nextContext.epoch).not.toBe(context.epoch)
+  const proposalPort = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  expect(() => proposalPort.edit({ context: nextContext, idempotencyKey: key,
+    body: editClinicalChangesetInputSchema.parse(edit(manual.changeset.rev, 'rx-1', 'rx')),
+  })).toThrowError(expect.objectContaining({ code: 'CHANGESET_NOT_FOUND' }))
+})
+
+it('同字段独立手写不采信助手，错字段拒绝，直接修改仅采信指定建议', async () => {
+  const { visit, register, ledger, propose, post } = await setup()
+  const fact = register('clinmesh-followup-reply')
+  const changeset = await propose([{ factId: fact.reportedFactId, sourceReference: fact.sourceReference, sourceVersion: '1' }])
+  const edit = (expectedRev: number, fieldPath: string, adoptedFromDraftId?: string) => post('edit', {
+    subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath, value: '医生独立书写', adoptedFromDraftId }] }],
+  })
+  const manual = editClinicalChangesetResponseSchema.parse(await (await edit(changeset.rev, 'clinicalNote.presentIllness')).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]?.agentDrafts.map(entry => entry.draftId)).toEqual(['hpi'])
+  expect((await ledger()).facts.find(row => row.factId === fact.reportedFactId)?.clinicianVerification.verified).toBe(false)
+  const wrongField = await edit(manual.changeset.rev, 'clinicalNote.chiefComplaint', 'hpi')
+  expect(wrongField.status).toBe(409)
+  expect(await wrongField.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+  const direct = editClinicalChangesetResponseSchema.parse(await (await edit(manual.changeset.rev, 'clinicalNote.presentIllness', 'hpi')).json()).data
+  expect(direct.adoptedEntries).toMatchObject([{ draftId: 'hpi', mode: 'direct-edit' }])
+  expect((await ledger()).facts.find(row => row.factId === fact.reportedFactId)?.clinicianVerification.verified).toBe(true)
+})
+
 it('独立手写不采纳同字段建议，错配标识不采信事实', async () => {
   const { register, ledger, propose, post, visit } = await setup()
   const fact = register('clinmesh-followup-reply')
@@ -576,10 +639,12 @@ it('直接修改草稿同步采信，丢弃不采信；漂移引用即使确认�
     edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生独立手写' }] }],
   })).json()).data
   expect(manual.adoptedEntries).toEqual([])
-  expect(manual.changeset.groups[0]!.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
+  expect(manual.changeset.groups.map(group => group.status)).toEqual(['discarded', 'draft'])
+  const activeGroup = manual.changeset.groups[1]!
+  expect(activeGroup.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(false)
   const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: manual.changeset.rev,
-    edits: [{ groupKind: 'clinical-note', groupId: manual.changeset.groups[0]!.groupId, operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
+    edits: [{ groupKind: 'clinical-note', groupId: activeGroup.groupId, operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
   expect(edited.status).toBe(200)
   expect(editClinicalChangesetResponseSchema.parse(await edited.json()).data.adoptedEntries[0]?.mode).toBe('direct-edit')
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(true)
@@ -1040,6 +1105,9 @@ it('采纳多引用中任何一项失败时连已成功核验的事实也回滚�
       value: '医生复核', adoptedFromDraftId: 'hpi', confirmStale: true }] }] })
   expect(foreignEdit.status).toBe(422)
   expect(foreignAdopt.status).toBe(422)
+  const unconfirmedForeignEdit = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: foreignDraft.rev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '合成病史', adoptedFromDraftId: 'hpi' }] }] })
+  expect(unconfirmedForeignEdit.status).toBe(422)
   expect((await ledger()).facts.some(row => row.factId === foreign.reportedFactId)).toBe(false)
 })
 

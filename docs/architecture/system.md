@@ -149,7 +149,7 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 ├── apps/
 │   ├── web/                 # Vite + React 19 多空间工作台：共享 shell/ + 12 个 features/* + 4 个懒加载可删 plugins/*
 │   ├── server/              # Hono 模块化单体：薄 src/kernel/ + L1–L4 共 22 个 src/modules/*（含 8 插件）+ src/adapters/ 参考适配器 + drizzle/ + config/drg/
-│   ├── cli/                 # Catalog 驱动的 HIS/FHIR/data CLI、凭据 adapter 与 skills/ 九个 clinmesh-* 运行时 Skills
+│   ├── cli/                 # Catalog 驱动的 HIS/FHIR/data CLI、凭据 adapter 与 skills/ 十个 clinmesh-* 运行时 Skills
 │   └── docs/                # Rspress 交互式文档门户、公开投影白名单（public-manifest.ts）与 scripts/ 投影校验脚本
 ├── packages/
 │   ├── contracts/           # Zod schema、DTO、Operation Catalog、数据治理契约、Agent 能力清单、语音与 FHIR 类型
@@ -196,7 +196,7 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 - Node.js Hono 主业务进程默认监听 `51868`，Web 开发热更新使用 `51888`，独立 Prometheus `/metrics` 监听器默认绑定本机回环 `127.0.0.1:9464`（主端口请求 `/metrics*` 返回 `404`），以单实例进程及本地 SQLite 文件运行。
 - Better Auth 禁止公开注册：`sandbox` 模式启动时凭 `CLINMESH_DEMO_PASSWORD` 幂等 seed 十个合成演示账户；`live` 模式禁止 `CLINMESH_DEMO_PASSWORD` 与任何演示种子，须先经 `pnpm --filter @clinmesh/server live:init` 原子建库并创建首位管理员，再由管理员创建职工账号下发 24 小时一次性激活码或通过非对称签名的诊间拉起（`POST /api/his/v1/launch/context-exchange`）接入；人类请求实时重验 Membership、Practitioner Role 与活动 Workspace/Epoch，Agent CLI 请求实时重验短期单岗位 Capability Grant（原始 token 不落库）。
 - 启用 `fhir-interop` 时 `/fhir/R5/metadata` 仅声明当前装配切片实际开放的 R5 `5.0.0` 资源（`full-hospital` 28 类、P-01 10 类、P-02 7 类、P-03 不含门诊 7 类／含门诊 13 类，`Composition` 仅暴露已签署版本，`specialist-lite` 隐藏内部 `Task`/`Account`）、`read`/`vread`/`history-instance` 和白名单 `search-type`；关闭 `fhir-interop` 时统一返回 `503 MODULE_DISABLED`；详见 [FHIR 与 Command 合同](fhir-and-commands.md#52-只声明真实能力)。
-- `clinmesh` CLI 从 `hisOperationCatalog` 生成全部业务命令（覆盖 `query` / `draft` / `preview` / `propose` / `command`）和五个只读 FHIR 操作，按当前世界与启用模块同步收缩操作面，支持离线目录发现、schema 检视、human profile、Agent Grant、本地三步预检和 Command receipt 恢复；`apps/cli/skills/` 下的九个 `clinmesh-*` 运行时 Skills 与真实 Catalog 保持漂移受测。
+- `clinmesh` CLI 从 `hisOperationCatalog` 生成全部业务命令（覆盖 `query` / `draft` / `preview` / `propose` / `command`）和五个只读 FHIR 操作，按当前世界与启用模块同步收缩操作面，支持离线目录发现、schema 检视、human profile、Agent Grant、本地三步预检和 Command receipt 恢复；`apps/cli/skills/` 下的十个 `clinmesh-*` 运行时 Skills 与真实 Catalog 保持漂移受测。
 
 ### 业务与前端覆盖
 

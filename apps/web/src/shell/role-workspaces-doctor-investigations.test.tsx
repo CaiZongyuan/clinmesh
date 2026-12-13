@@ -47,6 +47,7 @@ import {
   openRoleConsultationWindow,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
+  waitForRoleWorkspace,
 } from './role-workspaces.fixture.ts'
 
 describe('role workspaces: doctor dialogue, investigations, and billing', { timeout: 15_000 }, () => {
@@ -146,6 +147,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     const banner = await screen.findByRole('region', { name: '当前患者' })
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
@@ -1498,6 +1500,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     await user.click(await screen.findByRole('tab', { name: '待缴' }))
     await user.click(screen.getByRole('combobox', { name: '费用类别' }))
@@ -1604,6 +1607,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     await waitFor(() => expect(window.location.pathname).toBe('/billing'))
     await user.click(await screen.findByRole('combobox', { name: '费用类别' }))

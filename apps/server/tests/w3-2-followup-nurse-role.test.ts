@@ -283,7 +283,7 @@ function seedBaselineWithAllReferencingTables(
   }
 }
 
-describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI boundary', () => {
+describe('W3-2 & W4-24a followup-nurse role migration, contract, seeding, launch routing, and privilege boundary', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -327,9 +327,11 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     const referencingTables = findReferencingTables(freshDb, 'practitioner_role_binding')
     expect(referencingTables).toEqual([
       'agent_capability_grant',
+      'care_outreach_attempt',
       'care_plan',
       'care_plan_revision',
       'care_team_assignment',
+      'care_work_item',
       'clinical_changeset_group',
       'clinical_directive_receipt',
       'clinical_finding_link',
@@ -397,7 +399,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
@@ -409,7 +411,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     const post0148EmptyTables = new Set([
       'clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry',
       'diagnostic_closure', 'diagnostic_closure_report_link',
-      'care_plan', 'care_plan_revision',
+      'care_plan', 'care_plan_revision', 'care_work_item', 'care_outreach_attempt',
     ])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(
@@ -475,34 +477,46 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     expect(canonicalStateHash(restoredDb)).toBe(upgradedHash)
   })
 
-  it('provisions followup-nurse test fixtures (DB+FHIR and full HTTP staff lifecycle), keeps synthetic accounts free of followup-nurse, and blocks SSO launch exposure in W3', async () => {
-    // 契约枚举与合成演示账号边界
+  it('provisions followup-nurse synthetic account, FHIR resources, conditional SSO launch routing, and privilege isolation in W4', async () => {
+    // 契约枚举与合成演示账号边界（11 个合成账号含随访护士）
     expect(roleCodeSchema.options).toContain('followup-nurse')
     expect(roleCodeSchema.options).toHaveLength(11)
-    expect(syntheticAccounts.some(account => (account.roleCode as string) === 'followup-nurse')).toBe(false)
-    expect(syntheticAccounts).toHaveLength(10)
+    expect(syntheticAccounts.some(account => account.roleCode === 'followup-nurse' && account.email === 'followup@demo.clinmesh.local')).toBe(true)
+    expect(syntheticAccounts).toHaveLength(11)
 
-    // 诊间拉起边界：W3 不暴露 followup-nurse 诊间拉起分流路径或选岗候选项
-    expect(launchableRoleCodeSchema.safeParse('followup-nurse').success).toBe(false)
-    expect('followup-nurse' in LAUNCH_WORKBENCH_PATH_BY_ROLE).toBe(false)
-    expect(() => matchLaunchPractitionerRoles({
-      candidates: [{
-        actorId: 'actor-followup-only',
-        departmentId: 'organization-clinmesh',
-        epoch: 'epoch-1',
-        membershipId: 'membership-followup-only',
-        practitionerId: 'practitioner-followup-only',
-        practitionerName: '随访护士',
+    // 诊间拉起边界：W4-24a 启用 longitudinal-care 时开放 followup-nurse 落至 /care-operations；模块关闭时拦截
+    expect(launchableRoleCodeSchema.safeParse('followup-nurse').success).toBe(true)
+    expect(LAUNCH_WORKBENCH_PATH_BY_ROLE['followup-nurse']).toBe('/care-operations')
+    const followupCandidate = {
+      actorId: 'actor-followup-only',
+      departmentId: 'organization-clinmesh',
+      epoch: 'epoch-1',
+      membershipId: 'membership-followup-only',
+      practitionerId: 'practitioner-followup-only',
+      practitionerName: '随访护士',
+      practitionerRoleId: 'practitioner-role-followup-only',
+      roleCode: 'followup-nurse' as const,
+      scenarioRunId: 'run-1',
+      wardId: 'location-followup-only',
+      worldMode: 'sandbox' as const,
+      workspaceId: 'workspace-demo',
+    }
+    expect(matchLaunchPractitionerRoles({
+      candidates: [followupCandidate],
+      longitudinalCareEnabled: true,
+    })).toEqual({
+      kind: 'selected',
+      role: expect.objectContaining({
         practitionerRoleId: 'practitioner-role-followup-only',
         roleCode: 'followup-nurse',
-        scenarioRunId: 'run-1',
-        wardId: 'location-followup-only',
-        worldMode: 'sandbox',
-        workspaceId: 'workspace-demo',
-      }],
-    })).toThrow(/No active launchable practitioner role|LAUNCH_ROLE_NOT_MATCHED|No active non-administrator/)
+      }),
+    })
+    expect(() => matchLaunchPractitionerRoles({
+      candidates: [followupCandidate],
+      longitudinalCareEnabled: false,
+    })).toThrow(/No active launchable practitioner role|LAUNCH_ROLE_NOT_MATCHED/)
 
-    const multiRoleLaunch = matchLaunchPractitionerRoles({
+    const multiRoleDisabledLongitudinal = matchLaunchPractitionerRoles({
       candidates: [
         {
           actorId: 'actor-multi',
@@ -533,8 +547,9 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
           workspaceId: 'workspace-demo',
         },
       ],
+      longitudinalCareEnabled: false,
     })
-    expect(multiRoleLaunch).toEqual({
+    expect(multiRoleDisabledLongitudinal).toEqual({
       kind: 'selected',
       role: expect.objectContaining({
         practitionerRoleId: 'pr-outpatient',
@@ -542,7 +557,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
       }),
     })
 
-    // 启动真实 full-hospital × sandbox 运行时验证 seedSyntheticAccounts 不含 followup-nurse
+    // 启动真实 full-hospital × sandbox 运行时验证 seedSyntheticAccounts 包含 followup-nurse 及 FHIR 资源
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w3-2-runtime-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const demoPassword = `Demo-${randomUUID()}-Aa1!`
@@ -563,8 +578,32 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
         "SELECT role_code FROM practitioner_role_binding WHERE workspace_id = 'workspace-demo'",
       ).all(),
     )
-    expect(seededRoles.map(row => row.role_code)).not.toContain('followup-nurse')
-    expect(seededRoles).toHaveLength(10)
+    expect(seededRoles.map(row => row.role_code)).toContain('followup-nurse')
+    expect(seededRoles).toHaveLength(11)
+    expect(runtime.fhir.exists({ epoch: 'epoch-1', workspaceId: 'workspace-demo' }, 'Practitioner', 'practitioner-followup-nurse')).toBe(true)
+    expect(runtime.fhir.exists({ epoch: 'epoch-1', workspaceId: 'workspace-demo' }, 'PractitionerRole', 'practitioner-role-followup-nurse')).toBe(true)
+    expect(runtime.fhir.exists({ epoch: 'epoch-1', workspaceId: 'workspace-demo' }, 'Location', 'location-followup-nurse')).toBe(true)
+
+    // 合成随访护士账号可直接登录并进入随访工作项队列，同时被隔离在门诊/住院/临床签批外
+    const seededSignIn = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ email: 'followup@demo.clinmesh.local', password: demoPassword }),
+    })
+    expect(seededSignIn.status).toBe(200)
+    const seededCookie = seededSignIn.headers.get('set-cookie')?.split(';', 1)[0]
+    expect(seededCookie).toBeDefined()
+    const seededWorkItemsRes = await runtime.app.request('/api/his/v1/longitudinal/work-items', {
+      headers: { cookie: seededCookie!, 'x-clinmesh-practitioner-role': 'practitioner-role-followup-nurse' },
+    })
+    expect(seededWorkItemsRes.status).toBe(200)
+    for (const forbiddenPath of ['/api/his/v1/triage/queue', '/api/his/v1/doctor/queue', '/api/his/v1/inpatient/admissions']) {
+      const forbiddenRes = await runtime.app.request(forbiddenPath, {
+        headers: { cookie: seededCookie!, 'x-clinmesh-practitioner-role': 'practitioner-role-followup-nurse' },
+      })
+      expect(forbiddenRes.status).toBe(403)
+      expect(apiErrorSchema.parse(await forbiddenRes.json())).toMatchObject({ error: { code: 'ROLE_NOT_ALLOWED' } })
+    }
 
     // 1. 直接库 + FHIR 测试夹具（供 W3-3 / W3-4b 快速复用）
     const dbFixture = seedFollowupNurseRoleFixture(runtime.database, {

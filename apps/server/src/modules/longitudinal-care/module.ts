@@ -3,6 +3,8 @@ import { closureCommandSchema, closureItemTargetSchema, closureResultSchema,
   releaseSchema, reviewEvidenceSchema, reviewOperationSchema } from '@clinmesh/contracts/longitudinal-care'
 import { reviewDetail } from './infra/review-detail.ts'
 import { resultRoutes } from './http/results.ts'
+import { followupRoutes } from './http/followup.ts'
+import { createPatientFollowupService } from './infra/patient-followup.ts'
 import { releaseHistory, type ClosureEvent } from './domain/release-history.ts'
 import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT, CLOSURE_RESOLUTION_PORT, CLOSURE_REVIEW_PORT,
   ReviewError, type ClosureChangesets, type ClosureQuery } from './ports.ts'
@@ -11,7 +13,10 @@ import { CLINICAL_EVIDENCE_PORT, PACK_SELECTION_PORT, LONGITUDINAL_EVIDENCE_SUBJ
 import { registerPlanInventory } from './infra/plan-inventory.ts'
 import { planActions } from './infra/plan-actions.ts'
 import { mountPlanQueries } from './http/care-plans.ts'
-import { PLAN_ACTION_PORT } from './ports.ts'
+import { mountWorkItemRoutes } from './http/work-items.ts'
+import { isTerminalWorkItemStatus } from './domain/work-item-rules.ts'
+import { createWorkItemService } from './infra/work-item-service.ts'
+import { CARE_WORK_ITEM_PORT, LONGITUDINAL_SCOPE_LOOKUP_PORT, PLAN_ACTION_PORT } from './ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closurePrioritySchema,
@@ -37,7 +42,7 @@ export const longitudinalCareModule: ModuleDefinition = {
   ownedTables: getTablesByOwner('longitudinal-care'),
   subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
   providesPorts: [CLOSURE_ACTION_PORT, CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT,
-    LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT, PACK_BINDING_PLAN_IMPACT_PORT, PLAN_ACTION_PORT],
+    LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT, PACK_BINDING_PLAN_IMPACT_PORT, PLAN_ACTION_PORT, CARE_WORK_ITEM_PORT, LONGITUDINAL_SCOPE_LOOKUP_PORT],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT],
   register(context) {
     if (!context.unitOfWork) throw new Error('纵向照护需要事务支持')
@@ -51,6 +56,17 @@ export const longitudinalCareModule: ModuleDefinition = {
     registerPlanInventory(context, database, access)
     mountPlanQueries(context)
     context.ports.register(PLAN_ACTION_PORT, planActions(context), { providerModuleId: 'longitudinal-care' })
+    const workItems = createWorkItemService(context)
+    mountWorkItemRoutes(context, workItems)
+    context.ports.register(CARE_WORK_ITEM_PORT, {
+      assertAutomaticOutreachEligible: workItems.assertAutomaticOutreachEligible,
+      recordPatientReplyInTransaction: workItems.recordPatientReplyInTransaction,
+      recordPatientReply: workItems.recordPatientReply,
+    }, { providerModuleId: 'longitudinal-care' })
+    context.ports.register(LONGITUDINAL_SCOPE_LOOKUP_PORT, {
+      findWorkItemPatientId: workItems.store.findPatientId,
+      findWorkItemSubject: workItems.store.findWorkItemSubject,
+    }, { providerModuleId: 'longitudinal-care' })
     let changesets: ClosureChangesets | undefined
     context.ports.register(CLOSURE_ACTION_PORT, {
       execute: action,
@@ -568,6 +584,32 @@ export const longitudinalCareModule: ModuleDefinition = {
     }
     const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
     if (channel) {
+      channel.registerResolver('followup', (target, issuer) => {
+        const item = workItems.store.get(target, target.scopeId)
+        if (!item) return undefined
+        if (!issuer) {
+          return { patientId: item.patientId, canIssue: false }
+        }
+        if (isTerminalWorkItemStatus(item.status)) {
+          return { patientId: item.patientId, canIssue: false }
+        }
+        if (item.carePlanId !== null && !workItems.store.readActivePlanSnapshot(target, item.carePlanId, item.carePlanVersion ?? undefined)) {
+          return { patientId: item.patientId, canIssue: false }
+        }
+        if (resolveActorKind(issuer) !== 'human' || !issuer.practitionerRoleId) {
+          return { patientId: item.patientId, canIssue: false }
+        }
+        const subject = workItems.store.subjectFor(item)
+        const decision = access.evaluateSubjectAccess(issuer, subject)
+        const canIssue = issuer.roleCode === 'followup-nurse'
+          ? (!decision.handoffReadonly && (decision.canWrite || decision.canClaim))
+          : issuer.roleCode === 'outpatient-doctor'
+            ? (!decision.handoffReadonly && decision.canWrite && decision.source === 'personal-responsibility')
+            : false
+        return { patientId: item.patientId, canIssue }
+      })
+      const patientFollowup = createPatientFollowupService(context, workItems, channel, () => changesets)
+      context.mountRoutes('/', followupRoutes(identity, channel, patientFollowup))
       channel.registerResolver('closure-result', (target, issuer) => {
         const id = target.scopeId.slice('closure/'.length)
         const row = tracking.subject(target, id)
@@ -646,6 +688,15 @@ export const longitudinalCareModule: ModuleDefinition = {
         })
         if (unregister) unsubscribe.push(unregister)
         const hooks = link.kernel.inTransactionHooks
+        unsubscribe.push(businessClock.registerDueScanner({
+          id: 'longitudinal-care.followup-due',
+          listDue(input) {
+            return workItems.store.listDueCandidates(input.context, input.businessTime, input.afterCursor, input.limit)
+          },
+          async handle(item, input) {
+            workItems.generateDueWorkItem(input.context, item.payload, input.businessTime)
+          },
+        }))
         if (diagnostics && hooks) {
           unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
             subscriberModuleId: 'longitudinal-care',
