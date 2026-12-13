@@ -782,10 +782,14 @@ export class WorkspaceRepository {
   }
 
   getActiveScenarioRunId(workspaceId: string, epoch: string): string | undefined {
+    return this.getCurrentScenarioRunId(workspaceId, epoch, true)
+  }
+
+  getCurrentScenarioRunId(workspaceId: string, epoch: string, activeOnly = false): string | undefined {
     const raw = this.#database.driver.prepare(`
       SELECT scenario_run_id
       FROM scenario_run
-      WHERE workspace_id = ? AND epoch = ? AND status = 'active'
+      WHERE workspace_id = ? AND epoch = ? AND (status = 'active' OR (? = 0 AND status = 'completed'))
         AND EXISTS (
           SELECT 1 FROM workspace_epoch
           WHERE workspace_epoch.workspace_id = scenario_run.workspace_id
@@ -794,7 +798,7 @@ export class WorkspaceRepository {
         )
       ORDER BY started_at DESC, scenario_run_id DESC
       LIMIT 1
-    `).get(workspaceId, epoch)
+    `).get(workspaceId, epoch, Number(activeOnly))
     if (raw === undefined) return undefined
     return scenarioRunIdRowSchema.parse(raw).scenario_run_id
   }

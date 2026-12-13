@@ -83,6 +83,7 @@ async function main(): Promise<void> {
     ...(config.voice === undefined ? {} : { voice: config.voice }),
     voiceLimits: config.voiceLimits,
     webRoot,
+    patientRoot: resolve(config.patientRoot ?? resolve(moduleDirectory, '../../patient-h5/dist')),
   })
   const server = startServer({
     app: runtime.app,

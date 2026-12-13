@@ -191,6 +191,20 @@ objects:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
       - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
+  - ontologyId: AGG-DIAGNOSTIC-CLOSURE
+    context: clinical-business
+    fhirResourceType: Task
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/reports.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
+
   - ontologyId: AGG-DIAGNOSTIC-REPORT
     context: clinical-business
     fhirResourceType: DiagnosticReport
@@ -519,6 +533,42 @@ operations:
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
     testRefs:
       - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: BEH-CLOSURE-EDIT
+    operationId: longitudinal.action.edit
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-proposal/infra/closure-changesets.ts
+    testRefs:
+      - apps/web/src/features/outpatient/doctor-queue-navigation.test.tsx
+
+  - ontologyId: BEH-CLOSURE-PREVIEW
+    operationId: longitudinal.action.preview
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/module.ts
+    testRefs:
+      - apps/server/tests/w2-18-preset-boot-matrix-and-live-world.test.ts
+
+  - ontologyId: BEH-CLOSURE-APPLY
+    operationId: longitudinal.action.apply
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "闭环逐版放行与更正追回"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/module.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
 
   - ontologyId: BEH-LAB-REPORT-CORRECT
     operationId: laboratory-report.correct

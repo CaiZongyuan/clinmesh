@@ -39,6 +39,7 @@ export interface UseClinicalChangesetOptions {
   readonly patientId?: string | undefined
   readonly retainFailedEdits?: boolean | undefined
   readonly enabled: boolean
+  readonly submitSign?: typeof signClinicalChangeset
   readonly pollIntervalMs?: number | undefined
   readonly onClinicalDataCommitted?: (() => Promise<void> | void) | undefined
 }
@@ -448,7 +449,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       if (!active) throw new Error('当前病例不可签批')
       const submitted = currentPreview(readCachedChangeset())
       await flushPendingEdits()
-      const response = await signClinicalChangeset(
+      const response = await (options.submitSign ?? signClinicalChangeset)(
         {
           ...input,
           subjectKind,
@@ -468,7 +469,11 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
         }
         throw error
       })
-      syncChangesetCache(response.data.changeset)
+      const cached = readCachedChangeset()
+      const next = response.data.changeset
+      if (!cached || (cached.patientId === next.patientId && cached.changesetId === next.changesetId && cached.rev < next.rev)) {
+        syncChangesetCache(next)
+      }
       return response.data
     },
     onSettled: async () => {

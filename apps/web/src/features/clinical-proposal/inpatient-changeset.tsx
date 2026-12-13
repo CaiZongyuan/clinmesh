@@ -17,27 +17,29 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { ClinicalDownstreamReturns } from './downstream-return-panel.tsx'
 import { ChangesetRecoveryPanel } from './changeset-recovery-panel.tsx'
+import { useInpatientSignReceipt } from './inpatient-sign-receipt.ts'
 import { ClinicalSignBar } from './clinical-sign-bar.tsx'
 import { InlineDraftFieldWrapper, SectionDraftToolbar } from './inline-draft-controls.tsx'
 import { latestTurnIdInGroup, listAttentionGroups, resolveScalarFieldDraftState } from './merge-layer.ts'
 import { useClinicalChangeset, type ClinicalEditOptions, type ClinicalChangesetController } from './use-clinical-changeset.ts'
 
 type GroupTarget = Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'orderAction'>
-const InpatientChangesetContext = createContext<ClinicalChangesetController | null>(null)
+const InpatientChangesetContext = createContext<(ClinicalChangesetController & { receipt: ReturnType<typeof useInpatientSignReceipt> }) | null>(null)
 const InpatientPreviewContext = createContext<ClinicalChangesetSignPreviewResult | null>(null)
 
 export function InpatientChangesetBoundary({ admission, session, children }: { admission: InpatientAdmission; session: SessionContext; children: ReactNode }) {
   const inherited = useContext(InpatientChangesetContext)
   if (inherited || session.actor.roleCode !== 'inpatient-doctor') return children
-  return <InpatientChangesetProvider key={JSON.stringify([session.user.id, session.actor, admission.patientId, admission.id])} admission={admission}>{children}</InpatientChangesetProvider>
+  return <InpatientChangesetProvider key={JSON.stringify([session.user.id, session.actor, admission.patientId, admission.id])} session={session} admission={admission}>{children}</InpatientChangesetProvider>
 }
 
-function InpatientChangesetProvider({ admission, children }: { admission: InpatientAdmission; children: ReactNode }) {
+function InpatientChangesetProvider({ admission, session, children }: { admission: InpatientAdmission; session: SessionContext; children: ReactNode }) {
   const client = useQueryClient()
+  const receipt = useInpatientSignReceipt(session, admission)
   const controller = useClinicalChangeset({ subjectKind: 'inpatient', subjectId: admission.id, patientId: admission.patientId, retainFailedEdits: true, enabled: true,
     pollIntervalMs: ['registered', 'admitted', 'discharge-pending'].includes(admission.status) && admission.recordStatus !== 'archived' ? 4_000 : 0,
-    onClinicalDataCommitted: () => client.invalidateQueries({ queryKey: ['inpatient'] }) })
-  return <InpatientChangesetContext value={controller}><InpatientPreviewContext value={controller.previewResult}>{children}</InpatientPreviewContext></InpatientChangesetContext>
+    submitSign: receipt.submitSign, onClinicalDataCommitted: () => client.invalidateQueries({ queryKey: ['inpatient'] }) })
+  return <InpatientChangesetContext value={{ ...controller, receipt }}><InpatientPreviewContext value={receipt.status === 'checking' || receipt.status === 'pending' ? null : controller.previewResult}>{children}</InpatientPreviewContext></InpatientChangesetContext>
 }
 
 export function useInpatientChangeset() { return useContext(InpatientChangesetContext) }
@@ -66,19 +68,31 @@ export function InpatientChangesetSigning({ session, locale, disabled = false }:
   const { groupLabel, medicationName } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  return <ClinicalSignBar key={controller.approvalScope} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} getItemName={medicationName} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
+  if (controller.receipt.status === 'checking' || controller.receipt.status === 'pending') return <Alert><AlertDescription>
+    {t('签批结果尚未确认，请勿重复签批。', 'Signing result unconfirmed. Do not sign again.')}
+    <Button agentResponsibility variant="outline" disabled={controller.receipt.status === 'checking'} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
+  </AlertDescription></Alert>
+  return <>{controller.receipt.status === 'missing' ? <Alert><AlertDescription>
+    {listAttentionGroups(controller.changeset).length > 0
+      ? t('未查到签批回执，请先核对并处理执行中断或失败的组。', 'No receipt found. Review and resolve interrupted or failed groups first.')
+      : t('未查到签批回执，请重新核对并确认签批。', 'No receipt found. Review and confirm signing again.')}
+    <Button agentResponsibility variant="outline" disabled={controller.signMutation.isPending} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
+  </AlertDescription></Alert> : null}
+  <ClinicalSignBar key={`${controller.approvalScope}:${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} getItemName={medicationName} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
     previewPending={controller.previewSignMutation.isPending} signPending={controller.signMutation.isPending}
     approvalPending={controller.approveActionProposalsMutation.isPending || controller.rejectActionProposalMutation.isPending}
     onPreviewSign={selectedGroupIds => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...selectedGroupIds] })}
     onSign={({ groupOverrides, ...input }) => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], ...(groupOverrides ? { groupOverrides: [...groupOverrides] } : {}) })}
     onApproveActionProposals={ids => controller.approveActionProposalsMutation.mutateAsync(ids)}
-    onRejectActionProposal={id => controller.rejectActionProposalMutation.mutateAsync(id)} />
+    onRejectActionProposal={id => controller.rejectActionProposalMutation.mutateAsync(id)} /></>
 }
 
 export function InpatientDownstreamReturns({ locale, kind, readOnly = false }: { locale: WorkspaceLocale; kind: 'orders' | 'investigations'; readOnly?: boolean }) {
   const controller = useInpatientChangeset()
   if (!controller) return null
-  return <ClinicalDownstreamReturns controller={controller} locale={locale} readOnly={readOnly}
+  const canHandleReturns = controller.receipt.status === 'idle' || (controller.receipt.status === 'missing'
+    && controller.changeset?.groups.every(group => group.status === 'committed' || group.status === 'discarded'))
+  return <ClinicalDownstreamReturns controller={controller} locale={locale} readOnly={readOnly} disabled={!canHandleReturns || controller.signMutation.isPending}
     groups={controller.changeset?.groups.filter(group => group.groupKind === 'inpatient-order'
       && (kind === 'investigations' ? group.orderAction === 'investigation-issue' : group.orderAction !== 'investigation-issue'))} />
 }
@@ -88,13 +102,14 @@ export function InpatientChangesetRecovery({ session, locale, disabled = false }
   const { groupLabel } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const conflict = controller.pendingEditError instanceof ApiClientError && controller.pendingEditError.status === 409
+  const canRecover = controller.receipt.status === 'idle' || controller.receipt.status === 'missing'
   return <>
     {controller.hasPendingEditFailure ? <Alert variant="destructive"><AlertDescription>{locale === 'zh-CN' ? '有修改尚未保存，请重试后再签批。' : 'Some edits are not saved. Retry before signing.'}{conflict ? <details><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary>{controller.changeset?.groups.filter(group => group.status === 'draft').map(group => <p key={group.groupId}>{groupLabel(group)} · {Object.entries(group.payload).filter(([key, value]) => ['doseText', 'doseQuantity', 'reason', 'indication', 'followUpPlan', 'dischargeSummary', 'medicationsNote'].includes(key) && (typeof value === 'string' || typeof value === 'number')).map(([, value]) => String(value)).join(' · ')}</p>)}</details> : null}
       {controller.staleRetry?.kind === 'set' && <p className="whitespace-pre-wrap">{locale === 'zh-CN' ? '引用资料已更新，请核对并确认采纳修改' : 'Source data changed. Review and confirm this edit'} · {String(controller.staleRetry.value)}</p>}
       <Button data-agent-responsibility="" variant="outline" disabled={controller.editMutation.isPending} onClick={() => { void controller.retryFailedEdits().catch(() => {}) }}>{locale === 'zh-CN' ? conflict ? '核对后重试保存' : '重试保存' : 'Retry saving'}</Button></AlertDescription></Alert> : null}
     {controller.changesetQuery.error ? <Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(controller.changesetQuery.error, getWorkspaceMessages(locale))}<Button variant="outline" onClick={() => { void controller.changesetQuery.refetch() }}>{locale === 'zh-CN' ? '重试待签批变更' : 'Reload pending changes'}</Button></AlertDescription></Alert> : null}
     <ChangesetRecoveryPanel getGroupLabel={groupLabel} groups={listAttentionGroups(controller.changeset)} currentActorId={session.actor.actorId} locale={locale}
-      disabled={disabled || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending} pendingGroupId={controller.recoverMutation.isPending ? controller.recoverMutation.variables?.groupId : null}
+      disabled={!canRecover || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending} pendingGroupId={controller.recoverMutation.isPending ? controller.recoverMutation.variables?.groupId : null}
       errorMessage={controller.recoverMutation.error ? getWorkspaceErrorMessage(controller.recoverMutation.error, getWorkspaceMessages(locale)) : null}
       onRecover={({ group, action, reconciliationVerdict, externalReceiptId, reason }) => controller.recoverMutation.mutate({ groupId: group.groupId, expectedGroupStatus: group.status, action, ...(group.attemptActorId ? { expectedAttemptActorId: group.attemptActorId } : {}), ...(reconciliationVerdict ? { reconciliationVerdict } : {}), ...(externalReceiptId ? { externalReceiptId } : {}), ...(reason ? { reason } : {}) })} />
   </>

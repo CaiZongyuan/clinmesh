@@ -91,6 +91,16 @@ async function renderWebApp(options: {
   return rendered
 }
 
+async function renderPublicComponentCatalog() {
+  window.history.replaceState(null, '', '/components')
+  await act(async () => { render(<WebApp />) })
+  if (screen.queryByText('Loading English…')) {
+    await act(async () => { await vi.dynamicImportSettled() })
+  }
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(screen.getByRole('heading', { level: 1 })).toBeTruthy()
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '用户菜单' }))
   await user.click(await screen.findByRole('menuitem', { name: '设置' }))
@@ -439,10 +449,22 @@ describe('Web application shell', () => {
     expect(screen.queryByRole('heading', { name: '登录科灵脉智' })).toBeNull()
   })
 
-  it('opens the public component catalog without requesting application data', async () => {
-    window.history.replaceState(null, '', '/components')
+  it('localizes the public component catalog from the saved Web preference', async () => {
+    localStorage.setItem('clinmesh.preferences:v1', JSON.stringify({
+      locale: 'en-US',
+      theme: 'system',
+    }))
+    await renderPublicComponentCatalog()
 
-    await renderWebApp()
+    expect(document.documentElement.lang).toBe('en-US')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'Controls and forms' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: '组件目录' })).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('opens the public component catalog without requesting application data', async () => {
+    await renderPublicComponentCatalog()
 
     expect(await screen.findByRole('heading', { level: 1, name: '组件目录' })).toBeTruthy()
     expect(fetch).not.toHaveBeenCalled()
@@ -450,32 +472,15 @@ describe('Web application shell', () => {
 
   it('keeps component theme controls in sync with system changes before an explicit choice', async () => {
     const media = installMatchMedia(false)
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
     expect(document.documentElement.dataset.colorMode).toBe('light')
     expect(document.documentElement.dataset.theme).toBe('default')
     await act(() => media.setPrefersDark(true))
     expect(document.documentElement.dataset.colorMode).toBe('dark')
   })
 
-  it('localizes the public component catalog from the saved Web preference', async () => {
-    localStorage.setItem('clinmesh.preferences:v1', JSON.stringify({
-      locale: 'en-US',
-      theme: 'system',
-    }))
-    window.history.replaceState(null, '', '/components')
-
-    await renderWebApp()
-
-    expect(document.documentElement.lang).toBe('en-US')
-    expect(await screen.findByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: 'Controls and forms' })).toBeTruthy()
-    expect(screen.queryByRole('heading', { level: 1, name: '组件目录' })).toBeNull()
-  })
-
   it('shows every component group in one continuous column', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     for (const heading of [
       '控件与表单',
@@ -488,8 +493,7 @@ describe('Web application shell', () => {
   })
 
   it('exposes form, validation, loading, and submit states in the component catalog', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('textbox', { name: '主诉' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: '患者姓名' })).toHaveProperty('disabled', true)
@@ -500,8 +504,7 @@ describe('Web application shell', () => {
   })
 
   it('shows clinical tables, semantic states, loading, and long Chinese content', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('table', { name: '门诊检验结果' })).toBeTruthy()
     expect(screen.getByText('青霉素过敏')).toBeTruthy()
@@ -512,9 +515,8 @@ describe('Web application shell', () => {
   })
 
   it('opens catalog feedback, restores dialog focus, and emits a toast', async () => {
-    window.history.replaceState(null, '', '/components')
     const user = userEvent.setup()
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     const deleteTrigger = screen.getByRole('button', { name: '删除医嘱' })
     await user.click(deleteTrigger)
@@ -528,8 +530,7 @@ describe('Web application shell', () => {
   })
 
   it('keeps a single theme entry in settings without duplicating theme controls in the component catalog header', async () => {
-    window.history.replaceState(null, '', '/components')
-    await renderWebApp()
+    await renderPublicComponentCatalog()
 
     expect(screen.getByRole('heading', { name: '组件目录' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '暗色主题' })).toBeNull()

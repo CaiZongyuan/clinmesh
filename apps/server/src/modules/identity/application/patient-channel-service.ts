@@ -29,7 +29,7 @@ function limited(): never {
   throw new IdentityError('PATIENT_CHANNEL_RATE_LIMITED', '请求过于频繁或已达到会话上限')
 }
 export class PatientChannelService implements PatientChannelPort {
-  readonly #resolvers = new Map<PatientChannelScope['scopeKind'], PatientChannelResolver>()
+  readonly #resolvers = new Map<PatientChannelScope['scopeKind'] | 'closure-result', PatientChannelResolver>()
   readonly #repository: PatientChannelRepository
   readonly #rates = new Map<string, number>()
   #minute = 0
@@ -54,7 +54,7 @@ export class PatientChannelService implements PatientChannelPort {
     this.#limit(`credential:${hash(secret)}`, 6)
   }
 
-  registerResolver(kind: PatientChannelScope['scopeKind'], resolve: PatientChannelResolver) {
+  registerResolver(kind: PatientChannelScope['scopeKind'] | 'closure-result', resolve: PatientChannelResolver) {
     if (this.#resolvers.has(kind)) throw new Error(`Duplicate patient channel resolver: ${kind}`)
     this.#resolvers.set(kind, resolve)
   }
@@ -63,11 +63,13 @@ export class PatientChannelService implements PatientChannelPort {
     const { workspaceId, epoch, scopeKind } = target
     const ws = this.unit.workspaces.getWorkspaceState(workspaceId)
     if (ws?.activeEpoch !== epoch || (scopeKind === 'roleplay' && ws.worldMode !== 'sandbox')) return
-    const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
+    const kind = scopeKind === 'result' && target.scopeId.startsWith('closure/') ? 'closure-result' : scopeKind
+    const scenarioRunId = kind === 'closure-result' ? this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch)
+      : this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
     if (!scenarioRunId) return
     const context = { workspaceId, epoch, scenarioRunId }
     const at = this.unit.businessClock.tryNow(context)
-    const object = this.#resolvers.get(scopeKind)?.(target, issuer)
+    const object = this.#resolvers.get(kind)?.(target, issuer)
     if (!at || !object || (issuer && !object.canIssue)) return
     if (this.#repository.consent({ workspaceId, epoch, patientId: object.patientId }).status === 'death-closed') return
     const patient = this.unit.fhir.forModule('identity').tryRead(context, 'Patient', object.patientId)
@@ -85,6 +87,7 @@ export class PatientChannelService implements PatientChannelPort {
     let entryToken: string | undefined
     const receipt = this.unit.commands.execute({
       context: actor, operation: 'identity.patient-channel.entry.issue', idempotencyKey, expectedVersions: {},
+      contextRequirement: input.scopeKind === 'result' && input.scopeId.startsWith('closure/') ? 'current' : 'active',
       input, dataSchema: issueEntryDataSchema, authorize: () => {
         if (resolveActorKind(actor) !== 'human') denied()
       },
@@ -98,7 +101,9 @@ export class PatientChannelService implements PatientChannelPort {
       return { data: { sessionId, expiresAt: subject.expiresAt },
         effects: [{ kind: 'created', reference: `PatientChannelSession/${sessionId}`, versionId: '1' }] }
     })
-    return entryToken ? { ...receipt, entryToken } : receipt
+    if (!entryToken) return receipt
+    const result = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
+    return { ...receipt, entryToken, ...(result && { entryPath: '/p/results#' + entryToken }) }
   }
 
   #lookup(secret: string, kind: 'entry' | 'cookie') {
@@ -144,6 +149,19 @@ export class PatientChannelService implements PatientChannelPort {
         execute(this.identity.resolveSystemActor({
           ...context, actorId: 'actor-previsit-intake-system', operation, resource: 'outpatient-case', systemScope,
         })))
+    })
+  }
+
+  withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie, undefined, operation === 'longitudinal.result.confirm' ? 'write' : undefined)
+      if (!session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) denied()
+      const { workspaceId, epoch, patientId, sessionId } = session
+      const scenarioRunId = this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+          operation, resource: 'diagnostic-closure', systemScope }), session))
     })
   }
 
@@ -270,7 +288,7 @@ export class PatientChannelService implements PatientChannelPort {
       const cookie = credential()
       const { scopeKind, scopeId, expiresAt } = session
       if (!this.#repository.exchange(hash(entryToken), hash(cookie), subject.now, verified)) invalid()
-      return { cookie, secure: subject.secure, data: patientSessionSchema.parse({ scopeKind, scopeId, expiresAt, verified }) }
+      return { cookie, pageId: session.sessionId, secure: subject.secure, data: patientSessionSchema.parse({ scopeKind, scopeId, expiresAt, verified }) }
     })
     return response ?? failed()
   }

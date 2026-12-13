@@ -122,6 +122,7 @@ export function previewClinicalChangesetSign(
 export async function signClinicalChangeset(
   input: SignClinicalChangesetInput,
   idempotencyKey: string,
+  lookup = readSignReceipt,
 ): Promise<SignClinicalChangesetResponse> {
   try {
     return await apiMutation(
@@ -132,15 +133,21 @@ export async function signClinicalChangeset(
     )
   } catch (error) {
     if (!(error instanceof ApiClientError) || (error.code !== 'NETWORK_ERROR' && error.code !== 'REQUEST_TIMEOUT')) throw error
-    const operationId = 'clinical-changeset.sign'
-    const query = new URLSearchParams({ operationId, idempotencyKey })
-    const receipt = await apiGet(`/api/his/v1/command-receipts?${query}`, commandReceiptLookupSchema).catch(() => null)
-    if (receipt?.status !== 'completed' || receipt.operationId !== operationId || receipt.idempotencyKey !== idempotencyKey) throw error
-    const result = signClinicalChangesetResponseSchema.safeParse(receipt.response)
-    if (!result.success || result.data.data.changeset.subjectKind !== input.subjectKind
-      || result.data.data.changeset.subjectId !== input.subjectId) throw error
-    return result.data
+    const result = await lookup(input, idempotencyKey).catch(() => null)
+    if (!result) throw error
+    return result
   }
+}
+
+export async function readSignReceipt(subject: Pick<SignClinicalChangesetInput, 'subjectKind' | 'subjectId'>, idempotencyKey: string) {
+  const operationId = 'clinical-changeset.sign'
+  const query = new URLSearchParams({ operationId, idempotencyKey })
+  const receipt = await apiGet(`/api/his/v1/command-receipts?${query}`, commandReceiptLookupSchema)
+  if (receipt.status !== 'completed' || receipt.operationId !== operationId || receipt.idempotencyKey !== idempotencyKey) return null
+  const result = signClinicalChangesetResponseSchema.safeParse(receipt.response)
+  if (!result.success || result.data.data.changeset.subjectKind !== subject.subjectKind
+    || result.data.data.changeset.subjectId !== subject.subjectId) return null
+  return result.data
 }
 
 export function recoverClinicalChangeset(

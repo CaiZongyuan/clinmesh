@@ -208,3 +208,18 @@ export function mountStaticWebAssets(
     })
   })
 }
+
+export function mountPatientAssets(app: Hono, root?: string): void {
+  const assets = root && serveStatic({ root, rewriteRequestPath: path => path.slice(2) })
+  const page = root && serveStatic({ root, path: 'index.html' })
+  app.all('/p/*', async context => {
+    context.header('Cache-Control', 'no-store')
+    context.header('Referrer-Policy', 'no-referrer')
+    context.header('X-Content-Type-Options', 'nosniff')
+    context.header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'")
+    if (!assets || !page || !['GET', 'HEAD'].includes(context.req.method)) return context.notFound()
+    const path = context.req.path
+    const serve = path.startsWith('/p/assets/') || extname(path) ? assets : page
+    return await serve(context, async () => {}) ?? context.notFound()
+  })
+}

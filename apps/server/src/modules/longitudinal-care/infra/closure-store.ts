@@ -37,13 +37,23 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
         insert.run(...scope, randomUUID(), request)
       }
     },
+    signedTerminalClosure(actor: ActorContext, closureId: string, patientId: string) {
+      // Closing the subject ends backup assignments, so the signer may no longer have list access.
+      return db.prepare(`SELECT 1 FROM diagnostic_closure c
+        WHERE c.workspace_id=? AND c.epoch=? AND c.closure_id=? AND c.patient_id=?
+        AND c.status IN ('closed','cancelled') AND EXISTS (
+          SELECT 1 FROM json_each(c.release_events_json) e
+          WHERE json_extract(e.value,'$.actorId')=? AND json_extract(e.value,'$.signedBy')=?
+        )`).get(actor.workspaceId, actor.epoch, closureId, patientId, actor.actorId, actor.practitionerRoleId ?? null) !== undefined
+    },
     list(actor: ActorContext, { patientId, closureId }: ClosureQuery) {
       const predicate = access.buildSubjectAccessPredicate(actor, {
         workspaceIdExpr: 'c.workspace_id', epochExpr: 'c.epoch', patientIdExpr: 'c.patient_id', subjectIdExpr: 'c.closure_id',
       }, { subjectKind: 'diagnostic-closure', mode: 'read' })
       return z.array(closureHeaderSchema).parse(db.prepare(`SELECT closure_id AS closureId,task_id AS taskId,
         patient_id AS patientId,origin_encounter_id AS originEncounterId,organization_id AS organizationId,
-        owner_role_id AS ownerRoleId,kind,status,contact,revision,due_at AS dueAt,escalation_deadline_at AS escalationDeadlineAt FROM diagnostic_closure c
+        owner_role_id AS ownerRoleId,kind,due_at AS dueAt,escalation_deadline_at AS escalationDeadlineAt,status,contact,revision,resolved_by_role_id AS resolvedByRoleId,
+        resolved_at AS resolvedAt,resolution,resolution_note AS resolutionNote FROM diagnostic_closure c
         WHERE c.workspace_id=? AND c.epoch=? AND (? IS NULL OR c.patient_id=?) AND (? IS NULL OR c.closure_id=?)
         AND (${predicate.sql}) ORDER BY created_at,closure_id`).all(actor.workspaceId, actor.epoch,
         patientId ?? null, patientId ?? null, closureId ?? null, closureId ?? null, ...predicate.params))

@@ -8,6 +8,8 @@
 
 `longitudinal-care` 启用时，门诊医生与随访护士可由人类或获授权智能体调用 `longitudinal.closure.list`（可选 `patientId`）和 `longitudinal.closure.read`（必填 `closureId`）。两者均为只读查询，受[当前岗位与闭环主体裁决](security-and-reliability.md#认证授权与审计)约束，未开放签批或放行权限。`longitudinal.closure.review` 仅允许承担当前闭环责任的人类门诊医生执行，禁止授予 Agent。命令见[能力指南](../guides/agent-capabilities.md#检查结果闭环)。
 
+受委托的助手可经 `clinical-changeset.propose` 为 `diagnostic-closure` 提交一个 `longitudinal-action` 组。唯一字段为 `longitudinal.actions`，值含闭环 `revision` 和 `actions`，只接受逐版放行建议。已有草稿时拒绝覆盖。`longitudinal.action.edit`、`longitudinal.action.preview`、`longitudinal.action.apply` 仅供当前负有责任的门诊医生本人使用，所有 Agent Grant 均排除。见[闭环逐版放行与更正追回](examinations-and-reports.md#闭环逐版放行与更正追回)。
+
 ## 内置临床助手运行时（`pi-durable`）
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。

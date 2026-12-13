@@ -849,8 +849,8 @@ export class ExternalReportIngestionService {
         orphanQueued: !claimed && receiptStatus !== 'entered-in-error' && isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
       })
 
-      if (tracked && effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
-      if (claimed) this.#claims?.publish(input.context, receipt)
+      if (tracked && effectiveServiceRequestId && this.#tracking) effects.push(...this.#tracking.publish(input.context, receipt))
+      if (claimed && this.#claims) effects.push(...this.#claims.publish(input.context, receipt))
       effects.push({
         kind: 'created',
         reference: `ExternalReportReceipt/${receiptId}`,

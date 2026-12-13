@@ -30,7 +30,8 @@ import { useEffect, useRef, useState } from 'react'
 import { trackReceiptRecovery } from './receipt-recovery.ts'
 export { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
 import { ApiClientError, apiGet, apiMutation, getSession, newIdempotencyKey } from './api-client.ts'
-import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { closureActionCommandSchema, closureScopeSchema, intentKey } from './closure-intent-storage.ts'
 import { completeInpatientReviewDraft } from './inpatient-review-draft.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable } from './inpatient-review-queue.ts'
 import {
@@ -50,6 +51,7 @@ export function isHighRiskWriteOperation(operation: string): boolean {
 
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [
+  ...closureActionCommandSchema.options,
   cmd('longitudinal.closure.claim-orphan', claimOrphanSchema),
   cmd('longitudinal.closure.issue-external', issueExternalSchema),
   cmd('longitudinal.closure.abnormal-followup', abnormalFollowupSchema),
@@ -149,18 +151,27 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.transfer.cancel', inpatientTransferActionInputSchema),
   cmd('scenario.advance-time', advanceVirtualTimeInputSchema),
 ])
-const closureScopeSchema = z.object({ patientId: z.string().min(1), encounterId: z.string().min(1) }).strict()
 const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: closureScopeSchema.optional(),
   idempotencyKey: z.uuid(), command: commandSchema }).strict().refine(intent =>
   !('expectedEpoch' in intent.command.input) || intent.command.input.expectedEpoch === intent.binding.actor.epoch)
-  .refine(({ command, closureScope }) => closureScope === undefined ? !command.operation.startsWith('longitudinal.closure.')
-    : command.operation.startsWith('longitudinal.closure.') && 'patientId' in command.input && command.input.patientId === closureScope.patientId
-      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId))
+  .refine(({ command, closureScope }) => {
+    if (!closureScope) return !command.operation.startsWith('longitudinal.')
+    if (!('patientId' in command.input) || command.input.patientId !== closureScope.patientId) return false
+    if ('closureId' in closureScope) return command.operation.startsWith('longitudinal.action.')
+      && 'closureId' in command.input && command.input.closureId === closureScope.closureId
+    return command.operation.startsWith('longitudinal.closure.')
+      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId)
+  })
 type InpatientWriteCommand = z.infer<typeof commandSchema>
 // 身份未变化也可能已切走视图；发送前守卫不进入可恢复意图。
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
 type InpatientWriteIntent = z.infer<typeof intentSchema>
 const intentChangedEvent = 'clinmesh.inpatient-intent.changed'
+
+export function isInpatientCommandRejection(error: unknown): error is ApiClientError {
+  return error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
+    && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)
+}
 
 /** 只表示实际 Command 请求的确定拒绝；回执读取失败仍须恢复原尝试。 */
 export class InpatientCommandRejection extends ApiClientError {
@@ -177,10 +188,6 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
 }
 
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
-
-function intentKey(binding: z.infer<typeof bindingSchema>, closureScope?: z.infer<typeof closureScopeSchema>) {
-  return inpatientIntentKey(binding) + (closureScope ? `:closure:${encodeURIComponent(JSON.stringify(closureScopeSchema.parse(closureScope)))}` : '')
-}
 
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
   try {
@@ -221,9 +228,8 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
   const mutation = useMutation({ mutationFn: async (raw?: InpatientWriteAttempt) => {
     if (inFlight.current) throw new ApiClientError(409, 'INPATIENT_INTENT_PENDING', 'The original command is pending')
     inFlight.current = true
-    const recovery = raw === undefined || raw.recoverOriginal ? Symbol() : undefined
+    const finishRecovery = raw === undefined || raw.recoverOriginal ? trackReceiptRecovery(scope) : undefined
     try {
-      if (recovery !== undefined) trackReceiptRecovery(recovery, scope)
       const logoutRevision = inpatientLogoutRevision()
       const current = load(key, expectedBinding)
       if (current.error !== null) throw current.error
@@ -376,6 +382,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
           let path = 'admissionId' in input ? definition.http.path.replace(':admissionId', encodeURIComponent(input.admissionId)) : 'kind' in input && 'id' in input ? definition.http.path.replace(':kind', input.kind).replace(':id', encodeURIComponent(input.id)) : definition.http.path
           if ('prescriptionId' in input) path = path.replace(':prescriptionId', encodeURIComponent(input.prescriptionId))
           if ('caseId' in input) path = path.replace(':caseId', encodeURIComponent(input.caseId))
+          if ('closureId' in input) path = path.replace(':closureId', encodeURIComponent(input.closureId))
           if ('previewId' in input) path = path.replace(':previewId', encodeURIComponent(input.previewId))
           if ('refundId' in input) path = path.replace(':refundId', encodeURIComponent(input.refundId))
           if ('paymentId' in input) path = path.replace(':paymentId', encodeURIComponent(input.paymentId))
@@ -388,8 +395,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         }
         return complete(response)
       } catch (error) {
-        if (sent && error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
-          && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)) {
+        if (sent && isInpatientCommandRejection(error)) {
           if (!sameLogin() && !stillOwnsIntent()) throw new InpatientCommandRejection(error)
           runWriteIntentRejectSettlers({
             command: intent.command,
@@ -417,7 +423,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
       }
     } finally {
       inFlight.current = false
-      if (recovery !== undefined) trackReceiptRecovery(recovery, undefined)
+      finishRecovery?.()
     }
   }, onMutate: raw => raw ?? load(key, expectedBinding).intent?.command,
   onSuccess: result => { if (mounted.current && result.scope === currentScope.current && result.logoutRevision === inpatientLogoutRevision()) return onSuccess(result.command, result.response) } })
