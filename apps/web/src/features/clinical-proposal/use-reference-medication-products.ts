@@ -16,7 +16,8 @@ export function useReferenceMedicationProducts(ids: readonly string[], known: Re
   })) })
   const products = new Map(known)
   for (const query of queries) if (query.data !== undefined && query.data !== null) products.set(query.data.id, query.data)
-  return { products, isPending: queries.some(query => query.isPending), error: queries.find(query => query.isError)?.error ?? null,
+  const failedIds = new Set(productIds.filter((_, index) => queries[index]?.isError))
+  return { products, failedIds, isPending: queries.some(query => query.isPending), error: queries.find(query => query.isError)?.error ?? null,
     retry: () => { for (const query of queries) void query.refetch() },
   }
 }

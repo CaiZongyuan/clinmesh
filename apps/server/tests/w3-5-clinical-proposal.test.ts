@@ -1112,8 +1112,8 @@ describe('clinical-proposal outpatient HTTP runtime: changeset lifecycle, lockin
             operations: [{
               kind: 'set',
               fieldPath: 'clinicalNote.presentIllness',
-              adoptedFromDraftId: 'draft-hpi',
               value: '患者两天前起阵发性咳嗽，伴发热最高 38.4°C，无明显气促。',
+              adoptedFromDraftId: 'draft-hpi',
             }],
           }],
         },

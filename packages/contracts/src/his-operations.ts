@@ -924,7 +924,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生编辑内容并锁定字段。set / upsert-row 独立手写未指定 adoptedFromDraftId 时不采纳建议。直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚。指定 adoptedFromDraftId 时核对组、字段或行，过期返回 409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED，医生核对后仅该操作传 confirmStale: true。编号，歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组编辑，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议。普通首次编辑导入旧草稿，不触发预演。医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
+    summary: '医生编辑内容并锁定字段。独立手写不采纳。set / upsert-row 未指定 adoptedFromDraftId 时不采纳建议。直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚。指定 adoptedFromDraftId 时核对组、字段或行，过期返回 409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED，医生核对后仅该操作传 confirmStale: true。编号歧义或目标不符返回 409 CHANGESET_REV_CONFLICT，重读后按 groupId 分组编辑，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议。普通首次编辑导入旧草稿，不触发预演。医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
     version: 1,
   },
   {

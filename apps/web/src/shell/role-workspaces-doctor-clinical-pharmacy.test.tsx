@@ -1390,7 +1390,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     await openRoleWorkspaceTab(user, '处方')
     await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
-    expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg')).toBeTruthy()
+    expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 10 · 疗程 5 天')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByRole('alert')).toBeTruthy()
     // 签批被拒后待签批条目仍在，剂量详情在「编辑」弹窗内展示。

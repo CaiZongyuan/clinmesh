@@ -270,7 +270,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await finalComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(pendingPrescription).toContainText('500 mg · 20片/盒')
-  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: `对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 ${medication.defaultQuantity} · 疗程 3 天` })
   const medications = page.getByRole('region', { name: '药品列表', exact: true })
   await expect(medications).toBeVisible()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
@@ -396,6 +396,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
   const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
   await expect(summaryDialog.or(inlineConfirm)).toBeVisible()
+  await expect((await summaryDialog.isVisible() ? summaryDialog : signBar).getByText(/磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 \d+ · 疗程 \d+ 天/)).toBeVisible()
   if (await summaryDialog.isVisible()) {
     await expect(summaryDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
     await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
@@ -414,7 +415,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await replaceDialog.getByRole('button', { name: '保存修改', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
-  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: /对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/ })
   await expect(page.getByRole('region', { name: '药品列表', exact: true })).toBeVisible()
 
   await signAndCompleteEncounter(page, browserApp.origin, consultationCase.outpatientCaseId)

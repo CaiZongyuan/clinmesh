@@ -565,7 +565,7 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 - `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部未处理退回、失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
 
-`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不传这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
+`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不采纳，省略这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
@@ -664,7 +664,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-edit.json` 合成示例（仅限医生本人核对过期建议后调用）：
+`changeset-edit.json` 合成示例（仅限人类医生调用）。医生手写处置意见，修改现病史建议，并已核对主诉所引用的更新资料。
 
 ```json
 {
@@ -677,6 +677,17 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
       "groupId": "<clinical-note-group-id>",
       "action": "patch",
       "operations": [
+        {
+          "kind": "set",
+          "fieldPath": "clinicalNote.disposition",
+          "value": "建议复诊"
+        },
+        {
+          "kind": "set",
+          "fieldPath": "clinicalNote.presentIllness",
+          "value": "阵发性咳嗽三日，伴低热一天。",
+          "adoptedFromDraftId": "draft-hpi"
+        },
         {
           "kind": "set",
           "fieldPath": "clinicalNote.chiefComplaint",
