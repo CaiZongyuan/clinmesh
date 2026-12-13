@@ -73,6 +73,9 @@ export async function signInpatientChangeset(page: Page, expectedGroups?: number
   await confirm.click()
   await expect(summary).toHaveCount(0)
   await expect(bar.getByRole('button', { name: '签批中…', exact: true })).toHaveCount(0)
+  await expect(bar.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+  await expect(bar.getByRole('alert')).toHaveCount(0)
+  await expect(bar.getByRole('button', { name: /^签批 \(\d+\)$/ })).toHaveCount(0)
 }
 
 export async function finishInpatientDraftSelection(page: Page, expectedGroups?: number) {

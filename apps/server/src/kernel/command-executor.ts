@@ -1119,9 +1119,9 @@ export class CommandExecutor {
       }
       return
     }
-    this.#database.driver.transaction(() => {
+    this.#database.runReadAuditTransaction(() => {
       this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')
-    }).immediate()
+    })
   }
 
   recordAuditEvent(
@@ -1187,7 +1187,11 @@ export class CommandExecutor {
       }
       return auditId
     }
-    this.#database.driver.transaction(append).immediate()
+    if (options.action === 'R') {
+      this.#database.runReadAuditTransaction(append)
+    } else {
+      this.#database.driver.transaction(append).immediate()
+    }
     return auditId
   }
 

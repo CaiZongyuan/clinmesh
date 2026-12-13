@@ -28,13 +28,12 @@ import {
   stubEmptyRegistrarWorkspace,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
+  waitForRoleWorkspace,
 } from './role-workspaces.fixture.ts'
 
 async function renderScenarioWorkspace() {
   render(<WebApp />)
-  // The shell mounts before the selected role's lazy workspace can render its tabs.
-  await screen.findByRole('navigation', { name: /^(应用顶层空间导航|Primary space navigation)$/ })
-  await act(async () => { await vi.dynamicImportSettled() })
+  await waitForRoleWorkspace()
 }
 
 describe('role workspaces: patient library, registrar, and triage', { timeout: 15_000 }, () => {
@@ -78,6 +77,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubEmptyRegistrarWorkspace()
 
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     expect(await screen.findByText('今日暂无挂号记录；可以先办理挂号，或切换全部查看历史。')).toBeTruthy()
     expect(screen.queryByRole('link', { name: '模拟数据' })).toBeNull()
@@ -903,6 +903,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     expect(await screen.findByRole('tab', { name: '待分诊' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '已分诊' })).toBeTruthy()

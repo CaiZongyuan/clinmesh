@@ -45,7 +45,7 @@ import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
   BotIcon,
@@ -333,6 +333,8 @@ export function AppearanceControls({
 }
 
 function UserMenu({
+  open,
+  onOpenChange,
   settingsMode,
   locale,
   messages,
@@ -345,6 +347,8 @@ function UserMenu({
   theme,
   session,
 }: Pick<PreferenceControlProps, 'messages' | 'onThemeChange' | 'theme'> & {
+  open: boolean
+  onOpenChange: (open: boolean) => void
   settingsMode: boolean
   locale: WorkspaceLocale
   onRoleChange: (practitionerRoleId: string) => void
@@ -378,7 +382,7 @@ function UserMenu({
     : actingPractitionerLabel(activeRole, messages)
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange} open={open}>
       <DropdownMenuTrigger
         aria-label={messages.userMenu}
         render={(
@@ -552,10 +556,12 @@ function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {
 
 function SettingsSidebarSearch({
   locale,
+  routeKey,
   session,
   onSelect,
 }: {
   locale: WorkspaceLocale
+  routeKey: string
   session: SessionContext
   onSelect: (path: string, anchor?: string) => void
 }): React.JSX.Element {
@@ -563,6 +569,10 @@ function SettingsSidebarSearch({
   const pluginRegistry = usePluginRegistry()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  useEffect(() => {
+    setQuery('')
+    setActiveIndex(0)
+  }, [routeKey])
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -772,6 +782,146 @@ function CompactSpaceSheet({
   )
 }
 
+function SettingsNavigationSidebar({
+  activeSection,
+  backToAppPath,
+  locale,
+  messages,
+  onNavigate,
+  onOpenCommandPalette,
+  primarySettingsRoutes,
+  routeKey,
+  session,
+  visibleDeveloperSettingsRoutes,
+}: {
+  activeSection: AppSection
+  backToAppPath: string
+  locale: WorkspaceLocale
+  messages: ReturnType<typeof getWorkspaceMessages>
+  onNavigate: (path: string, anchor?: string) => void
+  onOpenCommandPalette: () => void
+  primarySettingsRoutes: readonly (typeof settingsRoutes)[number][]
+  routeKey: string
+  session: SessionContext
+  visibleDeveloperSettingsRoutes: readonly (typeof settingsRoutes)[number][]
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const { isMobile, setOpenMobile } = useSidebar()
+  useEffect(() => {
+    setOpenMobile(false)
+  }, [routeKey, setOpenMobile])
+  const closeMobile = useCallback(() => {
+    if (isMobile) setOpenMobile(false)
+  }, [isMobile, setOpenMobile])
+
+  return (
+    <Sidebar
+      className="absolute"
+      collapsible="icon"
+      mobileDescription={messages.mobileSettingsNavigationDescription}
+      mobileTitle={messages.settingsNavigation}
+      variant="sidebar"
+    >
+      <SidebarHeader className="gap-2 border-b pb-2.5">
+        <Button
+          className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
+          data-cm="settings-back-to-app"
+          onClick={() => {
+            closeMobile()
+            onNavigate(backToAppPath)
+          }}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
+        </Button>
+        <Brand
+          appName={messages.appName}
+          logoAlt={messages.logoAlt}
+          productTagline={messages.productTagline}
+        />
+      </SidebarHeader>
+      <SidebarContent className="pt-2">
+        <SettingsSidebarSearch
+          locale={locale}
+          onSelect={(path, anchor) => {
+            closeMobile()
+            onNavigate(path, anchor)
+          }}
+          routeKey={routeKey}
+          session={session}
+        />
+        <nav aria-label={messages.settingsNavigation}>
+          <SidebarGroup>
+            <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {primarySettingsRoutes.map(item => (
+                  <SidebarMenuItem key={item.key}>
+                    <SidebarMenuButton
+                      aria-current={item.key === activeSection ? 'page' : undefined}
+                      isActive={item.key === activeSection}
+                      onClick={closeMobile}
+                      render={<Link to={item.path} />}
+                      tooltip={resolveSectionLabel(item.key, locale, messages)}
+                    >
+                      <item.icon aria-hidden="true" />
+                      <span>{resolveSectionLabel(item.key, locale, messages)}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+          {visibleDeveloperSettingsRoutes.length > 0 ? (
+            <SidebarGroup>
+              <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {visibleDeveloperSettingsRoutes.map(item => (
+                    <SidebarMenuItem key={item.key}>
+                      <SidebarMenuButton
+                        aria-current={item.key === activeSection ? 'page' : undefined}
+                        isActive={item.key === activeSection}
+                        onClick={closeMobile}
+                        render={<Link to={item.path} />}
+                        tooltip={resolveSectionLabel(item.key, locale, messages)}
+                      >
+                        <item.icon aria-hidden="true" />
+                        <span>{resolveSectionLabel(item.key, locale, messages)}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ) : null}
+        </nav>
+      </SidebarContent>
+      <SidebarFooter className="border-t pt-2">
+        <Button
+          className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
+          onClick={() => {
+            closeMobile()
+            onOpenCommandPalette()
+          }}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <SearchIcon aria-hidden="true" className="size-3.5" />
+            <span>{zh ? '命令面板' : 'Commands'}</span>
+          </span>
+          <Kbd>Ctrl K</Kbd>
+        </Button>
+      </SidebarFooter>
+    </Sidebar>
+  )
+}
+
 const ClinicianAssistantSidebar = lazyWorkspace(loadClinicianAssistantSidebar, 'parent')
 
 export function WorkspaceShell({
@@ -791,11 +941,12 @@ export function WorkspaceShell({
 }: WorkspaceShellProps): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
+  const location = useLocation()
   const navigate = useNavigate()
   const remoteDistributionEnabled = useIsPluginEnabled('remote-distribution')
   const collaborationCanvasEnabled = useIsPluginEnabled('collaboration-canvas')
   const llmSettings = useLlmSettings()
-  const { appearance, setRailMode } = useAppearance()
+  const { appearance, setRailMode, stopThemePreview } = useAppearance()
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
@@ -803,6 +954,15 @@ export function WorkspaceShell({
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const routeKey = `${activeSection}:${location.pathname}${location.searchStr}${location.hash}`
+
+  useEffect(() => {
+    setMobileNavOpen(false)
+    setUserMenuOpen(false)
+    setCommandOpen(false)
+    stopThemePreview()
+  }, [routeKey, stopThemePreview])
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
   const modelsSettingsEnabled = isSettingsSectionEnabled('modelsProvider', session.enabledModules, runtimeDisabled)
@@ -862,12 +1022,16 @@ export function WorkspaceShell({
   }, [activeSection, activeSpace, clinicalHomePath, headerTitle, recordVisit])
 
   const handleNavigate = useCallback((path: string, anchor?: string) => {
+    setMobileNavOpen(false)
+    setUserMenuOpen(false)
+    setCommandOpen(false)
+    stopThemePreview()
     if (onJumpToSettingsAnchor) {
       onJumpToSettingsAnchor(path, anchor)
     } else {
       void navigate({ to: path })
     }
-  }, [navigate, onJumpToSettingsAnchor])
+  }, [navigate, onJumpToSettingsAnchor, stopThemePreview])
 
   const handleSelectSpace = useCallback((space: AppSpaceId) => {
     const home =
@@ -971,9 +1135,11 @@ export function WorkspaceShell({
           <UserMenu
             locale={locale}
             messages={messages}
+            onOpenChange={setUserMenuOpen}
             onRoleChange={onRoleChange}
             onSignOut={onSignOut}
             onThemeChange={onThemeChange}
+            open={userMenuOpen}
             roleChangePending={roleChangePending}
             identityChangeBlocked={identityChangeBlocked}
             session={session}
@@ -1125,94 +1291,18 @@ export function WorkspaceShell({
                 '--sidebar-width-icon': '3rem',
               } as React.CSSProperties}
             >
-              <Sidebar
-                className="absolute"
-                collapsible="icon"
-                mobileDescription={messages.mobileSettingsNavigationDescription}
-                mobileTitle={messages.settingsNavigation}
-                variant="sidebar"
-              >
-                <SidebarHeader className="gap-2 border-b pb-2.5">
-                  <Button
-                    className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
-                    data-cm="settings-back-to-app"
-                    onClick={() => handleNavigate(backToAppPath)}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
-                  </Button>
-                  <Brand
-                    appName={messages.appName}
-                    logoAlt={messages.logoAlt}
-                    productTagline={messages.productTagline}
-                  />
-                </SidebarHeader>
-                <SidebarContent className="pt-2">
-                  <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} session={session} />
-                  <nav aria-label={messages.settingsNavigation}>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {primarySettingsRoutes.map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={resolveSectionLabel(item.key, locale, messages)}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{resolveSectionLabel(item.key, locale, messages)}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
-                    {visibleDeveloperSettingsRoutes.length > 0 ? (
-                      <SidebarGroup>
-                        <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
-                        <SidebarGroupContent>
-                          <SidebarMenu>
-                            {visibleDeveloperSettingsRoutes.map(item => (
-                              <SidebarMenuItem key={item.key}>
-                                <SidebarMenuButton
-                                  aria-current={item.key === activeSection ? 'page' : undefined}
-                                  isActive={item.key === activeSection}
-                                  render={<Link to={item.path} />}
-                                  tooltip={resolveSectionLabel(item.key, locale, messages)}
-                                >
-                                  <item.icon aria-hidden="true" />
-                                  <span>{resolveSectionLabel(item.key, locale, messages)}</span>
-                                </SidebarMenuButton>
-                              </SidebarMenuItem>
-                            ))}
-                          </SidebarMenu>
-                        </SidebarGroupContent>
-                      </SidebarGroup>
-                    ) : null}
-                  </nav>
-                </SidebarContent>
-                <SidebarFooter className="border-t pt-2">
-                  <Button
-                    className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
-                    onClick={() => setCommandOpen(true)}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <SearchIcon aria-hidden="true" className="size-3.5" />
-                      <span>{zh ? '命令面板' : 'Commands'}</span>
-                    </span>
-                    <Kbd>Ctrl K</Kbd>
-                  </Button>
-                </SidebarFooter>
-              </Sidebar>
+              <SettingsNavigationSidebar
+                activeSection={activeSection}
+                backToAppPath={backToAppPath}
+                locale={locale}
+                messages={messages}
+                onNavigate={handleNavigate}
+                onOpenCommandPalette={() => setCommandOpen(true)}
+                primarySettingsRoutes={primarySettingsRoutes}
+                routeKey={routeKey}
+                session={session}
+                visibleDeveloperSettingsRoutes={visibleDeveloperSettingsRoutes}
+              />
               <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
                 {content}
               </SidebarInset>
