@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, recoverClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
-import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
+import { createPatientResponseSchema, apiErrorSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, inpatientOrderReturnResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
@@ -223,4 +223,101 @@ it('药师发药前退回会取消全部未执行任务，校对后的护士退�
   expect(after.executions.every(item => item.status === 'cancelled')).toBe(true)
   expect(after.dispenses).toEqual([])
   expect((await s.read()).groups[0]).toMatchObject({ downstreamSource: 'internal-pharmacist-dispensing', downstreamReason: '医嘱用量待核实' })
+})
+
+it('inpatient-order 存在关联空草稿时 edit(returnSource) 自动置为 discarded 并放行重签，非空关联草稿仍拒收 409', async () => {
+  const s = await setup()
+  const original = (await s.read()).groups[0]!
+  expect((await s.post(s.nurse, `${s.base}/orders/return`, {
+    orderId: s.order.id,
+    expectedOrderVersion: s.order.version,
+    reason: '请调整医嘱说明后重签',
+  })).status).toBe(200)
+
+  const afterReturn = await s.read()
+  const returnSource = {
+    changesetId: afterReturn.changesetId,
+    groupId: original.groupId,
+    downstreamStatusSeq: 1,
+  }
+
+  // 1. 创建关联 returnSource 的 inpatient-order 草稿（仅含 reason）
+  const firstDraftId = `return-${original.createdSeq}`
+  const createLinked = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', {
+    subjectKind: 'inpatient',
+    subjectId: s.admission.id,
+    expectedRev: afterReturn.rev,
+    edits: [{
+      groupId: firstDraftId,
+      returnSource,
+      groupKind: 'inpatient-order',
+      orderAction: 'issue',
+      operations: [{ kind: 'set', fieldPath: 'inpatientOrder.reason', value: '拟改说明' }],
+    }],
+  })
+  expect(createLinked.status, await createLinked.clone().text()).toBe(200)
+  const withPartialLinked = editClinicalChangesetResponseSchema.parse(await createLinked.json()).data.changeset
+
+  // 含非空医生字段（仅 reason）时，再次建立同 returnSource 重签稿应拒收 409
+  const blockedByPartial = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', {
+    subjectKind: 'inpatient',
+    subjectId: s.admission.id,
+    expectedRev: withPartialLinked.rev,
+    edits: [{
+      groupId: `return-${original.createdSeq}-1`,
+      returnSource,
+      groupKind: 'inpatient-order',
+      orderAction: 'issue',
+      operations: Object.entries(original.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })),
+    }],
+  })
+  expect(blockedByPartial.status).toBe(409)
+  expect(apiErrorSchema.parse(await blockedByPartial.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
+
+  // 2. 清空关联草稿的全部字段（payload = {}、agentDrafts = []）
+  const clearLinked = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', {
+    subjectKind: 'inpatient',
+    subjectId: s.admission.id,
+    expectedRev: withPartialLinked.rev,
+    edits: [{
+      groupId: firstDraftId,
+      groupKind: 'inpatient-order',
+      orderAction: 'issue',
+      operations: [{ kind: 'clear', fieldPath: 'inpatientOrder.reason' }],
+    }],
+  })
+  expect(clearLinked.status, await clearLinked.clone().text()).toBe(200)
+  const emptied = editClinicalChangesetResponseSchema.parse(await clearLinked.json()).data.changeset
+  expect(emptied.groups.find(group => group.groupId === firstDraftId)).toMatchObject({
+    status: 'draft',
+    payload: {},
+    agentDrafts: [],
+    returnSource,
+  })
+
+  // 3. 此时再次 edit(returnSource) 应自动将空关联草稿置为 discarded，并成功建立新的重签草稿
+  const replacementId = `return-${original.createdSeq}-1`
+  const resubmitted = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', {
+    subjectKind: 'inpatient',
+    subjectId: s.admission.id,
+    expectedRev: emptied.rev,
+    edits: [{
+      groupId: replacementId,
+      returnSource,
+      groupKind: 'inpatient-order',
+      orderAction: 'issue',
+      operations: Object.entries({ ...original.payload, reason: '调整后重签' }).map(([key, value]) => ({
+        kind: 'set',
+        fieldPath: `inpatientOrder.${key}`,
+        value,
+      })),
+    }],
+  })
+  expect(resubmitted.status, await resubmitted.clone().text()).toBe(200)
+  const afterResubmit = editClinicalChangesetResponseSchema.parse(await resubmitted.json()).data.changeset
+  expect(afterResubmit.groups.find(group => group.groupId === firstDraftId)?.status).toBe('discarded')
+  expect(afterResubmit.groups.find(group => group.groupId === replacementId)).toMatchObject({
+    status: 'draft',
+    returnSource,
+  })
 })

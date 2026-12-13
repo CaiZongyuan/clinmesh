@@ -201,3 +201,86 @@ it('忽略同槽空草稿组直接发起修改后重签，但保留对含未采�
   expect(screen.getByRole('alert').textContent).toContain('已有独立草稿')
   expect(resubmit).not.toHaveBeenCalled()
 })
+
+it('medication-conclusion 仅含医生 reason 时不视为空草稿，拦截同槽处方重签避免覆盖', () => {
+  const resubmit = vi.fn().mockResolvedValue(undefined)
+  const mcReasonOnlyDraft: ClinicalChangesetGroupView = {
+    ...returned,
+    groupId: 'mc-reason-only',
+    groupKind: 'medication-conclusion',
+    createdSeq: 5,
+    status: 'draft',
+    executionBinding: null,
+    payload: { reason: '症状轻微，观察随访' },
+    lockedFieldPaths: ['medicationConclusion.reason'],
+    agentDrafts: [],
+    downstreamStatus: null,
+    downstreamStatusSeq: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+  }
+  render(
+    <DownstreamReturnPanel changesetId="cs" groups={[returned, mcReasonOnlyDraft]} locale="zh-CN" onResubmit={resubmit} />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  expect(screen.getByRole('alert').textContent).toContain('已有独立草稿')
+  expect(resubmit).not.toHaveBeenCalled()
+})
+
+it('inpatient-order 关联空草稿不阻塞重签，仅含部分医生内容（如 reason）的关联草稿正常识别为待签批重签草稿', async () => {
+  const resubmit = vi.fn().mockResolvedValue(undefined)
+  const returnedOrder: ClinicalChangesetGroupView = {
+    ...returned,
+    groupId: 'ip-order-1',
+    groupKind: 'inpatient-order',
+    orderAction: 'issue',
+    stepNo: 5,
+    createdSeq: 1,
+    downstreamStatusSeq: 1,
+    downstreamSource: 'internal-ward-nurse-verification',
+    downstreamReason: '请调整医嘱说明',
+    payload: { kind: 'medication', duration: 'temporary', catalogItemId: 'medication-amlodipine', reason: '原说明' },
+  }
+  const returnSource = { changesetId: 'cs', groupId: returnedOrder.groupId, downstreamStatusSeq: 1 }
+  const emptyLinkedDraft: ClinicalChangesetGroupView = {
+    ...returnedOrder,
+    groupId: 'return-1',
+    createdSeq: 2,
+    status: 'draft',
+    executionBinding: null,
+    payload: {},
+    lockedFieldPaths: ['inpatientOrder.reason'],
+    agentDrafts: [],
+    returnSource,
+    downstreamStatus: null,
+    downstreamStatusSeq: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+  }
+  const { rerender } = render(
+    <DownstreamReturnPanel changesetId="cs" groups={[returnedOrder, emptyLinkedDraft]} locale="zh-CN" onResubmit={resubmit} />,
+  )
+  expect(screen.queryByText('已创建重签草稿，待签批')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  await waitFor(() => expect(resubmit).toHaveBeenCalledWith(expect.objectContaining({
+    groupId: 'return-1-1',
+    groupKind: 'inpatient-order',
+    orderAction: 'issue',
+    returnSource,
+  })))
+
+  resubmit.mockClear()
+  rerender(
+    <DownstreamReturnPanel
+      changesetId="cs"
+      groups={[returnedOrder, { ...emptyLinkedDraft, payload: { reason: '仅写了理由' } }]}
+      locale="zh-CN"
+      onResubmit={resubmit}
+    />,
+  )
+  expect(screen.getByText('已创建重签草稿，待签批')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  expect(resubmit).not.toHaveBeenCalled()
+})

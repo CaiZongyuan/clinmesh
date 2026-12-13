@@ -20,9 +20,10 @@ import {
   registrationCatalogSchema,
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
+import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createReferenceExternalClinicalWriteAdapter } from '../src/adapters/index.ts'
-import { DEFAULT_ENABLED_MODULE_IDS, EXTERNAL_CLINICAL_WRITE_PORT } from '../src/kernel/index.ts'
+import { AuditQuery, DEFAULT_ENABLED_MODULE_IDS, EXTERNAL_CLINICAL_WRITE_PORT } from '../src/kernel/index.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/index.ts'
 import {
   commandHeaders,
@@ -583,6 +584,245 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
       },
     })
   })
+
+  it('medication-conclusion 仅含医生已采纳/锁定的 reason 时，dismiss 与同槽 edit(returnSource) 均不误判为空并保留内容，同时保持不可签批语义', async () => {
+    const s = await setupOutpatient()
+    const base = await s.signNoteAndDiagnosis()
+
+    const rx = {
+      catalogItemId: 'medication-oseltamivir',
+      doseText: '75 mg',
+      frequencyCode: 'BID',
+      routeCode: 'PO',
+      quantity: 10,
+      courseDays: 5,
+    }
+    const editRx = await s.edit(base.rev, [{
+      groupKind: 'prescription-sheet',
+      operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-1', value: rx }],
+    }])
+    expect(editRx.status, await editRx.clone().text()).toBe(200)
+    const draftedRx = editClinicalChangesetResponseSchema.parse(await editRx.json()).data.changeset
+    const rxGroup = draftedRx.groups.find(g => g.groupKind === 'prescription-sheet' && g.status === 'draft')!
+    const prevRx = await s.previewSign(draftedRx.rev, [rxGroup.groupId])
+    const signRx = await s.sign(prevRx.rev, [rxGroup.groupId], prevRx.payloadDigest)
+    expect(signRx.status, await signRx.clone().text()).toBe(200)
+    const signedRx = signClinicalChangesetResponseSchema.parse(await signRx.json()).data
+    const prescriptionId = String(((signedRx.groups[0]!.receipt!.data as Record<string, unknown>).prescription as Record<string, unknown>).id)
+
+    expect((await s.post(s.pharmacist, `/api/his/v1/prescriptions/${prescriptionId}/actions/return`, {
+      expectedPrescriptionVersion: 1,
+      reason: '请核对是否需要用药',
+    })).status).toBe(200)
+
+    const afterReturn = await s.read()
+    const propMc = await s.propose(afterReturn.rev, 'turn-mc-1', [{
+      groupKind: 'medication-conclusion',
+      entries: [
+        { draftId: 'draft-mc-decision', fieldPath: 'medicationConclusion.decision', operation: 'set', value: 'no-medication' },
+        { draftId: 'draft-mc-reason', fieldPath: 'medicationConclusion.reason', operation: 'set', value: '症状轻微，观察随访' },
+      ],
+    }])
+    expect(propMc.status, await propMc.clone().text()).toBe(200)
+    const proposedMc = proposeClinicalChangesetResponseSchema.parse(await propMc.json()).data.changeset
+
+    // 医生仅采纳 reason（尚未采纳 decision）
+    const adoptReason = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/adopt', {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      expectedRev: proposedMc.rev,
+      scope: 'entry',
+      draftId: 'draft-mc-reason',
+    })
+    expect(adoptReason.status, await adoptReason.clone().text()).toBe(200)
+    const afterAdopt = adoptClinicalChangesetResponseSchema.parse(await adoptReason.json()).data.changeset
+    const mcGroup = afterAdopt.groups.find(g => g.groupKind === 'medication-conclusion' && g.status === 'draft')!
+    expect(mcGroup.payload).toEqual({ reason: '症状轻微，观察随访' })
+    expect(mcGroup.lockedFieldPaths).toContain('medicationConclusion.reason')
+
+    // 医生丢弃剩余 decision 建议：草稿组含医生 reason，绝不可自动置为 discarded
+    const dismissDecision = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/dismiss', {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      expectedRev: afterAdopt.rev,
+      mode: 'entries',
+      draftIds: ['draft-mc-decision'],
+    })
+    expect(dismissDecision.status, await dismissDecision.clone().text()).toBe(200)
+    const afterDismiss = dismissClinicalChangesetResponseSchema.parse(await dismissDecision.json()).data.changeset
+    const preservedMc = afterDismiss.groups.find(g => g.groupId === mcGroup.groupId)!
+    expect(preservedMc.status).toBe('draft')
+    expect(preservedMc.payload).toEqual({ reason: '症状轻微，观察随访' })
+    expect(preservedMc.lockedFieldPaths).toContain('medicationConclusion.reason')
+    expect(preservedMc.agentDrafts).toEqual([])
+
+    // hasAdoptedGroupContent 仍保持“可签批判定”语义：无 decision 时预演应阻断 CHANGESET_NO_ADOPTED_CONTENT
+    const mcPreview = await s.previewSign(afterDismiss.rev, [mcGroup.groupId])
+    expect(mcPreview.canSign).toBe(false)
+    expect(mcPreview.groups[0]?.issues.some(issue => issue.code === 'CHANGESET_NO_ADOPTED_CONTENT')).toBe(true)
+
+    // 同用药槽位发起处方退回重签：不得忽略并静默丢弃含医生 reason 的 medication-conclusion 草稿
+    const blockedResubmit = await s.edit(afterDismiss.rev, [{
+      groupId: `return-${rxGroup.createdSeq}`,
+      groupKind: 'prescription-sheet',
+      action: 'patch',
+      returnSource: {
+        changesetId: afterDismiss.changesetId,
+        groupId: rxGroup.groupId,
+        downstreamStatusSeq: 1,
+      },
+      operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-1', value: { ...rx, courseDays: 3 } }],
+    }])
+    expect(blockedResubmit.status).toBe(409)
+    expect(apiErrorSchema.parse(await blockedResubmit.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
+    expect((await s.read()).groups.find(g => g.groupId === mcGroup.groupId)).toMatchObject({
+      status: 'draft',
+      payload: { reason: '症状轻微，观察随访' },
+    })
+  })
+
+  it('各门诊组类型在存在医生内容与锁定字段时 dismiss 保留 draft，清空后 dismiss 置 discarded 且保留锁定路径防后续覆盖', async () => {
+    const s = await setupOutpatient()
+    const base = await s.signNoteAndDiagnosis()
+
+    // 在 clinical-note / diagnosis-set / investigation-batch / medication-conclusion 同时建立医生已编辑且锁定的内容
+    const editRes = await s.edit(base.rev, [
+      {
+        groupKind: 'clinical-note',
+        operations: [{ kind: 'set', fieldPath: 'clinicalNote.followUp', value: '两周后门诊复诊' }],
+      },
+      {
+        groupKind: 'diagnosis-set',
+        operations: [{
+          kind: 'upsert-row',
+          fieldPath: 'diagnosis.items',
+          rowId: 'dx-2',
+          value: { catalogItemId: 'diagnosis-influenza', role: 'secondary', note: '医生手写备注' },
+        }],
+      },
+      {
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        operations: [{
+          kind: 'upsert-row',
+          fieldPath: 'investigation.items',
+          rowId: 'lab-1',
+          value: { catalogItemId: 'lab-cbc', indicationCode: 'fever' },
+        }],
+      },
+      {
+        groupKind: 'medication-conclusion',
+        operations: [{ kind: 'set', fieldPath: 'medicationConclusion.reason', value: '暂观察无需用药' }],
+      },
+    ])
+    expect(editRes.status, await editRes.clone().text()).toBe(200)
+    const edited = editClinicalChangesetResponseSchema.parse(await editRes.json()).data.changeset
+
+    // 助手在四组分别补充未采纳建议
+    const prop1 = await s.propose(edited.rev, 'turn-multi-1', [
+      {
+        groupKind: 'clinical-note',
+        entries: [{ draftId: 'd-note-1', fieldPath: 'clinicalNote.disposition', operation: 'set', value: '多饮水休息' }],
+      },
+      {
+        groupKind: 'diagnosis-set',
+        entries: [{ draftId: 'd-dx-1', fieldPath: 'diagnosis.items[dx-2].note', operation: 'set', value: '建议补充病程' }],
+      },
+      {
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        entries: [{ draftId: 'd-lab-1', fieldPath: 'investigation.items[lab-1].indicationCode', operation: 'set', value: 'cough' }],
+      },
+      {
+        groupKind: 'medication-conclusion',
+        entries: [{ draftId: 'd-mc-1', fieldPath: 'medicationConclusion.decision', operation: 'set', value: 'no-medication' }],
+      },
+    ])
+    expect(prop1.status, await prop1.clone().text()).toBe(200)
+    const proposed1 = proposeClinicalChangesetResponseSchema.parse(await prop1.json()).data.changeset
+
+    // 整轮 dismiss：四组均有医生非空内容与锁定字段，全部必须保留 draft 且不丢失载荷/锁定路径
+    const dismiss1 = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/dismiss', {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      expectedRev: proposed1.rev,
+      mode: 'turn',
+      turnId: 'turn-multi-1',
+    })
+    expect(dismiss1.status, await dismiss1.clone().text()).toBe(200)
+    const afterDismiss1 = dismissClinicalChangesetResponseSchema.parse(await dismiss1.json()).data.changeset
+    for (const [kind, expectedLock] of [
+      ['clinical-note', 'clinicalNote.followUp'],
+      ['diagnosis-set', 'diagnosis.items[dx-2].note'],
+      ['investigation-batch', 'investigation.items[lab-1].indicationCode'],
+      ['medication-conclusion', 'medicationConclusion.reason'],
+    ] as const) {
+      const group = afterDismiss1.groups.find(g => g.groupKind === kind && g.status === 'draft')
+      expect(group, `${kind} should remain draft`).toBeDefined()
+      expect(group!.lockedFieldPaths).toContain(expectedLock)
+      expect(group!.agentDrafts).toEqual([])
+    }
+
+    // 清空上述四组载荷（保留锁定路径），再次由助手提案后 dismiss -> 自动置 discarded 且保留锁定路径
+    const activeNoteDraft = afterDismiss1.groups.find(g => g.groupKind === 'clinical-note' && g.status === 'draft')!
+    const clearRes = await s.edit(afterDismiss1.rev, [
+      {
+        groupKind: 'clinical-note',
+        operations: Object.keys(activeNoteDraft.payload).map(key => ({ kind: 'clear' as const, fieldPath: `clinicalNote.${key}` })),
+      },
+      { groupKind: 'diagnosis-set', operations: [{ kind: 'delete-row', fieldPath: 'diagnosis.items', rowId: 'dx-2' }] },
+      { groupKind: 'investigation-batch', investigationKind: 'laboratory', operations: [{ kind: 'delete-row', fieldPath: 'investigation.items', rowId: 'lab-1' }] },
+      { groupKind: 'medication-conclusion', operations: [{ kind: 'clear', fieldPath: 'medicationConclusion.reason' }] },
+    ])
+    expect(clearRes.status, await clearRes.clone().text()).toBe(200)
+    const cleared = editClinicalChangesetResponseSchema.parse(await clearRes.json()).data.changeset
+
+    const prop2 = await s.propose(cleared.rev, 'turn-multi-2', [
+      {
+        groupKind: 'clinical-note',
+        entries: [{ draftId: 'd-note-2', fieldPath: 'clinicalNote.followUp', operation: 'set', value: '三日复诊' }],
+      },
+      {
+        groupKind: 'medication-conclusion',
+        entries: [{ draftId: 'd-mc-2', fieldPath: 'medicationConclusion.reason', operation: 'set', value: 'AI 理由' }],
+      },
+    ])
+    expect(prop2.status, await prop2.clone().text()).toBe(200)
+    const proposed2 = proposeClinicalChangesetResponseSchema.parse(await prop2.json()).data.changeset
+    expect(proposed2.groups.find(g => g.groupKind === 'clinical-note' && g.status === 'draft')?.agentDrafts).toMatchObject([
+      { draftId: 'd-note-2', kind: 'suggestion' },
+    ])
+    expect(proposed2.groups.find(g => g.groupKind === 'medication-conclusion' && g.status === 'draft')?.agentDrafts).toMatchObject([
+      { draftId: 'd-mc-2', kind: 'suggestion' },
+    ])
+
+    const dismiss2 = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/dismiss', {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      expectedRev: proposed2.rev,
+      mode: 'turn',
+      turnId: 'turn-multi-2',
+    })
+    expect(dismiss2.status, await dismiss2.clone().text()).toBe(200)
+    const afterDismiss2 = dismissClinicalChangesetResponseSchema.parse(await dismiss2.json()).data.changeset
+    const discardedNote = afterDismiss2.groups.find(g => g.groupKind === 'clinical-note' && g.status === 'discarded')
+    const discardedMc = afterDismiss2.groups.find(g => g.groupKind === 'medication-conclusion' && g.status === 'discarded')
+    expect(discardedNote?.lockedFieldPaths).toContain('clinicalNote.followUp')
+    expect(discardedMc?.lockedFieldPaths).toContain('medicationConclusion.reason')
+
+    // 丢弃成 discarded 后，后续助手再次对锁定路径提案仍必须生成 suggestion 不覆盖
+    const prop3 = await s.propose(afterDismiss2.rev, 'turn-multi-3', [
+      {
+        groupKind: 'medication-conclusion',
+        entries: [{ draftId: 'd-mc-3', fieldPath: 'medicationConclusion.reason', operation: 'set', value: '再次建议理由' }],
+      },
+    ])
+    expect(prop3.status, await prop3.clone().text()).toBe(200)
+    const proposed3 = proposeClinicalChangesetResponseSchema.parse(await prop3.json()).data.changeset
+    expect(proposed3.groups.find(g => g.groupKind === 'medication-conclusion' && g.status === 'draft')?.agentDrafts).toMatchObject([
+      { draftId: 'd-mc-3', kind: 'suggestion' },
+    ])
+  })
 })
 
 describe('W3-30 P1-2: 签批执行异常收口与启动恢复兜底（故障注入，零重复执行）', () => {
@@ -651,6 +891,30 @@ describe('W3-30 P1-2: 签批执行异常收口与启动恢复兜底（故障注�
       executionBinding: 'external-write-port',
     })
     expect(afterAbort.groups.find(g => g.groupId === rxGroup.groupId)?.status).toBe('draft')
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const auditQuery = new AuditQuery(s.runtime.database)
+    const abortSignAudits = auditQuery.list(scope).filter(
+      entry => entry.operation === 'clinical-changeset.sign' && entry.outcome === 'failed',
+    )
+    expect(abortSignAudits).toHaveLength(1)
+    expect(auditQuery.verifyChain(scope).ok).toBe(true)
+    const abortAuditEvent = fhirResourceSchema.parse(
+      s.runtime.fhir.read(scope, 'AuditEvent', abortSignAudits[0]!.auditId),
+    )
+    expect(abortAuditEvent).toMatchObject({
+      entity: expect.arrayContaining([expect.objectContaining({
+        role: { text: 'clinical-changeset-sign' },
+        what: {
+          identifier: expect.objectContaining({
+            value: `ClinicalChangeset/${afterAbort.changesetId}`,
+          }),
+        },
+        detail: expect.arrayContaining([
+          { type: { text: 'interruptedGroupIds' }, valueString: labGroup.groupId },
+        ]),
+      })]),
+    })
 
     const verdictRes = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', {
       subjectKind: 'outpatient',
@@ -726,6 +990,21 @@ describe('W3-30 P1-2: 签批执行异常收口与启动恢复兜底（故障注�
       status: 'ambiguous',
       reconciliationState: 'frozen',
     })
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const auditQuery = new AuditQuery(s.runtime.database)
+    const abortAuditEvents = auditQuery.list(scope)
+      .filter(entry => entry.operation === 'clinical-changeset.sign' && entry.outcome === 'failed')
+      .map(entry => fhirResourceSchema.parse(s.runtime.fhir.read(scope, 'AuditEvent', entry.auditId)))
+    expect(abortAuditEvents).toContainEqual(expect.objectContaining({
+      entity: expect.arrayContaining([expect.objectContaining({
+        role: { text: 'clinical-changeset-sign' },
+        detail: expect.arrayContaining([
+          { type: { text: 'interruptedGroupIds' }, valueString: rxGroup.groupId },
+        ]),
+      })]),
+    }))
+    expect(auditQuery.verifyChain(scope).ok).toBe(true)
 
     const verdictRes = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', {
       subjectKind: 'outpatient',
@@ -807,6 +1086,26 @@ describe('W3-30 P1-2: 签批执行异常收口与启动恢复兜底（故障注�
     expect(afterAbort.groups.find(g => g.groupId === labGroup.groupId)?.status).toBe('failed')
     expect(afterAbort.groups.find(g => g.groupId === rxGroup.groupId)?.status).toBe('draft')
 
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const auditQuery = new AuditQuery(s.runtime.database)
+    const failedSignAuditEvents = auditQuery.list(scope)
+      .filter(entry => entry.operation === 'clinical-changeset.sign' && entry.outcome === 'failed')
+      .map(entry => fhirResourceSchema.parse(s.runtime.fhir.read(scope, 'AuditEvent', entry.auditId)))
+    expect(failedSignAuditEvents).toContainEqual(expect.objectContaining({
+      entity: expect.arrayContaining([expect.objectContaining({
+        role: { text: 'clinical-changeset-sign' },
+        what: {
+          identifier: expect.objectContaining({
+            value: `ClinicalChangeset/${afterAbort.changesetId}`,
+          }),
+        },
+        detail: expect.arrayContaining([
+          { type: { text: 'interruptedGroupIds' }, valueString: labGroup.groupId },
+        ]),
+      })]),
+    }))
+    expect(auditQuery.verifyChain(scope).ok).toBe(true)
+
     const retryRes = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', {
       subjectKind: 'outpatient',
       subjectId: s.encounter.caseId,
@@ -879,6 +1178,21 @@ describe('W3-30 P1-2: 签批执行异常收口与启动恢复兜底（故障注�
       executionBinding: 'structured-directive',
       directiveReceipt: null,
     })
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const auditQuery = new AuditQuery(s.runtime.database)
+    const directiveAbortAuditEvents = auditQuery.list(scope)
+      .filter(entry => entry.operation === 'clinical-changeset.sign' && entry.outcome === 'failed')
+      .map(entry => fhirResourceSchema.parse(s.runtime.fhir.read(scope, 'AuditEvent', entry.auditId)))
+    expect(directiveAbortAuditEvents).toContainEqual(expect.objectContaining({
+      entity: expect.arrayContaining([expect.objectContaining({
+        role: { text: 'clinical-changeset-sign' },
+        detail: expect.arrayContaining([
+          { type: { text: 'interruptedGroupIds' }, valueString: rxGroup.groupId },
+        ]),
+      })]),
+    }))
+    expect(auditQuery.verifyChain(scope).ok).toBe(true)
   })
 
   it('启动恢复兜底扫描变更已为 open 但仍残留孤立外部 executing 组，重启恢复后冻结对账且原键重试零重复执行', async () => {
