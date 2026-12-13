@@ -1,4 +1,4 @@
-import { canonicalJsonStringify } from '@clinmesh/contracts/clinical-proposal'
+import { canonicalJsonStringify, type ReadClinicalChangesetResponse } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import { useQueryClient } from '@tanstack/react-query'
@@ -25,7 +25,7 @@ function owner(session: SessionContext) {
   return JSON.stringify(inpatientIntentBinding(session))
 }
 
-export function useInpatientSignReceipt(session: SessionContext, admission: InpatientAdmission, clearPreview: () => void) {
+export function useInpatientSignReceipt(session: SessionContext, admission: InpatientAdmission) {
   const [confirmationRevision, setConfirmationRevision] = useState(0)
   const client = useQueryClient()
   const binding = owner(session)
@@ -57,10 +57,20 @@ export function useInpatientSignReceipt(session: SessionContext, admission: Inpa
       if (!result || !active() || (result !== 'missing' && result.data.changeset.patientId !== admission.patientId)) return null
       await assertCurrent(raw)
       if (!active()) return null
-      if (result !== 'missing') sessionStorage.removeItem(scope)
+      if (result !== 'missing') {
+        sessionStorage.removeItem(scope)
+        // 重取失败也不能重新开放已签批的旧组。迟到回执只推进原变更的旧修订。
+        const next = result.data.changeset
+        client.setQueryData<ReadClinicalChangesetResponse>(clinicalProposalQueryKeys.changeset('inpatient', admission.id), cached => {
+          const current = cached?.changeset
+          if (!cached || !current || current.patientId !== next.patientId || current.subjectKind !== next.subjectKind
+            || current.subjectId !== next.subjectId || current.changesetId !== next.changesetId || current.rev >= next.rev) return undefined
+          return { ...cached, changeset: next }
+        })
+      }
       return result
     } finally { finishRecovery() }
-  }, [assertCurrent, admission.id, admission.patientId, binding, scope])
+  }, [assertCurrent, admission.id, admission.patientId, binding, client, scope])
 
   useEffect(() => {
     authorized.current = canSign
@@ -129,7 +139,6 @@ export function useInpatientSignReceipt(session: SessionContext, admission: Inpa
         sessionStorage.removeItem(scope)
         setStatus('idle')
       } else {
-        clearPreview()
         if (missing) setConfirmationRevision(current => current + 1)
         setStatus(missing ? 'missing' : 'pending')
       }

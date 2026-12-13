@@ -26,7 +26,6 @@ import { useClinicalChangeset, type ClinicalEditOptions, type ClinicalChangesetC
 type GroupTarget = Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'orderAction'>
 const InpatientChangesetContext = createContext<(ClinicalChangesetController & { receipt: ReturnType<typeof useInpatientSignReceipt> }) | null>(null)
 const InpatientPreviewContext = createContext<ClinicalChangesetSignPreviewResult | null>(null)
-const InpatientSetPreviewContext = createContext<(preview: ClinicalChangesetSignPreviewResult | null) => void>(() => {})
 
 export function InpatientChangesetBoundary({ admission, session, children }: { admission: InpatientAdmission; session: SessionContext; children: ReactNode }) {
   const inherited = useContext(InpatientChangesetContext)
@@ -35,12 +34,12 @@ export function InpatientChangesetBoundary({ admission, session, children }: { a
 }
 
 function InpatientChangesetProvider({ admission, session, children }: { admission: InpatientAdmission; session: SessionContext; children: ReactNode }) {
-  const client = useQueryClient(), [preview, setPreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
-  const receipt = useInpatientSignReceipt(session, admission, () => setPreview(null))
+  const client = useQueryClient()
+  const receipt = useInpatientSignReceipt(session, admission)
   const controller = useClinicalChangeset({ subjectKind: 'inpatient', subjectId: admission.id, patientId: admission.patientId, retainFailedEdits: true, enabled: true,
     pollIntervalMs: ['registered', 'admitted', 'discharge-pending'].includes(admission.status) && admission.recordStatus !== 'archived' ? 4_000 : 0,
     submitSign: receipt.submitSign, onClinicalDataCommitted: () => client.invalidateQueries({ queryKey: ['inpatient'] }) })
-  return <InpatientChangesetContext value={{ ...controller, receipt }}><InpatientPreviewContext value={preview}><InpatientSetPreviewContext value={setPreview}>{children}</InpatientSetPreviewContext></InpatientPreviewContext></InpatientChangesetContext>
+  return <InpatientChangesetContext value={{ ...controller, receipt }}><InpatientPreviewContext value={receipt.status === 'checking' || receipt.status === 'pending' ? null : controller.previewResult}>{children}</InpatientPreviewContext></InpatientChangesetContext>
 }
 
 export function useInpatientChangeset() { return useContext(InpatientChangesetContext) }
@@ -61,7 +60,7 @@ function useInpatientGroupLabel(session: SessionContext, locale: WorkspaceLocale
 }
 
 export function InpatientChangesetSigning({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {
-  const controller = useInpatientChangeset(), setPreview = useContext(InpatientSetPreviewContext)
+  const controller = useInpatientChangeset()
   const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
@@ -75,11 +74,11 @@ export function InpatientChangesetSigning({ session, locale, disabled = false }:
       : t('未查到签批回执，请重新核对并确认签批。', 'No receipt found. Review and confirm signing again.')}
     <Button agentResponsibility variant="outline" disabled={controller.signMutation.isPending} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
   </AlertDescription></Alert> : null}
-  <ClinicalSignBar key={`${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
+  <ClinicalSignBar key={`${controller.approvalScope}:${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
     previewPending={controller.previewSignMutation.isPending} signPending={controller.signMutation.isPending}
     approvalPending={controller.approveActionProposalsMutation.isPending || controller.rejectActionProposalMutation.isPending}
     onPreviewSign={selectedGroupIds => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...selectedGroupIds] })}
-    onPreviewResultChange={setPreview} onSign={({ groupOverrides, ...input }) => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], ...(groupOverrides ? { groupOverrides: [...groupOverrides] } : {}) })}
+    onSign={({ groupOverrides, ...input }) => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], ...(groupOverrides ? { groupOverrides: [...groupOverrides] } : {}) })}
     onApproveActionProposals={ids => controller.approveActionProposalsMutation.mutateAsync(ids)}
     onRejectActionProposal={id => controller.rejectActionProposalMutation.mutateAsync(id)} /></>
 }

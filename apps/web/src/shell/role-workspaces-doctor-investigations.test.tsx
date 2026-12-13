@@ -498,6 +498,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
       },
     })
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { [queueItem.caseId]: queueItem.patient.id },
       initialBySubject: { 'case-late-investigation': [initialGroup] },
       onSign: (input, selectedGroups, current) => {
         expect(selectedGroups).toHaveLength(1)
@@ -696,6 +697,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const originalFetch = globalThis.fetch
     const service = { ...laboratoryTestCatalog.items[0]!, allowedIndicationCodes: ['fever', 'clinical-evaluation'] }
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-doc': 'patient-doc' },
       initialBySubject: {
         'case-doc': [
           createMockChangesetGroup({
@@ -748,6 +750,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     window.history.replaceState(null, '', '/consultation')
     const effects = { cancellations: 0, draftDeletions: 0 }
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-virtual-1': 'patient-virtual-1', 'case-virtual-2': 'patient-virtual-2' },
       initialBySubject: {
         'case-virtual-1': [
           createMockChangesetGroup({

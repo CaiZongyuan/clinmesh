@@ -153,12 +153,16 @@ export function classifyPreviewExecutionError(
 
   if (isCodedDomainError(error)) {
     const code = error.reason ?? error.code
+    const allergyMessage = code === 'PRESCRIPTION_ALLERGY_CONFLICT'
+      ? error.clinicalQuality?.redLines.find(item => item.code === 'MEDICATION_ALLERGY_CONFLICT'
+        && item.catalogItemId === error.catalogItemId)?.message ?? '处方药品与患者当前有效的过敏记录冲突，请核实过敏记录。'
+      : undefined
     return {
       issues: [{
         severity: 'hard-block',
         code,
         ...location(error.catalogItemId),
-        message: error.message,
+        message: allergyMessage ?? error.message,
         overridable: false,
         source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
       }],

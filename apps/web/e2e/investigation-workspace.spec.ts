@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
+import { currentRoleHeader } from './request-role.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
@@ -214,6 +216,77 @@ test('does not duplicate a laboratory request when the sign response is dropped 
   expect(signPosts).toHaveLength(1)
 })
 
+test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版本后重取新预演', async ({ page, browserApp, investigationCase }) => {
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  const { origin, runtime } = browserApp
+  const subjectId = investigationCase.outpatientCaseId
+  const detail = await satisfyOutpatientOrderPrerequisitesAndRefresh(page, origin, subjectId)
+  const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+  runtime.fhir.create(scope, {
+    resourceType: 'AllergyIntolerance', id: randomUUID(),
+    clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }] },
+    verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }] },
+    category: ['medication'], code: { coding: [{ code: 'OSELTAMIVIR', display: '磷酸奥司他韦胶囊过敏' }], text: '磷酸奥司他韦胶囊过敏' },
+    patient: { reference: `Patient/${investigationCase.patientId}` },
+  })
+  const endpoint = `${origin}/api/his/v1/clinical-changesets`
+  const read = async () => readClinicalChangesetResponseSchema.parse(await (await page.request.get(
+    `${endpoint}?subjectKind=outpatient&subjectId=${subjectId}`,
+  )).json()).changeset
+  const edited = await page.request.post(`${endpoint}/actions/edit`, {
+    headers: { origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(page, origin) },
+    data: { input: { subjectKind: 'outpatient', subjectId, expectedRev: (await read())?.rev ?? 0,
+      edits: [{ groupKind: 'prescription-sheet', action: 'patch', operations: [
+        { kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'safe',
+          value: { catalogItemId: 'medication-acetaminophen', doseText: '0.5 g', frequencyCode: 'PRN', routeCode: 'PO', quantity: 3 } },
+        { kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'blocked',
+          value: { catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, courseDays: 5 } },
+      ] }] } },
+  })
+  const draft = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
+  const group = draft.groups.find(item => item.groupKind === 'prescription-sheet')!
+  const review = async (tab: typeof page) => {
+    await tab.getByRole('button', { name: '签批 (1)', exact: true }).click()
+    await expect(tab.getByRole('alertdialog').getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+    const preview = (await read())!.lastPreview!
+    expect(preview.rev).toBe(draft.rev)
+    expect(preview.groups[0]?.issues).toContainEqual(expect.objectContaining({ fieldPath: 'prescription.items[blocked]', severity: 'hard-block' }))
+    return preview
+  }
+  await page.reload()
+  const first = await review(page)
+  await page.reload()
+  const restored = page.getByRole('list', { name: '最近预演问题' }).locator(`[data-preview-group-id="${group.groupId}"]`)
+  await expect(restored.locator(':scope > ul > li').filter({ hasText: '75 mg' })).toContainText('过敏')
+  await expect(restored).not.toContainText('0.5 g')
+  await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+  const other = await page.context().newPage()
+  try {
+    const encounter = runtime.fhir.read(scope, 'Encounter', detail.encounter.id)
+    runtime.fhir.update(scope, encounter, encounter.meta!.versionId!)
+    await other.goto(page.url())
+    await expect(other.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
+    await expect(other.getByRole('list', { name: '最近预演问题' })).toHaveCount(0)
+    await page.bringToFront()
+    await expect(restored).toHaveCount(0)
+    const next = await review(other)
+    expect(next.payloadDigest).not.toBe(first.payloadDigest)
+    await page.bringToFront()
+    await expect(restored).toContainText('过敏')
+    await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+  } finally {
+    await other.close()
+  }
+})
+
 test('keeps the laboratory group in draft after a stale version echo (409) and signs cleanly after a fresh preview', async ({ page, browserApp, investigationCase }) => {
   await page.goto(`${browserApp.origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
@@ -279,9 +352,9 @@ test('keeps the laboratory group in draft after a stale version echo (409) and s
     await expect(recoveryPanel).toHaveCount(0)
     const summary = page.getByRole('alertdialog', { name: /^签批确认（/ })
     const bar = page.locator('[data-changeset-sign-bar="true"]')
-    const confirmation = await summary.isVisible() ? summary : bar
-    await expect(confirmation.getByText(/请重新预演后再签批/)).toBeVisible()
-    await confirmation.getByRole('button', { name: /^返回(修改)?$/ }).click()
+    await expect(bar.getByText(/请重新预演后再签批/)).toBeVisible()
+    await expect(summary).toHaveCount(0)
+    await expect(bar.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
     await expect(bar.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
     expect(previews).toHaveLength(1)
     const query = new URLSearchParams({ subjectKind: 'outpatient', subjectId: investigationCase.outpatientCaseId })
