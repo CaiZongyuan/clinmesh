@@ -1,5 +1,5 @@
 import { closureItemTargetSchema, type ClosureItemTarget } from '@clinmesh/contracts/longitudinal-care'
-import { ClosureReviewDialog } from './closure-review-dialog.tsx'
+import { ClosureApprovals } from './closure-approvals.tsx'
 import { personalItemsResponseSchema, type PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
@@ -8,10 +8,13 @@ import { useQuery } from '@tanstack/react-query'
 import { BellIcon } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { apiGet } from '../../shell/api-client.ts'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import { WorkspaceHeaderActions } from '../../shell/workspace-card-layout.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
+const loadClosureReview = () => import('./closure-review-dialog.tsx').then(mod => ({ default: mod.ClosureReviewDialog }))
+const ClosureReviewDialog = lazyWorkspace(loadClosureReview)
 const path = '/api/his/v1/clinical-changesets/my-items'
 
 export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpen }: {
@@ -41,8 +44,11 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
     return () => request.current?.abort()
   }, [enabled, actorId, workspaceId, epoch, practitionerRoleId, scenarioRunId, session.user.id, queueTab, selectedCaseId])
   const items = query.data?.items.filter(item => item.kind === 'downstream-return' || item.kind === 'closure-review') ?? []
-  if (!enabled || query.isError || !items.length) return null
+  const longitudinal = useModuleEnabled('longitudinal-care', session)
   const zh = locale === 'zh-CN'
+  const approvals = enabled && longitudinal && practitionerRoleId && session.actor.roleCode === 'outpatient-doctor'
+    ? <ClosureApprovals key={JSON.stringify([session.user.id, session.actor])} session={session} scope={queryKey} role={practitionerRoleId} zh={zh} /> : null
+  if (!enabled || query.isError || !items.length) return approvals
   const label = zh ? '本人事项' : 'My tasks'
   async function select(key: string) {
     request.current?.abort()
@@ -74,6 +80,7 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
     <span className="basis-full text-xs wrap-anywhere text-muted-foreground">{zh ? '组号：' : 'Group: '}{item.target.groupId}</span>
   </>}</Button>)
   return <>
+    {approvals}
     {review && practitionerRoleId && <ClosureReviewDialog key={JSON.stringify(review)} scope={queryKey} role={practitionerRoleId} target={review} zh={zh}
       close={() => { setReview(undefined); void query.refetch() }} />}
     <WorkspaceHeaderActions>

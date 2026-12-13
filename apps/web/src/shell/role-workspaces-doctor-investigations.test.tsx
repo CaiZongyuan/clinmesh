@@ -423,7 +423,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
 
     await openRoleWorkspaceTab(user, '检验检查')
     await user.click(screen.getByRole('tab', { name: '放射检查' }))
-    expect(await within(screen.getByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
+    expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
     expect(await screen.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 待阅` })).toBeTruthy()
@@ -642,7 +642,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(within(categories).getByRole('tab', { name: '检验' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('tabpanel', { name: '检验' })).toBeTruthy()
     // 弹窗合同：检验目录在「添加检验」弹窗内检索，页面主列不再常驻目录。
-    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    await user.click(await screen.findByRole('button', { name: '添加检验' }))
     const laboratoryComposer = within(await screen.findByRole('dialog'))
     expect(await laboratoryComposer.findByLabelText('搜索检验目录')).toBeTruthy()
     if (failFirstRead) {
@@ -1105,7 +1105,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '检验检查')
-    const select = async (name: RegExp) => user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name }))
+    await screen.findByRole('region', { name: '申请列表' })
+    const select = async (name: RegExp) => user.click(within(await screen.findByRole('region', { name: '申请列表' })).getByRole('button', { name }))
     return { effects, select, user }
   }
 
@@ -1385,7 +1386,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(draftSaves).toBe(1)
 
     await openRoleWorkspaceTab(user, '检验检查')
-    await user.click(screen.getByRole('button', { name: '签发检验申请' }))
+    await user.click(await screen.findByRole('button', { name: '签发检验申请' }))
     expect(await screen.findByText('检验申请已签发')).toBeTruthy()
     expect(screen.getByText(/¥68\.00/)).toBeTruthy()
   })

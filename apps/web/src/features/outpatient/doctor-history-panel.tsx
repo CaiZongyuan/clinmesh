@@ -2,7 +2,7 @@ import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { z } from 'zod'
-import { doctorInpatientHistoryRecordSchema } from '@clinmesh/contracts/agent'
+import { doctorInpatientHistoryRecordSchema } from '@clinmesh/contracts/doctor-history'
 import type { DoctorCompletedCaseDetail } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
 import { getDoctorCaseHistory, getDoctorCaseHistoryDetail } from '../../shell/api-client.ts'

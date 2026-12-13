@@ -39,7 +39,15 @@ const enrollmentCandidateSchema = diseasePackTriggerCandidateSchema.extend({
   return supported.size === matched.size && matchedTriggerIds.every(id => supported.has(id))
 }, '入组建议的触发器与依据必须相符')
 
+const automaticKind = z.enum(['specialist-visit', 'hospital-enrollment', 'confirmed-diagnosis', 'performed-procedure'])
+export const automaticPackEvidenceSchema = z.strictObject({
+  kind: automaticKind, subjectKind: z.enum(['outpatient', 'inpatient']), subjectId: text,
+  departmentCode: text, code: text, sourceReference: z.string().min(1).max(640), sourceVersion: text,
+  contentHash: diseasePackTriggerCandidateSchema.shape.contentHash, packVersion: text, reason: text,
+})
+export type AutomaticPackEvidence = z.infer<typeof automaticPackEvidenceSchema>
 export const packBindingEvidenceSchema = z.discriminatedUnion('kind', [
+  automaticPackEvidenceSchema,
   clinicianPackBindingEvidenceSchema,
   z.object({ kind: z.literal('trigger-suggestion'), candidate: enrollmentCandidateSchema }).strict(),
 ])
@@ -61,7 +69,7 @@ export const patientPackEnrollmentSchema = z.object({
   packId: z.string().min(1).max(64),
   subjectKind: z.null(), subjectId: z.null(), packVersion: z.null(),
   status: z.enum(['suggested', 'active', 'exited']),
-  sourceKind: z.enum(['clinician-confirm', 'trigger-suggestion']),
+  sourceKind: z.enum(['clinician-confirm', 'trigger-suggestion', ...automaticKind.options]),
   evidence: z.array(packBindingEvidenceSchema).min(1),
   decisionChoices: z.object({}).strict(),
   revision: z.number().int().positive(),
@@ -88,15 +96,37 @@ export const subjectPackWriteBodySchema = subjectPackWriteInputSchema.omit({ pat
 export const subjectPackChoicesSchema = z.record(z.string().regex(/^[a-z][a-z0-9.-]{0,127}$/), packIdentity.extend({
   section: z.enum(['followUpProtocols', 'safetyDeclarations', 'summaryBlocks', 'preVisitQuestions']), declarationId: text,
 }))
+export const packReviewSchema = z.strictObject({
+  reason: z.enum(['hospital-revoked', 'hospital-expired', 'inapplicable', 'source-invalid', 'exit-condition']),
+  sourceReference: z.string().min(1), sourceVersion: text,
+})
+const suggestionEvidence = z.strictObject({ kind: z.literal('trigger-suggestion'), reason: text,
+  sourceReference: z.string().min(1).max(640), sourceVersion: text, candidate: z.union([enrollmentCandidateSchema, z.strictObject({
+    enrollmentId: text, patientId: text, packId: text, version: text, contentHash: diseasePackTriggerCandidateSchema.shape.contentHash,
+  })]) })
 export const subjectPackBindingSchema = subjectPackKeySchema.extend({
+  review: packReviewSchema.optional(),
   ...packIdentity.shape, bindingId: text, bindingKind: z.literal('subject'), status: z.enum(['suggested', 'adopted', 'disabled']),
-  sourceKind: z.enum(['clinician-confirm', 'legacy-subject']), decisionChoices: subjectPackChoicesSchema,
+  sourceKind: z.enum(['clinician-confirm', 'legacy-subject', 'trigger-suggestion', ...automaticKind.options]), decisionChoices: subjectPackChoicesSchema,
   evidence: z.array(z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict(),
+    automaticPackEvidenceSchema,
+    suggestionEvidence,
+    z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason, suggestions: z.array(suggestionEvidence).min(1).optional() }).strict(),
     z.strictObject({ kind: z.literal('legacy-subject'), note: z.string().max(500).nullable(), reason: z.string().min(1), auditId: text.nullable(), matchedFactIds: z.array(z.string().min(1)) }),
   ])).min(1),
   revision: z.number().int().positive(), createdByActorId: text, updatedByActorId: text, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
-}).refine(row => row.evidence.every(entry => entry.kind === row.sourceKind) && (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
+}).refine(row => row.evidence.every(entry => {
+  if (entry.kind !== row.sourceKind) return false
+  if ('packVersion' in entry) return row.status === 'adopted' && entry.packVersion === row.packVersion
+    && entry.subjectId === row.subjectId && entry.subjectKind === row.subjectKind
+  if (entry.kind === 'legacy-subject') return true
+  if (entry.kind === 'trigger-suggestion' && row.status !== 'suggested') return false
+  const suggestions = entry.kind === 'trigger-suggestion' ? [entry] : entry.suggestions ?? []
+  return suggestions.every(({ candidate, sourceReference, sourceVersion }) => candidate.packId === row.packId && candidate.version === row.packVersion
+    && ('enrollmentId' in candidate ? candidate.patientId === row.patientId && sourceReference === `PatientPackBinding/${candidate.enrollmentId}` && /^[1-9]\d*$/.test(sourceVersion)
+      : candidate.evaluation.subject?.patientId === row.patientId && candidate.evaluation.subject.subjectId === row.subjectId
+        && candidate.evaluation.subject.subjectKind === row.subjectKind))
+}) && (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
   row.status === 'adopted' && choice.packId === row.packId && choice.packVersion === row.packVersion))
 export const subjectPackReadResponseSchema = subjectPackKeySchema.extend({ items: z.array(subjectPackBindingSchema) })
 export const subjectPackWriteResponseSchema = commandResponseSchema(z.object({ binding: subjectPackBindingSchema }).strict())

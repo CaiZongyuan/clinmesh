@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { clinicalScoreMissingInputSchema, clinicalScoreSourceReferenceSchema } from './clinical-scores.ts'
 import { examinationExamCodeSchema } from './his.ts'
 import { SLUG_PATTERN, diseasePackSlugSchema, packSourceSummarySchema } from './pack-source.ts'
-import { preopOrderPolicySchema } from './inpatient-surgery.ts'
+import { preopOrderPolicySchema } from './preop-order-policy.ts'
 import { outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 import { medicationFrequencySchema, medicationRouteSchema } from './medication-safety.ts'
 

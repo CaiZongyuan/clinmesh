@@ -920,6 +920,24 @@ aggregates:
         violationMessage: 仅 prepaid-v1 策略下的门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金后方可放行；external-v1、waived-v1 或关闭收费模块经 payment-gate-policy 放行时无内置缴费状态。
         enforcedAt: ON_UPDATE
 
+  - id: AGG-DIAGNOSTIC-CLOSURE
+    name: DiagnosticClosure
+    alias: 检查结果闭环
+    aggregateType: AGGREGATE_ROOT
+    description: 责任医生追踪院内与外部申请、报告版本和每次放行的告知与处置。更正撤回受影响的说明，已触达的说明须追回。闭环在 FHIR R5 投影为 Task。
+    lifecycle: [awaiting-report, partial-reported, pending-review, communicating-patient, action-scheduled, closed, reopened-by-amendment, cancelled]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: revision
+        label: 闭环修订号
+        type: Integer
+        required: true
+
   - id: AGG-DIAGNOSTIC-REPORT
     name: DiagnosticReport
     alias: 门诊诊断报告

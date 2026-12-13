@@ -18,9 +18,7 @@ import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  DoctorCompletedCaseLibrary
-} from './doctor-completed-cases.tsx'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { InpatientReferral } from '../inpatient/index.ts'
 import { WorkspaceActionBar, WorkspaceHeaderPatient, announceHandoff } from '../../shell/workspace-card-layout.tsx'
 import {
@@ -51,6 +49,9 @@ import {
   useClinicalChangeset,
 } from '../clinical-proposal/index.ts'
 import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
+
+const loadCompletedCases = () => import('./doctor-completed-cases.tsx').then(mod => ({ default: mod.DoctorCompletedCaseLibrary }))
+const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases, props => props.navigation)
 
 function hasUnsafeLaunchCaseIdChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

@@ -748,6 +748,30 @@ behaviors:
     uiEventRefs:
       - EV-DOC-ACK-LAB-REPORT
 
+  - id: BEH-CLOSURE-EDIT
+    name: 编辑检查结果闭环随访动作组
+    alias: 编辑闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 责任医生按闭环和待签批变更的原修订编辑唯一动作组，保存完整有序动作并使先前预演失效。助手仅可提议。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
+  - id: BEH-CLOSURE-PREVIEW
+    name: 预演检查结果闭环随访动作组
+    alias: 预演闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 校验本人逐版核对、待回项目快照、告知与责任处置顺序，绑定当前医生、岗位和完整动作组，不向患者放行。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
+  - id: BEH-CLOSURE-APPLY
+    name: 签批检查结果闭环随访动作组
+    alias: 签批闭环动作组
+    ownerEntity: AGG-DIAGNOSTIC-CLOSURE
+    behaviorType: COMMAND
+    description: 签批医生本人按预演顺序原子执行逐版放行、告知、处置、追回或结束。所有有效放行的告知与责任均须处理，追回未结或仍有待回申请时禁止结束。
+    requiredPermissions: [PERM-DOCTOR-CLOSURE]
+
   - id: BEH-LAB-REPORT-CORRECT
     name: 管理员受控更正检验报告
     alias: 检验报告更正修订

@@ -129,8 +129,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     const diagnosisQueries: Array<string | null> = []
     let diagnosis: DiagnosisState | undefined
     let encounterVersion = '6'
+    let signCount = 0
     const changesets = createMockChangesetRouter({
       onSign: (_input, selectedGroups) => {
+        signCount += 1
         const diagGroup = selectedGroups.find(g => g.groupKind === 'diagnosis-set')
         expect(diagGroup).toBeDefined()
         const items = Array.isArray(diagGroup?.payload.items) ? diagGroup.payload.items : []
@@ -276,22 +278,33 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
     const user = userEvent.setup()
+    const currentActions = () => within(screen.getByRole('region', { name: '当前操作' }))
+    async function expandConsultation() {
+      await user.click(await currentActions().findByRole('button', { name: '展开问诊记录' }))
+      return screen.findByRole('region', { name: '问诊记录' })
+    }
+
+    async function collapseConsultation() {
+      const panel = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
+      await user.click(within(panel).getByRole('button', { name: '收起问诊悬浮窗' }))
+    }
     render(<WebApp />)
 
     expect(await screen.findByRole('region', { name: '当前患者' }, { timeout: 5_000 })).toBeTruthy()
     expect(screen.queryByRole('tab', { name: '问诊记录', hidden: true })).toBeNull()
     const consultationDraft = '是否伴有夜间咳嗽？'
-    const consultation = await openRoleConsultationWindow(user)
+    const consultation = await expandConsultation()
     await user.click(within(consultation).getByRole('textbox', { name: '向患者提问' }))
     await user.paste(consultationDraft)
-    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await collapseConsultation()
     expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
     await openRoleWorkspaceTab(user, '诊断')
     // 同窗连续加入完整诊断组，最后显式完成选择。
-    await user.click(screen.getByRole('button', { name: '添加诊断' }))
+    const entry = within(await screen.findByRole('region', { name: '填写诊断' }))
+    await user.click(entry.getByRole('button', { name: '添加诊断' }))
     const primaryComposer = within(await screen.findByRole('dialog'))
     await user.type(await primaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), '流感')
     await user.click(primaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
@@ -322,26 +335,28 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByText('诊断已确认')).toBeNull()
     expect(document.querySelectorAll('.clinmesh-card-action')).toHaveLength(1)
     expect(document.querySelector('[data-changeset-sign-bar] [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
-    const signingConsultation = await openRoleConsultationWindow(user)
+    const signingConsultation = await expandConsultation()
     expect(within(signingConsultation).getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', consultationDraft)
-    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
-    await user.click(await screen.findByRole('button', { name: '确认签批' }))
+    await collapseConsultation()
+    await user.click(await currentActions().findByRole('button', { name: '签批 (1)' }))
+    await user.click(await currentActions().findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText(/诊断已确认/)).toBeTruthy()
     expect(document.querySelector('[data-changeset-sign-bar]')).toBeNull()
     expect(document.querySelectorAll('.clinmesh-card-action')).toHaveLength(1)
     expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
-    const signedConsultation = await openRoleConsultationWindow(user)
+    const signedConsultation = await expandConsultation()
     expect(within(signedConsultation).getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', consultationDraft)
-    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('J10.1')).toBeTruthy()
+    await collapseConsultation()
+    const confirmed = within(screen.getByRole('region', { name: '诊断列表' }))
+    expect(confirmed.getByText('J10.1')).toBeTruthy()
     expect(screen.getAllByText('流感伴其他呼吸道表现').length).toBeGreaterThan(0)
-    expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('I10')).toBeTruthy()
+    expect(confirmed.getByText('I10')).toBeTruthy()
     expect(screen.getAllByText('原发性高血压').length).toBeGreaterThan(0)
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: '诊断列表' })).getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
-    await user.click(await screen.findByRole('button', { name: '移除 原发性高血压' }))
+    expect(confirmed.getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
+    await user.click(confirmed.getByRole('button', { name: '修改已确认诊断' }))
+    const pending = within(await screen.findByRole('region', { name: '待签批诊断清单' }))
+    await user.click(await pending.findByRole('button', { name: '移除 原发性高血压' }))
     await waitFor(() => {
       const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
       expect(Array.isArray(grp?.payload.items) ? grp.payload.items : []).toHaveLength(1)
@@ -349,6 +364,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect((await screen.findByRole('button', { name: '签批 (1)' }) as HTMLButtonElement).disabled).toBe(false)
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
+    expect(signCount).toBe(1)
   })
 
   function stubConsultationPatients() {
@@ -795,7 +811,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '撤回处方' })).toBeNull()
     expect(screen.queryByRole('button', { name: '确认完诊' })).toBeNull()
     await openRoleWorkspaceTab(user, '处方')
-    expect(screen.getByText('已确认无需用药')).toBeTruthy()
+    expect(await screen.findByText('已确认无需用药')).toBeTruthy()
     await openRoleWorkspaceTab(user, '病历记录')
     expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
     expect(screen.getByText(structuredClinicalDocument.historyOfPresentIllness)).toBeTruthy()
@@ -1165,7 +1181,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await openRoleWorkspaceTab(user, '处方')
     expect(screen.queryByLabelText('剂量')).toBeNull()
     // 弹窗合同：药品目录检索、包装选择与剂量填写在同一次「添加药品」弹窗内完成；默认展示「本院药房」，检索国家参考目录需显式切换。
-    await user.click(screen.getByRole('button', { name: '添加药品' }))
+    await user.click(await screen.findByRole('button', { name: '添加药品' }))
     const medicationComposer = within(await screen.findByRole('dialog'))
     expect(medicationComposer.getByRole('tab', { name: '本院药房' }).getAttribute('aria-selected')).toBe('true')
     await user.click(medicationComposer.getByRole('tab', { name: '国家参考目录' }))
@@ -3092,7 +3108,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(screen.getByRole('button', { name: '清空待签批处方' }))
+    await user.click(await screen.findByRole('button', { name: '清空待签批处方' }))
     await waitFor(() => expect(prescriptionDraftDeletionRequest).toBeDefined())
 
     // 弹窗合同：清空待签批处方后从「添加药品」弹窗重选替代药品并走底部签批栏统一签批。

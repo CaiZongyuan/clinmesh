@@ -1,5 +1,5 @@
 import {
-  reviewOperationSchema, reviewResponseSchema,
+  actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
@@ -324,6 +324,7 @@ import {
   clinicalDocumentSignResponseSchema,
   cancelClinicalDocumentSignRequestSchema,
   cancelClinicalDocumentSignResponseSchema,
+  commandReceiptLookupSchema,
   commandResponseSchema,
   completeHospitalServiceResponseSchema,
   confirmDiagnosisRequestSchema,
@@ -926,15 +927,7 @@ export const commandReceiptLookupInputSchema = z.object({
   operationId: z.string().min(1).max(128),
 }).strict()
 
-export const commandReceiptLookupSchema = z.object({
-  agentGrantId: z.uuid().optional(),
-  delegatedSessionId: z.string().min(1).optional(),
-  delegatingActorId: z.string().min(1).optional(),
-  idempotencyKey: z.string().min(8).max(128),
-  operationId: z.string().min(1).max(128),
-  response: z.unknown().optional(),
-  status: z.enum(['completed', 'executing']),
-}).strict()
+export { commandReceiptLookupSchema }
 
 function encodeFhirSearchQuery(rawInput: unknown): Record<string, string | string[]> {
   return fhirSearchInputSchema.parse(rawInput).parameters
@@ -1821,6 +1814,14 @@ const rawOperationRuntimeDefinitions = [
     output: transferCareTeamResponseSchema,
   },
   hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  ...(['edit', 'preview', 'apply'] as const).map(action => ({
+    id: `longitudinal.action.${action}`, input: actionOperations[action], output: closureCommandResponseSchema,
+    http: { method: 'POST' as const, path: `/api/his/v1/longitudinal/closures/:closureId/actions/${action}`,
+      encodeBody(raw: unknown) {
+        const { closureId: _closureId, ...input } = actionOperations[action].parse(raw)
+        return input
+      } },
+  })),
   {
     http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/abnormal-followup', encodeBody: input => ({ input }) },
     id: 'longitudinal.closure.abnormal-followup', input: abnormalFollowupSchema, output: commandResponseSchema(closureCreatedSchema),

@@ -1693,6 +1693,7 @@ export class InpatientSurgeryService {
       }
     }
     this.#unit.diagnostics.scheduleInpatientAngiography(context, request.admission_id, execution.execution_id, transaction)
+    effects.push(...this.#unit.reviewFacts(context, request.admission_id))
     return now
   }
 

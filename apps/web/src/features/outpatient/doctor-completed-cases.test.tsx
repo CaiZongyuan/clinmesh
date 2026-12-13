@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { clinicalChangesetViewSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   clinicalCatalogSchema,

@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto'
 import { useState } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -42,6 +43,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
   activity?: React.ComponentProps<typeof InpatientDischarge>['activity']; onOpenStage?: React.ComponentProps<typeof InpatientDischarge>['onOpenStage']
   catalogItems?: unknown[]; medicationsCatalog?: unknown[]; servicesCatalog?: unknown[]; onRequest?: (path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>
 } = {}) {
+  vi.stubGlobal('crypto', webcrypto)
   const admission = options.admission ?? defaultAdmission, session = options.session ?? defaultSession
   let currentSurgeries = options.surgeries
   const medications = inpatientMedicationSchema.array().parse(options.medicationsCatalog ?? (options.medicationCatalog ? [medication] : []))

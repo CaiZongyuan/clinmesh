@@ -47,6 +47,8 @@ packages/agent-mirage    ──> packages/contracts
 - **内置语音交互（`features/voice/`）**：封装 16 kHz PCM 采音、阿里云百炼 Paraformer 实时 STT WebSocket 客户端、Sambert WAV 播放与浏览器 Web Speech 自动回退，接入患者问诊栏（`consultation-voice-bar.tsx`）与助手输入栏（`assistant-voice-dictate-button.tsx`）。
 - **HTTP 适配与错误恢复（`shell/api-client.ts`）**：Web HTTP adapter 为 fetch、完整响应体读取和 schema 校验设置 30 秒统一期限，将网络、超时、取消、非 JSON 与 schema 失配转换为 `ApiClientError`。岗位页面只从受控错误 code 与 conflict 字段生成本地化反馈；住院与批量写入遵循[绑定原意图的恢复](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)，根 Error Boundary 捕获渲染异常而不自动重放写请求。
 
+岗位与空间在会话、岗位、世界模式及模块可用性裁决后按需加载；工作面加载失败时由局部错误边界重试，助手复用侧栏边界，收起时静默。常驻外壳登记全部业务私稿命名空间，退出先作废再由各模块清理；未装入模块在下次读写前按原业务规则清理，并保留未知结果恢复所需的原尝试与关联证据。清理失败不得回显旧私稿，也不得阻止退出。首屏计量见[测试合同](../TESTING.md#性能合同)。
+
 ### Server（`apps/server`）
 
 `apps/server` 是运行于 Node.js 的 Hono 模块化单体后端应用，由薄 `src/kernel/` 与 [L1–L4 规范模块](system.md#模块化单体)（`src/modules/*`，含 8 个按需加载可选插件）组成，经 `ModuleHost` 按 `.data/runtime-assembly.json` 拓扑装配，提供 HTTP/FHIR/SSE/WebSocket adapter、鉴权、共享 Command、`pi-durable` 助手运行时、数据治理与装配 API、可选语音代理／远端分发／协作画布／影像阅片器／湖仓／Mirage 探索、SQLite adapter 以及生产构建中的 Web 静态资源 fallback。单实例运行与持久化约束分别见[部署拓扑与单实例约束](system.md#部署拓扑与单实例约束)与[存储与事务](storage.md)。
@@ -68,6 +70,10 @@ packages/agent-mirage    ──> packages/contracts
 `tiled-pyramid` 条目是 RGB 分层瓦片引擎，病理切片使用，瓦片路径为 `levels/{层级}/tiles/{列}/{行}`，第 0 层是最高分辨率。平移、连续缩放、导航小图和瓦片调度由 OpenSeadragon（BSD-3-Clause）完成，用二维 canvas 绘制；OpenSeadragon 不按 URL 读取任何内容，所有瓦片均经外壳读取函数解码后绘制并释放，主视图与导航小图合计同时最多六个瓦片请求，主视图解码缓存不超过 64 MiB，不应用切片 ICC profile 并在页面注明未做颜色管理。切片金字塔几何与倍率规则由 `@clinmesh/core/imaging-pyramid` 纯函数提供，最高显示 20×，引擎选型依据与实测见 [病理切片阅片引擎决策](../decisions/implemented/architecture/2026-10-02-slide-pyramid-engine.md)。
 
 ## 状态所有权
+
+住院医生确认签批时，`sessionStorage` 按账号、完整 Actor、患者和住院隔离保存幂等键与规范化命令的 SHA-256 摘要，不保存临床载荷。签批响应丢失或重新进入同一住院时，具有写权限的原医生按 `clinical-changeset.sign` 原键查询，查询前后核对会话。查询和本地结算期间禁止切岗与退出，随后重读业务数据。结果未明时只能重查回执，普通组恢复和下游退回操作均禁用。有效签批结果或签批明确拒绝才清键。
+
+只有回执查询明确返回 `404 COMMAND_RECEIPT_NOT_FOUND` 时，原医生才能重新预演并本人确认。每次发送后明确查无回执均清空本次预演和确认。变更结束执行后，医生须先按原组权限处理失败组或人工核实结果不明的组。只有所有组均已提交或丢弃，医生才可处理下游退回组。两类处置均保留签批原键。发送前再次查询原键，已完成则结算原回执，仍未找到时相同命令沿用原键，命令变化后使用新键。刷新与查询均不自动发送签批。
 
 - **TanStack Query** 是服务端状态的唯一客户端缓存；Command 成功后精确失效相关 Query，并结合聚焦刷新和短间隔轮询同步跨岗位状态。
 - **待签批变更与医生输入**：共享控制器按病例隔离串行编辑队列；本地输入绑定编辑时所读修订，只传导本队列成功写入产生的修订，后台刷新不能升级旧表单的写入条件。任何保存失败均保留输入并阻断自动重提、签批预演与执行，仅医生显式重试恢复；响应按输入序号清理，不能清除更新的本地值；病历还须等 Query 投影已经渲染保存回执所对应或更新的修订，才能移除该本地值。病历和无需用药跨页签保留 flush 回调，签批前排空连续编辑并补齐首次病历预填字段。开具表单等待服务端成功后才清空或关闭，列表行字段草稿复用比较与采纳交互。住院目录检索在草稿保存期间保持可编辑，只禁用候选加入；保存回执不得清空当前查询。组套禁忌及待核实行在显式重套时退出可签批载荷；住院逐条核实只追加当前项，保留此前已核实项及医生编辑，完整重套仍按当前住院与目标手术清理受限项；检验名称与价格恢复按缺失编号遍历目录分页。测试保留真实 QueryClient 与控制器，替身仅位于 HTTP 边界，取舍见[门诊共享单轨决策](../decisions/implemented/architecture/2026-12-10-outpatient-shared-single-track-editing.md)。

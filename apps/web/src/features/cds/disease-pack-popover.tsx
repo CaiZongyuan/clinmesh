@@ -2,7 +2,7 @@ import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-car
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { RadioGroup, RadioGroupItem } from '@clinmesh/ui/components/radio-group'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { ChevronDownIcon, StethoscopeIcon } from 'lucide-react'
@@ -13,6 +13,7 @@ import { PatientPackManagement } from './patient-pack-management.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
+const PackChoices = lazyWorkspace(() => import('./pack-choices.tsx'))
 type Phase = 'active' | 'disabled' | 'exited' | 'inactive' | 'inapplicable' | 'recognition' | 'suggested'
 type PopoverPlacement = { left: number; maxHeight: number; top: number; width: number }
 
@@ -20,7 +21,7 @@ function packPhase(entry: DiseasePackRuntimeEntry): Phase {
   if (entry.exited === true || entry.activationReason === 'pack-exited') return 'exited'
   if (entry.manualOverride === 'disabled') return 'disabled'
   if (entry.activationStatus === 'inapplicable') return 'inapplicable'
-  if (entry.bindingStatus === 'suggested' && entry.matchedTriggerIds.length > 0) return 'suggested'
+  if (entry.bindingStatus === 'suggested' && (entry.bindingSource === 'trigger-suggestion' || entry.matchedTriggerIds.length > 0)) return 'suggested'
   if (entry.activationStatus === 'active') return entry.packType === 'recognition' ? 'recognition' : 'active'
   return 'inactive'
 }
@@ -297,6 +298,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
             <strong className="text-sm">{entry.titleZh}</strong>
             <div className="flex shrink-0 items-center gap-1">
               {entry.manualOverride === 'enabled' ? <Badge variant="secondary">{t('手动', 'Manual')}</Badge> : null}
+              {entry.bindingStatus === 'adopted' && entry.manualOverride === null ? <Badge variant="secondary">{t('自动采用', 'Automatic')}</Badge> : null}
               <Badge variant={phase === 'inapplicable' ? 'warning' : phase === 'active' ? 'success' : 'outline'}>
                 {{ suggested: t('建议采用', 'Suggested'), active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
               </Badge>
@@ -304,7 +306,8 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
           </div>
           {phase === 'exited' ? <p>{entry.exitReasonZh ?? t('排查已完成。', 'Screening completed.')}</p> : null}
           {phase === 'disabled' ? <p className="text-muted-foreground">{t('已关闭，本次就诊不再提示。', 'Closed; no more prompts for this visit.')}</p> : null}
-          {(phase === 'disabled' || (live && entry.manualOverride === 'enabled')) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
+          {entry.reviewReason ? <p role="status">{entry.reviewReason === 'hospital-revoked' ? t('医院已撤销入组来源，请复查。', 'Hospital enrollment was revoked. Review required.') : t('专病管理依据已变化，请复查。', 'The basis for care has changed. Review required.')}</p> : null}
+          {(phase === 'disabled' || live) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
           {(live || phase === 'suggested') && entry.matchedTriggers.length > 0 ? <>
             <span className="text-muted-foreground">{phase === 'suggested' ? t('建议依据', 'Basis') : t('为什么启用', 'Why enabled')}</span>
             <ul className="list-disc pl-4">{entry.matchedTriggers.map(trigger => <li key={trigger.id}>{conditionText(trigger)}</li>)}</ul>
@@ -353,11 +356,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
       </div>}
       {!canWrite || candidates.length === 0 ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
         <legend className="text-muted-foreground">{t('手动启用（条件没命中、但你判断需要时）', 'Enable manually')}</legend>
-        <RadioGroup className="flex flex-col gap-1.5" name="disease-pack-add" onValueChange={value => setAddPick(value)} value={addPick ?? ''}>
-          {candidates.map(([entry]) => <label className="flex items-center gap-1.5" key={entry.packId}>
-            <RadioGroupItem aria-label={entry.titleZh} value={entry.packId} />{entry.titleZh}
-          </label>)}
-        </RadioGroup>
+        <PackChoices entries={candidates.map(([entry]) => entry)} onChange={setAddPick} value={addPick ?? ''} />
         <Textarea aria-label={t('启用说明（选填）', 'Enable note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setAddNote(event.currentTarget.value)}
           placeholder={t('启用说明（选填，记入审计）', 'Enable note (optional, audited)')} value={addNote} />
         <div className="flex justify-end gap-1.5">

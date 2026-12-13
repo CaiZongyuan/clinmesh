@@ -181,7 +181,18 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     return { fixture, modelCalls, prepared }
   }
 
-  async function startOutpatientVisitForDoctor(fixture: PciPaymentDrgFixture, chiefComplaint = '胸闷待查') {
+  async function adoptSuggestion(fixture: PciPaymentDrgFixture, path: string, packId: string, role: 'doctor' | 'inpatient-doctor' = 'inpatient-doctor') {
+    const bundle = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    const suggested = bundle.packs.find(pack => pack.packId === packId)!
+    expect(suggested).toMatchObject({ bindingStatus: 'suggested', currentStageId: null, allowedTools: [], activationStatus: 'inactive' })
+    const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, `${path}/disease-packs/${packId}/toggle`, {
+      expectedVersion: suggested.manualOverrideVersion, overrideMode: 'enabled', note: '合成责任医生确认',
+    }))
+    expect(adopted.data.bindingStatus).toBe('adopted')
+    return adopted.data.manualOverrideVersion
+  }
+
+  async function startOutpatientVisitForDoctor(fixture: PciPaymentDrgFixture, chiefComplaint = '合成常规复诊') {
     const patient = (await parsePciResponse(
       createPatientResponseSchema,
       await fixture.request('registrar', '/api/his/v1/patients', {
@@ -315,6 +326,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
     const driver = fixture.runtime.database.driver
     const originalKey = randomUUID()
+    driver.prepare("DELETE FROM patient_pack_binding WHERE subject_id=? AND source_kind='trigger-suggestion'").run(id)
     const { actor } = await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: await fixture.login(role) }))
     driver.exec("DELETE FROM runtime_metadata WHERE key='clinical-evidence.subject-conversion.v1'")
     if (!driver.prepare("SELECT 1 FROM sqlite_schema WHERE name='disease_pack_exit_state'").get()) {
@@ -383,16 +395,17 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     })
     const togglePath = `${path}/disease-packs/coronary-cad/toggle`
     const key = randomUUID()
-    const body = { expectedVersion: 0, overrideMode: 'enabled' }
+    const before = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    const body = { expectedVersion: before.packs.find(pack => pack.packId === 'coronary-cad')!.manualOverrideVersion, overrideMode: 'enabled' }
     const committed = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, body, key))
-    expect(committed.data.manualOverrideVersion).toBe(1)
+    expect(committed.data.manualOverrideVersion).toBe(body.expectedVersion + 1)
     expect(committed.data).not.toHaveProperty('followUpLdlSummary')
     const legacySummary = {
       atGoal: true, baselineFactId, baselineLdlMmolL: 3.6, baselineMeasuredAt,
       comparisonTextZh: 'LDL-C 从 3.6 降至 1.25 mmol/L', deltaMmolL: -2.35,
       latestFactId, latestLdlMmolL: 1.25, latestMeasuredAt, targetLdlMmolL: 1.4,
     }
-    const { bindingStatus: _status, ...legacyData } = committed.data
+    const { bindingStatus: _status, bindingSource: _source, ...legacyData } = committed.data
     const subjectId = 'caseId' in subject ? subject.caseId : subject.admissionId
     const legacyReceipt = {
       ...committed, data: legacyData,
@@ -406,9 +419,9 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     `)
     expect(updateReceipt.run(persisted, currentEpoch(fixture), key).changes).toBe(1)
     const changed = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, {
-      expectedVersion: 1, overrideMode: 'disabled',
+      expectedVersion: committed.data.manualOverrideVersion, overrideMode: 'disabled',
     }))
-    expect(changed.data.manualOverrideVersion).toBe(2)
+    expect(changed.data.manualOverrideVersion).toBe(body.expectedVersion + 2)
     await fixture.restart()
 
     const replay = await fixture.request(role, togglePath, body, key)
@@ -416,7 +429,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(diseasePackToggleResponseSchema.parse(await replay.json())).toEqual(legacyReceipt)
     const current = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(current.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({
-      manualOverride: 'disabled', manualOverrideVersion: 2,
+      manualOverride: 'disabled', manualOverrideVersion: body.expectedVersion + 2,
     })
     const stored = fixture.runtime.database.driver.prepare(`
       SELECT response_json FROM command_receipt WHERE workspace_id = 'workspace-demo' AND epoch = ? AND idempotency_key = ?
@@ -552,7 +565,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const { fixture } = await setupRuntimeWithSyntheticPack()
     const stay = await fixture.preparePciAdmission([])
 
-    // Initially preparePciAdmission has CAD/I25 diagnosis? Check baseline activation
+    const adoptedRevision = await adoptSuggestion(fixture, stay.path, 'synthetic-test-syndrome')
     const initial = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     const synInitial = initial.packs.find(p => p.packId === 'synthetic-test-syndrome')!
     expect(synInitial.activationStatus).toBe('active')
@@ -594,7 +607,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const disabledRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 0, note: '临床人工关闭核对', overrideMode: 'disabled' },
+      { expectedVersion: adoptedRevision, note: '临床人工关闭核对', overrideMode: 'disabled' },
       toggleKey,
     )
     expect(disabledRes.status).toBe(200)
@@ -602,7 +615,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(disabledParsed.data.activationStatus).toBe('inactive')
     expect(disabledParsed.data.manualOverride).toBe('disabled')
     expect(disabledParsed.data.manualOverrideNote).toBe('临床人工关闭核对')
-    expect(disabledParsed.data.manualOverrideVersion).toBe(1)
+    expect(disabledParsed.data.manualOverrideVersion).toBe(adoptedRevision + 1)
 
     const bundleWhileDisabled = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(bundleWhileDisabled.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideNote).toBe('临床人工关闭核对')
@@ -630,17 +643,16 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const replayRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 0, note: '临床人工关闭核对', overrideMode: 'disabled' },
+      { expectedVersion: adoptedRevision, note: '临床人工关闭核对', overrideMode: 'disabled' },
       toggleKey,
     )
     expect(replayRes.status).toBe(200)
-    expect(diseasePackToggleResponseSchema.parse(await replayRes.json()).data.manualOverrideVersion).toBe(1)
+    expect(diseasePackToggleResponseSchema.parse(await replayRes.json()).data.manualOverrideVersion).toBe(adoptedRevision + 1)
 
-    // Enable again without note -> version increments to 2, manualOverrideNote omitted, and records stage transition audit
     const enabledRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 1, overrideMode: 'enabled' },
+      { expectedVersion: adoptedRevision + 1, overrideMode: 'enabled' },
     )
     expect(enabledRes.status).toBe(200)
     const enabledParsed = diseasePackToggleResponseSchema.parse(await enabledRes.json())
@@ -660,19 +672,19 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const afterRestart = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverride).toBe('enabled')
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideNote).toBeUndefined()
-    expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideVersion).toBe(2)
+    expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideVersion).toBe(adoptedRevision + 2)
 
     // Restore auto clears manual choice, keeps the lock and advances its revision.
     const autoRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 2, overrideMode: 'auto' },
+      { expectedVersion: adoptedRevision + 2, overrideMode: 'auto' },
     )
     expect(autoRes.status).toBe(200)
     const autoParsed = diseasePackToggleResponseSchema.parse(await autoRes.json())
     expect(autoParsed.data.manualOverride).toBeNull()
     expect(autoParsed.data.manualOverrideNote).toBeUndefined()
-    expect(autoParsed.data.manualOverrideVersion).toBe(3)
+    expect(autoParsed.data.manualOverrideVersion).toBe(adoptedRevision + 3)
     expect(autoParsed.data.bindingStatus).toBe('suggested')
     expect(autoParsed.data.activationStatus).toBe('inactive')
     expect(autoParsed.data.activationReason).toBe('trigger-matched')
@@ -687,6 +699,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
   it('enforces PCI pre-op creatinine red-line refusal, pre-LLM automatic block, suspicious rejection, smoking annotation & task-scoped filtering', async () => {
     const { fixture, modelCalls } = await setupRuntimeWithSyntheticPack({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptSuggestion(fixture, stay.path, 'synthetic-test-syndrome')
 
     // 1. Missing creatinine -> readiness returns missing-critical with 0 model calls
     const initialReadiness = await fixture.read(
@@ -889,6 +902,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       { [`Encounter/${visit.encounterId}`]: visit.detail.encounter.versionId },
     )
     expect(dxConfirm.status).toBe(200)
+    const adoptedRevision = await adoptSuggestion(fixture, `/api/his/v1/outpatient/cases/${visit.caseId}`, 'synthetic-test-syndrome', 'doctor')
 
     // 1. Disallowed tool rejected with 403 DSAP_TOOL_POLICY_DENIED + AuditEvent persisted
     const deniedTool = await fixture.request(
@@ -975,11 +989,11 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect((forbiddenErr as DiseasePackRuntimeError).code).toBe('DSAP_TOOL_POLICY_DENIED')
 
     // Disable coronary-cad for this check so ONLY synthetic-test-syndrome is active; calling WITHOUT packId for a tool outside its allowedTools still throws 403 DSAP_TOOL_POLICY_DENIED
-    await fixture.request(
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
-      { expectedVersion: 0, overrideMode: 'disabled' },
-    )
+      { expectedVersion: readBundle.packs.find(pack => pack.packId === 'coronary-cad')!.manualOverrideVersion, overrideMode: 'disabled' },
+    ))
     let unlistedErr: unknown
     try {
       fixture.runtime.workflow.diseasePacks.enforceActivePacksToolPolicy({
@@ -998,7 +1012,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const toggleOff = await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 0, overrideMode: 'disabled' },
+      { expectedVersion: adoptedRevision, overrideMode: 'disabled' },
     )
     expect(toggleOff.status).toBe(200)
     const inactiveAuth = await fixture.request(
@@ -1074,8 +1088,8 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     }
     const draftPack = validateAndParseDiseasePack(unsignedDraft)
     const { fixture, modelCalls } = await setupRuntimeWithSyntheticPack({ skipSyntheticPack: true, withGuidelineCorpus: true })
-    // Verify active disk coronary-cad blocks readiness immediately with 0 LLM calls
     const stay = await fixture.preparePciAdmission([])
+    await adoptSuggestion(fixture, stay.path, 'coronary-cad')
     await fixture.runtime.dispatchPending()
     expect(modelCalls).toHaveLength(0)
     const readinessBlocked = await fixture.read(
@@ -1088,7 +1102,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
 
     const autoPacks = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(autoPacks.packs.find(p => p.packId === 'coronary-cad')).toMatchObject({
-      activationReason: 'trigger-matched',
+      activationReason: 'manual-enabled',
       activationStatus: 'active',
     })
 
