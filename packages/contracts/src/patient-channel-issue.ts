@@ -7,5 +7,5 @@ export const issueEntryRequestSchema = z.strictObject({ input: issueEntryInputSc
 export const issueEntryDataSchema = z.strictObject({ sessionId: z.uuid(), expiresAt: z.iso.datetime() })
 export const issueEntryResponseSchema = commandResponseSchema(issueEntryDataSchema).extend({
   entryToken: z.string().optional(),
-  entryPath: z.string().regex(/^\/p\/(?:results|followup)#[A-Za-z0-9_-]{43}$/).optional(),
+  entryPath: z.string().regex(/^\/p\/(?:results|previsit|followup)#[A-Za-z0-9_-]{43}$/).optional(),
 })

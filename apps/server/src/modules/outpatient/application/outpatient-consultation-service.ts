@@ -1355,6 +1355,7 @@ export class OutpatientConsultationService {
       sourceReference: `Encounter/${input.encounterId}`,
       assignedAt: now,
     })
+    this.#context.bindPrevisit(context, input.caseId, now)
     this.#context.cases.markRegistrationInProgress(context, input.caseId)
     return {
       effects: [updatedEncounter, updatedTask].map(resource => ({

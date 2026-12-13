@@ -38,10 +38,13 @@ objects:
         label: 合成病例现场开诊共享物化内核
       - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
         label: 门诊挂号与直入接诊服务
+      - path: apps/server/src/modules/outpatient/application/previsit.ts
+        label: 单项挂号诊前采集与红旗处置
       - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
         label: 耐用门诊号发行器
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
+      - apps/server/tests/previsit-intake.test.ts
       - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
       - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 

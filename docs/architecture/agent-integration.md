@@ -107,6 +107,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 `clinmesh identity patient-channel entry issue` 只允许经授权的人类职工执行。`identity.patient-channel.entry.issue` 不可授予任何 Agent Grant（包括 sandbox evaluation），也不投影为助手工具。一次性令牌只在首次成功响应中返回，幂等重放与持久回执都不能恢复明文，详见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
+`outpatient.previsit.read`（`clinmesh doctor case previsit get --case-id <case-id>`）是仅限 `outpatient-doctor` 岗位的只读查询，允许人类门诊医生、受委托的内置临床助手及获授权智能体在接诊后按照当前病例照护权限读取已绑定的诊前小结、填写人、逐轮原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`，越权读取返回权限拒绝。诊前登记的本院自报事实在医生采信或采纳草稿前保持待采信状态，不得直接进入评分或红线规则，详见[诊前补充病史](outpatient-workflows.md#诊前补充病史)。
+
 `apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 
 ### HIS Operation Catalog

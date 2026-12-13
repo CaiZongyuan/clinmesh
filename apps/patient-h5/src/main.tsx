@@ -1,10 +1,11 @@
-import { render } from 'preact'
 import { createFollowupController } from './followup-app.tsx'
+import { createPrevisitController } from './previsit-app.tsx'
 import { createResultsController } from './results-app.tsx'
 import './style.css'
 
 const main = document.querySelector('main')!
 const resultsController = createResultsController(main)
+const previsitController = createPrevisitController(main)
 const followupController = createFollowupController(main)
 
 type RouteKind = 'results' | 'followup' | 'previsit'
@@ -17,17 +18,9 @@ function resolveRouteKind(pathname: string): RouteKind {
 
 let activeKind: RouteKind | undefined
 
-function mountPrevisitPlaceholder() {
-  if (location.hash) history.replaceState(null, '', location.pathname)
-  render(<>
-    <h1>诊前预问诊</h1>
-    <section><p role="status">请通过医院诊前入口打开预问诊页面。</p></section>
-  </>, main)
-  main.hidden = false
-}
-
 function activeController() {
   if (activeKind === 'followup') return followupController
+  if (activeKind === 'previsit') return previsitController
   if (activeKind === 'results') return resultsController
   return undefined
 }
@@ -41,7 +34,7 @@ function navigate() {
   if (nextKind === 'followup') {
     followupController.mount(navigate)
   } else if (nextKind === 'previsit') {
-    mountPrevisitPlaceholder()
+    previsitController.mount(navigate)
   } else {
     resultsController.mount(navigate)
   }

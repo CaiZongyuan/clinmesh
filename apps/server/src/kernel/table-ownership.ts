@@ -210,6 +210,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_guideline_advice: { owner: 'cds' },
 
   // L2: outpatient (registration, triage, consultation, structured clinical docs, recommendations, outpatient diagnosis)
+  previsit_intake_session: { owner: 'outpatient' },
   clinical_document_draft: { owner: 'outpatient' },
   clinical_document_quality: { owner: 'outpatient' },
   clinical_document_quality_review: { owner: 'outpatient' },

@@ -77,7 +77,6 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
       adminCookie: admin.cookie,
       adminPractitionerRoleId: admin.actor.practitionerRoleId!,
       departmentId: doctor.actor.organizationId!,
-      origin,
     })
     const nurseHeaders = {
       cookie: nurse.cookie,

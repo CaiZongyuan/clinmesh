@@ -18,6 +18,14 @@ button:disabled { opacity: .65; cursor: default; }
 button.secondary { background: #e3efed; color: #17363c; border: 1px solid #8ca8a5; }
 button.danger { background: #b42318; color: white; }
 :focus-visible { outline: 3px solid #005bc4; outline-offset: 4px; }
+.intake button { margin-top: .8rem; }
+.intake .secondary { background: #e8f3f1; color: #075b54; }
+.intake fieldset { margin: 1.2rem 0; padding: 0; border: none; }
+.intake legend { font-weight: bold; }
+.intake fieldset label { display: flex; align-items: center; gap: .8rem; margin: 0; min-height: 48px; }
+.intake input[type=checkbox] { width: 1.4rem; height: 1.4rem; min-height: 0; margin: 0; accent-color: #05675f; }
+.intake [role=alert] { color: #932919; font-weight: bold; }
+.intake button:disabled { opacity: .6; }
 article button, form button[type="submit"] { margin-top: 1rem; }
 .top-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .5rem; }
 .top-bar h1 { margin: .4rem 0; }
