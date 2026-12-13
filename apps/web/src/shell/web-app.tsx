@@ -181,10 +181,14 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     document.documentElement.lang = preferences.locale
   }, [preferences.locale])
 
-  const isCurrentSettings = isSettingsSection(activeSection)
+  const previousSectionRef = useRef(activeSection)
   useEffect(() => {
-    if (!isCurrentSettings) setHighlightAnchor(null)
-  }, [isCurrentSettings])
+    if (previousSectionRef.current === activeSection) return
+    previousSectionRef.current = activeSection
+    if (activeSection !== 'settingsGeneral') setHighlightAnchor(null)
+    if (roleChange.isError) roleChange.reset()
+    if (signOutRequest.isError) signOutRequest.reset()
+  }, [activeSection, roleChange, signOutRequest])
 
   const handleJump = useCallback((path: string, anchor?: string) => {
     setHighlightAnchor(anchor ?? null)

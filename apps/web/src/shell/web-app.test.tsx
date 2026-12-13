@@ -614,6 +614,109 @@ describe('Web application shell', () => {
     expect(screen.getByText('显示移动端设置导航。')).toBeTruthy()
   })
 
+  it('closes the mobile settings navigation drawer after switching settings pages and leaves the target page interactive', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => (
+      createMediaQueryList(query, query === '(max-width: 767px)')
+    )))
+    const initialFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async input => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/model-usage/overview') return Response.json(usageOverview)
+      if (path === '/api/model-usage/requests') return Response.json({ items: [], total: 0 })
+      return initialFetch(input)
+    })
+    const user = userEvent.setup()
+    await renderWebApp({ history: createMemoryHistory({ initialEntries: ['/settings/model-usage'] }) })
+    await screen.findByRole('heading', { name: '模型用量', level: 1 })
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const drawer = await screen.findByRole('dialog', { name: '设置导航' })
+
+    await user.click(within(drawer).getByRole('link', { name: '通用' }))
+
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+    const largerButton = await screen.findByRole('button', { name: '较大' })
+    await user.click(largerButton)
+    expect(largerButton.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('resets shell overlays, menus, drawers, and sidebar search state on route changes', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => (
+      createMediaQueryList(query, query === '(max-width: 767px)')
+    )))
+    const user = userEvent.setup()
+    const history = createMemoryHistory({ initialEntries: ['/registration'] })
+    await renderWebApp({ history })
+
+    // 1. User / role menu closes when route changes (both cross-space and within settings)
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    await user.keyboard('{Control>},{/Control}')
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    await act(async () => {
+      history.push('/settings/shortcuts')
+    })
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    // 2. Mobile space navigation drawer closes when route changes via history
+    await user.click(screen.getByRole('button', { name: '打开应用空间导航' }))
+    expect(await screen.findByRole('dialog', { name: '应用空间导航' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings')
+    })
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '应用空间导航' })).toBeNull()
+
+    // 3. Global command palette closes when route changes (and opening it from the mobile settings sidebar closes that drawer)
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByRole('dialog', { name: '全局命令面板' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings/shortcuts')
+    })
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '全局命令面板' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const settingsDrawerForCmd = await screen.findByRole('dialog', { name: '设置导航' })
+    await user.click(within(settingsDrawerForCmd).getByRole('button', { name: /命令面板/ }))
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+    expect(await screen.findByRole('dialog', { name: '全局命令面板' })).toBeTruthy()
+    await act(async () => {
+      history.push('/settings')
+    })
+    await screen.findByRole('heading', { name: '通用', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '全局命令面板' })).toBeNull()
+
+    // 4. Settings sidebar search query and listbox clear after navigating to another settings page,
+    //    and clicking the currently active settings link also closes the mobile drawer
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const drawer = await screen.findByRole('dialog', { name: '设置导航' })
+    const searchInput = within(drawer).getByRole('textbox', { name: '搜索设置项' })
+    await user.type(searchInput, '字号')
+    expect(within(drawer).getByRole('listbox', { name: '设置搜索结果' })).toBeTruthy()
+    await user.click(within(drawer).getByRole('link', { name: '快捷键' }))
+    await screen.findByRole('heading', { name: '快捷键', level: 1 })
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+
+    // Reopen drawer, confirm search input was cleared, and verify clicking active link closes drawer
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置导航' }))
+    const reopenedDrawer = await screen.findByRole('dialog', { name: '设置导航' })
+    expect((within(reopenedDrawer).getByRole('textbox', { name: '搜索设置项' }) as HTMLInputElement).value).toBe('')
+    expect(within(reopenedDrawer).queryByRole('listbox', { name: '设置搜索结果' })).toBeNull()
+    await user.click(within(reopenedDrawer).getByRole('link', { name: '快捷键' }))
+    expect(screen.queryByRole('dialog', { name: '设置导航' })).toBeNull()
+  })
+
   it('switches the complete shell to English and restores that preference', async () => {
     const user = userEvent.setup()
     const rendered = await renderWebApp()
