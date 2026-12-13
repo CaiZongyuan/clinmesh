@@ -9,6 +9,7 @@ import type { AccessJudgmentPort, CareTeamServicePort } from '../../identity/por
 import type { ClinicalEvidenceFactLedgerPort, InpatientSubjectResolverPort, OutpatientSubjectResolverPort } from '../ports.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import { PatientPackBindingRepository } from '../infra/patient-pack-binding-repository.ts'
+import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 
 export interface PatientPackBindingServiceOptions {
   planImpact(): PackBindingPlanImpactPort | undefined
@@ -18,6 +19,7 @@ export interface PatientPackBindingServiceOptions {
   fhir: FhirRepository
   diseasePacks: {
     enabledForVisit(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string): string | undefined
+    reviewStage(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string }, binding: SubjectPackBinding, ledger: ClinicalFactLedger): void
   }
   factLedger: ClinicalEvidenceFactLedgerPort
   now(context: ActorContext): string
@@ -96,6 +98,13 @@ export class PatientPackBindingService {
   declarationFor(row: SubjectPackBinding) {
     const declaration = this.options.declarations().getDeclaration(row.packId, row.packVersion)
     if (!declaration) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '锁定版本不可用', 404)
+    for (const evidence of row.evidence) {
+      const hashes = 'contentHash' in evidence ? [evidence.contentHash] : evidence.kind === 'trigger-suggestion'
+        ? [evidence.candidate.contentHash] : evidence.kind === 'clinician-confirm' ? evidence.suggestions?.map(item => item.candidate.contentHash) : []
+      if (hashes?.some(hash => hash !== declaration.contentHash)) {
+        throw new DiseasePackRuntimeError('PACK_BINDING_EVIDENCE_INVALID', '采用依据与锁定制品不匹配', 422)
+      }
+    }
     for (const choice of Object.values(row.decisionChoices)) {
       if (!declaration[choice.section].some(entry => entry.id === choice.declarationId)) {
         throw new DiseasePackRuntimeError('PACK_BINDING_EVIDENCE_INVALID', '选择未引用锁定包声明', 422)
@@ -111,6 +120,11 @@ export class PatientPackBindingService {
       expectedVersions: {}, dataSchema: subjectPackWriteResponseSchema.shape.data,
     }, () => {
       const binding = this.applySubject(context, input, action === 'adopt' ? 'adopted' : 'disabled')
+      if (action === 'adopt' && (input.subjectKind === 'outpatient' || input.subjectKind === 'inpatient')) {
+        const visit = { kind: input.subjectKind, id: input.subjectId, patientId: input.patientId }
+        const ledger = this.options.factLedger.buildInternalLedger(context, visit, { asOf: binding.updatedAt })
+        this.options.diseasePacks.reviewStage(context, visit, binding, ledger)
+      }
       return { data: { binding }, effects: [{ kind: input.expectedRevision === 0 ? 'created' as const : 'updated' as const, reference: `PatientPackBinding/${binding.bindingId}`, versionId: String(binding.revision) }] }
     })
   }
@@ -141,11 +155,14 @@ export class PatientPackBindingService {
         ? this.options.diseasePacks.enabledForVisit(context, { kind: subjectKind, id: subjectId }, packId)
       : organizationId && this.options.organizationPacks(context, organizationId).find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version)
     if (version !== packVersion) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '不是当前启用或本主体锁定的版本', 404)
+    const suggestions = prior?.evidence.flatMap(entry => entry.kind === 'trigger-suggestion' ? [entry]
+      : entry.kind === 'clinician-confirm' ? entry.suggestions ?? [] : [])
     const now = new Date(this.options.now(context)).toISOString()
     const row = subjectPackBindingSchema.parse({
       bindingKind: 'subject', bindingId: prior?.bindingId ?? uuidv7(), subjectId, subjectKind, patientId, packId, packVersion, status,
       revision: expectedRevision + 1, decisionChoices: status === 'adopted' ? options.choices ?? prior?.decisionChoices ?? {} : {}, sourceKind: 'clinician-confirm',
-      evidence: [{ kind: 'clinician-confirm', practitionerRoleId: context.practitionerRoleId, reason: input.reason, note: options.note }],
+      evidence: [{ kind: 'clinician-confirm', practitionerRoleId: context.practitionerRoleId, reason: input.reason, note: options.note,
+        ...(suggestions?.length && { suggestions }) }],
       createdByActorId: prior?.createdByActorId ?? context.actorId, updatedByActorId: context.actorId, createdAt: prior?.createdAt ?? now, updatedAt: now,
     })
     this.declarationFor(row)

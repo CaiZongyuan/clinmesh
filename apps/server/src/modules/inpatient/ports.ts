@@ -312,7 +312,7 @@ export interface InpatientPort {
         readonly ordinal: number
       }>
     },
-  ): void
+  ): CommandEffect[]
   confirmDiagnosis(
     context: ActorContext,
     raw: unknown,

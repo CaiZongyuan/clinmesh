@@ -63,7 +63,7 @@ async function open(existingRoot?: string, options: { includeBuiltinDraftDisease
   return { root, runtime, admin, login, mutate, declarations, catalog, clinical }
 }
 
-async function startCase(w: Awaited<ReturnType<typeof open>>) {
+async function startCase(w: Awaited<ReturnType<typeof open>>, chiefComplaint = '胸痛') {
   const post = async (email: string, path: string, input: unknown, expectedVersions?: Record<string, string>) => {
     const session = await w.login(email)
     const response = await w.runtime.app.request(path, { method: 'POST', headers: { cookie: session.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': session.actor.practitionerRoleId! }, body: JSON.stringify({ input, expectedVersions }) })
@@ -79,7 +79,7 @@ async function startCase(w: Awaited<ReturnType<typeof open>>) {
     visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id,
   }, { [`Patient/${patient.id}`]: patient.versionId })).data
   const triaged = triageResponseSchema.parse(await post('triage@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
-    acuityCode: 'level-2', chiefComplaint: '胸痛', pulseBpm: 72, temperatureC: 36.5, respirationBpm: 18,
+    acuityCode: 'level-2', chiefComplaint, pulseBpm: 72, temperatureC: 36.5, respirationBpm: 18,
     bloodPressure: { systolicMmHg: 120, diastolicMmHg: 80 }, oxygenSaturationPct: 98,
   }, { [`Encounter/${registered.encounterId}`]: '1', [`Task/${registered.queueTaskId}`]: '1' })).data
   startVisitResponseSchema.parse(await post('doctor@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, { [`Encounter/${registered.encounterId}`]: triaged.encounterVersion, [`Task/${triaged.doctorTaskId}`]: '1' }))
@@ -187,15 +187,15 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   let notifications = 0
   const unsubscribe = packs.registry.subscribeToChanges(() => { notifications += 1 })
   await enable('1.0.0', 0)
-  const pinned = await startCase(w)
+  const pinned = await startCase(w, '常规复诊')
   const doctorEmail = 'doctor@demo.clinmesh.local'
   const base = (patientId: string) => `/api/his/v1/patients/${patientId}/disease-pack-bindings`
-  const write = async (visit: Pick<typeof subject, 'caseId' | 'patientId'>, packVersion: string, action: 'adopt' | 'disable') => {
+  const write = async (visit: Pick<typeof subject, 'caseId' | 'patientId'>, packVersion: string, action: 'adopt' | 'disable', expectedRevision = 0) => {
     const result = await pinned.post(doctorEmail, `${base(visit.patientId)}/${action}`, {
-      subjectKind: 'outpatient', subjectId: visit.caseId, packId: old.manifest.id, packVersion, expectedRevision: 0, reason: '合成版本锁定',
+      subjectKind: 'outpatient', subjectId: visit.caseId, packId: old.manifest.id, packVersion, expectedRevision, reason: '合成版本锁定',
     })
     const { binding } = subjectPackWriteResponseSchema.parse(result).data
-    expect(binding).toMatchObject({ subjectId: visit.caseId, patientId: visit.patientId, packVersion, revision: 1, status: action === 'adopt' ? 'adopted' : 'disabled' })
+    expect(binding).toMatchObject({ subjectId: visit.caseId, patientId: visit.patientId, packVersion, revision: expectedRevision + 1, status: action === 'adopt' ? 'adopted' : 'disabled' })
     return binding
   }
   const get = async (suffix: string) => {
@@ -207,7 +207,9 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
     packId: old.manifest.id, responsibility: { kind: 'outpatient', id: pinned.caseId }, expectedRevision: 0,
     reason: '合成长期入组', evidence: [{ kind: 'clinician-assessment', note: '核对长期管理依据' }],
   })).data.binding
-  const first = await write(pinned, '1.0.0', 'adopt')
+  const pending = subjectPackReadResponseSchema.parse(await get(`/subjects/outpatient/${pinned.caseId}`)).items
+  expect(pending).toMatchObject([{ packId: old.manifest.id, status: 'suggested', revision: 1 }])
+  const first = await write(pinned, '1.0.0', 'adopt', pending[0]!.revision)
   const selected = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
   const entered = signal()
   const release = signal()
@@ -369,7 +371,7 @@ it.each(['validity', 'exam-threshold', 'red-line'] as const)('目标版本与医
 
 it('真实临床查询按主体科室读取运行时、组套和指南，不受全院或操作者其他页面范围覆盖', async () => {
   const w = await open()
-  const subject = await startCase(w)
+  const subject = await startCase(w, '常规复诊')
   const departmentCode = w.catalog.getEpochBoundPack(w.admin.actor.workspaceId, w.admin.actor.epoch)!.organization.departments.find(item => item.id === subject.departmentId)!.code
   const scope = { kind: 'department', departmentCode }
   const get = async (path: string) => {

@@ -16,7 +16,6 @@ import {
 } from "@ui-sdk/react/command"
 import { SearchIcon } from "lucide-react"
 
-import { Dialog, DialogContent, DialogTitle } from "#components/dialog"
 import { omitUndefined, type RelaxOptional } from "#lib/ui-props"
 import { cn } from "#lib/utils"
 
@@ -164,34 +163,10 @@ function CommandShortcut({
   )
 }
 
-function CommandDialog({
-  open,
-  onOpenChange,
-  title,
-  children,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  title: string
-  children: React.ReactNode
-}) {
-  return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent
-        className="top-[14%] max-w-xl translate-y-0 overflow-hidden p-0"
-        data-cm="command-palette"
-        showCloseButton={false}
-      >
-        <DialogTitle className="sr-only">{title}</DialogTitle>
-        {children}
-      </DialogContent>
-    </Dialog>
-  )
-}
+export { CommandDialog } from "#components/command-dialog"
 
 export {
   Command,
-  CommandDialog,
   CommandEmpty,
   CommandGroup,
   CommandGroupLabel,

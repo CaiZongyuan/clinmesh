@@ -4,7 +4,7 @@ test.describe.configure({ timeout: 180_000 })
 
 test('套用含双抗的组套：药品行下出出血风险提示，不采纳必须填原因并留审计', async ({ page, dsapApp }) => {
   const { highRiskNstemi } = dsapApp.scenarios.cases
-  await openDsapScenario(page, dsapApp, highRiskNstemi)
+  await openDsapScenario(page, dsapApp, highRiskNstemi, [highRiskNstemi])
   await selectDsapPatient(page, highRiskNstemi)
   await page.getByRole('tab', { name: /^处方/ }).click()
 

@@ -31,6 +31,7 @@ import { guidelineAnchorFingerprintManifestSchema, resolveServerPackageAsset } f
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
+  adoptVisitPack,
   createPciPaymentDrgFixture,
   parsePciResponse,
   preparePciPaymentDrgFixture,
@@ -159,6 +160,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       cleanups.push(() => fixture.runtime.close())
       const capabilities = await fixture.read('admin', '/api/assembly/v1/capabilities', capabilityMatrixResponseSchema)
       const stay = await fixture.preparePciAdmission([])
+      await adoptVisitPack(fixture, stay.path, 'coronary-cad')
       const knowledge = await fixture.read(
         'inpatient-doctor',
         `${stay.path}/disease-packs/coronary-cad/knowledge`,
@@ -194,6 +196,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
     const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
     const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
     expect(bundle.cards.some(card => card.packId === 'coronary-cad')).toBe(true)
     expect(bundle.cards.some(card => card.source.claimId === claimId)).toBe(!tampered)
@@ -214,6 +217,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
     const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
     const knowledge = await fixture.read(
       'inpatient-doctor',
       `${stay.path}/disease-packs/coronary-cad/knowledge`,
@@ -618,6 +622,8 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
 
     const { fixture, writer } = await setupRuntime({ extraPacks: [brokenTopicAndClaimPack], withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
+    await adoptVisitPack(fixture, stay.path, 'anchor-iso-pack')
 
     // Record a prior historical CAD condition visible since 2026-05-15 so asOf=2026-06-15 has eligible diagnosis facts
     fixture.runtime.fhir.create({ epoch: currentEpoch(fixture), workspaceId: 'workspace-demo' }, {
@@ -831,6 +837,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       ),
     )
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${caseItem.caseId}`, 'synthetic-test-syndrome')
     // Role isolation: pharmacist cannot read outpatient knowledge
     const outPharmForbidden = await fixture.request(
       'pharmacist',
@@ -861,6 +868,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('resolves guideline population at query.asOf for historical knowledge reads and virtualNow for latest recheck', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     const scope = { epoch: scenario.epoch, workspaceId: scenario.workspaceId } as const
 
@@ -895,6 +903,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
   it('deduplicates guideline readReferences per request in KnowledgeSemanticService and honors in-memory proxy retractions on the next request', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })
     const stay = await fixture.preparePciAdmission([])
+    await adoptVisitPack(fixture, stay.path, 'synthetic-test-syndrome')
     const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
 
     const originalReadReferences = GuidelineCorpus.prototype.readReferences

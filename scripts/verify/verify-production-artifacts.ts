@@ -1,4 +1,5 @@
 import { verifyBuiltVoice } from './verify-voice-artifact.ts'
+import { acceptStaffEntry } from './accept-staff-entry.ts'
 import { verifyBuiltDiseasePackExam } from './verify-disease-pack-exam-artifact.ts'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -790,6 +791,7 @@ async function main(): Promise<void> {
     return
   }
 
+  acceptStaffEntry(join(DEFAULT_REPO_ROOT, 'apps/web/dist'))
   console.log(
     `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; isolated artifact exam: 8 scenarios, zero model calls; isolated live voice: FunASR + CosyVoice, cloud/browser closed).`,
   )

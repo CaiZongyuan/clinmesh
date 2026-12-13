@@ -17,7 +17,7 @@ import {
 import { PatientVitals } from '../outpatient/patient-summary.tsx'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
 
 afterEach(() => {
   cleanup()

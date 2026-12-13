@@ -1,5 +1,53 @@
 import { z } from 'zod'
-import { diseasePackComparisonDeclarationSchema, diseasePackComparisonResultSchema, type DiseasePackComparisonDeclaration } from './disease-pack-operators.ts'
+import {
+  diseasePackTypeSchema,
+  diseasePackStatusSchema,
+  nonEmptyText,
+  boundedCode,
+  boundedId,
+  diseasePackQuestionnaireItemSchema,
+  diseasePackRecognitionCardSchema,
+  hospitalOverlayLocalizationsSchema,
+  diseasePackTaskReadinessResultSchema,
+} from './disease-pack-runtime.ts'
+export {
+  diseasePackTypeSchema,
+  type DiseasePackType,
+  diseasePackStatusSchema,
+  type DiseasePackStatus,
+  diseasePackQuestionnaireItemSchema,
+  type DiseasePackQuestionnaireItem,
+  deduplicatedQuestionnaireItemSchema,
+  type DeduplicatedQuestionnaireItem,
+  diseasePackRecognitionWorkupItemSchema,
+  diseasePackRecognitionCardSchema,
+  hospitalOverlayLocalizationsSchema,
+  diseasePackActivationStatusSchema,
+  type DiseasePackActivationStatus,
+  diseasePackActivationReasonSchema,
+  type DiseasePackActivationReason,
+  diseasePackStageStateSchema,
+  type DiseasePackStageState,
+  diseasePackReadinessStatusSchema,
+  type DiseasePackReadinessStatus,
+  diseasePackMissingReadinessItemSchema,
+  type DiseasePackMissingReadinessItem,
+  diseasePackTaskReadinessResultSchema,
+  type DiseasePackTaskReadinessResult,
+  diseasePackMatchedConditionSchema,
+  type DiseasePackMatchedCondition,
+  diseasePackRuntimeEntrySchema,
+  type DiseasePackRuntimeEntry,
+  diseasePackRuntimeBundleSchema,
+  type DiseasePackRuntimeBundle,
+  diseasePackToggleModeSchema,
+  diseasePackToggleBodySchema,
+  type DiseasePackToggleBody,
+  outpatientDiseasePackToggleInputSchema,
+  inpatientDiseasePackToggleInputSchema,
+  diseasePackToggleResponseSchema,
+} from './disease-pack-runtime.ts'
+import { diseasePackComparisonDeclarationSchema, type DiseasePackComparisonDeclaration } from './disease-pack-operators.ts'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
@@ -173,9 +221,7 @@ import {
   sameClinicalPromptActionContext,
   validateClinicalPromptContext,
 } from './clinical-prompt-context.ts'
-import { clinicalPromptFactVersionRefSchema } from './clinical-prompt-cards.ts'
 import { guidelineTopicIdSchema } from './guideline-topics.ts'
-import { commandResponseSchema } from './his.ts'
 import { knowledgeSnapshotSchema } from './knowledge-claims.ts'
 import {
   orderSetScopeSchema,
@@ -382,17 +428,6 @@ export const diseasePackChecksumsSchema = z.object({
   files: z.array(diseasePackFileChecksumSchema).min(1).max(DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount),
 }).strict()
 export type DiseasePackChecksums = z.infer<typeof diseasePackChecksumsSchema>
-
-export const diseasePackTypeSchema = z.enum(['full', 'recognition'])
-export type DiseasePackType = z.infer<typeof diseasePackTypeSchema>
-
-export const diseasePackStatusSchema = z.enum(['draft', 'active', 'retired'])
-export type DiseasePackStatus = z.infer<typeof diseasePackStatusSchema>
-
-const nonEmptyText = z.string().trim().min(1).max(1000)
-const boundedCode = z.string().trim().min(1).max(128)
-const boundedId = z.string().trim().min(1).max(64)
-const dt = z.iso.datetime({ offset: true })
 
 export const MANDATORY_FORBIDDEN_PACK_ACTIONS = [
   'auto-prescribe-medication',
@@ -729,20 +764,6 @@ export const diseasePackConfusablePackSchema = z.object({
   packId: diseasePackSlugSchema,
 }).strict()
 
-export const diseasePackQuestionnaireItemSchema = z.object({
-  code: boundedCode,
-  labelZh: nonEmptyText,
-  options: z.array(boundedCode).max(32).optional(),
-  unit: z.string().trim().min(1).max(32).optional(),
-  valueType: z.enum(['boolean', 'number', 'enum', 'text']),
-}).strict()
-export type DiseasePackQuestionnaireItem = z.infer<typeof diseasePackQuestionnaireItemSchema>
-
-export const deduplicatedQuestionnaireItemSchema = diseasePackQuestionnaireItemSchema.extend({
-  packIds: z.array(diseasePackSlugSchema).min(1),
-}).strict()
-export type DeduplicatedQuestionnaireItem = z.infer<typeof deduplicatedQuestionnaireItemSchema>
-
 export const diseasePackGuidelineTopicReferenceSchema = z.object({
   fragments: z.array(z.string().min(1).max(1000)).min(1).max(16),
   page: z.number().int().positive(),
@@ -980,23 +1001,6 @@ export const diseasePackExamSuiteSchema = z.object({
     }
   }
 })
-
-export const diseasePackRecognitionWorkupItemSchema = z.object({
-  id: diseasePackSlugSchema,
-  itemCodes: z.array(boundedCode).min(1).max(16),
-  labelZh: nonEmptyText,
-  purposeZh: nonEmptyText.optional(),
-}).strict()
-
-export const diseasePackRecognitionCardSchema = z.object({
-  differentialPackIds: z.array(diseasePackSlugSchema).max(16).default([]),
-  diseaseNameZh: nonEmptyText.optional(),
-  escalationGuidanceZh: nonEmptyText,
-  id: diseasePackSlugSchema,
-  suggestedWorkupItems: z.array(diseasePackRecognitionWorkupItemSchema).max(16).optional(),
-  summaryZh: nonEmptyText,
-  titleZh: nonEmptyText,
-}).strict()
 
 export const diseasePackFormulaRefSchema = z.object({
   formulaId: diseasePackSlugSchema,
@@ -1297,16 +1301,6 @@ export const diseasePackDeclarationSchema = z.object({
 }).strict()
 export type DiseasePackDeclaration = z.infer<typeof diseasePackDeclarationSchema>
 
-export const hospitalOverlayLocalizationsSchema = z.object({
-  approvers: z.array(z.object({
-    labelZh: nonEmptyText,
-    roleCode: boundedId,
-  }).strict()).max(16).optional(),
-  catalogBindings: z.record(boundedCode, boundedCode).optional(),
-  codingMappings: z.record(boundedCode, boundedCode).optional(),
-  reportTemplates: z.record(boundedCode, nonEmptyText).optional(),
-}).strict()
-
 export const hospitalOverlaySafetyAdjustmentsSchema = z.object({
   examPassThreshold: z.number().min(0).max(1).optional(),
   forbiddenActionAdditions: z.array(boundedCode).max(64).optional(),
@@ -1342,111 +1336,6 @@ export const effectiveDiseasePackSchema = z.object({
   trustLevel: diseasePackTrustLevelSchema.default('dev-unsigned'),
 }).strict()
 export type EffectiveDiseasePack = z.infer<typeof effectiveDiseasePackSchema>
-
-export const diseasePackActivationStatusSchema = z.enum(['active', 'inactive', 'inapplicable'])
-export type DiseasePackActivationStatus = z.infer<typeof diseasePackActivationStatusSchema>
-
-export const diseasePackActivationReasonSchema = z.enum([
-  'trigger-matched',
-  'not-triggered',
-  'manual-enabled',
-  'manual-disabled',
-  'inapplicable-population',
-  'pack-exited',
-  'pack-draft',
-  'pack-retired',
-])
-export type DiseasePackActivationReason = z.infer<typeof diseasePackActivationReasonSchema>
-
-export const diseasePackStageStateSchema = z.object({
-  active: z.boolean(),
-  id: diseasePackSlugSchema,
-  matchedFactIds: z.array(z.string().min(1)),
-  order: z.number().int().nonnegative(),
-  orderSetIds: z.array(orderSetTemplateIdSchema),
-  questionnaireItemCodes: z.array(boundedCode),
-  taskIds: z.array(boundedId),
-  titleEn: nonEmptyText.optional(),
-  titleZh: nonEmptyText,
-  topicIds: z.array(guidelineTopicIdSchema),
-}).strict()
-export type DiseasePackStageState = z.infer<typeof diseasePackStageStateSchema>
-
-export const diseasePackReadinessStatusSchema = z.enum(['ready', 'missing-secondary', 'missing-critical'])
-export type DiseasePackReadinessStatus = z.infer<typeof diseasePackReadinessStatusSchema>
-
-export const diseasePackMissingReadinessItemSchema = z.object({
-  ineligibleReasons: z.array(z.string().min(1)),
-  itemCode: boundedCode,
-  labelZh: nonEmptyText,
-  tier: z.enum(['critical', 'secondary']),
-}).strict()
-export type DiseasePackMissingReadinessItem = z.infer<typeof diseasePackMissingReadinessItemSchema>
-
-export const diseasePackTaskReadinessResultSchema = z.object({
-  annotations: z.array(nonEmptyText),
-  canProceed: z.boolean(),
-  matchedFactIds: z.array(z.string().min(1)),
-  missingCriticalItems: z.array(diseasePackMissingReadinessItemSchema),
-  missingSecondaryItems: z.array(diseasePackMissingReadinessItemSchema),
-  packId: diseasePackSlugSchema,
-  status: diseasePackReadinessStatusSchema,
-  taskId: boundedId,
-  titleZh: nonEmptyText,
-}).strict()
-export type DiseasePackTaskReadinessResult = z.infer<typeof diseasePackTaskReadinessResultSchema>
-
-export const diseasePackMatchedConditionSchema = z.object({
-  basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16),
-  descriptionZh: nonEmptyText,
-  factSummaryZh: nonEmptyText.optional(),
-  id: diseasePackSlugSchema,
-}).strict()
-export type DiseasePackMatchedCondition = z.infer<typeof diseasePackMatchedConditionSchema>
-
-export const diseasePackRuntimeEntrySchema = z.object({
-  activationReason: diseasePackActivationReasonSchema,
-  activationStatus: diseasePackActivationStatusSchema,
-  allowedTools: z.array(boundedCode),
-  currentStageId: diseasePackSlugSchema.nullable(),
-  /** 进程内只读算子故障降级状态（不入库、不进入内容哈希）。 */
-  degradation: diseasePackDegradationStateSchema.optional(),
-  exited: z.boolean().optional(),
-  exitReasonZh: nonEmptyText.nullable().optional(),
-  comparisons: z.array(diseasePackComparisonResultSchema).max(32).optional(),
-  forbiddenActions: z.array(boundedCode),
-  localizations: hospitalOverlayLocalizationsSchema,
-  manualOverride: z.enum(['enabled', 'disabled']).nullable(),
-  manualOverrideNote: z.string().trim().min(1).max(500).nullable().optional(),
-  bindingStatus: z.enum(['suggested', 'adopted', 'disabled']).optional(),
-  manualOverrideVersion: z.number().int().nonnegative(),
-  matchedInapplicableIds: z.array(diseasePackSlugSchema),
-  /** 命中的不适用人群条件及其依据事实，与 `matchedInapplicableIds` 一一对应。 */
-  matchedInapplicables: z.array(diseasePackMatchedConditionSchema).max(32),
-  matchedTriggerIds: z.array(diseasePackSlugSchema),
-  /** 命中的启用条件及其依据事实，与 `matchedTriggerIds` 一一对应。 */
-  matchedTriggers: z.array(diseasePackMatchedConditionSchema).max(32),
-  packId: diseasePackSlugSchema,
-  packType: diseasePackTypeSchema,
-  readinessTasks: z.array(diseasePackTaskReadinessResultSchema),
-  recognitionCard: diseasePackRecognitionCardSchema.nullable(),
-  specialty: diseasePackSlugSchema,
-  stages: z.array(diseasePackStageStateSchema),
-  status: diseasePackStatusSchema,
-  titleEn: nonEmptyText,
-  titleZh: nonEmptyText,
-  version: z.string().trim().min(1).max(64),
-}).strict()
-export type DiseasePackRuntimeEntry = z.infer<typeof diseasePackRuntimeEntrySchema>
-
-export const diseasePackRuntimeBundleSchema = z.object({
-  activeQuestionnaireItems: z.array(deduplicatedQuestionnaireItemSchema).max(128).optional(),
-  evaluatedAt: dt,
-  packs: z.array(diseasePackRuntimeEntrySchema),
-  subjectId: boundedId,
-  subjectKind: z.enum(['outpatient', 'inpatient']),
-}).strict()
-export type DiseasePackRuntimeBundle = z.infer<typeof diseasePackRuntimeBundleSchema>
 
 export const hospitalGeneralLabPanelSchema = z.object({
   code: boundedCode,
@@ -1487,29 +1376,6 @@ export const diseasePackCatalogListSchema = z.object({
   items: z.array(diseasePackSummarySchema),
 }).strict()
 export type DiseasePackCatalogList = z.infer<typeof diseasePackCatalogListSchema>
-
-export const diseasePackToggleModeSchema = z.enum(['enabled', 'disabled', 'auto'])
-
-export const diseasePackToggleBodySchema = z.object({
-  expectedVersion: z.number().int().nonnegative().optional(),
-  note: z.string().trim().min(1).max(500).optional(),
-  overrideMode: diseasePackToggleModeSchema,
-}).strict()
-export type DiseasePackToggleBody = z.infer<typeof diseasePackToggleBodySchema>
-
-export const outpatientDiseasePackToggleInputSchema = diseasePackToggleBodySchema.extend({
-  caseId: boundedId,
-  packId: diseasePackSlugSchema,
-}).strict()
-
-export const inpatientDiseasePackToggleInputSchema = diseasePackToggleBodySchema.extend({
-  admissionId: boundedId,
-  packId: diseasePackSlugSchema,
-}).strict()
-
-export const diseasePackToggleResponseSchema = commandResponseSchema(
-  diseasePackRuntimeEntrySchema.omit({ degradation: true }).strict(),
-)
 
 export const diseasePackTaskFactsResponseSchema = z.object({
   declaredItemCodes: z.array(boundedCode),

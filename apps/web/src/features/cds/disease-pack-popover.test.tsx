@@ -118,6 +118,21 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
+  it('仅召回的建议也能确认，自动采用和撤销复查不冒充手动选择', async () => {
+    setup({ packs: [
+      entry('pack-a', '甲包', { activationStatus: 'inactive', activationReason: 'not-triggered', matchedTriggerIds: [], matchedTriggers: [], bindingStatus: 'suggested', bindingSource: 'trigger-suggestion', currentStageId: null, stages: [] }),
+      entry('pack-b', '乙包', { bindingStatus: 'adopted', bindingSource: 'hospital-enrollment', reviewReason: 'hospital-revoked' }),
+    ] })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    expect(screen.getByText('自动采用')).toBeTruthy()
+    expect(screen.getByText('医院已撤销入组来源，请复查。')).toBeTruthy()
+    expect(screen.queryByText('手动')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '本次采用' }))
+    expect(await screen.findByText('手动')).toBeTruthy()
+  })
+
   it.each([false, true])('退出后刷新本次专病、提示和评分，保留明确采用（已采用 %s）', async adopted => {
     const calls = setup({ enrollment: true, packs: [entry('pack-a', '冠心病', adopted ? { bindingStatus: 'adopted', manualOverride: 'enabled', manualOverrideVersion: 1 } : {})] })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
@@ -406,7 +421,7 @@ describe('DiseasePackPopover', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.click(await screen.findByRole('radio', { name: '丙包' }))
     await user.type(screen.getByLabelText(/启用说明/), '合并胸闷需关注')
     await user.click(screen.getByRole('button', { name: '启用' }))
 
@@ -423,7 +438,7 @@ describe('DiseasePackPopover', () => {
 
     // Enable 丁包 without a note -> shows 手动 badge only, no extra note line
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(screen.getByRole('radio', { name: '丁包' }))
+    await user.click(await screen.findByRole('radio', { name: '丁包' }))
     await user.click(screen.getByRole('button', { name: '启用' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /专病包 3/ })).toBeTruthy())
     const blockD = screen.getByRole('region', { name: '丁包' })
@@ -473,7 +488,7 @@ describe('DiseasePackPopover', () => {
     await waitFor(() => expect(screen.getByRole('dialog', { name: '专病包' }).style.top).toBe('164px'))
 
     // Trigger a toggle error inside the open popover
-    await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.click(await screen.findByRole('radio', { name: '丙包' }))
     await user.click(screen.getByRole('button', { name: '启用' }))
     await screen.findByRole('alert')
 
@@ -540,7 +555,7 @@ describe('DiseasePackPopover', () => {
 
     // Start in-flight manual enable -> close dialog -> reject POST while closed -> reopen must NOT show stale error
     await user.click(within(dialog).getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(within(dialog).getByRole('radio', { name: '丙包' }))
+    await user.click(await within(dialog).findByRole('radio', { name: '丙包' }))
     const enableSubmit = within(dialog).getByRole('button', { name: '启用' })
     expect(enableSubmit.hasAttribute('data-agent-confirm')).toBe(true)
     await user.click(enableSubmit)

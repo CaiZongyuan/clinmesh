@@ -6,7 +6,7 @@ test('DSAP 夹具：门诊双包病例与住院病例可进入，专病包已启
   const { cases, replayAsOf } = dsapApp.scenarios
   const { epigastricDiabetesRuleOut, highRiskNstemi, highRiskNstemiInpatient } = cases
 
-  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
+  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut, [epigastricDiabetesRuleOut])
   await selectDsapPatient(page, epigastricDiabetesRuleOut)
   await expect(page.getByRole('region', { name: '当前患者', exact: true }).getByRole('heading', { name: epigastricDiabetesRuleOut.patientName })).toBeVisible()
   const outpatient = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut)
@@ -19,7 +19,7 @@ test('DSAP 夹具：门诊双包病例与住院病例可进入，专病包已启
   expect(replay.prompts.historicalReplay?.baselineSnapshotVersions).not.toHaveProperty('t2dm-renal-care')
   expect(replay.prompts.cards.length).toBeGreaterThan(0)
 
-  await openDsapScenario(page, dsapApp, highRiskNstemiInpatient)
+  await openDsapScenario(page, dsapApp, highRiskNstemiInpatient, [highRiskNstemiInpatient])
   await selectDsapPatient(page, highRiskNstemiInpatient)
   await expect(page.getByText(highRiskNstemiInpatient.patientName).first()).toBeVisible()
   await expect(page.getByText('检验结果读取失败')).toHaveCount(0)

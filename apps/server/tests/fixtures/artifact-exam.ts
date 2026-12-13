@@ -10,6 +10,7 @@ export function artifactExamFixture(options: {
   operatorId?: string
   inputCategories?: ClinicalFactCategory[]
   triggerCondition?: DiseasePackTriggerNode
+  exitCondition?: DiseasePackTriggerNode
   formulaRef?: boolean
   cases?: readonly z.input<typeof diseasePackExamCaseSchema>[]
   riskFactDeclarations?: readonly z.input<typeof diseasePackExamRiskDeclarationSchema>[]
@@ -38,7 +39,8 @@ export function artifactExamFixture(options: {
     operators: [{ id: operatorId, version: 1, entryFile: 'operators/double.js', sha256: sha(source), inputCategories: options.inputCategories ?? ['laboratory'], maxInputFacts: 10, outputKind: 'quantity', params: [] }],
   })
   files.set('operators/double.js', Buffer.from(source))
-  put('data/clinical.json', { toolPolicy: { allowedTools: [], forbiddenActions: [] }, ...(options.formulaRef ? { formulaRefs: [{ formulaId: operatorId, version: 1 }] } : {}) })
+  put('data/clinical.json', { toolPolicy: { allowedTools: [], forbiddenActions: [] }, ...(options.formulaRef ? { formulaRefs: [{ formulaId: operatorId, version: 1 }] } : {}),
+    ...(options.exitCondition ? { exitCriteria: [{ id: 'synthetic-exit', descriptionZh: '合成退出条件', condition: options.exitCondition }] } : {}) })
   put('data/recognition-card.json', { recognitionCard: { id: 'independent-card', titleZh: '合成包', summaryZh: '仅用于考卷', escalationGuidanceZh: '合成考卷' } })
   put('data/triggers.json', { triggers: [{ id: 'ldl-trigger', condition: options.triggerCondition ?? { kind: 'fact', category: 'laboratory', itemCodes: ['13457-7'], presence: 'present', requireEligible: true } }] })
   put('data/exam-suite.json', { examSuite: { passThreshold: 0.8, ...(options.riskFactDeclarations === undefined ? {} : { riskFactDeclarations: options.riskFactDeclarations }), cases: options.cases ?? [{

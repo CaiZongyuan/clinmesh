@@ -327,6 +327,18 @@ it('受限存储不阻止成功退出，同次重登隐藏未清理旧稿直到�
   expect(screen.getByRole('checkbox', { name: '选择收费：合成检验' }).getAttribute('aria-checked')).toBe('false')
 })
 
+it('刷新后未进入收费岗便退出，再次刷新不能恢复原付款输入', async () => {
+  const { multiChargeDraftStorage, emptyMultiChargeDraft } = await import('./billing-multi-charge-draft.ts')
+  const target = { caseId: bill.caseId, patientId: bill.patient.id, encounterId: bill.encounterId }
+  multiChargeDraftStorage(session, target).save({ ...emptyMultiChargeDraft(), selectedChargeIds: ['lab'], tenderAmounts: { cash: '5.00' } })
+  vi.resetModules()
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})))
+  await (await import('../../shell/api-client.ts')).signOut()
+  vi.resetModules()
+  const reloaded = await import('./billing-multi-charge-draft.ts')
+  expect(reloaded.multiChargeDraftStorage(session, target).load()).toEqual({ draft: emptyMultiChargeDraft(), failure: null })
+})
+
 it('退出删除失败后，刷新仍隔离旧选择及付款输入，并保留独立记录', async () => {
   const { multiChargeDraftStorage, emptyMultiChargeDraft } = await import('./billing-multi-charge-draft.ts')
   const target = { caseId: bill.caseId, patientId: bill.patient.id, encounterId: bill.encounterId }

@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from '@testing-library/react'
+import { act, cleanup, screen, within } from '@testing-library/react'
 import { editClinicalChangesetRequestSchema, parseChangesetFieldPath, validateChangesetGroupPayload } from '@clinmesh/contracts/clinical-proposal'
 import type {
   ChangesetSignGroupOutcome,
@@ -1414,10 +1414,12 @@ export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.set
   const tab = screen.queryByRole('tab', { name })
   if (tab !== null) {
     await user.click(tab)
-    return
+  } else {
+    await user.click(screen.getByRole('button', { name: /^(更多|More)$/ }))
+    await user.click(within(await screen.findByRole('menu')).getByText(name, { exact: true }))
   }
-  await user.click(screen.getByRole('button', { name: /^(更多|More)$/ }))
-  await user.click(within(await screen.findByRole('menu')).getByText(name, { exact: true }))
+  // A tab can be selected while its editor module is still loading.
+  await act(async () => { await vi.dynamicImportSettled() })
 }
 
 export async function openRoleConsultationWindow(user: ReturnType<typeof userEvent.setup>) {

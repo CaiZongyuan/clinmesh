@@ -401,6 +401,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     const hs = await encounterFeed.handshake({ sourceSystem: 'empi-his' })
     expect(hs).toMatchObject({ status: 'ready', subscriptionStatus: 'active', supportsSequenceBackfill: true })
 
+    const hospitalEnrollment = { sourceRecordId: 'synthetic-enrollment', sourceVersion: 2, effectiveAt: '2026-12-08T09:00:00Z', status: 'active' as const, tag: 'cad-chronic-management' }
     encounterFeed.emitEvent({
       sourceId: 'ENC-1',
       payload: {
@@ -408,6 +409,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
         sourceSystem: 'empi-his',
         externalPatientId: 'EXT-P1',
         externalEncounterId: 'ENC-1',
+        hospitalEnrollment,
         encounterClass: 'outpatient',
         encounterStatus: 'in-progress',
       },
@@ -438,6 +440,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     expect(liveWithGap.status).toBe('ready')
     if (liveWithGap.status === 'ready') {
       expect(liveWithGap.events.map(e => e.sequence)).toEqual([1, 3])
+      expect(liveWithGap.events[0]).toMatchObject({ eventKind: 'event', payload: { hospitalEnrollment } })
       expect(detectInboundSequenceGap(1, 3)).toEqual({
         kind: 'gap',
         gapFromSequence: 2,

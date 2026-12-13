@@ -1,3 +1,4 @@
+import { adoptClinicalPack } from './fixtures/dsap-browser.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -900,6 +901,7 @@ describe('Cardiology Order Set Templates & Patient-Screened Draft Assembly HTTP'
       umolPerL: 155,
     })
 
+    await adoptClinicalPack(current(), cookies.inpatientDoctor, admissionPath)
     const inpatientCountBefore = {
       charges: (current().database.driver.prepare(
         "SELECT COUNT(*) AS count FROM inpatient_charge WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-2' AND admission_id = ?",

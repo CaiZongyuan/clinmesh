@@ -8,7 +8,7 @@ import {
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-catalogs.ts'
 import { EncounterCompletionChecklist, encounterCompletionItemLabel } from './completion-checklist.tsx'
 
 afterEach(cleanup)

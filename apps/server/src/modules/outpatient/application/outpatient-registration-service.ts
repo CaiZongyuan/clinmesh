@@ -488,6 +488,7 @@ export class OutpatientRegistrationService {
         intakeSource: intake.intakeSource,
         createdAt: now,
       })
+      const packEffects = intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
       this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
         caseId,
         patientId: patient.id,
@@ -525,11 +526,11 @@ export class OutpatientRegistrationService {
           responsiblePractitionerRoleId,
           status: intake.initialStatus,
         },
-        effects: [encounter, initialTask, doctorTask, account].map(resource => ({
+        effects: [...[encounter, initialTask, doctorTask, account].map(resource => ({
           kind: 'created' as const,
           reference: `${resource.resourceType}/${resource.id}`,
           versionId: resource.meta?.versionId ?? '1',
-        })),
+        })), ...packEffects],
       }
   }
 
@@ -907,6 +908,7 @@ export class OutpatientRegistrationService {
       intakeSource: 'registrar',
       createdAt: now,
     })
+    const packEffects = this.#context.packSelection?.visitCreated(context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
     this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
       caseId,
       patientId: patient.id,
@@ -941,11 +943,11 @@ export class OutpatientRegistrationService {
         status: 'awaiting-triage' as const,
         totalFen: requiresLocalPayment ? visitType.price_fen : 0,
       },
-      effects: [encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
+      effects: [...[encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
         kind: 'created' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      })),
+      })), ...packEffects],
       outpatientCaseId: caseId,
     }
   }

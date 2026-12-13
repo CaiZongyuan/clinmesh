@@ -241,6 +241,12 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [draftPresentationEnabled, setDraftPresentationEnabled] = useState(defaultPresentationEnabled)
   const [pendingBranchEdit, setPendingBranchEdit] = useState<PendingBranchEdit | null>(null)
   const [composerText, setComposerText] = useState('')
+  const [composerScope, setComposerScope] = useState(scopeResetKey)
+  if (composerScope !== scopeResetKey) {
+    // 在新病例的输入框提交到 DOM 之前清除旧诊次的私密内容。
+    setComposerScope(scopeResetKey)
+    setComposerText('')
+  }
   const [quotedText, setQuotedText] = useState<string | null>(null)
   const [attachedEntities, setAttachedEntities] = useState<ClinicalEntityMention[]>([])
   const [selectedPassage, setSelectedPassage] = useState<string | null>(null)

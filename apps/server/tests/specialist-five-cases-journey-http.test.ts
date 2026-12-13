@@ -12,6 +12,7 @@ import {
 } from '@clinmesh/contracts/agent'
 import { clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   apiErrorSchema,
@@ -488,6 +489,25 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       encounterVersion: adm.versionId,
     }, inpatientCommandResponseSchema)).data.admission
     return { ...started, admission: received }
+  }
+
+  // 普通病区不按心内科诊断自动采用，由住院医生本人确认本次建议。
+  async function adoptCoronaryPack(admissionId: string) {
+    const role = 'inpatient-doctor'
+    const bundle = await grantOp(role, 'inpatient.disease-packs.read', { admissionId }, diseasePackRuntimeBundleSchema)
+    const candidate = bundle.packs.find(pack => pack.packId === 'coronary-cad')
+    expect(candidate).toMatchObject({ bindingStatus: 'suggested', currentStageId: null })
+    const response = await runtime.app.request(`/api/his/v1/inpatient/admissions/${admissionId}/disease-packs/coronary-cad/toggle`, {
+      method: 'POST',
+      headers: { cookie: cookies.get(role)!, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { overrideMode: 'enabled', expectedVersion: candidate!.manualOverrideVersion, note: '已核对冠心病诊断及本次住院治疗计划' } }),
+    })
+    const text = await response.text()
+    assertNoCaseTruthLeak(text, '住院医生采用冠心病包')
+    expect(response.status, text).toBe(200)
+    expect(diseasePackToggleResponseSchema.parse(JSON.parse(text)).data).toMatchObject({
+      packId: 'coronary-cad', version: candidate!.version, bindingStatus: 'adopted', activationStatus: 'active',
+    })
   }
 
   async function runInpatientLabByGrant(admissionId: string, displayQuery: string, acknowledge = true) {
@@ -1102,6 +1122,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const ipScores = await grantOp('inpatient-doctor', 'inpatient.clinical-scores.read', { admissionId: admReg.id }, clinicalScoreBundleSchema)
     expect(ipScores.scores.find(s => s.id === 'grace-acs')?.status).toBe('complete')
     expect(ipScores.scores.find(s => s.id === 'timi-ua-nstemi')?.status).toBe('complete')
+    await adoptCoronaryPack(admReg.id)
     const ipTopics = await grantOp('inpatient-doctor', 'inpatient.guideline-topics.read', { admissionId: admReg.id, topicId: 'acute-chest-pain-acs' }, guidelineTopicBundleSchema)
     expect(ipTopics.items[0]!.topic.id).toBe('acute-chest-pain-acs')
 
@@ -1339,6 +1360,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
 
     // Read `cin-perioperative-hydration` via `inpatient.order-set-drafts.read` and issue 0.9% NaCl hydration order
     const admBeforeHydration = (await grantOp('inpatient-doctor', 'inpatient.admission.read', { admissionId: stay4.admissionId }, inpatientDetailSchema)).admission
+    await adoptCoronaryPack(stay4.admissionId)
     const hydrationBundle = await grantOp(
       'inpatient-doctor',
       'inpatient.order-set-drafts.read',

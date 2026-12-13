@@ -129,8 +129,8 @@ export class InpatientModuleService implements InpatientPort {
   recordDiagnosisConfirmation(
     context: ActorContext,
     input: Parameters<InpatientPort['recordDiagnosisConfirmation']>[1],
-  ): void {
-    this.unit.recordDiagnosisConfirmation(context, input)
+  ) {
+    return this.unit.recordDiagnosisConfirmation(context, input)
   }
 
   confirmDiagnosis(context: ActorContext, raw: unknown, idempotencyKey: string) {
