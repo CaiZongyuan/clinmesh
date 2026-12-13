@@ -107,9 +107,9 @@ function server(initial = pharmacyFacts()) {
     afterCommit: (change: NonNullable<typeof afterCommit>) => { afterCommit = change } }
 }
 
-function mount(activeSession: SessionContext = pharmacist) {
+function mount(activeSession: SessionContext = pharmacist, Pharmacy = InpatientPharmacy) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><InpatientPharmacy session={activeSession} locale="zh-CN" /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><Pharmacy session={activeSession} locale="zh-CN" /></QueryClientProvider>)
 }
 
 async function openPatient(user: ReturnType<typeof userEvent.setup>) {
@@ -122,7 +122,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-it('药房退出后保留同批库存推进证明并恢复原发药，未发送余项不重新出现', async () => {
+it.each([false, true, 'quota', 'full'] as const)('药房退出后保留同批库存推进证明并恢复原发药，未发送余项不重新出现（退出前刷新=%s）', async refresh => {
   const api = server(sameLotFacts()), user = userEvent.setup(), original = mount()
   api.loseResponse('execution-2')
   await openPatient(user)
@@ -130,8 +130,24 @@ it('药房退出后保留同批库存推进证明并恢复原发药，未发送�
   await user.click(screen.getByRole('button', { name: '集中发药' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中发药核对' })).getByRole('button', { name: '确认发药' }))
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复原发药' })).toHaveProperty('disabled', false))
-  await act(async () => { await signOut() })
-  original.unmount(); mount(); await openPatient(user)
+  if (refresh) {
+    original.unmount()
+    vi.resetModules()
+    const fresh = await import('../../shell/api-client.ts')
+    if (typeof refresh === 'string') {
+      if (refresh === 'quota') sessionStorage.setItem('clinmesh.surgery-draft:v1:old', 'x'.repeat(4096))
+      const used = Object.keys(sessionStorage).reduce((n, key) => n + key.length + sessionStorage.getItem(key)!.length, 0)
+      sessionStorage.setItem('fill', 'x'.repeat(5_000_000 - used - 'fill'.length))
+      expect(() => sessionStorage.setItem('probe', '1')).toThrow(/quota/i)
+    }
+    await fresh.signOut()
+    vi.resetModules()
+  } else {
+    await act(async () => { await signOut() })
+    original.unmount()
+  }
+  mount(pharmacist, refresh ? (await import('./inpatient-pharmacy.tsx')).InpatientPharmacy : InpatientPharmacy)
+  await openPatient(user)
   await user.click(await screen.findByRole('button', { name: '恢复原发药' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原发药' })).toBeNull())
   expect(api.receiptKeys).toEqual([api.posts[1]!.key])

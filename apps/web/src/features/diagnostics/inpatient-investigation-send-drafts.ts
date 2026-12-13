@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { laboratorySpecimenContainerSchema, sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { inpatientInvestigationActionInputSchema, inpatientInvestigationResponseSchema, type inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { createDraftDiscard, hasUnknownDraftAttempt } from '../../shell/draft-discard.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 
-const prefix = 'clinmesh.investigation-send:v1:'
+const prefix = diagnosticDraftPrefixes.send
 const changedEvent = 'clinmesh.investigation-send.changed'
 const discard = createDraftDiscard(prefix, () => notify('*'), (key, raw) => {
   const record = recordSchema.parse(JSON.parse(raw))

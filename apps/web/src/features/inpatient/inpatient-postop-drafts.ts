@@ -1,5 +1,5 @@
 import { IssueDraftUnreadable } from '../../shell/inpatient-issue-draft-settlement.ts'
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { OriginalContinuationUnreadable, registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { z } from 'zod'
 import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
@@ -28,7 +28,7 @@ import {
   orderDraftRowSchema,
 } from '../pharmacy/index.ts'
 
-export const postopDraftPrefix = 'clinmesh.inpatient-postop-drafts:v1:'
+export const postopDraftPrefix = workspaceDraftPrefixes.postop
 const discard = createDraftDiscard(postopDraftPrefix)
 export const postopOrderLimit = 20
 export const postopInvestigationLimit = 20

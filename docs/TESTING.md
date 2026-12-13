@@ -54,7 +54,8 @@ E2E 从真实入口驱动并仅通过外部可观察事实（重读业务／FHIR
 
 ```sh
 pnpm verify:boundaries     # 包依赖方向与禁止跨边界导入检查
-pnpm verify:prod-artifacts # 服务端与职工端生产构建产物隔离门禁（零开发工具／基准测试／文档门户／本地启动器）
+pnpm verify:prod-artifacts # 生产产物隔离检查及职工首屏硬门禁，需 Playwright Chromium
+pnpm verify:staff-entry # 单独运行同一组合成工作区冷启动旅程
 pnpm typecheck             # 全工作区、浏览器与 CI TypeScript 类型检查
 pnpm lint                  # oxlint 零警告检查
 pnpm lint:ui-consistency   # 语义 Token 与 UI 样式一致性检查
@@ -106,6 +107,10 @@ pnpm test:e2e --workers=1
 默认从 Playwright browser cache 解析浏览器（可用 `CHROME_PATH` 覆盖）；常规回归关闭 trace、截图和视频且生成目录不入库。真实去标识影像与切片验证只读取文字树和 canvas 聚合统计，严禁读取像素截图；用户要求演示录屏时在合成隔离场景录制绑定精确 commit 的 3–4 倍速原生 WebM，不替代自动化回归。
 
 ## 性能合同
+
+职工首屏由 `pnpm test:e2e` 在生产构建和合成会话中采集：门诊病例深链须显示当前患者、诊断页签与当前操作区，全部脚本响应成功且连续 500 ms 没有新脚本请求后，将本次浏览器脚本与同一构建的 Vite 清单、模块归属表对照，按产物路径去重并递归计入静态依赖，按未压缩文件字节数降序报告。新脚本请求打断静默窗口，响应完成后重新计时，持续连接的事件流不参与计时。主脚本与目标控制器必须均被实际请求，缺失归属、未知脚本、其他岗位工作台或未用重型组件回流均失败。新增职工入口复用同一计量器并提供独立控制器、业务就绪断言与 `@staff-entry-budget` 标签。
+
+职工各入口首屏 JS 必须严格小于 **2 MB（十进制，2,000,000 B，未压缩）**。`pnpm check` 和 CI `checks` 在构建后通过 `pnpm verify:prod-artifacts` 直接使用本次 `apps/web/dist`。CI 在执行生产检查前准备 Chromium。常规 `pnpm test:e2e` 和独立 `pnpm verify:staff-entry` 执行相同硬门禁。计入实际请求的动态块及其静态依赖，静态闭包只能给出下限。`scripts/verify/staff-entry-budget.spec.ts` 覆盖 1,999,999 B 通过、2,000,000 B 和 2,000,001 B 拒绝，以及动态块补足等号、共享块去重与禁入模块回流。患者端仅有[独立规划目标](ROADMAP.md#规划方向总览)，本门禁不验证患者端。取舍见[职工工作面懒加载与首屏计量](decisions/implemented/architecture/2026-12-13-staff-workspace-loading.md)。
 
 `pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset，仅对 SQL 语句／写入次数、写入行数、数据库增长、工作负载前后新增的 Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。所有 profile 的结果版本为 `schemaVersion: "2"`；`databaseBytes.before/after` 统一表示 SQLite 的 `page_count × page_size`，`growth` 为后减前，包含仍占持久空间的 freelist 页，不包含 WAL/SHM 保留容量或运行期间峰值。采样通过独立只读连接读取已提交页数，不执行 checkpoint，位于计时窗口外且不进入被测 SQL 计数；初始化 WAL 页何时刷回主文件不影响增长。回归验证窗口内自动 checkpoint 后仍精确报告新增页，并通过真实超预算写入验证门禁继续拒绝，现有预算保持不变。计量取舍见[持久分配增长决策](decisions/implemented/testing/2026-12-10-sqlite-persistent-allocation-measurement.md)。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
 
