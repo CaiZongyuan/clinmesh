@@ -1,3 +1,4 @@
+import { useSignItemName } from './use-sign-item-name.ts'
 import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -339,6 +340,7 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
       }
     },
   })
+  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN')
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
@@ -391,6 +393,7 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending

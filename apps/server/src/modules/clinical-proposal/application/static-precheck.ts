@@ -11,6 +11,7 @@ import {
 import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import type { ActorContext } from '../../../kernel/index.ts'
 import type { CdsPort } from '../../cds/ports.ts'
+import { issueLocation } from './changeset-sign-errors.ts'
 
 export interface StaticPrecheckSubjectContext {
   readonly subjectKind: EnabledChangesetSubjectKind
@@ -32,10 +33,12 @@ export interface RunStaticPrecheckInput {
 function appendQualityIssues(
   issues: ChangesetStaticPrecheckIssue[],
   check: ClinicalQualityCheck,
+  location?: (id?: string) => { fieldPath?: string },
 ): void {
   for (const redLine of check.redLines) {
     issues.push({
       severity: 'hard-block',
+      ...location?.(redLine.catalogItemId),
       code: redLine.code,
       message: redLine.message,
       source: 'cds',
@@ -44,6 +47,7 @@ function appendQualityIssues(
   for (const alert of check.alerts) {
     issues.push({
       severity: 'warning',
+      ...location?.(alert.catalogItemId),
       code: alert.code,
       message: alert.message,
       source: 'cds',
@@ -99,7 +103,7 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
             medications,
           })
           cdsEvaluated = true
-          appendQualityIssues(issues, check)
+          appendQualityIssues(issues, check, id => issueLocation(input.groupKind, payload, id))
         }
       } else if (
         input.groupKind === 'investigation-batch'
@@ -128,7 +132,8 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
             },
           })
           cdsEvaluated = true
-          appendQualityIssues(issues, check)
+          appendQualityIssues(issues, check, () => input.subject.subjectKind === 'outpatient' && typeof item.rowId === 'string'
+            ? { fieldPath: `investigation.items[${item.rowId}]` } : {})
         }
       } else if (
         input.groupKind === 'inpatient-order'

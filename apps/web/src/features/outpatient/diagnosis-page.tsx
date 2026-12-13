@@ -1,3 +1,4 @@
+import { useDiagnosisReferences } from './outpatient-reference-queries.ts'
 import { ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
@@ -13,8 +14,6 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { CheckCircleIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
-import { useQueries } from '@tanstack/react-query'
-import { readReferenceDiagnosis } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -159,16 +158,7 @@ export function DiagnosisPage({
   const referenceDisplayCache = useRef<Map<string, CachedDiagnosisDisplay>>(new Map())
   const referenceIds = [...new Set([...adoptedItems, ...agentAddRows.map(row => row.item)].map(item => item.catalogItemId))]
     .filter(id => !catalogById.has(id) && !confirmedById.has(id)).sort()
-  const resolvedReferences = useQueries({ queries: referenceIds.map(conceptId => ({
-    queryKey: ['reference-catalog', 'diagnoses', 'concept', conceptId],
-    queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const result = await readReferenceDiagnosis(conceptId, signal)
-      return result.items.find(item => item.id === conceptId) ?? null
-    },
-    staleTime: 60_000,
-    retry: false,
-  })) })
-  const referenceById = new Map(resolvedReferences.flatMap(query => query.data == null ? [] : [[query.data.id, query.data] as const]))
+  const { referenceById } = useDiagnosisReferences(referenceIds)
 
   const [editError, setEditError] = useState<Error | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)

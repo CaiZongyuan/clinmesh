@@ -21,10 +21,9 @@ import {
   SelectValue,
 } from '@clinmesh/ui/components/select'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useQuery } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { getCaseExaminationServices } from '../../shell/api-client.ts'
+import { useExaminationServices } from './outpatient-reference-queries.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
@@ -129,11 +128,7 @@ export function ExaminationPage({
     }
   }, [detail.caseId])
 
-  const catalog = useQuery({
-    queryKey: ['examination-services', detail.caseId],
-    enabled: active,
-    queryFn: ({ signal }) => getCaseExaminationServices(detail.caseId, signal),
-  })
+  const catalog = useExaminationServices(detail.caseId, active)
 
   const serviceById = useMemo(
     () => new Map((catalog.data?.items ?? []).map(item => [item.service.id, item.service])),

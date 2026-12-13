@@ -485,6 +485,125 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(container.firstChild).toBeNull()
   })
 
+  it.each([false, true])('目录加载和缺项时保留已解析名称，补齐后仍需人工确认（汇总=%s）', async summary => {
+    const group = makeGroup({ groupKind: 'prescription-sheet', payload: { items: [
+      { rowId: 'one', catalogItemId: 'known', doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 3 },
+      { rowId: 'two', catalogItemId: 'internal-2', doseText: '8 mg', frequencyCode: 'QD', routeCode: 'PO', quantity: 3 },
+    ] } })
+    const preview = makePreview({ requiresSummaryConfirmation: summary })
+    preview.groups[0]!.groupKind = 'prescription-sheet'
+    const onSign = vi.fn()
+    const view = (name: string | null | undefined) => (
+      <ClinicalSignBar changeset={makeChangeset([group])} locale="zh-CN" pendingActionProposals={[]}
+        getItemName={(_, id) => id === 'known' ? '合成药甲' : name}
+        onPreviewSign={async () => preview} onSign={onSign}
+        onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    )
+    const { rerender } = render(view(undefined))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const confirm = await screen.findByRole('button', { name: '确认签批' })
+    expect(confirm).toHaveProperty('disabled', true)
+    expect(screen.getByText(/正在加载名称 · 8 mg/)).toBeDefined()
+    rerender(view(null))
+    expect(screen.getByText(/名称不可用，请返回重试 · 8 mg/)).toBeDefined()
+    expect(screen.getByText(/合成药甲 · 5 mg/)).toBeDefined()
+    expect(screen.queryByText(/internal-2/)).toBeNull()
+    expect(confirm).toHaveProperty('disabled', true)
+    rerender(view('合成药乙'))
+    expect(screen.getByText(/合成药乙 · 8 mg/)).toBeDefined()
+    expect(confirm).toHaveProperty('disabled', false)
+    expect(onSign).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    expect(onSign).toHaveBeenCalledOnce()
+  })
+
+  it.each(['pastHistory', 'allergyHistory', 'followUp'])('仅填写 %s 时显示首个非空病历内容', async field => {
+    const note = makeGroup({ payload: { chiefComplaint: '  ', [field]: '合成病历摘要' } })
+    render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
+      onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    await screen.findByRole('button', { name: '确认签批' })
+    expect(screen.getByText('合成病历摘要')).toBeDefined()
+  })
+
+  it('门诊签批明细在无提示原位确认中随重新预演更新药名与剂量', async () => {
+    const view = (rev: number, catalogItemId: string, doseText: string) => {
+      const group = makeGroup({ groupKind: 'prescription-sheet', payload: { items: [
+        { rowId: 'rx', catalogItemId, doseText, frequencyCode: 'QD', routeCode: 'PO', quantity: 3 },
+      ] } })
+      const preview = makePreview({ rev })
+      preview.groups[0]!.groupKind = 'prescription-sheet'
+      return <ClinicalSignBar changeset={makeChangeset([group], rev)} locale="zh-CN" pendingActionProposals={[]}
+        getItemName={(_, id) => id === 'a' ? '合成药甲' : '合成药乙'}
+        onPreviewSign={async () => preview} onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    }
+    const { rerender } = render(view(1, 'a', '5 mg'))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByText(/合成药甲 · 5 mg/)).toBeDefined()
+    rerender(view(2, 'a', '8 mg'))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByText(/合成药甲 · 8 mg/)).toBeDefined()
+    expect(screen.queryByText(/5 mg/)).toBeNull()
+    rerender(view(3, 'b', '8 mg'))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByText(/合成药乙 · 8 mg/)).toBeDefined()
+    expect(screen.queryByText(/合成药甲/)).toBeNull()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('门诊签批明细只列所选医生层项目，逐行定位问题并保留组级拦截', async () => {
+    const lab = makeGroup({ groupId: 'lab', groupKind: 'investigation-batch', investigationKind: 'laboratory',
+      payload: { items: ['血常规', '肝功能'].map((catalogItemId, i) => ({ rowId: 'r' + i, catalogItemId, indicationCode: 'I' })) },
+      agentDrafts: [makeDraft({ fieldPath: 'investigation.items[other]', value: { catalogItemId: '未采纳项目' } })],
+    })
+    const exam = makeGroup({ groupId: 'exam', groupKind: 'investigation-batch', investigationKind: 'examination',
+      payload: { items: [{ rowId: 'r0', serviceId: '心电图', indication: '胸闷' }] } })
+    const note = makeGroup({ payload: { chiefComplaint: '未选主诉' } })
+    const base = makePreview().groups[0]!
+    const block = { code: 'BLOCK', severity: 'hard-block', source: 'domain', overridable: false } as const
+    const preview = makePreview({ selectedGroupIds: ['lab', 'exam'], canSign: false, unadoptedAgentDraftCount: 1, groups: [
+      { ...base, groupId: 'lab', groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'blocked', issues: [
+        { ...block, message: '第二行提示', fieldPath: 'investigation.items[r1]' },
+        { ...block, message: '第一行提示', rowId: 'r0' },
+        { ...block, message: '整组提示' },
+      ] },
+      { ...base, groupId: 'exam', groupKind: 'investigation-batch', investigationKind: 'examination' },
+    ] })
+    const onPreviewSign = vi.fn().mockResolvedValue(preview)
+    render(<ClinicalSignBar changeset={makeChangeset([lab, exam, note])} locale="zh-CN" pendingActionProposals={[]}
+      getItemName={(_, id) => '合成' + id} onPreviewSign={onPreviewSign} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(onPreviewSign).toHaveBeenCalledWith(['lab', 'exam'])
+    const summary = within(dialog)
+    expect(summary.getByText('合成血常规').closest('li')?.textContent).toBe('合成血常规第一行提示')
+    expect(summary.getByText('合成肝功能').closest('li')?.textContent).toBe('合成肝功能第二行提示')
+    expect(summary.getByText('合成心电图').closest('li')?.textContent).toBe('合成心电图')
+    expect(summary.getByText('检验申请').closest('li')?.textContent).toContain('整组提示')
+    expect(dialog.textContent).toContain('1 条未处理草稿')
+    expect(dialog.textContent).not.toMatch(/请核对以下|未采纳项目|门诊病历|未选主诉/)
+    expect(summary.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+  })
+
+  it('切换到同修订号的新变更时不把新内容套到旧签批确认', async () => {
+    const view = (changesetId: string, chiefComplaint: string) => (
+      <ClinicalSignBar changeset={{ ...makeChangeset([makeGroup({ payload: { chiefComplaint } })]), changesetId }}
+        locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    )
+    const { rerender } = render(view('cs-1', '胸闷'))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByText('胸闷')).toBeDefined()
+    rerender(view('cs-2', '头痛'))
+    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    expect(screen.queryByText('头痛')).toBeNull()
+  })
+
   it('单组且预演无提示时在签批栏原位确认，按钮带 data-agent-confirm', async () => {
     const onPreviewSign = vi.fn().mockResolvedValue(makePreview())
     const onSign = vi.fn().mockResolvedValue({})
@@ -632,6 +751,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
 
     render(
       <ClinicalSignBar
+        getItemName={() => '合成药甲'}
         changeset={cs}
         pendingActionProposals={[]}
         locale="zh-CN"
@@ -645,6 +765,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
     await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
 
+    expect(screen.getByText('合成药甲 · 100mg')).toBeTruthy()
     expect(screen.getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
     expect(document.body.textContent).not.toContain('internal cds timeout')
     expect(screen.getByText(/另有 3 条未处理草稿/)).toBeTruthy()
