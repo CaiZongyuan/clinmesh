@@ -21,13 +21,20 @@ export const closureActionCommandSchema = z.discriminatedUnion('operation', [
 const pendingAction = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: actionScope,
   idempotencyKey: z.uuid(), command: closureActionCommandSchema }).strict()
 
-export function hasPendingClosureAction(session: SessionContext, patientId: string, closureId: string) {
-  const key = intentKey(inpatientIntentBinding(session), { patientId, closureId })
+export function pendingClosureActions(session: SessionContext) {
+  const prefix = inpatientIntentKey(inpatientIntentBinding(session)) + ':closure:'
+  const actions: z.infer<typeof pendingAction>[] = []
   try {
-    const raw = sessionStorage.getItem(key)
-    if (raw === null) return false
-    const intent = pendingAction.parse(JSON.parse(raw))
-    return intentKey(intent.binding, intent.closureScope) === key
-      && intent.command.input.patientId === patientId && intent.command.input.closureId === closureId
-  } catch { return false }
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (!key?.startsWith(prefix)) continue
+      try {
+        const intent = pendingAction.parse(JSON.parse(sessionStorage.getItem(key) ?? 'null'))
+        const { patientId, closureId } = intent.closureScope
+        if (intentKey(intent.binding, intent.closureScope) === key
+          && intent.command.input.patientId === patientId && intent.command.input.closureId === closureId) actions.push(intent)
+      } catch { /* A damaged record must not shadow the other original receipts. */ }
+    }
+  } catch { return [] }
+  return actions
 }

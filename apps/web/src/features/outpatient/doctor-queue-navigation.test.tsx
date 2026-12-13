@@ -58,13 +58,13 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   expect(nextHost.isConnected).toBe(false)
 })
 
-function renderPersonalWorkspace(viewer = false) {
+function renderPersonalWorkspace(viewer = false, accountId = 'doc') {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const session: SessionContext = {
     actor: { actorId: 'doc', epoch: 'one', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'demo' },
-    availableRoles: [], user: { id: 'doc', email: 'doctor@example.test', name: '合成医生' },
+    availableRoles: [], user: { id: accountId, email: 'doctor@example.test', name: '合成医生' },
   }
   const request = globalThis.fetch
   vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith('/api/auth/context')
@@ -604,7 +604,7 @@ it('多条放行按报告原位编辑，保存冲突后保留输入并阻断旧�
   expect(screen.getByRole('button', { name: '本人签批' }).hasAttribute('disabled')).toBe(true)
 })
 
-function approvalFixture(lost?: string, missingReceipt = false) {
+function approvalFixture(lost?: string, missingReceipt = false, hideClosed = false) {
   const release = (reportId: string, reportVersion: number) => ({ kind: 'release', reports: [{ reportId, reportVersion }],
     explanation: reportId, nextStep: '复诊', notify: true, needsFollowup: false, pendingRequestIds: [] })
   const row = { closureId: 'loop', taskId: 'loop', patientId: 'patient-A', kind: 'external-order-tracking', dueAt: null,
@@ -626,7 +626,7 @@ function approvalFixture(lost?: string, missingReceipt = false) {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
-      if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ ...row, ...extra,
+      if (url.pathname.endsWith('/closures')) return Response.json({ closures: closed && hideClosed ? [] : [{ ...row, ...extra,
         ...(closed ? { status: 'closed' } : { changeset: { changesetId: 'set', rev, previewed, draft } }) }] })
       if (url.pathname.endsWith('/command-receipts')) {
         lookups.push(url.search)
@@ -654,6 +654,33 @@ function approvalFixture(lost?: string, missingReceipt = false) {
   }
   return { start, release, writes, lookups, keys, key: () => originalKey }
 }
+
+it.each([false, true])('备班结束列表无权读取，仅原身份可按原键查回执，缺失时也不补写（缺失 %s）', async missing => {
+  const { start, writes, lookups, key } = approvalFixture('apply', missing, true)
+  const user = start({ ownerRoleId: 'other' })
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '报告正常')
+  await user.type(screen.getByLabelText('下一步'), '无需复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await user.click(await screen.findByRole('button', { name: '预演动作组' }))
+  await user.click(await screen.findByRole('button', { name: '本人签批' }))
+  await screen.findByRole('button', { name: '待恢复闭环回执 1' })
+  cleanup()
+  renderPersonalWorkspace(false, 'other-account')
+  await waitFor(() => expect(clients.at(-1)!.isFetching()).toBe(0))
+  expect(screen.queryByText(/回执|闭环签批/)).toBeNull()
+  cleanup()
+  renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '待恢复闭环回执 1' }))
+  const recover = await screen.findByRole('button', { name: '恢复原回执' })
+  expect(document.body.textContent).not.toMatch(/patient-A|corrected|结果说明|本人签批/)
+  expect(lookups).toEqual([])
+  await user.click(recover)
+  if (missing) await screen.findByText(/暂未取得原回执/)
+  else await waitFor(() => expect(recover.isConnected).toBe(false))
+  expect(lookups).toEqual([`?operationId=longitudinal.action.apply&idempotencyKey=${key()}`])
+  expect(writes).toHaveLength(3)
+})
 
 it('编辑响应未知时冻结输入，回执暂缺时重发原版本、原载荷与原键', async () => {
   const { start, writes, keys, key } = approvalFixture('edit', true)
