@@ -448,7 +448,13 @@ export interface OutpatientChangesetExecutorPort {
 
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
+export interface PrevisitItems {
+  list(actor: ActorContext): { practitionerRoleId: string; kind: 'previsit-red-flag'; target: { reference: string; revision: number } }[]
+  canAct(actor: ActorContext, item: { practitionerRoleId: string }): boolean
+}
+
 export interface OutpatientPort {
+  previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
@@ -615,6 +621,7 @@ export interface OutpatientPort {
 
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
+  previsitSummary(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {

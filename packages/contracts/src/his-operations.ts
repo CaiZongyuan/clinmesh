@@ -1169,6 +1169,11 @@ const operationCliMetadataList = [
     version: 23,
   },
   {
+    cliPath: ['doctor', 'case', 'previsit', 'get'], id: 'outpatient.previsit.read', mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' }, risk: 'read', roles: ['outpatient-doctor'],
+    summary: '接诊后按照护权限读取诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
+  },
+  {
     cliPath: ['doctor', 'case', 'clinical-scores', 'get'],
     id: 'doctor.case.clinical-scores.read',
     mode: 'query',
@@ -3968,6 +3973,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'command.receipt.get': 'clinmesh-shared',
   'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
+  'outpatient.previsit.read': 'clinmesh-doctor',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.record': 'clinmesh-doctor',
@@ -4529,6 +4535,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.history.read': 'outpatient',
   'doctor.completed-cases.list': 'outpatient',
   'doctor.completed-cases.get': 'outpatient',
+  'outpatient.previsit.read': 'outpatient',
   'doctor.case.get': 'outpatient',
   'encounter.consultation.ask': 'outpatient',
   'encounter.consultation.reply.retry': 'outpatient',

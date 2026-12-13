@@ -1,0 +1,106 @@
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { verifyPatientEntry } from '../../../scripts/verify/patient-entry.ts'
+import { observeStaffScripts } from '../../../scripts/verify/staff-entry-scripts.ts'
+import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { commandHeaders, createRegisteredCase } from '../../server/tests/fixtures/outpatient-workflow-http-helpers.ts'
+import { test, expect } from './fixtures.ts'
+
+test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换人隔离并核算首屏', async ({ browser, webRoot, page: staff }, info) => {
+  const patientRoot = info.outputPath('patient')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false, logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true } })
+  const server = await startBrowserServer(webRoot, { patientRoot, trustedOrigins: ['http://localhost'] })
+  const scan = async () => {
+    await staff.setViewportSize({ width: 1280, height: 900 })
+    await staff.goto(server.origin + '/registration')
+    await staff.getByLabel('账户邮箱').fill('registrar@demo.clinmesh.local')
+    await staff.getByLabel('账户密码').fill(server.password)
+    await staff.getByRole('button', { name: '登录', exact: true }).click()
+    const queue = staff.getByRole('region', { name: '患者选择', exact: true })
+    await queue.getByRole('tab', { name: '建档', exact: true }).click()
+    for (const [label, value] of [['姓名', '扫码合成患者'], ['临时患者标识', 'SYN-PREVISIT'], ['出生年份', '1990'], ['出生月份', '01'], ['出生日', '01']] as const) {
+      await queue.getByLabel(label, { exact: true }).fill(value)
+    }
+    await queue.getByRole('group', { name: '性别' }).getByRole('button', { name: '男', exact: true }).click()
+    for (const name of ['创建临时患者', '确认挂号', '签发诊前入口']) await staff.getByRole('button', { name, exact: true }).click()
+    const decoded = await staff.getByRole('img', { name: '诊前填写二维码' }).evaluate(async element => {
+      const image = new Image()
+      image.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(element))
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 180
+      const context = canvas.getContext('2d')!
+      context.drawImage(image, 0, 0)
+      const bits: number[] = []
+      for (let right = 36; right > 8; right -= 2) {
+        for (let step = 0; step < 37; step++) {
+          const row = right % 4 === 0 ? 36 - step : step
+          for (const column of [right, right - 1]) {
+            if (row === 6 || (column >= 29 && row <= 8) || (Math.abs(row - 30) <= 2 && Math.abs(column - 30) <= 2)) continue
+            const pixel = context.getImageData(18 + 4 * column, 18 + 4 * row, 1, 1).data[0]!
+            bits.push(Number(pixel < 128) ^ Number((column + row) % 2 === 0))
+          }
+        }
+      }
+      const read = (count: number) => Number.parseInt(bits.splice(0, count).join(''), 2)
+      if (read(4) !== 4) throw new Error('二维码编码模式无效')
+      return String.fromCharCode(...Array.from({ length: read(8) }, () => read(8)))
+    })
+    expect(decoded === await staff.getByLabel('一次性患者链接').inputValue()).toBe(true)
+    return decoded
+  }
+  const link = async () => {
+    const { registrarCookie, registration } = await createRegisteredCase(server.runtime, server.password)
+    const issued = await server.runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST', headers: commandHeaders(registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }),
+    })
+    return server.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath
+  }
+  try {
+    for (const width of [375, 390, 768]) {
+      const context = await browser.newContext({ viewport: { width, height: 840 }, hasTouch: true,
+        ...(width === 390 && { userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' }) })
+      const page = await context.newPage()
+      const scripts = observeStaffScripts(server.origin)
+      page.on('request', scripts.observe)
+      const url = width === 390 ? await scan() : await link()
+      try { await page.goto(url) } catch { throw new Error('诊前入口导航失败') }
+      const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+      await click('家属代填')
+      await expect(page.locator('form')).toHaveCount(1)
+      expect(new URL(page.url()).hash).toBe('')
+      await page.locator('input[type=text]').fill('发热')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      expect(await page.evaluate(token => JSON.stringify([history.state, sessionStorage, localStorage]).includes(token), url.split('#')[1]!)).toBe(false)
+      verifyPatientEntry(patientRoot, (await scripts.settled()).map(script => new URL(script).pathname))
+      if (width === 768) {
+        await page.goto(await link())
+        await click('本人填写')
+        await expect(page.locator('input[type=text]')).toHaveValue('')
+        await click('先提交，进诊室当面说')
+      } else if (width === 390) {
+        await page.locator('input[type=text]').fill('持续胸痛')
+        await click('下一题')
+        await expect(page.getByRole('alert')).toContainText('尽快线下就医')
+      } else {
+        await click('下一题')
+        await page.locator('input[type=datetime-local]').fill('2026-08-23T10:00')
+        await click('下一题')
+        await click('一直持续')
+        await page.locator('input[type=number]').fill('5')
+        await click('下一题')
+        await page.getByLabel('咳嗽').check()
+        await click('下一题')
+        await expect(page.locator('fieldset')).toHaveCount(5)
+        for (const option of await page.getByLabel('以上都没有').all()) await option.check()
+        await click('提交')
+      }
+      await expect(page.getByText('已收到', { exact: true })).toBeVisible()
+      await expect(page.locator('form')).toHaveCount(0)
+      await context.close()
+    }
+  } finally { await server.close() }
+})

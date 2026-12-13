@@ -137,6 +137,7 @@ export function createClinicalProposalModule(
           const careTeam = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
           const cds = linkContext.ports.tryResolve(CDS_PORT)
           const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)
+          if (outpatient?.previsitItems) unregisterHooks.push(service.registerPersonalItemSource(outpatient.previsitItems))
           const outpatientExecutor = linkContext.ports.tryResolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
           const outpatientScopeLookup = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           const inpatient = linkContext.ports.tryResolve(INPATIENT_PORT)

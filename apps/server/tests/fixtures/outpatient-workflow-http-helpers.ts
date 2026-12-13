@@ -1002,14 +1002,14 @@ export async function createIssuedIndependentPrescription(runtime: TestRuntime, 
   return { doctorCookie, draft, encounterVersion, issued, started }
 }
 
-export async function createRegisteredCase(runtime: TestRuntime, password: string) {
+export async function createRegisteredCase(runtime: TestRuntime, password: string, gender: 'male' | 'female' = 'male') {
   const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
   const patientResponse = await runtime.app.request('/api/his/v1/patients', {
     body: JSON.stringify({
       expectedVersions: {},
       input: {
         birthDate: '1990-05-10',
-        gender: 'male',
+        gender,
         identifier: `CM-SYN-${randomUUID()}`,
         name: '合成患者周明',
       },
@@ -1036,8 +1036,8 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
   return { patient, registrarCookie, registration }
 }
 
-export async function createTriagedCase(runtime: TestRuntime, password: string) {
-  const registered = await createRegisteredCase(runtime, password)
+export async function createTriagedCase(runtime: TestRuntime, password: string, gender: 'male' | 'female' = 'male') {
+  const registered = await createRegisteredCase(runtime, password, gender)
   const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password)
   const triageResponse = await runtime.app.request(
     `/api/his/v1/encounters/${registered.registration.encounterId}/actions/record-triage`,

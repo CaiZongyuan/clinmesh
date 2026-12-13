@@ -1,3 +1,6 @@
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
+import { rowSchema } from './previsit.ts'
+import { WorkflowError } from '../domain/workflow-error.ts'
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
 import {
   clinicalDocumentDraftContentSchema,
@@ -59,6 +62,7 @@ export interface OutpatientServiceOptions {
  * diagnosis, clinical documents, case-sources, and doctor recommendations).
  */
 export class OutpatientService implements OutpatientPort {
+  previsitItems?: OutpatientPort['previsitItems']
   readonly context: OutpatientWorkflowContext
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
@@ -238,6 +242,25 @@ export class OutpatientService implements OutpatientPort {
 
   doctorQueue(context: ActorContext, pageSize: number, page = 1, view?: DoctorQueueView) {
     return this.consultation.doctorQueue(context, pageSize, page, view)
+  }
+
+  previsitSummary(context: ActorContext, caseId: string) {
+    this.context.assertRole(context, ['outpatient-doctor'])
+    this.context.externalContext.assertCurrentWorkspaceContext(context)
+    this.context.assertCaseReadable(context, caseId)
+    const visit = this.context.cases.findCaseInScenarioRun(context, caseId)
+    if (!visit || ['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) throw new WorkflowError('WORKFLOW_CONFLICT', '请先接诊')
+    const sessions = this.context.cases.boundPrevisit(context, caseId, visit.patient_id).map(raw => {
+      const row = rowSchema.parse(raw)
+      return { sessionId: row.session_id, respondent: row.respondent, flags: row.flags_json, summary: row.summary,
+        rounds: row.rounds, unresolved: row.unresolved_json,
+        sources: row.turns_json.flatMap((turn, index) => turn.extracted.filter(item => item.quote).map(item => ({
+          answerId: turn.answerId, turn: index + 1, version: turn.card.version, question: turn.card.question,
+          item: item.code, quote: item.quote, at: turn.at,
+        }))) }
+    })
+    this.context.commands.auditRead(context, 'outpatient.previsit.read', { caseId }, 'success')
+    return previsitSummarySchema.parse({ sessions })
   }
 
   doctorCaseDetail(context: ActorContext, caseId: string) {

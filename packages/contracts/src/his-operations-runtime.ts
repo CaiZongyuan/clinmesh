@@ -3,6 +3,7 @@ import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
+import { previsitSummarySchema } from './previsit-summary.ts'
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
@@ -2010,6 +2011,10 @@ const rawOperationRuntimeDefinitions = [
     id: 'doctor.case.get',
     input: caseIdInputSchema,
     output: doctorCaseDetailSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/previsit' },
+    id: 'outpatient.previsit.read', input: caseIdInputSchema, output: previsitSummarySchema,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-scores' },

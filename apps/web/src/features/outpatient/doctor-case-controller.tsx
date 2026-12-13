@@ -3,6 +3,7 @@ import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinme
 import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
+import { PrevisitSummary } from './previsit-summary.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -505,6 +506,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
         )}>
         <DoctorCaseDetailRegion containerRef={caseDetailRoot} labelledBy="case-detail-heading">
           <h2 className="sr-only" id="case-detail-heading">{messages.caseDetail}</h2>
+          {consulting && detail.data && <PrevisitSummary session={session} caseId={detail.data.caseId} zh={locale === 'zh-CN'} />}
           {consulting && !clinicalProposalEnabled ? (
             <Alert data-testid="clinical-proposal-disabled-notice">
               <AlertTitle>{locale === 'zh-CN' ? '待签批变更模块未启用' : 'Clinical proposal module disabled'}</AlertTitle>
