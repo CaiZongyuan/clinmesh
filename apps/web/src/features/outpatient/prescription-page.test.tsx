@@ -713,6 +713,70 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     })
   })
 
+  function renderStaleReason() {
+    const group = makeNoMedicationGroup({ decision: 'no-medication' }, [{
+      draftId: 'reason-932', fieldPath: 'medicationConclusion.reason', kind: 'fill', value: '观察随访',
+      turnId: 'turn-932', proposedByActorId: 'agent-assistant', proposedByPractitionerRoleId: null,
+      proposedAt: NOW, sourceReferences: [], stale: true, staleReason: 'report', staleDetectedAt: NOW,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: NOW, issues: [] },
+    }])
+    return renderPage({}, { initialChangeset: makeChangesetWithGroups([group]) })
+  }
+
+  it('无需用药核对后重试只确认本次说明', async () => {
+    const { recorder } = renderStaleReason()
+    recorder.current!.failNextEdit(Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对', details: { draftId: 'reason-932' },
+    } }, { status: 409 }))
+    const input = screen.getByRole('textbox', { name: '无需用药说明（选填）' })
+    fireEvent.change(input, { target: { value: '医生修改' } })
+    await screen.findByText(/说明尚未保存/)
+    fireEvent.change(input, { target: { value: '医生继续修改' } })
+    await userEvent.click(screen.getByRole('button', { name: '核对后重试保存' }))
+    await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toEqual([
+      { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+      { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '医生继续修改', adoptedFromDraftId: 'reason-932', confirmStale: true },
+    ]))
+    await waitFor(() => expect(screen.queryByText(/说明尚未保存/)).toBeNull())
+    expect(input).toHaveProperty('value', '医生继续修改')
+  })
+
+  it('无需用药预填拒绝后继续输入并重试仍需核对', async () => {
+    const { recorder } = renderStaleReason()
+    const reject = () => recorder.current!.failNextEdit(Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对',
+    } }, { status: 409 }))
+    reject()
+    const input = screen.getByRole('textbox', { name: '无需用药说明（选填）' })
+    fireEvent.change(input, { target: { value: '医生修改' } })
+    await screen.findByText(/说明尚未保存/)
+    fireEvent.change(input, { target: { value: '医生继续修改' } })
+    reject()
+    await userEvent.click(screen.getByRole('button', { name: '核对后重试保存' }))
+    await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toContainEqual({
+      kind: 'set', fieldPath: 'medicationConclusion.reason', value: '医生继续修改', adoptedFromDraftId: 'reason-932',
+    }))
+    await screen.findByText(/说明尚未保存/)
+  })
+
+  it.each(['追加', '替换'])('无需用药预填修改过期被拒后可核对并%s', async action => {
+    const { recorder } = renderStaleReason()
+    recorder.current!.failNextEdit(Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对',
+    } }, { status: 409 }))
+    const input = screen.getByRole('textbox', { name: '无需用药说明（选填）' })
+    fireEvent.change(input, { target: { value: '医生修改' } })
+    await screen.findByText(/说明尚未保存/)
+    const operation = { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '医生修改', adoptedFromDraftId: 'reason-932' }
+    expect(recorder.current!.edits[0]?.[0]?.operations).toContainEqual(operation)
+    await userEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+    await userEvent.click(screen.getByRole('button', { name: '核对并' + action }))
+    const value = action === '追加' ? '医生修改\n观察随访' : '观察随访'
+    await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toContainEqual({ ...operation, value, confirmStale: true }))
+    await waitFor(() => expect(screen.queryByText(/说明尚未保存/)).toBeNull())
+    expect(input).toHaveProperty('value', value)
+  })
+
   it('保留 8 条处方上限并隐藏与已选药品不兼容的本院联用候选', async () => {
     const user = userEvent.setup()
     const ids = Array.from({ length: 9 }, (_, index) => `medication-${index + 1}`)

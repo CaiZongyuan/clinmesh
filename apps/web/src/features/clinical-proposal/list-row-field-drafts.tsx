@@ -31,10 +31,10 @@ export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled 
   }))]
   if (fields.length === 0) return null
   const pending = controller.editMutation.isPending || controller.adoptMutation.isPending || controller.dismissMutation.isPending
-  const apply = async (fieldPath: string, draftId: string, value: unknown) => {
+  const apply = async (fieldPath: string, draftId: string, value: unknown, confirmStale?: true) => {
     setError(null)
     try {
-      await controller.enqueueEdit([{ groupKind, groupId: group.groupId, ...(group.investigationKind === null ? {} : { investigationKind: group.investigationKind }), action: 'patch', operations: [{ kind: 'set', fieldPath, value, adoptedFromDraftId: draftId }] }])
+      await controller.enqueueEdit([{ groupKind, groupId: group.groupId, ...(group.investigationKind === null ? {} : { investigationKind: group.investigationKind }), action: 'patch', operations: [{ kind: 'set', fieldPath, value, adoptedFromDraftId: draftId, ...(confirmStale ? { confirmStale } : {}) }] }])
     } catch (failure) { setError(failure instanceof Error ? failure.message : '保存失败，请重试') }
   }
   const failureMessage = error ?? controller.adoptMutation.error?.message ?? controller.dismissMutation.error?.message ?? null
@@ -48,8 +48,8 @@ export function ListRowFieldDrafts({ group, rowId, controller, locale, disabled 
       return <InlineDraftFieldWrapper key={field} fieldPath={fieldPath} currentDoctorValue={current === undefined || current === null ? '' : String(current)} resolution={resolution} locale={locale} disabled={disabled} pending={pending} allowAppend={appendable.has(field)}
         onAdoptFill={(draft, confirmStale) => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId, ...(confirmStale ? { confirmStale: true } : {}) })}
         onDismissDraft={draftId => controller.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
-        onReplaceWithSuggestion={draft => { void apply(fieldPath, draft.draftId, draft.value) }}
-        onAppendSuggestion={(draft, nextValue) => { void apply(fieldPath, draft.draftId, nextValue) }}>
+        onReplaceWithSuggestion={(draft, _, confirmStale) => { void apply(fieldPath, draft.draftId, draft.value, confirmStale) }}
+        onAppendSuggestion={(draft, nextValue, confirmStale) => { void apply(fieldPath, draft.draftId, nextValue, confirmStale) }}>
         <span className="break-words text-xs text-muted-foreground">{locale === 'zh-CN' ? labels[field] ?? field : field}{locale === 'zh-CN' ? '：' : ': '}{displayed}</span>
       </InlineDraftFieldWrapper>
     })}

@@ -1024,6 +1024,8 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 
 当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 8 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（步次 5，按 `orderAction` 区分 `issue` 开立、`request-stop` 停嘱与 `investigation-issue` 住院检查开立，每条医嘱独立成组）与 `inpatient-discharge`（步次 6，开立出院医嘱，开立与预演时提示未签批的住院医嘱草稿；患者办理离院时自动丢弃未签批草稿留审计并关闭变更 `discharged`）维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`、体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`、预演／签批一致性约束 `CHANGESET_PREVIEW_STALE`、`CHANGESET_EXECUTING`、`CHANGESET_FENCING_LOST`、`CHANGESET_ATTENTION_REQUIRED` 与对账冻结守卫 `CHANGESET_GROUP_RECONCILIATION_FROZEN`）。进程中断残留的执行中内部组会在服务端重启时自动标为 `failed` 并进入 `attention-required`；同病区住院医生可对同事留下的内部失败组执行 `colleague-takeover` 接手，若原医生事务实际已提交则接手自动作废并补记 `committed`。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
 
+`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不传这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
+
 草稿可附独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]` 并保留原 `sourceReferences` FHIR 引用；`clinical-changeset.adopt` / `clinical-changeset.edit` 的医生采纳与引用事实采信在同一事务提交，归属或版本失败整次回滚，`confirmStale` 不绕过事实版本校验。仅提出、预览、丢弃不采信；核验审计记录医生本人，不提供智能体采信工具，也不代替外院身份核对放行。
 
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。

@@ -58,6 +58,7 @@ import {
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   InlineDraftFieldWrapper,
+  rejectedStaleDraftId,
   CommittedRowRemoval,
   InlineDraftListRow,
   SectionDraftToolbar,
@@ -163,7 +164,11 @@ function parseAgentPrescriptionItem(draft: ChangesetAgentDraftEntry): Prescripti
   return parsed.success ? parsed.data : undefined
 }
 
-export function PrescriptionPage({
+export function PrescriptionPage(props: Parameters<typeof PrescriptionPageContent>[0]) {
+  return <PrescriptionPageContent key={props.detail.caseId} {...props} />
+}
+
+function PrescriptionPageContent({
   actions,
   allowWithdrawal,
   catalog,
@@ -244,7 +249,7 @@ export function PrescriptionPage({
         : (modeOverride ?? 'prescription')
 
   const [localNoMedReason, setLocalNoMedReason] = useState<string | undefined>(undefined)
-  const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined } | undefined>(undefined)
+  const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined; confirmStale?: true | undefined } | undefined>(undefined)
   const noMedSequenceRef = useRef(0)
   const noMedSaveFailedRef = useRef(false)
   const noMedInFlightRef = useRef<{ sequence: number; promise: Promise<boolean> } | undefined>(undefined)
@@ -266,19 +271,6 @@ export function PrescriptionPage({
   })].filter(id => !catalogById.has(id))
   const resolvedReferences = useReferenceMedicationProducts(referenceIds, knownReferenceProducts)
 
-  useEffect(() => {
-    setModeOverride(null)
-    setLocalNoMedReason(undefined)
-    noMedEditRef.current = undefined
-    noMedInFlightRef.current = undefined
-    noMedSaveFailedRef.current = false
-    setEditError(null)
-    if (noMedReasonTimerRef.current !== undefined) {
-      window.clearTimeout(noMedReasonTimerRef.current)
-      noMedReasonTimerRef.current = undefined
-    }
-  }, [detail.caseId])
-
   useEffect(() => () => {
     if (noMedReasonTimerRef.current !== undefined) {
       window.clearTimeout(noMedReasonTimerRef.current)
@@ -291,6 +283,10 @@ export function PrescriptionPage({
     || controller.adoptMutation.isPending
     || controller.dismissMutation.isPending
   )
+
+  const reason = noMedEditRef.current
+  const reviewReason = reason?.adoptedFromDraftId !== undefined && reason.value.trim() !== ''
+    && reason.adoptedFromDraftId === rejectedStaleDraftId(editError)
 
   const canEditDraft = !readOnly && noMedicationConclusion === undefined
     && !hasActivePrescription && mode === 'prescription'
@@ -358,15 +354,15 @@ export function PrescriptionPage({
     }
   }
 
-  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string, confirmRetry = false): Promise<boolean> => {
+  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string, confirmRetry = false, confirmStale?: true): Promise<boolean> => {
     if (noMedSaveFailedRef.current && !confirmRetry) return false
     if (noMedReasonTimerRef.current !== undefined) {
       window.clearTimeout(noMedReasonTimerRef.current)
       noMedReasonTimerRef.current = undefined
     }
     let entry = noMedEditRef.current
-    if (entry === undefined || entry.value !== value) {
-      entry = { value, revision: controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
+    if (entry === undefined || entry.value !== value || adoptedFromDraftId !== undefined && (entry.adoptedFromDraftId !== adoptedFromDraftId || entry.confirmStale !== confirmStale)) {
+      entry = { value, revision: controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId, confirmStale }
       noMedEditRef.current = entry
       setLocalNoMedReason(value)
     }
@@ -381,6 +377,7 @@ export function PrescriptionPage({
             kind: 'set',
             fieldPath: 'medicationConclusion.reason',
             value: trimmed,
+            ...(snapshot.confirmStale ? { confirmStale: true } : {}),
             ...(snapshot.adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId: snapshot.adoptedFromDraftId }),
           },
     ]
@@ -411,7 +408,7 @@ export function PrescriptionPage({
   }, [controller, flushNoMedReason, readOnly, zh])
 
   const handleNoMedReasonChange = (nextValue: string, adoptedFromDraftId?: string) => {
-    noMedEditRef.current = { value: nextValue, revision: noMedEditRef.current?.revision ?? controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
+    noMedEditRef.current = { value: nextValue, revision: noMedEditRef.current?.revision ?? controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId: adoptedFromDraftId ?? noMedEditRef.current?.adoptedFromDraftId }
     setLocalNoMedReason(nextValue)
     if (adoptedFromDraftId !== undefined) {
       void flushNoMedReason(nextValue, adoptedFromDraftId)
@@ -762,14 +759,14 @@ export function PrescriptionPage({
               ...(confirmStale ? { confirmStale: true } : {}),
             })
           }}
-          onAppendSuggestion={(draft, nextValue) => {
-            void flushNoMedReason(nextValue, draft.draftId)
+          onAppendSuggestion={(draft, nextValue, confirmStale) => {
+            void flushNoMedReason(nextValue, draft.draftId, confirmStale === true, confirmStale)
           }}
           onDismissDraft={(draftId) => {
             controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
           }}
-          onReplaceWithSuggestion={(draft, nextValue) => {
-            void flushNoMedReason(nextValue, draft.draftId)
+          onReplaceWithSuggestion={(draft, nextValue, confirmStale) => {
+            void flushNoMedReason(nextValue, draft.draftId, confirmStale === true, confirmStale)
           }}
           pending={mutationPending}
           resolution={noMedReasonResolution}
@@ -794,7 +791,10 @@ export function PrescriptionPage({
       {noMedSaveFailedRef.current ? <div className="flex flex-col gap-2">
         <p role="alert" className="text-sm text-destructive">{zh ? '说明尚未保存，本地输入已保留。请核对已保存内容后重试；保存成功前不能签批。' : 'Your local rationale is preserved. Review the saved content and retry before signing.'}</p>
         <p className="whitespace-pre-wrap text-sm">{zh ? '已保存说明：' : 'Saved rationale: '}{serverNoMedReason ?? (zh ? '空' : 'Empty')}</p>
-        <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={mutationPending} onClick={() => { if (noMedEditRef.current !== undefined) void flushNoMedReason(noMedEditRef.current.value, undefined, true) }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
+        {reviewReason && <p className="whitespace-pre-wrap">{zh ? '引用资料已更新，请核对并确认采纳说明' : 'Source data changed. Review and confirm rationale'} · {reason.value}</p>}
+        <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={readOnly || mutationPending} onClick={() => {
+          if (reason && noMedEditRef.current === reason) void flushNoMedReason(reason.value, reason.adoptedFromDraftId, true, reviewReason ? true : reason.confirmStale)
+        }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
       </div> : null}
       {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
     </section>
