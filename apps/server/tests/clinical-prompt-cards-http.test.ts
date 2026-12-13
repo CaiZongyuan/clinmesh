@@ -563,10 +563,6 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
   it('比较沙箱失败只降级当前包算子，其他提示继续可用', async () => {
     const { fixture, modelCalls } = await setupFixture()
-    const visit = await createOutpatientVisit(fixture)
-    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
-    insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
-    for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
     const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact('coronary-cad')
     const operator = base.manifest.operators[0]!
     const source = Buffer.from(base.files.get(operator.entryFile)!).toString('utf8').replace(
@@ -584,6 +580,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     })
     const installed = await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, 1)
     expect(installed.installed.version.examResult.passed).toBe(true)
+    const visit = await createOutpatientVisit(fixture)
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
+    for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
     const prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
     expect(prompts.cards.some(card => card.category === 'longitudinal-comparison')).toBe(false)
     expect(prompts.cards.length).toBeGreaterThan(0)
@@ -629,7 +629,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
   it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
     const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
-    const visit = await createOutpatientVisit(fixture)
+    const visit = await createOutpatientVisit(fixture, '常规随诊')
     insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
     const observationId = insertLabObservation(fixture, { ...visit, code: '2160-0', display: '血清肌酐', unit: 'umol/L', value: 160 })
     const packId = 'coronary-cad'
@@ -673,6 +673,12 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       withSyntheticPack: true,
     })
     const visit = await createOutpatientVisit(fixture, '胸闷胸痛伴活动后气短')
+    const packPath = `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`
+    const suggestion = (await fixture.read('doctor', packPath, diseasePackRuntimeBundleSchema)).packs.find(entry => entry.packId === 'coronary-cad')!
+    expect(suggestion.bindingStatus).toBe('suggested')
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', `${packPath}/coronary-cad/toggle`, {
+      expectedVersion: suggestion.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认胸痛评估',
+    }))
     insertCondition(fixture, {
       code: 'R07.4',
       display: '胸痛',
@@ -1000,7 +1006,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       ? { ...file, sha256: createHash('sha256').update(content).digest('hex') } : file)
     await writeFile(checksumPath, `${JSON.stringify(checksums, null, 2)}\n`)
     const { fixture, modelCalls } = await setupFixture({ syntheticPackDir: packDir, withSyntheticPack: true, withGuidelineCorpus: true })
-    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92 })
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92, adoptPackId: 'synthetic-test-syndrome' })
     const query = (context: unknown) => `timing=action&actionContext=${encodeURIComponent(JSON.stringify(context))}`
     const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?${query(actionContext)}`, clinicalPromptBundleSchema)
     expect(bundle.cards).toContainEqual(expect.objectContaining({ timing: 'action', actionContext, summary: '合成专科动作核查' }))
@@ -1073,7 +1079,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       ? { ...file, sha256: createHash('sha256').update(content).digest('hex') } : file)
     await writeFile(checksumPath, `${JSON.stringify(checksums, null, 2)}\n`)
     const { fixture, modelCalls } = await setupFixture({ syntheticPackDir: packDir, withSyntheticPack: true, withGuidelineCorpus: true })
-    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92 })
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92, adoptPackId: 'synthetic-test-syndrome' })
     const scope = currentScope(fixture)
     const readActionSnapshots = () => fixture.runtime.database.driver.prepare(`
       SELECT card_json FROM clinical_prompt_card_snapshot
@@ -1100,7 +1106,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
     await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
       'inpatient-doctor', `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { expectedVersion: 0, overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
+      { expectedVersion: (await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)).packs.find(entry => entry.packId === 'synthetic-test-syndrome')!.manualOverrideVersion, overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
     ))
     fixture.runtime.database.driver.prepare(`
       DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'

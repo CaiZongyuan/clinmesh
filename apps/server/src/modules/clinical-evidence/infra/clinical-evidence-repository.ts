@@ -216,6 +216,13 @@ export class ClinicalEvidenceRepository {
     )
   }
 
+  verificationPatient(context: Scope, verificationId: string) {
+    return z.object({ patientId: z.string() }).optional().parse(this.#database.driver.prepare(`
+      SELECT patient_id AS patientId FROM clinical_fact_verification
+      WHERE workspace_id=? AND epoch=? AND verification_id=?
+    `).get(context.workspaceId, context.epoch, verificationId))?.patientId
+  }
+
   listPatientFactEvidence(context: Scope, patientId: string): {
     reportedFacts: ClinicalReportedFact[]
     verifications: ClinicalFactVerificationDbRow[]
@@ -802,6 +809,7 @@ export class ClinicalEvidenceRepository {
         workspace_id, epoch, audit_id, subject_kind, subject_id, pack_id,
         from_stage_id, to_stage_id, recorded_by_actor_id, recorded_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_id, epoch, audit_id) DO NOTHING
     `).run(
       context.workspaceId,
       context.epoch,

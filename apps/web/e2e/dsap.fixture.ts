@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { startDsapBrowserServer, type DsapScenarioCase } from '../../server/tests/fixtures/dsap-browser.ts'
+import { adoptCoronarySuggestion } from './clinical-pack.ts'
 import { expect, test as base } from './fixtures.ts'
 
 export type DsapBrowserApp = Awaited<ReturnType<typeof startDsapBrowserServer>>
@@ -31,7 +32,7 @@ export const test = base.extend<{ dsapApp: DsapBrowserApp }>({
 export { expect }
 
 /** 以场景要求的岗位登录并进入工作台；先退出旧会话，便于同一页面换岗。 */
-export async function openDsapScenario(page: Page, app: DsapBrowserApp, scenario: DsapScenarioCase) {
+export async function openDsapScenario(page: Page, app: DsapBrowserApp, scenario: DsapScenarioCase, adoptFor: DsapScenarioCase[] = []) {
   const { origin } = app
   await page.request.post(`${origin}/api/auth/sign-out`, { headers: { origin } })
   const signIn = await page.request.post(`${origin}/api/auth/sign-in/email`, {
@@ -39,6 +40,11 @@ export async function openDsapScenario(page: Page, app: DsapBrowserApp, scenario
     headers: { origin },
   })
   expect(signIn.status()).toBe(200)
+  for (const visit of adoptFor) {
+    expect(visit.role).toBe(scenario.role)
+    const resource = visit.path === '/consultation' ? 'outpatient/cases' : 'inpatient/admissions'
+    await adoptCoronarySuggestion(page, origin, `/api/his/v1/${resource}/${visit.caseId}`)
+  }
   await page.goto(`${origin}${scenario.path}`)
   await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
 }

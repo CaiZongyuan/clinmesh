@@ -253,6 +253,8 @@ export interface IdentityPort {
   ): Promise<ActorContext>
   resolveAdministratorActor(headers: Headers, method: string, pathname: string): Promise<ActorContext>
   resolveSystemActor(input: ResolveSystemActorInput): ActorContext
+  /** Only an unavailable workspace principal returns undefined. Authorization errors still propagate. */
+  tryResolveSystemActor(input: ResolveSystemActorInput): ActorContext | undefined
   resolveAgentCapabilityContext(headers: Headers): Promise<AgentCapabilityContext>
   provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void
   provisionWorkspaceSystemActors?(input: ProvisionWorkspaceSystemActorsInput): void

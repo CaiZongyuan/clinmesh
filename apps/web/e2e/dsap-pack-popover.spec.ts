@@ -8,7 +8,7 @@ test.describe.configure({ timeout: 180_000 })
 
 for (const adopted of [true, false]) test(adopted
   ? '门诊退出长期管理：先看影响再本人确认，不改变本次采用'
-  : '门诊退出长期管理：未明确采用时移除本次自动命中及提示', async ({ page, dsapApp }) => {
+  : '门诊退出长期管理：未明确采用时移除本次建议及提示', async ({ page, dsapApp }) => {
   const visit = dsapApp.scenarios.cases.epigastricDiabetesRuleOut
   const { runtime, origin } = dsapApp
   await openDsapScenario(page, dsapApp, visit)
@@ -31,12 +31,13 @@ for (const adopted of [true, false]) test(adopted
     [pack.packId, pack.activationStatus, pack.manualOverride, pack.manualOverrideVersion, pack.bindingStatus, pack.version])
   const initial = await read()
   const coronary = initial.packs.packs.find(pack => pack.packId === 'coronary-cad')!
-  expect(coronary).toMatchObject({ activationStatus: 'active', manualOverride: null, manualOverrideVersion: 0 })
-  expect(coronary.bindingStatus).toBeUndefined()
-  await page.getByRole('button', { name: '专病包 2' }).click()
+  expect(coronary).toMatchObject({ activationStatus: 'inactive', manualOverride: null, bindingStatus: 'suggested' })
+  expect(coronary.manualOverrideVersion).toBeGreaterThan(0)
+  await page.getByRole('button', { name: '专病包 1' }).click()
   const dialog = page.getByRole('dialog', { name: '专病包' })
   await expect(dialog.getByRole('button', { name: '本次停用' }).first()).toBeVisible()
   const block = dialog.getByRole('region', { name: coronary.titleZh })
+  await expect(block.getByText('建议采用')).toBeVisible()
   await expect(block.getByRole('button', { name: '本次停用' })).toBeVisible()
   if (adopted) {
     await block.getByRole('button', { name: '本次停用' }).click()
@@ -47,8 +48,9 @@ for (const adopted of [true, false]) test(adopted
     await expect(page.getByRole('button', { name: '专病包 2' })).toBeVisible()
   }
   const before = choices(await read())
-  if (adopted) expect(before).toContainEqual(['coronary-cad', 'active', 'enabled', 3, 'adopted', coronary.version])
-  await dialog.getByRole('button', { name: '退出长期管理' }).click()
+  if (adopted) expect(before).toContainEqual(['coronary-cad', 'active', 'enabled', coronary.manualOverrideVersion + 3, 'adopted', coronary.version])
+  await dialog.locator('section').filter({ hasText: `${coronary.titleZh} · 长期管理中` })
+    .getByRole('button', { name: '退出长期管理' }).click()
   await expect(dialog.getByText('无受影响计划')).toBeVisible()
   const confirm = dialog.getByRole('button', { name: '本人确认退出' })
   await expect(confirm).toBeDisabled()
@@ -122,7 +124,7 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
     detailReleased = true
   })
   if (width === 390) queue.release()
-  await openDsapScenario(page, dsapApp, visit)
+  await openDsapScenario(page, dsapApp, visit, [visit])
   await expect.poll(() => queuePending).toBe(true)
   if (width === 390) await expect.poll(() => detailPending).toBe(true)
   // 宽屏队列展开后病例仍可能在加载，只有开关能区分加载与收起。
@@ -182,7 +184,7 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
 
 test('门诊双包：关闭一个包展示可选说明并恢复自动，接口留下回执与版本，按钮计数随之变化', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases
-  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
+  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut, [epigastricDiabetesRuleOut])
   await selectDsapPatient(page, epigastricDiabetesRuleOut)
   const before = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut)
   const active = before.packs.packs.filter(pack => pack.activationStatus === 'active')
@@ -208,7 +210,7 @@ test('门诊双包：关闭一个包展示可选说明并恢复自动，接口�
   await firstBlock.getByRole('button', { name: '确认关闭' }).click()
   const closeBody = await (await closed).json() as { auditId: string; data: { manualOverride: string; manualOverrideNote?: string; manualOverrideVersion: number } }
   expect(closeBody.auditId).not.toBe('')
-  expect(closeBody.data).toMatchObject({ manualOverride: 'disabled', manualOverrideNote: '本次就诊不需要该专病包', manualOverrideVersion: 1 })
+  expect(closeBody.data).toMatchObject({ manualOverride: 'disabled', manualOverrideNote: '本次就诊不需要该专病包', manualOverrideVersion: first.manualOverrideVersion + 1 })
   await expect(page.getByRole('button', { name: /^专病包 1$/ })).toBeVisible()
   await expect(firstBlock.getByText('已关闭', { exact: true })).toBeVisible()
   await expect(firstBlock.getByText('本次就诊不需要该专病包')).toBeVisible()
@@ -222,7 +224,7 @@ test('门诊双包：关闭一个包展示可选说明并恢复自动，接口�
   const restored = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
   await firstBlock.getByRole('button', { name: '恢复自动', exact: true }).click()
   expect(((await (await restored).json()) as { data: { activationStatus: string; manualOverride: string | null; manualOverrideVersion: number } }).data)
-    .toMatchObject({ activationStatus: 'inactive', bindingStatus: 'suggested', manualOverride: null, manualOverrideVersion: 2 })
+    .toMatchObject({ activationStatus: 'inactive', bindingStatus: 'suggested', manualOverride: null, manualOverrideVersion: first.manualOverrideVersion + 2 })
   await expect(firstBlock.getByText('建议采用')).toBeVisible()
   await expect(page.getByRole('button', { name: /^专病包 1$/ })).toBeVisible()
   await firstBlock.getByRole('button', { name: '本次采用' }).click()
@@ -235,7 +237,7 @@ test('门诊双包：关闭一个包展示可选说明并恢复自动，接口�
 
 test('门诊手动启用：聚焦备注与滚动不闪关且粘附按钮、慢提示卡不阻塞收起、展示手动小标签并可恢复自动', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases
-  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
+  await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut, [epigastricDiabetesRuleOut])
   await selectDsapPatient(page, epigastricDiabetesRuleOut)
   const before = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut)
   const candidate = before.packs.packs.find(pack => pack.activationStatus === 'inactive' && pack.status === 'active')
@@ -334,7 +336,7 @@ test('回看已完诊病例：只读，显示就诊当时的知识版本，可�
     page: 1, pageSize: 20, total: 1,
   }) }))
   await page.route(`**/api/his/v1/doctor/completed-cases/${detail.caseId}`, route => route.fulfill({ json: detail }))
-  await openDsapScenario(page, dsapApp, highRiskNstemi)
+  await openDsapScenario(page, dsapApp, highRiskNstemi, [highRiskNstemi])
   await page.getByRole('tab', { name: '完诊', exact: true }).click()
   await page.getByRole('button', { name: `查看病例 ${highRiskNstemi.patientName}`, exact: true }).click()
   const replay = await readDsapPacksAndPrompts(page, dsapApp, highRiskNstemi, `timing=encounter-open&asOf=${encodeURIComponent(replayAsOf)}&reevaluateWithLatestKnowledge=true`)
@@ -358,7 +360,7 @@ test('回看已完诊病例：只读，显示就诊当时的知识版本，可�
 
 test('门诊停用回执晚到时不覆盖新患者的选择和焦点', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut: first, highRiskNstemi: second } = dsapApp.scenarios.cases
-  await openDsapScenario(page, dsapApp, first)
+  await openDsapScenario(page, dsapApp, first, [first, second])
   await selectDsapPatient(page, first)
   const path = (id: string) => `/api/his/v1/outpatient/cases/${id}/disease-packs/coronary-cad/toggle`
   let release!: () => void
@@ -425,7 +427,7 @@ test('住院头部专病包：在院医生可查看启停与切页刷新，病�
   let reads = 0
   page.on('request', request => { if (request.method() === 'GET' && new URL(request.url()).pathname === packsPath) reads += 1 })
 
-  await openDsapScenario(page, dsapApp, highRiskNstemiInpatient)
+  await openDsapScenario(page, dsapApp, highRiskNstemiInpatient, [highRiskNstemiInpatient])
   await selectDsapPatient(page, highRiskNstemiInpatient)
   const before = await readDsapPacksAndPrompts(page, dsapApp, highRiskNstemiInpatient)
   const active = before.packs.packs.filter(pack => pack.activationStatus === 'active')

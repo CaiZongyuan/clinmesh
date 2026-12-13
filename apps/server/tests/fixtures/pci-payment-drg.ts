@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { copyFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -211,17 +212,19 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
     const path = `/api/his/v1/inpatient/admissions/${registered.id}`
     const admission = (await parsePciResponse(inpatientCommandResponseSchema, await request('ward-nurse', `${path}/receive`, {
       encounterVersion: registered.versionId, bedId }))).data.admission
-    const diagnosis = await parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
+    const diagnosisKey = randomUUID()
+    const confirmDiagnosis = async () => parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
       encounterVersion: admission.versionId, expectedRevision: 0, entries: codes.map((code, index) => ({
         catalogItemId: clinicalConcepts.find(concept => concept.code === code)!.id,
         role: index === 0 ? 'primary' : 'secondary', admissionCondition: '1',
         note: code === 'I10.x09' ? '合并高血压，演示既有药品计量；不作为PCI抗栓方案' : '合成固定成人诊断',
-      })) }))
-    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion }
+      })) }, diagnosisKey))
+    const diagnosis = await confirmDiagnosis()
+    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion, diagnosis, replayDiagnosis: confirmDiagnosis }
   }
   async function preparePciAdmission(
     materialIds = ['hospital-material-pci-stent', 'hospital-material-pci-balloon', 'hospital-material-pci-guidewire', 'hospital-material-pci-guiding-catheter'],
-    prepareOptions?: { baselineCreatinineUmolL?: number },
+    prepareOptions?: { baselineCreatinineUmolL?: number; adoptPackId?: string },
   ) {
     const { epoch } = await read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     await parsePciResponse(inpatientPciDataResponseSchema, await request('admin', '/api/his/v1/inpatient/pci-data/prepare', { expectedEpoch: epoch }))
@@ -257,6 +260,15 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       })
     }
     const path = stay.path
+    if (prepareOptions?.adoptPackId) {
+      const bundle = await read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+      const candidate = bundle.packs.find(pack => pack.packId === prepareOptions.adoptPackId)
+      assert.equal(candidate?.bindingStatus, 'suggested')
+      const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await request('inpatient-doctor', `${path}/disease-packs/${candidate.packId}/toggle`, {
+        overrideMode: 'enabled', expectedVersion: candidate.manualOverrideVersion, note: '合成医生确认术前专病核查',
+      }))
+      assert.equal(adopted.data.bindingStatus, 'adopted')
+    }
     const catalog = await read('inpatient-doctor', '/api/his/v1/inpatient/surgery-catalog', inpatientSurgeryCatalogSchema)
     const procedure = catalog.procedures.find(item => item.coding.code === '36.0700')!
     assert.equal(procedure.coding.code, '36.0700')
@@ -444,3 +456,16 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
 }
 
 export type PciPaymentDrgFixture = Awaited<ReturnType<typeof createPciPaymentDrgFixture>>
+
+export async function adoptVisitPack(fixture: PciPaymentDrgFixture, path: string, packId: string) {
+  const role = path.includes('/inpatient/') ? 'inpatient-doctor' : 'doctor'
+  const packs = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+  const candidate = packs.packs.find(entry => entry.packId === packId)
+  assert.ok(candidate)
+  assert.notEqual(candidate.activationStatus, 'inapplicable')
+  const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, `${path}/disease-packs/${packId}/toggle`, {
+    expectedVersion: candidate.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次评估',
+  }))
+  assert.equal(adopted.data.bindingStatus, 'adopted')
+  assert.equal(adopted.data.version, candidate.version)
+}

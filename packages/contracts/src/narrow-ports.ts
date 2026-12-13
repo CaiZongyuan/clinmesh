@@ -1045,7 +1045,12 @@ export const PATIENT_ENCOUNTER_FEED_EVENT_TYPES = [
   'discharge-summary-snapshot',
 ] as const
 
+export const hospitalEnrollmentSchema = z.strictObject({
+  tag: nonBlankStringSchema.max(128), sourceRecordId: nonBlankStringSchema.max(128),
+  sourceVersion: z.number().int().positive(), status: z.enum(['active', 'revoked', 'expired']), effectiveAt: isoDatetimeSchema,
+})
 export const patientEncounterFeedPayloadSchema = z.object({
+  hospitalEnrollment: hospitalEnrollmentSchema.optional(),
   eventType: z.enum(PATIENT_ENCOUNTER_FEED_EVENT_TYPES),
   sourceSystem: nonBlankStringSchema,
   externalPatientId: nonBlankStringSchema,

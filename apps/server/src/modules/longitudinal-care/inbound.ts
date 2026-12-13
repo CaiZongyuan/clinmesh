@@ -2,14 +2,15 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { patientEncounterFeedPayloadSchema, serviceRequestFeedPayloadSchema, staffIdentityQueryResultSchema, type StaffIdentityPort } from '@clinmesh/contracts/narrow-ports'
 import { InboundMessageProcessingError, type ActorContext, type FhirRepository, type InboundReliabilityPort } from '../../kernel/index.ts'
-import type { ClinicalEvidencePort } from '../clinical-evidence/ports.ts'
+import type { ClinicalEvidencePort, PackSelectionPort } from '../clinical-evidence/ports.ts'
 import type { IdentityPort } from '../identity/ports.ts'
 
 type Open = (actor: ActorContext, patientId: string, encounterId: null, organizationId: string,
   owner: string, completedAt: string, ids: string[]) => { kind: 'created'; reference: string; versionId: string }[]
 
-export function registerPatientFeed(inbound: InboundReliabilityPort, evidence: ClinicalEvidencePort) {
-  return inbound.registerMessageHandler('patient-encounter-feed', ctx => {
+export function registerPatientFeed(inbound: InboundReliabilityPort, evidence: ClinicalEvidencePort, selection?: PackSelectionPort) {
+  // 每个端口只保留一个处理器，医院入组消息须先由选包服务校验。
+  const matchPatient: import('../../kernel/index.ts').InboundMessageHandler = ctx => {
     const { sourceSystem, externalPatientId, patientIdentifierSystem } = patientEncounterFeedPayloadSchema.parse(ctx.payload)
     if (sourceSystem !== ctx.sourceSystem) throw new InboundMessageProcessingError('handler-error', '患者就诊来源不符')
     const token = patientIdentifierSystem ? patientIdentifierSystem + '|' + externalPatientId : externalPatientId
@@ -17,7 +18,9 @@ export function registerPatientFeed(inbound: InboundReliabilityPort, evidence: C
       throw new InboundMessageProcessingError('patient-unmatched', '患者就诊未匹配到唯一患者')
     }
     return { outcome: 'accepted' }
-  })
+  }
+  return selection?.registerOrdinaryPatientFeed(matchPatient)
+    ?? inbound.registerMessageHandler('patient-encounter-feed', matchPatient)
 }
 
 export function registerOrders(inbound: InboundReliabilityPort, evidence: ClinicalEvidencePort, identity: IdentityPort,
