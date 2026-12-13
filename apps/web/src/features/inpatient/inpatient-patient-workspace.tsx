@@ -3,6 +3,7 @@ import { InpatientInfoMenu, InpatientPatientHeader, InpatientStageCard, Inpatien
 import { InpatientRecordDrgSummary } from '../billing-drg/index.ts'
 import { inpatientPaymentsSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientMonitoringBundleSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-review'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
@@ -26,6 +27,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DiseasePackPopover, useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { InpatientClinical } from './inpatient-clinical.tsx'
+import { InpatientMonitoring, InpatientMonitoringHeaderAnchor } from './inpatient-monitoring.tsx'
 import { InpatientDoctorReminders } from './inpatient-doctor-reminders.tsx'
 import { InpatientNumber } from '../../shell/inpatient-number.tsx'
 import { inpatientCareDay, inpatientScopeKey } from '../../shell/inpatient-scope.ts'
@@ -110,13 +112,13 @@ function InpatientAssistantPrepared({ locale, pci, activeStage, onOpenSurgery }:
 type Props = { allowTransfers: boolean; admission: InpatientAdmission; admissions: InpatientAdmission[]; catalog: z.infer<typeof inpatientCatalogSchema> | undefined; session: SessionContext; locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; queue?: ReactNode; notices?: ReactNode; onBeforeRecordAction?: React.ComponentProps<typeof InpatientRecord>['onBeforeRecordAction']; recordContinuation?: ReactNode }
 
 const stageOwners: Record<InpatientStage, string[]> = {
-  admission: ['病区护士接诊分床'], orders: ['住院医生开立医嘱', '病区护士校对', '药师发药', '病区护士执行'],
+  admission: ['病区护士接诊分床'], monitoring: ['病区护士记录体征与照料', '自动计算 MEWS 预警', '住院医生查房评估'], orders: ['住院医生开立医嘱', '病区护士校对', '药师发药', '病区护士执行'],
   investigations: ['住院医生申请', '病区护士送检', '医技科室出报告', '住院医生已阅'], surgery: ['住院医生申请及知情同意', '病区护士术前核对', '住院医生实施手术'],
   transfer: ['住院医生申请', '病区护士交接及接收'], fees: ['发生诊疗费用', '收费员核对费用明细', '出院结算'], discharge: ['住院医生开出院医嘱', '病区护士办理出院', '收费员结算', '病区护士清床'],
   record: ['住院医生提交首页', '病案人员编码审核', '归档'], drg: ['住院医生确认诊断与手术', 'AI 预分组', '病案编码审核'],
 }
 const stageOwnersEn: Record<InpatientStage, string[]> = {
-  admission: ['Ward nurse receives and assigns bed'], orders: ['Inpatient doctor issues orders', 'Ward nurse verifies', 'Pharmacist dispenses', 'Ward nurse administers'],
+  admission: ['Ward nurse receives and assigns bed'], monitoring: ['Ward nurse charts vitals & daily care', 'MEWS early warning calculated', 'Inpatient doctor reviews during rounds'], orders: ['Inpatient doctor issues orders', 'Ward nurse verifies', 'Pharmacist dispenses', 'Ward nurse administers'],
   investigations: ['Inpatient doctor requests', 'Ward nurse dispatches', 'Investigation staff report', 'Inpatient doctor reviews'], surgery: ['Inpatient doctor plans and confirms consent', 'Ward nurse checks preparation', 'Inpatient doctor performs surgery'],
   transfer: ['Inpatient doctor requests', 'Ward nurses hand over and receive'], fees: ['Incur clinical charges', 'Cashier reconciles charge items', 'Discharge settlement'], discharge: ['Inpatient doctor orders discharge', 'Ward nurse records discharge', 'Cashier settles', 'Ward nurse clears bed'],
   record: ['Inpatient doctor submits record', 'Medical records staff review coding', 'Archive'], drg: ['Inpatient doctor confirms diagnoses & procedures', 'AI pre-grouping', 'Coding review'],
@@ -143,6 +145,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const identity = useQuery({ queryKey: [...scope, admission.patientId, 'patient-identity'], queryFn: ({ signal }) => apiGet(
     `/fhir/R5/Patient/${admission.patientId}`, patientIdentitySchema.refine(patient => patient.id === admission.patientId), signal) })
   const clinical = useQuery({ queryKey: [...scope, admission.id, 'clinical'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, inpatientFullClinicalSchema, signal) })
+  const monitoring = useQuery({ queryKey: [...scope, admission.id, 'monitoring'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/monitoring`, inpatientMonitoringBundleSchema, signal) })
   const investigations = useQuery({ queryKey: [...scope, admission.id, 'investigations'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/investigations`, inpatientInvestigationsSchema, signal) })
   const surgery = useQuery({ queryKey: [...scope, admission.id, 'surgeries'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
   const transfers = useQuery({ queryKey: [...scope, admission.id, 'transfers'], enabled: careOpen && allowTransfers, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/transfers`, inpatientTransfersSchema, signal) })
@@ -160,7 +163,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const view = useWorkspaceCardView(id), chosen = inpatientStageSchema.safeParse(view.tab)
   // 与病案页同键，在医生打开病案页或已结算患者计算病案待办时读取，用于第一行写清提交、退回或等待审核并更新角标。
   const record = useQuery({ queryKey: [...scope, admission.id, 'record'], enabled: (doctor && (chosen.data === 'record' || (admission.financialStatus === 'settled' && admission.recordStatus === 'open'))) || admission.recordStatus === 'archived', queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/record`, inpatientRecordSchema, signal) })
-  const activity = { admission, role, ...(careOpen ? { clinical: clinical.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: scenario.data?.virtualTime }
+  const activity = { admission, role, ...(careOpen ? { clinical: clinical.data, monitoring: monitoring.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: scenario.data?.virtualTime }
   const activeSurgeryPlans = (surgery.data?.requests ?? []).filter(plan => (['requested', 'ready'].includes(plan.status)
     || (plan.status === 'standby-pci' && plan.adHocPci?.status === 'converted'))
     && !surgery.data?.inProgress.some(execution => execution.requestId === plan.id))
@@ -232,14 +235,14 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const remainingFen = settled ? adjustments.data === undefined ? undefined
     : adjustments.data.remainingCollectFen > 0 ? adjustments.data.remainingCollectFen : -adjustments.data.remainingRefundFen : funds.data?.remainingFen
   const actions: Record<InpatientStage, string> = {
-    admission: t('接诊并分床', 'Receive and assign bed'), orders: nurse ? nurseClosingOrders ? t('核对停嘱', 'Verify order stops') : t('校对或执行医嘱', 'Verify or execute orders') : t('确认住院诊断', 'Confirm diagnoses'),
+    admission: t('接诊并分床', 'Receive and assign bed'), monitoring: doctor ? t('查房核查护理关注事项', 'Review nursing escalations') : t('记录班次体征与照料交班', 'Record shift vitals & daily care'), orders: nurse ? nurseClosingOrders ? t('核对停嘱', 'Verify order stops') : t('校对或执行医嘱', 'Verify or execute orders') : t('确认住院诊断', 'Confirm diagnoses'),
     investigations: nurse ? t('校对并送检', 'Verify and send') : unreadInvestigations > 0 ? t('已阅报告', 'Review reports') : hasFailedInvestigation ? t(`处理生成失败的检验（${failedInvestigations} 项）`, `Handle failed investigations (${failedInvestigations})`) : t('已阅报告', 'Review reports'), surgery: nurse ? t('术前核对', 'Preoperative checks') : t('完成手术准备或实施手术', 'Prepare or perform surgery'),
     transfer: t('办理转科交接', 'Complete transfer'), fees: t('核对费用明细', 'Reconcile charge items'),
     discharge: doctor ? t('开出院医嘱', 'Order discharge') : nurse ? admission.financialStatus === 'settled' ? t('清床', 'Clear bed') : t('办理出院', 'Record discharge') : (remainingFen !== undefined && remainingFen < 0 ? t('结算并退还余款', 'Settle and refund balance') : remainingFen === 0 ? t('结算', 'Settle') : t('补交并结算', 'Collect and settle')),
     record: t('核对病案首页', 'Review medical record'), drg: t('核对诊断和手术', 'Review diagnoses and procedures'),
   }
   const waiting: Record<InpatientStage, string> = {
-    admission: t('入科登记已完成', 'Admission received'), orders: stopWaiting ?? (nurseClosingOrders ? closingOrdersWaiting : clinical.data?.orders.some(order => order.state === 'signed') ? t('等病区护士校对医嘱', 'Waiting for the ward nurse to verify orders') : t('等住院医生开立医嘱，或药师发药和护士按时执行', 'Waiting for doctor orders, dispensing or scheduled nurse execution')),
+    admission: t('入科登记已完成', 'Admission received'), monitoring: doctor ? t('浏览每日生命体征趋势、MEWS 预警、24h 出入量、床旁血糖与护理交班', 'Review vitals trends, MEWS early warning, 24h fluid balance, glucose, and shift handovers') : t('按护理级别记录班次生命体征、24h 出入量、床旁血糖与日常照料', 'Chart shift vitals, 24h fluid I/O, POCT glucose, and daily care per nursing level'), orders: stopWaiting ?? (nurseClosingOrders ? closingOrdersWaiting : clinical.data?.orders.some(order => order.state === 'signed') ? t('等病区护士校对医嘱', 'Waiting for the ward nurse to verify orders') : t('等住院医生开立医嘱，或药师发药和护士按时执行', 'Waiting for doctor orders, dispensing or scheduled nurse execution')),
     investigations: inpatientInvestigationWaiting(investigations.data, locale, investigations.error !== null, session.actor.roleCode), surgery: t('等医生申请手术，或完成术前准备', 'Waiting for a surgery request or preoperative preparation'), transfer: t('等医生申请或病区护士交接', 'Waiting for the doctor request or nurse handover'),
     fees: cashier ? (settled ? t('已出院结算，可查看费用明细与更正', 'Settled; view charge items and adjustments') : t('轮到你：核对费用明细，必要时补充预交金', 'Your turn: reconcile charge items and collect deposit if needed')) : nurse ? t('在院费用随医嘱和床位自动记账；退费与补交由收费员办理', 'In-stay charges accrue automatically with orders and beds; refunds and supplements are handled by the cashier') : t('等收费员核对费用', 'Waiting for the cashier to reconcile charges'),
     discharge: admission.status === 'cleared' ? t('出院结算与清床已完成', 'Departure, settlement and bed clearance are complete') : stopWaiting ?? (admission.status === 'admitted' ? t('等住院医生开出院医嘱', 'Waiting for the doctor to order discharge') : admission.status === 'departed' && admission.financialStatus === 'open' ? t('等收费员结算', 'Waiting for the cashier to settle') : t('等病区护士办理或清床', 'Waiting for the ward nurse to complete discharge or bed clearance')), record: admission.recordStatus === 'archived' ? t('病案已归档，只读可查', 'Archived record is read only') : t('等医生提交首页或病案人员审核归档', 'Waiting for record submission or medical records review'), drg: t('随诊断、手术和收费自动更新', 'Updates automatically with diagnoses, surgeries and charges'),
@@ -349,7 +352,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   </InpatientPatientHeader></section>
   const reportedResults = investigations.error === null ? investigations.data?.laboratoryRequests.flatMap(request => request.report?.results.map(result => ({ request, result })) ?? []) ?? [] : []
   const abnormalResults = reportedResults.filter(({ result }) => ['high', 'low', 'abnormal'].includes(result.interpretation)).length
-  const alerts = <div className="clinmesh-inpatient-head-alerts">{canViewDiseasePacks ? <DiseasePackPopover canWrite={canWriteDiseasePacks} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal border-info/40 bg-background/80 text-info" locale={locale} scope={scope} target={diseasePackTarget} /> : null}{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} /> : null}<InpatientAssistantPrepared
+  const alerts = <div className="clinmesh-inpatient-head-alerts">{canViewDiseasePacks ? <DiseasePackPopover canWrite={canWriteDiseasePacks} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal border-info/40 bg-background/80 text-info" locale={locale} scope={scope} target={diseasePackTarget} /> : null}{careOpen ? <InpatientMonitoringHeaderAnchor activeStage={active} bundle={monitoring.data} locale={locale} onOpenMonitoring={() => changeStage('monitoring')} /> : null}{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} /> : null}<InpatientAssistantPrepared
     locale={locale} pci={pciPreparation} activeStage={active} onOpenSurgery={() => changeStage('surgery')} />{(nurse || doctor) && careOpen && (investigations.error || reportedResults.length > 0) ? <section aria-label={t('检查检验结果', 'Investigation results')}>
     {investigations.error ? <p role="alert" className="text-sm">{t('检验结果读取失败：', 'Test results failed to load: ')}{getWorkspaceErrorMessage(investigations.error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => void investigations.refetch()}>{t('重试检验结果', 'Retry test results')}</Button></p> : null}
     {reportedResults.length > 0 ? <Button type="button" variant="outline" size="sm" className={cn(abnormalResults > 0 && 'border-warning/40 bg-warning/10 text-warning')} onClick={() => changeStage('investigations')}>
@@ -375,6 +378,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     <InpatientTabs id={`${id}-stage`} items={tabs} value={active} onValueChange={changeStage} locale={locale}>
       {tabs.map(stage => <TabsContent key={stage.value} value={stage.value} data-inpatient-stage={stage.value} keepMounted className="min-h-0 min-w-0 overflow-y-auto">{active === stage.value || visited.includes(stage.value as InpatientStage) ? <InpatientStageCard title={stage.label} turn={turn(stage.value as InpatientStage)} owners={<ol aria-label={t('办理顺序', 'Handling order')} className="flex flex-wrap items-center gap-x-1.5 text-xs">{ownersForStage(stage.value as InpatientStage).map((owner, index) => <li key={index} className="flex items-center gap-1.5">{index > 0 ? <span aria-hidden="true">›</span> : null}{roleLabel && owner.startsWith(roleLabel) ? <strong className="text-foreground">{owner}</strong> : owner}</li>)}</ol>}>
         {stage.value === 'admission' ? nurse && admission.recordStatus !== 'archived' ? <InpatientBedAssignment admission={admission} admissions={admissions} catalog={catalog} locale={locale} write={write} onOpenStage={changeStage} /> : <InpatientAdmissionReadonlySummary admission={admission} place={place} bedDailyPriceFen={bed?.dailyPriceFen} clinical={clinical.data} locale={locale} /> : null}
+        {stage.value === 'monitoring' ? <InpatientMonitoring key={admission.id} bundle={monitoring.data} error={monitoring.error} isPending={monitoring.isPending} locale={locale} onRetry={() => void monitoring.refetch()} session={session} write={write} /> : null}
         {stage.value === 'orders' ? <InpatientClinical key={admission.id} admission={admission} investigations={investigations.data} session={session} locale={locale} write={write} active={active === stage.value} /> : null}
         {stage.value === 'drg' ? <InpatientDrgPanel query={drgQuery} admission={admission} session={session} locale={locale} write={write} active={active === stage.value} onOpenRecord={changeStage} /> : null}
         {stage.value === 'investigations' ? <InpatientInvestigations active={active === stage.value} admission={admission} session={session} locale={locale} write={write} onOpenStage={changeStage} /> : null}

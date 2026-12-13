@@ -436,13 +436,30 @@ export class ClinicalScoreService {
         throw this.#inpatientConflict(inpatient, 'INPATIENT_VITAL_SIGNS_CONFLICT', '护理生命体征修订号已变化，请刷新后重试')
       }
       const now = inpatient.virtualTime(context)
+      const recordedAt = input.measuredAt ?? now
+      if (input.measuredAt !== undefined) {
+        const measuredMs = Date.parse(input.measuredAt)
+        const nowMs = Date.parse(now)
+        if (measuredMs > nowMs + 60_000 || measuredMs < nowMs - 30 * 24 * 60 * 60 * 1000) {
+          throw this.#inpatientConflict(
+            inpatient,
+            'INPATIENT_STATE_CONFLICT',
+            '生命体征测量时间不得晚于当前时间或早于 30 天前',
+          )
+        }
+      }
       const effects: CommandEffect[] = []
       const values = {
         bloodPressure: input.bloodPressure,
+        ...(input.consciousness === undefined ? {} : { consciousness: input.consciousness }),
         ...(input.heightCm === undefined ? {} : { heightCm: input.heightCm }),
+        ...(input.note === undefined ? {} : { note: input.note }),
         oxygenSaturationPct: input.oxygenSaturationPct,
+        ...(input.oxygenSupport === undefined ? {} : { oxygenSupport: input.oxygenSupport }),
+        ...(input.painNrs === undefined ? {} : { painNrs: input.painNrs }),
         pulseBpm: input.pulseBpm,
         respirationBpm: input.respirationBpm,
+        ...(input.shiftCode === undefined ? {} : { shiftCode: input.shiftCode }),
         temperatureC: input.temperatureC,
         ...(input.weightKg === undefined ? {} : { weightKg: input.weightKg }),
       }
@@ -456,7 +473,7 @@ export class ClinicalScoreService {
         }],
         code: { text: 'Inpatient nursing vital signs' },
         component: buildVitalObservationComponents(values),
-        effectiveDateTime: now,
+        effectiveDateTime: recordedAt,
         encounter: { reference: `Encounter/${admission.id}` },
         id: uuidv7(),
         performer: context.practitionerId === undefined ? [] : [{ reference: `Practitioner/${context.practitionerId}` }],
@@ -487,7 +504,7 @@ export class ClinicalScoreService {
         observationId: observation.id,
         observationVersion,
         provenanceId: provenance.id,
-        recordedAt: now,
+        recordedAt,
         recordedBy: context.actorId,
         revision: currentRevision + 1,
         values,

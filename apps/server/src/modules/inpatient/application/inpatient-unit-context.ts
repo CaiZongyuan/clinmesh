@@ -39,6 +39,7 @@ import {
   type InpatientDischargeEventList,
 } from '../domain/inpatient-rules.ts'
 import type { InpatientAdmissionRepository } from '../infra/inpatient-admission-repository.ts'
+import type { InpatientMonitoringRepository } from '../infra/inpatient-monitoring-repository.ts'
 import type { InpatientRecordRepository } from '../infra/inpatient-record-repository.ts'
 import type { InpatientSurgeryRepository } from '../infra/inpatient-surgery-repository.ts'
 import type {
@@ -54,6 +55,7 @@ const cachedSurgeryCatalogSchema = inpatientSurgeryCatalogSchema.pick({
 
 export interface InpatientUnitContextDeps {
   readonly admissionRepo: InpatientAdmissionRepository
+  readonly monitoringRepo: InpatientMonitoringRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
@@ -89,6 +91,7 @@ export interface InpatientUnitContextDeps {
  */
 export class InpatientUnitContext {
   readonly admissionRepo: InpatientAdmissionRepository
+  readonly monitoringRepo: InpatientMonitoringRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
   readonly fhir: FhirRepository
@@ -114,6 +117,7 @@ export class InpatientUnitContext {
 
   constructor(deps: InpatientUnitContextDeps) {
     this.admissionRepo = deps.admissionRepo
+    this.monitoringRepo = deps.monitoringRepo
     this.surgeryRepo = deps.surgeryRepo
     this.recordRepo = deps.recordRepo
     this.fhir = deps.fhir

@@ -16,6 +16,9 @@ import type {
   inpatientFullClinicalResponseSchema,
 } from '@clinmesh/contracts/inpatient-clinical'
 import type {
+  InpatientMonitoringBundle,
+} from '@clinmesh/contracts/inpatient-monitoring'
+import type {
   inpatientDischargeEventsSchema,
   inpatientDischargeResponseSchema,
   inpatientSettlementPreviewSchema,
@@ -234,6 +237,7 @@ export interface InpatientExternalContextPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     practitionerRoleId: string,
   ): string | undefined
+  resolveActorDisplayName(actorId: string): string | undefined
   readonly pciDataPackage: z.infer<typeof inpatientPciDataPackageSchema>
   readonly pciSelectionEvidence: InpatientPciSelectionEvidenceData
 }
@@ -604,6 +608,24 @@ export interface InpatientPort {
     raw: unknown,
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof inpatientSettlementResponseSchema.shape.data>>
+
+  // Daily Care & Health Monitoring
+  readMonitoring(context: ActorContext, admissionId: string): InpatientMonitoringBundle
+  recordFluidIo(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<InpatientMonitoringBundle>
+  recordGlucose(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<InpatientMonitoringBundle>
+  recordDailyCare(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+  ): CommandResponse<InpatientMonitoringBundle>
 
   // Medical Record Front Page & Archive
   readRecord(context: ActorContext, admissionId: string): z.infer<typeof inpatientRecordSchema>

@@ -23,6 +23,14 @@
 
 Scenario 默认提供单一“住院科”（`organization-inpatient-medicine`）、单一“住院病区”（`ward-general`）、一间病房与三张床位，住院医生与病区护士各设一个默认 `Practitioner Role`。病区目录以 `acceptingAdmissions` 控制新收治入口：新直接入院、转院登记与新签发住院证仅接受默认病区，其他病区返回 `INPATIENT_WARD_UNAVAILABLE`；已签发历史住院证仍按原目标病区幂等转收，存量多病区数据、历史占用、归档与回执在升级后原样保留，不自动转科或停嘱。住院领域模型与默认病区收敛见[住院闭环模型决策](../decisions/implemented/architecture/2026-10-21-inpatient-closed-loop-model.md)与[单住院科默认配置决策](../decisions/implemented/simplification/2026-10-21-single-inpatient-default.md)，CLI 与运行时操作见[住院 Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。
 
+### 每日照料、生命体征趋势与 MEWS 健康监测
+
+住院在院期由 L2 `InpatientMonitoringService`（表归属 `inpatient`：`inpatient_vital_signs`、`inpatient_fluid_io_entry`、`inpatient_glucose_reading`、`inpatient_daily_care_entry`）与纯函数引擎 `@clinmesh/core/inpatient-monitoring` 统一提供每日照料与健康监测闭环，零模型确定性输出临床趋势与风险分级：
+
+- **体征时间序列与 MEWS 早期预警**：复用既有 `inpatient.vital-signs.record`（v3，向后兼容追加可选 `consciousness` AVPU、`oxygenSupport`、`painNrs`、`shiftCode`、`measuredAt` 与 `note`）并按时间顺序汇总全部修订；`calculateInpatientMews` 按国内医院五项标准（收缩压、心率、呼吸频率、体温、AVPU 意识）输出分项明细、总分、风险层级（`low` / `watch` / `medium` / `high`）与单项 3 分危急标记。
+- **24h 出入量、床旁血糖与日常照料**：`inpatient.fluid-io.record`（按上海自然日汇总入量、出量、尿量及净平衡并生成 FHIR R5 `Observation` LOINC `9104-1`/`9188-5`/`9187-7`）、`inpatient.glucose.record`（8 时段 POCT 指尖血糖阈值判定并生成 FHIR R5 `Observation` LOINC `14743-9`）与 `inpatient.daily-care.record`（护理级别、饮食、活动、皮肤、管路、通用血管穿刺/伤口部位观察及班次 SBAR 交班/查房巡视；支持提请医生关注，待医生记录 `doctor-round` 后自动消解未阅提醒）均走共享 `CommandExecutor`，绑定 `Encounter` 预期版本与幂等键；患者离床或病案归档后自动切换为只读。
+- **工作台与助手集成**：住院工作台新增 `monitoring`（`照料与监测`）顶层页签与患者头部持久监测锚点条（护理级别、最新 MEWS、24h 净平衡与床旁关注标签），住院医生打开在床未归档患者时默认落点于 `照料与监测` 同时保留其余页签待办角标；住院助手宏 `macro_inpatient_briefing` 并行只读聚合 `inpatient.monitoring.read` 摘要。设计取舍见[住院每日照料与健康监测决策](../decisions/implemented/feature/2026-12-13-inpatient-daily-care-monitoring.md)。
+
 ### 三方责任转科
 
 跨科转移通过独立的转科 `Task`（`requested` -> `handed-over` -> `completed` | `cancelled`）由当前主管医生发起申请、原病区护士确认交接、目标病区护士接收分床三步协同完成；目标病区的 `incoming` 待接收列表仅向目标病区开放接收所需的窄字段，在接收完成前普通临床详情读写权限仍归原责任科室与病区。

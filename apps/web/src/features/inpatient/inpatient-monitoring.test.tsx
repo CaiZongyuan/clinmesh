@@ -1,0 +1,356 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { SessionContext } from '@clinmesh/contracts/his'
+import { inpatientAdmissionSchema, inpatientCatalogSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
+import { inpatientMonitoringBundleSchema, type InpatientMonitoringBundle } from '@clinmesh/contracts/inpatient-monitoring'
+import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
+import { calculateInpatientMews } from '@clinmesh/core/inpatient-monitoring'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
+import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { InpatientMonitoring } from './inpatient-monitoring.tsx'
+import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
+
+const nowIso = '2026-08-24T10:00:00+08:00'
+
+function makeMonitoringBundle(overrides: Partial<InpatientMonitoringBundle> = {}): InpatientMonitoringBundle {
+  const vital1 = {
+    bloodPressure: { diastolicMmHg: 84, systolicMmHg: 138 },
+    businessDay: '2026-08-23',
+    consciousness: 'alert' as const,
+    mews: calculateInpatientMews({ consciousness: 'alert', pulseBpm: 58, respirationBpm: 18, systolicMmHg: 138, temperatureC: 36.7 }),
+    note: '入院初测',
+    observationId: 'obs-v1',
+    observationVersion: '1',
+    oxygenSaturationPct: 97,
+    oxygenSupport: 'room-air' as const,
+    painNrs: 2,
+    provenanceId: 'prov-v1',
+    pulseBpm: 58,
+    recordedAt: '2026-08-23T14:00:00+08:00',
+    recordedBy: 'nurse-1',
+    recordedByDisplay: '病区护士',
+    respirationBpm: 18,
+    revision: 1,
+    shiftCode: 'day' as const,
+    temperatureC: 36.7,
+  }
+  const vital2 = {
+    bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
+    businessDay: '2026-08-24',
+    consciousness: 'alert' as const,
+    heightCm: 162,
+    mews: calculateInpatientMews({ consciousness: 'alert', pulseBpm: 51, respirationBpm: 17, systolicMmHg: 132, temperatureC: 36.6 }),
+    note: '术后复测，窦性心率偏缓',
+    observationId: 'obs-v2',
+    observationVersion: '1',
+    oxygenSaturationPct: 98,
+    oxygenSupport: 'room-air' as const,
+    painNrs: 1,
+    provenanceId: 'prov-v2',
+    pulseBpm: 51,
+    recordedAt: nowIso,
+    recordedBy: 'doctor-1',
+    recordedByDisplay: '林海',
+    respirationBpm: 17,
+    revision: 2,
+    shiftCode: 'day' as const,
+    temperatureC: 36.6,
+    weightKg: 60,
+  }
+  const careEntry = {
+    activityLevel: 'bed-rest-with-bathroom' as const,
+    admissionId: 'adm-mon-1',
+    bowelBladderSummary: '术后已排尿 850 mL',
+    businessDay: '2026-08-24',
+    cathetersAndLines: ['左前臂留置针（通畅）'],
+    dietStatus: 'low-salt-low-fat' as const,
+    entryKind: 'shift-handover' as const,
+    escalateToDoctor: true,
+    id: 'care-1',
+    nursingLevel: 'level-1' as const,
+    punctureSite: {
+      bleedingOrHematoma: 'none' as const,
+      compressionBandNote: '气囊压迫止血器已首次放气 2 mL',
+      distalPulse: 'normal' as const,
+      dressingIntact: true,
+      limbTemperatureColor: 'warm-normal' as const,
+      siteLabel: '右桡动脉穿刺处',
+    },
+    recordedAt: '2026-08-24T09:30:00+08:00',
+    recordedBy: 'nurse-1',
+    recordedByDisplay: '病区护士',
+    recordedByRole: 'ward-nurse' as const,
+    sbarSummary: 'S：造影术后平稳。B：基础心率偏缓 51 次/分。A：右桡动脉穿刺处干燥无渗血。R：提请医生注意心率偏缓。',
+    shiftCode: 'day' as const,
+    skinStatus: 'intact' as const,
+    sleepSummary: '精神可',
+    symptomStatus: '穿刺处轻度胀感',
+  }
+  const balance = {
+    balanceAlert: 'none' as const,
+    businessDay: '2026-08-24',
+    drainageMl: 0,
+    entryCount: 2,
+    ivInfusionMl: 500,
+    netBalanceMl: 250,
+    oliguriaAlert: false,
+    oralMl: 600,
+    totalIntakeMl: 1100,
+    totalOutputMl: 850,
+    urineMl: 850,
+  }
+  const glucose = {
+    admissionId: 'adm-mon-1',
+    businessDay: '2026-08-24',
+    flag: 'normal' as const,
+    id: 'glu-1',
+    note: '术前空腹',
+    observationId: 'obs-g1',
+    observationVersion: '1',
+    provenanceId: 'prov-g1',
+    recordedAt: '2026-08-24T07:00:00+08:00',
+    recordedBy: 'nurse-1',
+    recordedByDisplay: '病区护士',
+    recordedByRole: 'ward-nurse' as const,
+    slot: 'fasting' as const,
+    valueMmolL: 6.2,
+  }
+
+  return inpatientMonitoringBundleSchema.parse({
+    admissionId: 'adm-mon-1',
+    businessDays: ['2026-08-23', '2026-08-24'],
+    clinicalEvents: [{
+      businessDay: '2026-08-24',
+      id: 'ev-1',
+      kind: 'surgery-started',
+      labelEn: 'Procedure: CAG',
+      labelZh: '实施：冠状动脉造影',
+      occurredAt: '2026-08-24T08:30:00+08:00',
+    }],
+    dailyCareEntries: [careEntry],
+    dailyFluidBalances: [balance],
+    encounterId: 'adm-mon-1',
+    encounterVersion: '3',
+    fluidEntries: [
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-24',
+        category: 'iv-infusion',
+        direction: 'intake',
+        id: 'f-1',
+        note: '水化输液',
+        observationId: 'obs-f1',
+        observationVersion: '1',
+        provenanceId: 'prov-f1',
+        recordedAt: '2026-08-24T08:00:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse',
+        shiftCode: 'day',
+        volumeMl: 500,
+      },
+      {
+        admissionId: 'adm-mon-1',
+        businessDay: '2026-08-24',
+        category: 'urine',
+        direction: 'output',
+        id: 'f-2',
+        note: '排尿通畅',
+        observationId: 'obs-f2',
+        observationVersion: '1',
+        provenanceId: 'prov-f2',
+        recordedAt: '2026-08-24T09:15:00+08:00',
+        recordedBy: 'nurse-1',
+        recordedByDisplay: '病区护士',
+        recordedByRole: 'ward-nurse',
+        shiftCode: 'day',
+        volumeMl: 850,
+      },
+    ],
+    glucoseReadings: [glucose],
+    readOnly: false,
+    summary: {
+      currentActivityLevel: 'bed-rest-with-bathroom',
+      currentDietStatus: 'low-salt-low-fat',
+      currentNursingLevel: 'level-1',
+      currentPunctureSite: careEntry.punctureSite,
+      currentSkinStatus: 'intact',
+      latestCareEntry: careEntry,
+      latestGlucose: glucose,
+      latestMews: vital2.mews,
+      latestVital: vital2,
+      todayBusinessDay: '2026-08-24',
+      todayFluidBalance: balance,
+      todayGlucoseAbnormalCount: 0,
+      todayGlucoseMaxMmolL: 6.2,
+      todayGlucoseMinMmolL: 6.2,
+      unacknowledgedEscalationCount: 1,
+      watchFlags: [
+        { code: 'bradycardia', labelEn: 'Bradycardia 51 bpm', labelZh: '心率偏缓 51 次/分', severity: 'warning' },
+        { code: 'nurse-escalation', labelEn: '1 nursing escalation', labelZh: '1 条护理交班提请医生关注', severity: 'warning' },
+      ],
+    },
+    vitalSignsHistory: [vital1, vital2],
+    vitalSignsRevision: 2,
+    ...overrides,
+  })
+}
+
+const doctorSession: SessionContext = {
+  actor: {
+    actorId: 'doctor-1',
+    epoch: 'epoch-mon',
+    practitionerRoleId: 'role-doctor-mon',
+    roleCode: 'inpatient-doctor',
+    scenarioRunId: 'run-mon',
+    workspaceId: 'ws-mon',
+  },
+  availableRoles: [],
+  user: { email: 'doctor@demo.clinmesh.local', id: 'doctor-1', name: '林海' },
+}
+
+beforeEach(() => {
+  sessionStorage.clear()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  sessionStorage.clear()
+})
+
+describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
+  it('住院医生打开在床患者默认进入「照料与监测」并在患者头部展示持久照料锚点', async () => {
+    const bundle = makeMonitoringBundle()
+    const admission = inpatientAdmissionSchema.parse({
+      admissionRoute: 'direct',
+      admittedAt: '2026-08-23T12:00:00+08:00',
+      bedId: 'bed-1',
+      chargesFen: 12000,
+      depositFen: 200000,
+      financialStatus: 'open',
+      id: 'adm-mon-1',
+      inpatientNumber: 'ZY-2026-009',
+      organizationId: 'org-1',
+      outstandingFen: 0,
+      patientId: 'pat-1',
+      patientName: '周秀兰',
+      recordStatus: 'open',
+      registeredAt: '2026-08-23T11:30:00+08:00',
+      status: 'admitted',
+      versionId: '3',
+      wardId: 'ward-1',
+    })
+    const catalog = inpatientCatalogSchema.parse({
+      beds: [{ dailyPriceFen: 1000, id: 'bed-1', name: '1床', roomId: 'room-1', wardId: 'ward-1' }],
+      wards: [{ id: 'ward-1', name: '心内一病区', organizationId: 'org-1' }],
+    })
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } } })
+    const scope = inpatientScopeKey(doctorSession)
+    const scenario = { clinicalReview: null, epoch: doctorSession.actor.epoch, initialStateHash: 'h', kind: 'golden', scenarioId: 's', scenarioRunId: 'run-mon', seed: 1, status: 'active', virtualTime: nowIso, workspaceId: 'ws-mon' }
+    const identity = { birthDate: '1960-05-10', gender: 'female', id: 'pat-1', resourceType: 'Patient' }
+    const clinical = inpatientFullClinicalSchema.parse({ admissionId: 'adm-mon-1', charges: [], chargesFen: 0, diagnosis: { entries: [], revision: 0 }, dispenses: [], encounterVersion: '3', executions: [], orders: [] })
+    const investigations = inpatientInvestigationsSchema.parse({ admissionId: 'adm-mon-1', imagingRequests: [], laboratoryRequests: [], sent: [] })
+    const surgery = inpatientSurgerySchema.parse({ admissionId: 'adm-mon-1', encounterVersion: '3', executions: [], requests: [], virtualTime: nowIso })
+    const clinicalCatalog = inpatientFullCatalogSchema.parse({ diagnoses: [], medications: [], services: [] })
+
+    client.setQueryData(['scenario', 'virtual-time'], scenario)
+    client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
+    client.setQueryData([...scope, 'pat-1', 'patient-identity'], identity)
+    client.setQueryData([...scope, 'adm-mon-1', 'clinical'], clinical)
+    client.setQueryData([...scope, 'adm-mon-1', 'monitoring'], bundle)
+    client.setQueryData([...scope, 'adm-mon-1', 'investigations'], investigations)
+    client.setQueryData([...scope, 'adm-mon-1', 'surgeries'], surgery)
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/disease-packs')) return Response.json({ evaluatedAt: nowIso, packs: [], subjectId: 'adm-mon-1', subjectKind: 'inpatient' })
+      if (url.endsWith('/drg/simulation')) return Response.json({ error: { code: 'DRG_RULES_NOT_CONFIGURED', message: '未配置' } }, { status: 409 })
+      return Response.json({})
+    }))
+
+    function Harness() {
+      const write = useInpatientWriteIntent(doctorSession, async () => undefined)
+      return (
+        <InpatientPatientWorkspace
+          admission={admission}
+          admissions={[admission]}
+          allowTransfers={false}
+          catalog={catalog}
+          locale="zh-CN"
+          session={doctorSession}
+          write={write}
+        />
+      )
+    }
+
+    render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+
+    // 默认选中「照料与监测」页签
+    const monitoringTab = await screen.findByRole('tab', { name: /照料与监测/, selected: true })
+    expect(monitoringTab).toBeDefined()
+
+    // 头部持久监测锚点展示护理级别、MEWS、24h 净平衡与床旁关注
+    const anchor = screen.getByRole('region', { name: '每日照料与监测摘要锚点' })
+    expect(anchor.textContent).toContain('一级护理')
+    expect(anchor.textContent).toContain('MEWS 1')
+    expect(anchor.textContent).toContain('24h 净平衡 +250 mL')
+    expect(anchor.textContent).toContain('心率偏缓 51 次/分')
+  })
+
+  it('支持 SVG 趋势图/分班表格切换、按住院日筛选、只读态隐藏录入以及打开体征弹窗实时预览 MEWS', async () => {
+    const user = userEvent.setup()
+    const bundle = makeMonitoringBundle()
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+
+    function InteractiveHarness({ currentBundle }: { currentBundle: InpatientMonitoringBundle }) {
+      const write = useInpatientWriteIntent(doctorSession, async () => undefined)
+      return (
+        <InpatientMonitoring
+          bundle={currentBundle}
+          error={null}
+          isPending={false}
+          locale="zh-CN"
+          onRetry={() => undefined}
+          session={doctorSession}
+          write={write}
+        />
+      )
+    }
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}><InteractiveHarness currentBundle={bundle} /></QueryClientProvider>,
+    )
+
+    // 验证 SVG 趋势图与核心卡片
+    expect(screen.getByRole('img', { name: /住院生命体征趋势图/ })).toBeDefined()
+    expect(screen.getAllByText(/右桡动脉穿刺处/).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText(/提请医生关注/).length).toBeGreaterThanOrEqual(1)
+
+    // 切换至分班表格视图
+    await user.click(screen.getByRole('button', { name: '分班表格' }))
+    expect(screen.getByRole('table')).toBeDefined()
+    expect(screen.getAllByText(/132\/78/).length).toBeGreaterThanOrEqual(1)
+
+    // 打开录体征弹窗并检验实时 MEWS 预览
+    await user.click(screen.getByRole('button', { name: '录体征' }))
+    expect(await screen.findByText('录入住院生命体征')).toBeDefined()
+    expect(screen.getByText(/实时 MEWS 预览/)).toBeDefined()
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByText('录入住院生命体征')).toBeNull())
+
+    // 只读态隐藏写按钮
+    rerender(
+      <QueryClientProvider client={client}>
+        <InteractiveHarness currentBundle={makeMonitoringBundle({ readOnly: true })} />
+      </QueryClientProvider>,
+    )
+    expect(screen.queryByRole('button', { name: '录体征' })).toBeNull()
+    expect(screen.getByText(/只读查阅/)).toBeDefined()
+  })
+})

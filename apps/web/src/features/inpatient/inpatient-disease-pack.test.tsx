@@ -3,6 +3,7 @@ import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema, inpatientCatalogSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientMonitoringBundleSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -98,6 +99,16 @@ function mountInpatientPatient(options: {
   const scenario = { clinicalReview: null, epoch: session.actor.epoch, initialStateHash: 's', kind: 'golden', scenarioId: 's', scenarioRunId: 'run-1', seed: 1, status: 'active', virtualTime: at, workspaceId: 'ws-1' }
   const identity = { birthDate: '1970-01-01', gender: 'male', id: 'pat-1', resourceType: 'Patient' }
   const clinical = inpatientFullClinicalSchema.parse({ admissionId: 'adm-1', charges: [], chargesFen: 0, diagnosis: { entries: [], revision: 0 }, dispenses: [], encounterVersion: '1', executions: [], orders: [] })
+  const monitoring = inpatientMonitoringBundleSchema.parse({
+    admissionId: 'adm-1', businessDays: ['2026-10-01'], clinicalEvents: [], dailyCareEntries: [], dailyFluidBalances: [],
+    encounterId: 'adm-1', encounterVersion: '1', fluidEntries: [], glucoseReadings: [], readOnly: false,
+    summary: {
+      currentActivityLevel: null, currentDietStatus: null, currentNursingLevel: null, currentPunctureSite: null, currentSkinStatus: null,
+      latestCareEntry: null, latestGlucose: null, latestMews: null, latestVital: null, todayBusinessDay: '2026-10-01', todayFluidBalance: null,
+      todayGlucoseAbnormalCount: 0, todayGlucoseMaxMmolL: null, todayGlucoseMinMmolL: null, unacknowledgedEscalationCount: 0, watchFlags: [],
+    },
+    vitalSignsHistory: [], vitalSignsRevision: 0,
+  })
   const investigations = inpatientInvestigationsSchema.parse({ admissionId: 'adm-1', imagingRequests: [], laboratoryRequests: [], sent: [] })
   const surgery = inpatientSurgerySchema.parse({ admissionId: 'adm-1', encounterVersion: '1', executions: [], requests: [], virtualTime: at })
   const clinicalCatalog = inpatientFullCatalogSchema.parse({ diagnoses: [], medications: [], services: [] })
@@ -105,6 +116,7 @@ function mountInpatientPatient(options: {
   client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
   client.setQueryData([...scope, 'pat-1', 'patient-identity'], identity)
   client.setQueryData([...scope, 'adm-1', 'clinical'], clinical)
+  client.setQueryData([...scope, 'adm-1', 'monitoring'], monitoring)
   client.setQueryData([...scope, 'adm-1', 'investigations'], investigations)
   client.setQueryData([...scope, 'adm-1', 'surgeries'], surgery)
 
@@ -131,6 +143,7 @@ function mountInpatientPatient(options: {
       return Response.json({ admissionId: 'adm-1', encounterVersion: '1', recordStatus: admission.recordStatus, revision: null, summary: null })
     }
     if (url.endsWith('/clinical')) return Response.json(clinical)
+    if (url.endsWith('/monitoring')) return Response.json(monitoring)
     if (url.endsWith('/investigations')) return Response.json(investigations)
     if (url.endsWith('/surgeries')) return Response.json(surgery)
     if (url.endsWith('/scenario-runs/current')) return Response.json(scenario)

@@ -9,6 +9,7 @@
     "./inpatient-surgery-consent": "./src/inpatient-surgery-consent.ts",
     "./inpatient-surgery-medications": "./src/inpatient-surgery-medications.ts",
     "./inpatient-surgery-notes": "./src/inpatient-surgery-notes.ts",
+    "./inpatient-monitoring": "./src/inpatient-monitoring.ts",
     "./inpatient-dose": "./src/inpatient-dose.ts",
     "./document-text": "./src/document-text.ts",
     "./imaging-display": "./src/imaging-display.ts",

@@ -30,6 +30,7 @@
     "./inpatient-pci-selection": "./src/inpatient-pci-selection.ts",
     "./inpatient-angiography": "./src/inpatient-angiography.ts",
     "./inpatient-clinical": "./src/inpatient-clinical.ts",
+    "./inpatient-monitoring": "./src/inpatient-monitoring.ts",
     "./inpatient-investigations": "./src/inpatient-investigations.ts",
     "./inpatient-transfer": "./src/inpatient-transfer.ts",
     "./his-operations": "./src/his-operations.ts",

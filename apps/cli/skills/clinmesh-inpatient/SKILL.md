@@ -96,6 +96,10 @@ clinmesh inpatient catalog-search --kind laboratory --source reference --query �
 clinmesh inpatient clinical-catalog
 clinmesh inpatient clinical --admission-id <admission-id>
 clinmesh inpatient record-vital-signs --input @vital-signs.json --idempotency-key <key>
+clinmesh inpatient monitoring get --admission-id <admission-id>
+clinmesh inpatient monitoring record-fluid-io --input @fluid-io.json --idempotency-key <key>
+clinmesh inpatient monitoring record-glucose --input @glucose.json --idempotency-key <key>
+clinmesh inpatient monitoring record-daily-care --input @daily-care.json --idempotency-key <key>
 clinmesh inpatient record-risk-assessment --input @inpatient-risk-assessment.json --idempotency-key <key>
 clinmesh inpatient bedside-questionnaire get --admission-id <admission-id>
 clinmesh inpatient bedside-questionnaire record --input @inpatient-bedside-questionnaire.json --idempotency-key <key>
@@ -129,7 +133,7 @@ clinmesh inpatient reverse-charge --input @reversal.json --idempotency-key <key>
 
 每个文件使用受信读取结果的 `admissionId`。诊断确认传 `encounterVersion`、`expectedRevision` 与恰好一个 primary 的 `entries`；每项必须显式选择 `admissionCondition`（`1`有、`2`临床未确定、`3`情况不明、`4`无），输入顺序保存在正式确认中，不根据备注或日期推断病情；签发传当前 `encounterVersion`、`duration` 和受控 `selection`。药品选择含目录 ID/版本、医生本次填写的 `doseText`、`routeCode`、`frequencyCode`、每次 `doseQuantity`；数量以目录 `unit` 计，质量单位按明确的 `doseBasis` 换算为整数制剂数量，并受 `maxDoseQuantity` 约束。`doses` 是常用建议，未填写本次剂量由医嘱表单提示。单位或含量不明确时先补资料；合成本院适应症、组合、过敏、剂量、途径和频次不满足时不得换 ID 绕过。
 
-`inpatient.order.issue` version 10 requires a controlled medication `routeCode` (`PO | IVGTT | IV | IM | IH | SL | TOP | INH` within the item's `allowedRouteCodes`, omitted on `kind="service"` orders) and accepts `QD | BID | TID | QN | PRN | ONCE`, optional medication `instructions` (e.g. hydration rate or PRN repeat limits from `order-set-drafts` `instructionsZh`), and optional `clinicalOverride`. ONCE 仅用于 `duration=temporary`；长期 QD/BID/TID/QN 分别按上海 08:00、08:00/20:00、08:00/14:00/20:00、22:00 排程。声明 `safety` 的药品按 ICD-10 前缀适应证、药理互斥（仅对 `signed`/`verified` 在执药嘱生效，已进入 `stop-requested` 待核停的术前医嘱不再阻断术后立即重开替代药嘱）及单次／单日极量审方，PRN 按每日最多四次校验，实际任务也受业务日四次及单日数量上限限制。按 `error.reason` 修正本次选择：`MEDICATION_COMBINATION_NOT_ALLOWED` 更换互斥药理类别，`MEDICATION_DIAGNOSIS_NOT_ALLOWED` 核对已确认诊断，`MEDICATION_ALLERGY_CONFLICT` 更换过敏冲突药品，`MEDICATION_DOSAGE_NOT_ALLOWED` 调整剂量／频次／数量，`MEDICATION_ROUTE_NOT_ALLOWED` 切换至目录 `allowedRouteCodes` 允许的给药途径，`MEDICATION_ONCE_REQUIRES_TEMPORARY` 改为临时或其他合法频次。此外，`inpatient clinical-quality` 提供 `inpatient-order`（需传 `--catalog-item-id`）、`inpatient-pci-plan`、`inpatient-discharge` 只读预检；`inpatient.order.issue`、`inpatient.investigation.issue`（支持可选 `clinicalOverride`）、`inpatient.surgery.request`（PCI 术式 v6）、`inpatient.pci-selection.confirm`（v3）、`inpatient.discharge.issue`（v2）与离院后 `inpatient.record.submit`（v3）在同一事务执行双层事中临床质控：第一层红线 `CLINICAL_QUALITY_RED_LINE`（如已证实 `eGFR < 30` 开二甲双胍／达格列净、明确过敏冲突、超极量、药理互斥叠加）附 `clinicalOverride` 仍硬性拒绝；第二层路径与指南偏离 `CLINICAL_QUALITY_ALERT`（如无近期血肌酐开肾排泄高危药 `RENAL_CREATININE_MISSING`、单纯病毒感染无细菌指征开抗菌药 `ANTIBIOTIC_WITHOUT_BACTERIAL_INDICATION`、无专病适应证依据开立特殊检查如冠脉 CTA／造影 `INVESTIGATION_WITHOUT_INDICATION`、造影示 `FFR > 0.80` 仍拟 PCI `PCI_NON_ISCHEMIC_LESION`、冠心病／PCI 出院漏开抗血小板或他汀长期医嘱 `DISCHARGE_ANTIPLATELET_MISSING`/`DISCHARGE_STATIN_MISSING`）未带合规 `clinicalOverride` 时返回 409，补齐临床依据或以新幂等键携带受控 `reasonCode`、`note` 与完整 `acknowledgedAlerts` 提交后原子落库并写入回执、审计与 Action Trace。保留原输入，重新读取权威目录和版本，不换身份绕过。病区护士或住院医生可用 `record-vital-signs`（`expectedRevision` 初次为 `0`，冲突返回 `INPATIENT_VITAL_SIGNS_CONFLICT`）录入心率、血压、呼吸、体温、血氧及可选体重身高，或用 `record-risk-assessment`（冲突返回 `INPATIENT_RISK_ASSESSMENT_CONFLICT`）录入床旁专病风险事实（`killipClass`、`cardiacArrestOnAdmission`、`anginaEpisodes24h`、`stSegmentDeviation`、`aspirinUsedLast7Days`、`smokingStatus`、`familyHistoryPrematureCad`、`knownCoronaryStenosisGe50`、`priorBleedingHistory`；未传字段保持原值或未记录），亦可用 `inpatient bedside-questionnaire get/record` 按激活专病包动态聚合去重清单读取与录入任意通用问答（未询问项目在总账中呈 `没问到` / `not-asked`）；`clinical-scores`、`guideline-topics`、`clinical-quality` 与 `order-set-drafts` 均附带所属专病包来源元数据（可选 `packId`、`packVersion`、`sourcePacks`）；`clinical-scores` 仅按已落库客观记录返回六项确定性算子与缺项 `missingInputs`。住院医生可用 `order-set-drafts`（operation v3，支持可选 `--surgery-execution-id` 按已完成手术编码自动匹配术后成套模板）按有效确认药物过敏、`ckd-epi-2021-egfr`、最新住院护理体征（心率、收缩压及最近一次已记录体重）及当前在执医嘱／在途医技预筛六套版本化专病组套（`chest-pain-stat-workup`、`cad-admission-baseline`、`cin-perioperative-hydration`、`cad-pci-secondary-prevention`、`pci-postop-standard`、`general-surgery-postop-standard`；药物候选带受控 `routeCode`，病房术后护理以 `kind="service"` 返回且不含 `routeCode`），已命中硬禁忌标为 `excluded`（优先于跳过），术前已在用同药／互斥药理类或存在在途未完成医技标为 `skipped`（`already-active-order` / `mutually-exclusive-active-order` / `in-flight-investigation`，计入 `counts.skipped`），体征、体重或肾功缺失时返回 `needs-review`（`pending-verification`）而不静默假定正常，调用本身不产生正式医嘱、检查申请或收费，候选经医生核对后通过既有 `issue-order` 或 `issue-investigation`（均可附 `surgeryExecutionId`）签发。`inpatient disease-packs knowledge` 按 `--as-of`（带时区偏移完整 ISO 时间戳，无对应时点快照返回 `404 KNOWLEDGE_SNAPSHOT_NOT_FOUND`）、`--include-retired` 与 `--recheck-latest` 读取住院专病知识快照，未签审态（`auto-verified`）显式标为 `试用版` 并强制携带 `未经医生检查，仅用于仿真` 免责声明，来源撤回或锚点失配即停用。
+`inpatient.order.issue` version 10 requires a controlled medication `routeCode` (`PO | IVGTT | IV | IM | IH | SL | TOP | INH` within the item's `allowedRouteCodes`, omitted on `kind="service"` orders) and accepts `QD | BID | TID | QN | PRN | ONCE`, optional medication `instructions` (e.g. hydration rate or PRN repeat limits from `order-set-drafts` `instructionsZh`), and optional `clinicalOverride`. ONCE 仅用于 `duration=temporary`；长期 QD/BID/TID/QN 分别按上海 08:00、08:00/20:00、08:00/14:00/20:00、22:00 排程。声明 `safety` 的药品按 ICD-10 前缀适应证、药理互斥（仅对 `signed`/`verified` 在执药嘱生效，已进入 `stop-requested` 待核停的术前医嘱不再阻断术后立即重开替代药嘱）及单次／单日极量审方，PRN 按每日最多四次校验，实际任务也受业务日四次及单日数量上限限制。按 `error.reason` 修正本次选择：`MEDICATION_COMBINATION_NOT_ALLOWED` 更换互斥药理类别，`MEDICATION_DIAGNOSIS_NOT_ALLOWED` 核对已确认诊断，`MEDICATION_ALLERGY_CONFLICT` 更换过敏冲突药品，`MEDICATION_DOSAGE_NOT_ALLOWED` 调整剂量／频次／数量，`MEDICATION_ROUTE_NOT_ALLOWED` 切换至目录 `allowedRouteCodes` 允许的给药途径，`MEDICATION_ONCE_REQUIRES_TEMPORARY` 改为临时或其他合法频次。此外，`inpatient clinical-quality` 提供 `inpatient-order`（需传 `--catalog-item-id`）、`inpatient-pci-plan`、`inpatient-discharge` 只读预检；`inpatient.order.issue`、`inpatient.investigation.issue`（支持可选 `clinicalOverride`）、`inpatient.surgery.request`（PCI 术式 v6）、`inpatient.pci-selection.confirm`（v3）、`inpatient.discharge.issue`（v2）与离院后 `inpatient.record.submit`（v3）在同一事务执行双层事中临床质控：第一层红线 `CLINICAL_QUALITY_RED_LINE`（如已证实 `eGFR < 30` 开二甲双胍／达格列净、明确过敏冲突、超极量、药理互斥叠加）附 `clinicalOverride` 仍硬性拒绝；第二层路径与指南偏离 `CLINICAL_QUALITY_ALERT`（如无近期血肌酐开肾排泄高危药 `RENAL_CREATININE_MISSING`、单纯病毒感染无细菌指征开抗菌药 `ANTIBIOTIC_WITHOUT_BACTERIAL_INDICATION`、无专病适应证依据开立特殊检查如冠脉 CTA／造影 `INVESTIGATION_WITHOUT_INDICATION`、造影示 `FFR > 0.80` 仍拟 PCI `PCI_NON_ISCHEMIC_LESION`、冠心病／PCI 出院漏开抗血小板或他汀长期医嘱 `DISCHARGE_ANTIPLATELET_MISSING`/`DISCHARGE_STATIN_MISSING`）未带合规 `clinicalOverride` 时返回 409，补齐临床依据或以新幂等键携带受控 `reasonCode`、`note` 与完整 `acknowledgedAlerts` 提交后原子落库并写入回执、审计与 Action Trace。保留原输入，重新读取权威目录和版本，不换身份绕过。病区护士或住院医生可用 `record-vital-signs`（`expectedRevision` 初次为 `0`，冲突返回 `INPATIENT_VITAL_SIGNS_CONFLICT`）录入心率、血压、呼吸、体温、血氧及可选体重身高、意识 AVPU（`consciousness`）、氧疗方式（`oxygenSupport`）、疼痛 NRS（`painNrs`）、班次（`shiftCode`）、测量时间（`measuredAt`）与备注（`note`）；通过 `inpatient monitoring get` 读取包含生命体征历史序列、确定性 MEWS 早期预警评分、按上海自然日汇总的 24h 出入量平衡、8 时段床旁指尖血糖（POCT）、日常护理照料（护理级别、饮食、活动、皮肤、管路、血管穿刺/伤口部位）与班次 SBAR 交班动态的完整监测总览，并可由病区护士或住院医生在患者在床未归档期间调用 `monitoring record-fluid-io`、`monitoring record-glucose` 与 `monitoring record-daily-care` 登记受审计监测记录（出入量与床旁血糖同步落库 FHIR R5 `Observation` 与 `Provenance`），或用 `record-risk-assessment`（冲突返回 `INPATIENT_RISK_ASSESSMENT_CONFLICT`）录入床旁专病风险事实（`killipClass`、`cardiacArrestOnAdmission`、`anginaEpisodes24h`、`stSegmentDeviation`、`aspirinUsedLast7Days`、`smokingStatus`、`familyHistoryPrematureCad`、`knownCoronaryStenosisGe50`、`priorBleedingHistory`；未传字段保持原值或未记录），亦可用 `inpatient bedside-questionnaire get/record` 按激活专病包动态聚合去重清单读取与录入任意通用问答（未询问项目在总账中呈 `没问到` / `not-asked`）；`clinical-scores`、`guideline-topics`、`clinical-quality` 与 `order-set-drafts` 均附带所属专病包来源元数据（可选 `packId`、`packVersion`、`sourcePacks`）；`clinical-scores` 仅按已落库客观记录返回六项确定性算子与缺项 `missingInputs`。住院医生可用 `order-set-drafts`（operation v3，支持可选 `--surgery-execution-id` 按已完成手术编码自动匹配术后成套模板）按有效确认药物过敏、`ckd-epi-2021-egfr`、最新住院护理体征（心率、收缩压及最近一次已记录体重）及当前在执医嘱／在途医技预筛六套版本化专病组套（`chest-pain-stat-workup`、`cad-admission-baseline`、`cin-perioperative-hydration`、`cad-pci-secondary-prevention`、`pci-postop-standard`、`general-surgery-postop-standard`；药物候选带受控 `routeCode`，病房术后护理以 `kind="service"` 返回且不含 `routeCode`），已命中硬禁忌标为 `excluded`（优先于跳过），术前已在用同药／互斥药理类或存在在途未完成医技标为 `skipped`（`already-active-order` / `mutually-exclusive-active-order` / `in-flight-investigation`，计入 `counts.skipped`），体征、体重或肾功缺失时返回 `needs-review`（`pending-verification`）而不静默假定正常，调用本身不产生正式医嘱、检查申请或收费，候选经医生核对后通过既有 `issue-order` 或 `issue-investigation`（均可附 `surgeryExecutionId`）签发。`inpatient disease-packs knowledge` 按 `--as-of`（带时区偏移完整 ISO 时间戳，无对应时点快照返回 `404 KNOWLEDGE_SNAPSHOT_NOT_FOUND`）、`--include-retired` 与 `--recheck-latest` 读取住院专病知识快照，未签审态（`auto-verified`）显式标为 `试用版` 并强制携带 `未经医生检查，仅用于仿真` 免责声明，来源撤回或锚点失配即停用。
 
 `vital-signs.json` 与 `inpatient-risk-assessment.json` 合成示例（`priorBleedingHistory` 取 `"spontaneous" | "non-spontaneous" | "negative"`，仅自发性出血计入 PRECISE-DAPT 出血史，外伤或手术出血填 `"non-spontaneous"`）：
 
@@ -933,3 +937,45 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 术后语义解释沿现有生成及独立核验两个模型步骤，逐项引用核查原问题与来源；只有核验支持的解释才作为当前结果发布。规则与待办不依赖模型成功；控制拒绝、核验否决、未知请求及历史已发布结果分别表达。未知请求不自动重发，同依据成功步骤复用；原任务重新开启不重建身份或重置用量。用量的阶段、选型版本、实际使用／更正及分组费用依据触发引用来自服务端真实输入差异。
 
 归档、停止或失权后不再发起新临床分析，当前有效病例岗位通过 `drg-review-handoff` 提交 `admissionId/expectedVersion/note` 收拢已有结果及未解决责任。交接不自动解决待办、不增加出院门禁，不延长旧权限；归档后的财务或核定不能重启临床分析。重新开启同任务会清除旧轮交接标记，历史仍保留。`INPATIENT_DRG_REVIEW_STALE` 要求刷新后重新审阅，`INPATIENT_DRG_TODO_UNRESOLVED` 表示正式事实仍未消除问题；`INPATIENT_DRG_TODO_FORBIDDEN` 拒绝越岗处置。
+
+## 每日照料与健康监测合成示例
+
+`fluid-io.json`、`glucose.json` 与 `daily-care.json` 合成示例（实际使用本次受信住院 `admissionId` 与 `encounterVersion`）：
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "direction": "intake",
+  "category": "iv-infusion",
+  "volumeMl": 500,
+  "shiftCode": "day",
+  "note": "合成围术期水化补液"
+}
+```
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "slot": "fasting",
+  "valueMmolL": 6.2,
+  "note": "合成晨起空腹末梢血糖"
+}
+```
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "encounterVersion": "2",
+  "entryKind": "shift-handover",
+  "shiftCode": "day",
+  "nursingLevel": "level-1",
+  "dietStatus": "low-salt-low-fat",
+  "activityLevel": "bed-rest-with-bathroom",
+  "skinStatus": "intact",
+  "cathetersAndLines": ["外周静脉留置针"],
+  "sbarSummary": "S：合成在院观察平稳。B：基础心率偏缓。A：体征及穿刺处无异常。R：继续按班次复测。",
+  "escalateToDoctor": false
+}
+```

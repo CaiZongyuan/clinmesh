@@ -809,23 +809,195 @@ export class PreviewDemoService {
       `preview-inpatient-diag-${randomUUID()}`,
     )
 
-    // 2. 录入住院生命体征（脉搏 51 bpm 心动过缓，用于触发 PCI 术后组套 β 受体阻滞剂自动筛除）
-    const detailForVitals = this.#deps.inpatient.detail(input.doctor, admissionId)
-    this.#deps.cds.recordInpatientVitalSigns(
-      input.doctor,
+    // 2. 录入多班次住院生命体征序列（最新脉搏保持 51 bpm 心动过缓，触发 PCI 术后组套 β 受体阻滞剂自动筛除）
+    const nowVirtualIso = this.#deps.inpatient.virtualTime(input.doctor)
+    const offsetShanghaiIso = (hoursDelta: number): string => {
+      const shiftedMs = Date.parse(nowVirtualIso) + Math.round(hoursDelta * 3_600_000)
+      const shanghai = new Date(shiftedMs + 8 * 3_600_000)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
+    }
+
+    const vitalSnapshots = [
       {
-        admissionId,
-        bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
-        encounterVersion: detailForVitals.admission.versionId,
-        expectedRevision: 0,
+        actor: input.wardNurse,
+        bloodPressure: { diastolicMmHg: 84, systolicMmHg: 138 },
+        consciousness: 'alert' as const,
         heightCm: 162,
+        measuredAt: offsetShanghaiIso(-20),
+        note: '入院初测，偶有轻微胸闷，已予床旁心电监护',
+        oxygenSaturationPct: 97,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 2,
+        pulseBpm: 58,
+        respirationBpm: 18,
+        temperatureC: 36.7,
+        weightKg: 60,
+      },
+      {
+        actor: input.wardNurse,
+        bloodPressure: { diastolicMmHg: 80, systolicMmHg: 134 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-12),
+        note: '夜间巡视平稳，睡眠可，无胸痛发作',
         oxygenSaturationPct: 98,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 0,
+        pulseBpm: 55,
+        respirationBpm: 17,
+        temperatureC: 36.5,
+      },
+      {
+        actor: input.wardNurse,
+        bloodPressure: { diastolicMmHg: 82, systolicMmHg: 136 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-5),
+        note: '冠脉造影术前复测生命体征，已完成术前核对',
+        oxygenSaturationPct: 97,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 54,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+      },
+      {
+        actor: input.doctor,
+        bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
+        consciousness: 'alert' as const,
+        heightCm: 162,
+        measuredAt: nowVirtualIso,
+        note: '冠脉造影及 FFR 测定术后复测，窦性心率偏缓（51 次/分），无胸痛及气促',
+        oxygenSaturationPct: 98,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
         pulseBpm: 51,
         respirationBpm: 17,
         temperatureC: 36.6,
         weightKg: 60,
       },
-      `preview-inpatient-vitals-${randomUUID()}`,
+    ]
+
+    for (let i = 0; i < vitalSnapshots.length; i += 1) {
+      const snap = vitalSnapshots[i]!
+      const detailForVitals = this.#deps.inpatient.detail(snap.actor, admissionId)
+      this.#deps.cds.recordInpatientVitalSigns(
+        snap.actor,
+        {
+          admissionId,
+          bloodPressure: snap.bloodPressure,
+          consciousness: snap.consciousness,
+          encounterVersion: detailForVitals.admission.versionId,
+          expectedRevision: i,
+          ...(snap.heightCm === undefined ? {} : { heightCm: snap.heightCm }),
+          measuredAt: snap.measuredAt,
+          note: snap.note,
+          oxygenSaturationPct: snap.oxygenSaturationPct,
+          oxygenSupport: snap.oxygenSupport,
+          painNrs: snap.painNrs,
+          pulseBpm: snap.pulseBpm,
+          respirationBpm: snap.respirationBpm,
+          temperatureC: snap.temperatureC,
+          ...(snap.weightKg === undefined ? {} : { weightKg: snap.weightKg }),
+        },
+        `preview-inpatient-vitals-${i}-${randomUUID()}`,
+      )
+    }
+
+    // 2b. 录入 24h 出入量（含造影围术期水化补液与排尿监测）、床旁血糖与两班次每日照料/SBAR 交班
+    const detailForMonitoring = this.#deps.inpatient.detail(input.wardNurse, admissionId)
+    const monitoringEncounterVersion = detailForMonitoring.admission.versionId
+    const fluidSeeds = [
+      { category: 'oral' as const, direction: 'intake' as const, note: '入院后常规饮水与流质饮食', recordedAt: offsetShanghaiIso(-16), volumeMl: 650 },
+      { category: 'urine' as const, direction: 'output' as const, note: '夜班前自主排尿通畅，色淡黄', recordedAt: offsetShanghaiIso(-14), volumeMl: 550 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '冠脉造影围术期 0.9% 氯化钠注射液水化', recordedAt: offsetShanghaiIso(-3), volumeMl: 500 },
+      { category: 'oral' as const, direction: 'intake' as const, note: '术后鼓励经口温水补液促进造影剂排泄', recordedAt: offsetShanghaiIso(-1.5), volumeMl: 600 },
+      { category: 'urine' as const, direction: 'output' as const, note: '术后自主排尿两次，色清无尿潴留', recordedAt: offsetShanghaiIso(-0.5), volumeMl: 850 },
+    ]
+    for (let i = 0; i < fluidSeeds.length; i += 1) {
+      const seed = fluidSeeds[i]!
+      this.#deps.inpatient.recordFluidIo(
+        input.wardNurse,
+        {
+          admissionId,
+          category: seed.category,
+          direction: seed.direction,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          volumeMl: seed.volumeMl,
+        },
+        `preview-inpatient-fluid-${i}-${randomUUID()}`,
+      )
+    }
+
+    const glucoseSeeds = [
+      { note: '术前空腹末梢血糖正常', recordedAt: offsetShanghaiIso(-5), slot: 'fasting' as const, valueMmolL: 6.2 },
+      { note: '术后进食后 2h 复测，处于住院目标区间', recordedAt: offsetShanghaiIso(-1), slot: 'post-breakfast' as const, valueMmolL: 8.6 },
+    ]
+    for (let i = 0; i < glucoseSeeds.length; i += 1) {
+      const seed = glucoseSeeds[i]!
+      this.#deps.inpatient.recordGlucose(
+        input.wardNurse,
+        {
+          admissionId,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          slot: seed.slot,
+          valueMmolL: seed.valueMmolL,
+        },
+        `preview-inpatient-glucose-${i}-${randomUUID()}`,
+      )
+    }
+
+    this.#deps.inpatient.recordDailyCare(
+      input.wardNurse,
+      {
+        activityLevel: 'bed-rest-with-bathroom',
+        admissionId,
+        bowelBladderSummary: '二便通畅，小便色清',
+        cathetersAndLines: ['左前臂外周静脉留置针（通畅）', '床旁连续心电监护'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'daily-care',
+        escalateToDoctor: false,
+        nursingLevel: 'level-1',
+        recordedAt: offsetShanghaiIso(-12),
+        sbarSummary: 'S：周秀兰，冠心病临界病变待行冠脉造影及 FFR。B：基础心率偏缓（55–58 次/分），已规律服用他汀。A：夜间生命体征平稳，皮肤完整。R：白班完成术前核对及造影准备。',
+        skinStatus: 'intact',
+        sleepSummary: '夜间可间断入睡约 6 小时，无阵发性夜间呼吸困难',
+        symptomStatus: '静息状态下无胸痛发作，偶感轻度乏力',
+      },
+      `preview-inpatient-care-0-${randomUUID()}`,
+    )
+
+    this.#deps.inpatient.recordDailyCare(
+      input.wardNurse,
+      {
+        activityLevel: 'bed-rest-with-bathroom',
+        admissionId,
+        bowelBladderSummary: '术后已自主排尿 850 mL，继续督促饮水水化',
+        cathetersAndLines: ['左前臂外周静脉留置针（水化通畅）', '床旁心电与血氧监护'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'shift-handover',
+        escalateToDoctor: true,
+        nursingLevel: 'level-1',
+        punctureSite: {
+          bleedingOrHematoma: 'none',
+          compressionBandNote: '气囊压迫止血器已按时首次放气 2 mL，未见渗血血肿',
+          distalPulse: 'normal',
+          dressingIntact: true,
+          limbTemperatureColor: 'warm-normal',
+          siteLabel: '右桡动脉穿刺处',
+        },
+        recordedAt: offsetShanghaiIso(-0.5),
+        sbarSummary: 'S：已完成冠脉造影及 FFR（0.86）测定，待同台决策是否转 PCI。B：基础心率偏缓，最新 HR 51 次/分、BP 132/78 mmHg、SpO2 98%。A：右桡动脉穿刺敷料干燥无渗血，远端搏动有力、皮温正常；术后水化入量 1100 mL / 尿量 850 mL。R：提请管床医生关注心率偏缓（如拟开术后医嘱组慎用 β 受体阻滞剂），并确认后续压迫器松解计划。',
+        skinStatus: 'intact',
+        sleepSummary: '造影过程配合良好，返病房后神清精神可',
+        symptomStatus: '诉右腕穿刺处轻度胀感（NRS 1 分），无胸痛、头晕或黑矇',
+      },
+      `preview-inpatient-care-1-${randomUUID()}`,
     )
 
     // 3. 开具并核对一条在用他汀医嘱（用于演练 PCI 术后成套医嘱 4 级预筛“重复/已在用”提示）

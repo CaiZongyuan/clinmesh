@@ -1257,6 +1257,10 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     [doctorSkill, 'doctor case order-set-drafts get', 'doctor.case.order-set-drafts.read'],
     [doctorSkill, 'encounter risk-assessment record', 'encounter.risk-assessment.record'],
     [inpatientSkill, 'inpatient record-vital-signs', 'inpatient.vital-signs.record'],
+    [inpatientSkill, 'inpatient monitoring get', 'inpatient.monitoring.read'],
+    [inpatientSkill, 'inpatient monitoring record-fluid-io', 'inpatient.fluid-io.record'],
+    [inpatientSkill, 'inpatient monitoring record-glucose', 'inpatient.glucose.record'],
+    [inpatientSkill, 'inpatient monitoring record-daily-care', 'inpatient.daily-care.record'],
     [inpatientSkill, 'inpatient record-risk-assessment', 'inpatient.risk-assessment.record'],
     [inpatientSkill, 'inpatient clinical-scores', 'inpatient.clinical-scores.read'],
     [inpatientSkill, 'inpatient clinical-fact-ledger', 'inpatient.clinical-fact-ledger.read'],
@@ -1281,6 +1285,12 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
   const inpatientBlocks = [...inpatientTail.matchAll(/```json\n([^]*?)\n```/g)].map(match => JSON.parse(match[1]!))
   expect(getHisOperation('inpatient.vital-signs.record').input.safeParse(inpatientBlocks[0]).success).toBe(true)
   expect(getHisOperation('inpatient.risk-assessment.record').input.safeParse(inpatientBlocks[1]).success).toBe(true)
+
+  const monitoringTail = inpatientSkill.slice(inpatientSkill.indexOf('`fluid-io.json`'))
+  const monitoringBlocks = [...monitoringTail.matchAll(/```json\n([^]*?)\n```/g)].map(match => JSON.parse(match[1]!))
+  expect(getHisOperation('inpatient.fluid-io.record').input.safeParse(monitoringBlocks[0]).success).toBe(true)
+  expect(getHisOperation('inpatient.glucose.record').input.safeParse(monitoringBlocks[1]).success).toBe(true)
+  expect(getHisOperation('inpatient.daily-care.record').input.safeParse(monitoringBlocks[2]).success).toBe(true)
 
   for (const [skill, path, id] of [
     [doctorSkill, 'encounter clinical-quality get', 'encounter.clinical-quality.read'],

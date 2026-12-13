@@ -17,6 +17,7 @@ import { inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, 
 import { inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientDailyCareInputSchema, inpatientFluidIoInputSchema, inpatientGlucoseInputSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { z } from 'zod'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -95,6 +96,9 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.referral.issue', inpatientReferralInputSchema),
   cmd('inpatient.diagnosis.confirm', inpatientDiagnosisConfirmInputSchema),
   cmd('inpatient.vital-signs.record', inpatientVitalSignsInputSchema),
+  cmd('inpatient.fluid-io.record', inpatientFluidIoInputSchema),
+  cmd('inpatient.glucose.record', inpatientGlucoseInputSchema),
+  cmd('inpatient.daily-care.record', inpatientDailyCareInputSchema),
   cmd('inpatient.risk-assessment.record', inpatientRiskAssessmentInputSchema),
   cmd('inpatient.order.issue', inpatientOrderIssueInputSchema),
   cmd('inpatient.order.verify', inpatientOrderActionInputSchema),

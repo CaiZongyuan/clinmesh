@@ -1,6 +1,6 @@
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 
-export type InpatientStageId = 'admission' | 'orders' | 'investigations' | 'surgery' | 'transfer' | 'fees' | 'discharge' | 'record' | 'drg'
+export type InpatientStageId = 'admission' | 'monitoring' | 'orders' | 'investigations' | 'surgery' | 'transfer' | 'fees' | 'discharge' | 'record' | 'drg'
 export type InpatientStageState = 'done' | 'current' | 'todo' | 'closed'
 
 // 从住院登记的状态字段推导阶段主线状态。登记上没有检查、手术、转科的发生事实，
@@ -12,6 +12,7 @@ export function inpatientStageStates(admission: Pick<InpatientAdmission, 'status
   const settled = financialStatus === 'settled' || archived
   return {
     admission: status === 'registered' ? 'current' : 'done',
+    monitoring: departedCare || archived ? 'done' : status === 'admitted' ? 'current' : 'todo',
     orders: departedCare || archived ? 'done' : status === 'admitted' ? 'current' : 'todo',
     investigations: archived ? 'done' : departedCare ? 'closed' : 'todo',
     surgery: archived ? 'done' : departedCare ? 'closed' : 'todo',

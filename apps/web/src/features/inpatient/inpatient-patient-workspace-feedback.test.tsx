@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema, inpatientCatalogSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientMonitoringBundleSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { Toaster } from '@clinmesh/ui/components/toast'
@@ -43,14 +44,26 @@ function fixture(mode: 'receive' | 'draft' | 'clock' | 'usage' | 'follow-stop' |
     const identity = { resourceType: 'Patient', id: admission.patientId, gender: 'female', birthDate: '1980-01-01' }
     const clinical = inpatientFullClinicalSchema.parse({ admissionId: admission.id, encounterVersion: '1', diagnosis: { revision: 0, entries: [] },
       orders: [], executions: [], dispenses: [], charges: [], chargesFen: 0 })
+    const monitoring = inpatientMonitoringBundleSchema.parse({
+      admissionId: admission.id, businessDays: ['2026-08-24'], clinicalEvents: [], dailyCareEntries: [], dailyFluidBalances: [],
+      encounterId: admission.id, encounterVersion: '1', fluidEntries: [], glucoseReadings: [], readOnly: false,
+      summary: {
+        currentActivityLevel: null, currentDietStatus: null, currentNursingLevel: null, currentPunctureSite: null, currentSkinStatus: null,
+        latestCareEntry: null, latestGlucose: null, latestMews: null, latestVital: null, todayBusinessDay: '2026-08-24', todayFluidBalance: null,
+        todayGlucoseAbnormalCount: 0, todayGlucoseMaxMmolL: null, todayGlucoseMinMmolL: null, unacknowledgedEscalationCount: 0, watchFlags: [],
+      },
+      vitalSignsHistory: [], vitalSignsRevision: 0,
+    })
     const investigations = inpatientInvestigationsSchema.parse({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     const surgery = inpatientSurgerySchema.parse({ admissionId: admission.id, encounterVersion: '1', virtualTime: time, requests: [], executions: [] })
     client.setQueryData([...scope, admission.patientId, 'patient-identity'], identity)
     client.setQueryData([...scope, admission.id, 'clinical'], clinical)
+    client.setQueryData([...scope, admission.id, 'monitoring'], monitoring)
     client.setQueryData([...scope, admission.id, 'investigations'], investigations)
     client.setQueryData([...scope, admission.id, 'surgeries'], surgery)
     reads.set(`/fhir/R5/Patient/${admission.patientId}`, identity)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, clinical)
+    reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/monitoring`, monitoring)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/investigations`, investigations)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, surgery)
   }

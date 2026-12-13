@@ -50,9 +50,11 @@ import {
   InpatientError,
   InpatientEventPublisher,
   InpatientModuleService,
+  InpatientMonitoringRepository,
   InpatientRecordRepository,
   InpatientSurgeryRepository,
   type InpatientDischargeService,
+  type InpatientMonitoringService,
   type InpatientPciDataService,
   type InpatientPciSelectionService,
   type InpatientRecordsService,
@@ -130,6 +132,7 @@ export class InpatientService {
   readonly orders: InpatientOrders
   readonly catalogSearch: InpatientCatalogSearch
   readonly pciSelection: InpatientPciSelectionService
+  readonly monitoring: InpatientMonitoringService
   readonly angiography: InpatientAngiography
   readonly pciData: InpatientPciDataService
   readonly surgery: InpatientSurgeryService
@@ -371,6 +374,7 @@ export class InpatientService {
 
     this.moduleService = new InpatientModuleService({
       admissionRepo: new InpatientAdmissionRepository(database),
+      monitoringRepo: new InpatientMonitoringRepository(database),
       surgeryRepo: new InpatientSurgeryRepository(database),
       recordRepo: new InpatientRecordRepository(database),
       fhir,
@@ -398,6 +402,7 @@ export class InpatientService {
         : {}),
     })
 
+    this.monitoring = this.moduleService.monitoring
     this.pciData = this.moduleService.pciData
     this.pciSelection = this.moduleService.pciSelection
     this.surgery = this.moduleService.surgery
@@ -638,6 +643,22 @@ export class InpatientService {
 
   advanceTime(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.moduleService.advanceTime(context, raw, idempotencyKey)
+  }
+
+  readMonitoring(context: ActorContext, admissionId: string) {
+    return this.moduleService.readMonitoring(context, admissionId)
+  }
+
+  recordFluidIo(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.moduleService.recordFluidIo(context, raw, idempotencyKey)
+  }
+
+  recordGlucose(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.moduleService.recordGlucose(context, raw, idempotencyKey)
+  }
+
+  recordDailyCare(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.moduleService.recordDailyCare(context, raw, idempotencyKey)
   }
 
   applyTransfer(

@@ -231,9 +231,12 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   // L2: inpatient (admission, bed occupancy, transfer, surgery/PCI, discharge, record archive, vitals)
   inpatient_admission: { owner: 'inpatient' },
   inpatient_bed_occupancy: { owner: 'inpatient' },
+  inpatient_daily_care_entry: { owner: 'inpatient' },
   inpatient_diagnosis_confirmation: { owner: 'inpatient' },
   inpatient_diagnosis_entry: { owner: 'inpatient' },
   inpatient_discharge_event: { owner: 'inpatient' },
+  inpatient_fluid_io_entry: { owner: 'inpatient' },
+  inpatient_glucose_reading: { owner: 'inpatient' },
   inpatient_pci_selection: { owner: 'inpatient' },
   inpatient_pci_selection_draft: { owner: 'inpatient' },
   inpatient_record_archive: { owner: 'inpatient' },

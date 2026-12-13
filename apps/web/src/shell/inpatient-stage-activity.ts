@@ -1,5 +1,6 @@
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import type { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import type { InpatientMonitoringBundle } from '@clinmesh/contracts/inpatient-monitoring'
 import type { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import type { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-review'
@@ -15,6 +16,7 @@ export interface InpatientActivity {
   admission: InpatientAdmission
   role: string
   clinical?: z.infer<typeof inpatientFullClinicalSchema> | undefined
+  monitoring?: InpatientMonitoringBundle | undefined
   investigations?: z.infer<typeof inpatientInvestigationsSchema> | undefined
   surgery?: z.infer<typeof inpatientSurgerySchema> | undefined
   review?: z.infer<typeof inpatientDrgReviewSchema> | undefined
@@ -65,7 +67,7 @@ export function inpatientPending(input: InpatientActivity): Record<InpatientStag
   const { admission, role, clinical, investigations, surgery } = input
   const nurse = role === 'ward-nurse', doctor = role === 'inpatient-doctor'
   const now = input.virtualTime === undefined ? undefined : Date.parse(input.virtualTime)
-  const result = { admission: 0, orders: 0, investigations: 0, surgery: 0, transfer: 0, fees: 0, discharge: 0, record: 0, drg: 0 }
+  const result = { admission: 0, monitoring: 0, orders: 0, investigations: 0, surgery: 0, transfer: 0, fees: 0, discharge: 0, record: 0, drg: 0 }
   if (admission.recordStatus === 'archived') return result
   if (nurse && admission.status === 'registered') result.admission = 1
   if (nurse) {
@@ -85,6 +87,9 @@ export function inpatientPending(input: InpatientActivity): Record<InpatientStag
     result.discharge = admission.status === 'discharge-pending' || admission.status === 'departed' && admission.financialStatus === 'settled' ? 1 : 0
   }
   if (doctor) {
+    result.monitoring = ['admitted', 'discharge-pending'].includes(admission.status)
+      ? input.monitoring?.summary.unacknowledgedEscalationCount ?? 0
+      : 0
     result.orders = admission.status === 'admitted' && clinical?.diagnosis.entries.length === 0 ? 1 : 0
     result.investigations = [...investigations?.laboratoryRequests ?? [], ...investigations?.examinationRequests ?? [], ...investigations?.imagingRequests ?? []]
       .filter(request => request.status === 'reported' || request.status === 'generation-failed').length
@@ -105,6 +110,7 @@ export function inpatientStageTabs(input: InpatientActivity, allowTransfers: boo
   const counts = inpatientPending(input)
   const stages: Array<{ value: InpatientStage; zh: string; en: string; group: number }> = [
     { value: 'admission', zh: '入科', en: 'Admission', group: 0 },
+    { value: 'monitoring', zh: '照料与监测', en: 'Daily care & monitoring', group: 1 },
     { value: 'orders', zh: '诊断医嘱', en: 'Diagnoses & orders', group: 1 },
     { value: 'investigations', zh: '检查检验', en: 'Investigations', group: 1 },
     { value: 'surgery', zh: '手术', en: 'Surgery', group: 1 },
@@ -140,6 +146,14 @@ export function inpatientStageTabs(input: InpatientActivity, allowTransfers: boo
 }
 
 export function inpatientDefaultStage(input: InpatientActivity, tabs: readonly WorkspaceTabItem[]): InpatientStage {
+  if (
+    input.role === 'inpatient-doctor'
+    && ['admitted', 'discharge-pending'].includes(input.admission.status)
+    && input.admission.recordStatus !== 'archived'
+    && tabs.some(tab => tab.value === 'monitoring')
+  ) {
+    return 'monitoring'
+  }
   const counts = inpatientPending(input)
   const pending = tabs.find(tab => counts[tab.value as InpatientStage] > 0)
   if (pending) return pending.value as InpatientStage

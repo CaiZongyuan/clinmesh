@@ -74,6 +74,7 @@ export {
   type InpatientReferralRow,
   type InpatientTransferRow,
 } from './infra/inpatient-admission-repository.ts'
+export { InpatientMonitoringRepository } from './infra/inpatient-monitoring-repository.ts'
 export { InpatientRecordRepository } from './infra/inpatient-record-repository.ts'
 export {
   InpatientSurgeryRepository,
@@ -98,6 +99,7 @@ export {
   type PendingInpatientEvent,
 } from './application/inpatient-events.ts'
 export { InpatientIntraoperativeReviewService } from './application/inpatient-intraoperative-review.ts'
+export { InpatientMonitoringService } from './application/inpatient-monitoring.ts'
 export { InpatientPciDataService } from './application/inpatient-pci-data.ts'
 export { InpatientPciSelectionService } from './application/inpatient-pci-selection.ts'
 export { InpatientRecordsService } from './application/inpatient-records.ts'

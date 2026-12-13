@@ -234,10 +234,15 @@ export interface CdsInpatientVitalSignsInsertInput {
   readonly revision: number
   readonly values: {
     readonly bloodPressure: { readonly diastolicMmHg: number; readonly systolicMmHg: number }
+    readonly consciousness?: 'alert' | 'voice' | 'pain' | 'unresponsive' | undefined
     readonly heightCm?: number | undefined
+    readonly note?: string | undefined
     readonly oxygenSaturationPct: number
+    readonly oxygenSupport?: 'room-air' | 'nasal-cannula' | 'mask' | 'high-flow' | undefined
+    readonly painNrs?: number | undefined
     readonly pulseBpm: number
     readonly respirationBpm: number
+    readonly shiftCode?: 'day' | 'evening' | 'night' | undefined
     readonly temperatureC: number
     readonly weightKg?: number | undefined
   }

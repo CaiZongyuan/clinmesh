@@ -201,6 +201,13 @@ export function createInpatientExternalContextAdapter(
       return resolvePractitionerRoleDisplayName(database, context, practitionerRoleId)
     },
 
+    resolveActorDisplayName(actorId) {
+      const row = z.object({ name: z.string().trim().min(1) }).optional().parse(
+        database.driver.prepare('SELECT name FROM user WHERE id = ?').get(actorId),
+      )
+      return row?.name
+    },
+
     pciDataPackage,
     pciSelectionEvidence: {
       evidencePackage: pciSelectionEvidencePackage,

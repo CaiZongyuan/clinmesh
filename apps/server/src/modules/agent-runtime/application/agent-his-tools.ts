@@ -271,7 +271,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院工作流自动化 Playbook',
-    '1. 首选调用 `macro_inpatient_briefing({})` 一次性并行读取当前住院患者的入院信息、诊断与在用医嘱、生命体征、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（默认自动使用当前会话绑定的 `admissionId`）。',
+    '1. 首选调用 `macro_inpatient_briefing({})` 一次性并行读取当前住院患者的入院信息、诊断与在用医嘱、每日照料与健康监测（含生命体征趋势、MEWS 预警、24h 出入量、床旁血糖与护理交班）、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（默认自动使用当前会话绑定的 `admissionId`）。',
     '2. 需要进一步查询专病指南/知识、事实账本、质控检查或住院医嘱目录时，使用 `codemode` 或 `tool_search("inpatient ...")` 按需加载住院工具（如 `inpatient_disease_pack_knowledge_read`、`inpatient_clinical_fact_ledger_read`、`inpatient_clinical_quality_read`）。',
     '3. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
   ].join('\n'),
@@ -511,6 +511,25 @@ function encodeQuery(input: Record<string, unknown>): URLSearchParams {
 export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   if (raw === null || raw === undefined || typeof raw !== 'object') return raw
   const obj = raw as Record<string, unknown>
+
+  if (opId === 'inpatient.monitoring.read') {
+    const vitals = Array.isArray(obj.vitalSignsHistory) ? obj.vitalSignsHistory : []
+    const fluidBalances = Array.isArray(obj.dailyFluidBalances) ? obj.dailyFluidBalances : []
+    const glucose = Array.isArray(obj.glucoseReadings) ? obj.glucoseReadings : []
+    const careEntries = Array.isArray(obj.dailyCareEntries) ? obj.dailyCareEntries : []
+    return {
+      admissionId: obj.admissionId,
+      businessDays: obj.businessDays,
+      clinicalEvents: obj.clinicalEvents,
+      dailyCareEntries: careEntries.slice(-6),
+      dailyFluidBalances: fluidBalances.slice(-4),
+      glucoseReadings: glucose.slice(-8),
+      readOnly: obj.readOnly,
+      summary: obj.summary,
+      vitalSignsCount: vitals.length,
+      vitalSignsHistory: vitals.slice(-8),
+    }
+  }
 
   if (opId === 'doctor.case.get') {
     const encounter = obj.encounter as Record<string, unknown> | undefined
@@ -1866,7 +1885,7 @@ export function createProductionHisToolsBundle(
     }),
     defineTool({
       name: 'macro_inpatient_briefing',
-      description: '【住院工作流宏】一次性并行读取当前住院患者的入院信息、诊断/在用医嘱/生命体征、冠脉造影与 FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（住院场景首选，替代门诊只读工具）。',
+      description: '【住院工作流宏】一次性并行读取当前住院患者的入院信息、诊断/在用医嘱、每日照料与健康监测（生命体征趋势/MEWS/24h出入量/床旁血糖/护理交班）、冠脉造影与 FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（住院场景首选，替代门诊只读工具）。',
       parameters: {
         type: 'object',
         properties: {
@@ -1887,6 +1906,7 @@ export function createProductionHisToolsBundle(
         const slices: Array<{ key: string; opId: string }> = [
           { key: 'admission', opId: 'inpatient.admission.read' },
           { key: 'clinical', opId: 'inpatient.clinical.read' },
+          { key: 'monitoring', opId: 'inpatient.monitoring.read' },
           { key: 'angiographyReports', opId: 'inpatient.angiography-reports.read' },
           { key: 'diseasePacks', opId: 'inpatient.disease-packs.read' },
           { key: 'clinicalScores', opId: 'inpatient.clinical-scores.read' },

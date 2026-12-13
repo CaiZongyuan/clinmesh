@@ -65,15 +65,29 @@ export const clinicalRiskAssessmentRecordSchema = z.object({
 }).strict()
 export type ClinicalRiskAssessmentRecord = z.infer<typeof clinicalRiskAssessmentRecordSchema>
 
+export const vitalConsciousnessSchema = z.enum(['alert', 'voice', 'pain', 'unresponsive'])
+export type VitalConsciousness = z.infer<typeof vitalConsciousnessSchema>
+
+export const vitalOxygenSupportSchema = z.enum(['room-air', 'nasal-cannula', 'mask', 'high-flow'])
+export type VitalOxygenSupport = z.infer<typeof vitalOxygenSupportSchema>
+
+export const inpatientShiftCodeSchema = z.enum(['day', 'evening', 'night'])
+export type InpatientShiftCode = z.infer<typeof inpatientShiftCodeSchema>
+
 const vitalSignsFieldsShape = {
   bloodPressure: z.object({
     diastolicMmHg: z.number().finite().min(20).max(200),
     systolicMmHg: z.number().finite().min(40).max(300),
   }).strict(),
+  consciousness: vitalConsciousnessSchema.optional(),
   heightCm: z.number().finite().min(30).max(260).optional(),
+  note: z.string().trim().min(1).max(300).optional(),
   oxygenSaturationPct: z.number().finite().min(40).max(100),
+  oxygenSupport: vitalOxygenSupportSchema.optional(),
+  painNrs: z.number().int().min(0).max(10).optional(),
   pulseBpm: z.number().finite().min(20).max(300),
   respirationBpm: z.number().finite().min(4).max(80),
+  shiftCode: inpatientShiftCodeSchema.optional(),
   temperatureC: z.number().finite().min(30).max(45),
   weightKg: z.number().finite().min(1).max(400).optional(),
 }
@@ -92,16 +106,21 @@ export const inpatientVitalSignsRecordSchema = z.object({
     diastolicMmHg: z.number().finite(),
     systolicMmHg: z.number().finite(),
   }).strict(),
+  consciousness: vitalConsciousnessSchema.optional(),
   heightCm: z.number().finite().optional(),
+  note: z.string().min(1).max(300).optional(),
   observationId: z.string().min(1),
   observationVersion: z.string().min(1),
   oxygenSaturationPct: z.number().finite(),
+  oxygenSupport: vitalOxygenSupportSchema.optional(),
+  painNrs: z.number().int().min(0).max(10).optional(),
   provenanceId: z.string().min(1),
   pulseBpm: z.number().finite(),
   recordedAt: z.iso.datetime({ offset: true }),
   recordedBy: z.string().min(1),
   respirationBpm: z.number().finite(),
   revision: z.number().int().positive(),
+  shiftCode: inpatientShiftCodeSchema.optional(),
   temperatureC: z.number().finite(),
   weightKg: z.number().finite().optional(),
 }).strict()
@@ -111,6 +130,7 @@ export const inpatientVitalSignsInputSchema = z.object({
   admissionId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
   expectedRevision: z.number().int().nonnegative(),
+  measuredAt: z.iso.datetime({ offset: true }).optional(),
   ...vitalSignsFieldsShape,
 }).strict().refine(value => value.bloodPressure.systolicMmHg > value.bloodPressure.diastolicMmHg, {
   message: 'Systolic blood pressure must exceed diastolic blood pressure',

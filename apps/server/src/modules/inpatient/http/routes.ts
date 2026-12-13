@@ -6,6 +6,11 @@ import {
 } from '@clinmesh/contracts/inpatient'
 import { inpatientDiagnosisConfirmInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import {
+  inpatientDailyCareInputSchema,
+  inpatientFluidIoInputSchema,
+  inpatientGlucoseInputSchema,
+} from '@clinmesh/contracts/inpatient-monitoring'
+import {
   inpatientDepartInputSchema,
   inpatientDischargeInputSchema,
   inpatientDischargeIssueInputSchema,
@@ -270,6 +275,58 @@ export function createInpatientRouter(deps: InpatientRouterDeps): Hono {
           requestIdempotencyKey(context),
         ),
       )
+    } catch (error) {
+      return inpatientErrorResponse(context, error)
+    }
+  })
+
+  // ── Daily Care & Health Monitoring ─────────────────────────────────────────
+
+  router.get('/api/his/v1/inpatient/admissions/:admissionId/monitoring', async (context) => {
+    try {
+      return context.json(inpatient.readMonitoring(await actor(context), context.req.param('admissionId')))
+    } catch (error) {
+      return inpatientErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/monitoring/fluid-io', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: z.record(z.string(), z.unknown()) }).strict().parse(await context.req.json())
+      const input = inpatientFluidIoInputSchema.parse({
+        ...body.input,
+        admissionId: context.req.param('admissionId'),
+      })
+      return context.json(inpatient.recordFluidIo(await actor(context), input, requestIdempotencyKey(context)))
+    } catch (error) {
+      return inpatientErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/monitoring/glucose', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: z.record(z.string(), z.unknown()) }).strict().parse(await context.req.json())
+      const input = inpatientGlucoseInputSchema.parse({
+        ...body.input,
+        admissionId: context.req.param('admissionId'),
+      })
+      return context.json(inpatient.recordGlucose(await actor(context), input, requestIdempotencyKey(context)))
+    } catch (error) {
+      return inpatientErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/monitoring/daily-care', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: z.record(z.string(), z.unknown()) }).strict().parse(await context.req.json())
+      const input = inpatientDailyCareInputSchema.parse({
+        ...body.input,
+        admissionId: context.req.param('admissionId'),
+      })
+      return context.json(inpatient.recordDailyCare(await actor(context), input, requestIdempotencyKey(context)))
     } catch (error) {
       return inpatientErrorResponse(context, error)
     }

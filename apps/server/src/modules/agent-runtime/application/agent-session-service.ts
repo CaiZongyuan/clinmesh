@@ -409,7 +409,7 @@ function clinicianAssistantSystemPrompt(
   const toolGuidanceLines = isInpatientRole
     ? [
         '## 工具体系与住院病区高效工作准则（严禁误调门诊接口或反复弹窗）',
-        '1. **住院病例一键全景读取（首推 1 步到位）**：当前为住院病区场景，请**直接调用 `macro_inpatient_briefing`**（默认自动绑定当前住院 `admissionId`）一次性并行获取入院状态、住院诊断、在用医嘱与生命体征、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查；**切勿尝试门诊专用工具**。',
+        '1. **住院病例一键全景读取（首推 1 步到位）**：当前为住院病区场景，请**直接调用 `macro_inpatient_briefing`**（默认自动绑定当前住院 `admissionId`）一次性并行获取入院状态、住院诊断、在用医嘱、每日照料与健康监测（生命体征趋势、MEWS 早期预警、24h 出入量、床旁血糖、护理交班）、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查；**切勿尝试门诊专用工具**。',
         '2. **按需查阅专病指南与住院明细**：如需进一步查看专病指南原文/知识（`inpatient_disease_pack_knowledge_read`）、临床事实账本（`inpatient_clinical_fact_ledger_read`）、住院质控（`inpatient_clinical_quality_read`）或目录搜索，可使用 `codemode`（QuickJS 沙箱）并行执行只读查询，或通过 `tool_search("inpatient ...")` 按需加载工具；不确定流程可调 `read_clinical_playbook({ name: "inpatient-workflow" })`。',
         '3. **住院高危写操作由医生一键确认**：住院诊断确认、住院医嘱开立/停嘱、住院检查开立、手术申请/术中耗材登记、转科与出院办理等高危提交均由【医生确认卡片】把关，请由模型顶层直接调用对应工具（禁止在 `codemode` 中嵌套调用）。',
         '4. **前端工作台导航与实时协同（默认放行）**：切换病区页签或读取页面可见状态可调用 `ui_navigate_workspace` / `ui_read_workspace`；提议通用工作偏好可调 `propose_clinician_preference`。',

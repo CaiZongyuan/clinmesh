@@ -14,6 +14,7 @@ import type {
 import { InpatientAdmissionService } from './inpatient-admission-service.ts'
 import { InpatientDischargeService } from './inpatient-discharge.ts'
 import { InpatientIntraoperativeReviewService } from './inpatient-intraoperative-review.ts'
+import { InpatientMonitoringService } from './inpatient-monitoring.ts'
 import { InpatientPciDataService } from './inpatient-pci-data.ts'
 import { InpatientPciSelectionService } from './inpatient-pci-selection.ts'
 import { InpatientRecordsService } from './inpatient-records.ts'
@@ -34,6 +35,7 @@ export type InpatientModuleServiceDeps = InpatientUnitContextDeps
 export class InpatientModuleService implements InpatientPort {
   readonly unit: InpatientUnitContext
   readonly admissions: InpatientAdmissionService
+  readonly monitoring: InpatientMonitoringService
   readonly pciData: InpatientPciDataService
   readonly pciSelection: InpatientPciSelectionService
   readonly surgery: InpatientSurgeryService
@@ -46,6 +48,7 @@ export class InpatientModuleService implements InpatientPort {
   constructor(deps: InpatientModuleServiceDeps) {
     this.unit = new InpatientUnitContext(deps)
     this.admissions = new InpatientAdmissionService(this.unit)
+    this.monitoring = new InpatientMonitoringService(this.unit)
     this.pciData = new InpatientPciDataService(this.unit)
     this.pciSelection = new InpatientPciSelectionService(this.unit)
     this.surgery = new InpatientSurgeryService(this.unit, this.pciSelection)
@@ -387,6 +390,24 @@ export class InpatientModuleService implements InpatientPort {
 
   settleDischarge(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.discharge.settle(context, raw, idempotencyKey)
+  }
+
+  // ── Daily Care & Health Monitoring ─────────────────────────────────────────
+
+  readMonitoring(context: ActorContext, admissionId: string) {
+    return this.monitoring.readMonitoring(context, admissionId)
+  }
+
+  recordFluidIo(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.monitoring.recordFluidIo(context, raw, idempotencyKey)
+  }
+
+  recordGlucose(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.monitoring.recordGlucose(context, raw, idempotencyKey)
+  }
+
+  recordDailyCare(context: ActorContext, raw: unknown, idempotencyKey: string) {
+    return this.monitoring.recordDailyCare(context, raw, idempotencyKey)
   }
 
   // ── Medical Record Front Page & Archive ────────────────────────────────────

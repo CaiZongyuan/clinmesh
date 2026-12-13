@@ -61,16 +61,21 @@ function readInpatientVitalSignsRow(
   const parsed = inpatientVitalSignsValuesSchema.parse(JSON.parse(row.vital_json))
   return {
     bloodPressure: parsed.bloodPressure,
+    ...(parsed.consciousness === undefined ? {} : { consciousness: parsed.consciousness }),
     ...(parsed.heightCm === undefined ? {} : { heightCm: parsed.heightCm }),
+    ...(parsed.note === undefined ? {} : { note: parsed.note }),
     observationId: row.observation_id,
     observationVersion: row.observation_version,
     oxygenSaturationPct: parsed.oxygenSaturationPct,
+    ...(parsed.oxygenSupport === undefined ? {} : { oxygenSupport: parsed.oxygenSupport }),
+    ...(parsed.painNrs === undefined ? {} : { painNrs: parsed.painNrs }),
     provenanceId: row.provenance_id,
     pulseBpm: parsed.pulseBpm,
     recordedAt: row.recorded_at,
     recordedBy: row.recorded_by,
     respirationBpm: parsed.respirationBpm,
     revision: row.revision,
+    ...(parsed.shiftCode === undefined ? {} : { shiftCode: parsed.shiftCode }),
     temperatureC: parsed.temperatureC,
     ...(parsed.weightKg === undefined ? {} : { weightKg: parsed.weightKg }),
   }

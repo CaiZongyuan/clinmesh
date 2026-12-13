@@ -36,6 +36,16 @@ function mount(readReview: () => Promise<Response>) {
     if (path.endsWith('/drg/review')) return readReview()
     if (path.endsWith('/surgeries')) return Response.json(surgeries)
     if (path.endsWith('/clinical')) return Response.json({ admissionId: admission.id, encounterVersion: '1', diagnosis: { revision: 1, entries: [{ conditionId: 'condition-1', role: 'primary', admissionCondition: '1', ordinal: 1, coding: { id: 'diagnosis-1', code: 'I25.103', display: '合成冠心病', system: 'https://synthetic.example.test/icd', version: '1', sourceLocator: 'synthetic' } }] }, orders: [], executions: [], dispenses: [], charges: [], chargesFen: 0 })
+    if (path.endsWith('/monitoring')) return Response.json({
+      admissionId: admission.id, businessDays: ['2026-11-14'], clinicalEvents: [], dailyCareEntries: [], dailyFluidBalances: [],
+      encounterId: admission.id, encounterVersion: '1', fluidEntries: [], glucoseReadings: [], readOnly: false,
+      summary: {
+        currentActivityLevel: null, currentDietStatus: null, currentNursingLevel: null, currentPunctureSite: null, currentSkinStatus: null,
+        latestCareEntry: null, latestGlucose: null, latestMews: null, latestVital: null, todayBusinessDay: '2026-11-14', todayFluidBalance: null,
+        todayGlucoseAbnormalCount: 0, todayGlucoseMaxMmolL: null, todayGlucoseMinMmolL: null, unacknowledgedEscalationCount: 0, watchFlags: [],
+      },
+      vitalSignsHistory: [], vitalSignsRevision: 0,
+    })
     if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: [] })
     if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: [], reservationSets: [] })
@@ -67,8 +77,16 @@ it.each([false, true])('冷缓存读取术后待办再决定默认落点，保�
     }
     await act(async () => { release(); await wait })
     await waitFor(() => expect(screen.getByRole('tab', { name: '手术', hidden: true }).textContent).toContain('待办 1 项'))
-    expect(screen.getByRole('tab', { name: manual ? '检查检验' : '手术', selected: true })).toBeDefined()
-    if (!manual) expect(screen.getByText('轮到你：确认术后核查差异')).toBeDefined()
+    expect(screen.getByRole('tab', { name: manual ? '检查检验' : '照料与监测', selected: true })).toBeDefined()
+    if (!manual) {
+      const user = userEvent.setup(), surgeryTab = screen.queryByRole('tab', { name: '手术' })
+      if (surgeryTab) await user.click(surgeryTab)
+      else {
+        await user.click(screen.getByRole('button', { name: '更多' }))
+        await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /^手术/ }))
+      }
+      expect(await screen.findByText('轮到你：确认术后核查差异')).toBeDefined()
+    }
   } finally { release() }
 })
 

@@ -105,6 +105,13 @@ import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpa
 import { inpatientSurgeryCatalogSchema, inpatientSurgerySchema, inpatientSurgeryResponseSchema, inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from './inpatient-surgery.ts'
 import { inpatientInvestigationCatalogSchema,inpatientInvestigationsSchema,inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema,inpatientInvestigationResponseSchema } from './inpatient-investigations.ts'
 import { inpatientTransferCatalogSchema,inpatientIncomingTransfersSchema,inpatientTransfersSchema,inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema,inpatientTransferResponseSchema } from './inpatient-transfer.ts'
+import {
+  inpatientDailyCareInputSchema,
+  inpatientFluidIoInputSchema,
+  inpatientGlucoseInputSchema,
+  inpatientMonitoringBundleSchema,
+  inpatientMonitoringCommandResponseSchema,
+} from './inpatient-monitoring.ts'
 import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
 import {
   inpatientCatalogSchema, inpatientListSchema, inpatientDetailSchema, inpatientCommandResponseSchema,
@@ -2223,6 +2230,10 @@ const rawOperationRuntimeDefinitions = [
   },
   admQuery('inpatient.clinical.read', '/clinical', inpatientFullClinicalSchema),
   admOp('inpatient.vital-signs.record', '/vital-signs', inpatientVitalSignsInputSchema, inpatientFullClinicalResponseSchema),
+  admQuery('inpatient.monitoring.read', '/monitoring', inpatientMonitoringBundleSchema),
+  admOp('inpatient.fluid-io.record', '/monitoring/fluid-io', inpatientFluidIoInputSchema, inpatientMonitoringCommandResponseSchema),
+  admOp('inpatient.glucose.record', '/monitoring/glucose', inpatientGlucoseInputSchema, inpatientMonitoringCommandResponseSchema),
+  admOp('inpatient.daily-care.record', '/monitoring/daily-care', inpatientDailyCareInputSchema, inpatientMonitoringCommandResponseSchema),
   {
     id: 'inpatient.risk-assessment.record',
     http: { method: 'PUT', path: '/api/his/v1/inpatient/admissions/:admissionId/risk-assessment', encodeBody: raw => { const { admissionId: _id, ...input } = inpatientRiskAssessmentInputSchema.parse(raw); return { input } } },

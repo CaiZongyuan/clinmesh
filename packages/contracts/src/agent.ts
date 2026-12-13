@@ -7,7 +7,7 @@ export * from './doctor-history.ts'
 export const doctorCaseSectionSchema = z.enum(['consultation', 'record', 'diagnosis', 'laboratory', 'prescription'])
 export type DoctorCaseSection = z.infer<typeof doctorCaseSectionSchema>
 
-export const inpatientStageSchema = z.enum(['admission', 'orders', 'investigations', 'surgery', 'transfer', 'fees', 'discharge', 'record', 'drg'])
+export const inpatientStageSchema = z.enum(['admission', 'monitoring', 'orders', 'investigations', 'surgery', 'transfer', 'fees', 'discharge', 'record', 'drg'])
 export type InpatientStage = z.infer<typeof inpatientStageSchema>
 
 export const agentClientSchema = z.object({
