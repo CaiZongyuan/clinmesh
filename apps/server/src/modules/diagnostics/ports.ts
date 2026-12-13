@@ -164,6 +164,7 @@ export const DIAGNOSTICS_REPORT_PUBLISHED_HOOK = createInTransactionHookToken<Di
 )
 
 export interface DiagnosticsReportCorrectedHookPayload {
+  readonly recordClosureEffect?: (effect: CommandEffect) => void
   readonly kind: ClinicalRequestKind
   readonly requestId: string
   readonly caseId: string

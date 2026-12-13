@@ -91,7 +91,16 @@ _Avoid_: Hard safety red-line block, document quality issue, DRG payment warning
 _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 
 **Diagnostic Closure**:
-检查结果闭环。门诊完诊后仍由责任岗位追踪的申请及报告版本集合。分批回报可逐批待复核，未回项目继续保留责任，已发送或已读不等于告知完成。
+检查结果闭环。责任岗位持续追踪的院内或外部申请及报告版本集合。分批回报可逐批复核与放行，待回申请、有效放行的告知与处置、未完成的追回都保留在同一闭环。
+
+**Result Release**:
+结果放行。医生本人签批随访动作组，向患者开放已核对的确切报告版本对应的说明和下一步。每次放行独立保存当时的待回项目，后续追加版本不解除先前责任。
+
+**Result Notification**:
+结果告知。按单次放行记录通知进展。患者确认或有记录的电话核实可完成必要告知。消息已发送、患者已读取说明仅提供触达依据。
+
+**Correction Recall**:
+更正追回。报告更正撤回已触达的放行后，责任医生须按原放行记录追回处理结果。未受影响的说明继续有效。
 
 **Report Acknowledgement**:
 当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。

@@ -13,6 +13,7 @@ import { examinationFixture } from './examination.test-support.ts'
 const clients: QueryClient[] = []
 afterEach(() => {
   cleanup()
+  sessionStorage.clear()
   clients.splice(0).forEach(client => client.clear())
   vi.unstubAllGlobals()
   window.history.replaceState(null, '', '/')
@@ -57,14 +58,17 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   expect(nextHost.isConnected).toBe(false)
 })
 
-function renderPersonalWorkspace(viewer = false) {
+function renderPersonalWorkspace(viewer = false, accountId = 'doc') {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const session: SessionContext = {
     actor: { actorId: 'doc', epoch: 'one', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'demo' },
-    availableRoles: [], user: { id: 'doc', email: 'doctor@example.test', name: '合成医生' },
+    availableRoles: [], user: { id: accountId, email: 'doctor@example.test', name: '合成医生' },
   }
+  const request = globalThis.fetch
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith('/api/auth/context')
+    ? Promise.resolve(Response.json(session)) : request(input, init))
   render(<QueryClientProvider client={client}><PluginRegistryProvider enabledModules={viewer ? ['imaging-viewer'] : []}>
     <WorkspaceHeaderProvider><WorkspaceHeaderActionsSlot />
     <DoctorWorkspace locale="zh-CN" session={session} /></WorkspaceHeaderProvider></PluginRegistryProvider></QueryClientProvider>)
@@ -481,6 +485,14 @@ it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成�
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     if (url.pathname.endsWith('/my-items')) return Response.json({ items: done ? [] : [item] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: done ? [{
+      closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
+      kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
+      ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 6,
+      pendingRequestIds: ['other'], cancelledRequestIds: [], criticalAlerts: null, reviewTasks: [],
+      reports: [{ reportId: 'report', reportVersion: 2, reportStatus: 'final', serviceRequestIds: ['order'],
+        pendingReview: false, reviewedByMe: true, superseded: false }], changeset: { changesetId: 'set', rev: 1, previewed: false },
+    }] : [] })
     if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
       closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
       kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
@@ -508,8 +520,272 @@ it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成�
   await screen.findByText('合成结论')
   await user.click(screen.getByRole('button', { name: '确认本人已核对' }))
   await waitFor(() => expect(bell.isConnected).toBe(false))
+  expect(await screen.findByRole('region', { name: '待签批闭环' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '闭环签批 1' })).toBeTruthy()
   expect(writes).toEqual([{ expectedVersions: { 'DiagnosticReport/report': '2' },
     input: { patientId: 'patient-A', reportId: 'report', reportVersion: 2 } }])
+})
+
+it('核对事项清零后，医生仍可从工作列表和顶栏预演并签批同一版闭环', async () => {
+  let rev = 1
+  let previewed = false
+  const actions = [{ kind: 'release', reports: [{ reportId: 'report', reportVersion: 2 }], pendingRequestIds: ['pending'],
+    explanation: '合成说明', nextStep: '复诊', notify: true, needsFollowup: false }]
+  const posts: string[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 5,
+      pendingRequestIds: ['pending'], cancelledRequestIds: [], criticalAlerts: null, reports: [{ reportId: 'report', reportVersion: 2,
+        reportStatus: 'final', serviceRequestIds: ['order'], pendingReview: false, reviewedByMe: true, superseded: false }],
+      changeset: { changesetId: 'set', rev, previewed, draft: rev === 2 ? { revision: 5, actions } : undefined } }] })
+    if (url.pathname.includes('/closures/loop/actions/')) {
+      const operation = url.pathname.split('/').at(-1)!
+      posts.push(operation)
+      expect(JSON.parse(String(init?.body))).toEqual({ patientId: 'patient-A', revision: 5, changesetId: 'set', rev,
+        ...(operation === 'edit' ? { actions } : {}) })
+      if (operation === 'preview') previewed = true
+      else rev++
+      return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: { closureId: 'loop', revision: 5, rev, actions } })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(within(await screen.findByRole('region', { name: '待签批闭环' })).getByRole('button'))
+  await user.type(await screen.findByLabelText('结果说明'), '合成说明')
+  await user.type(screen.getByLabelText('下一步'), '复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await screen.findByRole('button', { name: '预演动作组' })
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: '预演动作组' }))
+  const sign = await screen.findByRole('button', { name: '本人签批' })
+  await user.type(screen.getByLabelText('结果说明'), '未保存')
+  expect(sign.hasAttribute('disabled')).toBe(true)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: '本人签批' }))
+  await waitFor(() => expect(posts).toEqual(['edit', 'preview', 'apply']))
+})
+
+it('多条放行按报告原位编辑，保存冲突后保留输入并阻断旧版签批', async () => {
+  const actions = ['first', 'second'].map(reportId => ({ kind: 'release', reports: [{ reportId, reportVersion: 1 }],
+    explanation: reportId, nextStep: '复诊', notify: true, needsFollowup: false, pendingRequestIds: [] }))
+  const writes: unknown[] = []
+  let revision = 5
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: 'pending-review', contact: 'not-required', revision,
+      pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null, reports: actions.map(item => ({ ...item.reports[0],
+        reportStatus: 'final', serviceRequestIds: ['order'], pendingReview: false, reviewedByMe: true, superseded: false })),
+      changeset: { changesetId: 'set', rev: revision, previewed: true, draft: { revision, actions } } }] })
+    if (url.pathname.endsWith('/actions/edit')) {
+      writes.push(JSON.parse(String(init?.body)))
+      revision++
+      return Response.json({ error: { code: 'WORKFLOW_CONFLICT', message: '冲突' } }, { status: 409 })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: /编辑.*second/ }))
+  await user.type(screen.getByLabelText('结果说明'), '修订')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await screen.findByText(/版本已变/)
+  expect(writes).toEqual([{ patientId: 'patient-A', revision: 5, changesetId: 'set', rev: 5,
+    actions: [actions[0], { ...actions[1], explanation: 'second修订' }] }])
+  expect(screen.getByDisplayValue('second修订')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '保存动作组' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: '本人签批' }).hasAttribute('disabled')).toBe(true)
+})
+
+function approvalFixture(lost?: string, missingReceipt = false, hideClosed = false) {
+  const release = (reportId: string, reportVersion: number) => ({ kind: 'release', reports: [{ reportId, reportVersion }],
+    explanation: reportId, nextStep: '复诊', notify: true, needsFollowup: false, pendingRequestIds: [] })
+  const row = { closureId: 'loop', taskId: 'loop', patientId: 'patient-A', kind: 'external-order-tracking', dueAt: null,
+    escalationDeadlineAt: null, originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: 'pending-review',
+    contact: 'not-required', revision: 6, pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null,
+    reports: ['corrected', 'other'].map(reportId => ({ reportId, reportVersion: 2, reportStatus: 'corrected',
+      serviceRequestIds: ['order'], pendingReview: false, reviewedByMe: true, superseded: false })) }
+  const writes: unknown[] = []
+  let rev = 3
+  let previewed = false
+  let closed = false
+  const lookups: string[] = []
+  const keys: string[] = []
+  let originalKey = ''
+  let receipt: unknown
+  let draft: { revision: number; actions: unknown[] } | undefined
+  const start = (extra: object, initial?: unknown[]) => {
+    if (initial) draft = { revision: 5, actions: initial }
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+      if (url.pathname.endsWith('/closures')) return Response.json({ closures: closed && hideClosed ? [] : [{ ...row, ...extra,
+        ...(closed ? { status: 'closed' } : { changeset: { changesetId: 'set', rev, previewed, draft } }) }] })
+      if (url.pathname.endsWith('/command-receipts')) {
+        lookups.push(url.search)
+        if (missingReceipt) return Response.json({ error: { code: 'COMMAND_RECEIPT_NOT_FOUND', message: '合成回执未找到' } }, { status: 404 })
+        return Response.json({ operationId: `longitudinal.action.${lost}`, idempotencyKey: originalKey, status: 'completed', response: receipt })
+      }
+      if (url.pathname.includes('/closures/loop/actions/')) {
+        const body = JSON.parse(String(init?.body))
+        writes.push(body)
+        keys.push(new Headers(init?.headers).get('idempotency-key')!)
+        previewed = url.pathname.endsWith('/preview')
+        if (body.actions) { draft = { actions: body.actions, revision: body.revision }; rev++ }
+        closed = url.pathname.endsWith('/apply')
+        receipt = { auditId: 'audit', requestId: 'request', warnings: [], effects: [],
+          data: { closureId: 'loop', revision: closed ? 7 : 6, rev, actions: draft!.actions } }
+        if (lost && !originalKey && url.pathname.endsWith(`/${lost}`)) {
+          originalKey = new Headers(init?.headers).get('idempotency-key')!
+          throw new TypeError('合成响应丢失')
+        }
+        return Response.json(receipt)
+      }
+      return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+    })
+    return renderPersonalWorkspace()
+  }
+  return { start, release, writes, lookups, keys, key: () => originalKey }
+}
+
+it.each([false, true])('备班结束列表无权读取，仅原身份可按原键查回执，缺失时也不补写（缺失 %s）', async missing => {
+  const { start, writes, lookups, key } = approvalFixture('apply', missing, true)
+  const user = start({ ownerRoleId: 'other' })
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '报告正常')
+  await user.type(screen.getByLabelText('下一步'), '无需复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await user.click(await screen.findByRole('button', { name: '预演动作组' }))
+  await user.click(await screen.findByRole('button', { name: '本人签批' }))
+  await screen.findByRole('button', { name: '待恢复闭环回执 1' })
+  cleanup()
+  renderPersonalWorkspace(false, 'other-account')
+  await waitFor(() => expect(clients.at(-1)!.isFetching()).toBe(0))
+  expect(screen.queryByText(/回执|闭环签批/)).toBeNull()
+  cleanup()
+  renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '待恢复闭环回执 1' }))
+  const recover = await screen.findByRole('button', { name: '恢复原回执' })
+  expect(document.body.textContent).not.toMatch(/patient-A|corrected|结果说明|本人签批/)
+  expect(lookups).toEqual([])
+  await user.click(recover)
+  if (missing) await screen.findByText(/暂未取得原回执/)
+  else await waitFor(() => expect(recover.isConnected).toBe(false))
+  expect(lookups).toEqual([`?operationId=longitudinal.action.apply&idempotencyKey=${key()}`])
+  expect(writes).toHaveLength(3)
+})
+
+it('编辑响应未知时冻结输入，回执暂缺时重发原版本、原载荷与原键', async () => {
+  const { start, writes, keys, key } = approvalFixture('edit', true)
+  const user = start({})
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '原始说明')
+  await user.type(screen.getByLabelText('下一步'), '复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await screen.findByText(/操作失败/)
+  expect(screen.getByLabelText('结果说明').hasAttribute('disabled')).toBe(true)
+  await user.keyboard('{Escape}')
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: '恢复原回执' }))
+  await waitFor(() => expect(keys).toEqual([key(), key()]))
+  expect(writes[0]).toMatchObject({ revision: 6, rev: 3, actions: [{ explanation: '原始说明' }] })
+  expect(writes[1]).toEqual(writes[0])
+})
+
+it.each(['edit', 'preview', 'apply'])('闭环 %s 响应丢失后重开弹窗按原键恢复，不重复执行', async lost => {
+  const { start, writes, lookups, key } = approvalFixture(lost)
+  const user = start({})
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '报告正常')
+  await user.type(screen.getByLabelText('下一步'), '无需复诊')
+  await user.click(screen.getByRole('checkbox', { name: '需要告知' }))
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  if (lost !== 'edit') await user.click(await screen.findByRole('button', { name: '预演动作组' }))
+  if (lost === 'apply') await user.click(await screen.findByRole('button', { name: '本人签批' }))
+  await screen.findByText(/操作失败/)
+  expect(key()).toMatch(/^[a-f0-9-]{36}$/)
+  await user.keyboard('{Escape}')
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: '恢复原回执' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原回执' })).toBeNull())
+  expect(lookups).toEqual([`?operationId=longitudinal.action.${lost}&idempotencyKey=${key()}`])
+  expect(writes).toHaveLength(lost === 'edit' ? 1 : lost === 'preview' ? 2 : 3)
+})
+
+it('交叉编辑时仅清理本次提交的报告或放行记录，其他输入沿用本人保存产生的修订', async () => {
+  const { start, release, writes } = approvalFixture()
+  const releases = ['old', 'another'].map(releaseId => ({ ...release(releaseId, 1), releaseId, actorId: 'doc', signedBy: 'role', at: 'now',
+    needsFollowup: true, responsibility: 'open', contact: 'pending', reviews: [{ reportId: releaseId, reportVersion: 1, reviewedByRoleId: 'role', reviewedAt: 'now' }] }))
+  const user = start({ releases })
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '新版')
+  await user.type(screen.getByLabelText('下一步'), '复诊')
+  await user.type(screen.getByLabelText('告知记录 · old'), '电话已核实')
+  await user.type(screen.getByLabelText('处理记录 · old'), '转专科')
+  await user.type(screen.getByLabelText('承接人 · old'), '合成医生')
+  await user.type(screen.getByLabelText('告知记录 · another'), '另一条记录')
+  await user.click(screen.getByRole('button', { name: '记录电话核实 · old' }))
+  const contact = { kind: 'contact', releaseId: 'old', contact: 'phone-verified', note: '电话已核实' }
+  await waitFor(() => expect(writes).toMatchObject([{ rev: 3, actions: [contact] }]))
+  expect(screen.getByDisplayValue('新版')).toBeTruthy()
+  expect(screen.getByDisplayValue('复诊')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  const updated = { ...release('corrected', 2), explanation: '新版' }
+  await waitFor(() => expect(writes[1]).toMatchObject({ rev: 4, actions: [contact, updated] }))
+  expect(screen.getByDisplayValue('另一条记录')).toBeTruthy()
+  expect(screen.getByDisplayValue('合成医生')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '记录承接 · old' }))
+  await waitFor(() => expect(writes[2]).toMatchObject({ rev: 5, actions: [contact, updated,
+    { kind: 'disposition', releaseId: 'old', note: '转专科', acceptedBy: '合成医生', responsibility: 'transferred' }] }))
+  expect(screen.getByDisplayValue('另一条记录')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '预演动作组' }).hasAttribute('disabled')).toBe(true)
+})
+
+it('显式移除失效放行后保留其他成员，保存新版并重新预演', async () => {
+  const { start, release, writes } = approvalFixture()
+  const other = release('other', 2)
+  const user = start({}, [release('corrected', 1), other])
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: /移除失效动作.*corrected v1/ }))
+  await user.type(screen.getByLabelText('结果说明'), '新版')
+  await user.type(screen.getByLabelText('下一步'), '复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await waitFor(() => expect(writes.at(-1)).toMatchObject({ actions: [other, { ...release('corrected', 2), explanation: '新版' }] }))
+  await user.click(await screen.findByRole('button', { name: '预演动作组' }))
+  expect(await screen.findByRole('button', { name: '本人签批' })).toBeTruthy()
+})
+
+it('更正回报暂时移除全部可放行版本时保留医生输入，不能向新版提交旧版说明', async () => {
+  let corrected = false
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: corrected ? 'reopened-by-amendment' : 'pending-review',
+      contact: 'not-required', revision: corrected ? 6 : 5, pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null,
+      reports: [{ reportId: 'report', reportVersion: corrected ? 2 : 1, reportStatus: corrected ? 'corrected' : 'final',
+        serviceRequestIds: ['order'], pendingReview: corrected, reviewedByMe: !corrected, superseded: false }],
+      changeset: { changesetId: 'set', rev: 1, previewed: false } }] })
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(await screen.findByLabelText('结果说明'), '原版说明')
+  await user.type(screen.getByLabelText('下一步'), '原版计划')
+  corrected = true
+  await act(async () => { await clients.at(-1)!.invalidateQueries() })
+  await screen.findByText(/版本已变/)
+  expect(screen.getByDisplayValue('原版说明')).toBeTruthy()
+  expect(screen.getByDisplayValue('原版计划')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '保存动作组' }).hasAttribute('disabled')).toBe(true)
 })
 
 it('闭环影像报告展示所见，当前阅片器未显示时禁止本人核对', async () => {
