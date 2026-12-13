@@ -65,6 +65,7 @@ import {
   createPortToken,
   type ActorContext,
   type ClinMeshDatabase,
+  type CommandEffect,
   type CommandExecutor,
   type FhirRepository,
   type RepositoryContext,
@@ -849,10 +850,12 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
 
 export interface ExternalOrderTracking {
   resolve(actor: ActorContext, patient: string, no: string): string | undefined
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): { kind: 'updated'; reference: string; versionId: string } | void
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): readonly CommandEffect[]
 }
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined
+  registerOrphanClaims(reader: OrphanClaims): () => void
   reconcileOrder(actor: ActorContext, patient: string, no: string): void
   registerOrderTracking(tracking: ExternalOrderTracking): () => void
   matchFeedPatient(context: RepositoryContext, sourceSystem: string, externalId: string): string | undefined
@@ -871,6 +874,11 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   setInpatientHost?(host: ClinicalEvidenceInpatientHost | undefined): void
   readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
   verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
+}
+
+export interface OrphanClaims {
+  reportIds(actor: ActorContext, patientId?: string): string[]
+  publish: ExternalOrderTracking['publish']
 }
 
 export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('clinical-evidence.service', {

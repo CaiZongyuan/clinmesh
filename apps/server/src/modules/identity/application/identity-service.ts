@@ -2847,6 +2847,10 @@ export class IdentityService implements IdentityPort {
     const currentWorld = this.#resolveWorldMode(workspace.worldMode)
     const operation = this.#requireOperation(operationId)
 
+    // 已持久化的提议在审批或自动恢复时仍须符合当前目录。
+    if (!isTier2ProposableOperation(operation)) {
+      throw new IdentityError('OPERATION_NOT_PROPOSABLE', `Operation ${operation.id} cannot be dispatched by proposal`)
+    }
     if (dispatch.kind === 'approved-proposal') {
       if (dispatch.operationId !== operation.id) {
         throw new IdentityError('OPERATION_NOT_ALLOWED', 'Dispatched operation does not match approved proposal')

@@ -9,7 +9,7 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
   const db = database.driver
   return {
     wasHandedOff(actor: ActorContext, encounterId: string) {
-      return db.prepare('SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=? AND origin_encounter_id=? LIMIT 1')
+      return db.prepare("SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=? AND origin_encounter_id=? AND kind='in-flight-encounter' LIMIT 1")
         .get(actor.workspaceId, actor.epoch, encounterId) !== undefined
     },
     hasOpenWork(actor: ActorContext) {
@@ -18,14 +18,16 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
     },
     open(actor: ActorContext, input: {
       id: string; patientId: string; encounterId: string | null; organizationId: string; owner: string; completedAt: string; ids: string[]
+      kind?: z.infer<typeof closureHeaderSchema>['kind']
+      deadline: string | null
     }) {
       const { id, patientId, encounterId, organizationId, owner, completedAt, ids } = input
       const scope = [actor.workspaceId, actor.epoch, id]
       db.prepare(`INSERT INTO diagnostic_closure(workspace_id,epoch,closure_id,task_id,patient_id,
-        origin_encounter_id,organization_id,owner_role_id,kind,status,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'awaiting-report',?,?)`)
+        origin_encounter_id,organization_id,owner_role_id,kind,status,created_at,updated_at,due_at,escalation_deadline_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'awaiting-report',?,?,?,?)`)
         .run(...scope, id, patientId, encounterId, organizationId, owner,
-          encounterId === null ? 'external-order-tracking' : 'in-flight-encounter', completedAt, completedAt)
+          input.kind ?? (encounterId === null ? 'external-order-tracking' : 'in-flight-encounter'), completedAt, completedAt, input.deadline, input.deadline)
       const insert = db.prepare(`INSERT INTO diagnostic_closure_report_link
         (workspace_id,epoch,closure_id,link_id,service_request_id,status) VALUES (?,?,?,?,?,'waiting')`)
       for (const request of ids) {
@@ -41,7 +43,7 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
       }, { subjectKind: 'diagnostic-closure', mode: 'read' })
       return z.array(closureHeaderSchema).parse(db.prepare(`SELECT closure_id AS closureId,task_id AS taskId,
         patient_id AS patientId,origin_encounter_id AS originEncounterId,organization_id AS organizationId,
-        owner_role_id AS ownerRoleId,status,contact,revision,resolved_by_role_id AS resolvedByRoleId,
+        owner_role_id AS ownerRoleId,kind,due_at AS dueAt,escalation_deadline_at AS escalationDeadlineAt,status,contact,revision,resolved_by_role_id AS resolvedByRoleId,
         resolved_at AS resolvedAt,resolution,resolution_note AS resolutionNote FROM diagnostic_closure c
         WHERE c.workspace_id=? AND c.epoch=? AND (? IS NULL OR c.patient_id=?) AND (? IS NULL OR c.closure_id=?)
         AND (${predicate.sql}) ORDER BY created_at,closure_id`).all(actor.workspaceId, actor.epoch,

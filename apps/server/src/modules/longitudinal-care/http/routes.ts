@@ -3,18 +3,48 @@ import { ClosureResolutionError } from '../domain/resolution.ts'
 import { closureCommandSchema, closureCommandResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { ReviewError, type ClosureActionPort, type ClosureQuery } from '../ports.ts'
 import { Hono, type Context } from 'hono'
-import { reviewOperationSchema, reviewRequestSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from '@clinmesh/contracts/longitudinal-care'
-import { requestIdempotencyKey, apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
+import {
+  reviewOperationSchema, reviewRequestSchema, reviewResponseSchema,
+  abnormalFollowupSchema, claimOrphanSchema, closureListQuerySchema, closureListResponseSchema,
+  closureReadQuerySchema, closureReadResponseSchema, issueExternalSchema, returnVisitSchema,
+} from '@clinmesh/contracts/longitudinal-care'
+import { WorkflowError } from '../../outpatient/ports.ts'
+import { apiErrorBody, invalidInputResponse, requestIdempotencyKey } from '../../../http/http-helpers.ts'
+import { CommandConflictError, ExpectedVersionConflictError, FhirRepositoryError, WorkspaceContextError, type ActorContext } from '../../../kernel/index.ts'
 import { z } from 'zod'
-import { CommandConflictError, ExpectedVersionConflictError, WorkspaceContextError, FhirRepositoryError, type ActorContext } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+
+export class ClosureConflict extends Error {}
+
+type Action<Input> = (actor: ActorContext, key: string, input: Input) => object
 
 export function closureRoutes(identity: IdentityPort, query: (
   actor: ActorContext, filter: ClosureQuery,
-) => Promise<z.infer<typeof closureListResponseSchema>['closures']>, review: (
+) => Promise<z.infer<typeof closureListResponseSchema>['closures']>, claim: Action<z.infer<typeof claimOrphanSchema>>,
+  returnVisit: Action<z.infer<typeof returnVisitSchema>>, issueExternal: Action<z.infer<typeof issueExternalSchema>>,
+  followup: Action<z.infer<typeof abnormalFollowupSchema>>, review: (
   actor: ActorContext, input: z.infer<typeof reviewOperationSchema>, key: string,
 ) => Promise<z.infer<typeof reviewResponseSchema>>, action: ClosureActionPort['execute']) {
   const router = new Hono()
+  async function writeClosure<Input>(context: Context, schema: z.ZodType<Input>, action: Action<Input>) {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      const { input } = z.object({ input: schema }).strict().parse(await context.req.json())
+      return context.json(action(actor, requestIdempotencyKey(context), input))
+    } catch (error) {
+      if (error instanceof IdentityError || error instanceof WorkflowError) return context.json(apiErrorBody(context, error.code, error.message), error.status)
+      if (error instanceof ClosureConflict) return context.json(apiErrorBody(context, 'WORKFLOW_CONFLICT', error.message), 409)
+      if (error instanceof WorkspaceContextError || error instanceof CommandConflictError) return context.json(apiErrorBody(context, error.code, error.message), 409)
+      if (error instanceof z.ZodError || error instanceof SyntaxError) return invalidInputResponse(context, '检查结果闭环命令参数无效')
+      throw error
+    }
+  }
+  router.post('/api/his/v1/longitudinal/closures/claim-orphan', context => writeClosure(context, claimOrphanSchema, claim))
+  router.post('/api/his/v1/longitudinal/closures/return-visit', context => writeClosure(context, returnVisitSchema, returnVisit))
+  router.post('/api/his/v1/longitudinal/closures/issue-external', context => writeClosure(context, issueExternalSchema, issueExternal))
+  router.post('/api/his/v1/longitudinal/closures/abnormal-followup', context => writeClosure(context, abnormalFollowupSchema, followup))
   async function read(c: Context, detail: boolean) {
     c.header('Cache-Control', 'no-store')
     try {

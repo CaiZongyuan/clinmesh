@@ -369,7 +369,10 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
       expect(updated.status).toBe(i === 2 ? 'pending-review' : 'partial-reported')
       expect(updated.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(i + 1))
       expect(updated.reports).toHaveLength(i + 1)
-      expect(updated.reports).toContainEqual({ reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request], pendingReview: true })
+      expect(updated.reports).toContainEqual({
+        reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request],
+        pendingReview: true, receiptId: null, superseded: false,
+      })
       expect(updated.reviewTasks).toHaveLength(i + 1)
       expect(updated.reviewTasks.find(task => task.reportId === report.id)).toMatchObject({
         reportVersion: 1, localReport: { diagnosticReportId: report.id, diagnosticReportVersion: '1', results: [{ value: '阴性' }] },
