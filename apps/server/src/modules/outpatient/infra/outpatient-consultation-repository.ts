@@ -36,10 +36,16 @@ export class OutpatientConsultationRepository {
 
   // ── Consultation & Turns ───────────────────────────────────────────────────
 
-  findConsultationState(context: RepositoryContext, caseId: string): { version: number } | undefined {
-    return z.object({ version: z.number().int().positive() }).optional().parse(
+  switchMode(context: RepositoryContext, caseId: string, version: number, mode: 'human-roleplay' | 'simulated-agent') {
+    return this.#database.driver.prepare(`UPDATE consultation SET mode=?,version=version+1
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND version=?`)
+      .run(mode, context.workspaceId, context.epoch, caseId, version).changes === 1
+  }
+
+  findConsultationState(context: RepositoryContext, caseId: string) {
+    return z.object({ version: z.number().int().positive(), mode: z.enum(['human-roleplay','simulated-agent']) }).optional().parse(
       this.#database.driver.prepare(`
-        SELECT version FROM consultation
+        SELECT version, mode FROM consultation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(context.workspaceId, context.epoch, caseId),
     )
@@ -197,14 +203,15 @@ export class OutpatientConsultationRepository {
           AND doctor.epoch = a.epoch
           AND doctor.turn_id = a.doctor_turn_id
           AND (
-            SELECT reply.speaker FROM consultation_turn reply
+            SELECT CASE WHEN reply.speaker = 'patient' AND reply.source = 'patient-agent' THEN 1 ELSE 0 END
+            FROM consultation_turn reply
             WHERE reply.workspace_id = doctor.workspace_id
               AND reply.epoch = doctor.epoch
               AND reply.case_id = doctor.case_id
               AND reply.sequence > doctor.sequence
               AND reply.kind = 'text'
             ORDER BY reply.sequence LIMIT 1
-          ) = 'patient'
+          ) = 1
       )
     `).run()
   }

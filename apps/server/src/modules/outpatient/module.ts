@@ -1,6 +1,6 @@
-import { DUTY_ROSTER_PORT } from '../identity/ports.ts'
 import { IntakeService } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
+import { roleplayRoutes } from './http/roleplay.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { CLINICAL_REPORTED_FACTS_PORT, PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { hasReturnOrigin, patientSummary } from './domain/outpatient-rules.ts'
@@ -54,6 +54,7 @@ import {
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
+  DUTY_ROSTER_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   PATIENT_CHANNEL_PORT,
@@ -1041,6 +1042,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         )
       }
 
+      const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      if (context.worldMode === 'sandbox' && channel) {
+        channel.registerResolver('roleplay', (target, issuer) => consultation.roleplaySubject(target, issuer))
+        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient))
+      }
       context.mountRoutes('/', createOutpatientRouter({
         identity,
         outpatient,

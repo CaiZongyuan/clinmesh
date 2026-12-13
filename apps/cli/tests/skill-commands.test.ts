@@ -3113,3 +3113,30 @@ it('本人事项只允许职工按当前岗位查询，示例与受限参数同�
   expect(skill).toContain('clinmesh operations schema personal-item.list')
   expect(skill).toContain('clinmesh personal-item list --key <item-key>')
 })
+
+it('管理员沙盘切换示例绑定当前问诊版本且仅本人可用', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const operation = getHisOperation('admin.consultation-mode.set')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  expect(operation.worlds).toEqual(['sandbox'])
+  expect(operation.input.safeParse({ mode: 'human-roleplay', caseId: 'case-1' }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
+
+it('医生问诊示例区分待答与已答，真人待答禁用新补答', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const id of ['encounter.consultation.ask', 'encounter.consultation.reply.retry'] as const) {
+    const operation = getHisOperation(id)
+    const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+    expect(inspectExample(program, line!).operation?.id).toBe(id)
+    expect(operation.summary).toContain('awaitingHuman')
+  }
+  expect(getHisOperation('encounter.consultation.ask').summary).toContain('pending')
+  expect(skill).toContain('awaitingHuman')
+  expect(skill).toContain('pending: true')
+})

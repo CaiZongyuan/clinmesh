@@ -67,7 +67,7 @@ function isCodedHttpError(error: unknown): error is CodedHttpError {
   )
 }
 
-function outpatientErrorResponse(
+export function outpatientErrorResponse(
   context: Context,
   error: unknown,
   invalidInputMessage?: string,
