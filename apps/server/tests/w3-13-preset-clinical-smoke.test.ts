@@ -331,6 +331,11 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     expect.soft((await detail()).status).toBe('cancelled')
     expect.soft(fhir.read(actor, 'Task', closure.taskId).status).toBe('cancelled')
     expect((await detail()).reports).toHaveLength(1)
+    const scope = [actor.workspaceId, actor.epoch, closure.closureId]
+    expect.soft(db.prepare(`SELECT status FROM care_team_assignment WHERE workspace_id=? AND epoch=?
+      AND subject_kind='diagnostic-closure' AND subject_id=?`).all(...scope)).toEqual([{ status: 'completed' }])
+    expect.soft(db.prepare(`SELECT status,closed_reason FROM clinical_changeset WHERE workspace_id=? AND epoch=?
+      AND subject_kind='diagnostic-closure' AND subject_id=?`).all(...scope)).toEqual([{ status: 'closed', closed_reason: 'encounter-cancelled' }])
     db.exec('ROLLBACK TO cancel_registration; RELEASE cancel_registration')
     fhir.update(actor, { ...registered, ...signedLab(grouped) }, '1')
     linkReport(grouped[0]!, registered.id)

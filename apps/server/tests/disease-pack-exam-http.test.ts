@@ -21,7 +21,7 @@ import { runRepositoryDiseasePackExam } from '../src/disease-pack-repository-exa
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 import { canonicalJsonHash, CommandExecutor } from '../src/kernel/index.ts'
-import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
+import { createCaseSimulationGoldenBaselineProvider, runDsapGoldenBaseline } from '../src/modules/case-simulation/index.ts'
 import {
   DiseasePackExamService,
   readDiseasePackDirectory,
@@ -645,6 +645,89 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     await expect(createPciPaymentDrgFixture(prepared)).rejects.toMatchObject({ code: 'PACK_ARCHIVE_REJECTED' })
   })
 
+  // 十例运行只依赖内置制品和独立临时库。每次仓库审计仍独立读取候选、校验指纹并逐项比较。
+  let liveBaseline: ReturnType<typeof runDsapGoldenBaseline> | undefined
+  const baselineRunner = async () => {
+    liveBaseline ??= runDsapGoldenBaseline({ createRuntime: createClinMeshRuntime })
+    return structuredClone(await liveBaseline)
+  }
+
+  it('detects real hardcoded pack violations in source scan and reports non-zero changes with exact reuseRatio', async () => {
+    const { fixture } = await setupFixture()
+    const tempRoot = await mkdtemp(join(tmpdir(), 'clinmesh-scan-dirty-'))
+    cleanups.push(() => rm(tempRoot, { recursive: true, force: true }))
+    await mkdir(join(tempRoot, 'packages/contracts/src'), { recursive: true })
+    await mkdir(join(tempRoot, 'apps/server/src'), { recursive: true })
+    await writeFile(join(tempRoot, 'packages/contracts/src/clean.ts'), 'export const ok = true\n')
+    await writeFile(join(tempRoot, 'apps/server/src/bad.ts'), "export const leakyPack = 'coronary-cad'\n")
+
+    const scopeRow = fixture.runtime.database.driver.prepare(`
+      SELECT workspace_id, epoch, scenario_run_id FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; scenario_run_id: string; workspace_id: string }
+
+    const dirtyExamService = new DiseasePackExamService({
+      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
+      createExamHarness: createEphemeralExamHarness,
+      database: fixture.runtime.database,
+      diseasePacks: fixture.runtime.diseasePacks,
+      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
+      tokenSecret: 'test-secret',
+    })
+    const dirtyRes = await runRepositoryDiseasePackExam(dirtyExamService,
+      {
+        actorId: 'actor-administrator',
+        epoch: scopeRow.epoch,
+        locationId: 'dept-cardiology',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: scopeRow.scenario_run_id,
+        workspaceId: scopeRow.workspace_id,
+      },
+      { packId: 'coronary-cad' },
+      { sourceScanRoot: tempRoot, baselineRunner },
+    )
+    expect(dirtyRes.passed).toBe(false)
+    expect(dirtyRes.report.checks?.frozenBaseline).toBe('executed')
+    expect(dirtyRes.report.migrationDiffCount).toBe(0)
+    expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
+    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(13)
+    expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
+    expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(13 / 14, 4)
+
+    // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
+    const singlePackAuditRes = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam,
+      {
+        actorId: 'actor-administrator',
+        epoch: scopeRow.epoch,
+        locationId: 'dept-cardiology',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: scopeRow.scenario_run_id,
+        workspaceId: scopeRow.workspace_id,
+      },
+      { includePublicTraps: false, packId: 't2dm-renal-care' },
+      { baselineRunner },
+    )
+    expect(singlePackAuditRes.passed).toBe(true)
+    expect(singlePackAuditRes.report.migrationDiffCount).toBe(0)
+    const t2dmPack = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care').pack
+    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.examCases).toBe(t2dmPack.examSuite.cases.length)
+    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.questionnaireItems).toBe(t2dmPack.questionnaireItems?.length ?? 0)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.concluded).toBe(true)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
+      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
+    )
+  }, 60_000)
+
   async function setupRepositoryCandidate(resources = cleanups) {
     const temporaryRoot = resolve(process.cwd(), '.data')
     await mkdir(temporaryRoot, { recursive: true })
@@ -684,7 +767,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       if (candidateFixture === undefined) throw new Error('相对路径候选准备未完成')
       const { fixture, actor, candidateDir, packDir } = candidateFixture
       const candidate = readDiseasePackDirectory(candidateDir)
-      const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' })
+      const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' }, { baselineRunner })
       expect(result.passed, JSON.stringify(result.report)).toBe(true)
       expect(result.report.artifacts).toEqual([{ packId: candidate.manifest.id, packVersion: candidate.manifest.version, contentHash: candidate.contentHash }])
       expect(result.report.packAdditionAudit.addedEntriesCount.examCases).toBe(candidate.pack.examSuite.cases.length)
@@ -703,7 +786,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     })
     const candidate = readDiseasePackDirectory(candidateDir)
     expect(readDiseasePackDirectory(shadowDir).contentHash).not.toBe(candidate.contentHash)
-    const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' })
+    const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' }, { baselineRunner })
     expect(result.passed, JSON.stringify(result.report)).toBe(true)
     expect(result.report.checks).toMatchObject({ sourceAudit: 'executed', officialOperatorLocks: 'executed', frozenBaseline: 'executed' })
     expect(result.report.migrationDiffCount).toBe(0)
@@ -735,7 +818,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
         return harness
       },
     })
-    const result = await runRepositoryDiseasePackExam(service, actor, { packDir: candidateDir, packId: 't2dm-renal-care' })
+    const result = await runRepositoryDiseasePackExam(service, actor, { packDir: candidateDir, packId: 't2dm-renal-care' }, { baselineRunner })
     expect(replaced).toBe(true)
     expect(readDiseasePackDirectory(candidateDir).contentHash).not.toBe(candidate.contentHash)
     expect(result.passed).toBe(true)
@@ -766,77 +849,6 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     expect(result.report.migrationDiffCount).toBe(1)
     expect(result.report.migrationDiffDetails).toEqual(['未配置冻结基线运行器，不能判定回归通过'])
   })
-
-  it('detects real hardcoded pack violations in source scan and reports non-zero changes with exact reuseRatio', async () => {
-    const { fixture } = await setupFixture()
-    const tempRoot = await mkdtemp(join(tmpdir(), 'clinmesh-scan-dirty-'))
-    cleanups.push(() => rm(tempRoot, { recursive: true, force: true }))
-    await mkdir(join(tempRoot, 'packages/contracts/src'), { recursive: true })
-    await mkdir(join(tempRoot, 'apps/server/src'), { recursive: true })
-    await writeFile(join(tempRoot, 'packages/contracts/src/clean.ts'), 'export const ok = true\n')
-    await writeFile(join(tempRoot, 'apps/server/src/bad.ts'), "export const leakyPack = 'coronary-cad'\n")
-
-    const scopeRow = fixture.runtime.database.driver.prepare(`
-      SELECT workspace_id, epoch, scenario_run_id FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1
-    `).get() as { epoch: string; scenario_run_id: string; workspace_id: string }
-
-    const dirtyExamService = new DiseasePackExamService({
-      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
-      baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
-      createExamHarness: createEphemeralExamHarness,
-      database: fixture.runtime.database,
-      diseasePacks: fixture.runtime.diseasePacks,
-      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
-      tokenSecret: 'test-secret',
-    })
-    const dirtyRes = await runRepositoryDiseasePackExam(dirtyExamService,
-      {
-        actorId: 'actor-administrator',
-        epoch: scopeRow.epoch,
-        locationId: 'dept-cardiology',
-        organizationId: 'organization-clinmesh',
-        practitionerId: 'practitioner-administrator',
-        practitionerRoleId: 'practitioner-role-administrator',
-        roleCode: 'administrator',
-        scenarioRunId: scopeRow.scenario_run_id,
-        workspaceId: scopeRow.workspace_id,
-      },
-      { packId: 'coronary-cad' },
-      { sourceScanRoot: tempRoot },
-    )
-    expect(dirtyRes.passed).toBe(false)
-    expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(13)
-    expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
-    expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
-    expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(13 / 14, 4)
-
-    // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
-    const singlePackAuditRes = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam,
-      {
-        actorId: 'actor-administrator',
-        epoch: scopeRow.epoch,
-        locationId: 'dept-cardiology',
-        organizationId: 'organization-clinmesh',
-        practitionerId: 'practitioner-administrator',
-        practitionerRoleId: 'practitioner-role-administrator',
-        roleCode: 'administrator',
-        scenarioRunId: scopeRow.scenario_run_id,
-        workspaceId: scopeRow.workspace_id,
-      },
-      { includePublicTraps: false, packId: 't2dm-renal-care' },
-    )
-    const t2dmPack = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care').pack
-    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.examCases).toBe(t2dmPack.examSuite.cases.length)
-    expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.questionnaireItems).toBe(t2dmPack.questionnaireItems?.length ?? 0)
-    expect(singlePackAuditRes.report.sourceSystemAgnostic.concluded).toBe(true)
-    expect(singlePackAuditRes.report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
-    expect(singlePackAuditRes.report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
-      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
-    )
-  }, 60_000)
 
   it('detects real frozen baseline drift with exact JSON path details and isolates activations by workspace and epoch', async () => {
     const { fixture } = await setupFixture()

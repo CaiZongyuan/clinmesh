@@ -280,7 +280,7 @@ export interface PharmacyInpatientContextPort {
         readonly ordinal: number
       }>
     },
-  ): void
+  ): CommandEffect[]
 }
 
 // ── Disease-pack structural ports (no L3 case-simulation imports) ───────────

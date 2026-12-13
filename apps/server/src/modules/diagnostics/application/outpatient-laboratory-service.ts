@@ -2087,7 +2087,9 @@ export class OutpatientLaboratoryService {
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
       )
+      const closureEffects: CommandEffect[] = []
       transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        recordClosureEffect: effect => { closureEffects.push(effect) },
         kind: 'laboratory',
         requestId: request.request_id,
         caseId: request.case_id,
@@ -2105,15 +2107,11 @@ export class OutpatientLaboratoryService {
           requestVersion: request.version + 1,
           status: 'reported' as const,
         },
-        effects: [
-          ...observations,
-          report,
-          provenance,
-        ].map(resource => ({
+        effects: [...[...observations, report, provenance].map(resource => ({
           kind: 'created' as const,
           reference: `${resource.resourceType}/${resource.id}`,
           versionId: resource.meta?.versionId ?? '1',
-        })),
+        })), ...closureEffects],
       }
     })
   }

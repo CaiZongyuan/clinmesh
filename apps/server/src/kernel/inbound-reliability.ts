@@ -432,6 +432,7 @@ export interface InboundReliabilityLogger {
 }
 
 export type InboundMessageHandlerOutcome =
+  | { readonly outcome: 'use-default' }
   | {
       readonly outcome: 'accepted'
       readonly effects?: readonly CommandEffect[]
@@ -3250,7 +3251,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       ?? this.#handlersByPort.get(input.portKey)
 
     try {
-      let handlerResult: InboundMessageHandlerOutcome
+      let handlerResult: InboundMessageHandlerOutcome = { outcome: 'use-default' }
       if (handler !== undefined) {
         handlerResult = await handler({
           workspaceId: input.workspaceId,
@@ -3270,7 +3271,8 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           deadLetterId: input.deadLetterId,
           executeAsSystem,
         })
-      } else {
+      }
+      if (handlerResult.outcome === 'use-default') {
         // Default kernel execution verifies the system principal and enforces deterministic idempotency via CommandExecutor.
         const receiptKey = defaultIdempotencyKey
         const existingReceipt = this.#commands.replayIfExists({

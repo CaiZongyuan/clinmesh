@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
+import { randomUUID } from 'node:crypto'
+import { closureDraftSchema } from '@clinmesh/contracts/longitudinal-care'
+import type { ClosureActionPort } from '../../longitudinal-care/ports.ts'
+import type { closureChangesets } from '../infra/closure-changesets.ts'
 import type { HospitalCatalogPort, HospitalCatalogRepository, ReferenceDataService } from '../../hospital-catalog/index.ts'
 import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
@@ -882,6 +886,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   readonly #itemSources = new Set<PersonalItemSource>()
+  closureProposals?: { actions: ClosureActionPort; groups: ReturnType<typeof closureChangesets> }
 
   registerPersonalItemSource(source: PersonalItemSource) {
     this.#itemSources.add(source)
@@ -973,6 +978,40 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly idempotencyKey: string
   }): ProposeClinicalChangesetResponse {
     const parsed = proposeClinicalChangesetInputSchema.parse(input.body)
+    if (parsed.subjectKind === 'diagnostic-closure' && this.closureProposals) {
+      const { actions, groups } = this.closureProposals
+      const { context, idempotencyKey } = input
+      const { subjectId, proposals, expectedRev, turnId } = parsed
+      const proposal = proposals[0]!
+      const entry = proposal.entries[0]!
+      const draft = closureDraftSchema.parse(entry.value)
+      if (proposals.length !== 1 || proposal.groupKind !== 'longitudinal-action' || proposal.entries.length !== 1
+        || proposal.groupId || proposal.investigationKind || proposal.orderAction || entry.fieldPath !== 'longitudinal.actions'
+        || entry.operation !== 'set' || entry.ambientSource || entry.rowId || entry.reportedFactReferences?.length || entry.sourceReferences.length) {
+        throw new ClinicalProposalError('CHANGESET_INVALID_FIELD_PATH', '闭环只接受一组逐版放行建议', 422)
+      }
+      const authorize = () => {
+        this.#assertProposeActor(context)
+        if (!actions.canPropose(context, subjectId, draft)) throw new ClinicalProposalError('ROLE_NOT_ALLOWED', '无法为此版本起草放行说明', 403)
+      }
+      return this.#commands.execute({ context, operation: 'clinical-changeset.propose', contextRequirement: 'current',
+        input: parsed, dataSchema: proposeClinicalChangesetDataSchema, expectedVersions: {}, idempotencyKey, authorize, beforeReplay: authorize,
+      }, () => {
+        const row = this.#repository.findOpenChangesetBySubject(context, 'diagnostic-closure', subjectId)
+        if (!row || row.rev !== expectedRev || groups.read(context, subjectId)?.draft) {
+          throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '当前已有动作组或版本已变化', 409)
+        }
+        const now = this.#currentTime(context)
+        const precheck = { checkedAt: now, status: 'passed' as const, cdsEvaluated: false, issues: [] }
+        groups.stage(context, subjectId, { ...draft, patientId: row.patient_id, changesetId: row.changeset_id, stage: 'edit', rev: expectedRev }, idempotencyKey)
+        const draftId = entry.draftId ?? randomUUID()
+        const groupId = groups.attachProposal(context, row.changeset_id, { draftId, turnId, fieldPath: entry.fieldPath,
+          kind: 'fill', value: draft, rationale: entry.rationale, proposedAt: now, proposedByActorId: context.actorId,
+          proposedByPractitionerRoleId: context.practitionerRoleId ?? null, precheck, sourceReferences: [], stale: false, staleDetectedAt: null, staleReason: null })
+        return { data: { changeset: this.#loadChangesetViewOrThrow(context, 'diagnostic-closure', subjectId),
+          appliedDraftIds: [draftId], precheckByGroup: { [groupId]: precheck } }, effects: [] }
+      })
+    }
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
 
     // 先校验静态身份规则并优先重放既有幂等回执，确保终态 Run 或环境变化后相同 idempotencyKey 仍原样重放
@@ -2533,7 +2572,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   #loadChangesetViewOrThrow(
     context: ActorContext,
-    subjectKind: EnabledChangesetSubjectKind,
+    subjectKind: ClinicalChangesetSubjectKind,
     subjectId: string,
   ): ClinicalChangesetView {
     const row = this.#repository.findOpenChangesetBySubject(context, subjectKind, subjectId)

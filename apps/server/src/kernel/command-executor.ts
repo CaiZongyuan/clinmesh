@@ -1836,6 +1836,20 @@ export class CommandExecutor {
     return settledResponse!
   }
 
+  latestPatientFeedRevision(context: ActorContext, reference: string) {
+    return z.object({ sourceVersion: z.number().int().positive(), fingerprint: z.string(), patientId: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT CAST(effect.version_id AS INTEGER) AS sourceVersion,
+          json_extract(receipt.response_json, '$.data.fingerprint') AS fingerprint,
+          json_extract(receipt.response_json, '$.data.patientId') AS patientId
+        FROM command_effect effect JOIN command_receipt receipt USING (workspace_id, epoch, actor_id, operation, idempotency_key)
+        WHERE effect.workspace_id=? AND effect.epoch=? AND effect.actor_id=? AND effect.operation='inbound.patient-encounter.ingest'
+          AND effect.reference=? AND receipt.status='completed'
+        ORDER BY CAST(effect.version_id AS INTEGER) DESC LIMIT 1
+      `).get(context.workspaceId, context.epoch, context.actorId, reference),
+    )
+  }
+
   readReceipt(
     context: ActorContext,
     operationId: string,

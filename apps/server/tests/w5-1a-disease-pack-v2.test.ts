@@ -36,7 +36,7 @@ import {
   readDiseasePackDirectory,
 } from '../src/modules/clinical-evidence/index.ts'
 import { listOrderSetTemplates } from '../src/modules/pharmacy/index.ts'
-import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
+import { adoptVisitPack, createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
 const OFFICIAL_PACKS_ROOT = resolve(import.meta.dirname, '../disease-packs')
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
@@ -921,6 +921,7 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
       },
     )
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${reg.caseId}`, 'coronary-cad')
     // Entrypoint 2b: Pharmacy outpatient order-set-drafts HTTP reflects updated pack version
     const pharmacyDrafts = await fixture.read(
       'doctor',

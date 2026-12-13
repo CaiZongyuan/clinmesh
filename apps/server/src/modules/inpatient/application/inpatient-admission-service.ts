@@ -386,6 +386,7 @@ export class InpatientAdmissionService {
       const updated = transaction.fhir.update(context, { ...referral, status: 'completed' }, referral.meta!.versionId!)
       effects.push({ kind: 'updated', reference: `ServiceRequest/${input.referralId}`, versionId: updated.meta!.versionId! })
     }
+    effects.push(...(this.#unit.packSelection?.visitCreated(context, { kind: 'inpatient', id, patientId: input.patientId }) ?? []))
     return { data: this.#unit.detailUnchecked(context, id, undefined, { skipAccessCheck: true }), effects }
   }
 
