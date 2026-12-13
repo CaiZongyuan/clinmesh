@@ -614,7 +614,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-edit.json` 合成示例（仅限人类医生调用）：
+`changeset-edit.json` 合成示例（仅限人类医生调用）。独立手写不采纳，即使同字段有建议也省略 `adoptedFromDraftId`。直接修改所选预填时传目标组内唯一的草稿编号，字段或行须匹配。收到 `409 CHANGESET_REV_CONFLICT` 后重新读取并核对。示例中主诉为手写，现病史为修改所选建议。
 
 ```json
 {
@@ -630,6 +630,12 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
           "kind": "set",
           "fieldPath": "clinicalNote.chiefComplaint",
           "value": "咳嗽3天"
+        },
+        {
+          "kind": "set",
+          "fieldPath": "clinicalNote.presentIllness",
+          "value": "阵发性咳嗽三日，伴低热一天。",
+          "adoptedFromDraftId": "draft-hpi"
         }
       ]
     }

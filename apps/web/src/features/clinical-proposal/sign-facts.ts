@@ -1,15 +1,25 @@
 import {
   clinicalNoteGroupPayloadSchema,
   diagnosisSetGroupPayloadSchema,
+  inpatientOrderIssueGroupPayloadSchema,
   investigationBatchGroupPayloadSchema,
   medicationConclusionGroupPayloadSchema,
   prescriptionSheetGroupPayloadSchema,
   type ChangesetSignPreviewIssue,
   type ClinicalChangesetGroupView,
 } from '@clinmesh/contracts/clinical-proposal'
+import { resolveInpatientOrderTiming } from '@clinmesh/core/inpatient-dose'
 
 // undefined 表示加载中，null 表示查询失败或目录缺项。
 export type SignItemName = (group: ClinicalChangesetGroupView, id: string) => string | null | undefined
+
+function medicationDetails(item: { doseText?: string | undefined; frequencyCode?: string | undefined; routeCode?: string | undefined }, zh: boolean) {
+  return [
+    item.doseText,
+    item.frequencyCode && `${zh ? '频次' : 'Frequency'} ${item.frequencyCode}`,
+    item.routeCode && `${zh ? '途径' : 'Route'} ${item.routeCode}`,
+  ]
+}
 
 function brief(text: string | undefined) {
   const value = text?.trim()
@@ -17,7 +27,7 @@ function brief(text: string | undefined) {
   return [{ rowId: '', unresolved: false, text: value.length > 60 ? value.slice(0, 60) + '…' : value }]
 }
 
-export function outpatientSignFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
+export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
   const named = (rowId: string, id: string, prefix = '', suffix = '') => {
     const value = getItemName ? getItemName(group, id) : null
     const name = value?.trim()
@@ -28,9 +38,30 @@ export function outpatientSignFacts(group: ClinicalChangesetGroupView, zh: boole
   }
   const { payload } = group
   switch (group.groupKind) {
+    case 'inpatient-order': {
+      if (group.orderAction !== 'issue') return []
+      const order = inpatientOrderIssueGroupPayloadSchema.safeParse(payload).data
+      if (order?.kind !== 'medication') return []
+      const name = named('', order.catalogItemId ?? '')
+      const timing = resolveInpatientOrderTiming(order)
+      const duration = { temporary: zh ? '临时' : 'Temporary', long: zh ? '长期' : 'Long-term' }
+      const text = [
+        name.unresolved && name.text,
+        ...medicationDetails({ ...order, frequencyCode: timing.frequencyCode }, zh),
+        order.doseQuantity && `${zh ? '每次数量' : 'Quantity per dose'} ${order.doseQuantity}`,
+        timing.duration && duration[timing.duration],
+        order.reason,
+      ].filter(Boolean).join(' · ')
+      return [{ ...name, text }]
+    }
     case 'prescription-sheet':
       return (prescriptionSheetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item =>
-        named(item.rowId, item.catalogItemId, '', ` · ${item.doseText}`))
+        named(item.rowId, item.catalogItemId, '', ' · ' + [
+          ...medicationDetails(item, zh),
+          `${zh ? '数量' : 'Quantity'} ${item.quantity}`,
+          item.courseDays && (zh ? `疗程 ${item.courseDays} 天` : `Course ${item.courseDays} days`),
+          item.instructions,
+        ].filter(Boolean).join(' · ')))
     case 'investigation-batch':
       return (investigationBatchGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item =>
         named(item.rowId, 'serviceId' in item ? item.serviceId : item.catalogItemId))
@@ -54,7 +85,7 @@ export function outpatientSignFacts(group: ClinicalChangesetGroupView, zh: boole
   }
 }
 
-export function locateSignIssues(facts: ReturnType<typeof outpatientSignFacts>, issues: readonly ChangesetSignPreviewIssue[]) {
+export function locateSignIssues(facts: ReturnType<typeof signFacts>, issues: readonly ChangesetSignPreviewIssue[]) {
   const rows = facts.map(fact => ({ ...fact, issues: new Array<ChangesetSignPreviewIssue>() }))
   const groupIssues: ChangesetSignPreviewIssue[] = []
   for (const issue of issues) {

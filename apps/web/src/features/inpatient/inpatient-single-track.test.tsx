@@ -7,10 +7,103 @@ import { postopDraftKey } from './inpatient-postop-drafts.ts'
 import { pendingInpatientAction } from './pending-action.fixture.ts'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
-import { admission, cleanupSingleTrack, mountSingleTrack, session, singleTrackSignResult } from './inpatient-single-track.fixture.tsx'
+import { admission, cleanupSingleTrack, medication, mountSingleTrack, session, singleTrackSignResult } from './inpatient-single-track.fixture.tsx'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 afterEach(cleanupSingleTrack)
+
+function medicationChangeset() {
+  const now = '2026-08-24T01:00:00Z'
+  return clinicalChangesetViewSchema.parse({ changesetId: 'med-orders', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id,
+    rev: 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId,
+    closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: 'med-1', groupKind: 'inpatient-order', orderAction: 'issue',
+      investigationKind: null, stepNo: 5, createdSeq: 1, status: 'draft', lockedFieldPaths: [], agentDrafts: [], executionBinding: null,
+      downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now,
+      payload: { kind: 'medication', duration: 'long', catalogItemId: medication.id, catalogVersion: 1, doseText: '5 mg', doseQuantity: 1, frequencyCode: 'QD', routeCode: 'PO' } }] })
+}
+
+it('住院直接修改预填剂量只采纳该字段，换算数量不携带来源', async () => {
+  const changeset = medicationChangeset(), group = changeset.groups[0]!
+  delete group.payload.doseText
+  group.agentDrafts.push({ draftId: 'dose-fill', turnId: 'turn-1', fieldPath: 'inpatientOrder.doseText', kind: 'fill', value: '5 mg',
+    proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: null, proposedAt: group.createdAt, sourceReferences: [],
+    stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: group.createdAt, issues: [] } })
+  const mounted = mountSingleTrack('orders', { changeset, medicationCatalog: true })
+  const dose = await screen.findByRole('textbox', { name: '每次剂量' })
+  expect(dose).toHaveProperty('value', '5 mg')
+  fireEvent.change(dose, { target: { value: '10 mg' } })
+  fireEvent.blur(dose)
+  await waitFor(() => expect(mounted.readChangeset()?.rev).toBe(2))
+  const request = mounted.requests.find(request => request.path.endsWith('/actions/edit'))!
+  expect(editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits[0]?.operations).toEqual([
+    { kind: 'set', fieldPath: 'inpatientOrder.doseText', value: '10 mg', adoptedFromDraftId: 'dose-fill' },
+    { kind: 'set', fieldPath: 'inpatientOrder.doseQuantity', value: 2 },
+  ])
+})
+
+it.each([
+  { frequencyCode: undefined, expected: 'PRN' },
+  { frequencyCode: 'QD', expected: 'QD' },
+])('住院 prn 草稿按临时医嘱和实际频次 $expected 确认', async ({ frequencyCode, expected }) => {
+  const changeset = medicationChangeset()
+  const payload = changeset.groups[0]!.payload
+  payload.duration = 'prn'
+  if (frequencyCode === undefined) delete payload.frequencyCode
+  else payload.frequencyCode = frequencyCode
+  mountSingleTrack('orders', { changeset, medicationCatalog: true })
+  fireEvent.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  const bar = within(screen.getByRole('region', { name: '签批与待批准操作' }))
+  await bar.findByRole('button', { name: '确认签批' })
+  expect(bar.getByText(`5 mg · 频次 ${expected} · 途径 PO · 每次数量 1 · 临时`)).toBeDefined()
+})
+
+it('住院药品目录缺项时保留用法但禁止确认签批', async () => {
+  mountSingleTrack('orders', { changeset: medicationChangeset() })
+  fireEvent.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  const bar = within(screen.getByRole('region', { name: '签批与待批准操作' }))
+  expect(await bar.findByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+  expect(await bar.findByText(/名称不可用，请返回重试/)).toBeDefined()
+  expect(bar.getByText(/5 mg · 频次 QD · 途径 PO · 每次数量 1 · 长期/)).toBeDefined()
+})
+
+it('住院目录刷新失败后旧药名不能放行确认，恢复后重新可签', async () => {
+  let offline = false
+  const mounted = mountSingleTrack('orders', { changeset: medicationChangeset(), medicationCatalog: true,
+    onRequest: path => offline && path.endsWith('/clinical-catalog') ? new Response(null, { status: 503 }) : undefined })
+  fireEvent.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  const bar = within(screen.getByRole('region', { name: '签批与待批准操作' }))
+  const confirm = await bar.findByRole('button', { name: '确认签批' })
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', false))
+  offline = true
+  await mounted.refreshCatalog()
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', true))
+  expect(bar.getByText(/名称不可用，请返回重试/)).toBeDefined()
+  offline = false
+  await mounted.refreshCatalog()
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', false))
+})
+
+it('住院单组修改后重预演在汇总中区分同药同剂量的两条医嘱', async () => {
+  const changeset = medicationChangeset()
+  const mounted = mountSingleTrack('orders', { changeset, medicationCatalog: true })
+  fireEvent.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  const bar = within(screen.getByRole('region', { name: '签批与待批准操作' }))
+  expect(await bar.findByText('确认签批：合成药品')).toBeDefined()
+  expect(bar.getByText('5 mg · 频次 QD · 途径 PO · 每次数量 1 · 长期')).toBeDefined()
+  const original = changeset.groups[0]!
+  await mounted.updateChangeset({ ...changeset, rev: 2, groups: [
+    { ...original, payload: { ...original.payload, duration: 'temporary', frequencyCode: 'ONCE', reason: '合成原因' } },
+    { ...original, groupId: 'med-2', createdSeq: 2, payload: { ...original.payload, doseQuantity: 2 } },
+  ] })
+  fireEvent.click(await screen.findByRole('button', { name: '签批 (2)' }))
+  const summary = within(await screen.findByRole('alertdialog'))
+  const orders = summary.getAllByRole('listitem', { name: '合成药品' })
+  expect(orders).toHaveLength(2)
+  for (const order of orders) expect(within(order).getByText('合成药品')).toBeDefined()
+  expect(within(orders[0]!).getByText('5 mg · 频次 ONCE · 途径 PO · 每次数量 1 · 临时 · 合成原因')).toBeDefined()
+  expect(within(orders[1]!).getByText('5 mg · 频次 QD · 途径 PO · 每次数量 2 · 长期')).toBeDefined()
+  expect(summary.queryByText('5 mg · 频次 QD · 途径 PO · 每次数量 1 · 长期')).toBeNull()
+})
 
 it('被退回的住院组原位显示来源与理由，复制为可编辑新组且再次打开保留已改内容', async () => {
   const s = mountSingleTrack(), user = userEvent.setup()
@@ -185,7 +278,8 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
   expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
   const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
   expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
-  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充' })
+  expect(edits.at(-2)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明' })
+  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充', adoptedFromDraftId: 'supplement-reason' })
 })
 
 it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {
@@ -227,7 +321,7 @@ it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', v
   await user.click(within(compare).getByRole('button', { name: '替换' }))
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
   const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
-  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value })
+  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
 })
 
 it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {

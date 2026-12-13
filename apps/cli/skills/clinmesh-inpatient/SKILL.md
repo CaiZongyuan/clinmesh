@@ -1026,6 +1026,8 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 
 草稿可附独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]` 并保留原 `sourceReferences` FHIR 引用；`clinical-changeset.adopt` / `clinical-changeset.edit` 的医生采纳与引用事实采信在同一事务提交，归属或版本失败整次回滚，`confirmStale` 不绕过事实版本校验。仅提出、预览、丢弃不采信；核验审计记录医生本人，不提供智能体采信工具，也不代替外院身份核对放行。
 
+独立手写不采纳。直接修改预填、替换或追加所选建议时，仅在对应字段传 `adoptedFromDraftId`，联动换算数量不传。编号在目标组内不唯一或字段不符时返回 `409 CHANGESET_REV_CONFLICT`，重新读取并核对后再编辑。
+
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
 - 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。
 - 住院医生编辑、采纳与丢弃：`clinmesh clinical-changeset edit --input @inpatient-changeset-edit.json --idempotency-key <key>`、`clinmesh clinical-changeset adopt --input @inpatient-changeset-adopt.json --idempotency-key <key>`、`clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>`（仅 `human`，支持 `inpatient-order` 与 `inpatient-discharge`）。

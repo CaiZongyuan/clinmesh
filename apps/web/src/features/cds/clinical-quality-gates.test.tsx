@@ -313,7 +313,7 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
     expect(await screen.findByText('合成盐酸二甲双胍片')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
     let confirmation = within(await screen.findByRole('alertdialog'))
-    expect(confirmation.getByText('合成盐酸二甲双胍片 · 500 mg')).toBeTruthy()
+    expect(confirmation.getByText('合成盐酸二甲双胍片 · 500 mg · 频次 BID · 途径 PO · 数量 14 · 疗程 7 天')).toBeTruthy()
     expect(confirmation.getByText('合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。')).toBeTruthy()
     expect(confirmation.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
     expect(confirmation.queryByLabelText('临床放行原因')).toBeNull()

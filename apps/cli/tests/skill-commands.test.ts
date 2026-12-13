@@ -2781,6 +2781,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     }
   }
 
+  for (const text of [getHisOperation('clinical-changeset.edit').summary, doctorSkill, inpatientSkill]) {
+    expect(text).toContain('adoptedFromDraftId')
+    expect(text).toContain('独立手写不采纳')
+  }
   const preview = getHisOperation('clinical-changeset.sign.preview')
   const sign = getHisOperation('clinical-changeset.sign')
   expect(preview.summary).toContain('服务端预演基线')
@@ -2807,6 +2811,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.edit') {
+      expect(parsedInput.edits[0].operations[0]).not.toHaveProperty('adoptedFromDraftId')
+      expect(parsedInput.edits[0].operations[1]).toMatchObject({ fieldPath: 'clinicalNote.presentIllness', adoptedFromDraftId: 'draft-hpi' })
+    }
     if (opId === 'clinical-changeset.sign') {
       expect(parsedInput).not.toHaveProperty('expectedVersions')
       expect(parsedInput.previewDigest).toMatch(/^[a-f0-9]{64}$/)

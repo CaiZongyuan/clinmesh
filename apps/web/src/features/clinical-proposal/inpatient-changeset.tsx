@@ -43,27 +43,31 @@ function InpatientChangesetProvider({ admission, children }: { admission: Inpati
 
 export function useInpatientChangeset() { return useContext(InpatientChangesetContext) }
 
-function useInpatientGroupLabel(session: SessionContext, locale: WorkspaceLocale, controller: ClinicalChangesetController | null, enabled: boolean) {
+function useInpatientGroupLabels(session: SessionContext, locale: WorkspaceLocale, controller: ClinicalChangesetController | null, enabled: boolean) {
   const groups = controller?.changeset?.groups.filter(group => ['draft', 'queued', 'executing', 'failed', 'ambiguous'].includes(group.status)) ?? [], admissionId = controller?.changeset?.subjectId ?? ''
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId]
   const catalog = useQuery({ queryKey: [...scope, 'clinical-catalog'], enabled: enabled && groups.some(group => group.orderAction === 'issue'), queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/clinical-catalog', inpatientFullCatalogSchema, signal) })
   const clinical = useQuery({ queryKey: [...scope, admissionId, 'clinical'], enabled: enabled && groups.some(group => group.orderAction === 'request-stop'), queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admissionId}/clinical`, inpatientFullClinicalSchema, signal) })
   const investigations = useQuery({ queryKey: ['inpatient', session.user.id, session.actor, 'investigation-catalog'], enabled: enabled && groups.some(group => group.orderAction === 'investigation-issue'), queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/investigation-catalog', inpatientInvestigationCatalogSchema, signal) })
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  return (group: ClinicalChangesetGroupView) => {
+  const medicationName = (group: ClinicalChangesetGroupView) => catalog.isError ? null : catalog.data?.medications.find(item => item.id === group.payload.catalogItemId)?.display
+    ?? (catalog.isPending ? undefined : null)
+  const groupLabel = (group: ClinicalChangesetGroupView) => {
     if (group.groupKind === 'inpatient-discharge') return t('出院医嘱', 'Discharge order')
     if (group.orderAction === 'request-stop') return `${t('停嘱', 'Stop order')} · ${clinical.data?.orders.find(order => order.id === group.payload.orderId)?.display ?? t('医嘱', 'Order')}`
     if (group.orderAction === 'investigation-issue') return investigations.data?.items.find(item => item.id === (group.payload.catalogItemId ?? group.payload.serviceId))?.display ?? t('住院检查', 'Inpatient investigation')
-    return [...catalog.data?.medications ?? [], ...catalog.data?.services ?? []].find(item => item.id === group.payload.catalogItemId)?.display ?? t('住院医嘱', 'Inpatient order')
+    if (group.payload.kind === 'medication') return medicationName(group) ?? t('住院医嘱', 'Inpatient order')
+    return catalog.data?.services.find(item => item.id === group.payload.catalogItemId)?.display ?? t('住院医嘱', 'Inpatient order')
   }
+  return { groupLabel, medicationName }
 }
 
 export function InpatientChangesetSigning({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {
   const controller = useInpatientChangeset(), setPreview = useContext(InpatientSetPreviewContext)
-  const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
+  const { groupLabel, medicationName } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  return <ClinicalSignBar ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
+  return <ClinicalSignBar ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} getItemName={medicationName} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
     previewPending={controller.previewSignMutation.isPending} signPending={controller.signMutation.isPending}
     approvalPending={controller.approveActionProposalsMutation.isPending || controller.rejectActionProposalMutation.isPending}
     onPreviewSign={selectedGroupIds => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...selectedGroupIds] })}
@@ -82,7 +86,7 @@ export function InpatientDownstreamReturns({ locale, kind, readOnly = false }: {
 
 export function InpatientChangesetRecovery({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {
   const controller = useInpatientChangeset()
-  const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
+  const { groupLabel } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const conflict = controller.pendingEditError instanceof ApiClientError && controller.pendingEditError.status === 409
   return <>
@@ -95,19 +99,19 @@ export function InpatientChangesetRecovery({ session, locale, disabled = false }
   </>
 }
 
-export function inpatientGroupEdit(group: GroupTarget, values: Record<string, unknown>): EditGroupInput {
+export function inpatientGroupEdit(group: GroupTarget, values: Record<string, unknown>, source?: { field: string; draftId: string }): EditGroupInput {
   const root = group.groupKind === 'inpatient-discharge' ? 'inpatientDischarge' : 'inpatientOrder'
   return { groupId: group.groupId, groupKind: group.groupKind, ...(group.orderAction ? { orderAction: group.orderAction } : {}), action: 'patch',
     operations: Object.entries(values).map(([field, value]) => value === '' || value === undefined
       ? { kind: 'clear', fieldPath: `${root}.${field}` }
-      : { kind: 'set', fieldPath: `${root}.${field}`, value }) }
+      : { kind: 'set', fieldPath: `${root}.${field}`, value, ...(source?.field === field ? { adoptedFromDraftId: source.draftId } : {}) }) }
 }
 
 type DraftField = { key: string; label: string; type?: 'number' | undefined; multiline?: boolean; presentation?: 'toggle'; options?: readonly { value: string; label: string }[] | undefined }
 
 function InpatientDraftField({ id, field, group, target, preview, locale, disabled, onChange, transformEdit }: {
   id: string; field: DraftField; group: ClinicalChangesetGroupView | undefined; target: GroupTarget; preview: ClinicalChangesetSignPreviewResult | null
-  locale: WorkspaceLocale; disabled: boolean; onChange(value: unknown, options: ClinicalEditOptions): Promise<ClinicalChangesetView>
+  locale: WorkspaceLocale; disabled: boolean; onChange(value: unknown, options: ClinicalEditOptions, draftId?: string): Promise<ClinicalChangesetView>
   transformEdit: ((key: string, value: unknown) => Record<string, unknown>) | undefined
 }) {
   const controller = useInpatientChangeset()!, [buffer, setBuffer] = useState<string | null>(null)
@@ -118,7 +122,7 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
   const doctorValue = group?.payload[field.key], value = resolution.mode === 'fill' ? resolution.draftValue : doctorValue == null ? '' : String(doctorValue)
   const typedValue = (value: string) => field.type === 'number' && value !== '' ? Number(value) : value
   const canSave = () => { const current = controller.readCachedChangeset()?.groups.find(group => group.groupId === target.groupId); return current ? current.status === 'draft' : group === undefined }
-  type LocalEdit = { value: string; revision: number; sequence: number; savedRevision?: number }
+  type LocalEdit = { value: string; revision: number; sequence: number; savedRevision?: number; draftId?: string | undefined }
   const pending = useRef<LocalEdit | null>(null), local = useRef<LocalEdit | null>(null), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), sequence = useRef(0)
   const latest = useRef({ onChange, canSave, revision: controller.changeset?.rev ?? 0 }); latest.current = { onChange, canSave, revision: controller.changeset?.rev ?? 0 }
   const flush = useCallback(async () => {
@@ -126,7 +130,7 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
     const next = pending.current
     pending.current = null
     if (next === null || !latest.current.canSave()) return
-    const saved = await latest.current.onChange(field.type === 'number' && next.value !== '' ? Number(next.value) : next.value, { expectedRev: next.revision, automatic: true })
+    const saved = await latest.current.onChange(field.type === 'number' && next.value !== '' ? Number(next.value) : next.value, { expectedRev: next.revision, automatic: true }, next.draftId)
     if (local.current?.sequence === next.sequence) local.current = { ...next, savedRevision: saved.rev }
   }, [field.type])
   useEffect(() => controller?.registerBeforeSignFlush(flush), [controller?.registerBeforeSignFlush, flush])
@@ -137,14 +141,14 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
     const revision = controller?.changeset?.rev ?? 0
     if (edit.savedRevision !== undefined && revision >= edit.savedRevision || revision > edit.revision && value === edit.value) { local.current = null; setBuffer(null) }
   }, [controller?.changeset?.rev, controller?.editMutation.isPending, controller?.hasPendingEditFailure, value])
-  const change = (next: string, immediate: boolean, revision = local.current?.revision ?? latest.current.revision) => {
-    const entry = { value: next, revision, sequence: ++sequence.current }
+  const change = (next: string, immediate: boolean, draftId = local.current ? pending.current?.draftId : resolution.mode === 'fill' ? resolution.draft.draftId : undefined, revision = local.current?.revision ?? latest.current.revision) => {
+    const entry = { value: next, revision, sequence: ++sequence.current, draftId }
     local.current = entry; pending.current = entry; setBuffer(next)
     clearTimeout(timer.current)
     if (immediate) void flush().catch(() => {})
     else timer.current = setTimeout(() => { void flush().catch(() => {}) }, 300)
   }
-  const append = async (suggestion: string) => {
+  const append = async (suggestion: string, draftId: string) => {
     let inputSequence: number, revision: number
     do {
       inputSequence = sequence.current
@@ -154,7 +158,7 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
     if (!latest.current.canSave()) return
     const savedValue = controller.readCachedChangeset()?.groups.find(item => item.groupId === target.groupId)?.payload[field.key]
     const currentValue = local.current?.value ?? String(savedValue ?? '')
-    change(currentValue.trim().length === 0 ? suggestion : `${currentValue.trimEnd()}\n${suggestion}`, true, revision)
+    change(currentValue.trim().length === 0 ? suggestion : `${currentValue.trimEnd()}\n${suggestion}`, true, draftId, revision)
   }
   const schema = target.groupKind === 'inpatient-discharge' ? inpatientDischargeGroupPayloadSchema : target.orderAction === 'request-stop' ? inpatientOrderStopGroupPayloadSchema : target.orderAction === 'investigation-issue' ? inpatientOrderInvestigationGroupPayloadSchema : inpatientOrderIssueGroupPayloadSchema
   const currentValue = buffer ?? value
@@ -173,8 +177,8 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
       allowAppend={field.multiline === true || ['reason', 'indication', 'instructions'].includes(field.key)}
       onAdoptFill={(draft, confirmStale) => controller.adoptMutation.mutate({ scope: 'entry', groupId: target.groupId, draftId: draft.draftId, confirmStale })}
       onDismissDraft={draftId => controller.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
-      onReplaceWithSuggestion={(draft, value) => change(String(field.type === 'number' || field.options ? draft.value : value), true)}
-      onAppendSuggestion={draft => { void append(displayValue(draft.value)).catch(() => {}) }}>
+      onReplaceWithSuggestion={(draft, value) => change(String(field.type === 'number' || field.options ? draft.value : value), true, draft.draftId)}
+      onAppendSuggestion={draft => { void append(displayValue(draft.value), draft.draftId).catch(() => {}) }}>
       {input}
     </InlineDraftFieldWrapper>
     {invalid ? <FieldError id={errorId} errors={errors} /> : null}
@@ -191,9 +195,10 @@ export function InpatientDraftFields({ group, newGroup, fields, locale, disabled
   const target = group ?? newGroup
   if (!controller || !target) return null
   const locked = disabled || group !== undefined && group.status !== 'draft' || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending || controller.changesetQuery.isError || controller.changesetQuery.isPending
-  const save = async (key: string, value: unknown, options: ClinicalEditOptions = { expectedRev: controller.changeset?.rev ?? 0, automatic: true }) => {
+  const save = async (key: string, value: unknown, options: ClinicalEditOptions, draftId?: string) => {
     const values = transformEdit?.(key, value) ?? { [key]: value }
-    try { const saved = await controller.enqueueEdit([inpatientGroupEdit(target, values)], options); setError(''); return saved }
+    const source = draftId ? { field: key, draftId } : undefined
+    try { const saved = await controller.enqueueEdit([inpatientGroupEdit(target, values, source)], options); setError(''); return saved }
     catch (error) { setError(error instanceof Error ? error.message : String(error)); throw error }
   }
   return <div className="flex flex-col gap-2" data-agent-single-track="true" data-changeset-group-id={target.groupId}>
@@ -201,7 +206,7 @@ export function InpatientDraftFields({ group, newGroup, fields, locale, disabled
       onAdoptAll={() => controller.adoptMutation.mutate({ scope: 'section', groupId: group.groupId })}
       onUndoTurn={turnId => controller.dismissMutation.mutate({ mode: 'turn', turnId })} /> : null}
     <FieldGroup className="gap-2">{fields.map(field => <InpatientDraftField key={field.key} id={`${formId}-${field.key}`} field={field} group={group} target={target} preview={preview} locale={locale} disabled={locked} transformEdit={transformEdit}
-      onChange={(value, options) => save(field.key, value, options)} />)}</FieldGroup>
+      onChange={(value, options, draftId) => save(field.key, value, options, draftId)} />)}</FieldGroup>
     {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
     {!locked && group ? <Button agentResponsibility variant="ghost" size="sm" onClick={() => controller.editMutation.mutate({ edits: [{ groupId: group.groupId, groupKind: group.groupKind, ...(group.orderAction ? { orderAction: group.orderAction } : {}), action: 'discard-group' }], options: { expectedRev: controller.changeset?.rev ?? 0 } })}>{locale === 'zh-CN' ? '丢弃草稿' : 'Discard draft'}</Button> : null}
   </div>

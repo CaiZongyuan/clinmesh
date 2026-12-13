@@ -1451,9 +1451,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             const matched = this.#extractDirectlyEditedDrafts(agentDrafts, {
               explicitDraftId: op.adoptedFromDraftId,
               canonicalPath: parsedPath.canonicalPath,
-              rowId: parsedPath.kind === 'list-row' || parsedPath.kind === 'list-row-field'
-                ? parsedPath.rowId
-                : undefined,
             })
             agentDrafts = matched.remaining
             for (const draft of matched.adopted) {
@@ -1478,6 +1475,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             const matched = this.#extractDirectlyEditedDrafts(agentDrafts, {
               explicitDraftId: op.adoptedFromDraftId,
               canonicalPath: rowCanonical,
+              listPath: `${parsedPath.root}.${listField}`,
               rowId: op.rowId,
             })
             agentDrafts = matched.remaining
@@ -2463,31 +2461,24 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     match: {
       readonly explicitDraftId?: string | undefined
       readonly canonicalPath: string
+      readonly listPath?: string
       readonly rowId?: string | undefined
     },
   ): {
     readonly adopted: ChangesetAgentDraftEntry[]
     readonly remaining: ChangesetAgentDraftEntry[]
   } {
-    const adopted: ChangesetAgentDraftEntry[] = []
-    const remaining: ChangesetAgentDraftEntry[] = []
-    const selected = drafts.find(draft => draft.draftId === match.explicitDraftId)
-    if (match.explicitDraftId !== undefined && (!selected || (selected.ambientSource && selected.fieldPath !== match.canonicalPath))) {
+    if (match.explicitDraftId === undefined) return { adopted: [], remaining: [...drafts] }
+    const adopted = drafts.filter(draft => draft.draftId === match.explicitDraftId)
+    const selected = adopted[0]
+    const matchesTarget = selected && (match.rowId === undefined
+      ? (selected.kind === 'fill' || selected.kind === 'suggestion') && selected.fieldPath === match.canonicalPath
+      : selected.kind === 'list-add' && selected.rowId === match.rowId
+        && (selected.fieldPath === match.canonicalPath || selected.fieldPath === match.listPath))
+    if (adopted.length !== 1 || !matchesTarget) {
       throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
     }
-    for (const draft of drafts) {
-      const byExplicitId = match.explicitDraftId !== undefined && draft.draftId === match.explicitDraftId
-      const byPath = draft.fieldPath === match.canonicalPath
-      const byRow = match.rowId !== undefined
-        && draft.kind === 'list-add'
-        && (draft.rowId === match.rowId || draft.fieldPath === match.canonicalPath)
-      if (selected?.ambientSource || draft.ambientSource ? byExplicitId && byPath : byExplicitId || byPath || byRow) {
-        adopted.push(draft)
-      } else {
-        remaining.push(draft)
-      }
-    }
-    return { adopted, remaining }
+    return { adopted, remaining: drafts.filter(draft => draft !== selected) }
   }
 
   #toAdoptedAuditEntry(

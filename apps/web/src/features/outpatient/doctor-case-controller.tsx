@@ -358,7 +358,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
       }
     },
   })
-  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN')
+  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN', catalog.isError)
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
