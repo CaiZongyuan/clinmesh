@@ -48,6 +48,7 @@ import {
   isWithinQuietHoursAllowedWindow,
   maxWorkItemTier,
   mergeMonotonicTriageResult,
+  normalizeFollowUpReplyItemUnit,
 } from '../domain/work-item-rules.ts'
 import { workItemStore, type DueFollowupCandidatePayload } from './work-item-store.ts'
 
@@ -390,7 +391,13 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       if (isTerminalWorkItemStatus(current.status)) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '终态工作项不可认领')
       }
-      if (current.claimedByRoleId !== null && current.claimedByRoleId !== practitionerRoleId) {
+      const isEscalationTargetTakeover = current.status === 'pending-escalation'
+        && current.escalatedToRoleId === practitionerRoleId
+      if (
+        current.claimedByRoleId !== null
+        && current.claimedByRoleId !== practitionerRoleId
+        && !isEscalationTargetTakeover
+      ) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '该工作项已由其他人员认领')
       }
       const subject = store.subjectFor(current)
@@ -413,6 +420,26 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         now,
       })
       if (!updated) throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本冲突')
+      if (current.status === 'pending-escalation') {
+        commands.recordAuditEventInCurrentTransaction(actor, 'longitudinal.work-item.escalation-claimed', {
+          workItemId,
+          fromStatus: current.status,
+          toStatus: nextStatus,
+          previousClaimedByRoleId: current.claimedByRoleId,
+          claimedByRoleId: practitionerRoleId,
+          escalatedToRoleId: current.escalatedToRoleId,
+        }, 'success', {
+          entityReference: `CareWorkItem/${workItemId}`,
+          entityRole: 'work-item',
+          details: [
+            { type: 'fromStatus', value: current.status },
+            { type: 'toStatus', value: nextStatus },
+            ...(current.claimedByRoleId ? [{ type: 'previousClaimedByRoleId', value: current.claimedByRoleId }] : []),
+            { type: 'claimedByRoleId', value: practitionerRoleId },
+            ...(current.escalatedToRoleId ? [{ type: 'escalatedToRoleId', value: current.escalatedToRoleId }] : []),
+          ],
+        })
+      }
       return {
         data: { workItem: updated },
         effects: [{ kind: 'updated' as const, reference: `CareWorkItem/${workItemId}`, versionId: String(updated.revision) }],
@@ -555,17 +582,45 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         ?? (nextTier === 'urgent-red-flag'
           ? new Date(Date.parse(now) + 2 * 3600_000).toISOString()
           : endOfHospitalDayIso(now))
+      const keepClaim = current.claimedByRoleId === targetRoleId
+      const nextClaimedByRoleId = keepClaim ? current.claimedByRoleId : null
+      const nextClaimedAt = keepClaim ? current.claimedAt : null
       const updated = store.updateEscalate(actor, {
         workItemId,
         expectedRevision: body.expectedRevision,
         tier: nextTier,
         status: 'pending-escalation',
+        assignedRoleId: targetRoleId,
+        claimedByRoleId: nextClaimedByRoleId,
+        claimedAt: nextClaimedAt,
         escalatedToRoleId: targetRoleId,
         escalationReason: body.reason,
         escalationDeadlineAt: deadline,
         now,
       })
       if (!updated) throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本冲突')
+      commands.recordAuditEventInCurrentTransaction(actor, 'longitudinal.work-item.claim-handoff', {
+        workItemId,
+        trigger: 'manual-escalate',
+        fromStatus: current.status,
+        toStatus: 'pending-escalation',
+        previousClaimedByRoleId: current.claimedByRoleId,
+        nextClaimedByRoleId,
+        previousAssignedRoleId: current.assignedRoleId,
+        nextAssignedRoleId: targetRoleId,
+        escalatedToRoleId: targetRoleId,
+        reason: body.reason,
+      }, 'success', {
+        entityReference: `CareWorkItem/${workItemId}`,
+        entityRole: 'work-item',
+        details: [
+          { type: 'trigger', value: 'manual-escalate' },
+          { type: 'fromStatus', value: current.status },
+          { type: 'toStatus', value: 'pending-escalation' },
+          ...(current.claimedByRoleId ? [{ type: 'previousClaimedByRoleId', value: current.claimedByRoleId }] : []),
+          { type: 'escalatedToRoleId', value: targetRoleId },
+        ],
+      })
       return {
         data: { workItem: updated },
         effects: [{ kind: 'updated' as const, reference: `CareWorkItem/${workItemId}`, versionId: String(updated.revision) }],
@@ -678,7 +733,8 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     const reportedFactsPort = context.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
     const subject = store.subjectFor(current)
 
-    const enrichedItems = input.items.map((replyItem) => {
+    // 在任何持久化与分档之前统一校验条目归属、概念编码与单位兼容性，并换算为随访卡声明单位。
+    const validatedItems = input.items.map((replyItem) => {
       const cardItem = cardItemById.get(replyItem.collectionItemId)
       if (!cardItem) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, `回复条目 ${replyItem.collectionItemId} 不属于本期随访卡`)
@@ -686,12 +742,17 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       if (replyItem.conceptCode !== undefined && replyItem.conceptCode !== cardItem.conceptCode) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, `回复条目 ${replyItem.collectionItemId} 概念编码不匹配`)
       }
+      const unitCheck = normalizeFollowUpReplyItemUnit(cardItem, replyItem)
+      return { replyItem, cardItem, unitCheck }
+    })
+
+    const enrichedItems = validatedItems.map(({ replyItem, cardItem, unitCheck }) => {
       let reportedFactId: string | undefined
       if (reportedFactsPort) {
         const normalizedValue = replyItem.presence === 'unknown' || replyItem.presence === 'not-asked'
           ? null
           : typeof replyItem.numericValue === 'number'
-            ? (cardItem.unit ? { value: replyItem.numericValue, unit: cardItem.unit } : replyItem.numericValue)
+            ? (unitCheck.reportedUnit ? { value: replyItem.numericValue, unit: unitCheck.reportedUnit } : replyItem.numericValue)
             : replyItem.adherenceStatus !== undefined
               ? replyItem.adherenceStatus
               : replyItem.booleanValue !== undefined
@@ -724,10 +785,18 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         })
         reportedFactId = registered.reportedFactId
       }
+      const { originalNumericValue: _ignoredOriginalValue, originalUnit: _ignoredOriginalUnit, reportedFactId: _ignoredFactId, ...baseReplyItem } = replyItem
       return {
-        ...replyItem,
+        ...baseReplyItem,
         conceptCode: cardItem.conceptCode,
-        ...(cardItem.unit ? { unit: cardItem.unit } : {}),
+        ...(unitCheck.normalizedNumericValue !== undefined ? { numericValue: unitCheck.normalizedNumericValue } : {}),
+        ...(unitCheck.cardUnit ? { unit: unitCheck.cardUnit } : {}),
+        ...(unitCheck.convertedOrAliased && typeof replyItem.numericValue === 'number'
+          ? { originalNumericValue: replyItem.numericValue }
+          : {}),
+        ...(unitCheck.convertedOrAliased && replyItem.unit !== undefined
+          ? { originalUnit: replyItem.unit }
+          : {}),
         ...(reportedFactId ? { reportedFactId } : {}),
       }
     })
@@ -745,13 +814,18 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     const triageResult = mergeMonotonicTriageResult(current.triageResult, rawTriageResult)
     const nextTier = maxWorkItemTier(current.tier, triageResult.severity)
     let nextStatus: CareWorkItemStatus = current.status
+    let assignedRoleId = current.assignedRoleId
+    let claimedByRoleId = current.claimedByRoleId
+    let claimedAt = current.claimedAt
     let escalatedAt = current.escalatedAt
     let escalatedToRoleId = current.escalatedToRoleId
     let escalationReason = current.escalationReason
     let escalationDeadlineAt = current.escalationDeadlineAt
+    let escalatedByReply = false
 
     if (rawTriageResult.severity === 'urgent-red-flag') {
       nextStatus = 'pending-escalation'
+      escalatedByReply = true
       escalatedAt = current.tier === 'urgent-red-flag' && current.escalatedAt ? current.escalatedAt : now
       escalatedToRoleId = current.escalatedToRoleId ?? plan.attendingRoleId
       escalationReason = triageResult.rationalesZh.join('；') || current.escalationReason || '命中方案紧急红旗规则'
@@ -761,6 +835,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         : urgentDeadline
     } else if (rawTriageResult.severity === 'same-day-manual') {
       nextStatus = 'pending-escalation'
+      escalatedByReply = true
       escalatedAt = escalatedAt ?? now
       escalatedToRoleId = escalatedToRoleId ?? plan.attendingRoleId
       escalationReason = triageResult.rationalesZh.join('；') || current.escalationReason || '命中当日人工复核规则'
@@ -772,6 +847,14 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       && nextTier !== 'same-day-manual'
     ) {
       nextStatus = 'in-progress'
+    }
+
+    if (escalatedByReply && escalatedToRoleId) {
+      assignedRoleId = escalatedToRoleId
+      if (claimedByRoleId !== escalatedToRoleId) {
+        claimedByRoleId = null
+        claimedAt = null
+      }
     }
 
     const replyPayload = {
@@ -786,6 +869,9 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       expectedRevision: current.revision,
       tier: nextTier,
       status: nextStatus,
+      assignedRoleId,
+      claimedByRoleId,
+      claimedAt,
       repliedAt: now,
       replyPayloadJson: JSON.stringify(replyPayload),
       triageResultJson: JSON.stringify(triageResult),
@@ -796,6 +882,32 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       now,
     })
     if (!updated) throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本冲突')
+    if (escalatedByReply && escalatedToRoleId) {
+      commands.recordAuditEventInCurrentTransaction(actor, 'longitudinal.work-item.claim-handoff', {
+        workItemId: current.workItemId,
+        trigger: 'patient-reply-escalation',
+        severity: rawTriageResult.severity,
+        fromStatus: current.status,
+        toStatus: nextStatus,
+        previousClaimedByRoleId: current.claimedByRoleId,
+        nextClaimedByRoleId: claimedByRoleId,
+        previousAssignedRoleId: current.assignedRoleId,
+        nextAssignedRoleId: assignedRoleId,
+        escalatedToRoleId,
+        escalationReason,
+      }, 'success', {
+        entityReference: `CareWorkItem/${current.workItemId}`,
+        entityRole: 'work-item',
+        details: [
+          { type: 'trigger', value: 'patient-reply-escalation' },
+          { type: 'severity', value: rawTriageResult.severity },
+          { type: 'fromStatus', value: current.status },
+          { type: 'toStatus', value: nextStatus },
+          ...(current.claimedByRoleId ? [{ type: 'previousClaimedByRoleId', value: current.claimedByRoleId }] : []),
+          { type: 'escalatedToRoleId', value: escalatedToRoleId },
+        ],
+      })
+    }
     return {
       workItem: updated,
       reportedFactIds: enrichedItems.flatMap(item => item.reportedFactId ? [item.reportedFactId] : []),

@@ -859,3 +859,295 @@ it('W4-9a 安全回归：无权医生不可跨患者探测死亡状态；T2DM de
     await harness.close()
   }
 })
+
+it('W4-9a P1 单位换算与出处：mg/dL 肌酐归一到 umol/L 触发低 eGFR 红旗并保留原始值与单位，不兼容单位返回 422', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z')
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    const { doctor, actor, patientId, planId } = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+      pack: { packId: 't2dm-renal-care', packVersion: '2026-12-11.r1' },
+      gender: 'male',
+      birthDate: '1956-05-12',
+    })
+    const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
+    const startMs = Date.parse(runtime.businessClock.now(clockCtx))
+    wallMs = startMs + 15 * 86_400_000
+    if (runtime.businessClock instanceof WallBusinessClock) {
+      runtime.businessClock.triggerTick(clockCtx)
+    } else {
+      runtime.businessClock.advanceTo(clockCtx, new Date(wallMs).toISOString())
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+
+    const items = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: doctor.headers },
+    )).json()).workItems
+    const t7 = items.find(item => item.timepointId === 't-plus-7')!
+    const t14 = items.find(item => item.timepointId === 't-plus-14')!
+    expect(t7).toBeDefined()
+    expect(t14).toBeDefined()
+
+    const workItemPort = runtime.resolvePort(CARE_WORK_ITEM_PORT)
+
+    // 1. 不兼容单位被拒绝（422 WORK_ITEM_INVALID_UNIT），且不产生事实登记或推进版本号
+    expect(() => workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-bad-unit`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-serum-creatinine', presence: 'present', numericValue: 3, unit: 'kg', rawAnswerText: '血肌酐 3 kg' },
+      ],
+    }, randomUUID())).toThrowError(expect.objectContaining({ status: 422, code: 'WORK_ITEM_INVALID_UNIT' }))
+
+    expect(() => workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-bad-bp-unit`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-systolic-bp', presence: 'present', numericValue: 130, unit: 'mg/dL', rawAnswerText: '收缩压 130 mg/dL' },
+      ],
+    }, randomUUID())).toThrowError(expect.objectContaining({ status: 422, code: 'WORK_ITEM_INVALID_UNIT' }))
+
+    expect(() => workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7.workItemId}/r-unit-on-unitless`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't7-hypoglycemia-check', presence: 'present', unit: 'mg/dL', rawAnswerText: '有低血糖症状' },
+      ],
+    }, randomUUID())).toThrowError(expect.objectContaining({ status: 422, code: 'WORK_ITEM_INVALID_UNIT' }))
+
+    const reportedCountBefore = (runtime.database.driver.prepare(
+      'SELECT COUNT(*) AS total FROM clinical_reported_fact WHERE workspace_id = ? AND epoch = ? AND patient_id = ?',
+    ).get(actor.workspaceId, actor.epoch, patientId) as { total: number }).total
+    expect(reportedCountBefore).toBe(0)
+
+    const t14AfterReject = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${t14.workItemId}`, { headers: doctor.headers },
+    )).json()).workItem
+    expect(t14AfterReject.revision).toBe(t14.revision)
+
+    // 2. 3 mg/dL 血肌酐按 UCUM/LOINC 2160-0 换算为 265.2 umol/L -> 触发 eGFR < 30 urgent-red-flag，并保留原始值与单位出处
+    const convertedReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-mgdl`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-serum-creatinine', presence: 'present', numericValue: 3, unit: 'mg/dL', rawAnswerText: '外院复查血肌酐 3 mg/dL' },
+      ],
+    }, randomUUID())
+    expect(convertedReply.triageResult.severity).toBe('urgent-red-flag')
+    expect(convertedReply.triageResult.matchedRuleIds).toContain('t2dm-fu-egfr-below-30')
+    expect(convertedReply.triageResult.urgentBypassQuietHours).toBe(true)
+    expect(convertedReply.triageResult.medicalGuidanceZh).toContain('急诊')
+    expect(convertedReply.workItem).toMatchObject({ tier: 'urgent-red-flag', status: 'pending-escalation' })
+    expect(convertedReply.workItem.replyPayload?.items[0]).toMatchObject({
+      collectionItemId: 't14-serum-creatinine',
+      numericValue: 265.2,
+      unit: 'umol/L',
+      originalNumericValue: 3,
+      originalUnit: 'mg/dL',
+      rawAnswerText: '外院复查血肌酐 3 mg/dL',
+    })
+    expect(convertedReply.reportedFactIds).toHaveLength(1)
+
+    // 事实登记表保留原始值（3）与原始单位（mg/dL）出处
+    const reportedRow = runtime.database.driver.prepare(
+      'SELECT value_json FROM clinical_reported_fact WHERE workspace_id = ? AND epoch = ? AND reported_fact_id = ?',
+    ).get(actor.workspaceId, actor.epoch, convertedReply.reportedFactIds[0]!) as { value_json: string } | undefined
+    expect(reportedRow).toBeDefined()
+    expect(JSON.parse(reportedRow!.value_json)).toEqual({
+      rawText: '外院复查血肌酐 3 mg/dL',
+      normalizedValue: { value: 3, unit: 'mg/dL' },
+    })
+
+    // 临床事实账本中该事实保持合理值与单位，不触发 unit-invalid 或 implausible-value
+    const ledgerRes = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=${planId}`,
+      { headers: doctor.headers },
+    )
+    expect(ledgerRes.status, await ledgerRes.clone().text()).toBe(200)
+    const ledger = clinicalFactLedgerSchema.parse(await ledgerRes.json())
+    const scrFact = ledger.facts.find(f => f.factId === convertedReply.reportedFactIds[0])
+    expect(scrFact).toBeDefined()
+    expect(scrFact!.value).toEqual({
+      rawText: '外院复查血肌酐 3 mg/dL',
+      normalizedValue: { value: 3, unit: 'mg/dL' },
+    })
+    expect(scrFact!.qualityFlags).not.toContain('unit-invalid')
+    expect(scrFact!.qualityFlags).not.toContain('implausible-value')
+  } finally {
+    await harness.close()
+  }
+})
+
+it('W4-9a P2 升级认领权流转：护士认领后手动或红旗升级，被升级责任医生可 claim 接手并处置，无关人员仍被拒且留存审计', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z')
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    const { admin, doctor, otherDoctor, nurse, nurseHeaders, actor, patientId } = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+    })
+    const unrelatedNurse = await createFollowupNurseAccountFixture(runtime, {
+      adminCookie: admin.cookie,
+      adminPractitionerRoleId: admin.context.actor.practitionerRoleId,
+      departmentId: 'dept-w313',
+      suffix: 'unrelated-esc',
+    })
+    const unrelatedNurseHeaders = {
+      ...doctor.headers,
+      cookie: unrelatedNurse.cookie,
+      'x-clinmesh-practitioner-role': unrelatedNurse.practitionerRoleId,
+    }
+
+    const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
+    const startMs = Date.parse(runtime.businessClock.now(clockCtx))
+    wallMs = startMs + 15 * 86_400_000
+    if (runtime.businessClock instanceof WallBusinessClock) {
+      runtime.businessClock.triggerTick(clockCtx)
+    } else {
+      runtime.businessClock.advanceTo(clockCtx, new Date(wallMs).toISOString())
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+
+    const items = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: doctor.headers },
+    )).json()).workItems
+    const t7 = items.find(item => item.timepointId === 't-plus-7')!
+    const t14 = items.find(item => item.timepointId === 't-plus-14')!
+    expect(t7).toBeDefined()
+    expect(t14).toBeDefined()
+
+    const postAs = (headers: Record<string, string>, path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+
+    // 路径 A：护士认领 T+7 -> 手动升级 -> 无关医生与无关护士 claim 被拒(403) -> 责任医生 claim 成功进入 in-progress 并结案
+    const nurseClaimT7 = workItemMutationOutput.parse(await (await postAs(
+      nurseHeaders, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`, { input: { expectedRevision: t7.revision } },
+    )).json()).data.workItem
+    expect(nurseClaimT7.claimedByRoleId).toBe(nurse.practitionerRoleId)
+
+    const manualEscalated = workItemMutationOutput.parse(await (await postAs(
+      nurseHeaders, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/escalate`,
+      { input: { expectedRevision: nurseClaimT7.revision, reason: '患者电话主诉胸闷加重，升级责任医生处置' } },
+    )).json()).data.workItem
+    expect(manualEscalated).toMatchObject({
+      status: 'pending-escalation',
+      escalatedToRoleId: actor.practitionerRoleId,
+      assignedRoleId: actor.practitionerRoleId,
+      claimedByRoleId: null,
+    })
+
+    expect((await postAs(
+      otherDoctor.headers, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`,
+      { input: { expectedRevision: manualEscalated.revision } },
+    )).status).toBe(403)
+    expect((await postAs(
+      unrelatedNurseHeaders, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`,
+      { input: { expectedRevision: manualEscalated.revision } },
+    )).status).toBe(403)
+
+    const doctorClaimT7Res = await postAs(
+      doctor.headers, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`,
+      { input: { expectedRevision: manualEscalated.revision } },
+    )
+    expect(doctorClaimT7Res.status, await doctorClaimT7Res.clone().text()).toBe(200)
+    const doctorClaimedT7 = workItemMutationOutput.parse(await doctorClaimT7Res.json()).data.workItem
+    expect(doctorClaimedT7).toMatchObject({
+      status: 'in-progress',
+      claimedByRoleId: actor.practitionerRoleId,
+      assignedRoleId: actor.practitionerRoleId,
+    })
+
+    // 医生已接手后，护士再次 claim 返回 409
+    expect((await postAs(
+      nurseHeaders, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`,
+      { input: { expectedRevision: doctorClaimedT7.revision } },
+    )).status).toBe(409)
+
+    const doctorResolveT7Res = await postAs(
+      doctor.headers, `/api/his/v1/longitudinal/work-items/${t7.workItemId}/resolve`,
+      { input: { expectedRevision: doctorClaimedT7.revision, mode: 'manual', resolutionKind: 'manual-resolved', resolutionNote: '责任医生已电话核实并加约门诊复诊' } },
+    )
+    expect(doctorResolveT7Res.status, await doctorResolveT7Res.clone().text()).toBe(200)
+    expect(workItemMutationOutput.parse(await doctorResolveT7Res.json()).data.workItem).toMatchObject({
+      status: 'resolved',
+      resolvedByRoleId: actor.practitionerRoleId,
+    })
+
+    // 路径 B：护士认领 T+14 -> 患者红旗回复自动升级 -> 无关人员被拒 -> 责任医生 claim 成功进入 in-progress 并处置
+    const nurseClaimT14 = workItemMutationOutput.parse(await (await postAs(
+      nurseHeaders, `/api/his/v1/longitudinal/work-items/${t14.workItemId}/claim`, { input: { expectedRevision: t14.revision } },
+    )).json()).data.workItem
+    expect(nurseClaimT14.claimedByRoleId).toBe(nurse.practitionerRoleId)
+
+    const workItemPort = runtime.resolvePort(CARE_WORK_ITEM_PORT)
+    const redFlagReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-redflag`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-chest-pain', presence: 'present', rawAnswerText: '静息胸痛持续 25 分钟' },
+      ],
+    }, randomUUID())
+    expect(redFlagReply.workItem).toMatchObject({
+      tier: 'urgent-red-flag',
+      status: 'pending-escalation',
+      escalatedToRoleId: actor.practitionerRoleId,
+      assignedRoleId: actor.practitionerRoleId,
+      claimedByRoleId: null,
+    })
+
+    expect((await postAs(
+      otherDoctor.headers, `/api/his/v1/longitudinal/work-items/${t14.workItemId}/claim`,
+      { input: { expectedRevision: redFlagReply.workItem.revision } },
+    )).status).toBe(403)
+    expect((await postAs(
+      unrelatedNurseHeaders, `/api/his/v1/longitudinal/work-items/${t14.workItemId}/claim`,
+      { input: { expectedRevision: redFlagReply.workItem.revision } },
+    )).status).toBe(403)
+
+    const doctorClaimT14Res = await postAs(
+      doctor.headers, `/api/his/v1/longitudinal/work-items/${t14.workItemId}/claim`,
+      { input: { expectedRevision: redFlagReply.workItem.revision } },
+    )
+    expect(doctorClaimT14Res.status, await doctorClaimT14Res.clone().text()).toBe(200)
+    const doctorClaimedT14 = workItemMutationOutput.parse(await doctorClaimT14Res.json()).data.workItem
+    expect(doctorClaimedT14).toMatchObject({
+      status: 'in-progress',
+      claimedByRoleId: actor.practitionerRoleId,
+      assignedRoleId: actor.practitionerRoleId,
+    })
+
+    const doctorResolveT14Res = await postAs(
+      doctor.headers, `/api/his/v1/longitudinal/work-items/${t14.workItemId}/resolve`,
+      { input: { expectedRevision: doctorClaimedT14.revision, mode: 'manual', resolutionKind: 'manual-resolved', resolutionNote: '已紧急联系患者赴急诊评估' } },
+    )
+    expect(doctorResolveT14Res.status, await doctorResolveT14Res.clone().text()).toBe(200)
+
+    // 审计留痕：升级交接与升级认领接手均写入不可篡改审计日志
+    const auditOps = (runtime.database.driver.prepare(
+      `SELECT operation FROM audit_log
+       WHERE workspace_id = ? AND epoch = ?
+         AND operation IN ('longitudinal.work-item.claim-handoff', 'longitudinal.work-item.escalation-claimed')
+       ORDER BY sequence ASC`,
+    ).all(actor.workspaceId, actor.epoch) as Array<{ operation: string }>).map(row => row.operation)
+    expect(auditOps.filter(op => op === 'longitudinal.work-item.claim-handoff')).toHaveLength(2)
+    expect(auditOps.filter(op => op === 'longitudinal.work-item.escalation-claimed')).toHaveLength(2)
+  } finally {
+    await harness.close()
+  }
+})
