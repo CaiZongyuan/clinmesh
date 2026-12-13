@@ -296,6 +296,8 @@ function lookupFhirResourceOwnership(
   return extractFhirResourceScopeFromJson(ports, ws, resourceType, resourceId, rawJson, depth)
 }
 
+const SESSION_SCOPE_CONFLICT_MESSAGE = '会话作用域冲突：传入的病例、就诊与患者标识不一致。'
+
 function resolveScopeWithPorts(
   ports: AgentScopeLookupPorts,
   input: {
@@ -319,10 +321,10 @@ function resolveScopeWithPorts(
     const outCase = lookupOutpatientCaseByCaseId(ports, ws, reqCaseId)
     if (outCase !== null) {
       if (reqEncounterId !== null && reqEncounterId !== outCase.encounterId) {
-        throw new Error(`会话作用域冲突：caseId=${reqCaseId} 对应的 encounterId 为 ${outCase.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       if (reqPatientId !== null && reqPatientId !== outCase.patientId) {
-        throw new Error(`会话作用域冲突：caseId=${reqCaseId} 对应的 patientId 为 ${outCase.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return outCase
     }
@@ -330,10 +332,10 @@ function resolveScopeWithPorts(
     const admission = lookupInpatientAdmission(ports, ws, reqCaseId)
     if (admission !== null) {
       if (reqEncounterId !== null && reqEncounterId !== admission.encounterId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqCaseId} 对应的 encounterId 为 ${admission.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       if (reqPatientId !== null && reqPatientId !== admission.patientId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqCaseId} 对应的 patientId 为 ${admission.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: admission.patientId,
@@ -349,7 +351,7 @@ function resolveScopeWithPorts(
     const outCase = lookupOutpatientCaseByEncounterId(ports, ws, reqEncounterId)
     if (outCase !== null) {
       if (reqPatientId !== null && reqPatientId !== outCase.patientId) {
-        throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${outCase.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return outCase
     }
@@ -357,7 +359,7 @@ function resolveScopeWithPorts(
     const admission = lookupInpatientAdmission(ports, ws, reqEncounterId)
     if (admission !== null) {
       if (reqPatientId !== null && reqPatientId !== admission.patientId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqEncounterId} 对应的 patientId 为 ${admission.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: admission.patientId,
@@ -369,7 +371,7 @@ function resolveScopeWithPorts(
     const fhirEnc = lookupFhirResourceOwnership(ports, ws, 'Encounter', reqEncounterId)
     if (fhirEnc !== null && fhirEnc.patientId !== null) {
       if (reqPatientId !== null && reqPatientId !== fhirEnc.patientId) {
-        throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${fhirEnc.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: fhirEnc.patientId,

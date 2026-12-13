@@ -293,8 +293,27 @@ async function advanceVirtualTimeHours(runtime: TestRuntime, adminCookie: string
 }
 
 describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () => {
-  it('P0-3: /api/artifacts* 按照护团队访问裁决过滤列表与分页，并区分读权限（详情/导出/版本）与写权限（更新/恢复）', async () => {
-    const runtime = await createManagedRuntime()
+  it('P0-3: /api/artifacts* 按照护团队访问裁决过滤列表与分页，并区分读权限（详情/导出/版本）与写权限（更新/恢复/from-widget）', async () => {
+    const runtime = await createManagedRuntime({
+      mockResponder: (context) => {
+        const last = context.messages[context.messages.length - 1]
+        if (last?.role === 'user') {
+          return fauxAssistantMessage([
+            fauxToolCall('load_ui_guidelines', { modules: ['chart'] }, { id: 'call-w3-29-guide-1' }),
+          ], { stopReason: 'toolUse' })
+        }
+        if (last?.role === 'toolResult' && last.toolCallId === 'call-w3-29-guide-1') {
+          return fauxAssistantMessage([
+            fauxToolCall('show_widget', {
+              title: '患者甲交班前检验趋势小组件',
+              html: '<article><h1>患者甲趋势</h1><p>血钾 4.1 mmol/L</p></article>',
+              sources: [{ kind: 'lab', label: '血钾 4.1 mmol/L' }],
+            }, { id: 'call-w3-29-widget-1' }),
+          ], { stopReason: 'toolUse' })
+        }
+        return fauxAssistantMessage([fauxText('已生成患者甲检验趋势小组件。')])
+      },
+    })
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', DEMO_PASSWORD)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', DEMO_PASSWORD)
     const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', DEMO_PASSWORD)
@@ -441,6 +460,59 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
     expect(bRestoreDenied.status).toBe(403)
     expect(apiErrorSchema.parse(await bRestoreDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
+    // Doctor A generates a completed widget in a bound session on Visit A (used to verify from-widget write guard)
+    const widgetSessRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorACookie, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        caseId: visitA.caseId,
+        encounterId: visitA.encounterId,
+        presentationEnabled: true,
+        title: '患者甲小组件会话',
+      }),
+    })
+    expect(widgetSessRes.status, await widgetSessRes.clone().text()).toBe(201)
+    const widgetSessionId = agentSessionDetailSchema.parse(await widgetSessRes.json()).session.sessionId
+    const widgetMsgRes = await runtime.app.request(`/api/agents/sessions/${widgetSessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorACookie,
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '生成患者甲趋势小组件' }),
+    })
+    expect(widgetMsgRes.status, await widgetMsgRes.clone().text()).toBe(202)
+    let widgetReady = false
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const detailRes = await runtime.app.request(`/api/agents/sessions/${widgetSessionId}`, {
+        headers: { cookie: doctorACookie },
+      })
+      expect(detailRes.status).toBe(200)
+      const detail = agentSessionDetailSchema.parse(await detailRes.json())
+      if (
+        detail.session.status === 'idle'
+        && detail.messages.some(m => m.blocks.some(b => b.type === 'widget' && b.callId === 'call-w3-29-widget-1' && b.status === 'ready'))
+      ) {
+        widgetReady = true
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(widgetReady).toBe(true)
+
+    const bPromoteDenied = await runtime.app.request('/api/artifacts/from-widget', {
+      method: 'POST',
+      headers: { cookie: doctorB.cookie, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: widgetSessionId,
+        callId: 'call-w3-29-widget-1',
+        title: '无权医生尝试晋升他人小组件',
+      }),
+    })
+    expect(bPromoteDenied.status).toBe(403)
+
     // 3. Transfer Visit A from Doctor A -> Doctor B
     const ctListRes = await runtime.app.request(
       `/api/his/v1/care-team/assignments?subjectKind=outpatient&subjectId=${encodeURIComponent(visitA.caseId)}`,
@@ -510,6 +582,24 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
     )
     expect(aHandoffRestoreDenied.status).toBe(403)
     expect(apiErrorSchema.parse(await aHandoffRestoreDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    // Doctor A (within 72h handoff-readonly window) CANNOT promote own session's bound widget into an artifact (write)
+    const aHandoffPromoteDenied = await runtime.app.request('/api/artifacts/from-widget', {
+      method: 'POST',
+      headers: { cookie: doctorACookie, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: widgetSessionId,
+        callId: 'call-w3-29-widget-1',
+        title: '交班只读期尝试晋升小组件',
+      }),
+    })
+    expect(aHandoffPromoteDenied.status, await aHandoffPromoteDenied.clone().text()).toBe(403)
+    expect(apiErrorSchema.parse(await aHandoffPromoteDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const visitAArtifactsAfterDeniedPromote = listArtifactsResponseSchema.parse(await (await runtime.app.request(
+      `/api/artifacts?caseId=${encodeURIComponent(visitA.caseId)}`,
+      { headers: { cookie: doctorB.cookie } },
+    )).json())
+    expect(visitAArtifactsAfterDeniedPromote.total).toBe(2)
 
     // After 73h (past handoff-readonly window), Doctor A can no longer list or read Visit A's artifact
     await advanceVirtualTimeHours(runtime, adminCookie, 73)
@@ -768,7 +858,7 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
         body: JSON.stringify(body),
       })
 
-    // 1. Authorized Doctor A can create bound session
+    // 1. Authorized Doctor A can create bound session, and conflicting payloads return 400 without leaking resolved IDs
     const okRes = await postSession(doctorACookie, { caseId: visitA.caseId })
     expect(okRes.status, await okRes.clone().text()).toBe(201)
     const okDetail = agentSessionDetailSchema.parse(await okRes.json())
@@ -776,16 +866,45 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
     expect(okDetail.session.scope.encounterId).toBe(visitA.encounterId)
     expect(okDetail.session.scope.caseId).toBe(visitA.caseId)
 
-    // 2. Unauthorized Doctor B trying caseId / encounterId / patientId -> all 403 ROLE_NOT_ALLOWED, no leaked IDs, nothing persisted
+    for (const conflictPayload of [
+      { caseId: visitA.caseId, patientId: 'probe' },
+      { caseId: visitA.caseId, encounterId: 'probe' },
+      { encounterId: visitA.encounterId, patientId: 'probe' },
+    ]) {
+      const conflictRes = await postSession(doctorACookie, conflictPayload)
+      const conflictText = await conflictRes.clone().text()
+      expect(conflictRes.status, `doctorA conflict ${JSON.stringify(conflictPayload)} => ${conflictText}`).toBe(400)
+      expect(apiErrorSchema.parse(await conflictRes.json()).error.code).toBe('AGENT_SESSION_INVALID')
+      expect(conflictText).not.toContain(visitA.patientId)
+      expect(conflictText).not.toContain(visitA.encounterId)
+    }
+
+    // 2. Unauthorized Doctor B trying direct, probe-conflict, or nonexistent payloads -> all 403 ROLE_NOT_ALLOWED,
+    // no leaked patientId/encounterId, indistinguishable between existing-unauthorized and nonexistent, nothing persisted
+    const nonexistentProbeRes = await postSession(doctorB.cookie, { caseId: 'case-nonexistent-w3-29', patientId: 'probe' })
+    expect(nonexistentProbeRes.status).toBe(403)
+    const nonexistentProbeError = apiErrorSchema.parse(await nonexistentProbeRes.json()).error
+    expect(nonexistentProbeError.code).toBe('ROLE_NOT_ALLOWED')
+
     for (const payload of [
       { caseId: visitA.caseId },
       { encounterId: visitA.encounterId },
       { patientId: visitA.patientId },
+      { caseId: visitA.caseId, patientId: 'probe' },
+      { caseId: visitA.caseId, encounterId: 'probe' },
+      { encounterId: visitA.encounterId, patientId: 'probe' },
+      { caseId: 'case-nonexistent-w3-29' },
+      { encounterId: 'enc-nonexistent-w3-29' },
+      { patientId: 'pat-nonexistent-w3-29' },
     ]) {
       const deniedRes = await postSession(doctorB.cookie, payload)
       const deniedText = await deniedRes.clone().text()
       expect(deniedRes.status, `${JSON.stringify(payload)} => ${deniedText}`).toBe(403)
-      expect(apiErrorSchema.parse(await deniedRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+      const parsedError = apiErrorSchema.parse(await deniedRes.json()).error
+      expect({ code: parsedError.code, message: parsedError.message }).toEqual({
+        code: nonexistentProbeError.code,
+        message: nonexistentProbeError.message,
+      })
       expect(deniedText).not.toContain(visitA.patientId)
       expect(deniedText).not.toContain(visitA.encounterId)
     }
@@ -795,19 +914,28 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
     )
     expect(doctorBSessions.sessions).toEqual([])
 
-    // 3. Admin and Registrar cannot create bound clinical session, but Admin can create unbound session
-    const adminBoundDenied = await postSession(adminCookie, { caseId: visitA.caseId })
-    expect(adminBoundDenied.status).toBe(403)
-    expect(apiErrorSchema.parse(await adminBoundDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    // 3. Admin and Registrar cannot create bound clinical session (including conflict probes), but Admin can create unbound session
+    for (const [label, cookie] of [['admin', adminCookie], ['registrar', registrarCookie]] as const) {
+      for (const payload of [
+        { caseId: visitA.caseId },
+        { patientId: visitA.patientId },
+        { caseId: visitA.caseId, patientId: 'probe' },
+        { caseId: visitA.caseId, encounterId: 'probe' },
+        { encounterId: visitA.encounterId, patientId: 'probe' },
+      ]) {
+        const deniedRes = await postSession(cookie, payload)
+        const deniedText = await deniedRes.clone().text()
+        expect(deniedRes.status, `${label} ${JSON.stringify(payload)} => ${deniedText}`).toBe(403)
+        expect(apiErrorSchema.parse(await deniedRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+        expect(deniedText).not.toContain(visitA.patientId)
+        expect(deniedText).not.toContain(visitA.encounterId)
+      }
+    }
 
     const adminUnboundOk = await postSession(adminCookie, { title: '管理员通用会话' })
     expect(adminUnboundOk.status).toBe(201)
 
-    const registrarBoundDenied = await postSession(registrarCookie, { patientId: visitA.patientId })
-    expect(registrarBoundDenied.status).toBe(403)
-    expect(apiErrorSchema.parse(await registrarBoundDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-
-    // 4. Standalone side-question enforces the same bound-scope read check
+    // 4. Standalone side-question enforces the same bound-scope read check before conflict validation
     const sideQuestion = (cookie: string, body: Record<string, unknown>) =>
       runtime.app.request('/api/agents/side-question', {
         method: 'POST',
@@ -827,12 +955,49 @@ describe('W3-29 (#999) 外围临床数据面照护团队访问裁决收口', () 
     expect(ownerSideRes.status, await ownerSideRes.clone().text()).toBe(200)
     sideChatResponseSchema.parse(await ownerSideRes.json())
 
-    const otherSideDenied = await sideQuestion(doctorB.cookie, {
+    const ownerSideConflictRes = await sideQuestion(doctorACookie, {
       caseId: visitA.caseId,
+      encounterId: 'probe',
       question: '需要重点关注哪些临床指标？',
     })
-    expect(otherSideDenied.status).toBe(403)
-    expect(apiErrorSchema.parse(await otherSideDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const ownerSideConflictText = await ownerSideConflictRes.clone().text()
+    expect(ownerSideConflictRes.status, ownerSideConflictText).toBe(400)
+    expect(apiErrorSchema.parse(await ownerSideConflictRes.json()).error.code).toBe('AGENT_SESSION_INVALID')
+    expect(ownerSideConflictText).not.toContain(visitA.patientId)
+    expect(ownerSideConflictText).not.toContain(visitA.encounterId)
+
+    const nonexistentSideRes = await sideQuestion(doctorB.cookie, {
+      caseId: 'case-nonexistent-w3-29',
+      encounterId: 'probe',
+      question: '需要重点关注哪些临床指标？',
+    })
+    expect(nonexistentSideRes.status).toBe(403)
+    const nonexistentSideError = apiErrorSchema.parse(await nonexistentSideRes.json()).error
+    expect(nonexistentSideError.code).toBe('ROLE_NOT_ALLOWED')
+
+    for (const [label, cookie] of [
+      ['doctorB', doctorB.cookie],
+      ['admin', adminCookie],
+      ['registrar', registrarCookie],
+    ] as const) {
+      for (const payload of [
+        { caseId: visitA.caseId, question: '需要重点关注哪些临床指标？' },
+        { encounterId: visitA.encounterId, question: '需要重点关注哪些临床指标？' },
+        { caseId: visitA.caseId, encounterId: 'probe', question: '需要重点关注哪些临床指标？' },
+        { caseId: 'case-nonexistent-w3-29', question: '需要重点关注哪些临床指标？' },
+      ]) {
+        const deniedSideRes = await sideQuestion(cookie, payload)
+        const deniedSideText = await deniedSideRes.clone().text()
+        expect(deniedSideRes.status, `${label} side ${JSON.stringify(payload)} => ${deniedSideText}`).toBe(403)
+        const parsedError = apiErrorSchema.parse(await deniedSideRes.json()).error
+        expect({ code: parsedError.code, message: parsedError.message }).toEqual({
+          code: nonexistentSideError.code,
+          message: nonexistentSideError.message,
+        })
+        expect(deniedSideText).not.toContain(visitA.patientId)
+        expect(deniedSideText).not.toContain(visitA.encounterId)
+      }
+    }
 
     const otherUnboundSideOk = await sideQuestion(doctorB.cookie, {
       question: '高血压一线用药有哪些？',

@@ -272,25 +272,6 @@ export class ArtifactRepository {
     `).all(...params) as ArtifactRow[]
   }
 
-  listScopedArtifacts(input: {
-    workspaceId: string
-    epoch: string
-    roleCodes: readonly string[]
-    actorId: string
-    encounterId?: string | null | undefined
-    caseId?: string | null | undefined
-    kind?: ArtifactKind | undefined
-    search?: string | undefined
-    limit: number
-    offset: number
-  }): { rows: ArtifactRow[]; total: number } {
-    const allRows = this.listAllScopedArtifacts(input)
-    return {
-      rows: allRows.slice(input.offset, input.offset + input.limit),
-      total: allRows.length,
-    }
-  }
-
   createArtifactTx(input: {
     workspaceId: string
     epoch: string

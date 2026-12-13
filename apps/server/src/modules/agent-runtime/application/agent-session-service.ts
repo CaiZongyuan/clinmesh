@@ -2779,25 +2779,28 @@ export class AgentSessionService {
     if (this.#accessJudgment === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', '访问裁决未就绪，无法校验绑定临床主体的访问权限。')
     }
-    const resolved = this.#scopeResolver?.resolveClinicalSubject?.({
-      workspaceId: actor.workspaceId,
-      epoch: actor.epoch,
-      patientId: scope.patientId,
-      encounterId: scope.encounterId,
-      caseId: scope.caseId,
-    }) ?? (
-      scope.caseId === null && scope.encounterId === null && scope.patientId !== null
-        ? { subjectKind: 'patient' as const, subjectId: scope.patientId, patientId: scope.patientId }
-        : null
-    )
+    const resolved = this.#scopeResolver?.resolveClinicalSubject !== undefined
+      ? this.#scopeResolver.resolveClinicalSubject({
+          workspaceId: actor.workspaceId,
+          epoch: actor.epoch,
+          patientId: scope.patientId,
+          encounterId: scope.encounterId,
+          caseId: scope.caseId,
+        })
+      : (
+          scope.caseId === null && scope.encounterId === null && scope.patientId !== null
+            ? { subjectKind: 'patient' as const, subjectId: scope.patientId, patientId: scope.patientId }
+            : null
+        )
     if (resolved === null) {
-      throw new IdentityError('ROLE_NOT_ALLOWED', '无法确认当前执业岗位对所绑定临床主体的访问权限。')
+      throw new IdentityError('ROLE_NOT_ALLOWED', '当前执业岗位无权访问所绑定的临床主体。')
     }
-    if (resolved.subjectKind === 'patient') {
-      this.#accessJudgment.assertPatientRead(actor, resolved.patientId)
-      return
+    const decision = resolved.subjectKind === 'patient'
+      ? this.#accessJudgment.evaluatePatientAccess(actor, resolved.patientId)
+      : this.#accessJudgment.evaluateSubjectAccess(actor, resolved)
+    if (!decision.canRead) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '当前执业岗位无权访问所绑定的临床主体。')
     }
-    this.#accessJudgment.assertSubjectRead(actor, resolved)
   }
 
   async createClinicianSession(
@@ -2814,34 +2817,38 @@ export class AgentSessionService {
   ): Promise<AgentSessionDetail> {
     const sessionId = `asess-${randomUUID()}`
     const nowIso = new Date().toISOString()
+    const requestedScope = {
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      encounterId: input.encounterId?.trim() || null,
+      caseId: input.caseId?.trim() || null,
+      patientId: input.patientId?.trim() || null,
+    }
     let resolvedIds: { patientId: string | null; encounterId: string | null; caseId: string | null }
-    try {
-      const requestedScope = {
-        workspaceId: actor.workspaceId,
-        epoch: actor.epoch,
-        encounterId: input.encounterId ?? null,
-        caseId: input.caseId ?? null,
-        patientId: input.patientId ?? null,
-      }
-      if (this.#scopeResolver !== undefined) {
-        resolvedIds = this.#scopeResolver.resolveAuthoritativeSessionScope(requestedScope)
-      } else if (
-        (requestedScope.patientId?.trim() ?? '') === ''
-        && (requestedScope.encounterId?.trim() ?? '') === ''
-        && (requestedScope.caseId?.trim() ?? '') === ''
-      ) {
-        resolvedIds = { patientId: null, encounterId: null, caseId: null }
-      } else {
-        throw new Error('会话作用域解析器未配置，无法校验患者或就诊绑定。')
-      }
-    } catch (error) {
+    if (
+      requestedScope.patientId === null
+      && requestedScope.encounterId === null
+      && requestedScope.caseId === null
+    ) {
+      resolvedIds = { patientId: null, encounterId: null, caseId: null }
+    } else if (this.#scopeResolver === undefined) {
       throw new AgentSessionError(
         'AGENT_SESSION_INVALID',
-        error instanceof Error ? error.message : '会话绑定的患者或就诊作用域无效。',
+        '会话作用域解析器未配置，无法校验患者或就诊绑定。',
         400,
       )
+    } else {
+      this.#assertCanReadBoundClinicalScope(actor, requestedScope)
+      try {
+        resolvedIds = this.#scopeResolver.resolveAuthoritativeSessionScope(requestedScope)
+      } catch (error) {
+        throw new AgentSessionError(
+          'AGENT_SESSION_INVALID',
+          error instanceof Error ? error.message : '会话绑定的患者或就诊作用域无效。',
+          400,
+        )
+      }
     }
-    this.#assertCanReadBoundClinicalScope(actor, resolvedIds)
     const scope: AgentSessionScope = {
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
@@ -3597,6 +3604,11 @@ export class AgentSessionService {
     }
     if (requestedEncounterId !== null || requestedCaseId !== null) {
       if (this.#scopeResolver !== undefined) {
+        this.#assertCanReadBoundClinicalScope(actor, {
+          patientId: null,
+          encounterId: requestedEncounterId,
+          caseId: requestedCaseId,
+        })
         let verified: { patientId: string | null; encounterId: string | null; caseId: string | null }
         try {
           verified = this.#scopeResolver.resolveAuthoritativeSessionScope({
@@ -3613,7 +3625,6 @@ export class AgentSessionService {
             400,
           )
         }
-        this.#assertCanReadBoundClinicalScope(actor, verified)
         resolvedScope = {
           encounterId: verified.encounterId,
           caseId: verified.caseId,
