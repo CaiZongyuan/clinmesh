@@ -64,10 +64,10 @@ export type StoredApprovalDetailItem = {
 }
 
 type DiagnosisApprovalEntry = Pick<DiagnosisDraftEntry, 'catalogItemId' | 'role' | 'verificationStatus'> & {
-  display?: string
-  nameZh?: string
-  code?: string
-  referenceConcept?: { nameZh?: string; display?: string; code?: string }
+  display?: string | undefined
+  nameZh?: string | undefined
+  code?: string | undefined
+  referenceConcept?: { nameZh?: string | undefined; display?: string | undefined; code?: string | undefined } | undefined
 }
 
 const diagnosisVerificationLabels: Record<DiagnosisDraftEntry['verificationStatus'], string> = {
@@ -75,6 +75,92 @@ const diagnosisVerificationLabels: Record<DiagnosisDraftEntry['verificationStatu
   provisional: '初步诊断',
   confirmed: '确诊',
   refuted: '已排除',
+}
+
+const batchDiagnosisEntrySchema = z.object({
+  catalogItemId: z.string().default(''),
+  role: z.enum(['primary', 'secondary']),
+  verificationStatus: z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted']),
+  display: z.string().optional(),
+  nameZh: z.string().optional(),
+  code: z.string().optional(),
+  referenceConcept: z.object({
+    nameZh: z.string().optional(),
+    display: z.string().optional(),
+    code: z.string().optional(),
+  }).loose().optional(),
+}).loose()
+
+const batchDiagnosisStateSchema = z.object({
+  draftVersion: z.number().int().nonnegative().optional(),
+  draft: z.object({
+    entries: z.array(batchDiagnosisEntrySchema).optional(),
+  }).loose().nullable().optional(),
+  confirmation: z.object({
+    entries: z.array(batchDiagnosisEntrySchema).optional(),
+  }).loose().nullable().optional(),
+}).loose()
+
+const batchCaseSnapshotSchema = z.object({
+  encounter: z.object({
+    id: z.string(),
+    versionId: z.string(),
+  }).loose(),
+  consultation: z.unknown().optional(),
+  clinicalDocument: z.object({
+    draft: z.object({
+      version: z.number().int().nonnegative().optional(),
+      chiefComplaint: z.string().optional(),
+      content: z.record(z.string(), z.unknown()).optional(),
+    }).loose().nullable().optional(),
+    signed: z.array(z.unknown()).optional(),
+  }).loose().nullable().optional(),
+  diagnosis: batchDiagnosisStateSchema.nullable().optional(),
+  laboratoryRequests: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().nullable().optional(),
+  examinationRequests: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().nullable().optional(),
+  imagingRequests: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().nullable().optional(),
+  pathologyRequests: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().nullable().optional(),
+  medicationConclusion: z.object({
+    draftVersion: z.number().int().nonnegative().optional(),
+    draft: z.object({ items: z.array(z.unknown()).optional() }).loose().nullable().optional(),
+  }).loose().nullable().optional(),
+}).loose()
+
+const batchDraftSetResponseSchema = z.object({
+  data: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().optional(),
+}).loose()
+
+const batchSignPreviewResponseSchema = z.object({
+  data: z.object({
+    previewId: z.string().optional(),
+    commitToken: z.string().optional(),
+  }).loose().optional(),
+}).loose()
+
+type BatchDiagnosisState = z.infer<typeof batchDiagnosisStateSchema>
+type BatchCaseSnapshot = z.infer<typeof batchCaseSnapshotSchema>
+
+function batchDiagnosisDraftError(diagnosis: BatchDiagnosisState | null | undefined): string | undefined {
+  const draftEntries = diagnosis?.draft?.entries ?? []
+  if (draftEntries.length === 0) return undefined
+  const primaries = draftEntries.filter(entry => entry.role === 'primary')
+  if (primaries.length === 1 && primaries[0]!.verificationStatus !== 'refuted') return undefined
+  return 'DIAGNOSIS_PRIMARY_REQUIRED: 临床诊断草稿必须包含且仅包含一条未排除的主诊断。请先调用 encounter_diagnosis_draft_set 修正主诊断后再重试。'
+}
+
+function batchConfirmedPrimaryDiagnosisError(
+  diagnosis: BatchDiagnosisState | null | undefined,
+  confirmDiagnosis: boolean | undefined,
+  purpose: 'prescription' | 'complete',
+): string | undefined {
+  const draftEntries = diagnosis?.draft?.entries ?? []
+  const effectiveEntries = confirmDiagnosis && draftEntries.length > 0 ? draftEntries : diagnosis?.confirmation?.entries ?? []
+  const primaries = effectiveEntries.filter(entry => entry.role === 'primary')
+  if (primaries.length === 1 && primaries[0]!.verificationStatus === 'confirmed') return undefined
+  if (purpose === 'complete') {
+    return 'DIAGNOSIS_UNCONFIRMED: 门诊完诊前须有唯一确诊主诊断。请核对现有诊断草稿，必要时用 encounter_diagnosis_draft_set 保存 verificationStatus 为 confirmed 的主诊断，再通过 batch_confirm_clinical_orders({ confirmDiagnosis: true, completeEncounter: true, ... }) 重试。'
+  }
+  return 'DIAGNOSIS_UNCONFIRMED: 正式开具处方前须有确诊主诊断。请核对现有诊断草稿，必要时用 encounter_diagnosis_draft_set 保存 verificationStatus 为 confirmed 的主诊断，再通过 batch_confirm_clinical_orders({ confirmDiagnosis: true, issuePrescription: true, ... }) 重试。'
 }
 
 function diagnosisApprovalDetails(entries: DiagnosisApprovalEntry[], label?: string): StoredApprovalDetailItem[] {
@@ -180,7 +266,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '1. **主动向患者问诊**：直接调用 `macro_consultation_ask({ message })`（内置自动获取最新 `consultation.version`，一步拿到患者回复，严禁手猜或循环试探版本号）。',
     '2. **查目录与版本号**：调用 `macro_outpatient_write_preflight({})` 获取最新病例版本与常用目录；查检验/检查/影像/诊断/药品目录优先用 `macro_search_clinical_catalog({ kind, queries })`（支持任意长度中文关键词）。',
     '3. **自主保存草稿**：`encounter_clinical_document_draft_set`、`encounter_diagnosis_draft_set`、`encounter_prescription_draft_set` 均可直接自主落库（也可配合 `ui_navigate_workspace` 切到对应栏位供医生直观查看）。',
-    '4. **多项正式提交一次确认（强烈推荐）**：如需同时签署病历、确认诊断、开立多项检验/心电图/影像或签发处方，**直接调用 1 次 `batch_confirm_clinical_orders`** 把所有待签发/待确认项打包成 1 张清晰清单让医生一键确认；仅单项确认时才调用单独的 `*_sign` / `*_confirm` / `*_issue`。',
+    '4. **多项正式提交一次确认（强烈推荐）**：如需同时签署病历、确认诊断、开立多项检验/心电图/影像或签发处方，**直接调用 1 次 `batch_confirm_clinical_orders`** 把所有待签发/待确认项打包成 1 张清晰清单让医生一键确认。若本批确认诊断并签发处方，先确保诊断草稿的主诊断已按临床依据设为 `verificationStatus: "confirmed"`。仅单项确认时调用对应的 `*_sign` / `*_confirm` / `*_issue`。',
     '5. **完诊**：确认前置门禁满足后，可在 `batch_confirm_clinical_orders` 中一并勾选 `completeEncounter: true` 或单独调用 `encounter_complete`。',
   ].join('\n'),
   'inpatient-workflow': [
@@ -1647,12 +1733,12 @@ export function createProductionHisToolsBundle(
   const macroTools: ToolRegistration[] = [
     defineTool({
       name: 'record_consultation_clues',
-      description: '从当前公开问诊原话记录可溯源的症状线索，立即返回候选专病追问、排雷与指南上下文；候选不代表确诊，不改变正式激活或评分输入。允许零线索提交处理水印。',
+      description: '从当前公开问诊原话记录可溯源的症状线索，立即返回候选专病追问、排雷与指南上下文；候选不代表确诊，不改变正式激活或评分输入。线索须引用患者原话，医生提问只可作为回答的上下文。陈述的最后一条引用须为患者原话。',
       parameters: {
         type: 'object',
         properties: {
           caseId: { type: 'string', description: '默认绑定当前接诊病例，不接受其他患者病例' },
-          throughSequence: { type: 'number', description: '本轮处理截至的问诊序号，伴随模式自动绑定本轮水印' },
+          throughSequence: { type: 'number', description: '已处理到的问诊序号。伴随模式自动绑定线索窗口末尾；交互模式省略时仅推进到所引原话末尾，零线索须显式提供' },
           expectedVersion: { type: 'number' },
           clues: {
             type: 'array', maxItems: 64,
@@ -1681,10 +1767,24 @@ export function createProductionHisToolsBundle(
           const meta = options.ambientTracker?.getActiveMeta(api.conversationId)
           const caseId = args.data.caseId ?? meta?.caseId ?? auth.caseId
           if (caseId === undefined) throw new Error('CONSULTATION_CLUES_CASE_REQUIRED: 请绑定当前门诊病例。')
-          let throughSequence = meta?.turnSequenceTo ?? args.data.throughSequence
+          if (meta?.clueTurnSequenceTo === null) {
+            throw new Error('INVALID_CONSULTATION_CLUES: 本轮没有待处理的问诊线索。')
+          }
+          let throughSequence = meta?.clueTurnSequenceTo ?? meta?.turnSequenceTo ?? args.data.throughSequence
           if (throughSequence === undefined) {
+            if (args.data.clues.length === 0) {
+              throw new Error('INVALID_CONSULTATION_CLUES: 零线索提交须提供实际处理到的 throughSequence。')
+            }
             const visible = ambientCaseProjectionSchema.parse(await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }))
-            throughSequence = Math.max(0, ...(visible.consultation?.turns ?? []).map(turn => turn.sequence))
+            const turnsById = new Map((visible.consultation?.turns ?? []).filter(turn => turn.kind === 'text').map(turn => [turn.id, turn.sequence]))
+            const sourceSequences = args.data.clues.flatMap(clue => clue.sourceRefs.map(ref => {
+              const sequence = turnsById.get(ref.turnId)
+              if (sequence === undefined) {
+                throw new Error('CONSULTATION_CLUE_SOURCE_INVALID: 问诊线索必须引用本次就诊的已公开原话。')
+              }
+              return sequence
+            }))
+            throughSequence = Math.max(...sourceSequences)
           }
           const input = consultationCluesRecordBodySchema.parse({
             clues: args.data.clues,
@@ -1695,6 +1795,15 @@ export function createProductionHisToolsBundle(
             api.conversationId,
             'doctor.case.consultation-clues.record',
             { caseId, ...input },
+            {
+              idempotencyKey: deriveDeterministicIdempotencyKey({
+                operationId: 'doctor.case.consultation-clues.record',
+                conversationId: api.conversationId,
+                taskId: api.taskId,
+                callId: api.callId,
+                canonicalInputHash: canonicalIdempotencyInputHash({ caseId, ...input }),
+              }),
+            },
           ))
           const result = {
             ok: true,
@@ -2276,7 +2385,15 @@ export function createProductionHisToolsBundle(
         confirmNoMedicationReason?: string
         completeEncounter?: boolean
       }
-      type BatchCheckpoint = { approvalId: string; args: JsonValue }
+      type BatchCheckpoint = {
+        approvalId: string
+        args: JsonValue
+        reviewedVersions?: {
+          clinicalDocument?: number
+          diagnosis?: number
+          prescription?: number
+        }
+      }
       const batchParams = {
         type: 'object',
         properties: {
@@ -2379,12 +2496,21 @@ export function createProductionHisToolsBundle(
               return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
             }
             const details: StoredApprovalDetailItem[] = []
-            let liveCase: Record<string, unknown> | null = null
+            let liveCase: BatchCaseSnapshot | null = null
             try {
-              const fetched = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId })
-              if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
+              liveCase = batchCaseSnapshotSchema.parse(
+                await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
+              )
             } catch {
-              // continue with explicit names
+              // continue only when no draft-backed or completion precheck is needed
+            }
+            const requiresLiveCaseCheck =
+              input.signClinicalDocument === true
+              || input.confirmDiagnosis === true
+              || input.issuePrescription === true
+              || input.completeEncounter === true
+            if (requiresLiveCaseCheck && liveCase === null) {
+              return { isError: true, output: [{ type: 'text', text: '无法读取当前门诊病例，暂不能核对病历、诊断、处方或完诊前置状态。请重新读取病例后重试。' }] }
             }
 
             const hasOutpatientOrderOrConclusion =
@@ -2397,25 +2523,15 @@ export function createProductionHisToolsBundle(
 
             if (liveCase !== null) {
               const hasConsultation = liveCase.consultation !== undefined && liveCase.consultation !== null
-              const clinicalDocState = liveCase.clinicalDocument as {
-                draft?: Record<string, unknown>
-                signed?: unknown[]
-              } | undefined
+              const clinicalDocState = liveCase.clinicalDocument ?? undefined
               const isDocSigned = (clinicalDocState?.signed?.length ?? 0) > 0
               const hasDocDraft = clinicalDocState?.draft !== undefined && clinicalDocState?.draft !== null
-              const diagnosisState = liveCase.diagnosis as {
-                draft?: { entries?: unknown[] }
-                confirmation?: { entries?: Array<{ role?: string; verificationStatus?: string }> }
-              } | undefined
+              const diagnosisState = liveCase.diagnosis ?? undefined
               const diagnosisEntries = diagnosisState?.confirmation?.entries ?? []
               const hasRecordedPrimaryDiagnosis = diagnosisEntries.some(entry => entry.role === 'primary'
-                && ['unconfirmed', 'provisional', 'confirmed'].includes(entry.verificationStatus ?? ''))
-              const hasConfirmedPrimaryDiagnosis = diagnosisEntries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed')
-              const hasRequiredPrimaryDiagnosis = input.issuePrescription ? hasConfirmedPrimaryDiagnosis : hasRecordedPrimaryDiagnosis
+                && entry.verificationStatus !== 'refuted')
               const hasDiagnosisDraft = (diagnosisState?.draft?.entries?.length ?? 0) > 0
-              const prescriptionDraftItems = ((liveCase.medicationConclusion as {
-                draft?: { items?: unknown[] }
-              } | undefined)?.draft?.items) ?? []
+              const prescriptionDraftItems = liveCase.medicationConclusion?.draft?.items ?? []
 
               if (input.signClinicalDocument && !isDocSigned && !hasDocDraft) {
                 return {
@@ -2427,12 +2543,9 @@ export function createProductionHisToolsBundle(
                 }
               }
               if (input.signClinicalDocument && !isDocSigned && hasDocDraft) {
-                const rawDraft = clinicalDocState?.draft
-                const draftFields = (
-                  rawDraft !== undefined && typeof rawDraft.content === 'object' && rawDraft.content !== null
-                    ? rawDraft.content
-                    : rawDraft
-                ) as Record<string, unknown> | undefined
+                const rawDraft = clinicalDocState?.draft ?? undefined
+                const draftFields: Record<string, unknown> | undefined =
+                  rawDraft?.content !== undefined ? rawDraft.content : rawDraft
                 const requiredSignFields: ReadonlyArray<{ key: string; label: string }> = [
                   { key: 'chiefComplaint', label: '主诉(chiefComplaint)' },
                   { key: 'historyOfPresentIllness', label: '现病史(historyOfPresentIllness)' },
@@ -2464,6 +2577,12 @@ export function createProductionHisToolsBundle(
                   }],
                 }
               }
+              if (input.confirmDiagnosis) {
+                const draftError = batchDiagnosisDraftError(diagnosisState)
+                if (draftError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: draftError }] }
+                }
+              }
               if (input.issuePrescription && prescriptionDraftItems.length === 0) {
                 return {
                   isError: true,
@@ -2484,19 +2603,30 @@ export function createProductionHisToolsBundle(
                   }],
                 }
               }
+              if (input.issuePrescription) {
+                const diagnosisError = batchConfirmedPrimaryDiagnosisError(diagnosisState, input.confirmDiagnosis, 'prescription')
+                if (diagnosisError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: diagnosisError }] }
+                }
+              }
+              if (input.completeEncounter) {
+                const completionDiagnosisError = batchConfirmedPrimaryDiagnosisError(diagnosisState, input.confirmDiagnosis, 'complete')
+                if (completionDiagnosisError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: completionDiagnosisError }] }
+                }
+              }
               if (
                 hasOutpatientOrderOrConclusion
                 && hasConsultation
-                && !hasRequiredPrimaryDiagnosis
+                && !input.issuePrescription
+                && !hasRecordedPrimaryDiagnosis
                 && !input.confirmDiagnosis
               ) {
                 return {
                   isError: true,
                   output: [{
                     type: 'text',
-                    text: input.issuePrescription && hasRecordedPrimaryDiagnosis
-                      ? 'DIAGNOSIS_UNCONFIRMED: 正式开具处方前，须将主诊断核实状态改为确诊并保存、正式提交。疑似或初步诊断可用于检查，不能作为处方依据。'
-                      : hasDiagnosisDraft
+                    text: hasDiagnosisDraft
                       ? 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。当前病例已有诊断草稿但尚未确认，请将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。'
                       : 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。',
                   }],
@@ -2505,10 +2635,9 @@ export function createProductionHisToolsBundle(
             }
 
             if (input.signClinicalDocument) {
-              const draftObj = (liveCase?.clinicalDocument as {
-                draft?: { chiefComplaint?: string; content?: { chiefComplaint?: string } }
-              } | undefined)?.draft
-              const cc = draftObj?.chiefComplaint ?? draftObj?.content?.chiefComplaint
+              const draftObj = liveCase?.clinicalDocument?.draft ?? undefined
+              const contentCc = typeof draftObj?.content?.chiefComplaint === 'string' ? draftObj.content.chiefComplaint : undefined
+              const cc = draftObj?.chiefComplaint ?? contentCc
               details.push({
                 label: '正式签署门诊病历',
                 value: cc ? `主诉：${truncateText(cc, 48)}` : '按当前病历草稿电子签名',
@@ -2516,10 +2645,7 @@ export function createProductionHisToolsBundle(
               })
             }
             if (input.confirmDiagnosis) {
-              const diagObj = liveCase?.diagnosis as {
-                confirmation?: { entries?: unknown[] }
-                draft?: { entries?: DiagnosisApprovalEntry[] }
-              } | undefined
+              const diagObj = liveCase?.diagnosis ?? undefined
               const entries = diagObj?.draft?.entries ?? []
               const isReconfirm = (diagObj?.confirmation?.entries?.length ?? 0) > 0 && entries.length > 0
               details.push(...diagnosisApprovalDetails(entries, isReconfirm ? '更新并重新确认临床诊断' : '正式确认临床诊断'))
@@ -2541,10 +2667,10 @@ export function createProductionHisToolsBundle(
               details.push({ label: path.serviceName, value: truncateText(path.purpose, 56), badge: '病理' })
             }
             if (input.issuePrescription) {
-              const items = ((liveCase?.medicationConclusion as { draft?: { items?: Array<{ medicationNameZh?: string; display?: string }> } } | undefined)?.draft?.items) ?? []
+              const items = ((liveCase?.medicationConclusion as { draft?: { items?: Array<{ medicationNameZh?: string; display?: string; catalogItemId?: string }> } } | undefined)?.draft?.items) ?? []
               details.push({
                 label: '正式签发门诊处方',
-                value: items.length > 0 ? items.map(i => i.medicationNameZh ?? i.display).join('、') : '按当前处方草稿签发',
+                value: items.map(i => i.medicationNameZh ?? i.display ?? i.catalogItemId).filter(Boolean).join('、') || '按当前处方草稿签发',
                 badge: '处方',
               })
             }
@@ -2583,11 +2709,28 @@ export function createProductionHisToolsBundle(
             }, context)
             options.devReflection?.recordApprovalParked(api.conversationId, 'batch.clinical-orders.confirm')
 
+            const reviewedVersions: NonNullable<BatchCheckpoint['reviewedVersions']> = {}
+            if (liveCase !== null) {
+              if (input.signClinicalDocument && !(liveCase.clinicalDocument?.signed?.length)) {
+                reviewedVersions.clinicalDocument = liveCase.clinicalDocument?.draft?.version ?? 0
+              }
+              if (input.confirmDiagnosis || input.issuePrescription || input.completeEncounter) {
+                reviewedVersions.diagnosis = liveCase.diagnosis?.draftVersion ?? 0
+              }
+              if (input.issuePrescription) {
+                reviewedVersions.prescription = liveCase.medicationConclusion?.draftVersion ?? 0
+              }
+            }
+
             return {
               kind: 'sleep',
               signals: [ClinicianApprovalSignal.key(approvalId)],
               until: expiresAtMs,
-              checkpoint: { approvalId, args: toJsonValue(input) },
+              checkpoint: {
+                approvalId,
+                args: toJsonValue(input),
+                ...(Object.keys(reviewedVersions).length > 0 ? { reviewedVersions } : {}),
+              },
             }
           }
 
@@ -2659,18 +2802,51 @@ export function createProductionHisToolsBundle(
             }),
           })
 
-          const readFresh = async () => executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as Promise<{
-            encounter: { id: string; versionId: string }
-            clinicalDocument?: { draft?: { version?: number }; signed?: unknown[] }
-            diagnosis?: { draft?: { entries?: unknown[] }; draftVersion?: number; confirmation?: unknown }
-            laboratoryRequests?: { draftVersion?: number }
-            examinationRequests?: { draftVersion?: number }
-            imagingRequests?: { draftVersion?: number }
-            pathologyRequests?: { draftVersion?: number }
-            medicationConclusion?: { draftVersion?: number }
-          }>
+          const readFresh = async (): Promise<BatchCaseSnapshot> => batchCaseSnapshotSchema.parse(
+            await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
+          )
 
           const receipt: Array<{ step: string; ok: boolean; skipped?: boolean; detail?: string; error?: string }> = []
+          const reviewedVersions = api.checkpoint?.reviewedVersions
+          if (reviewedVersions !== undefined || input.confirmDiagnosis || input.issuePrescription || input.completeEncounter) {
+            try {
+              const fresh = await readFresh()
+              const alreadySigned = (fresh.clinicalDocument?.signed?.length ?? 0) > 0
+              if (
+                reviewedVersions?.clinicalDocument !== undefined
+                && !alreadySigned
+                && (fresh.clinicalDocument?.draft?.version ?? 0) !== reviewedVersions.clinicalDocument
+              ) {
+                return { isError: true, output: [{ type: 'text', text: 'WORKFLOW_CONFLICT: 批量确认发起后，病历草稿已更新。请重新核对并发起审批。' }] }
+              }
+              if (
+                (reviewedVersions?.diagnosis !== undefined && (fresh.diagnosis?.draftVersion ?? 0) !== reviewedVersions.diagnosis)
+                || (reviewedVersions?.prescription !== undefined && (fresh.medicationConclusion?.draftVersion ?? 0) !== reviewedVersions.prescription)
+              ) {
+                return { isError: true, output: [{ type: 'text', text: 'WORKFLOW_CONFLICT: 批量确认发起后，诊断或处方草稿已更新。请重新核对并发起审批。' }] }
+              }
+              if (input.confirmDiagnosis) {
+                const draftError = batchDiagnosisDraftError(fresh.diagnosis)
+                if (draftError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: draftError }] }
+                }
+              }
+              if (input.issuePrescription) {
+                const diagnosisError = batchConfirmedPrimaryDiagnosisError(fresh.diagnosis, input.confirmDiagnosis, 'prescription')
+                if (diagnosisError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: diagnosisError }] }
+                }
+              }
+              if (input.completeEncounter) {
+                const completionDiagnosisError = batchConfirmedPrimaryDiagnosisError(fresh.diagnosis, input.confirmDiagnosis, 'complete')
+                if (completionDiagnosisError !== undefined) {
+                  return { isError: true, output: [{ type: 'text', text: completionDiagnosisError }] }
+                }
+              }
+            } catch (error) {
+              return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+            }
+          }
 
           // 1. Sign clinical document first (unlocks outpatient order gate!)
           if (input.signClinicalDocument) {
@@ -2680,8 +2856,14 @@ export function createProductionHisToolsBundle(
               if (alreadySigned) {
                 receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署，自动跳过' })
               } else {
-                const draftVersion = fresh.clinicalDocument?.draft?.version ?? 1
-                const preview = await executeHisOperation(
+                if (
+                  reviewedVersions?.clinicalDocument !== undefined
+                  && (fresh.clinicalDocument?.draft?.version ?? 0) !== reviewedVersions.clinicalDocument
+                ) {
+                  throw new Error('WORKFLOW_CONFLICT: 病历草稿在执行批量确认时已更新，请重新核对并发起审批。')
+                }
+                const draftVersion = reviewedVersions?.clinicalDocument ?? fresh.clinicalDocument?.draft?.version ?? 1
+                const preview = batchSignPreviewResponseSchema.parse(await executeHisOperation(
                   api.conversationId,
                   'encounter.clinical-document.sign.preview',
                   {
@@ -2690,7 +2872,7 @@ export function createProductionHisToolsBundle(
                     expectedDraftVersion: draftVersion,
                   },
                   stepIdempotency('encounter.clinical-document.sign.preview', 'step-1-doc-preview'),
-                ) as { data?: { previewId?: string; commitToken?: string } }
+                ))
                 const fresh2 = await readFresh()
                 await executeHisOperation(
                   api.conversationId,
@@ -2711,36 +2893,46 @@ export function createProductionHisToolsBundle(
           }
 
           // 2. Confirm diagnosis (supports both initial confirmation and re-confirming an updated diagnosis draft)
+          let diagnosisFailed = false
           if (input.confirmDiagnosis) {
             try {
               const fresh = await readFresh()
+              if (reviewedVersions?.diagnosis !== undefined && (fresh.diagnosis?.draftVersion ?? 0) !== reviewedVersions.diagnosis) {
+                throw new Error('WORKFLOW_CONFLICT: 诊断草稿在执行批量确认时已更新，请重新核对并发起审批。')
+              }
               const hasPendingDiagnosisDraft = (fresh.diagnosis?.draft?.entries?.length ?? 0) > 0
               if (fresh.diagnosis?.confirmation && !hasPendingDiagnosisDraft) {
                 receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已正式记录且无待确认新草稿，自动跳过' })
               } else {
-                const isReconfirm = fresh.diagnosis?.confirmation !== undefined
+                const isReconfirm = fresh.diagnosis?.confirmation !== undefined && fresh.diagnosis?.confirmation !== null
                 await executeHisOperation(
                   api.conversationId,
                   'encounter.diagnosis.confirm',
                   {
                     encounterId: fresh.encounter.id,
                     encounterVersion: fresh.encounter.versionId,
-                    expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
+                    expectedDraftVersion: reviewedVersions?.diagnosis ?? fresh.diagnosis?.draftVersion ?? 1,
                   },
                   stepIdempotency('encounter.diagnosis.confirm', 'step-2-diagnosis-confirm'),
                 )
                 receipt.push({ step: '确认临床诊断', ok: true, detail: isReconfirm ? '已按新诊断草稿更新确认' : '已确认落库' })
               }
             } catch (err) {
+              diagnosisFailed = true
               receipt.push({ step: '确认临床诊断', ok: false, error: err instanceof Error ? err.message : String(err) })
             }
           }
+          const skipDependentOrders = diagnosisFailed
 
           // 3. Issue examination requests (ECG / TTE)
           for (const [index, exam] of (input.examinationRequests ?? []).entries()) {
+            if (skipDependentOrders) {
+              receipt.push({ step: `功能检查：${exam.serviceName}`, ok: false, skipped: true, error: '本次诊断未提交，已跳过功能检查开立。' })
+              continue
+            }
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(
+              const saved = batchDraftSetResponseSchema.parse(await executeHisOperation(
                 api.conversationId,
                 'encounter.examination-request.draft.set',
                 {
@@ -2751,7 +2943,7 @@ export function createProductionHisToolsBundle(
                   indication: exam.indication,
                 },
                 stepIdempotency('encounter.examination-request.draft.set', `step-3-exam-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
+              ))
               const freshAfterDraft = await readFresh()
               await executeHisOperation(
                 api.conversationId,
@@ -2771,9 +2963,13 @@ export function createProductionHisToolsBundle(
 
           // 4. Issue imaging requests
           for (const [index, img] of (input.imagingRequests ?? []).entries()) {
+            if (skipDependentOrders) {
+              receipt.push({ step: `影像检查：${img.serviceName}`, ok: false, skipped: true, error: '本次诊断未提交，已跳过影像检查开立。' })
+              continue
+            }
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(
+              const saved = batchDraftSetResponseSchema.parse(await executeHisOperation(
                 api.conversationId,
                 'encounter.imaging-request.draft.set',
                 {
@@ -2784,7 +2980,7 @@ export function createProductionHisToolsBundle(
                   indication: img.indication,
                 },
                 stepIdempotency('encounter.imaging-request.draft.set', `step-4-img-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
+              ))
               const freshAfterDraft = await readFresh()
               await executeHisOperation(
                 api.conversationId,
@@ -2804,9 +3000,13 @@ export function createProductionHisToolsBundle(
 
           // 5. Issue laboratory requests sequentially with fresh draftVersion each time
           for (const [index, lab] of (input.laboratoryRequests ?? []).entries()) {
+            if (skipDependentOrders) {
+              receipt.push({ step: `检验：${lab.serviceName}`, ok: false, skipped: true, error: '本次诊断未提交，已跳过检验开立。' })
+              continue
+            }
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(
+              const saved = batchDraftSetResponseSchema.parse(await executeHisOperation(
                 api.conversationId,
                 'encounter.laboratory-request.draft.set',
                 {
@@ -2817,7 +3017,7 @@ export function createProductionHisToolsBundle(
                   indicationCode: lab.indicationCode ?? 'clinical-evaluation',
                 },
                 stepIdempotency('encounter.laboratory-request.draft.set', `step-5-lab-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
+              ))
               const freshAfterDraft = await readFresh()
               await executeHisOperation(
                 api.conversationId,
@@ -2837,9 +3037,13 @@ export function createProductionHisToolsBundle(
 
           // 6. Issue pathology requests
           for (const [index, path] of (input.pathologyRequests ?? []).entries()) {
+            if (skipDependentOrders) {
+              receipt.push({ step: `病理：${path.serviceName}`, ok: false, skipped: true, error: '本次诊断未提交，已跳过病理开立。' })
+              continue
+            }
             try {
               const fresh = await readFresh()
-              const saved = await executeHisOperation(
+              const saved = batchDraftSetResponseSchema.parse(await executeHisOperation(
                 api.conversationId,
                 'encounter.pathology-request.draft.set',
                 {
@@ -2851,7 +3055,7 @@ export function createProductionHisToolsBundle(
                   sourceProcedureReference: path.sourceProcedureReference,
                 },
                 stepIdempotency('encounter.pathology-request.draft.set', `step-6-path-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
+              ))
               const freshAfterDraft = await readFresh()
               await executeHisOperation(
                 api.conversationId,
@@ -2871,39 +3075,47 @@ export function createProductionHisToolsBundle(
 
           // 7. Prescription or no-medication conclusion
           if (input.issuePrescription) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.prescription.issue',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.prescription.issue', 'step-7-rx-issue'),
-              )
-              receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
-            } catch (err) {
-              receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
+            if (skipDependentOrders) {
+              receipt.push({ step: '签发门诊处方', ok: false, skipped: true, error: '本次诊断未提交，已跳过处方和检查开立。' })
+            } else {
+              try {
+                const fresh = await readFresh()
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.prescription.issue',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: reviewedVersions?.prescription ?? fresh.medicationConclusion?.draftVersion ?? 1,
+                  },
+                  stepIdempotency('encounter.prescription.issue', 'step-7-rx-issue'),
+                )
+                receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
+              } catch (err) {
+                receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
+              }
             }
           } else if (input.confirmNoMedicationReason) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.medication-conclusion.confirm-none',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
-                  reason: input.confirmNoMedicationReason,
-                },
-                stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
-              )
-              receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
-            } catch (err) {
-              receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
+            if (skipDependentOrders) {
+              receipt.push({ step: '确认无需用药结论', ok: false, skipped: true, error: '本次诊断未提交，已跳过无需用药结论确认。' })
+            } else {
+              try {
+                const fresh = await readFresh()
+                await executeHisOperation(
+                  api.conversationId,
+                  'encounter.medication-conclusion.confirm-none',
+                  {
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
+                    reason: input.confirmNoMedicationReason,
+                  },
+                  stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
+                )
+                receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
+              } catch (err) {
+                receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
+              }
             }
           }
 
@@ -3077,6 +3289,9 @@ export function createProductionHisToolsBundle(
             return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
           }
           const activeMeta = options.ambientTracker?.getActiveMeta(api.conversationId) ?? null
+          if (activeMeta?.clueOnly === true) {
+            return { isError: true, output: [{ type: 'text', text: 'AMBIENT_TURN_FORBIDDEN: 本轮仅补提候选专病线索，没有可写入病历的新增轮次。' }] }
+          }
           const caseId = args.caseId ?? activeMeta?.caseId ?? auth.caseId
           const encounterId = args.encounterId ?? activeMeta?.encounterId ?? auth.encounterId
           if (!caseId) {

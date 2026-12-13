@@ -4,6 +4,7 @@
 
 ## 门诊处方分轨、无需用药结论与撤回
 
+所有门诊处方均要求有确诊主诊断。已有 `Consultation` 的病例由共享门禁返回 `DIAGNOSIS_UNCONFIRMED`。无 `Consultation` 的挂号由处方服务返回 `WORKFLOW_CONFLICT`，原因是 `PRESCRIPTION_DIAGNOSIS_UNCONFIRMED`。工作台在处方入口提前提示。
 ### 本院药房与国家参考目录分轨开具
 
 门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`。

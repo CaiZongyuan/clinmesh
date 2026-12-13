@@ -38,6 +38,11 @@ it('候选预加载示例使用窄线索与忽略操作，保持人工启用为�
   expect(getHisOperation('doctor.case.disease-packs.toggle').risk).toBe('high-risk-write')
   const example = skill.match(/`consultation-clues\.json`[^]*?```json\n([^]*?)\n```/)!
   expect(record.input.parse(JSON.parse(example[1]!))).toMatchObject({ throughSequence: 3, clues: [] })
+  const dismissExample = skill.match(/`preload-dismiss\.json`[^]*?```json\n([^]*?)\n```/)!
+  const dismissInput = JSON.parse(dismissExample[1]!) as unknown
+  expect(dismiss.input.parse(dismissInput)).toMatchObject({ packId: 'synthetic-pack', expectedVersion: 2, sourceRevision: 3 })
+  expect(dismiss.input.safeParse({ ...(dismissInput as object), note: 'ignored' }).success).toBe(false)
+  expect(skill).toContain('CONSULTATION_CLUE_QUESTION_NOT_EVIDENCE')
   expect(skill).toContain('preloadConceptCodes')
   expect(skill).toContain('不代表确诊')
 })
@@ -1182,6 +1187,9 @@ it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明�
   const pharmacySkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-pharmacy/SKILL.md'), 'utf8')
   expect(getHisOperation('encounter.prescription.draft.set').summary).toContain('single-source')
   expect(getHisOperation('encounter.prescription.issue').summary).toContain('external electronic prescription')
+  expect(getHisOperation('encounter.prescription.issue').summary).toContain('WORKFLOW_CONFLICT with reason PRESCRIPTION_DIAGNOSIS_UNCONFIRMED')
+  expect(doctorSkill).toContain('verificationStatus: "confirmed"')
+  expect(workflowsRef).toContain('verificationStatus: "confirmed"')
   expect(getHisOperation('reference.medications.search').version).toBe(4)
   expect(getHisOperation('reference.medications.search').input.safeParse({ query: '氯' }).success).toBe(true)
   expect(doctorSkill).toContain('`reference.medications.search` version 4')

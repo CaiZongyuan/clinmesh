@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createPatientResponseSchema, doctorCaseDetailSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
 import { diseasePackRuntimeBundleSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import { diseasePackPreloadMutationResponseSchema } from '@clinmesh/contracts/consultation-clues'
-import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { evaluateDiseasePackPreloads } from '@clinmesh/core/disease-pack-preload'
+import { computeDiseasePackFingerprint, DiseasePackRegistry } from '../src/modules/case-simulation/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createAgentScopeResolver } from '../src/composition/agent-scope-resolver.ts'
 import { createProductionHisToolsBundle, type EphemeralHisAuthContext } from '../src/modules/agent-runtime/index.ts'
@@ -137,9 +138,13 @@ describe('就诊级问诊线索 HTTP 合同', () => {
     expect(recorded.data.packs.find(pack => pack.packId === 'synthetic-test-syndrome')?.activationStatus).toBe('inactive')
     expect((await fixture.packs()).preloads).toEqual(recorded.data.preloads)
 
-    const ignored = await fixture.post(`/api/his/v1/doctor/cases/${fixture.caseId}/disease-packs/synthetic-test-syndrome/preload-dismiss`, {
-      expectedVersion: recorded.data.consultationCluesVersion, sourceRevision: opening.sequence, note: '本次暂不查看',
-    })
+    const dismissRequest = { expectedVersion: recorded.data.consultationCluesVersion, sourceRevision: opening.sequence }
+    const dismissPath = `/api/his/v1/doctor/cases/${fixture.caseId}/disease-packs`
+    expect((await fixture.post(`${dismissPath}/INVALID%20SLUG/preload-dismiss`, dismissRequest)).status).toBe(400)
+    expect((await fixture.post(`${dismissPath}/synthetic-test-syndrome/preload-dismiss`, {
+      ...dismissRequest, note: '本次暂不查看',
+    })).status).toBe(400)
+    const ignored = await fixture.post(`${dismissPath}/synthetic-test-syndrome/preload-dismiss`, dismissRequest)
     expect(ignored.status, await ignored.clone().text()).toBe(200)
     expect((await ignored.json()).data.preloads).toEqual([])
     const next = await fixture.ask('今天是否还有头晕？')
@@ -165,6 +170,34 @@ describe('就诊级问诊线索 HTTP 合同', () => {
     })
     expect(confirmed.status, await confirmed.clone().text()).toBe(200)
     expect((await confirmed.json()).data.preloads).toHaveLength(1)
+  })
+
+  it('医生问句不能覆盖患者之前的阳性线索，即使没有问号', async () => {
+    const fixture = await setup(['知道了。'])
+    const opening = (await fixture.readDetail()).consultation!.turns[0]!
+    const path = `/api/his/v1/doctor/cases/${fixture.caseId}/consultation-clues`
+    const positive = await fixture.post(path, { clues: [dizzinessClue(opening.id, '总是头晕')], throughSequence: opening.sequence })
+    expect(positive.status, await positive.clone().text()).toBe(200)
+    const dialogue = await fixture.ask('现在晕不晕')
+    const doctor = dialogue.consultation!.turns.findLast(turn => turn.speaker === 'doctor')!
+    for (const assertion of ['absent', 'uncertain'] as const) {
+      const rejected = await fixture.post(path, {
+        clues: [{ ...dizzinessClue(doctor.id, '晕不晕', assertion), speechAct: 'statement' }],
+        throughSequence: doctor.sequence,
+      })
+      expect(rejected.status).toBe(409)
+      expect(await rejected.json()).toMatchObject({ error: { reason: 'CONSULTATION_CLUE_QUESTION_NOT_EVIDENCE' } })
+    }
+    const misleading = await fixture.post(path, {
+      clues: [{ ...dizzinessClue(opening.id, '总是头晕', 'absent'), sourceRefs: [
+        { turnId: opening.id, quote: '总是头晕' },
+        { turnId: doctor.id, quote: '晕不晕' },
+      ] }],
+      throughSequence: doctor.sequence,
+    })
+    expect(misleading.status).toBe(409)
+    expect(await misleading.json()).toMatchObject({ error: { reason: 'CONSULTATION_CLUE_QUESTION_NOT_EVIDENCE' } })
+    expect((await fixture.packs()).preloads?.[0]?.sourceRefs).toMatchObject([{ turnId: opening.id }])
   })
 
   it('较旧提取迟到不会覆盖更新的否认依据，重复请求原样重放回执', async () => {
@@ -246,6 +279,8 @@ describe('就诊级问诊线索 HTTP 合同', () => {
     const replayed = await fixture.post(path, input, key)
     expect(replayed.status, await replayed.clone().text()).toBe(200)
     expect(await replayed.json()).toEqual(receipt)
+    // 已结束就诊不再返回活动门诊候选专病预加载。
+    expect((await fixture.packs()).preloads).toEqual([])
   })
 
   it('写入口要求可信来源和当前门诊医生职责，来源说话者不能由调用方伪造', async () => {
@@ -299,6 +334,17 @@ describe('就诊级问诊线索 HTTP 合同', () => {
       onMutationCommitted: async () => undefined,
     })
     const ownTools = tools(bound)
+    const later = await fixture.ask('最近睡得怎么样？')
+    expect(later.consultation!.turns.at(-1)!.sequence).toBeGreaterThan(opening.sequence)
+    const clueTool = ownTools.macroTools.find(tool => tool.name === 'record_consultation_clues')!
+    const executeClues = (input: unknown, callId: string) => clueTool.execute(input as never, { conversationId: 1, taskId: 1, callId } as never, {} as never)
+    await expect(executeClues({ clues: [dizzinessClue(opening.id, '总是头晕')] }, 'latest-referenced')).resolves.toMatchObject({
+      structuredOutput: { sourceRevision: opening.sequence },
+    })
+    await expect(executeClues({ clues: [] }, 'empty-without-watermark')).resolves.toMatchObject({
+      isError: true, output: [{ text: expect.stringContaining('INVALID_CONSULTATION_CLUES') }],
+    })
+    expect((await fixture.packs()).preloadSourceRevision).toBe(opening.sequence)
     const registrarCookie = await signIn(fixture.runtime, 'registrar@demo.clinmesh.local', password, origin)
     const otherPatientResponse = await fixture.runtime.app.request('/api/his/v1/patients', {
       method: 'POST', headers: { cookie: registrarCookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
@@ -314,5 +360,37 @@ describe('就诊级问诊线索 HTTP 合同', () => {
       await expect(ownTools.executeHisOperation(1, 'command.receipt.get', { operationId, idempotencyKey })).resolves.toMatchObject({ status: 'completed', response: expected })
       await expect(otherTools.executeHisOperation(2, 'command.receipt.get', { operationId, idempotencyKey })).rejects.toThrow(/AGENT_SCOPE_CONFLICT/)
     }
+    // 同一会话以新 callId 再次提交相同线索，不得重放忽略前的旧预加载回执。
+    const call1 = await executeClues({ clues: [dizzinessClue(opening.id, '总是头晕')], throughSequence: opening.sequence }, 'after-dismiss-call-1')
+    expect(call1).toMatchObject({ structuredOutput: { preloads: [] } })
+    const call2 = await executeClues({ clues: [dizzinessClue(opening.id, '总是头晕')], throughSequence: opening.sequence }, 'after-dismiss-call-2')
+    expect(call2).toMatchObject({ structuredOutput: { preloads: [] } })
+  })
+
+  it('随仓发布的冠心病专病包可在无诊断时按当前胸闷线索预加载排查资料', () => {
+    const coronaryPack = new DiseasePackRegistry().getEffective('coronary-cad').pack
+    const result = evaluateDiseasePackPreloads({
+      packs: [coronaryPack],
+      clues: [{
+        id: 'clue-chest-tightness',
+        sourceRevision: 1,
+        conceptCode: 'symptom:chest-tightness',
+        assertion: 'present',
+        subject: 'patient',
+        temporality: 'current',
+        speechAct: 'statement',
+        sourceRefs: [{ turnId: 'turn-1', sequence: 1, speaker: 'patient', quote: '今天一直胸闷' }],
+      }],
+      sourceRevision: 1,
+    })
+    expect(result).toMatchObject([{
+      packId: 'coronary-cad',
+      topicIds: ['acute-chest-pain-acs'],
+      ruleOutChecklist: [{
+        id: 'acute-chest-pain-differential',
+        checkItems: [{ id: 'ecg-12-lead' }, { id: 'serial-hs-ctni' }, { id: 'd-dimer' }],
+      }],
+    }])
+    expect(result[0]?.questionnaireItems.map(item => item.code)).toContain('angina-episodes-24h')
   })
 })

@@ -19,6 +19,7 @@ import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
+  AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS,
   applyAmbientClinicalDocumentPatch,
   buildBaselineClinicalDocumentFromCase,
   encodeAmbientEventPrompt,
@@ -418,9 +419,15 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
   it('线索保存失败后重发相同问诊事件会补提原话，不被病历完成水印吞掉', async () => {
     let turnId = ''
     let attempt = 0
+    let retryPrompt = ''
     const reply = '今天胸骨后闷痛六小时。'
-    const runtime = await createRuntime(() => {
+    const runtime = await createRuntime((context) => {
       attempt += 1
+      if (attempt === 3) {
+        const user = context.messages.findLast(message => message.role === 'user')
+        const content = user?.role === 'user' ? user.content : ''
+        retryPrompt = typeof content === 'string' ? content : content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+      }
       if (attempt === 1 || attempt === 3) {
         return fauxAssistantMessage([fauxToolCall('record_consultation_clues', {
           clues: [{ conceptCode: 'symptom:chest-pain', assertion: 'present', speechAct: 'statement', subject: 'patient', temporality: 'current',
@@ -442,10 +449,67 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
     const retried = triggerAmbientConsultationResponseSchema.parse(await retry.json())
     expect(retried.outcome).toBe('submitted')
     await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(retryPrompt.split('### 本轮新增医患对话\n')[1]?.split('\n### 当前 12 字段病历草稿现状')[0]?.trim()).toBe('')
+    expect(retryPrompt.split('### 待处理的专病线索轮次\n')[1]).toContain(reply)
     const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
     const packs = diseasePackRuntimeBundleSchema.parse(await response.json())
     expect(packs.preloads?.map(preload => preload.packId)).toContain(SYNTHETIC_PRELOAD_PACK_ID)
     expect(packs.preloadSourceRevision).toBe(latestPatientTurn.sequence)
+  }, 30_000)
+
+  it('连续无匹配线索时，每轮病历只收到新增对话', async () => {
+    const documentWindows = new Map<number, string>()
+    const runtime = await createRuntime((context) => {
+      const user = context.messages.findLast(message => message.role === 'user')
+      const content = user?.role === 'user' ? user.content : ''
+      const text = typeof content === 'string' ? content : content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+      const prompt = parseAmbientEventTriggerMeta(text)
+      if (prompt === null || documentWindows.has(prompt.meta.turnSequenceTo)) {
+        return fauxAssistantMessage([fauxText('没有匹配线索。')])
+      }
+      const window = prompt.body.split('### 本轮新增医患对话\n')[1]?.split('\n### 当前 12 字段病历草稿现状')[0] ?? ''
+      documentWindows.set(prompt.meta.turnSequenceTo, window)
+      // Leave the clue watermark unacknowledged for the first two model turns.
+      if (documentWindows.size < 3) return fauxAssistantMessage([fauxText('继续问诊。')])
+      return fauxAssistantMessage([fauxToolCall('record_consultation_clues', { clues: [] })], { stopReason: 'toolUse' })
+    }, '最近睡眠时间少。')
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    const runAmbient = async (sequence: number) => {
+      const response = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+        method: 'POST', headers: mockHeaders(cookie),
+        body: JSON.stringify({ caseId: caseDetail.caseId, encounterId: caseDetail.encounter.id, latestTurnSequence: sequence }),
+      })
+      expect(response.status, await response.clone().text()).toBe(202)
+      await waitForSessionIdle(runtime, cookie, sessionId)
+    }
+    await runAmbient(latestPatientTurn.sequence)
+    const casePath = `/api/his/v1/doctor/cases/${caseDetail.caseId}`
+    const questionPath = `/api/his/v1/encounters/${caseDetail.encounter.id}/actions/ask-consultation-question`
+    const ask = async (message: string) => {
+      const current = doctorCaseDetailSchema.parse(await (await runtime.app.request(casePath, { headers: { cookie } })).json())
+      const response = await runtime.app.request(questionPath, {
+        method: 'POST', headers: { ...mockHeaders(cookie), 'idempotency-key': randomUUID() },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${current.encounter.id}`]: current.encounter.versionId, [`Task/${current.taskId}`]: current.taskVersion },
+          input: { expectedConsultationVersion: current.consultation!.version, message },
+        }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const updated = doctorCaseDetailSchema.parse(await (await runtime.app.request(casePath, { headers: { cookie } })).json())
+      return updated.consultation!.turns.findLast(turn => turn.kind === 'text' && turn.speaker === 'patient')!.sequence
+    }
+    const second = await ask('您一般几点起床？')
+    await runAmbient(second)
+    const third = await ask('请说说您最近的作息。')
+    await runAmbient(third)
+    expect([...documentWindows.keys()]).toEqual([latestPatientTurn.sequence, second, third])
+    expect(documentWindows.get(second)).toContain('您一般几点起床？')
+    expect(documentWindows.get(second)).not.toContain(`[seq=${latestPatientTurn.sequence} `)
+    expect(documentWindows.get(third)).toContain('请说说您最近的作息。')
+    expect(documentWindows.get(third)).not.toContain(`[seq=${second} `)
+    const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
+    const packs = diseasePackRuntimeBundleSchema.parse(await response.json())
+    expect(packs.preloadSourceRevision).toBe(third)
   }, 30_000)
 
   it('显式 Mock 模式同样经真实线索工具预加载专病包', async () => {
@@ -765,5 +829,9 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
     } finally {
       releaseManualTurn()
     }
+  })
+
+  it('伴随轮次安全围栏禁止直接调用专病预加载忽略操作', () => {
+    expect(AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS.has('doctor.case.disease-pack-preloads.dismiss')).toBe(true)
   })
 })

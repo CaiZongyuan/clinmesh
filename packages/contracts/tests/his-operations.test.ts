@@ -1245,8 +1245,9 @@ it('publishes narrow read-only order set template and draft operations without r
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
 })
 
-it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss operations with expectedVersions false', () => {
+it('marks inpatient fact verification, disease-pack toggle, preload dismiss, and prompt dismiss operations with expectedVersions false', () => {
   for (const operationId of [
+    'doctor.case.disease-pack-preloads.dismiss',
     'inpatient.clinical-fact-verification.record',
     'inpatient.disease-packs.toggle',
     'inpatient.clinical-prompts.dismiss',

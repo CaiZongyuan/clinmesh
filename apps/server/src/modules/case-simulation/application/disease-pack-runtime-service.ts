@@ -671,6 +671,11 @@ export class DiseasePackRuntimeService {
     if (subject.kind !== 'outpatient' || this.#consultationClues === undefined) return undefined
     const state = this.#consultationClues.read(context, subject.id)
     const available = this.#availablePreloadPacks(context, subject.patientId, asOf)
+    const caseRow = this.#outpatientCases.findCaseById(context, subject.id)
+    const encounterActive = caseRow === undefined
+      ? true
+      : caseRow.status !== 'completed'
+        && this.#fhir.read(context, 'Encounter', caseRow.encounter_id).status === 'in-progress'
     const excluded = new Set([
       ...state.dismissedPackIds,
       ...entries.filter(entry => entry.activationStatus === 'active'
@@ -682,12 +687,14 @@ export class DiseasePackRuntimeService {
       consultationCluesVersion: state.version,
       preloadConceptCodes: [...new Set(available.flatMap(effective => effective.pack.preloadProfile?.rules.flatMap(rule => rule.conceptCodes) ?? []))].sort(),
       preloadSourceRevision: state.sourceRevision,
-      preloads: evaluateDiseasePackPreloads({
-        clues: state.clues,
-        excludedPackIds: excluded,
-        packs: available.map(effective => effective.pack),
-        sourceRevision: state.sourceRevision,
-      }),
+      preloads: encounterActive
+        ? evaluateDiseasePackPreloads({
+            clues: state.clues,
+            excludedPackIds: excluded,
+            packs: available.map(effective => effective.pack),
+            sourceRevision: state.sourceRevision,
+          })
+        : [],
     }
   }
 

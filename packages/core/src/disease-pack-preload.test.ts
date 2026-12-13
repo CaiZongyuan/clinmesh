@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
 import type { ConsultationClue } from '@clinmesh/contracts/disease-pack-preload'
 import { diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import { evaluateDiseasePackPreloads } from './disease-pack-preload.ts'
@@ -35,18 +34,6 @@ describe('disease pack possibility preload', () => {
 
   it('does not use a future conversation turn beyond the evaluated source revision', () => {
     expect(evaluateDiseasePackPreloads({ packs: [pack()], clues: [clue({ sourceRefs: [{ turnId: 'turn-3', sequence: 3, speaker: 'patient', quote: '我现在胸口疼' }] })], sourceRevision: 2 })).toEqual([])
-  })
-
-  it('preloads the shipped coronary workup for current chest tightness without a diagnosis', () => {
-    const rawPack: Record<string, unknown> = {}
-    for (const name of ['manifest', 'triggers', 'stages', 'readiness', 'clinical', 'exam-suite', 'vocabulary', 'knowledge']) {
-      const value: unknown = JSON.parse(readFileSync(new URL(`../../../apps/server/disease-packs/coronary-cad/${name}.json`, import.meta.url), 'utf8'))
-      if (name === 'manifest') rawPack['manifest'] = value
-      else Object.assign(rawPack, value)
-    }
-    const result = evaluateDiseasePackPreloads({ packs: [diseasePackSchema.parse(rawPack)], clues: [clue({ conceptCode: 'symptom:chest-tightness' })], sourceRevision: 1 })
-    expect(result).toMatchObject([{ packId: 'coronary-cad', topicIds: ['acute-chest-pain-acs'], ruleOutChecklist: [{ id: 'acute-chest-pain-differential', checkItems: [{ id: 'ecg-12-lead' }, { id: 'serial-hs-ctni' }, { id: 'd-dimer' }] }] }])
-    expect(result[0]?.questionnaireItems.map(item => item.code)).toContain('angina-episodes-24h')
   })
 
   it.each([

@@ -20,6 +20,8 @@ export type StoredAmbientTurnMeta = {
   encounterId: string
   turnSequenceFrom: number
   turnSequenceTo: number
+  clueTurnSequenceTo?: number | null
+  clueOnly?: boolean
   roundNumber: number
   latestPatientTurnId: string
   humanEditedFields: AmbientClinicalDocumentFieldKey[]

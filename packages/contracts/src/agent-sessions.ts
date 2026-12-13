@@ -394,6 +394,8 @@ export type AmbientSuggestedAction = z.infer<typeof ambientSuggestedActionSchema
 
 export const ambientTriggerMetaSchema = z.object({
   kind: z.literal('ambient-consultation'),
+  clueTurnSequenceTo: z.number().int().positive().nullable().optional(),
+  clueOnly: z.boolean().optional(),
   turnSequenceFrom: z.number().int().positive(),
   turnSequenceTo: z.number().int().positive(),
   roundNumber: z.number().int().positive(),

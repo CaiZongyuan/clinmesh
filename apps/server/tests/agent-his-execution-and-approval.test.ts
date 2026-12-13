@@ -54,6 +54,7 @@ import {
   type EphemeralHisAuthContext,
 } from '../src/modules/agent-runtime/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -616,7 +617,12 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(navOutput).toContain('"matchedValue":"record"')
   })
 
-  it('exposes consultation.version in doctor_case_get, sends consultation in 1 call via macro_consultation_ask, and batches multiple clinical commits into 1 readable approval card', async () => {
+  it.each([
+    { verificationStatus: 'confirmed', editBeforeApproval: false },
+    { verificationStatus: 'provisional', editBeforeApproval: false },
+    { verificationStatus: 'unconfirmed', editBeforeApproval: false },
+    { verificationStatus: 'confirmed', editBeforeApproval: true },
+  ] as const)('checks a $verificationStatus primary diagnosis before batching a prescription (edit before approval=$editBeforeApproval)', async ({ verificationStatus, editBeforeApproval }) => {
     let step = 0
     let targetCaseId = ''
     let targetEncounterId = ''
@@ -682,12 +688,22 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
                   followUp: '一周后复诊。',
                 },
               });
-              const diag = cat.diagnoses[0];
+              const diag = cat.diagnoses.find(d => d.id === 'diagnosis-fever');
               await tools.encounter_diagnosis_draft_set({
                 encounterId: ${JSON.stringify(targetEncounterId)},
                 encounterVersion: fresh.encounter.versionId,
                 expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 0,
-                entries: [{ catalogItemId: diag.id, role: 'primary', verificationStatus: 'confirmed' }],
+                entries: [{ catalogItemId: diag.id, role: 'primary', verificationStatus: ${JSON.stringify(verificationStatus)} }],
+              });
+              const medication = cat.medications.find(m => m.id === 'medication-acetaminophen');
+              await tools.encounter_prescription_draft_set({
+                encounterId: ${JSON.stringify(targetEncounterId)},
+                encounterVersion: fresh.encounter.versionId,
+                expectedDraftVersion: 0,
+                items: [{
+                  catalogItemId: medication.id, courseDays: medication.defaultCourseDays, doseText: medication.allowedDoseTexts[0],
+                  frequencyCode: medication.allowedFrequencyCodes[0], quantity: medication.defaultQuantity, routeCode: medication.allowedRouteCodes[0],
+                }],
               });
               const exams = await tools.doctor_case_examination_services_list({ caseId: ${JSON.stringify(targetCaseId)} });
               return { exam: exams.items?.[0] ?? null };
@@ -700,9 +716,10 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
         const examServiceId = examMatch?.[1] ?? 'examination-ecg-12-lead'
         return fauxAssistantMessage([
           fauxToolCall('batch_confirm_clinical_orders', {
-            title: '批量确认签署病历、诊断与心电图（共 3 项）',
+            title: '批量确认签署病历、诊断、心电图与处方（共 4 项）',
             signClinicalDocument: true,
             confirmDiagnosis: true,
+            issuePrescription: true,
             examinationRequests: [
               { serviceId: examServiceId, serviceName: '常规十二导联心电图', indication: '头晕待查评估心律' },
             ],
@@ -735,7 +752,24 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       body: JSON.stringify({ content: '你来问诊并一次性准备好病历、诊断和心电图让我一次确认' }),
     })
 
-    // Expect ONE single parked batch approval card with human-readable details!
+    const readCase = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${outpatientCaseId}`, { headers: { cookie: doctorCookie } },
+    )).json())
+    if (verificationStatus !== 'confirmed') {
+      const rejected = await waitForCondition(runtime, doctorCookie, sessionId, d => d.session.status !== 'running')
+      expect(rejected.pendingApprovals).toEqual([])
+      expect(batchReceiptText).toContain('DIAGNOSIS_UNCONFIRMED')
+      expect(batchReceiptText).toContain('verificationStatus')
+      const unchanged = await readCase()
+      expect(unchanged.diagnosis?.draft?.entries[0]?.verificationStatus).toBe(verificationStatus)
+      expect(unchanged.medicationConclusion?.draft?.items).toHaveLength(1)
+      expect(unchanged.clinicalDocument?.signed).toEqual([])
+      expect(unchanged.diagnosis?.confirmation).toBeUndefined()
+      expect(unchanged.examinationRequests?.requests ?? []).toEqual([])
+      expect(unchanged.medicationConclusion?.prescription).toBeUndefined()
+      return
+    }
+
     const parked = await waitForCondition(
       runtime,
       doctorCookie,
@@ -744,13 +778,27 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )
     const card = parked.pendingApprovals![0]!
     expect(card.operationId).toBe('batch.clinical-orders.confirm')
-    expect(card.title).toContain('共 3 项')
-    expect(card.details?.length).toBe(3)
+    expect(card.title).toContain('共 4 项')
+    expect(card.details?.length).toBe(4)
     expect(card.details?.some(d => d.badge === '病历' && d.value.includes('反复头晕一周'))).toBe(true)
     expect(card.details?.some(d => d.badge === '主诊断' && d.value.includes('确诊'))).toBe(true)
     expect(card.details?.some(d => d.badge === '功能检查' && d.label === '常规十二导联心电图')).toBe(true)
 
-    // Approve ONCE -> verify ALL 3 commits succeed cleanly in SQLite!
+    if (editBeforeApproval) {
+      const current = await readCase()
+      const edited = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/diagnosis/draft`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin, 'idempotency-key': 'edit-while-approval-pending' },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${encounterId}`]: current.encounter.versionId },
+          input: { expectedDraftVersion: current.diagnosis?.draftVersion, entries: [
+            { catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed', note: '审批期间修改' },
+          ] },
+        }),
+      })
+      expect(edited.status).toBe(200)
+    }
+
     const approveResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/approvals/${card.approvalId}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
@@ -763,16 +811,23 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(caseSnapshotText).toContain('"consultationVersion":')
     expect(caseSnapshotText).toContain('"labDraftVersion":0')
     expect(consultReplyText).toContain('"ok":true')
-    expect(batchReceiptText).toContain('"succeededCount":3')
+    const finalDetail = await readCase()
+    if (editBeforeApproval) {
+      expect(batchReceiptText).toContain('WORKFLOW_CONFLICT')
+      expect(finalDetail.diagnosis?.draft?.entries[0]?.note).toBe('审批期间修改')
+      expect(finalDetail.clinicalDocument?.signed).toEqual([])
+      expect(finalDetail.diagnosis?.confirmation).toBeUndefined()
+      expect(finalDetail.examinationRequests?.requests ?? []).toEqual([])
+      expect(finalDetail.medicationConclusion?.prescription).toBeUndefined()
+      return
+    }
+    expect(batchReceiptText).toContain('"succeededCount":4')
     expect(batchReceiptText).toContain('"failedCount":0')
 
-    const finalDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/doctor/cases/${outpatientCaseId}`,
-      { headers: { cookie: doctorCookie } },
-    )).json())
     expect(finalDetail.clinicalDocument?.signed.length).toBe(1)
     expect(finalDetail.diagnosis?.confirmation).toBeTruthy()
     expect(finalDetail.examinationRequests?.requests.length).toBe(1)
+    expect(finalDetail.medicationConclusion?.prescription?.items[0]?.catalogItemId).toBe('medication-acetaminophen')
   })
 
   it('triggers dev watchdog after repeated tool failures, creates a redacted dev_reflect_friction card, and persists to dev dir only on explicit developer confirmation', async () => {
@@ -3457,5 +3512,141 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )).json())
     expect(after.diagnosis?.draft).toBeUndefined()
     expect(after.diagnosis?.confirmation?.entries.find(e => e.role === 'primary')?.catalogItemId).toBe(upgradedDiag.id)
+  })
+
+  it('batch_confirm_clinical_orders blocks completeEncounter without prescription on provisional primary and pins reviewedVersions for diagnosis-only batches', async () => {
+    let phase: 'block-complete' | 'stale-diagnosis' = 'block-complete'
+    let step = 0
+    let activeCaseId = ''
+    let activeEncounterId = ''
+
+    const runtime = await createRuntime((context) => {
+      step += 1
+      const lastToolResult = [...context.messages].reverse().find(m => m.role === 'toolResult')
+      const lastToolText = lastToolResult && lastToolResult.role === 'toolResult'
+        ? lastToolResult.content
+            .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+            .map(p => p.text)
+            .join('\n')
+        : ''
+      if (step === 1) {
+        if (phase === 'block-complete') {
+          return fauxAssistantMessage([
+            fauxToolCall('batch_confirm_clinical_orders', {
+              title: '无处方完诊预检测试',
+              caseId: activeCaseId,
+              encounterId: activeEncounterId,
+              confirmDiagnosis: true,
+              confirmNoMedicationReason: '对症观察暂无需处方用药',
+              completeEncounter: true,
+            }),
+          ], { stopReason: 'toolUse' })
+        }
+        return fauxAssistantMessage([
+          fauxToolCall('batch_confirm_clinical_orders', {
+            title: '纯诊断确认版本锁定测试',
+            caseId: activeCaseId,
+            encounterId: activeEncounterId,
+            confirmDiagnosis: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([
+        fauxText(`BATCH_GUARD_DONE|isError=${lastToolResult?.role === 'toolResult' && lastToolResult.isError === true}|text=${lastToolText}`),
+      ])
+    })
+
+    const started = await startDoctorVisit(runtime)
+    const { doctorCookie } = started
+    activeCaseId = started.outpatientCaseId
+    activeEncounterId = started.encounterId
+    await signInitialOutpatientDocument(runtime, doctorCookie, activeCaseId)
+
+    const catalogRes = await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctorCookie } })
+    const catalog = await catalogRes.json() as { diagnoses: Array<{ id: string }> }
+    const diagA = catalog.diagnoses[0]!
+    const diagB = catalog.diagnoses[1]!
+
+    const d0 = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${activeCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    // 1. Save a provisional primary diagnosis draft
+    const draftRes = await runtime.app.request(`/api/his/v1/encounters/${activeEncounterId}/diagnosis/draft`, {
+      method: 'PUT',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json', 'idempotency-key': 'batch-guard-draft-1' },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${activeEncounterId}`]: d0.encounter.versionId },
+        input: { expectedDraftVersion: d0.diagnosis?.draftVersion ?? 0, entries: [{ catalogItemId: diagA.id, role: 'primary', verificationStatus: 'provisional' }] },
+      }),
+    })
+    expect(draftRes.status).toBe(200)
+
+    const mockHeaders = {
+      cookie: doctorCookie,
+      origin,
+      'content-type': 'application/json',
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      [LLM_RUNTIME_HEADERS.provider]: 'mock',
+      [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+    }
+    const createSession = async (title: string) => agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title, encounterId: activeEncounterId, caseId: activeCaseId, patientId: d0.patient.id }),
+    })).json()).session.sessionId
+
+    // Case A: completeEncounter + confirmNoMedicationReason on provisional primary must be blocked BEFORE parking
+    const sessionA = await createSession('纯完诊门禁验证')
+    expect((await runtime.app.request(`/api/agents/sessions/${sessionA}/messages`, {
+      method: 'POST', headers: mockHeaders, body: JSON.stringify({ content: '无用药直接完诊' }),
+    })).status).toBe(202)
+    const doneA = await waitForCondition(runtime, doctorCookie, sessionA, d => d.session.status === 'idle', 10_000)
+    expect(doneA.pendingApprovals ?? []).toEqual([])
+    const textA = doneA.messages.filter(m => m.role === 'assistant').flatMap(m => m.blocks)
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text').map(b => b.text).join('\n')
+    expect(textA).toContain('BATCH_GUARD_DONE|isError=true|text=DIAGNOSIS_UNCONFIRMED')
+
+    // Case B: diagnosis-only batch (no issuePrescription) pins reviewedVersions.diagnosis and rejects stale approval
+    phase = 'stale-diagnosis'
+    step = 0
+    const sessionB = await createSession('非处方诊断版本锁定验证')
+    expect((await runtime.app.request(`/api/agents/sessions/${sessionB}/messages`, {
+      method: 'POST', headers: mockHeaders, body: JSON.stringify({ content: '确认当前初步诊断' }),
+    })).status).toBe(202)
+    const parkedB = await waitForCondition(runtime, doctorCookie, sessionB, d => (d.pendingApprovals?.length ?? 0) === 1, 8_000)
+
+    // Mutate diagnosis draft while approval is pending
+    const dBeforeEdit = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${activeCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    const editRes = await runtime.app.request(`/api/his/v1/encounters/${activeEncounterId}/diagnosis/draft`, {
+      method: 'PUT',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json', 'idempotency-key': 'batch-guard-draft-2' },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${activeEncounterId}`]: dBeforeEdit.encounter.versionId },
+        input: { expectedDraftVersion: dBeforeEdit.diagnosis!.draftVersion, entries: [{ catalogItemId: diagB.id, role: 'primary', verificationStatus: 'confirmed' }] },
+      }),
+    })
+    expect(editRes.status).toBe(200)
+
+    expect((await runtime.app.request(
+      `/api/agents/sessions/${sessionB}/approvals/${parkedB.pendingApprovals![0]!.approvalId}`,
+      { method: 'POST', headers: mockHeaders, body: JSON.stringify({ approved: true }) },
+    )).status).toBe(200)
+
+    const doneB = await waitForCondition(runtime, doctorCookie, sessionB, d => d.session.status === 'idle', 10_000)
+    const textB = doneB.messages.filter(m => m.role === 'assistant').flatMap(m => m.blocks)
+      .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text').map(b => b.text).join('\n')
+    expect(textB).toContain('BATCH_GUARD_DONE|isError=true|text=WORKFLOW_CONFLICT')
+
+    // Modified draft must NOT have been silently confirmed
+    const afterB = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${activeCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(afterB.diagnosis?.confirmation).toBeUndefined()
+    expect(afterB.diagnosis?.draft?.entries[0]?.catalogItemId).toBe(diagB.id)
   })
 })

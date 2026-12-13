@@ -48,12 +48,9 @@ export class OutpatientConsultationClueService {
         }
         return { quote: ref.quote, sequence: turn.sequence, speaker: turn.speaker, turnId: turn.turn_id }
       }).sort((left, right) => left.sequence - right.sequence || left.quote.localeCompare(right.quote))
-      const hasPatientStatement = refs.some(ref => ref.speaker === 'patient')
-      const onlyDoctorQuestions = refs.every(ref => ref.speaker === 'doctor'
-        && /[?？]|吗[。！!\s]*$|是否|有没有/.test(turnsById.get(ref.turnId)!.message_text))
-      const speechAct = onlyDoctorQuestions ? 'question' as const : clue.speechAct
-      if (clue.assertion === 'present' && !hasPatientStatement) {
-        throw new WorkflowError('WORKFLOW_CONFLICT', '阳性症状须引用患者实际陈述，医生提问不能作为阳性依据', undefined, 'CONSULTATION_CLUE_QUESTION_NOT_EVIDENCE')
+      if (!refs.some(ref => ref.speaker === 'patient')
+        || (clue.speechAct === 'statement' && refs.at(-1)?.speaker !== 'patient')) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '问诊线索须引用患者实际陈述，陈述的最后一条引用须为患者原话', undefined, 'CONSULTATION_CLUE_QUESTION_NOT_EVIDENCE')
       }
       for (const ref of refs.filter(item => item.speaker === 'patient' && /^(?:是(?:的)?|对(?:的)?|有|没有|没(?:有)?(?:了)?|不(?:是)?|否|嗯)[。！!，,\s]*$/.test(item.quote))) {
         const previous = turns.filter(turn => turn.kind === 'text' && turn.sequence < ref.sequence).at(-1)
@@ -61,7 +58,7 @@ export class OutpatientConsultationClueService {
           throw new WorkflowError('WORKFLOW_CONFLICT', '简短肯否回答须同时引用紧邻的医生提问', undefined, 'CONSULTATION_CLUE_ANSWER_CONTEXT_REQUIRED')
         }
       }
-      const canonical = { ...clue, sourceRefs: refs, speechAct }
+      const canonical = { ...clue, sourceRefs: refs }
       const id = `clue-${createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 32)}`
       return consultationClueSchema.parse({ ...canonical, id, sourceRevision: Math.max(...refs.map(ref => ref.sequence)) })
     })

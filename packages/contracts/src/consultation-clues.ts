@@ -19,7 +19,6 @@ export type ConsultationCluesRecordInput = z.infer<typeof consultationCluesRecor
 export const diseasePackPreloadDismissBodySchema = z.object({
   expectedVersion: z.number().int().nonnegative(),
   sourceRevision: z.number().int().positive(),
-  note: z.string().trim().min(1).max(500).optional(),
 }).strict()
 export type DiseasePackPreloadDismissBody = z.infer<typeof diseasePackPreloadDismissBodySchema>
 

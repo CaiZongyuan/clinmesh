@@ -692,7 +692,7 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = z.object({ input: diseasePackPreloadDismissBodySchema }).strict().parse(await context.req.json())
       return context.json(dsap.dismissOutpatientPreload(
-        await resolveActor(context), context.req.param('caseId'), context.req.param('packId'), body.input, requestIdempotencyKey(context),
+        await resolveActor(context), context.req.param('caseId'), diseasePackSlugSchema.parse(context.req.param('packId')), body.input, requestIdempotencyKey(context),
       ))
     } catch (error) {
       return dsapErrorResponse(context, error)

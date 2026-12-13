@@ -69,7 +69,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 ### 问诊候选专病上下文
 
-伴随轮次通过窄工具 `record_consultation_clues` 提交带原话引用的线索，复用既有当前病例绑定、Command、审计和幂等规则；工具在同一次调用中返回最新候选包的追问、排雷和指南引用，助手本轮即可使用，不另开独立分类模型请求。允许概念从运行态 `preloadConceptCodes` 发现，线索写入与病历草稿保存独立，签后仍可更新待核实线索。正式专病激活、手动覆写与高危确认仍由原操作独占；候选权限与展示合同见[临床决策支持与质控](clinical-decision-support.md#问诊线索驱动的候选专病预加载)，CLI 命令与恢复示例归 `clinmesh-doctor` Skill。
+伴随轮次通过窄工具 `record_consultation_clues` 提交带原话引用的线索，复用既有当前病例绑定、Command、审计和幂等规则；工具在同一次调用中返回最新候选包的追问、排雷和指南引用，助手本轮即可使用，不另开独立分类模型请求。允许概念从运行态 `preloadConceptCodes` 发现，线索工具从最早未处理轮次开始，有新患者回复时覆盖至该回复，单独补提时分批处理。检查后以实际线索或空数组提交进度。补提只进入线索区，病历草稿只使用新轮次，签后仍可更新待核实线索。交互模式省略进度时按最后一条原话计，零线索时明确传入已处理序号。正式专病激活、手动覆写与高危确认仍由原操作独占；候选权限与展示合同见[临床决策支持与质控](clinical-decision-support.md#问诊线索驱动的候选专病预加载)，CLI 命令与恢复示例归 `clinmesh-doctor` Skill。
 
 ## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）
 

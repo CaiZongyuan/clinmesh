@@ -439,20 +439,31 @@ function defaultMockAssistantMessage(
       let latestPatientText = meta.previewText
       let sourceTurnId = `turn-seq-${meta.turnSequenceTo}`
       let sourceTurnSequence = meta.turnSequenceTo
-      const newPatientTurns: Array<{ id: string; sequence: number; text: string }> = []
+      const patientTurnPattern = /(?:^|\n)\[seq=(\d+)\s+id=([^\]]+)\][ \t]+患者\([^)]*\):[ \t]*([\s\S]*?)(?=\n\[seq=|$)/g
+      const parsePatientDialogueTurns = (section: string) => [
+        ...section.matchAll(patientTurnPattern),
+      ].map(match => ({
+        id: match[2] ?? sourceTurnId,
+        sequence: Number(match[1]) || meta.turnSequenceTo,
+        text: match[3]?.trim() ?? '',
+      }))
       const dialogue = body.split('### 本轮新增医患对话\n')[1]?.split('\n### 当前 12 字段病历草稿现状')[0] ?? ''
-      for (const match of dialogue.matchAll(/(?:^|\n)\[seq=(\d+)\s+id=([^\]]+)\][ \t]+患者\([^)]*\):[ \t]*([\s\S]*?)(?=\n\[seq=|$)/g)) {
-        sourceTurnSequence = Number(match[1]) || meta.turnSequenceTo
-        sourceTurnId = match[2] ?? sourceTurnId
-        latestPatientText = match[3]?.trim() || latestPatientText
-        newPatientTurns.push({ id: sourceTurnId, sequence: sourceTurnSequence, text: latestPatientText })
+      const newPatientTurns = parsePatientDialogueTurns(dialogue)
+      const latestParsedTurn = newPatientTurns.at(-1)
+      if (latestParsedTurn !== undefined) {
+        sourceTurnSequence = latestParsedTurn.sequence
+        sourceTurnId = latestParsedTurn.id
+        latestPatientText = latestParsedTurn.text || latestPatientText
       }
 
       // Synthetic responder only: exercise the same real clue tool as a model would,
       // restricted to concepts advertised by the installed pack in this turn.
       const specialtySnapshot = body.split('### 候选专病与确定性临床快照（零模型只读）\n')[1] ?? ''
       const allowedConcepts = specialtySnapshot.match(/^- 可用于预加载的线索概念：([^\n]+)/m)?.[1]?.trim().split('、') ?? []
-      const syntheticClues: ConsultationClueInput[] = newPatientTurns.flatMap(turn => {
+      const clueDialogue = body.split('### 待处理的专病线索轮次\n')[1]?.split('\n### 候选专病与确定性临床快照')[0]
+      const cluePatientTurns = clueDialogue === undefined ? newPatientTurns : parsePatientDialogueTurns(clueDialogue)
+      const shouldRecordClues = allowedConcepts.length > 0 && meta.clueTurnSequenceTo !== null
+      const syntheticClues: ConsultationClueInput[] = cluePatientTurns.flatMap(turn => {
         let subject: ConsultationClueInput['subject'] = 'patient'
         let temporality: ConsultationClueInput['temporality'] = 'current'
         return turn.text.split(/[，,。！？!?；;\n]+/).flatMap(rawClause => {
@@ -489,7 +500,7 @@ function defaultMockAssistantMessage(
         })
       })
       const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
-      if (!isLocked) {
+      if (!isLocked && meta.clueOnly !== true) {
         if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {
           patch.allergyHistory = /没|无|否认/.test(latestPatientText)
             ? `患者自述否认已知药物及食物过敏史（${latestPatientText.slice(0, 60)}）。`
@@ -560,7 +571,7 @@ function defaultMockAssistantMessage(
       if (!hasToolResult) {
         const parts = [
           fauxThinking(`正在根据第 ${meta.roundNumber} 轮新增问诊对话增量更新病历草稿并生成下一步临床建议。`),
-          ...(allowedConcepts.length > 0 ? [fauxToolCall('record_consultation_clues', {
+          ...(shouldRecordClues ? [fauxToolCall('record_consultation_clues', {
             clues: JSON.parse(JSON.stringify(syntheticClues)),
           })] : []),
           ...(Object.keys(patch).length > 0
@@ -571,7 +582,7 @@ function defaultMockAssistantMessage(
                 roundNumber: meta.roundNumber,
               })]
             : []),
-          ...(allowedConcepts.length === 0 ? [fauxToolCall('emit_clinical_suggestions', {
+          ...(!shouldRecordClues ? [fauxToolCall('emit_clinical_suggestions', {
             suggestions: JSON.parse(JSON.stringify(suggestions)),
           })] : []),
         ]
@@ -581,7 +592,7 @@ function defaultMockAssistantMessage(
       const currentTurnMessages = context.messages.slice(context.messages.findLastIndex(message => message.role === 'user') + 1)
       const clueResultMsg = currentTurnMessages.findLast(message => message.role === 'toolResult' && message.toolName === 'record_consultation_clues')
       let preloads: z.infer<typeof diseasePackPreloadSchema>[] = []
-      let clueReadFailed = allowedConcepts.length > 0 && clueResultMsg === undefined
+      let clueReadFailed = shouldRecordClues && clueResultMsg === undefined
       if (clueResultMsg?.role === 'toolResult') {
         try {
           const payload: unknown = JSON.parse(clueResultMsg.content.filter(part => part.type === 'text').map(part => part.text).join('\n'))

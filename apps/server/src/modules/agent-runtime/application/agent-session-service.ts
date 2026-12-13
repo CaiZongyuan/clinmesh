@@ -139,7 +139,6 @@ import {
   buildAmbientDeltaContextPrompt,
   buildBaselineClinicalDocumentFromCase,
   extractSuggestedActionsFromToolOutput,
-  isAmbientEventPromptText,
   parseAmbientEventTriggerMeta,
 } from '../domain/ambient-consultation.ts'
 import {
@@ -419,7 +418,7 @@ function clinicianAssistantSystemPrompt(
     : [
         '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
         '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
-        '2. **多项检验/检查/签署/确诊/处方一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立检查/处方时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，并先自主保存对应草稿（病历用 `macro_clinical_document_patch_draft` 补齐 `chiefComplaint`、`historyOfPresentIllness`、`assessment`、`disposition`、`followUp` 且严禁编造 `physicalExamination`；诊断用 `tool_search` 加载 `encounter_diagnosis_draft_set`，**当检验/检查/影像回报后临床诊断从初诊升级或明确（如从“胸痛/ACS 待查”确诊为“急性非 ST 段抬高型心肌梗死 NSTEMI”）时，须重新调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断编码（如 `I21.401`），严禁复用初诊阶段较宽泛的旧搜索结果**，保存新诊断草稿后在 `batch_confirm_clinical_orders` 中设 `confirmDiagnosis: true` 即可一并重确认；处方前先查 `macro_safety_completion_audit` 核对肾功能 eGFR 与专病安全红线——例如已证实 `eGFR < 30` 时主动拒绝二甲双胍/达格列净并推荐肾功能安全替代药如甘精胰岛素，再用 `encounter_prescription_draft_set` 保存草稿），然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！',
+        '2. **多项检验/检查/签署/确诊/处方一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立检查/处方时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，并先自主保存对应草稿（病历用 `macro_clinical_document_patch_draft` 补齐 `chiefComplaint`、`historyOfPresentIllness`、`assessment`、`disposition`、`followUp` 且严禁编造 `physicalExamination`；诊断用 `tool_search` 加载 `encounter_diagnosis_draft_set`，**当检验/检查/影像回报后临床诊断从初诊升级或明确（如从“胸痛/ACS 待查”确诊为“急性非 ST 段抬高型心肌梗死 NSTEMI”）时，须重新调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断编码（如 `I21.401`），严禁复用初诊阶段较宽泛的旧搜索结果**，保存新诊断草稿后在 `batch_confirm_clinical_orders` 中设 `confirmDiagnosis: true` 即可一并重确认。若本批还要签发处方，保存草稿时须按临床依据将主诊断的 `verificationStatus` 设为 `confirmed`；处方前先查 `macro_safety_completion_audit` 核对肾功能 eGFR 与专病安全红线——例如已证实 `eGFR < 30` 时主动拒绝二甲双胍/达格列净并推荐肾功能安全替代药如甘精胰岛素，再用 `encounter_prescription_draft_set` 保存草稿），然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！',
         '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
         '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；输出可点击下一步推荐动作调 `emit_clinical_suggestions`；不确定流程调 `read_clinical_playbook`。',
         '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
@@ -1520,16 +1519,30 @@ export class AgentSessionService {
                         .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
                         .map(p => p.text)
                         .join('\n')
-                if (isAmbientEventPromptText(lastUserText) && activeInputIds.length === 0) {
+                const trigger = parseAmbientEventTriggerMeta(lastUserText)
+                if (trigger !== null && activeInputIds.length === 0) {
+                  const expectedClueTurnSequenceTo = trigger.meta.clueTurnSequenceTo === undefined
+                    ? trigger.meta.turnSequenceTo
+                    : trigger.meta.clueTurnSequenceTo
+                  const expectedClueOnly = trigger.meta.clueOnly ?? false
+                  const matchedStoredRun = [...(ambientDoc?.activeRuns ?? [])].reverse().find(run =>
+                    run.turnSequenceFrom === trigger.meta.turnSequenceFrom
+                    && run.turnSequenceTo === trigger.meta.turnSequenceTo
+                    && run.clueTurnSequenceTo === expectedClueTurnSequenceTo
+                    && run.clueOnly === expectedClueOnly
+                    && run.roundNumber === trigger.meta.roundNumber,
+                  )
                   ambientTracker.setActiveTurn(
                     api.conversationId,
-                    ambientDoc?.activeRuns[ambientDoc.activeRuns.length - 1] ?? {
+                    matchedStoredRun ?? {
                       submissionId: 0,
                       caseId: meta.caseId ?? '',
                       encounterId: meta.encounterId ?? '',
-                      turnSequenceFrom: 1,
-                      turnSequenceTo: Math.max(1, ambientDoc?.pendingTurnSequence ?? ambientDoc?.lastProcessedTurnSequence ?? 1),
-                      roundNumber: 1,
+                      turnSequenceFrom: trigger.meta.turnSequenceFrom,
+                      turnSequenceTo: trigger.meta.turnSequenceTo,
+                      clueTurnSequenceTo: expectedClueTurnSequenceTo,
+                      clueOnly: expectedClueOnly,
+                      roundNumber: trigger.meta.roundNumber,
                       latestPatientTurnId: 'turn-latest',
                       humanEditedFields: [],
                       recordLockedAfterSign: ambientDoc?.recordLockedAfterSign ?? false,
@@ -2615,17 +2628,23 @@ export class AgentSessionService {
       input.caseId,
       (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
     )
-    // EMR completion does not imply successful clue extraction. Include every source
-    // still missing from the encounter projection, even if a prior model turn ended.
-    const effectiveWatermark = specialtyContext.preloadConceptCodes.length > 0 && specialtyContext.preloadSourceRevision !== null
-      ? Math.min(completedOrPendingWatermark, specialtyContext.preloadSourceRevision)
-      : completedOrPendingWatermark
-    const allTextTurns = (rawCase.consultation?.turns ?? []).filter(turn => turn.kind === 'text')
-    const newTurns = allTextTurns.filter(
-      turn => turn.sequence > effectiveWatermark && turn.sequence <= input.latestTurnSequence,
+    const textTurns = (rawCase.consultation?.turns ?? []).filter(
+      turn => turn.kind === 'text' && turn.sequence <= input.latestTurnSequence,
     )
-    const latestNewPatientTurn = [...newTurns].reverse().find(turn => turn.speaker === 'patient')
-    if (latestNewPatientTurn === undefined) {
+    const latestPatientTurn = textTurns.findLast(turn => turn.speaker === 'patient')
+    const newTurns = textTurns.filter(turn => turn.sequence > completedOrPendingWatermark
+      && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
+    const clueWatermark = specialtyContext.preloadSourceRevision
+    const unprocessedClueTurns = specialtyContext.preloadConceptCodes.length > 0 && clueWatermark !== null
+      ? textTurns.filter(turn => turn.sequence > clueWatermark && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
+      : []
+    // A new patient reply may be the last submitted event. Only cap retries that the caller can explicitly repeat.
+    const clueTurns = newTurns.length === 0 ? unprocessedClueTurns.slice(0, 24) : unprocessedClueTurns
+    const firstClueTurn = clueTurns[0]
+    const clueContextTurn = firstClueTurn?.speaker === 'patient'
+      ? textTurns.findLast(turn => turn.sequence < firstClueTurn.sequence)
+      : undefined
+    if (latestPatientTurn === undefined || (newTurns.length === 0 && clueTurns.length === 0)) {
       return {
         outcome: 'skipped_up_to_date',
         lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
@@ -2635,18 +2654,21 @@ export class AgentSessionService {
 
     const roundNumber = Math.max(
       1,
-      allTextTurns.filter(turn => turn.speaker === 'patient' && turn.sequence <= latestNewPatientTurn.sequence).length,
+      textTurns.filter(turn => turn.speaker === 'patient').length,
     )
     const recordLockedAfterSign = (rawCase.clinicalDocument?.signed?.length ?? 0) > 0
     const currentDocument = buildBaselineClinicalDocumentFromCase(rawCase)
     const specialtySummaryLines = specialtyContext.lines
     const patientName = rawCase.patient?.name ?? meta.patientName ?? '患者'
     const humanEditedFields = input.humanEditedFields ?? []
-    const { prompt } = buildAmbientDeltaContextPrompt({
+    const { meta: triggerMeta, prompt } = buildAmbientDeltaContextPrompt({
       caseId: input.caseId,
       encounterId: rawCase.encounter?.id ?? input.encounterId,
       patientName,
+      latestPatientTurn,
       newTurns,
+      clueTurns,
+      clueContextTurn,
       roundNumber,
       currentDocument,
       recordLockedAfterSign,
@@ -2691,65 +2713,68 @@ export class AgentSessionService {
           }, BACKGROUND_CONTEXT)
         }
 
-        await conversation.commit(async (tx) => {
+        // Atomically admit the ambient input together with its activeRuns metadata so
+        // GenerationTask -> beforeRequest never observes an admitted submission before activeRuns commits.
+        const { submissionId, turnMeta } = await conversation.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
           if (doc.actorId !== actor.actorId) {
             throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向属于其他账号的助手会话发送伴随事件。', 403)
           }
+          const admittedSubmissionId = await conversation.admit(tx, {
+            type: 'input',
+            content: prompt,
+            whenBusy: 'followUp',
+          })
           if (doc.title === '新临床助手对话' || doc.title === '新对话') {
             doc.title = `${patientName} · 门诊伴随记录`
           }
           doc.updatedAt = new Date().toISOString()
-        }, BACKGROUND_CONTEXT)
 
-        const submission = await conversation.submit({
-          type: 'input',
-          content: prompt,
-          whenBusy: 'followUp',
-        }, BACKGROUND_CONTEXT)
-
-        const turnMeta: StoredAmbientTurnMeta = {
-          submissionId: submission.id,
-          caseId: input.caseId,
-          encounterId: rawCase.encounter?.id ?? input.encounterId,
-          turnSequenceFrom: newTurns[0]!.sequence,
-          turnSequenceTo: latestNewPatientTurn.sequence,
-          roundNumber,
-          latestPatientTurnId: latestNewPatientTurn.id,
-          humanEditedFields: [...humanEditedFields],
-          recordLockedAfterSign,
-        }
-        await conversation.commit(async (tx) => {
-          const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
-          doc.pendingTurnSequence = Math.max(doc.pendingTurnSequence ?? 0, turnMeta.turnSequenceTo)
-          doc.recordLockedAfterSign = recordLockedAfterSign
-          doc.activeRuns = [
-            ...doc.activeRuns.filter(r => r.submissionId !== submission.id).slice(-7),
-            turnMeta,
+          const nextTurnMeta: StoredAmbientTurnMeta = {
+            submissionId: admittedSubmissionId,
+            caseId: input.caseId,
+            encounterId: rawCase.encounter?.id ?? input.encounterId,
+            turnSequenceFrom: triggerMeta.turnSequenceFrom,
+            turnSequenceTo: triggerMeta.turnSequenceTo,
+            clueTurnSequenceTo: clueTurns.at(-1)?.sequence ?? null,
+            clueOnly: newTurns.length === 0,
+            roundNumber,
+            latestPatientTurnId: latestPatientTurn.id,
+            humanEditedFields: [...humanEditedFields],
+            recordLockedAfterSign,
+          }
+          const ambientDoc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+          ambientDoc.pendingTurnSequence = Math.max(ambientDoc.pendingTurnSequence ?? 0, nextTurnMeta.turnSequenceTo)
+          ambientDoc.recordLockedAfterSign = recordLockedAfterSign
+          ambientDoc.activeRuns = [
+            ...ambientDoc.activeRuns.filter(r => r.submissionId !== admittedSubmissionId).slice(-7),
+            nextTurnMeta,
           ]
+          return { submissionId: admittedSubmissionId, turnMeta: nextTurnMeta }
         }, BACKGROUND_CONTEXT)
+        const submission = await this.#harness.submission(submissionId, BACKGROUND_CONTEXT)
         if (!isBusy) {
           this.#ambientTracker.setActiveTurn(conversation.id, turnMeta)
         }
 
-        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
-        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+        this.#providers.associateSubmission(providerSessionId, bindingToken, submissionId)
+        this.#queuedBindingBySubmission.set(submissionId, { providerSessionId, bindingToken })
 
         const clearActiveTrackerIfMatching = () => {
           const currentActive = this.#ambientTracker.getActiveMeta(conversation.id)
-          if (currentActive?.submissionId === submission.id || currentActive?.submissionId === 0) {
+          if (currentActive?.submissionId === submissionId || currentActive?.submissionId === 0) {
             this.#ambientTracker.setActiveTurn(conversation.id, null)
           }
         }
 
-        void submission.wait(BACKGROUND_CONTEXT)
+        void (submission ? submission.wait(BACKGROUND_CONTEXT) : Promise.resolve())
           .then(
             async () => {
               clearActiveTrackerIfMatching()
               await conversation.commit(async (tx) => {
                 const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
                 doc.lastProcessedTurnSequence = Math.max(doc.lastProcessedTurnSequence, turnMeta.turnSequenceTo)
-                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submission.id)
+                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submissionId)
                 doc.pendingTurnSequence = doc.activeRuns.length > 0
                   ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
                   : null
@@ -2760,7 +2785,7 @@ export class AgentSessionService {
               clearActiveTrackerIfMatching()
               await conversation.commit(async (tx) => {
                 const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
-                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submission.id)
+                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submissionId)
                 doc.pendingTurnSequence = doc.activeRuns.length > 0
                   ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
                   : null
@@ -2768,7 +2793,7 @@ export class AgentSessionService {
             },
           )
           .finally(async () => {
-            this.#queuedBindingBySubmission.delete(submission.id)
+            this.#queuedBindingBySubmission.delete(submissionId)
             this.#providers.releaseTurn(providerSessionId, bindingToken)
             clearActiveTrackerIfMatching()
             const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)

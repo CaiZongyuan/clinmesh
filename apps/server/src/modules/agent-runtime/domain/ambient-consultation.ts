@@ -45,11 +45,14 @@ export const AMBIENT_FORBIDDEN_TOOL_NAMES: ReadonlySet<string> = new Set([
  * - `encounter.clinical-document.draft.set`: forces all ambient EMR updates through
  *   `macro_clinical_document_patch_draft` (human-edit protection, W3 B5 physical-exam block,
  *   post-sign lock, and field provenance).
+ * - `doctor.case.disease-pack-preloads.dismiss`: prevents autonomous background turns from
+ *   irreversibly suppressing candidate disease packs without explicit clinician review.
  */
 export const AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS: ReadonlySet<string> = new Set([
   'encounter.consultation.ask',
   'encounter.consultation.reply.retry',
   'encounter.clinical-document.draft.set',
+  'doctor.case.disease-pack-preloads.dismiss',
 ])
 
 export function isAmbientForbiddenTool(toolName: string): boolean {
@@ -314,16 +317,21 @@ export function applyAmbientClinicalDocumentPatch(input: {
   }
 }
 
+interface AmbientTextTurn {
+  readonly id: string
+  readonly sequence: number
+  readonly speaker: string
+  readonly messageText: string
+}
+
 export interface AmbientDeltaContextInput {
   readonly caseId: string
   readonly encounterId: string
   readonly patientName: string
-  readonly newTurns: ReadonlyArray<{
-    readonly id: string
-    readonly sequence: number
-    readonly speaker: string
-    readonly messageText: string
-  }>
+  readonly latestPatientTurn: AmbientTextTurn
+  readonly newTurns: readonly AmbientTextTurn[]
+  readonly clueTurns: readonly AmbientTextTurn[]
+  readonly clueContextTurn: AmbientTextTurn | undefined
   readonly roundNumber: number
   readonly currentDocument: AmbientClinicalDocumentSnapshot
   readonly recordLockedAfterSign: boolean
@@ -336,16 +344,16 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
   meta: AmbientTriggerMeta
   prompt: string
 } {
-  const firstSeq = input.newTurns[0]?.sequence ?? 1
-  const lastSeq = input.newTurns[input.newTurns.length - 1]?.sequence ?? firstSeq
-  const latestPatientTurn = [...input.newTurns].reverse().find(t => t.speaker === 'patient')
-  const previewSource = latestPatientTurn?.messageText ?? input.newTurns[input.newTurns.length - 1]?.messageText ?? '已更新问诊轮次'
-  const previewText = previewSource.trim().replace(/\s+/g, ' ').slice(0, 120)
+  const clueOnly = input.newTurns.length === 0
+  const firstTurn = input.newTurns[0] ?? input.clueTurns[0] ?? input.latestPatientTurn
+  const previewText = (clueOnly ? '补提候选专病线索' : input.latestPatientTurn.messageText).trim().replace(/\s+/g, ' ').slice(0, 120)
 
   const meta: AmbientTriggerMeta = {
     kind: 'ambient-consultation',
-    turnSequenceFrom: firstSeq,
-    turnSequenceTo: lastSeq,
+    clueOnly,
+    clueTurnSequenceTo: input.clueTurns.at(-1)?.sequence ?? null,
+    turnSequenceFrom: firstTurn.sequence,
+    turnSequenceTo: input.latestPatientTurn.sequence,
     roundNumber: input.roundNumber,
     previewText,
   }
@@ -364,11 +372,13 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
     docLines.push(`- ${AMBIENT_FIELD_LABELS_ZH[field]}(${field}): ${status}`)
   }
 
-  const turnLines = input.newTurns.map(turn => (
+  const formatTurn = (turn: AmbientTextTurn) => (
     `[seq=${turn.sequence} id=${turn.id}] ${turn.speaker === 'doctor' ? '医生' : `患者(${input.patientName})`}: ${turn.messageText}`
-  ))
+  )
 
-  const instructions = input.recordLockedAfterSign
+  const instructions = clueOnly
+    ? ['【伴随线索补提】本轮没有未处理的病历轮次，禁止修改病历草稿。可根据补提结果提供必要的临床提醒。']
+    : input.recordLockedAfterSign
     ? [
         '【伴随模式 · 首版病历已签署】',
         '1. 首版病历已正式电子签名，**禁止修改病历草稿**，请仅结合最新问诊轮次与确定性专病/评分信息给出精炼临床提醒。',
@@ -382,10 +392,12 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
         '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`batch_confirm_clinical_orders`、`macro_consultation_ask` 或强制切换工作区页签**。',
       ]
 
-  instructions.unshift(
-    '【候选专病预加载】本轮若提供可用于预加载的线索概念，先调用 `record_consultation_clues`：逐一处理下方全部新增公开患者轮次，不能仅处理最后一句；提取相应概念并携带 sourceRefs 的 turnId 和逐字 quote，区分患者本人/亲属、当前/既往/已缓解及肯定/否认/不确定；医生提问标记 speechAct="question"，未问到不当作否认。允许 clues=[] 记录零线索水印；症状已缓解保留本次曾有症状的时态，不能当作从未发生。',
-    '线索工具直接返回本轮候选包辅助内容，请据此提供追问、指南核对及排雷建议；候选只代表待核实线索，不代表确诊，也不能用于填补评分输入或解锁治疗任务。即使病历已签署或本轮草稿写入失败，仍可更新线索。',
-  )
+  if (input.clueTurns.length > 0) {
+    instructions.unshift(
+      '【候选专病预加载】先读取下方「待处理的专病线索轮次」，逐一检查其中的患者轮次。提取概念时引用患者原话，携带 sourceRefs 的 turnId 和逐字 quote。医生提问只作为随后患者简短回答的上下文。区分患者本人/亲属、当前/既往/已缓解及肯定/否认/不确定。',
+      '检查完这段轮次后立即调用 `record_consultation_clues`。没有相关线索时提交 clues=[]，记录已经检查到的位置。工具返回本轮待核实的候选包，可用于追问、指南核对和排雷。病历更新只使用「本轮新增医患对话」。',
+    )
+  }
 
   const body = [
     ...instructions,
@@ -394,10 +406,16 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
     ...(protectedLabels.length > 0 ? [`医生手改受保护字段（绝不覆写）：${protectedLabels.join('、')}`] : []),
     '',
     '### 本轮新增医患对话',
-    ...turnLines,
+    ...input.newTurns.map(formatTurn),
     '',
     '### 当前 12 字段病历草稿现状',
     ...docLines,
+    ...(input.clueTurns.length === 0 ? [] : [
+      '',
+      '### 待处理的专病线索轮次',
+      ...(input.clueContextTurn?.speaker === 'doctor' ? [formatTurn(input.clueContextTurn)] : []),
+      ...input.clueTurns.map(formatTurn),
+    ]),
     ...(input.specialtySummaryLines.length > 0 ? ['', '### 候选专病与确定性临床快照（零模型只读）', ...input.specialtySummaryLines] : []),
   ].join('\n')
 
