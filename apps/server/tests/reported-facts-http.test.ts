@@ -4,10 +4,10 @@ import { z } from 'zod'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import { agentOutputScoreResultSchema } from '@clinmesh/contracts/agent-output-scorer'
-import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { adoptClinicalChangesetResponseSchema, dismissClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema, registrationResponseSchema, triageResponseSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
-import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
+import { AuditQuery, DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { ambientSessionSchema } from '@clinmesh/contracts/voice'
 import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
@@ -69,17 +69,17 @@ async function setup(performanceObserver?: SqlitePerformanceProbe) {
     method: 'POST', headers: { ...Object.fromEntries(new Headers(requestHeaders)), 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }),
   })
   let proposalToken: string | undefined
-  const proposeEntries = async (entries: unknown[], expectedRev = 0) => {
-    if (proposalToken === undefined) {
+  const proposeEntries = async (entries: unknown[], expectedRev = 0, newClient = false, groupKind = 'clinical-note') => {
+    if (proposalToken === undefined || newClient) {
       const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
       const adminHeaders = new Headers(commandHeaders(admin))
-      const client = await runtime.identity.createAgentClient(adminHeaders, { name: '合成事实提案测试' }, randomUUID())
+      const client = await runtime.identity.createAgentClient(adminHeaders, { name: `合成事实提案测试-${randomUUID()}` }, randomUUID())
       const grant = await runtime.identity.createAgentGrant(adminHeaders, { agentClientId: client.agentClientId,
         operationIds: ['clinical-changeset.propose'], practitionerRoleId: context.practitionerRoleId!, purpose: 'assist', ttlSeconds: 3600 }, randomUUID())
       proposalToken = grant.token
     }
     return post('propose', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev,
-      turnId: randomUUID(), proposals: [{ groupKind: 'clinical-note', entries }] },
+      turnId: randomUUID(), proposals: [{ groupKind, entries }] },
     { authorization: `Bearer ${proposalToken}`, 'content-type': 'application/json' })
   }
   const propose = async (references: unknown[], expectedRev = 0) => {
@@ -133,6 +133,144 @@ it('同一助手连续提议不同查体原句，逐条采纳只核验选中的�
   expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine)).toHaveLength(2)
 })
 
+it('同字段两位提出者直接编辑只采纳选中建议，剩余建议仍可采纳', async () => {
+  const { visit, proposeEntries, post, context } = await setup()
+  const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+  const entry = { fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '合成病史' }
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([{ ...entry, draftId: 'first' }])).json()).data.changeset
+  const collision = await proposeEntries([{ ...entry, draftId: 'first' }], first.rev, true)
+  expect(collision.status).toBe(409)
+  expect(await collision.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT', message: expect.stringContaining('更换编号') } })
+  const second = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([{ ...entry, draftId: 'second' }], first.rev)).json()).data.changeset
+  const { groupId, agentDrafts } = second.groups[0]!
+  expect(new Set(agentDrafts.map(draft => draft.proposedByActorId)).size).toBe(2)
+  const edit = (targetGroup: string, fieldPath: string) => post('edit', { ...subject, expectedRev: second.rev,
+    edits: [{ groupKind: 'clinical-note', groupId: targetGroup, operations: [{ kind: 'set', fieldPath, value: '核对后病史', adoptedFromDraftId: 'second' }] }] })
+  expect((await edit(groupId, 'clinicalNote.familyHistory')).status).toBe(409)
+  expect((await edit('wrong-group', entry.fieldPath)).status).toBe(409)
+  const result = editClinicalChangesetResponseSchema.parse(await (await edit(groupId, entry.fieldPath)).json()).data
+  expect(result.adoptedEntries).toMatchObject([{ groupId, draftId: 'second', proposedByActorId: agentDrafts[1]!.proposedByActorId, adoptedByActorId: context.actorId }])
+  expect(result.changeset.groups[0]!.agentDrafts).toMatchObject([{ draftId: 'first' }])
+  const manual = editClinicalChangesetResponseSchema.parse(await (await post('edit', { ...subject, expectedRev: result.changeset.rev,
+    edits: [{ groupKind: 'clinical-note', groupId, operations: [{ kind: 'set', fieldPath: entry.fieldPath, value: '医生独立补充' }] }] })).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]!.agentDrafts).toEqual([agentDrafts[0]])
+  const remaining = await post('adopt', { ...subject, expectedRev: manual.changeset.rev, scope: 'entry', groupId, draftId: 'first' })
+  expect(adoptClinicalChangesetResponseSchema.parse(await remaining.json()).data.adoptedEntries).toMatchObject([{ draftId: 'first' }])
+})
+
+it('诊断建议的路径与行号冲突时拒绝提议和旧稿采纳，保留两行、草稿及采纳审计', async () => {
+  const { runtime, headers, visit, context, proposeEntries, post } = await setup()
+  const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+  const groupKind = 'diagnosis-set'
+  const items = [
+    { rowId: 'A', catalogItemId: 'diagnosis-fever', role: 'primary', note: '甲' },
+    { rowId: 'B', catalogItemId: 'diagnosis-cough', role: 'secondary', note: '乙' },
+  ]
+  const saved = await post('edit', { ...subject, expectedRev: 0, edits: [{ groupKind,
+    operations: items.map(({ rowId, ...value }) => ({ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId, value })) }] })
+  const initial = editClinicalChangesetResponseSchema.parse(await saved.json()).data.changeset
+  const entry = { draftId: 'note', fieldPath: 'diagnosis.items[A].note', operation: 'set', value: '新备注' }
+  for (const mismatch of [
+    { ...entry, rowId: 'B' },
+    { operation: 'list-add', fieldPath: 'diagnosis.items', rowId: 'B', value: items[0] },
+    { operation: 'list-remove', fieldPath: 'diagnosis.items[A]', rowId: 'B' },
+    { operation: 'set', fieldPath: 'diagnosis.items', rowId: 'B', value: items },
+  ]) {
+    const invalid = await proposeEntries([mismatch], initial.rev, false, groupKind)
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ error: { code: 'CHANGESET_INVALID_FIELD_PATH' } })
+  }
+  const valid = await proposeEntries([entry], initial.rev, false, groupKind)
+  const proposed = proposeClinicalChangesetResponseSchema.parse(await valid.json()).data.changeset
+  const { groupId, agentDrafts } = proposed.groups[0]!
+  const legacy = [{ ...agentDrafts[0]!, rowId: 'B' }]
+  runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+    .run(JSON.stringify(legacy), groupId)
+  const target = { ...subject, expectedRev: proposed.rev, groupId, draftId: entry.draftId }
+  const direct = await post('edit', { ...subject, expectedRev: proposed.rev, edits: [{ groupKind, groupId,
+    operations: [{ kind: 'set', fieldPath: entry.fieldPath, value: '修改', adoptedFromDraftId: entry.draftId }] }] })
+  expect(direct.status).toBe(409)
+  for (const scope of [{ scope: 'row', rowId: 'B' }, { scope: 'entry' }, { scope: 'field', fieldPath: entry.fieldPath }]) {
+    const rejected = await post('adopt', { ...target, ...scope })
+    expect(rejected.status).toBe(409)
+    expect(await rejected.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+  }
+  const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers })
+  expect(readClinicalChangesetResponseSchema.parse(await read.json()).changeset).toMatchObject({
+    rev: proposed.rev, groups: [{ groupId, payload: { items }, agentDrafts: legacy }],
+  })
+  expect(new AuditQuery(runtime.database).list(context).filter(event => event.operation === 'clinical-changeset.draft-adopted')).toEqual([])
+  expect((await post('dismiss', { ...subject, expectedRev: proposed.rev, groupId, mode: 'entries', draftIds: ['note'] })).status).toBe(200)
+})
+
+it('直接修改整行不得采纳内容行号与目标行冲突的旧建议', async () => {
+  const { runtime, visit, proposeEntries, post } = await setup()
+  const groupKind = 'diagnosis-set'
+  const fieldPath = 'diagnosis.items'
+  const value = { rowId: 'A', catalogItemId: 'diagnosis-fever', role: 'primary' }
+  const response = await proposeEntries([{ draftId: 'add', operation: 'list-add', fieldPath, value }], 0, false, groupKind)
+  const proposed = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  const { groupId, agentDrafts } = proposed.groups[0]!
+  const wholeList = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: proposed.rev,
+    edits: [{ groupId, groupKind, operations: [{ kind: 'set', fieldPath, value: [value], adoptedFromDraftId: 'add' }] }] })
+  expect(wholeList.status).toBe(409)
+  runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+    .run(JSON.stringify([{ ...agentDrafts[0]!, rowId: 'B' }]), groupId)
+  const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: proposed.rev,
+    edits: [{ groupId, groupKind, operations: [{ kind: 'upsert-row', fieldPath, rowId: 'B',
+      value: { ...value, rowId: 'B' }, adoptedFromDraftId: 'add' }] }] })
+  expect(edited.status).toBe(409)
+  expect(await edited.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT' } })
+})
+
+it('同组同号旧草稿拒绝原编号，重读后可按稳定编号逐条采纳和丢弃', async () => {
+  const { runtime, headers, visit, proposeEntries, post } = await setup()
+  const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+  const entry = { fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '合成病史' }
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([{ ...entry, draftId: 'legacy' }])).json()).data.changeset
+  const second = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([{ ...entry, draftId: 'second' }], first.rev, true)).json()).data.changeset
+  const { groupId, agentDrafts } = second.groups[0]!
+  runtime.database.driver.prepare('UPDATE clinical_changeset_group SET agent_draft_json = ? WHERE group_id = ?')
+    .run(JSON.stringify(agentDrafts.map(draft => ({ ...draft, draftId: 'legacy' }))), groupId)
+  const target = { ...subject, expectedRev: second.rev, groupId }
+  const conflict = await post('dismiss', { ...target, mode: 'entries', draftIds: ['legacy'] })
+  expect(conflict.status).toBe(409)
+  expect(await conflict.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT', message: expect.stringContaining('新编号') } })
+  const read = async () => readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+    `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers })).json()).changeset!.groups[0]!.agentDrafts
+  const recovered = await read()
+  expect(await read()).toEqual(recovered)
+  expect(new Set(['legacy', ...recovered.map(draft => draft.draftId)]).size).toBe(3)
+  const adopted = adoptClinicalChangesetResponseSchema.parse(await (await post('adopt', { ...target, scope: 'entry', draftId: recovered[1]!.draftId })).json()).data
+  expect(adopted.adoptedEntries).toMatchObject([{ proposedByActorId: agentDrafts[1]!.proposedByActorId, draftId: recovered[1]!.draftId }])
+  expect(await read()).toEqual([recovered[0]])
+  const discarded = await post('dismiss', { ...target, expectedRev: adopted.changeset.rev, mode: 'entries', draftIds: [recovered[0]!.draftId] })
+  expect(discarded.status).toBe(200)
+  expect(await read()).toEqual([])
+})
+
+it('医生先保存自己的补充再编辑指定建议，原键重放不能跨 Epoch 使用', async () => {
+  const { runtime, visit, context, post, proposeEntries } = await setup()
+  const subject = { subjectKind: 'outpatient' as const, subjectId: visit.caseId }
+  const fieldPath = 'clinicalNote.presentIllness'
+  const manual = (expectedRev: number) => post('edit', { ...subject, expectedRev, edits: [{ groupKind: 'clinical-note',
+    operations: [{ kind: 'set', fieldPath, value: '医生补充' }] }] })
+  const initial = editClinicalChangesetResponseSchema.parse(await (await manual(0)).json()).data.changeset
+  const proposed = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([
+    { draftId: 'suggestion', fieldPath, operation: 'set', value: '助手建议' },
+  ], initial.rev)).json()).data.changeset
+  const saved = editClinicalChangesetResponseSchema.parse(await (await manual(proposed.rev)).json()).data
+  expect(saved.adoptedEntries).toEqual([])
+  const service = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  const request = { context, idempotencyKey: randomUUID(), body: { ...subject, expectedRev: saved.changeset.rev,
+    scope: 'entry' as const, groupId: proposed.groups[0]!.groupId, draftId: 'suggestion', fieldPath } }
+  const result = service.adopt(request)
+  expect(result.data.adoptedEntries).toMatchObject([{ draftId: 'suggestion', adoptedByActorId: context.actorId }])
+  expect(service.adopt(request)).toEqual(result)
+  expect(() => service.adopt({ ...request, context: { ...context, epoch: 'epoch-other' } })).toThrow()
+})
+
 it('跨组同号草稿拒绝歧义采纳，指定诊断组不采信查体', async () => {
   const { subject, exam, facts, proposeEntries, post, agentToken } = await ambientFixture()
   const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
@@ -144,8 +282,37 @@ it('跨组同号草稿拒绝歧义采纳，指定诊断组不采信查体', asyn
   const adopt = { ...subject, expectedRev: proposal.rev, scope: 'entry', draftId: exam.draftId }
   expect((await post('adopt', adopt)).status).toBe(409)
   const groupId = proposal.groups.find(group => group.groupKind === 'diagnosis-set')!.groupId
+  const upsert = (rowId: string, targetGroup?: string) => post('edit', { ...subject, expectedRev: proposal.rev,
+    edits: [{ groupKind: 'diagnosis-set', groupId: targetGroup, operations: [{ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId,
+      value: { catalogItemId: 'diagnosis-fever', role: 'primary' }, adoptedFromDraftId: exam.draftId }] }] })
+  expect((await upsert('dx-2', groupId)).status).toBe(409)
+  expect((await upsert('dx-1')).status).toBe(409)
+  expect((await post('adopt', { ...adopt, groupId, scope: 'row', rowId: 'dx-1', draftId: 'missing' })).status).toBe(404)
+  expect((await post('adopt', { ...adopt, groupId, rowId: 'dx-2' })).status).toBe(404)
   const result = adoptClinicalChangesetResponseSchema.parse(await (await post('adopt', { ...adopt, groupId })).json()).data
   expect(result.adoptedEntries).toMatchObject([{ groupId, draftId: exam.draftId }])
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: false }])
+})
+
+it('跨组同号逐条丢弃拒绝歧义，分组重试只移除选中条目且并发写入不能覆盖', async () => {
+  const { subject, exam, facts, proposeEntries, post, agentToken } = await ambientFixture()
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  const response = await post('propose', { ...subject, expectedRev: first.rev, turnId: randomUUID(), proposals: [{
+    groupKind: 'diagnosis-set', entries: [{ draftId: exam.draftId, fieldPath: 'diagnosis.items', operation: 'list-add',
+      value: { rowId: 'dx-1', catalogItemId: 'diagnosis-fever', role: 'primary' } }],
+  }] }, { authorization: `Bearer ${agentToken()}`, 'content-type': 'application/json' })
+  const proposal = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  const dismiss = { ...subject, expectedRev: proposal.rev, mode: 'entries', draftIds: [exam.draftId] }
+  const conflict = await post('dismiss', dismiss)
+  expect(conflict.status).toBe(409)
+  expect(await conflict.json()).toMatchObject({ error: { code: 'CHANGESET_REV_CONFLICT', message: expect.stringContaining('groupId') } })
+  const groupId = proposal.groups.find(group => group.groupKind === 'diagnosis-set')!.groupId
+  expect((await post('dismiss', { ...dismiss, groupId, draftIds: [exam.draftId, 'missing'] })).status).toBe(404)
+  const results = await Promise.all([post('dismiss', { ...dismiss, groupId }), post('dismiss', { ...dismiss, groupId })])
+  expect(results.map(result => result.status).sort()).toEqual([200, 409])
+  const result = dismissClinicalChangesetResponseSchema.parse(await results.find(item => item.ok)!.json()).data
+  expect(result.dismissedDraftIds).toEqual([exam.draftId])
+  expect(result.changeset.groups.flatMap(group => group.agentDrafts)).toMatchObject([{ draftId: exam.draftId, fieldPath: exam.fieldPath }])
   expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: false }])
 })
 
@@ -361,7 +528,7 @@ it('直接修改草稿同步采信，丢弃不采信；漂移引用即使确认�
   const other = register('clinmesh-followup-reply')
   const latest = await propose([{ factId: other.reportedFactId, sourceReference: other.sourceReference, sourceVersion: '1' }], unchanged.rev + 1)
   const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: latest.rev,
-    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史' }] }] })
+    edits: [{ groupKind: 'clinical-note', groupId: latest.groups[0]!.groupId, operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
   expect(edited.status).toBe(200)
   expect(editClinicalChangesetResponseSchema.parse(await edited.json()).data.adoptedEntries[0]?.mode).toBe('direct-edit')
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(true)

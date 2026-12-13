@@ -25,6 +25,7 @@ import {
   type EnabledChangesetGroupKind,
   type EnabledChangesetSubjectKind,
   type ParsedChangesetFieldPath,
+  type ProposeDraftEntryInput,
   type PhysicalExamMeasurementCode,
   type PhysicalExamMeasurementItem,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -365,6 +366,27 @@ export function carryForwardDrafts(
   })
 }
 
+export function resolveDraftRowId(
+  path: ParsedChangesetFieldPath,
+  entry: ProposeDraftEntryInput | Pick<ChangesetAgentDraftEntry, 'kind' | 'rowId' | 'value'>,
+): string | undefined {
+  const operation = 'operation' in entry ? entry.operation : entry.kind
+  const pathRowId = path.kind === 'list-row' || path.kind === 'list-row-field' ? path.rowId : undefined
+  const valueRowId = (operation === 'list-add' || path.kind === 'list-row')
+    && typeof entry.value === 'object' && entry.value !== null && 'rowId' in entry.value
+    && typeof entry.value.rowId === 'string' && entry.value.rowId.length > 0 ? entry.value.rowId : undefined
+  const rowId = pathRowId ?? entry.rowId ?? valueRowId
+  const targetsRow = pathRowId !== undefined || (path.kind === 'list' && (operation === 'list-add' || operation === 'list-remove'))
+  if ((rowId !== undefined && !targetsRow) || (entry.rowId !== undefined && entry.rowId !== rowId)
+    || (valueRowId !== undefined && valueRowId !== rowId)) {
+    if ('operation' in entry) {
+      throw new ClinicalProposalError('CHANGESET_INVALID_FIELD_PATH', '字段路径与行编号不一致，请核对 rowId', 400)
+    }
+    throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '旧草稿的字段路径与行编号不一致，请逐条丢弃后重新提议', 409)
+  }
+  return rowId
+}
+
 export function applyAgentDraftEntryToPayload(
   payload: Record<string, unknown>,
   groupKind: EnabledChangesetGroupKind,
@@ -385,6 +407,7 @@ export function applyAgentDraftEntryToPayload(
       400,
     )
   }
+  const rowId = resolveDraftRowId(parsedPath, entry)
   if (entry.committedRow !== undefined) {
     if (entry.kind === 'list-remove') {
       throw new ClinicalProposalError(
@@ -410,9 +433,6 @@ export function applyAgentDraftEntryToPayload(
       )
     }
     const rowValue = entry.value as Record<string, unknown>
-    const rowId = entry.rowId
-      ?? (parsedPath.kind === 'list-row' ? parsedPath.rowId : undefined)
-      ?? (typeof rowValue.rowId === 'string' ? rowValue.rowId : undefined)
     if (rowId === undefined || rowId.length === 0) {
       throw new ClinicalProposalError(
         CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
@@ -430,7 +450,6 @@ export function applyAgentDraftEntryToPayload(
     }
   }
   if (entry.kind === 'list-remove') {
-    const rowId = entry.rowId ?? (parsedPath.kind === 'list-row' ? parsedPath.rowId : undefined)
     if (rowId === undefined || rowId.length === 0) {
       throw new ClinicalProposalError(
         CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,

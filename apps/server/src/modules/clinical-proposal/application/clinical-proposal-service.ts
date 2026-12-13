@@ -45,6 +45,7 @@ import {
   type AdoptClinicalChangesetResponse,
   type AdoptedDraftAuditEntry,
   type ChangesetAgentDraftEntry,
+  type ParsedChangesetFieldPath,
   type ChangesetSignGroupError,
   type ChangesetSignGroupOutcome,
   type ChangesetSignPreviewGroupResult,
@@ -159,6 +160,7 @@ import {
   mapGroupKindToCompletionTarget,
   mapGroupToExternalWriteKind,
   resolveChangesetAttentionReason,
+  resolveDraftRowId,
   resolveGroupExecutionBinding,
   resolveGroupExecutionMetadata,
   sortGroupsForExecution,
@@ -243,6 +245,32 @@ interface ResolvedSubject {
   readonly subjectKind: EnabledChangesetSubjectKind
   readonly subjectId: string
   readonly patientId: string
+}
+
+function addressableDrafts(group: ClinicalChangesetGroupRow, requested?: ReadonlySet<string>) {
+  const drafts = parseAgentDraftsJson(group.agent_draft_json)
+  const used = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const { draftId } of drafts) {
+    if (used.has(draftId)) {
+      if (requested?.has(draftId)) {
+        throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '同组旧草稿编号重复，请重读后按 groupId 和各条新编号分别处理', 409)
+      }
+      duplicates.add(draftId)
+    }
+    used.add(draftId)
+  }
+  if (!duplicates.size) return drafts
+  return drafts.map((draft, index) => {
+    if (!duplicates.has(draft.draftId)) return draft
+    let attempt = 0
+    let draftId: string
+    do {
+      draftId = `legacy-${computeGroupPayloadSha256({ groupId: group.group_id, draftId: draft.draftId, index, attempt: attempt++ })}`
+    } while (used.has(draftId))
+    used.add(draftId)
+    return { ...draft, draftId }
+  })
 }
 
 function parseResourceReference(
@@ -1092,18 +1120,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           )
         }
 
-        const valueRowId = entry.operation === 'list-add'
-          && typeof entry.value === 'object'
-          && entry.value !== null
-          && !Array.isArray(entry.value)
-          && 'rowId' in entry.value
-          && typeof entry.value.rowId === 'string'
-          && entry.value.rowId.length > 0
-          ? entry.value.rowId
-          : undefined
-        const effectiveRowId = entry.rowId
-          ?? (parsedPath.kind === 'list-row' || parsedPath.kind === 'list-row-field' ? parsedPath.rowId : undefined)
-          ?? valueRowId
+        const effectiveRowId = resolveDraftRowId(parsedPath, entry)
         const draftKindForCandidate = entry.operation === 'list-add'
           ? 'list-add' as const
           : entry.operation === 'list-remove'
@@ -1207,7 +1224,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           prepared.investigationKind,
         )
         const effectiveLockedPaths = addLockedFieldPaths(groupLockedPaths, discardedSlotLocks)
-        const currentDrafts = parseAgentDraftsJson(targetGroup.agent_draft_json)
+        const currentDrafts = addressableDrafts(targetGroup, new Set(prepared.entries.map(entry => entry.draftId)))
 
         const nextDrafts = [...currentDrafts]
         for (const entry of prepared.entries) {
@@ -1250,9 +1267,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             && existing.ambientSource?.seq === source?.seq
             && existing.ambientSource?.streamId === source?.streamId
           ))
-          if (nextDrafts.some((existing, index) => existing.draftId === newDraft.draftId
-            && (existing.ambientSource || source) && index !== replaceIdx)) {
-            throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '听写草稿编号已绑定其他原句，请重新核对', 409)
+          if (nextDrafts.some((existing, index) => existing.draftId === newDraft.draftId && index !== replaceIdx)) {
+            throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '组内草稿编号已绑定其他建议，请更换编号后重试', 409)
           }
           if (replaceIdx >= 0) {
             nextDrafts[replaceIdx] = newDraft
@@ -1349,6 +1365,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const importedLegacyGroupKinds: ClinicalChangesetGroupKind[] = []
       const adoptedEntries: AdoptedDraftAuditEntry[] = []
       const effects: CommandEffect[] = []
+      const unscopedIds = new Set(parsed.edits.flatMap(edit => edit.groupId ? [] : (edit.operations ?? []).flatMap(op =>
+        'adoptedFromDraftId' in op && op.adoptedFromDraftId ? [op.adoptedFromDraftId] : [])))
+      if (unscopedIds.size > 0) {
+        this.#draftTargets(this.#repository.listGroupsByChangeset(input.context, changesetId), undefined, unscopedIds)
+      }
 
       for (const editItem of parsed.edits) {
         const groupKind = assertEnabledGroupKind(editItem.groupKind, subjectKind, {
@@ -1426,9 +1447,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           importedLegacyGroupKinds.push(groupKind)
         }
         const targetGroup = resolved.group
+        if (editItem.groupId !== undefined && editItem.groupId !== targetGroup.group_id) {
+          throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '目标组已变化，请重新读取并核对 groupId', 409)
+        }
         let payload = parseGroupPayloadJson(targetGroup.payload_json)
         let lockedPaths = parseLockedFieldPathsJson(targetGroup.locked_field_paths_json)
-        let agentDrafts = parseAgentDraftsJson(targetGroup.agent_draft_json)
+        let agentDrafts = addressableDrafts(targetGroup, new Set((editItem.operations ?? []).flatMap(op =>
+          'adoptedFromDraftId' in op && op.adoptedFromDraftId ? [op.adoptedFromDraftId] : [])))
 
         for (const op of editItem.operations ?? []) {
           const parsedPath = parseChangesetFieldPath(groupKind, op.fieldPath, {
@@ -1448,13 +1473,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
 
             // 直接修改智能体草稿视为采纳
-            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, {
-              explicitDraftId: op.adoptedFromDraftId,
-              canonicalPath: parsedPath.canonicalPath,
-              rowId: parsedPath.kind === 'list-row' || parsedPath.kind === 'list-row-field'
-                ? parsedPath.rowId
-                : undefined,
-            })
+            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, op.adoptedFromDraftId, parsedPath)
             agentDrafts = matched.remaining
             for (const draft of matched.adopted) {
               adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale))
@@ -1462,8 +1481,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           } else if (op.kind === 'clear') {
             payload = applyFieldClear(payload, parsedPath)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
-            // 医生显式清空字段，移除同路径未采纳的 fill 草稿
-            agentDrafts = agentDrafts.filter(draft => !(draft.fieldPath === parsedPath.canonicalPath && draft.kind === 'fill'))
           } else if (op.kind === 'upsert-row') {
             payload = applyRowUpsert(payload, parsedPath, op.rowId, op.value)
             const listField = parsedPath.kind === 'list' || parsedPath.kind === 'list-row'
@@ -1475,10 +1492,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               .map(key => `${rowCanonical}.${key}`)
             lockedPaths = addLockedFieldPaths(lockedPaths, [rowCanonical, ...subFieldLocks])
 
-            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, {
-              explicitDraftId: op.adoptedFromDraftId,
-              canonicalPath: rowCanonical,
-              rowId: op.rowId,
+            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, op.adoptedFromDraftId, {
+              kind: 'list-row', root: parsedPath.root, listField, rowId: op.rowId, canonicalPath: rowCanonical,
             })
             agentDrafts = matched.remaining
             for (const draft of matched.adopted) {
@@ -1586,9 +1601,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const changeset = this.#requireOpenWritableChangeset(input.context, subject, parsed.expectedRev)
       const groups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
 
-      const targetGroups = parsed.groupId !== undefined
-        ? groups.filter(group => group.group_id === parsed.groupId)
-        : groups
+      const targetGroups = this.#draftTargets(groups, parsed.groupId, parsed.draftId ? new Set([parsed.draftId]) : undefined)
 
       const adoptedEntries: AdoptedDraftAuditEntry[] = []
       const skippedStaleDraftIds: string[] = []
@@ -1603,15 +1616,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }> = []
       let totalMatchedDrafts = 0
 
-      for (const group of targetGroups) {
-        if (group.status !== 'draft') continue
+      for (const { group, drafts: rawDrafts } of targetGroups) {
         const groupKind = assertEnabledGroupKind(group.group_kind, subjectKind, {
           investigationKind: group.investigation_kind,
           orderAction: group.order_action,
         })
 
         // 实时核查所引用资料的最新版本，确保版本漂移的草稿被标为过期
-        const rawDrafts = parseAgentDraftsJson(group.agent_draft_json)
         const evaluated = this.#evaluateDraftsStale(input.context, rawDrafts, now)
         const drafts = evaluated.drafts
         const matchedIndices: number[] = []
@@ -1626,11 +1637,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         groupPlans.push({ group, groupKind, evaluated, matchedIndices })
       }
 
-      if (parsed.scope === 'entry' && totalMatchedDrafts > 1) {
-        throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '草稿编号匹配多条建议，请核对目标组后重试', 409)
-      }
       const matchedAnyDraft = totalMatchedDrafts > 0
-      const isSingleTargetScope = parsed.scope === 'entry'
+      const isSingleTargetScope = parsed.draftId !== undefined
         || ((parsed.scope === 'field' || parsed.scope === 'row') && totalMatchedDrafts === 1)
 
       for (const { group, groupKind, evaluated, matchedIndices } of groupPlans) {
@@ -1814,12 +1822,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const groups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
 
       const targetIdSet = parsed.mode === 'entries' ? new Set(parsed.draftIds ?? []) : undefined
+      const targets = this.#draftTargets(groups, parsed.groupId, targetIdSet)
       const dismissedDraftIds: string[] = []
       const effects: CommandEffect[] = []
 
-      for (const group of groups) {
-        if (group.status !== 'draft') continue
-        const drafts = parseAgentDraftsJson(group.agent_draft_json)
+      for (const { group, drafts } of targets) {
         if (drafts.length === 0) continue
 
         const remaining: ChangesetAgentDraftEntry[] = []
@@ -1850,6 +1857,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         }
       }
 
+      if (targetIdSet && dismissedDraftIds.length !== targetIdSet.size) {
+        throw new ClinicalProposalError('CHANGESET_DRAFT_NOT_FOUND', '未找到待丢弃的草稿，请核对组与草稿编号', 404)
+      }
       if (dismissedDraftIds.length > 0) {
         const bumped = this.#repository.incrementChangesetRevOptimistic(
           input.context,
@@ -2437,57 +2447,56 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return { drafts: evaluated, changed }
   }
 
+  #draftTargets(groups: readonly ClinicalChangesetGroupRow[], groupId: string | undefined, ids: ReadonlySet<string> | undefined) {
+    const found = new Set<string>()
+    return groups.filter(group => group.status === 'draft' && (groupId === undefined || group.group_id === groupId)).map(group => {
+      const drafts = addressableDrafts(group, ids)
+      if (ids) {
+        for (const draft of drafts) {
+          if (!ids.has(draft.draftId)) continue
+          if (found.has(draft.draftId)) {
+            throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '草稿编号匹配多条建议，请重新读取并指定 groupId 分组处理', 409)
+          }
+          found.add(draft.draftId)
+        }
+      }
+      return { group, drafts }
+    })
+  }
+
   #draftMatchesAdoptScope(
     input: AdoptClinicalChangesetInput,
     groupId: string,
     entry: ChangesetAgentDraftEntry,
   ): boolean {
     if (input.groupId !== undefined && input.groupId !== groupId) return false
+    if (input.draftId !== undefined && input.draftId !== entry.draftId) return false
+    if (input.fieldPath !== undefined && input.fieldPath !== entry.fieldPath) return false
+    if (input.rowId !== undefined && (entry.rowId !== undefined
+      ? entry.rowId !== input.rowId : !entry.fieldPath.includes(`[${input.rowId}]`))) return false
     if (entry.ambientSource?.examLane && input.scope !== 'entry') return false
-    switch (input.scope) {
-      case 'entry':
-        return entry.draftId === input.draftId
-      case 'field':
-        return entry.fieldPath === input.fieldPath
-      case 'row':
-        return entry.rowId === input.rowId || entry.fieldPath.includes(`[${input.rowId}]`)
-      case 'section':
-        return groupId === input.groupId
-      case 'all':
-        return true
-    }
+    return true
   }
 
   #extractDirectlyEditedDrafts(
     drafts: readonly ChangesetAgentDraftEntry[],
-    match: {
-      readonly explicitDraftId?: string | undefined
-      readonly canonicalPath: string
-      readonly rowId?: string | undefined
-    },
+    explicitDraftId: string | undefined,
+    target: ParsedChangesetFieldPath,
   ): {
     readonly adopted: ChangesetAgentDraftEntry[]
     readonly remaining: ChangesetAgentDraftEntry[]
   } {
-    const adopted: ChangesetAgentDraftEntry[] = []
-    const remaining: ChangesetAgentDraftEntry[] = []
-    const selected = drafts.find(draft => draft.draftId === match.explicitDraftId)
-    if (match.explicitDraftId !== undefined && (!selected || (selected.ambientSource && selected.fieldPath !== match.canonicalPath))) {
-      throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
+    if (explicitDraftId === undefined) return { adopted: [], remaining: [...drafts] }
+    const adopted = drafts.filter(draft => draft.draftId === explicitDraftId)
+    const selected = adopted[0]
+    const addingRow = selected?.kind === 'list-add' && target.kind === 'list-row'
+      && selected.rowId === target.rowId && selected.fieldPath === `${target.root}.${target.listField}`
+    const targetRowId = target.kind === 'list-row' || target.kind === 'list-row-field' ? target.rowId : undefined
+    if (adopted.length !== 1 || !selected || (selected.fieldPath !== target.canonicalPath && !addingRow)
+      || resolveDraftRowId(target, selected) !== targetRowId) {
+      throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '请重新读取目标组，核对字段或行并指定唯一草稿编号', 409)
     }
-    for (const draft of drafts) {
-      const byExplicitId = match.explicitDraftId !== undefined && draft.draftId === match.explicitDraftId
-      const byPath = draft.fieldPath === match.canonicalPath
-      const byRow = match.rowId !== undefined
-        && draft.kind === 'list-add'
-        && (draft.rowId === match.rowId || draft.fieldPath === match.canonicalPath)
-      if (selected?.ambientSource || draft.ambientSource ? byExplicitId && byPath : byExplicitId || byPath || byRow) {
-        adopted.push(draft)
-      } else {
-        remaining.push(draft)
-      }
-    }
-    return { adopted, remaining }
+    return { adopted, remaining: drafts.filter(draft => draft !== selected) }
   }
 
   #toAdoptedAuditEntry(
@@ -2556,6 +2565,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             type: 'groupProposers',
             value: JSON.stringify(adoptedEntries.map(item => ({
               groupId: item.groupId,
+              draftId: item.draftId,
               proposedByActorId: item.proposedByActorId,
             }))),
           },
@@ -2632,7 +2642,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         status: group.status,
         payload: parseGroupPayloadJson(group.payload_json),
         lockedFieldPaths: parseLockedFieldPathsJson(group.locked_field_paths_json),
-        agentDrafts: transformDrafts(parseAgentDraftsJson(group.agent_draft_json)),
+        agentDrafts: transformDrafts(addressableDrafts(group)),
         executionBinding: group.execution_binding,
         executionIdempotencyKey: group.execution_idempotency_key,
         attemptActorId: group.attempt_actor_id,

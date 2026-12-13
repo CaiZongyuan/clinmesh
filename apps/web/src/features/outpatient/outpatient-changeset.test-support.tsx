@@ -64,7 +64,8 @@ export function OutpatientTestChangesetProvider({
         dismissals.push(selection)
         const dismissedDraftIds: string[] = []
         const groups = current.groups.map(group => ({ ...group, agentDrafts: group.agentDrafts.filter(draft => {
-          const matches = request.mode === 'turn' ? draft.turnId === request.turnId : request.draftIds?.includes(draft.draftId)
+          const matches = request.mode === 'turn' ? draft.turnId === request.turnId
+            : (request.groupId === undefined || request.groupId === group.groupId) && request.draftIds?.includes(draft.draftId)
           if (matches) dismissedDraftIds.push(draft.draftId)
           return !matches
         }) }))
