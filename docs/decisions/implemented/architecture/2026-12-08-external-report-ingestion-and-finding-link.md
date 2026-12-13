@@ -15,6 +15,12 @@ Status: implemented
 
 衔接关系：衔接[拆出 L2 `clinical-evidence`](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)、[系统主体原语与报告更正](2026-12-08-system-principals-and-admin-report-correction.md)与[内核入站可靠性管线](2026-12-08-kernel-inbound-reliability-and-background-principal.md)，落实[院内集成协议边界与入站可靠性契约](../../proposed/architecture/2026-12-06-hospital-integration-protocol-boundary-and-inbound-reliability.md)的不可覆写修订链与撤回条款。
 
+### 医院申请与回执关联
+
+无院内医技的 P-02、P-03 由纵向照护订阅医院申请。申请以工作区、Epoch、患者、申请来源和医院单号确定身份，经患者映射与职工有效岗位校验后，按本地岗位组织建立无原就诊的责任和 Task。申请完成不代表报告已复核，撤销只取消未回责任，已回报告仍需复核。
+
+报告仍由临床证据入账。[0167](../../../../apps/server/drizzle/0167_external-report-placer.sql) 保留医院单号，缺失时保持空值。HIS 与 LIS 可使用不同的来源名，只有同工作区、Epoch、患者及医院单号下唯一可证的外部申请可自动关联。报告先到时，申请入账事务仅补链尚未关联的回执，保留原始报告版本。缺号或歧义留在孤儿队列。
+
 ## Alternatives considered
 
 - **覆写原版报告或允许分叉**：破坏临床回溯与撤回审计，已否决。

@@ -1,3 +1,4 @@
+import type { ExternalOrderTracking } from '../../clinical-evidence/ports.ts'
 import { closureHeaderSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -11,11 +12,11 @@ const reportSchema = z.object({
   basedOn: z.array(z.object({ reference: z.string().regex(/^ServiceRequest\/[^/]+$/) })).nonempty(),
   status: z.string().min(1),
 })
-const association = z.object({ id: z.string(), patient: z.string(), encounter: z.string(), task: z.string(), owner: z.string() })
+const association = z.object({ id: z.string(), patient: z.string(), encounter: z.string().nullable(), task: z.string(), owner: z.string() })
 const linkSchema = z.object({
   request: z.string(), status: z.enum(['waiting', 'cancelled', 'reported']),
   reportId: z.string().nullable(), reportVersion: z.number().int().positive().nullable(), reportStatus: z.string().nullable(),
-  events: z.string(),
+  receiptId: z.string().min(1).nullable(), events: z.string(),
 })
 const received = z.object({ kind: z.literal('received'), serviceRequestIds: z.array(z.string()).nonempty() }).strict()
 
@@ -27,27 +28,27 @@ const events = z.tuple([received], disposition)
 
 export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository, team: CareTeamWritePort, clock: BusinessClock) {
   const db = database.driver
-  function find(actor: ActorContext, request: string) {
+  function find(actor: ActorContext, request: string, kind = 'in-flight-encounter') {
     return association.optional().parse(db.prepare(`SELECT c.closure_id AS id,c.patient_id AS patient,
       c.origin_encounter_id AS encounter,c.task_id AS task,c.owner_role_id AS owner FROM diagnostic_closure c
       JOIN diagnostic_closure_report_link l USING(workspace_id,epoch,closure_id)
-      WHERE c.workspace_id=? AND c.epoch=? AND l.service_request_id=? AND c.kind='in-flight-encounter'
-      AND c.status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch, request))
+      WHERE c.workspace_id=? AND c.epoch=? AND l.service_request_id=? AND c.kind=?
+      AND c.status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch, request, kind))
   }
   function links(actor: ActorContext, id: string) {
     const rows = z.array(linkSchema).parse(db.prepare(`SELECT service_request_id AS request,status,
-      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,events_json AS events
+      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,receipt_id AS receiptId,events_json AS events
       FROM diagnostic_closure_report_link WHERE workspace_id=? AND epoch=? AND closure_id=?
       ORDER BY service_request_id,report_id,report_version`).all(actor.workspaceId, actor.epoch, id))
     const reports = rows.flatMap(row => {
       if (row.status !== 'reported') return []
       const [event, ...history] = events.parse(JSON.parse(row.events))
       return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
-        serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
+        external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
     })
     const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
     return {
-      allCancelled: rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
+      allCancelled: !reports.some(r => r.external) && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request)).map(r => r.request),
       cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request),
       reports,
@@ -86,18 +87,40 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
     const previous = current.reports.filter(item => item.reportId === reportId)
     if (previous.some(r => r.serviceRequestIds.join('/') !== requests.join('/'))) throw new Error('报告申请集合不一致')
     if (previous.some(r => r.reportVersion === Number(version))) return
+    recordReport(actor, closure, requests, reportId!, Number(version), report.status, null)
+  }
+  function recordReport(actor: ActorContext, closure: z.infer<typeof association>, requests: string[],
+    reportId: string, version: number, status: string, receiptId: string | null) {
     const event = received.parse({ kind: 'received', serviceRequestIds: requests })
     db.prepare(`INSERT INTO diagnostic_closure_report_link(workspace_id,epoch,closure_id,link_id,service_request_id,
-      report_id,report_version,report_status,status,events_json) VALUES (?,?,?,?,?,?,?,?,'reported',?)`)
-      .run(actor.workspaceId, actor.epoch, closure.id, randomUUID(), requests[0], reportId, Number(version), report.status, JSON.stringify([event]))
+      receipt_id,report_id,report_version,report_status,status,events_json) VALUES (?,?,?,?,?,?,?,?,?,'reported',?)`)
+      .run(actor.workspaceId, actor.epoch, closure.id, randomUUID(), requests[0], receiptId, reportId, version, status, JSON.stringify([event]))
     project(actor, closure, reportId)
   }
-  function cancel({ context: actor, serviceRequestId }: { context: ActorContext; serviceRequestId: string }) {
-    const closure = find(actor, serviceRequestId)
+  function cancel({ context: actor, serviceRequestId }: { context: ActorContext; serviceRequestId: string }, kind = 'in-flight-encounter') {
+    const closure = find(actor, serviceRequestId, kind)
     if (!closure || !links(actor, closure.id).pendingRequestIds.includes(serviceRequestId)) return
     db.prepare(`UPDATE diagnostic_closure_report_link SET status='cancelled' WHERE workspace_id=? AND epoch=?
       AND closure_id=? AND service_request_id=? AND status='waiting'`).run(actor.workspaceId, actor.epoch, closure.id, serviceRequestId)
     project(actor, closure)
   }
-  return { publish, cancel, links, find }
+  const external: ExternalOrderTracking = {
+    resolve(actor, patient, no) {
+      const candidates = fhir.searchAll(actor, 'ServiceRequest', new URLSearchParams({ patient: 'Patient/' + patient }))
+        .filter(request => z.array(z.object({ system: z.string().optional(), value: z.string().optional() }))
+          .optional().parse(request.identifier)?.some(i => i.system === 'urn:clinmesh:placer-order' && i.value === no)
+          && fhir.readSourceModule(actor, 'ServiceRequest', request.id) === 'longitudinal-care')
+      if (candidates.length !== 1) return undefined
+      const request = candidates[0]!.id
+      return find(actor, request, 'external-order-tracking')?.patient === patient ? request : undefined
+    },
+    publish(actor, receipt) {
+      const request = receipt.serviceRequestId!
+      const closure = find(actor, request, 'external-order-tracking')
+      if (!closure || closure.patient !== receipt.patientId) throw new Error('医院申请与回执患者不符')
+      recordReport(actor, closure, [request], receipt.diagnosticReportId,
+        receipt.diagnosticReportVersion, receipt.reportStatus, receipt.receiptId)
+    },
+  }
+  return { publish, cancel, links, find, external }
 }

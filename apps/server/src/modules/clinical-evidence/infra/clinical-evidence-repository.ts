@@ -118,6 +118,7 @@ const externalReportReceiptRowSchema = z.object({
   diagnostic_report_id: z.string().min(1),
   diagnostic_report_version: z.number().int().positive(),
   service_request_id: z.string().nullable(),
+  placer_order_no: z.string().nullable(),
   supersedes_receipt_id: z.string().nullable(),
   content_sha256: z.string().min(1),
   source_issued_at: z.string().nullable(),
@@ -829,7 +830,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ?
           AND ingestion_channel = ?
@@ -859,7 +860,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ?
           AND ingestion_channel = ?
@@ -884,12 +885,23 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
         ORDER BY diagnostic_report_id ASC, diagnostic_report_version ASC, receipt_id ASC
       `).all(context.workspaceId, context.epoch, patientId),
     )
+  }
+
+  attachUnclaimedReports(context: Scope, patient: string, no: string, request: string) {
+    const rows = this.#database.driver.prepare(`UPDATE external_report_receipt SET service_request_id=?
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND placer_order_no=?
+      AND ingestion_channel='diagnostic-report-feed' AND service_request_id IS NULL
+      RETURNING receipt_id, patient_id, ingestion_channel, source_system, filler_report_no, source_revision,
+        report_status, diagnostic_report_id, diagnostic_report_version, service_request_id, placer_order_no,
+        supersedes_receipt_id, content_sha256, source_issued_at, received_at`).all(request, context.workspaceId, context.epoch, patient, no)
+    return z.array(externalReportReceiptRowSchema).parse(rows)
+      .sort((a, b) => a.received_at.localeCompare(b.received_at) || a.diagnostic_report_version - b.diagnostic_report_version)
   }
 
   insertExternalReportReceipt(
@@ -905,6 +917,7 @@ export class ClinicalEvidenceRepository {
       readonly diagnosticReportId: string
       readonly diagnosticReportVersion: number
       readonly serviceRequestId: string | null
+      readonly placerOrderNo: string | null
       readonly supersedesReceiptId: string | null
       readonly contentSha256: string
       readonly sourceIssuedAt: string | null
@@ -916,8 +929,8 @@ export class ClinicalEvidenceRepository {
         workspace_id, epoch, receipt_id, patient_id, ingestion_channel,
         source_system, filler_report_no, source_revision, report_status,
         diagnostic_report_id, diagnostic_report_version, service_request_id,
-        supersedes_receipt_id, content_sha256, source_issued_at, received_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -931,6 +944,7 @@ export class ClinicalEvidenceRepository {
       input.diagnosticReportId,
       input.diagnosticReportVersion,
       input.serviceRequestId,
+      input.placerOrderNo,
       input.supersedesReceiptId,
       input.contentSha256,
       input.sourceIssuedAt,
@@ -1010,7 +1024,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT r.receipt_id, r.patient_id, r.ingestion_channel, r.source_system, r.filler_report_no,
                r.source_revision, r.report_status, r.diagnostic_report_id, r.diagnostic_report_version,
-               r.service_request_id, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
+               r.service_request_id, r.placer_order_no, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
         FROM external_report_receipt AS r
         WHERE ${clauses.join(' AND ')}
         ORDER BY r.received_at ASC, r.diagnostic_report_version ASC, r.receipt_id ASC

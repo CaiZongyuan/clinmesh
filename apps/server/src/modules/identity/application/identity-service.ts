@@ -1501,6 +1501,13 @@ export class IdentityService implements IdentityPort {
     return this.#repository.hasActiveAdministrator(workspaceId)
   }
 
+  activeStaffRoles(workspaceId: string, actorId: string) {
+    return this.#repository.listActiveMembershipRolesForActor(workspaceId, actorId).map(row => ({
+      practitionerId: row.practitioner_id, practitionerRoleId: row.practitioner_role_id,
+      organizationId: row.organization_id, roleCode: row.role_code,
+    }))
+  }
+
   async listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse> {
     const actor = await this.resolveActorContext(headers, 'identity.staff-account.list')
     const catalog = this.#loadWorkspaceOrganizationsAndLocations({
