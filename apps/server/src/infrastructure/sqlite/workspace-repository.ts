@@ -970,6 +970,15 @@ export class WorkspaceRepository {
     }
   }
 
+  resumeCompletedRun(context: RepositoryContext & { scenarioRunId: string }) {
+    this.assertCurrent(context, context.scenarioRunId)
+    const result = this.#database.driver.prepare(`UPDATE scenario_run SET status='active', completed_at=NULL
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND status='completed'`)
+      .run(context.workspaceId, context.epoch, context.scenarioRunId)
+    this.assertActive(context, context.scenarioRunId)
+    return result.changes === 1
+  }
+
   markScenarioRunCompleted(
     context: { readonly workspaceId: string; readonly epoch: string; readonly scenarioRunId: string },
     completedAt: string,

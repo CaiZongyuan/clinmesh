@@ -108,6 +108,7 @@ const stageAuditLatestSchema = z.object({
 // ── External Report Receipt & Clinical Finding Link Schemas ─────────────────
 
 const externalReportReceiptRowSchema = z.object({
+  superseded: z.union([z.literal(0), z.literal(1)]).optional(),
   receipt_id: z.string().min(1),
   patient_id: z.string().min(1),
   ingestion_channel: externalReportIngestionChannelSchema,
@@ -893,13 +894,14 @@ export class ClinicalEvidenceRepository {
     )
   }
 
-  attachUnclaimedReports(context: Scope, patient: string, no: string, request: string) {
+  attachUnclaimedReports(context: Scope, patient: string, no: string, request: string, claimed: string[] = []) {
     const rows = this.#database.driver.prepare(`UPDATE external_report_receipt SET service_request_id=?
       WHERE workspace_id=? AND epoch=? AND patient_id=? AND placer_order_no=?
       AND ingestion_channel='diagnostic-report-feed' AND service_request_id IS NULL
+      AND diagnostic_report_id NOT IN (SELECT value FROM json_each(?))
       RETURNING receipt_id, patient_id, ingestion_channel, source_system, filler_report_no, source_revision,
         report_status, diagnostic_report_id, diagnostic_report_version, service_request_id, placer_order_no,
-        supersedes_receipt_id, content_sha256, source_issued_at, received_at`).all(request, context.workspaceId, context.epoch, patient, no)
+        supersedes_receipt_id, content_sha256, source_issued_at, received_at`).all(request, context.workspaceId, context.epoch, patient, no, JSON.stringify(claimed))
     return z.array(externalReportReceiptRowSchema).parse(rows)
       .sort((a, b) => a.received_at.localeCompare(b.received_at) || a.diagnostic_report_version - b.diagnostic_report_version)
   }
@@ -961,6 +963,8 @@ export class ClinicalEvidenceRepository {
       readonly sourceSystem?: string | undefined
       readonly fillerReportNo?: string | undefined
       readonly orphanOnly?: boolean | undefined
+      readonly claimed?: string[]
+      readonly receiptId?: string
       readonly includeSuperseded?: boolean | undefined
     },
   ): { readonly clauses: string[]; readonly params: unknown[] } {
@@ -988,8 +992,14 @@ export class ClinicalEvidenceRepository {
     }
     if (filter.orphanOnly === true) {
       clauses.push("r.service_request_id IS NULL AND r.ingestion_channel = 'diagnostic-report-feed'")
+      clauses.push("r.report_status != 'entered-in-error' AND r.diagnostic_report_id NOT IN (SELECT value FROM json_each(?))")
+      params.push(JSON.stringify(filter.claimed ?? []))
     }
-    if (filter.includeSuperseded !== true) {
+    if (filter.receiptId) {
+      clauses.push('r.receipt_id = ?')
+      params.push(filter.receiptId)
+    }
+    if (filter.orphanOnly || filter.includeSuperseded !== true) {
       clauses.push(`NOT EXISTS (
         SELECT 1 FROM external_report_receipt AS child
         WHERE child.workspace_id = r.workspace_id
@@ -1009,6 +1019,8 @@ export class ClinicalEvidenceRepository {
       readonly sourceSystem?: string | undefined
       readonly fillerReportNo?: string | undefined
       readonly orphanOnly?: boolean | undefined
+      readonly claimed?: string[]
+      readonly receiptId?: string
       readonly includeSuperseded?: boolean | undefined
       readonly limit?: number | undefined
       readonly offset?: number | undefined
@@ -1024,7 +1036,9 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT r.receipt_id, r.patient_id, r.ingestion_channel, r.source_system, r.filler_report_no,
                r.source_revision, r.report_status, r.diagnostic_report_id, r.diagnostic_report_version,
-               r.service_request_id, r.placer_order_no, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
+               r.service_request_id, r.placer_order_no, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at,
+               EXISTS (SELECT 1 FROM external_report_receipt child WHERE child.workspace_id = r.workspace_id
+                 AND child.epoch = r.epoch AND child.supersedes_receipt_id = r.receipt_id) AS superseded
         FROM external_report_receipt AS r
         WHERE ${clauses.join(' AND ')}
         ORDER BY r.received_at ASC, r.diagnostic_report_version ASC, r.receipt_id ASC
@@ -1042,6 +1056,7 @@ export class ClinicalEvidenceRepository {
       readonly sourceSystem?: string | undefined
       readonly fillerReportNo?: string | undefined
       readonly orphanOnly?: boolean | undefined
+      readonly claimed?: string[]
       readonly includeSuperseded?: boolean | undefined
     },
   ): number {

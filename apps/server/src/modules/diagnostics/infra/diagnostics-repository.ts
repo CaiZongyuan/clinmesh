@@ -2377,15 +2377,14 @@ export class DiagnosticsRepository {
   findRequestScopeByServiceRequestId(
     context: RepoScope,
     serviceRequestId: string,
-  ): { readonly caseId: string } | undefined {
-    const row = z.object({ case_id: z.string() }).strict().optional().parse(
+  ) {
+    return z.object({ caseId: z.string(), diagnosticReportId: z.string().nullable() }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id FROM laboratory_request
+        SELECT case_id AS caseId, diagnostic_report_id AS diagnosticReportId FROM laboratory_request
         WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
         LIMIT 1
       `).get(context.workspaceId, context.epoch, serviceRequestId),
     )
-    return row === undefined ? undefined : { caseId: row.case_id }
   }
 
   findRequestScopeByRequestId(

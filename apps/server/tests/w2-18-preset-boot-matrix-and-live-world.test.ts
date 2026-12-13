@@ -1165,6 +1165,32 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await receipts()).toContainEqual(expect.objectContaining({ fillerReportNo: 'same-no', serviceRequestId: request }))
       await report(undefined, 'final', 1, 'missing-with-id', request)
       expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'missing-with-id' }))
+      const orphan = (await receipts()).find(row => row.fillerReportNo === 'missing')!
+      const claim = (key = randomUUID(), patientId = 'pat', receiptId = orphan.receiptId, cookie = doctor.doctorCookie) =>
+        runtime.app.request('/api/his/v1/longitudinal/closures/claim-orphan', {
+          method: 'POST', headers: commandHeaders(cookie, key), body: JSON.stringify({ input: { patientId, receiptId } }),
+        })
+      expect((await claim(randomUUID(), 'pat', orphan.receiptId, admin.cookie)).status).toBe(403)
+      expect((await claim(randomUUID(), 'other')).status).toBe(409)
+      expect((await claim(randomUUID(), 'pat', revisions.find(row => row.fillerReportNo === 'L1')!.receiptId)).status).toBe(409)
+      const keys = [randomUUID(), randomUUID()]
+      const attempts = await Promise.all(keys.map(key => claim(key)))
+      expect(attempts.map(response => response.status).sort()).toEqual([200, 409])
+      const winner = attempts.findIndex(response => response.ok)
+      const result = z.object({ data: z.object({ closureId: z.string() }) }).parse(await attempts[winner]!.json())
+      expect(await (await claim(keys[winner])).json()).toMatchObject(result)
+      expect(await receipts('?orphanOnly=true')).not.toContainEqual(expect.objectContaining({ receiptId: orphan.receiptId }))
+      expect(await receipts()).toContainEqual(expect.objectContaining({ receiptId: orphan.receiptId, orphanQueued: false }))
+      expect((await list()).filter(row => row.closureId === result.data.closureId)).toMatchObject([{
+        kind: 'orphan-unmatched', status: 'pending-review', reports: [{ reportId: orphan.diagnosticReportId, serviceRequestIds: [] }],
+      }])
+      await report(undefined, 'amended', 2, 'missing')
+      expect(await receipts('?orphanOnly=true')).not.toContainEqual(expect.objectContaining({ fillerReportNo: 'missing' }))
+      expect((await list()).find(row => row.closureId === result.data.closureId)?.reports).toMatchObject([
+        { reportVersion: 1, pendingReview: false }, { reportVersion: 2, pendingReview: true },
+      ])
+      const queue = await runtime.app.request('/api/his/v1/evidence/external-reports?orphanOnly=true', { headers: commandHeaders(admin.cookie) })
+      expect(await queue.json()).toMatchObject({ totalCount: 3, orphanCount: 3 })
       expect(runtime.fhir.readSourceModule(scope, 'ServiceRequest', request)).toBe('longitudinal-care')
       const beforeRetry = await list()
       const role = { practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }

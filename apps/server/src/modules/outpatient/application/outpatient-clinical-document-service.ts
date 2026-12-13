@@ -26,6 +26,7 @@ import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts
 import { medicationRouteConcept } from '@clinmesh/core/medication-safety'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import { hasReturnOrigin } from '../domain/outpatient-rules.ts'
 import {
   ExpectedVersionConflictError,
   provenanceAgents,
@@ -1187,6 +1188,9 @@ export class OutpatientClinicalDocumentService {
           resource: `Composition/${input.compositionId}`,
         })
       }
+      if (this.#hasReturnVisit(input.context, source.patient_id, source.encounter_id)) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '已建立回诊病例，请在新就诊记录中书写')
+      }
       if (this.#context.documents.hasSignedDocumentSuccessor(input.context, source.document_id)) {
         throw new WorkflowError(
           'WORKFLOW_CONFLICT',
@@ -2074,7 +2078,18 @@ export class OutpatientClinicalDocumentService {
     return this.clinicalDocuments(context, caseId, structuredClinicalDocumentFromComposition)
   }
 
+  #hasReturnVisit(context: ActorContext, patientId: string, encounterId: string) {
+    const ids = this.#context.cases.listPatientOutpatientEncounters(context, patientId)
+      .map(row => row.encounter_id).filter(id => id !== encounterId)
+    for (const visit of this.#context.fhir.readBatch(context, 'Encounter', ids).values()) {
+      if (hasReturnOrigin(visit.extension, encounterId)) return true
+    }
+    return false
+  }
+
   completedCaseClinicalDocuments(context: ActorContext, caseId: string) {
+    const visit = this.#context.cases.findCaseById(context, caseId)
+    const locked = visit && this.#hasReturnVisit(context, visit.patient_id, visit.encounter_id)
     return this.clinicalDocuments(
       context,
       caseId,
@@ -2082,7 +2097,7 @@ export class OutpatientClinicalDocumentService {
         ?? legacyClinicalDocumentFromComposition(resource),
     ).map(document => ({
       ...document,
-      correctionSupported: clinicalDocumentContentSchema.safeParse(document.content).success,
+      correctionSupported: !locked && clinicalDocumentContentSchema.safeParse(document.content).success,
     }))
   }
 

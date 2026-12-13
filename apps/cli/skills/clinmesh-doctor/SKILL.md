@@ -557,7 +557,17 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 ```bash
 clinmesh longitudinal closure list --patient-id <patient-id>
 clinmesh longitudinal closure read --closure-id <closure-id>
+clinmesh longitudinal closure claim-orphan --input @claim-orphan.json --idempotency-key <key>
+clinmesh longitudinal closure abnormal-followup --input @abnormal-followup.json --idempotency-key <key>
+clinmesh longitudinal closure issue-external --input @issue-external.json --idempotency-key <key> --yes
+clinmesh longitudinal closure return-visit --input @return-visit.json --idempotency-key <key>
 ```
+
+四个写命令仅供人类门诊医生本人操作。输入文件直接填写业务字段，均含 `patientId`。认领另填 `receiptId`，只接受本人可访问患者的未关联当前回执。异常随访另填 `reportId`、整数 `reportVersion` 与 `priority`，已有闭环填 `closureId`，未建环的本院报告填原申请 `serviceRequestId`，二者互斥。外送签发另填在诊 `encounterId`、`placerOrderNo`、`service`、`performer` 与 `priority`，核对后确认。急件 `urgent` 两小时，高优先级 `high` 当日，常规 `routine` 无截止。回诊另填 `closureId`，须为责任医生且原门诊完诊未超过 72 业务小时。成功后使用新 `caseId`，原就诊保持锁定。
+
+未建环申请示例 `{"patientId":"synthetic-patient","serviceRequestId":"synthetic-order","reportId":"synthetic-report","reportVersion":1,"priority":"high"}`。
+
+传输中断先用原操作编号和原键查询命令回执，确认不存在时再用原输入和原键重放。`ROLE_NOT_ALLOWED` 核对岗位和责任，`WORKFLOW_CONFLICT` 刷新闭环与回执，核对报告版本、申请单号和时限。`CONTEXT_INACTIVE` 停止旧 Epoch 操作。禁止用新键绕过拒绝。
 
 ## 待签批变更命令
 

@@ -761,6 +761,16 @@ export function consultationTurnDto(row: z.infer<typeof consultationTurnRowSchem
   }
 }
 
+export const returnOriginExtension = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/return-origin'
+const returnOriginSchema = z.object({ url: z.literal(returnOriginExtension), valueReference: z.object({ reference: z.string().regex(/^Encounter\/[^/]+$/) }) })
+
+export function hasReturnOrigin(extensions: unknown, encounterId?: string) {
+  return Array.isArray(extensions) && extensions.some(entry => {
+    const origin = returnOriginSchema.safeParse(entry)
+    return origin.success && (encounterId === undefined || origin.data.valueReference.reference === `Encounter/${encounterId}`)
+  })
+}
+
 export const encounterCompletionResourceSchema = fhirResourceSchema.extend({
   actualPeriod: z.object({
     end: z.iso.datetime({ offset: true }).optional(),
