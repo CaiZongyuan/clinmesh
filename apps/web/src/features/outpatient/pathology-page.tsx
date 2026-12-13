@@ -447,7 +447,7 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
             ? `${zh ? '还差：' : 'Complete: '}${[procedureReference === null ? (zh ? '送检的既往手术' : 'source procedure') : undefined, !pathologyPurposeSchema.safeParse(purpose).success ? (zh ? '会诊目的' : 'consultation purpose') : undefined].filter(Boolean).join(zh ? '、' : ', ')}`
             : (zh ? '核对右侧信息后加入' : 'Review the fields before adding')}>
           <DialogClose render={<Button type="button" variant="outline" />}>{zh ? '关闭' : 'Close'}</DialogClose>
-          <Button data-busy={draftPending || undefined} data-unavailable={serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success || draftPending ? '' : undefined} disabled={serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success || draftPending} onClick={confirm} type="button">
+          <Button agentResponsibility data-busy={draftPending || undefined} data-unavailable={serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success || draftPending ? '' : undefined} disabled={serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success || draftPending} onClick={confirm} type="button">
             {draftPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{draftPending ? (zh ? '正在保存' : 'Saving') : (zh ? '加入病理会诊' : 'Add pathology consultation')}
           </Button>
         </OrderComposerFooter>

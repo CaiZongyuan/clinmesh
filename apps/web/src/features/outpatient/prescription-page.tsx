@@ -1000,6 +1000,7 @@ function PrescriptionPageContent({
                           {zh ? '编辑' : 'Edit'}
                         </Button>
                         <Button
+                          agentResponsibility
                           aria-label={`${zh ? '移除' : 'Remove'} ${label}`}
                           disabled={mutationPending}
                           onClick={() => removeMedicationRow(item.rowId)}

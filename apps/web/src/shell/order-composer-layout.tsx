@@ -28,10 +28,10 @@ export function OrderComposerSearch({ children }: { children: ReactNode }) {
   return <div className="shrink-0 px-4 py-3">{children}</div>
 }
 
-export function OrderCatalogCandidate({ action, children, label, selected = false, disabled = false, onSelect }: {
-  action?: ReactNode | undefined; children: ReactNode; label?: string; selected?: boolean; disabled?: boolean; onSelect(): void
+export function OrderCatalogCandidate({ action, agentResponsibility, children, label, selected = false, disabled = false, onSelect }: {
+  action?: ReactNode | undefined; agentResponsibility?: boolean | undefined; children: ReactNode; label?: string; selected?: boolean; disabled?: boolean; onSelect(): void
 }) {
-  const button = <Button aria-label={label} aria-pressed={selected} disabled={disabled} onClick={onSelect} type="button" variant="ghost"
+  const button = <Button agentResponsibility={agentResponsibility} aria-label={label} aria-pressed={selected} disabled={disabled} onClick={onSelect} type="button" variant="ghost"
     className={cn(
       'h-auto min-w-0 justify-start gap-2 rounded-md border border-transparent px-3 py-1.5 text-left font-normal whitespace-normal aria-pressed:border-info/40 aria-pressed:bg-info/10 disabled:border-dashed disabled:border-border disabled:bg-muted/50',
       action === undefined ? 'w-full' : 'flex-1 shrink',

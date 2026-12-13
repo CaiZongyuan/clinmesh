@@ -309,6 +309,7 @@ export function DevReflectionsSettingsPage({
             draft ? (
               <div className="flex items-center gap-2">
                 <Button
+                  agentResponsibility
                   data-testid="dev-reflection-reset-btn"
                   disabled={resetSettingsMutation.isPending || saveSettingsMutation.isPending}
                   onClick={() => {
@@ -323,6 +324,7 @@ export function DevReflectionsSettingsPage({
                   <span>{zh ? '恢复默认' : 'Reset defaults'}</span>
                 </Button>
                 <Button
+                  agentResponsibility
                   data-testid="dev-reflection-save-settings-btn"
                   disabled={!isDirty || normalizedDraft === null || saveSettingsMutation.isPending}
                   onClick={() => {
@@ -642,6 +644,7 @@ export function DevReflectionsSettingsPage({
                         </Button>
                         {item.status !== 'dismissed' ? (
                           <Button
+                            agentResponsibility
                             disabled={resolveItemMutation.isPending}
                             onClick={() => resolveItemMutation.mutate({
                               sessionId: item.sessionId,
@@ -657,6 +660,7 @@ export function DevReflectionsSettingsPage({
                         ) : null}
                         {item.status !== 'saved' ? (
                           <Button
+                            agentResponsibility
                             disabled={resolveItemMutation.isPending}
                             onClick={() => resolveItemMutation.mutate({
                               sessionId: item.sessionId,

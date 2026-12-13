@@ -149,6 +149,7 @@ export function ContextOccupancyRing({
 
       {suggestCompact && onCompact !== undefined ? (
         <Button
+          agentResponsibility
           aria-label={zh ? '上下文已接近阈值，立即手动压缩' : 'Context near threshold — compact now'}
           className="h-6 gap-1 px-1.5 text-[0.6875rem] text-warning hover:text-warning"
           data-testid="context-quick-compact-btn"
