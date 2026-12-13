@@ -30,7 +30,7 @@ import {
 import type { InpatientSurgeryAutoStopOrderPreview } from '@clinmesh/contracts/inpatient-surgery'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import { SHANGHAI_OFFSET_MS } from '@clinmesh/core/as-of-cutoff'
-import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
+import { resolveInpatientDose, resolveInpatientOrderTiming } from '@clinmesh/core/inpatient-dose'
 import {
   medicationCombinationConflict,
   medicationDoseConflict,
@@ -953,14 +953,13 @@ export class InpatientOrders {
     if (parsed.catalogItemId === undefined) {
       throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院医嘱开立草稿缺少目录项目编号（catalogItemId）')
     }
-    if (parsed.duration === undefined) {
+    const { duration: mappedDuration, frequencyCode: effectiveFrequency } = resolveInpatientOrderTiming(parsed)
+    if (mappedDuration === undefined) {
       throw createPharmacyInpatientError(this.#context, 'CATALOG_CONFLICT', '住院医嘱开立草稿缺少医嘱时效（duration）')
     }
-    const mappedDuration = parsed.duration === 'long' ? 'long' as const : 'temporary' as const
 
     let rawCommandInput: Record<string, unknown>
     if (parsed.kind === 'medication') {
-      const effectiveFrequency = parsed.frequencyCode ?? (parsed.duration === 'prn' ? 'PRN' : undefined)
       if (
         effectiveFrequency === undefined
         || !['QD', 'BID', 'TID', 'QN', 'PRN', 'ONCE'].includes(effectiveFrequency)

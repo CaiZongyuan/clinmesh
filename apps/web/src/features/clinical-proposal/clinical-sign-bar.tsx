@@ -42,7 +42,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { locateSignIssues, outpatientSignFacts, type SignItemName } from './outpatient-sign-facts.ts'
+import { locateSignIssues, signFacts, type SignItemName } from './sign-facts.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -434,16 +434,16 @@ export function ClinicalSignBar({
   const trimmedOverrideNote = overrideNote.trim()
   const overrideReady = !requiresOverrideNote || trimmedOverrideNote.length >= 4
 
-  const factsByGroup = new Map<string, ReturnType<typeof outpatientSignFacts>>()
+  const factsByGroup = new Map<string, ReturnType<typeof signFacts>>()
   let namesReady = true
-  if (activePreview?.subjectKind === 'outpatient') {
+  if (activePreview) {
     for (const id of activePreview.selectedGroupIds) {
       const selected = signableGroups.find(group => group.groupId === id)
       if (!selected || changeset?.rev !== activePreview.rev || changeset.changesetId !== activePreview.changesetId) {
         namesReady = false
         continue
       }
-      const facts = outpatientSignFacts(selected, zh, getItemName)
+      const facts = signFacts(selected, zh, getItemName)
       factsByGroup.set(id, facts)
       if (facts.some(fact => fact.unresolved)) namesReady = false
     }
@@ -544,7 +544,7 @@ export function ClinicalSignBar({
         <ul aria-label={zh ? '最近预演问题' : 'Latest preview issues'} className="max-h-32 space-y-1 overflow-auto text-xs">
           {restoredIssues.map(group => {
             const draft = signableGroups.find(item => item.groupId === group.groupId)
-            const facts = draft && changeset?.subjectKind === 'outpatient' ? outpatientSignFacts(draft, zh, getItemName) : []
+            const facts = draft ? signFacts(draft, zh, getItemName) : []
             const { rows, groupIssues } = locateSignIssues(facts, group.issues)
             return (
               <li key={group.groupId} data-preview-group-id={group.groupId}>
@@ -736,7 +736,7 @@ export function ClinicalSignBar({
               {zh
                 ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : labelForGroup(singleInlineGroup)}`
                 : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : labelForGroup(singleInlineGroup)}`}
-              {singleInlineGroup && activePreview.subjectKind === 'outpatient' ? (
+              {singleInlineGroup && factsByGroup.get(singleInlineGroup.groupId)?.length ? (
                 <span className="block max-h-[20vh] overflow-y-auto wrap-anywhere">
                   {factsByGroup.get(singleInlineGroup.groupId)?.map(fact => (
                     <span className="block" key={fact.rowId}>{fact.text}</span>
@@ -900,6 +900,7 @@ export function ClinicalSignBar({
                     <li
                       key={group.groupId}
                       data-preview-group-id={group.groupId}
+                      aria-label={label}
                       className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/20 px-3 py-2"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -913,7 +914,7 @@ export function ClinicalSignBar({
                         ) : null}
                       </div>
 
-                      {group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge' ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
+                      {rows.length === 0 && (group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge') ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
                       {rows.length > 0 ? (
                         <ul className="space-y-1 wrap-anywhere">
                           {rows.map(row => (

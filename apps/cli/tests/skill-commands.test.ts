@@ -2847,6 +2847,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     }
   }
 
+  for (const text of [getHisOperation('clinical-changeset.edit').summary, doctorSkill, inpatientSkill]) {
+    expect(text).toContain('adoptedFromDraftId')
+    expect(text).toContain('独立手写不采纳')
+  }
   const preview = getHisOperation('clinical-changeset.sign.preview')
   const sign = getHisOperation('clinical-changeset.sign')
   expect(preview.summary).toContain('服务端预演基线')
@@ -2882,7 +2886,9 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     if (opId === 'clinical-changeset.edit' || opId === 'clinical-changeset.adopt' || opId === 'clinical-changeset.dismiss') {
       if (opId === 'clinical-changeset.edit') {
         expect(parsedInput.edits).toMatchObject([{ groupId: '<clinical-note-group-id>', operations: [
-          { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', adoptedFromDraftId: '<draft-id>' },
+          { kind: 'set', fieldPath: 'clinicalNote.disposition' },
+          { kind: 'set', fieldPath: 'clinicalNote.presentIllness', adoptedFromDraftId: 'draft-hpi' },
+          { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', adoptedFromDraftId: '<draft-id>', confirmStale: true },
         ] }])
       } else expect(parsedInput.groupId).toBe('<clinical-note-group-id>')
       if (opId === 'clinical-changeset.dismiss') expect(parsedInput).toMatchObject({ mode: 'entries', draftIds: ['<draft-id>'] })
@@ -2894,7 +2900,9 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
       }
     }
     if (opId === 'clinical-changeset.edit') {
-      expect(parsedInput.edits[0].operations[0]).toMatchObject({ adoptedFromDraftId: '<draft-id>', confirmStale: true })
+      expect(parsedInput.edits[0].operations[0]).not.toHaveProperty('adoptedFromDraftId')
+      expect(parsedInput.edits[0].operations[1]).not.toHaveProperty('confirmStale')
+      expect(parsedInput.edits[0].operations[2]).toMatchObject({ adoptedFromDraftId: '<draft-id>', confirmStale: true })
       for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
         expect(text).toContain('独立手写')
         expect(text).toContain('adoptedFromDraftId')

@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { createDrgBrowserPatient, expect } from './inpatient-drg.fixture.ts'
-import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 
 export async function runInpatientOrderBatchJourney(page: Page, app: { origin: string }, subject: Awaited<ReturnType<typeof createDrgBrowserPatient>>, step: (text: string) => Promise<void> = async () => undefined) {
@@ -25,6 +25,8 @@ export async function runInpatientOrderBatchJourney(page: Page, app: { origin: s
   await dialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await page.getByRole('button', { name: '签批 (2)', exact: true }).click()
   const summary = page.getByRole('alertdialog', { name: '签批确认（2 项）', exact: true })
+  const blocked = summary.getByRole('listitem', { name: rejected.display, exact: true })
+  await expect(blocked).toContainText(`${rejected.doses[0]!.doseText} · 频次 ${rejected.frequencyCodes[0]} · 途径 ${rejected.defaultRouteCode} · 每次数量 ${rejected.doses[0]!.quantity} · 长期`)
   await expect(summary.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
   expect((await read()).orders).toHaveLength(0)
   await step('预演拦截适应证不符的药品，护理草稿同时保留，没有正式开立')
@@ -44,7 +46,15 @@ export async function runInpatientOrderBatchJourney(page: Page, app: { origin: s
     const response = await route.fetch(); expect(response.status()).toBe(200); await route.abort('failed')
   }, { times: 1 })
   await page.getByRole('button', { name: '开立医嘱', exact: true }).click()
-  await finishInpatientDraftSelection(page, 2)
+  await dialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  const { bar, confirm } = await reviewInpatientChangeset(page, 2)
+  await expect(summary.getByRole('listitem', { name: medication.display, exact: true })).toContainText(`1${medication.unit} · 频次 ${medication.frequencyCodes[0]} · 途径 ${medication.defaultRouteCode} · 每次数量 1 · 临时`)
+  await expect(blocked).toHaveCount(0)
+  await expect(confirm).toBeEnabled()
+  await confirm.click()
+  await expect(summary).toHaveCount(0)
+  await expect(bar.getByRole('button', { name: '签批中…', exact: true })).toHaveCount(0)
   await expect.poll(async () => (await read()).orders.length).toBe(2)
   const committed = (await readChange()).groups.filter(group => group.status === 'committed')
   expect(committed).toHaveLength(2); expect(new Set(committed.map(group => group.executionIdempotencyKey)).size).toBe(2)
