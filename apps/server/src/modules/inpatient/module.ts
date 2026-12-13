@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { WorkspaceContextError } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
@@ -178,6 +179,7 @@ function createInpatientSubjectResolver(
   surgeries: InpatientSurgeryRepository | undefined,
 ): InpatientSubjectResolverPort {
   return {
+    listOpenVisits: (scope, patientId) => admissions?.listOpenPackVisits(scope, patientId).map(row => ({ ...row, kind: 'inpatient' as const })) ?? [],
     resolveInpatientSubject(scope, admissionId) {
       if (admissions === undefined) return undefined
       const row = admissions.findAdmission(scope, admissionId)
@@ -879,6 +881,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
             }),
           )
           service.unit.attachAccessJudgment(accessJudgment)
+          service.unit.packSelection = linkContext.ports.tryResolve(PACK_SELECTION_PORT)
           service.unit.attachAgentActionProposalLifecycle(
             linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
           )

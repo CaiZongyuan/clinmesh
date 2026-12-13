@@ -118,6 +118,12 @@ interface HisOperationCliMetadata {
 
 import { ambientActions } from './voice.ts'
 
+const closureActionMetadata = (['edit', 'preview', 'apply'] as const).map((action): HisOperationCliMetadata => ({
+  id: `longitudinal.action.${action}`, cliPath: ['longitudinal', 'action', action], identities: ['human'],
+  roles: ['outpatient-doctor'], risk: 'high-risk-write', mode: 'command', version: 1,
+  requirements: { expectedVersions: true, idempotency: 'required' },
+  summary: { edit: '编辑闭环随访动作组', preview: '预演当前版本随访动作组', apply: '医生本人原子签批预演过的随访动作组' }[action],
+}))
 const ambientMetadata = (['read', ...ambientActions] as const).map((action): HisOperationCliMetadata => ({
   id: `voice.ambient-scribe.${action}`, cliPath: ['voice', 'ambient-scribe', action],
   identities: ['human'], roles: ['outpatient-doctor'], version: 1,
@@ -127,6 +133,7 @@ const ambientMetadata = (['read', ...ambientActions] as const).map((action): His
 }))
 const operationCliMetadataList = [
   ...ambientMetadata,
+  ...closureActionMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
     id: 'payment.multi-charge.confirm',
@@ -4094,6 +4101,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'longitudinal.closure.claim-orphan': 'clinmesh-doctor',
   'longitudinal.closure.read': 'clinmesh-doctor',
   'longitudinal.closure.review': 'clinmesh-doctor',
+  ...Object.fromEntries(closureActionMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
   'clinical-changeset.read': 'clinmesh-doctor',
   'personal-item.list': 'clinmesh-doctor',
   'clinical-changeset.propose': 'clinmesh-doctor',
@@ -4604,6 +4612,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'longitudinal.closure.claim-orphan': 'longitudinal-care',
   'longitudinal.closure.read': 'longitudinal-care',
   'longitudinal.closure.review': 'longitudinal-care',
+  ...Object.fromEntries(closureActionMetadata.map(({ id }) => [id, 'longitudinal-care' as const])),
   'clinical-changeset.read': 'clinical-proposal',
   'personal-item.list': 'clinical-proposal',
   'clinical-changeset.propose': 'clinical-proposal',
@@ -4831,6 +4840,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
   'longitudinal.closure.review',
+  ...closureActionMetadata.map(({ id }) => id),
   ...ambientMetadata.map(({ id }) => id),
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
@@ -4923,7 +4933,7 @@ export interface ActiveHisOperationsFilter {
 }
 
 export function isHisOperationEnabled(
-  operation: Pick<HisOperationDefinition, 'ownerModule' | 'worlds'>,
+  operation: Pick<HisOperationDefinition, 'ownerModule' | 'worlds'> & { readonly id?: string },
   filter: ActiveHisOperationsFilter,
 ): boolean {
   if (filter.worldMode !== undefined && !operation.worlds.includes(filter.worldMode)) {
@@ -4935,6 +4945,7 @@ export function isHisOperationEnabled(
   const enabledSet = filter.enabledModules instanceof Set
     ? filter.enabledModules
     : new Set<string>(filter.enabledModules)
+  if (operation.id?.startsWith('longitudinal.action.') && !enabledSet.has('clinical-proposal')) return false
   return enabledSet.has(operation.ownerModule)
 }
 

@@ -1,3 +1,4 @@
+import { adoptCoronarySuggestion } from './clinical-pack.ts'
 import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -409,6 +410,7 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
     ],
     expectedRevision: 0,
   })).json()).data.encounterVersion
+  await adoptCoronarySuggestion(page, origin, pciStay.path)
   const aspRes = inpatientFullClinicalResponseSchema.parse(await (await postInput(`${pciStay.path}/orders/issue`, {
     duration: 'long',
     encounterVersion: pciEncVer,

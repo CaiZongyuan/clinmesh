@@ -166,6 +166,7 @@ screens:
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
+      | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
@@ -284,6 +285,27 @@ screens:
         actionType: DELETE
         required: false
         permissionRef: PERM-DOCTOR-INVESTIGATION
+      - elementId: btnEditClosure
+        name: 编辑闭环随访动作组
+        label: 保存动作组
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        permissionRef: PERM-DOCTOR-CLOSURE
+      - elementId: btnPreviewClosure
+        name: 预演闭环随访动作组
+        label: 预演动作组
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        permissionRef: PERM-DOCTOR-CLOSURE
+      - elementId: btnApplyClosure
+        name: 医生本人签批闭环随访动作组
+        label: 本人签批
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        permissionRef: PERM-DOCTOR-CLOSURE
       - elementId: btnAckLabReport
         name: 确认已阅最新检验报告
         label: 确认报告已阅
@@ -481,6 +503,33 @@ screens:
           - stepOrder: 1
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-CANCEL
+      - eventId: EV-DOC-CLOSURE-EDIT
+        name: 保存完整闭环动作组
+        triggerElementId: btnEditClosure
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-CLOSURE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-CLOSURE-EDIT
+      - eventId: EV-DOC-CLOSURE-PREVIEW
+        name: 预演完整闭环动作组
+        triggerElementId: btnPreviewClosure
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-CLOSURE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-CLOSURE-PREVIEW
+      - eventId: EV-DOC-CLOSURE-APPLY
+        name: 本人签批已预演动作组
+        triggerElementId: btnApplyClosure
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-CLOSURE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-CLOSURE-APPLY
       - eventId: EV-DOC-ACK-LAB-REPORT
         name: 确认检验报告已阅
         triggerElementId: btnAckLabReport

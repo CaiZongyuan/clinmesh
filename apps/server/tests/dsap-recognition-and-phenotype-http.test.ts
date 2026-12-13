@@ -637,7 +637,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       { headers: { cookie: cookies.doctor } },
     )).json())
     const fhActive = postLabBundle.packs.find(pack => pack.packId === 'familial-hypercholesterolemia')!
-    expect(fhActive.activationStatus).toBe('active')
+    expect(fhActive).toMatchObject({ activationStatus: 'inactive', bindingStatus: 'suggested', currentStageId: null, allowedTools: [] })
     expect(fhActive.matchedTriggerIds).toEqual(expect.arrayContaining([
       'fh-longitudinal-ldl-and-cad-or-fhx',
       'fh-fhx-and-marked-ldl-cross-time',
@@ -661,6 +661,11 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(triggerEval.matched).toBe(true)
     expect(triggerEval.matchedFactIds.length).toBeGreaterThanOrEqual(3)
 
+    const adopted = await postJson(`/api/his/v1/outpatient/cases/${fhVisit.outpatientCaseId}/disease-packs/${fhActive.packId}/toggle`, cookies.doctor, {
+      input: { expectedVersion: fhActive.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认识别建议' },
+    })
+    expect(adopted.status, await adopted.clone().text()).toBe(200)
+    expect(await adopted.json()).toMatchObject({ data: { activationStatus: 'active', bindingStatus: 'adopted' } })
     // Tool policy: read-only authorized (200), write / forbidden action denied (403)
     const readAuthRes = await postJson(
       `/api/his/v1/outpatient/cases/${fhVisit.outpatientCaseId}/disease-packs/familial-hypercholesterolemia/tools/authorize`,

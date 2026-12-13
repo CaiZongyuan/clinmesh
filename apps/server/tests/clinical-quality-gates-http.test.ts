@@ -8,7 +8,7 @@ import {
   type ClinicalOverrideInput,
 } from '@clinmesh/contracts/clinical-quality'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
-import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   apiErrorSchema,
@@ -1107,7 +1107,10 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       timing: 'action', actionContext, cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION',
       basedOnFactVersions: expect.arrayContaining([expect.objectContaining({ recordId: scheduledAngio.report_id })]),
     }))
-    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: 0, overrideMode: 'disabled', note: '合成测试：包停用不能放宽 PCI 质控' }))
+    const currentPack = (await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema))
+      .packs.find(pack => pack.packId === 'coronary-cad')!
+    expect(currentPack.manualOverrideVersion).toBeGreaterThan(0)
+    const disabledPack = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: currentPack.manualOverrideVersion, overrideMode: 'disabled', note: '合成测试：包停用不能放宽 PCI 质控' }))
     const disabledPrompts = await fixture.read('inpatient-doctor', promptPath, clinicalPromptBundleSchema)
     expect(disabledPrompts.cards).toContainEqual(expect.objectContaining({ cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION', timing: 'action', actionContext }))
     const inpatientQueryOverrideRes = await fixture.request('inpatient-doctor', `${stay.path}/clinical-quality?gate=inpatient-pci-plan&admissionId=other-admission`)
@@ -1228,7 +1231,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         })],
       },
     })
-    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: 1, overrideMode: 'auto', note: '合成测试：恢复自动专病包' }))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: disabledPack.data.manualOverrideVersion, overrideMode: 'auto', note: '合成测试：恢复自动专病包' }))
     fixture.runtime.database.driver
       .prepare('DELETE FROM inpatient_angiography_report WHERE workspace_id=? AND epoch=? AND report_id=?')
       .run(scenario.workspaceId, scenario.epoch, scheduledAngio2.report_id)
