@@ -5,8 +5,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { ApiClientError, getSession } from '../../shell/api-client.ts'
-import { inpatientIntentBindingSchema, inpatientLogoutRevision } from '../../shell/inpatient-intent-storage.ts'
-import { beginInpatientReceiptRecovery, isInpatientCommandRejection } from '../../shell/inpatient-write-intent.ts'
+import { inpatientIntentBinding, inpatientLogoutRevision } from '../../shell/inpatient-intent-storage.ts'
+import { isInpatientCommandRejection } from '../../shell/inpatient-write-intent.ts'
+import { trackReceiptRecovery } from '../../shell/receipt-recovery.ts'
 import { clinicalProposalQueryKeys, readSignReceipt, signClinicalChangeset } from './api.ts'
 
 const attemptSchema = z.object({ key: z.uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
@@ -21,7 +22,7 @@ async function commandDigest(input: Parameters<typeof signClinicalChangeset>[0])
 }
 
 function owner(session: SessionContext) {
-  return JSON.stringify(inpatientIntentBindingSchema.parse({ accountId: session.user.id, actor: session.actor }))
+  return JSON.stringify(inpatientIntentBinding(session))
 }
 
 export function useInpatientSignReceipt(session: SessionContext, admission: InpatientAdmission, clearPreview: () => void) {
@@ -45,7 +46,7 @@ export function useInpatientSignReceipt(session: SessionContext, admission: Inpa
   }, [binding, revision, scope])
   const lookup = useCallback(async (raw: string, active: () => boolean) => {
     const { key } = parseAttempt(raw)
-    const finishRecovery = beginInpatientReceiptRecovery(binding)
+    const finishRecovery = trackReceiptRecovery(binding)
     try {
       await assertCurrent(raw)
       if (!active()) return null

@@ -26,9 +26,11 @@ import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewO
 import { advanceVirtualTimeInputSchema, advanceVirtualTimeResponseSchema, inpatientBedInputSchema,
   inpatientRegistrationInputSchema, inpatientSwapInputSchema, inpatientReferralInputSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { useMutation } from '@tanstack/react-query'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { trackReceiptRecovery } from './receipt-recovery.ts'
+export { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
 import { ApiClientError, apiGet, apiMutation, getSession, newIdempotencyKey } from './api-client.ts'
-import { inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
 import { completeInpatientReviewDraft } from './inpatient-review-draft.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable } from './inpatient-review-queue.ts'
 import {
@@ -159,25 +161,6 @@ type InpatientWriteCommand = z.infer<typeof commandSchema>
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
 type InpatientWriteIntent = z.infer<typeof intentSchema>
 const intentChangedEvent = 'clinmesh.inpatient-intent.changed'
-const receiptRecoveries = new Map<symbol, string>()
-const receiptRecoveryListeners = new Set<() => void>()
-const publishReceiptRecoveries = () => { for (const listener of receiptRecoveryListeners) listener() }
-const subscribeReceiptRecoveries = (listener: () => void) => {
-  receiptRecoveryListeners.add(listener)
-  return () => { receiptRecoveryListeners.delete(listener) }
-}
-
-export function useInpatientReceiptRecoveryPending(session?: SessionContext): boolean {
-  const scope = session === undefined ? undefined : JSON.stringify(binding(session))
-  return useSyncExternalStore(subscribeReceiptRecoveries, () => scope !== undefined && [...receiptRecoveries.values()].includes(scope), () => false)
-}
-
-export function beginInpatientReceiptRecovery(scope: string) {
-  const recovery = Symbol()
-  receiptRecoveries.set(recovery, scope)
-  publishReceiptRecoveries()
-  return () => { receiptRecoveries.delete(recovery); publishReceiptRecoveries() }
-}
 
 export function isInpatientCommandRejection(error: unknown): error is ApiClientError {
   return error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
@@ -198,7 +181,6 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
   return command?.operation === 'inpatient.material-estimate.save' || command?.operation === 'inpatient.pci-selection.save'
 }
 
-function binding(session: SessionContext) { return bindingSchema.parse({ accountId: session.user.id, actor: session.actor }) }
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
 
 function intentKey(binding: z.infer<typeof bindingSchema>, closureScope?: z.infer<typeof closureScopeSchema>) {
@@ -244,7 +226,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
   const mutation = useMutation({ mutationFn: async (raw?: InpatientWriteAttempt) => {
     if (inFlight.current) throw new ApiClientError(409, 'INPATIENT_INTENT_PENDING', 'The original command is pending')
     inFlight.current = true
-    const finishRecovery = raw === undefined || raw.recoverOriginal ? beginInpatientReceiptRecovery(scope) : undefined
+    const finishRecovery = raw === undefined || raw.recoverOriginal ? trackReceiptRecovery(scope) : undefined
     try {
       const logoutRevision = inpatientLogoutRevision()
       const current = load(key, expectedBinding)

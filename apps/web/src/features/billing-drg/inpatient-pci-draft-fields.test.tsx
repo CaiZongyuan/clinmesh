@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'

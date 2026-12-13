@@ -2,12 +2,12 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { createDraftDiscard } from './draft-discard.ts'
-import { registerSignOutCleanup } from './sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from './sign-out-cleanup.ts'
 import { inpatientIntentBindingSchema as bindingSchema, readPendingInpatientCommand } from './inpatient-intent-storage.ts'
 
 type Binding = z.infer<typeof bindingSchema>
 export type ReviewQueueCommand = { operation: 'inpatient.record.review' | 'inpatient.record.archive' | 'inpatient.drg.payer.review'; input: object }
-const prefix = 'clinmesh.inpatient-review-queue:v1:', changed = 'clinmesh.inpatient-review-queue.changed'
+const prefix = workspaceDraftPrefixes.reviewQueue, changed = 'clinmesh.inpatient-review-queue.changed'
 const targetSchema = z.object({ id: z.string().min(1), patientId: z.string().min(1), patientName: z.string().min(1), versionId: z.string().min(1) }).strict()
 const snapshotSchema = z.object({ version: z.literal(1), binding: bindingSchema, sourceId: z.string().min(1), operation: z.enum(['inpatient.record.review', 'inpatient.record.archive', 'inpatient.drg.payer.review']), signature: z.string(), filter: z.string(), page: z.number().int().positive(), queue: z.array(z.string()), target: targetSchema.optional(), complete: z.boolean() }).strict()
 export type InpatientReviewQueueSnapshot = z.infer<typeof snapshotSchema>

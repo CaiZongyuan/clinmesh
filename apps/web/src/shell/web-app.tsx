@@ -46,11 +46,13 @@ import {
   signIn,
   signOut,
 } from './api-client.ts'
-import { useInpatientReceiptRecoveryPending } from './inpatient-write-intent.ts'
+import { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
+import './inpatient-review-draft.ts'
+import './inpatient-review-queue.ts'
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { resetFloatingConsultationSession } from '../features/outpatient/index.ts'
-import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
+import { loadDevComponentCatalog, loadSettingsWorkspace } from '../features/settings/index.ts'
 import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
 import {
   clearPagePractitionerRole,
@@ -64,13 +66,11 @@ import { WebPreferencesProvider, useWebPreferences } from './preferences-context
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
-import { StaffActivationPage } from './staff-activation-page.tsx'
-import { ChatSpace } from './spaces/chat-space.tsx'
-import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
+import { lazyWorkspace } from './lazy-workspace.tsx'
 import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
-import { getWorkspaceMessages } from './workspace-i18n.ts'
+import { getWorkspaceMessages, hasEnglishMessages } from './workspace-i18n.ts'
 import {
   type AppSection,
   isPlatformSpaceSection,
@@ -82,6 +82,14 @@ import {
   WorkspaceShell,
   workspaceRoutes,
 } from './workspace-shell.tsx'
+
+const loadStaffActivationPage = () => import('./staff-activation-page.tsx').then(mod => ({ default: mod.StaffActivationPage }))
+const loadChatSpace = () => import('./spaces/chat-space.tsx').then(mod => ({ default: mod.ChatSpace }))
+const loadPersonalAgentSpace = () => import('./spaces/personal-agent-space.tsx').then(mod => ({ default: mod.PersonalAgentSpace }))
+const StaffActivationPage = lazyWorkspace(loadStaffActivationPage)
+const ChatSpace = lazyWorkspace(loadChatSpace)
+const PersonalAgentSpace = lazyWorkspace(loadPersonalAgentSpace)
+const SettingsWorkspace = lazyWorkspace(loadSettingsWorkspace)
 
 function getSessionScopeKey(data: SessionContext | undefined): string | null {
   if (data === undefined) return null
@@ -532,7 +540,25 @@ function WebApplication({
       resetWorkspaceSessionScope()
     })
   }, [queryClient])
-  const [preferences, setPreferences] = useState(readWebPreferences)
+  const [requested, setPreferences] = useState(readWebPreferences)
+  const [englishReady, setEnglishReady] = useState(hasEnglishMessages)
+  const [initialEnglish, setInitialEnglish] = useState(requested.locale === 'en-US' && !englishReady)
+  const [languageFailed, setLanguageFailed] = useState(false)
+  useEffect(() => {
+    if (requested.locale !== 'en-US' || englishReady || languageFailed) return
+    let current = true
+    void import('./workspace-en-US.ts').then(
+      () => {
+        if (!current) return
+        setEnglishReady(true)
+        setInitialEnglish(false)
+      },
+      () => { if (current) setLanguageFailed(true) },
+    )
+    return () => { current = false }
+  }, [requested.locale, englishReady, languageFailed])
+  const preferences = useMemo(() => requested.locale === 'en-US' && !englishReady
+    ? { ...requested, locale: 'zh-CN' as const } : requested, [requested, englishReady])
   const applicationRoot = useRef<HTMLDivElement>(null)
   const portalRoot = useRef<HTMLDivElement>(null)
   const [apiConfiguration] = useState(() => ({
@@ -547,7 +573,7 @@ function WebApplication({
     preferences,
     setPreferences,
   }), [preferences])
-  useEffect(() => writeWebPreferences(preferences), [preferences])
+  useEffect(() => writeWebPreferences(requested), [requested])
 
   const syncLegacyFromAppearance = useCallback((patch: {
     theme?: 'system' | 'light' | 'dark'
@@ -579,9 +605,18 @@ function WebApplication({
               ref={applicationRoot}
             >
               <div data-clinmesh-portal-root="" ref={portalRoot} />
+              {languageFailed && requested.locale === 'en-US' ? <Alert role="alert">
+                <AlertTitle>English language pack unavailable</AlertTitle>
+                <Button onClick={() => setLanguageFailed(false)} type="button">Retry</Button>
+                <Button onClick={() => {
+                  setLanguageFailed(false)
+                  setInitialEnglish(false)
+                  setPreferences(current => ({ ...current, locale: 'zh-CN' }))
+                }} type="button">使用中文</Button>
+              </Alert> : null}
               <QueryClientProvider client={queryClient}>
                 <Toaster>
-                  <RouterProvider router={router} />
+                  {initialEnglish ? (languageFailed ? null : <p lang="en-US" role="status">Loading English…</p>) : <RouterProvider router={router} />}
                 </Toaster>
               </QueryClientProvider>
             </div>

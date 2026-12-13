@@ -76,7 +76,8 @@ import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
 import { useAppearance } from './appearance-context.tsx'
-import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import { deferAmbientQuotes, loadClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import { lazyWorkspace } from './lazy-workspace.tsx'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { InboundSyncStatusBanner } from './inbound-sync-banner.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
@@ -771,6 +772,8 @@ function CompactSpaceSheet({
   )
 }
 
+const ClinicianAssistantSidebar = lazyWorkspace(loadClinicianAssistantSidebar, 'parent')
+
 export function WorkspaceShell({
   activeSection,
   children,
@@ -796,7 +799,7 @@ export function WorkspaceShell({
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
-  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -835,6 +838,11 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
+  const canQuote = clinicalMode && agentRuntimeEnabled && session.actor.roleCode === 'outpatient-doctor'
+    && !roleChangePending && !signOutPending
+  useEffect(() => {
+    if (canQuote) return deferAmbientQuotes(() => setAssistantOpen(true))
+  }, [canQuote, session.user.id, session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId])
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
@@ -938,7 +946,7 @@ export function WorkspaceShell({
           ) : null}
           {clinicalMode && agentRuntimeEnabled ? (
             <Button
-              aria-expanded={assistantOpen}
+              aria-expanded={assistantOpen ?? false}
               aria-label={locale === 'zh-CN'
                 ? (assistantOpen ? '收起临床助手' : '展开临床助手')
                 : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
@@ -1063,7 +1071,7 @@ export function WorkspaceShell({
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 {content}
               </main>
-              {clinicalMode && agentRuntimeEnabled ? (
+              {clinicalMode && agentRuntimeEnabled && assistantOpen !== undefined ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}

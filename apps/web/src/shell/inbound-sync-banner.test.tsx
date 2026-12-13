@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import './workspace-catalogs.ts'
 import {
   CAPABILITY_PORT_KEYS,
   DEPLOYMENT_POLICY_KEYS,

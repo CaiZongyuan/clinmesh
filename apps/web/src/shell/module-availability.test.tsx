@@ -515,6 +515,8 @@ describe('W2-6 前端 503 MODULE_DISABLED 停轮询、语音降级与按模块�
     // 3. 命令面板隐藏已禁用空间与依赖 agent-runtime 的设置项
     await user.click(within(rail).getByRole('button', { name: '打开命令面板 (Ctrl+K)' }))
     const palette = await screen.findByRole('dialog')
+    const search = await within(palette).findByLabelText('搜索命令、空间、主题或设置项')
+    expect(document.activeElement).toBe(search)
     expect(within(palette).queryByText('前往全屏聊天页')).toBeNull()
     expect(within(palette).queryByText('前往个人智能体工作台')).toBeNull()
     expect(within(palette).queryByText(/模型 Token 用量/)).toBeNull()

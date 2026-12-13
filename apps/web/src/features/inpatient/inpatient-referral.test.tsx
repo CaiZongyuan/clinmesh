@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { InpatientReferral } from './inpatient-referral.tsx'
+import { InpatientReferral } from './index.ts'
 
 const session: SessionContext = {
   actor: { actorId: 'synthetic-doctor', epoch: 'epoch-1', workspaceId: 'workspace-demo', scenarioRunId: 'run-1', roleCode: 'outpatient-doctor', practitionerRoleId: 'role-doctor' },
@@ -24,7 +24,7 @@ it('shows the current patient, missing diagnosis and sole ward before counting t
   </QueryClientProvider>)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '开具住院证' }))
-  const dialog = within(screen.getByRole('dialog', { name: '开具住院证' }))
+  const dialog = within(await screen.findByRole('dialog', { name: '开具住院证' }, { timeout: 5000 }))
   expect(dialog.getByText('合成患者')).toBeTruthy()
   expect(dialog.getByText('CM-OP-20260824-000001')).toBeTruthy()
   expect(dialog.getByText('尚未确认诊断')).toBeTruthy()
@@ -52,7 +52,7 @@ it('shows the confirmed diagnoses and allows choosing between real receiving war
   </QueryClientProvider>)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '开具住院证' }))
-  const dialog = within(screen.getByRole('dialog', { name: '开具住院证' }))
+  const dialog = within(await screen.findByRole('dialog', { name: '开具住院证' }))
   expect(dialog.getByText('合成已确认诊断')).toBeTruthy()
   expect(dialog.queryByText('尚未确认诊断')).toBeNull()
   const wards = await dialog.findByRole('combobox', { name: '收治病区' })
@@ -87,7 +87,7 @@ it('keeps the dialog open while issuing, then allows leaving an unknown outcome 
   </QueryClientProvider>)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '开具住院证' }))
-  const dialog = within(screen.getByRole('dialog', { name: '开具住院证' }))
+  const dialog = within(await screen.findByRole('dialog', { name: '开具住院证' }))
   await dialog.findByText('住院病区')
   await user.type(dialog.getByLabelText('住院原因'), '持续发热需住院观察')
   await user.click(dialog.getByRole('button', { name: '确认开具住院证' }))
