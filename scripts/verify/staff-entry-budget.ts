@@ -3,15 +3,25 @@ import { join } from 'node:path'
 import { z } from 'zod'
 
 const MAX_BYTES = 2_000_000
-export const consultationEntry = {
+const consultationOtherWorkspace = /^src\/(?:features\/(?:(?!outpatient\/).*?-workspace\.tsx|outpatient\/(?:registrar|triage)-workspace\.tsx|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
+const careOperationsOtherWorkspace = /^src\/(?:features\/(?:.*?-workspace\.tsx|outpatient\/doctor-|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
+
+export interface StaffEntrySpec {
+  readonly route: string
+  readonly controller: string
+  readonly otherWorkspace?: RegExp
+}
+
+export const consultationEntry: StaffEntrySpec = {
   route: '/consultation',
   controller: 'src/features/outpatient/doctor-case-controller.tsx',
+  otherWorkspace: consultationOtherWorkspace,
 }
-export const careOperationsEntry = {
+export const careOperationsEntry: StaffEntrySpec = {
   route: '/care-operations',
   controller: 'src/features/longitudinal-care/care-operations-workspace.tsx',
+  otherWorkspace: careOperationsOtherWorkspace,
 }
-const otherWorkspace = /^src\/(?:features\/(?:(?!outpatient\/).*?-workspace\.tsx|outpatient\/(?:registrar|triage)-workspace\.tsx|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
 const heavyModule = /^(?:src\/plugins\/imaging-viewer\/|virtual:clinmesh-chart-umd-raw)|(?:^|\/)node_modules\/(?:chart\.js|openseadragon|dompurify)\//
 const moduleSchema = z.record(z.string(), z.array(z.string()))
 const nonDefaultTab = /^src\/features\/outpatient\/(?:closure-panel|prescription-page|diagnosis-page|catalog-picker-dialogs|consultation-page)\.tsx$/
@@ -25,8 +35,10 @@ const manifestSchema = z.record(z.string(), z.object({
 export function measureStaffEntry(
   dist: string,
   browserScripts: readonly string[],
-  entry = consultationEntry,
+  entry: StaffEntrySpec = consultationEntry,
 ) {
+  const otherWorkspace = entry.otherWorkspace
+    ?? (entry.controller.startsWith('src/features/outpatient/') ? consultationOtherWorkspace : careOperationsOtherWorkspace)
   const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(dist, '.vite/manifest.json'), 'utf8')))
   if (!manifest['index.html']?.isEntry) throw new Error('Missing staff entry index.html')
   const modules = moduleSchema.parse(JSON.parse(readFileSync(join(dist, '.vite/staff-modules.json'), 'utf8')))
@@ -71,7 +83,7 @@ export function measureStaffEntry(
   return { entry: entry.route, bytes, limitExclusive: MAX_BYTES, withinBudget: bytes < MAX_BYTES, forbidden, resources }
 }
 
-export function verifyStaffEntryBudget(dist: string, browserScripts: readonly string[], entry = consultationEntry) {
+export function verifyStaffEntryBudget(dist: string, browserScripts: readonly string[], entry: StaffEntrySpec = consultationEntry) {
   const report = measureStaffEntry(dist, browserScripts, entry)
   if (!report.withinBudget || report.forbidden.length > 0) {
     throw new Error(`Staff entry failed:\n${JSON.stringify(report, null, 2)}`)

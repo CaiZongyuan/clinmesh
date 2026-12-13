@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { measureStaffEntry, verifyStaffEntryBudget } from './staff-entry-budget.ts'
+import { careOperationsEntry, measureStaffEntry, verifyStaffEntryBudget } from './staff-entry-budget.ts'
 import { observeStaffScripts } from './staff-entry-scripts.ts'
 
 const doctor = 'src/features/outpatient/doctor-case-controller.tsx'
@@ -144,6 +144,47 @@ it.each([
     'assets/doctor.js': [doctor],
   }))
   expect(() => verifyStaffEntryBudget(dist, observed)).toThrow(source)
+})
+
+it('accepts careOperationsEntry with only shell and care-operations modules', () => {
+  fixture(10)
+  const manifestPath = join(dist, '.vite/manifest.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest[careOperationsEntry.controller] = { file: 'assets/care-ops.js', imports: ['common'] }
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  writeFileSync(join(dist, 'assets/care-ops.js'), Buffer.alloc(120))
+  writeFileSync(join(dist, '.vite/staff-modules.json'), JSON.stringify({
+    'assets/main.js': ['src/main.tsx', 'src/features/outpatient/index.ts', 'src/features/outpatient/floating-consultation-store.ts'],
+    'assets/common.js': ['common'],
+    'assets/runtime.js': ['runtime'],
+    'assets/care-ops.js': [careOperationsEntry.controller],
+  }))
+  const report = verifyStaffEntryBudget(dist, ['/assets/main.js', '/assets/care-ops.js'], careOperationsEntry)
+  expect(report).toMatchObject({ entry: '/care-operations', bytes: 420, forbidden: [] })
+})
+
+it.each([
+  'src/features/outpatient/doctor-workspace.tsx',
+  'src/features/outpatient/doctor-case-controller.tsx',
+  'src/features/outpatient/doctor-order-workspace.tsx',
+  'src/features/outpatient/investigation-request-workspace.tsx',
+  'src/features/outpatient/registrar-workspace.tsx',
+  'src/features/outpatient/triage-workspace.tsx',
+  'src/features/inpatient/inpatient-workspace.tsx',
+])('rejects %s leaked into careOperationsEntry', source => {
+  fixture(10)
+  const manifestPath = join(dist, '.vite/manifest.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  manifest[careOperationsEntry.controller] = { file: 'assets/care-ops.js', imports: ['common'] }
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  writeFileSync(join(dist, 'assets/care-ops.js'), Buffer.alloc(120))
+  writeFileSync(join(dist, '.vite/staff-modules.json'), JSON.stringify({
+    'assets/main.js': ['src/main.tsx'],
+    'assets/common.js': [source],
+    'assets/runtime.js': ['runtime'],
+    'assets/care-ops.js': [careOperationsEntry.controller],
+  }))
+  expect(() => verifyStaffEntryBudget(dist, ['/assets/main.js', '/assets/care-ops.js'], careOperationsEntry)).toThrow(source)
 })
 
 it('fails closed on missing production output or unmapped browser scripts', () => {

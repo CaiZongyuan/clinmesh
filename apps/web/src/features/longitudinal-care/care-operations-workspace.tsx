@@ -31,7 +31,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiClientError, apiGet, apiMutation, newIdempotencyKey } from '../../shell/api-client.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -232,21 +232,13 @@ export function CareOperationsWorkspace({
   const [escalateKey, setEscalateKey] = useState(newIdempotencyKey)
   const [resolveKey, setResolveKey] = useState(newIdempotencyKey)
 
-  useEffect(() => {
-    setValidationError(null)
-    setClaimKey(newIdempotencyKey())
-    setContactKey(newIdempotencyKey())
-    setEscalateKey(newIdempotencyKey())
-    setResolveKey(newIdempotencyKey())
-  }, [selectedItem?.workItemId, selectedItem?.revision])
-
-  const refreshQueue = async () => {
+  const invalidateQueue = useCallback(async () => {
     setValidationError(null)
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: listKey }),
       queryClient.invalidateQueries({ queryKey: clockKey }),
     ])
-  }
+  }, [clockKey, listKey, queryClient])
 
   const claimMutation = useMutation({
     retry: false,
@@ -259,7 +251,7 @@ export function CareOperationsWorkspace({
     onSuccess: async () => {
       setValidationError(null)
       setClaimKey(newIdempotencyKey())
-      await refreshQueue()
+      await invalidateQueue()
     },
   })
 
@@ -292,7 +284,7 @@ export function CareOperationsWorkspace({
       setPhoneSummary('')
       setPhoneAlsoDelivered(false)
       setContactKey(newIdempotencyKey())
-      await refreshQueue()
+      await invalidateQueue()
     },
   })
 
@@ -308,7 +300,7 @@ export function CareOperationsWorkspace({
       setValidationError(null)
       setEscalateReason('')
       setEscalateKey(newIdempotencyKey())
-      await refreshQueue()
+      await invalidateQueue()
     },
   })
 
@@ -331,9 +323,50 @@ export function CareOperationsWorkspace({
       setValidationError(null)
       setResolutionNote('')
       setResolveKey(newIdempotencyKey())
-      await refreshQueue()
+      await invalidateQueue()
     },
   })
+
+  const { reset: resetClaim } = claimMutation
+  const { reset: resetRecordContact } = recordContactMutation
+  const { reset: resetEscalate } = escalateMutation
+  const { reset: resetResolve } = resolveMutation
+
+  const resetMutationStates = useCallback(() => {
+    resetClaim()
+    resetRecordContact()
+    resetEscalate()
+    resetResolve()
+  }, [resetClaim, resetRecordContact, resetEscalate, resetResolve])
+
+  // 切换选中工作项时重置全部处置表单状态与 4 个变更状态，防止跨患者串写
+  useEffect(() => {
+    setContactOutcome('unreachable')
+    setDeliveryChannel('manual-phone')
+    setDeliveryBasis('')
+    setPhoneSummary('')
+    setPhoneAlsoDelivered(false)
+    setEscalateReason('')
+    setResolutionKind('manual-resolved')
+    setResolutionNote('')
+    setValidationError(null)
+    resetMutationStates()
+  }, [selectedItem?.workItemId, resetMutationStates])
+
+  // 同工作项版本变化（含冲突刷新）时仅更新幂等键与清理过期错误，不覆盖正在编辑的字段
+  useEffect(() => {
+    setValidationError(null)
+    resetMutationStates()
+    setClaimKey(newIdempotencyKey())
+    setContactKey(newIdempotencyKey())
+    setEscalateKey(newIdempotencyKey())
+    setResolveKey(newIdempotencyKey())
+  }, [selectedItem?.workItemId, selectedItem?.revision, resetMutationStates])
+
+  const refreshQueue = async () => {
+    resetMutationStates()
+    await invalidateQueue()
+  }
 
   const activeError = claimMutation.error ?? recordContactMutation.error ?? escalateMutation.error ?? resolveMutation.error
   const isConflictError = activeError instanceof ApiClientError && activeError.status === 409
@@ -394,6 +427,7 @@ export function CareOperationsWorkspace({
       setValidationError(zh ? '请填写电话核实摘要。' : 'Enter phone verification summary.')
       return
     }
+    resetMutationStates()
     recordContactMutation.mutate(selectedItem)
   }
 
@@ -405,6 +439,7 @@ export function CareOperationsWorkspace({
       setValidationError(zh ? '请填写升级给责任医生的原因。' : 'Enter escalation reason.')
       return
     }
+    resetMutationStates()
     escalateMutation.mutate(selectedItem)
   }
 
@@ -416,6 +451,7 @@ export function CareOperationsWorkspace({
       setValidationError(zh ? '请填写人工处置结案说明。' : 'Enter resolution note.')
       return
     }
+    resetMutationStates()
     resolveMutation.mutate(selectedItem)
   }
 
@@ -680,7 +716,7 @@ export function CareOperationsWorkspace({
                   <AlertTriangleIcon aria-hidden="true" />
                   <AlertTitle>{zh ? '处置未完成' : 'Action failed'}</AlertTitle>
                   <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                    <span>{activeError.message}</span>
+                    <span>{getWorkspaceErrorMessage(activeError, messages)}</span>
                     {isConflictError ? (
                       <Button onClick={() => void refreshQueue()} size="xs" type="button" variant="outline">
                         {zh ? '刷新工作项' : 'Refresh work item'}
@@ -707,7 +743,10 @@ export function CareOperationsWorkspace({
                         <Button
                           data-agent-confirm=""
                           disabled={claimMutation.isPending}
-                          onClick={() => claimMutation.mutate(selectedItem)}
+                          onClick={() => {
+                            resetMutationStates()
+                            claimMutation.mutate(selectedItem)
+                          }}
                           size="sm"
                           type="button"
                         >

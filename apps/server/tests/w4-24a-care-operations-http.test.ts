@@ -5,12 +5,13 @@ import { join } from 'node:path'
 import { workItemListOutput, workItemMutationOutput } from '@clinmesh/contracts/care-work-item'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, PRACTITIONER_ROLE_HEADER, workspaceEventFrameSchema } from '@clinmesh/contracts/his'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAssemblyPresetDefinition } from '@clinmesh/contracts/runtime-assembly'
 import { getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { DISEASE_PACK_DECLARATION_READ_PORT } from '../src/modules/clinical-evidence/ports.ts'
-import { CARE_TEAM_WRITE_PORT, DEFAULT_DEMO_PASSWORD, IDENTITY_PORT } from '../src/modules/identity/ports.ts'
+import { CARE_TEAM_WRITE_PORT, DEFAULT_DEMO_PASSWORD, IDENTITY_PORT, type AccessJudgmentPort } from '../src/modules/identity/ports.ts'
+import { workItemStore } from '../src/modules/longitudinal-care/infra/work-item-store.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { createFollowupNurseAccountFixture } from './fixtures/followup-nurse.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
@@ -330,5 +331,281 @@ describe('W4-24a care operations HTTP contract, launch routing, and invalidation
     expect(apiErrorSchema.parse(await workItemsRes.json())).toMatchObject({
       error: { code: 'MODULE_DISABLED' },
     })
+  })
+
+  it('restricts longitudinal SSE invalidation events to outpatient-doctor and followup-nurse even for patient-subject work items', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-24a-sse-role-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const nowMs = Date.parse('2026-06-01T02:00:00.000Z')
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'w4-24a-sse-auth-secret-at-least-32-chars',
+      cursorSecret: 'w4-24a-sse-cursor-secret-at-least-32-chars',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: DEFAULT_DEMO_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(() => runtime.close())
+
+    const doctorCookie = await signIn(runtime.app, 'doctor@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const nurseCookie = await signIn(runtime.app, 'followup@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const inpatientDoctorCookie = await signIn(runtime.app, 'inpatient-doctor@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+
+    const doctorActor = (await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveSessionContext(new Headers({
+      cookie: doctorCookie,
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
+    }))).actor
+    const nurseActor = (await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveSessionContext(new Headers({
+      cookie: nurseCookie,
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-followup-nurse',
+    }))).actor
+    const inpatientDoctorActor = (await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveSessionContext(new Headers({
+      cookie: inpatientDoctorCookie,
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-inpatient-doctor',
+    }))).actor
+
+    const patientId = randomUUID()
+    runtime.fhir.forModule('identity').create(doctorActor, {
+      resourceType: 'Patient',
+      id: patientId,
+      active: true,
+      birthDate: '1970-05-20',
+      name: [{ text: '合成王建军' }],
+    })
+    // 加入随访护士所在机构的患者级单元池与住院医生的病区入院池，使住院医生对患者有读权但无权读取随访工作项
+    runtime.commands.runInTransaction(() => {
+      const careTeamWrite = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
+      careTeamWrite.recordLongitudinalUnitPool(doctorActor, {
+        subjectKind: 'patient',
+        subjectId: patientId,
+        patientId,
+        organizationId: nurseActor.organizationId!,
+        sourceKind: 'escalation-pool',
+        sourceReference: `Patient/${patientId}`,
+      })
+      careTeamWrite.recordInpatientAdmissionPool(doctorActor, {
+        admissionId: `adm-${randomUUID()}`,
+        assignedAt: new Date(nowMs).toISOString(),
+        patientId,
+        organizationId: inpatientDoctorActor.organizationId!,
+        wardId: inpatientDoctorActor.locationId!,
+        sourceReference: `Patient/${patientId}`,
+      })
+    })
+
+    const workItemId = `wi-patient-subject-${randomUUID()}`
+    const nowIso = new Date(nowMs).toISOString()
+    runtime.database.driver.prepare(`
+      INSERT INTO care_work_item (
+        workspace_id, epoch, work_item_id, patient_id, organization_id,
+        care_plan_id, care_plan_version, timepoint_id, stable_key,
+        kind, tier, status, assigned_role_id, due_at, followup_card_json,
+        revision, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 't-plus-7', ?, 'symptom-check', 'routine', 'pending-contact', NULL, ?, ?, 1, ?, ?)
+    `).run(
+      nurseActor.workspaceId,
+      nurseActor.epoch,
+      workItemId,
+      patientId,
+      nurseActor.organizationId!,
+      `patient-subject:${workItemId}`,
+      nowIso,
+      JSON.stringify({
+        protocolId: 'coronary-cad-followup',
+        protocolVersion: '1.0.0',
+        protocolTitleZh: '患者级随访核对',
+        timepointId: 't-plus-7',
+        timepointLabelZh: '第 7 天',
+        offsetDays: 7,
+        windowBeforeDays: 1,
+        windowAfterDays: 3,
+        mandatoryInPerson: false,
+        goals: ['规律复诊'],
+        generationMode: 'deterministic-structured-card',
+        collectionItems: [
+          {
+            id: 'chest-pain',
+            kind: 'symptom-question',
+            conceptCode: '29857009',
+            labelZh: '近期是否有胸痛或胸闷加重',
+            required: true,
+          },
+        ],
+        educationNodes: [],
+      }),
+      nowIso,
+      nowIso,
+    )
+
+    const nurseAbort = new AbortController()
+    const inpatientAbort = new AbortController()
+    cleanups.push(async () => {
+      nurseAbort.abort()
+      inpatientAbort.abort()
+    })
+
+    const nurseEvents = await runtime.app.request('/api/his/v1/workspace/events', {
+      headers: { cookie: nurseCookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-followup-nurse' },
+      signal: nurseAbort.signal,
+    })
+    const inpatientEvents = await runtime.app.request('/api/his/v1/workspace/events', {
+      headers: { cookie: inpatientDoctorCookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-inpatient-doctor' },
+      signal: inpatientAbort.signal,
+    })
+    expect(nurseEvents.status).toBe(200)
+    expect(inpatientEvents.status).toBe(200)
+
+    const nurseReader = nurseEvents.body!.getReader()
+    const inpatientReader = inpatientEvents.body!.getReader()
+    const readFrame = async (reader: ReadableStreamDefaultReader<Uint8Array>) =>
+      workspaceEventFrameSchema.parse(JSON.parse(new TextDecoder().decode((await reader.read()).value).trim().split('\n')[0]!))
+
+    expect((await readFrame(nurseReader)).type).toBe('ready')
+    expect((await readFrame(inpatientReader)).type).toBe('ready')
+
+    // 随访护士认领患者级工作项，触发 longitudinal 失效事件，随后推进时钟 1 秒作为有序屏障
+    const claimRes = await runtime.app.request(`/api/his/v1/longitudinal/work-items/${workItemId}/claim`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: nurseCookie,
+        origin: 'http://localhost',
+        'idempotency-key': randomUUID(),
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-followup-nurse',
+      },
+      body: JSON.stringify({ input: { expectedRevision: 1 } }),
+    })
+    expect(claimRes.status, await claimRes.clone().text()).toBe(200)
+
+    const clockScope = { workspaceId: nurseActor.workspaceId, epoch: nurseActor.epoch, scenarioRunId: nurseActor.scenarioRunId }
+    const startMs = Date.parse(runtime.commands.businessClock.now(clockScope))
+    runtime.commands.businessClock.advanceTo(clockScope, new Date(startMs + 1000).toISOString())
+
+    // 随访护士收到 longitudinal 失效事件；住院医生虽对患者有病区只读/写权，但非随访读权岗位，被跳过直接收到 clock 屏障事件
+    expect(await readFrame(nurseReader)).toMatchObject({
+      type: 'invalidate',
+      event: { family: 'longitudinal', subjectId: workItemId },
+    })
+    expect(await readFrame(inpatientReader)).toMatchObject({
+      type: 'invalidate',
+      event: { family: 'clock' },
+    })
+
+    await nurseReader.cancel()
+    await inpatientReader.cancel()
+  })
+
+  it('filters unauthorized rows before reading Patient FHIR resources or parsing rows in workItemStore.listForActor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-24a-store-filter-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const nowMs = Date.parse('2026-06-01T02:00:00.000Z')
+    const nowIso = new Date(nowMs).toISOString()
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'w4-24a-store-auth-secret-at-least-32-chars',
+      cursorSecret: 'w4-24a-store-cursor-secret-at-least-32-chars',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: DEFAULT_DEMO_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(() => runtime.close())
+
+    const nurseCookie = await signIn(runtime.app, 'followup@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const nurseActor = (await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveSessionContext(new Headers({
+      cookie: nurseCookie,
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-followup-nurse',
+    }))).actor
+
+    const allowedPatientId = randomUUID()
+    const deniedPatientId = randomUUID()
+    runtime.fhir.forModule('identity').create(nurseActor, {
+      resourceType: 'Patient',
+      id: allowedPatientId,
+      active: true,
+      birthDate: '1975-01-01',
+      name: [{ text: '合成允许患者' }],
+    })
+    runtime.fhir.forModule('identity').create(nurseActor, {
+      resourceType: 'Patient',
+      id: deniedPatientId,
+      active: true,
+      birthDate: '1976-02-02',
+      name: [{ text: '合成无权患者' }],
+    })
+
+    const validCardJson = JSON.stringify({
+      protocolId: 'coronary-cad-followup',
+      protocolVersion: '1.0.0',
+      protocolTitleZh: '冠心病随访方案',
+      timepointId: 't-plus-7',
+      timepointLabelZh: '第 7 天',
+      offsetDays: 7,
+      windowBeforeDays: 1,
+      windowAfterDays: 3,
+      mandatoryInPerson: false,
+      goals: ['规律服药'],
+      generationMode: 'deterministic-structured-card',
+      collectionItems: [
+        {
+          id: 'chest-pain',
+          kind: 'symptom-question',
+          conceptCode: '29857009',
+          labelZh: '近期是否有胸痛或胸闷加重',
+          required: true,
+        },
+      ],
+      educationNodes: [],
+    })
+
+    const insertStmt = runtime.database.driver.prepare(`
+      INSERT INTO care_work_item (
+        workspace_id, epoch, work_item_id, patient_id, organization_id,
+        care_plan_id, care_plan_version, timepoint_id, stable_key,
+        kind, tier, status, assigned_role_id, due_at, followup_card_json,
+        revision, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 't-plus-7', ?, 'symptom-check', 'routine', 'pending-contact', NULL, ?, ?, 1, ?, ?)
+    `)
+    insertStmt.run(
+      nurseActor.workspaceId, nurseActor.epoch, 'wi-allowed', allowedPatientId,
+      nurseActor.organizationId!, 'stable-allowed', nowIso, validCardJson, nowIso, nowIso,
+    )
+    // 无权行写入不合 schema 的空对象 JSON：若 listForActor 在访问裁决前就解析行或读 Patient，测试会直接失败
+    insertStmt.run(
+      nurseActor.workspaceId, nurseActor.epoch, 'wi-denied', deniedPatientId,
+      nurseActor.organizationId!, 'stable-denied', nowIso, '{}', nowIso, nowIso,
+    )
+
+    const fhir = runtime.fhir.forModule('longitudinal-care')
+    const tryReadSpy = vi.spyOn(fhir, 'tryRead')
+    const readBatchSpy = vi.spyOn(fhir, 'readBatch')
+    const readRefsSpy = vi.spyOn(fhir, 'readReferencesBatch')
+    const stubAccess = {
+      evaluateSubjectAccess: (_actor, subject) => ({
+        canRead: subject.patientId === allowedPatientId,
+        canWrite: false,
+        canClaim: false,
+        handoffReadonly: false,
+        source: subject.patientId === allowedPatientId ? 'unit-pool' : 'denied',
+      }),
+    } as AccessJudgmentPort
+
+    const store = workItemStore(runtime.database, fhir, stubAccess, () => undefined)
+    const result = store.listForActor(nurseActor, {})
+    expect(result).toHaveLength(1)
+    expect(result[0]).toMatchObject({
+      workItemId: 'wi-allowed',
+      patientId: allowedPatientId,
+      patientName: '合成允许患者',
+    })
+    // 确认对无权患者从未发起任何 FHIR Patient 读取
+    expect(tryReadSpy.mock.calls.some(call => call[2] === deniedPatientId)).toBe(false)
+    expect(readBatchSpy.mock.calls.some(call => call[2].includes(deniedPatientId))).toBe(false)
+    expect(readRefsSpy.mock.calls.some(call => call[1].some(ref => ref.id === deniedPatientId))).toBe(false)
   })
 })

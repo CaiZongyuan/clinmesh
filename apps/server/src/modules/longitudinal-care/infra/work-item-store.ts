@@ -263,15 +263,22 @@ export function workItemStore(
       if (filter.tier) { clauses.push('tier = ?'); params.push(filter.tier) }
       const rows = db.prepare(
         `SELECT ${WORK_ITEM_COLUMNS} FROM care_work_item WHERE ${clauses.join(' AND ')} ORDER BY due_at ASC, work_item_id ASC`,
-      ).all(...params) as Array<{ patient_id: string }>
-      const nameCache = new Map<string, string | undefined>()
-      const getName = (patientId: string) => {
-        if (!nameCache.has(patientId)) nameCache.set(patientId, resolvePatientName(actor, patientId))
-        return nameCache.get(patientId)
-      }
-      return rows
-        .map(row => parseWorkItemRow(row, getName(row.patient_id)))
-        .filter(item => access.evaluateSubjectAccess(actor, subjectFor(item)).canRead)
+      ).all(...params) as Array<{ patient_id: string; care_plan_id: string | null; closure_id: string | null }>
+      const accessibleRows = rows.filter(row => access.evaluateSubjectAccess(actor, subjectFor({
+        patientId: row.patient_id,
+        carePlanId: row.care_plan_id,
+        closureId: row.closure_id,
+      })).canRead)
+      if (accessibleRows.length === 0) return []
+      const patientsById = fhir.readBatch(
+        actor,
+        'Patient',
+        accessibleRows.map(row => row.patient_id),
+      )
+      return accessibleRows.map(row => parseWorkItemRow(
+        row,
+        extractPatientDisplayName(patientsById.get(row.patient_id)),
+      ))
     },
 
     listDueCandidates(

@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { CareOperationsWorkspace } from './care-operations-workspace.tsx'
 
 const clients: QueryClient[] = []
@@ -479,5 +480,170 @@ describe('CareOperationsWorkspace', () => {
       expect(listReads).toBeGreaterThan(readsBeforeEvent)
     })
     eventController?.close()
+  })
+
+  it('resets all disposition form fields and clears mutation errors when switching selected work items', async () => {
+    const items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-patient-a',
+        patientId: 'pat-a',
+        patientName: '合成张建华',
+        tier: 'routine',
+        status: 'pending-contact',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:00:00.000Z',
+      }),
+      makeWorkItem({
+        workItemId: 'wi-patient-b',
+        patientId: 'pat-b',
+        patientName: '合成李秀英',
+        tier: 'routine',
+        status: 'pending-contact',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:05:00.000Z',
+      }),
+    ]
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      if (url.includes('/api/his/v1/workspace/events')) return new Response(null, { status: 404 })
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-patient-a/escalate')) {
+        return new Response(JSON.stringify({
+          error: { code: 'WORKFLOW_CONFLICT', message: 'RAW_SERVER_CONFLICT_MESSAGE_A' },
+        }), { headers: { 'content-type': 'application/json' }, status: 409 })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    const queue = await screen.findByRole('region', { name: '随访队列' })
+    expect(await within(queue).findByText('张建华')).toBeTruthy()
+    expect(within(queue).getByText('李秀英')).toBeTruthy()
+
+    // 在患者 A 上填写全部处置表单字段（联系结果、交付渠道与依据、电话摘要、升级原因、结案类型与说明）
+    await user.click(await screen.findByRole('combobox', { name: '联系结果' }))
+    await user.click(await screen.findByRole('option', { name: '电话核实' }))
+    await user.click(screen.getByRole('checkbox', { name: '同步标记随访入口已交付' }))
+    await user.click(screen.getByRole('combobox', { name: '交付渠道' }))
+    await user.click(await screen.findByRole('option', { name: '面对面交付' }))
+    await user.type(screen.getByLabelText('交付依据'), '患者A面对面交付依据')
+    await user.type(screen.getByLabelText('电话核实摘要'), '患者A电话核实摘要')
+    await user.type(screen.getByLabelText('升级原因'), '患者A胸痛升级原因')
+    await user.click(screen.getByRole('combobox', { name: '结案类型' }))
+    await user.click(await screen.findByRole('option', { name: '已转介处理' }))
+    await user.type(screen.getByLabelText('结案说明'), '患者A结案说明')
+
+    // 触发一次失败的升级请求，使错误提示出现
+    await user.click(screen.getByRole('button', { name: '升级给责任医生' }))
+    expect(await screen.findByText('处置未完成')).toBeTruthy()
+
+    // 切换至患者 B：全部表单状态与 4 个 mutation 错误必须重置
+    await user.click(within(queue).getByRole('button', { name: /李秀英/ }))
+    const detail = screen.getByRole('region', { name: '工作项详情与处置' })
+    expect(await within(detail).findByText('李秀英')).toBeTruthy()
+
+    expect(screen.queryByText('处置未完成')).toBeNull()
+    expect(screen.getByRole('combobox', { name: '联系结果' }).textContent).toContain('未接通')
+    expect(screen.queryByLabelText('交付依据')).toBeNull()
+    expect(screen.queryByLabelText('电话核实摘要')).toBeNull()
+    expect((screen.getByLabelText('升级原因') as HTMLInputElement).value).toBe('')
+    expect(screen.getByRole('combobox', { name: '结案类型' }).textContent).toContain('人工处置结案')
+    expect((screen.getByLabelText('结案说明') as HTMLTextAreaElement).value).toBe('')
+
+    // 重新切到“电话核实”并勾选同步交付，确认隐藏字段（交付渠道、交付依据、电话摘要、勾选状态）也已重置
+    await user.click(screen.getByRole('combobox', { name: '联系结果' }))
+    await user.click(await screen.findByRole('option', { name: '电话核实' }))
+    const deliveredCheckbox = screen.getByRole('checkbox', { name: '同步标记随访入口已交付' })
+    expect(deliveredCheckbox.getAttribute('aria-checked')).toBe('false')
+    expect((screen.getByLabelText('电话核实摘要') as HTMLTextAreaElement).value).toBe('')
+    await user.click(deliveredCheckbox)
+    expect(screen.getByRole('combobox', { name: '交付渠道' }).textContent).toContain('电话联系')
+    expect((screen.getByLabelText('交付依据') as HTMLInputElement).value).toBe('')
+  })
+
+  it('renders localized error feedback via getWorkspaceErrorMessage instead of raw server or network messages and clears errors on refresh', async () => {
+    const items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-err',
+        patientName: '合成赵敏',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:00:00.000Z',
+      }),
+    ]
+
+    let escalateAttempt = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      if (url.includes('/api/his/v1/workspace/events')) return new Response(null, { status: 404 })
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-err/escalate')) {
+        escalateAttempt += 1
+        if (escalateAttempt === 1) {
+          return new Response(JSON.stringify({
+            error: { code: 'WORKFLOW_CONFLICT', message: 'RAW_UNCONTROLLED_CONFLICT_TOKEN' },
+          }), { headers: { 'content-type': 'application/json' }, status: 409 })
+        }
+        throw new TypeError('RAW_LOW_LEVEL_FETCH_FAILURE')
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    await user.type(await screen.findByLabelText('升级原因'), '需要责任医生复核')
+    await user.click(screen.getByRole('button', { name: '升级给责任医生' }))
+
+    const zhMessages = getWorkspaceMessages('zh-CN')
+    expect(await screen.findByText('处置未完成')).toBeTruthy()
+    expect(screen.queryByText(/RAW_UNCONTROLLED_CONFLICT_TOKEN/)).toBeNull()
+    expect(screen.getByText(zhMessages.operationConflictDescription)).toBeTruthy()
+
+    // 点击刷新工作项后，旧冲突错误被清除
+    await user.click(screen.getByRole('button', { name: '刷新工作项' }))
+    await waitFor(() => {
+      expect(screen.queryByText('处置未完成')).toBeNull()
+    })
+
+    // 底层网络错误也不得透出原始英文异常文本
+    await user.click(screen.getByRole('button', { name: '升级给责任医生' }))
+    expect(await screen.findByText('处置未完成')).toBeTruthy()
+    expect(screen.queryByText(/RAW_LOW_LEVEL_FETCH_FAILURE/)).toBeNull()
+    expect(screen.getByText(zhMessages.networkErrorDescription)).toBeTruthy()
   })
 })

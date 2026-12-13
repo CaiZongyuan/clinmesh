@@ -168,6 +168,7 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
           const item = history[position++ - oldest]!
           if (item.workspaceId !== current.workspaceId || item.epoch !== current.epoch) continue
           if (item.event.family === 'longitudinal') {
+            if (!['outpatient-doctor', 'followup-nurse'].includes(current.roleCode)) continue
             const subject = longitudinal?.findWorkItemSubject(current, item.event.subjectId)
             if (!subject || !access?.evaluateSubjectAccess(current, subject).canRead) continue
           } else if (item.event.family !== 'clock' && !access?.evaluateSubjectAccess(current, {

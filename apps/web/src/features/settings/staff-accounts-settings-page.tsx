@@ -105,6 +105,7 @@ export function StaffAccountsSettingsPage({
   const messages = getWorkspaceMessages(locale)
   const queryClient = useQueryClient()
   const isAdministrator = session.actor.roleCode === 'administrator'
+  const longitudinalCareEnabled = useModuleEnabled('longitudinal-care', session)
 
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -171,7 +172,6 @@ export function StaffAccountsSettingsPage({
   const staffItems = staffQuery.data?.items ?? []
   const departmentsById = new Map(departments.map(dept => [dept.id, dept]))
 
-  const longitudinalCareEnabled = useModuleEnabled('longitudinal-care', session)
   const roleItems: WorkspaceSelectItem<RoleCode>[] = roleCodeSchema.options
     .filter(code => code !== 'followup-nurse' || longitudinalCareEnabled)
     .map(code => ({
