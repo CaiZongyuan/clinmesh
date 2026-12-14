@@ -399,16 +399,15 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
 
   // 签批奥司他韦应因适应证不符被拦截（预演拦截弹窗或签批失败恢复卡）
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
-  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
-  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
-  const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
-  await expect(summaryDialog.or(inlineConfirm)).toBeVisible()
-  await expect((await summaryDialog.isVisible() ? summaryDialog : signBar).getByText(/磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 \d+ · 疗程 \d+ 天/)).toBeVisible()
-  if (await summaryDialog.isVisible()) {
-    await expect(summaryDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+  await signBar.getByRole('button', { name: '核对处方（1 种药）', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await expect(summaryDialog).toBeVisible()
+  await expect(summaryDialog.getByText(/磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 \d+ · 疗程 \d+ 天/)).toBeVisible()
+  if (await summaryDialog.getByRole('button', { name: '签发处方（1 种药）' }).isDisabled()) {
+    await expect(summaryDialog.getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
     await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
   } else {
-    await inlineConfirm.click()
+    await summaryDialog.getByRole('button', { name: '签发处方（1 种药）' }).click()
     const recovery = page.locator('[data-changeset-recovery-panel="true"]')
     await expect(recovery).toBeVisible()
     await recovery.getByRole('button', { name: '退回草稿', exact: true }).click()

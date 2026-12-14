@@ -521,11 +521,11 @@ export async function step2ConsultationSignAndInFlightComplete(
   // 6) 刷新后在检查仍在途时由医生本人经真实 UI 完诊
   await doctorPage.reload()
   await expect(doctorPage.getByRole('region', { name: '当前患者' }).getByRole('heading', { name: step1.patientName, exact: true })).toBeVisible()
-  const finishTrigger = doctorPage.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: /^完诊 \d+\/\d+$/ })
+  const finishTrigger = doctorPage.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: /^完诊核对 \d+\/\d+$/ })
   await expect(finishTrigger).toBeEnabled()
   await finishTrigger.click()
   const completionAction = doctorPage.getByRole('region', { name: '完诊操作', exact: true })
-  const confirmFinish = completionAction.getByRole('button', { name: '确认完诊', exact: true })
+  const confirmFinish = completionAction.getByRole('button', { name: '签署并完诊', exact: true })
   await expect(confirmFinish).toHaveAttribute('data-agent-confirm', /.+/)
   const completeResponsePromise = doctorPage.waitForResponse(
     response => response.request().method() === 'POST'

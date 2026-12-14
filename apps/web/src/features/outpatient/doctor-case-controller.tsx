@@ -403,13 +403,12 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
           onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
           <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
-          {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
+          {locale === 'zh-CN' ? '完诊核对' : 'Review visit'} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
         </Button>
       }
     />
   )
   const dockConsultationPill = consulting && !completionAction.success
-    && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
     <OutpatientChangesetProvider value={{
       controller: changesetController,
@@ -426,10 +425,10 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
         action={completionAction.success ? <section aria-label={locale === 'zh-CN' ? '完诊操作' : 'Encounter completion action'}>
           <WorkspaceActionBar tone="complete" summary={messages.encounterCompleted}
             reason={locale === 'zh-CN' ? '下一步：可在完诊列表回看病例。' : 'Next: review the case in Completed visits.'} />
-        </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <DoctorCompletionActionBar
+        </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
-          onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
+          onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} /></>
         : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
             key={changesetController.approvalScope}

@@ -42,7 +42,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { locateSignIssues, signFacts, type SignItemName } from './sign-facts.ts'
+import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -214,8 +214,8 @@ export interface ClinicalSignBarProps {
 /**
  * 共享中栏底部签批栏（供门诊、住院与退回处理复用）：
  * - 无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）；
- * - 仅呈现非零项：“签批 (N)”与可展开的“待批准 M”；
- * - 单组且预演无提示时原位确认，多组／有提示／预演降级／一并签署时弹出汇总确认；
+ * - 门诊在固定入口核对已选项目，由医生在汇总中签署；
+ * - 住院单组且预演无提示时原位确认，多组／有提示／预演降级／一并签署时弹出汇总确认；
  * - 签批与批准按钮均标记 `data-agent-confirm`。
  */
 export function ClinicalSignBar({
@@ -347,6 +347,11 @@ export function ClinicalSignBar({
 
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
+  const outpatient = changeset?.subjectKind === 'outpatient'
+  const reviewLabel = outpatient ? outpatientSignAction(selectedGroups, zh).review : null
+  const signLabel = outpatient && activePreview
+    ? outpatientSignAction(signableGroups.filter(group => activePreview.selectedGroupIds.includes(group.groupId)), zh).sign
+    : null
   const pendingApprovalCount = pendingActionProposals.length
   const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
   const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
@@ -380,7 +385,8 @@ export function ClinicalSignBar({
     try {
       const preview = await onPreviewSign(groupIds)
       setConfirmation({ preview, source: changeset })
-      const shouldOpenSummary = options?.forceSummaryModal === true
+      const shouldOpenSummary = preview.subjectKind === 'outpatient'
+        || options?.forceSummaryModal === true
         || preview.requiresSummaryConfirmation
         || preview.degraded
         || !preview.canSign
@@ -457,6 +463,9 @@ export function ClinicalSignBar({
   const executeSign = async () => {
     if (signPending || activePreview === null || !activePreview.canSign || !namesReady || !overrideReady) return
     setSubmitting(true)
+    // 单组无风险的门诊提交不阻塞切换页签。放行说明仍留在核对窗口等待回执。
+    if (outpatient && !activePreview.degraded && !activePreview.requiresSummaryConfirmation
+      && activePreview.groups.length === 1 && activePreview.groups[0]?.issues.length === 0) resetConfirmation()
     setActionError(null)
     const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
       ({ group, alertCodes }) => ({
@@ -555,7 +564,7 @@ export function ClinicalSignBar({
               <li key={group.groupId} data-preview-group-id={group.groupId}>
                 <span className="font-medium">{labelForGroup(group)}</span>
                 <ul>{rows.filter(row => row.issues.length > 0).map(row => (
-                  <li key={row.rowId}><span>{row.text}</span><SignIssues issues={row.issues} /></li>
+                  <li key={row.rowId}><span className="whitespace-pre-wrap">{row.text}</span><SignIssues issues={row.issues} /></li>
                 ))}</ul>
                 <SignIssues issues={groupIssues} />
               </li>
@@ -761,7 +770,7 @@ export function ClinicalSignBar({
               {signableCount > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <FileSignatureIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                  {changeset?.subjectKind !== 'inpatient' || signableCount === 1 || selectedCount === 0 ? <span className="text-foreground">
+                  {(outpatient ? selectedCount > 1 : signableCount === 1 || selectedCount === 0) ? <span className="text-foreground">
                     {signableGroups
                       .filter(group => !unselectedIds.has(group.groupId))
                       .map(group => labelForGroup(group))
@@ -841,15 +850,15 @@ export function ClinicalSignBar({
               type="button"
               size="sm"
               data-agent-confirm
-              aria-busy={previewPending || undefined}
+              aria-busy={previewPending || signPending || undefined}
               data-busy={previewPending || undefined}
               disabled={!selection.success || previewPending || signPending || hasAttentionBlocker}
               onClick={() => { void runPreviewForGroups(selectedGroups.map(group => group.groupId)) }}
             >
-              {previewPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
+              {previewPending || signPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
               {previewPending
                 ? (zh ? '校验中…' : 'Checking…')
-                : (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
+                : reviewLabel ?? (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
             </Button>
           ) : null}
         </div>}
@@ -864,10 +873,10 @@ export function ClinicalSignBar({
           }
         }}
       >
-        <AlertDialogContent className="sm:max-w-lg">
+        <AlertDialogContent className={outpatient ? "data-[size=default]:sm:max-w-xl" : "sm:max-w-lg"}>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {zh
+              {outpatient ? (zh ? '签署前核对' : 'Review before signing') : zh
                 ? `签批确认（${activePreview?.groups.length ?? 0} 项）`
                 : `Confirm signing (${activePreview?.groups.length ?? 0})`}
             </AlertDialogTitle>
@@ -924,7 +933,7 @@ export function ClinicalSignBar({
                         <ul className="space-y-1 wrap-anywhere">
                           {rows.map(row => (
                             <li key={row.rowId}>
-                              <span>{row.text}</span>
+                              <span className="whitespace-pre-wrap">{row.text}</span>
                               <SignIssues issues={row.issues} />
                             </li>
                           ))}
@@ -1002,7 +1011,7 @@ export function ClinicalSignBar({
             >
               {signPending
                 ? (zh ? '签批中…' : 'Signing…')
-                : (zh ? '确认签批' : 'Confirm sign')}
+                : signLabel ?? (zh ? '确认签批' : 'Confirm sign')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

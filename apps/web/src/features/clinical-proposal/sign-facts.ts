@@ -21,12 +21,6 @@ function medicationDetails(item: { doseText?: string | undefined; frequencyCode?
   ]
 }
 
-function brief(text: string | undefined) {
-  const value = text?.trim()
-  if (!value) return []
-  return [{ rowId: '', unresolved: false, text: value.length > 60 ? value.slice(0, 60) + '…' : value }]
-}
-
 export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
   const named = (rowId: string, id: string, prefix = '', suffix = '') => {
     const value = getItemName ? getItemName(group, id) : null
@@ -64,22 +58,44 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
         ].filter(Boolean).join(' · ')))
     case 'investigation-batch':
       return (investigationBatchGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item =>
-        named(item.rowId, 'serviceId' in item ? item.serviceId : item.catalogItemId))
-    case 'diagnosis-set':
-      return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item =>
-        named(item.rowId, item.catalogItemId, `${item.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')} · `))
+        'serviceId' in item
+          ? named(item.rowId, item.serviceId, '', ' · ' + ('purpose' in item ? item.purpose : item.indication))
+          : named(item.rowId, item.catalogItemId))
+    case 'diagnosis-set': {
+      const statuses = zh
+        ? { unconfirmed: '疑似', provisional: '初步', confirmed: '确诊', refuted: '已排除' }
+        : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }
+      return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item => {
+        const role = item.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')
+        const details = [item.verificationStatus && statuses[item.verificationStatus], item.note].filter(Boolean)
+        return named(item.rowId, item.catalogItemId, role + ' · ', details.length ? ' · ' + details.join(' · ') : '')
+      })
+    }
     case 'clinical-note': {
       const note = clinicalNoteGroupPayloadSchema.safeParse(payload).data
-      const measurement = note?.physicalExamMeasurements?.[0]
-      return brief([
-        note?.chiefComplaint, note?.presentIllness, note?.assessment, note?.disposition,
-        note?.pastHistory, note?.allergyHistory, note?.familyHistory, note?.menstrualHistory,
-        note?.obstetricHistory, note?.physicalExamination, note?.auxiliaryExamination, note?.followUp,
-        measurement && `${measurement.label ?? measurement.code} ${measurement.value} ${measurement.unit}`,
-      ].find(value => value?.trim()))
+      if (!note) return []
+      const fields = [
+        ['chiefComplaint', '主诉', 'Chief complaint'], ['presentIllness', '现病史', 'Present illness'],
+        ['pastHistory', '既往史', 'Past history'], ['familyHistory', '家族史', 'Family history'],
+        ['allergyHistory', '过敏史', 'Allergies'], ['menstrualHistory', '月经史', 'Menstrual history'],
+        ['obstetricHistory', '孕产史', 'Obstetric history'], ['physicalExamination', '体格检查', 'Physical examination'],
+        ['auxiliaryExamination', '辅助检查', 'Investigations'], ['assessment', '评估', 'Assessment'],
+        ['disposition', '处置', 'Disposition'], ['followUp', '随访', 'Follow-up'],
+      ] as const
+      return [
+        ...fields.flatMap(([rowId, cn, en]) => {
+          const value = note[rowId]?.trim()
+          return value ? [{ rowId, unresolved: false, text: (zh ? cn : en) + ' · ' + value }] : []
+        }),
+        ...(note.physicalExamMeasurements ?? []).map(item => ({
+          rowId: 'measurement.' + item.rowId, unresolved: false, text: `${item.label ?? item.code} ${item.value} ${item.unit}`,
+        })),
+      ]
     }
-    case 'medication-conclusion':
-      return brief(medicationConclusionGroupPayloadSchema.safeParse(payload).data?.reason)
+    case 'medication-conclusion': {
+      const reason = medicationConclusionGroupPayloadSchema.safeParse(payload).data?.reason
+      return reason ? [{ rowId: 'reason', unresolved: false, text: reason }] : []
+    }
     default:
       return []
   }
@@ -95,4 +111,35 @@ export function locateSignIssues(facts: ReturnType<typeof signFacts>, issues: re
     else groupIssues.push(issue)
   }
   return { rows, groupIssues }
+}
+
+export function outpatientSignAction(groups: readonly ClinicalChangesetGroupView[], zh: boolean) {
+  const [group] = groups
+  if (!group) return { review: zh ? '请选择内容' : 'Select items', sign: '' }
+  const issue = groups.every(item => item.groupKind === 'investigation-batch' || item.groupKind === 'prescription-sheet')
+  const subject = () => {
+    if (groups.every(item => item.groupKind === 'investigation-batch')) {
+      const count = groups.reduce((sum, item) => sum + (investigationBatchGroupPayloadSchema.safeParse(item.payload).data?.items.length ?? 0), 0)
+      return zh ? `${count} 项检验检查` : `investigations (${count})`
+    }
+    if (groups.length > 1) return zh ? `${groups.length} 组医嘱与记录` : `orders and records (${groups.length})`
+    switch (group.groupKind) {
+      case 'clinical-note': return zh ? '门诊病历' : 'clinical note'
+      case 'diagnosis-set': {
+        const count = diagnosisSetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
+        return zh ? `${count} 项诊断` : `diagnoses (${count})`
+      }
+      case 'prescription-sheet': {
+        const count = prescriptionSheetGroupPayloadSchema.safeParse(group.payload).data?.items.length ?? 0
+        return zh ? `处方（${count} 种药）` : `prescription (${count} items)`
+      }
+      case 'medication-conclusion': return zh ? '无需用药结论' : 'no-medication decision'
+      default: return zh ? '门诊记录' : 'outpatient record'
+    }
+  }
+  const label = subject()
+  return {
+    review: zh ? '核对' + label : 'Review ' + label,
+    sign: zh ? (issue ? '签发' : '签署') + label : (issue ? 'Issue ' : 'Sign ') + label,
+  }
 }

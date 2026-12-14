@@ -165,10 +165,10 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
           expect.objectContaining({ code: 'primary-diagnosis-confirmed', status: 'incomplete' }),
         ]),
       })
-      await doctor.getByRole('button', { name: /^完诊 \d+\/\d+$/ }).click()
+      await doctor.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
       const action = doctor.getByRole('region', { name: '完诊操作' })
       await expect(action).toContainText('待确认必要报告已阅')
-      await expect(action.getByRole('button', { name: '确认完诊' })).toHaveCount(0)
+      await expect(action.getByRole('button', { name: '签署并完诊' })).toHaveCount(0)
       await action.getByRole('button', { name: '返回', exact: true }).click()
     }
     const headers = await currentRoleHeader(doctor, origin)
@@ -227,9 +227,9 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     })
     expect(reviewed.medicationConclusion?.prescription?.status).toBe('signed')
     expect(await completion()).toMatchObject({ encounterId, canComplete: true })
-    await doctor.getByRole('button', { name: /^完诊 \d+\/\d+$/ }).click()
+    await doctor.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
     const finished = doctor.waitForResponse(r => r.url().endsWith('/actions/complete'))
-    await doctor.getByRole('button', { name: '确认完诊', exact: true }).click()
+    await doctor.getByRole('button', { name: '签署并完诊', exact: true }).click()
     expect(encounterCompletionResponseSchema.parse(await (await finished).json()).data).toMatchObject({ encounterId, status: 'completed' })
     const registrations = await desk.request.get(origin + '/api/his/v1/registrations?page=1&pageSize=20')
     expect(registrationQueueSchema.parse(await registrations.json()).items).toMatchObject([{

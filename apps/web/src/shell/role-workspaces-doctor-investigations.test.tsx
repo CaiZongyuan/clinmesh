@@ -570,8 +570,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const otherCategory = category === 'imaging' ? '病理会诊' : '放射检查'
     const otherField = category === 'imaging' ? '会诊目的' : '检查指征'
     await user.click(screen.getByRole('tab', { name: `${originalCategory} 1` }))
-    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
-    await user.click(await screen.findByRole('button', { name: '确认签批' }))
+    await user.click(await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    await user.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     await waitFor(() => expect(releaseIssue).toBeDefined())
     expect(screen.queryByRole('dialog')).toBeNull()
     await user.click(screen.getByRole('tab', { name: otherCategory }))

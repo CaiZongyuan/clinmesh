@@ -84,11 +84,11 @@ test('confirms specialty visit classification, signs and revises clinical docume
     await page.getByLabel('随访', { exact: true }).blur()
     // 妇科初诊未填月经史/孕产史时，底栏签批预演返回拦截提示并禁止确认签批。
     const signBar = page.locator('[data-changeset-sign-bar="true"]')
-    await expect(signBar.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
-    await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
-    const blockedDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
+    await expect(signBar.getByRole('button', { name: '核对门诊病历', exact: true })).toBeEnabled()
+    await signBar.getByRole('button', { name: '核对门诊病历', exact: true }).click()
+    const blockedDialog = page.getByRole('alertdialog', { name: '签署前核对' })
     await expect(blockedDialog).toBeVisible()
-    await expect(blockedDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+    await expect(blockedDialog.getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
     await blockedDialog.getByRole('button', { name: '返回修改', exact: true }).click()
     await expect(blockedDialog).toHaveCount(0)
 

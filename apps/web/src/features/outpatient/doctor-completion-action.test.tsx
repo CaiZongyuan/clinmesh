@@ -12,10 +12,12 @@ it('已出均已阅时显示本人跟进在途责任并按服务端预检提交'
     { code: 'required-reports-acknowledged', status: 'complete', statusText, target: 'laboratory' },
   ] }} />)
   expect(screen.queryByText(statusText)).not.toBeNull()
-  screen.getByRole('button', { name: '确认完诊' }).click()
+  const review = screen.getByRole('dialog', { name: '完诊核对' })
+  expect(onSubmit).not.toHaveBeenCalled()
+  within(review).getByRole('button', { name: '签署并完诊' }).click()
   expect(onSubmit).toHaveBeenCalledOnce()
 })
-it('七项完诊清单只在底部核对入口呈现并可定位缺项，呈现不提交', () => {
+it('七项完诊清单在中央核对时呈现并可定位缺项，呈现不提交', () => {
   const onSubmit = vi.fn()
   render(<DoctorCompletionActionBar action={{ error: null, onSubmit, pending: false }} basisCurrent locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onBack={vi.fn()} onNavigate={vi.fn()} preview={{ canComplete: false, encounterId: 'enc', encounterVersion: '1', items: [
     { code: 'primary-diagnosis-confirmed', status: 'incomplete', statusText: '尚未确认主诊断', target: 'diagnosis' },

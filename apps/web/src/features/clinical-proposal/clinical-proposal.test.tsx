@@ -588,12 +588,12 @@ describe('底部签批栏与原位／汇总确认流', () => {
         onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     )
     const { rerender } = render(view([plan, note]))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
-    fireEvent.click(await screen.findByRole('button', { name: '确认签批' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^签(?:发|署)/ }))
     expect(onSign).toHaveBeenCalledWith(expect.objectContaining({ selectedGroupIds: ['grp-note-1'] }))
     rerender(view([plan]))
-    expect(screen.queryByRole('button', { name: /签批 \(/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /核对门诊病历/ })).toBeNull()
   })
 
   it('无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）', () => {
@@ -632,8 +632,8 @@ describe('底部签批栏与原位／汇总确认流', () => {
         onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     )
     const { rerender } = render(view(undefined))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
-    const confirm = await screen.findByRole('button', { name: '确认签批' })
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    const confirm = await screen.findByRole('button', { name: /^签(?:发|署)/ })
     expect(confirm).toHaveProperty('disabled', true)
     expect(screen.getByText(/正在加载名称 · 8 mg/)).toBeDefined()
     rerender(view(null))
@@ -654,9 +654,9 @@ describe('底部签批栏与原位／汇总确认流', () => {
     render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
       onPreviewSign={async () => makePreview()} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
-    await screen.findByRole('button', { name: '确认签批' })
-    expect(screen.getByText('合成病历摘要')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    await screen.findByRole('button', { name: /^签(?:发|署)/ })
+    expect(screen.getByText(/合成病历摘要/)).toBeDefined()
   })
 
   it.each([false, true])('门诊签批按行区分同药同剂量的用法与数量（多组=%s）', async multiple => {
@@ -670,15 +670,15 @@ describe('底部签批栏与原位／汇总确认流', () => {
     render(<ClinicalSignBar changeset={makeChangeset(groups)} locale="zh-CN" pendingActionProposals={[]}
       getItemName={() => '合成药甲'} onPreviewSign={async () => preview} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: `签批 (${groups.length})` }))
-    await screen.findByRole('button', { name: '确认签批' })
+    fireEvent.click(screen.getByRole('button', { name: multiple ? /^核对2 组/ : '核对处方（2 种药）' }))
+    await screen.findByRole('button', { name: /^签(?:发|署)/ })
     const confirmation = multiple ? within(screen.getByRole('alertdialog')) : screen
     expect(confirmation.getByText('合成药甲 · 5 mg · 频次 QD · 途径 PO · 数量 3')).toBeDefined()
     expect(confirmation.getByText('合成药甲 · 5 mg · 频次 BID · 途径 SL · 数量 6 · 疗程 3 天 · 合成说明')).toBeDefined()
     expect(confirmation.queryByText(/TID/)).toBeNull()
   })
 
-  it('门诊签批明细在无提示原位确认中随重新预演更新药名与剂量', async () => {
+  it('门诊签批明细在中央核对中随重新预演更新药名与剂量', async () => {
     const view = (rev: number, catalogItemId: string, doseText: string) => {
       const group = makeGroup({ groupKind: 'prescription-sheet', payload: { items: [
         { rowId: 'rx', catalogItemId, doseText, frequencyCode: 'QD', routeCode: 'PO', quantity: 3 },
@@ -691,17 +691,17 @@ describe('底部签批栏与原位／汇总确认流', () => {
         onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     }
     const { rerender } = render(view(1, 'a', '5 mg'))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: '核对处方（1 种药）' }))
     expect(await screen.findByText(/合成药甲 · 5 mg/)).toBeDefined()
     rerender(view(2, 'a', '8 mg'))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: '核对处方（1 种药）' }))
     expect(await screen.findByText(/合成药甲 · 8 mg/)).toBeDefined()
     expect(screen.queryByText(/5 mg/)).toBeNull()
     rerender(view(3, 'b', '8 mg'))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: '核对处方（1 种药）' }))
     expect(await screen.findByText(/合成药乙 · 8 mg/)).toBeDefined()
     expect(screen.queryByText(/合成药甲/)).toBeNull()
-    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(within(screen.getByRole('alertdialog')).getByRole('button', { name: '签发处方（1 种药）' })).toBeTruthy()
   })
 
   it('门诊签批明细只列所选医生层项目，逐行定位问题并保留组级拦截', async () => {
@@ -729,21 +729,21 @@ describe('底部签批栏与原位／汇总确认流', () => {
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
     expect(screen.getByText('第二行提示').closest('li')?.parentElement?.closest('li')?.textContent).toBe('合成肝功能第二行提示')
     expect(screen.getByText('整组提示').closest('[data-preview-group-id]')?.getAttribute('data-preview-group-id')).toBe('lab')
-    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
     expect(onPreviewSign).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:2 组|3 项检验检查)/ }))
     const dialog = await screen.findByRole('alertdialog')
     expect(onPreviewSign).toHaveBeenCalledWith(['lab', 'exam'])
     const summary = within(dialog)
     expect(summary.getByText('合成血常规').closest('li')?.textContent).toBe('合成血常规第一行提示')
     expect(summary.getByText('合成肝功能').closest('li')?.textContent).toBe('合成肝功能第二行提示')
-    expect(summary.getByText('合成心电图').closest('li')?.textContent).toBe('合成心电图')
+    expect(summary.getByText('合成心电图 · 胸闷').closest('li')?.textContent).toBe('合成心电图 · 胸闷')
     expect(summary.getByText('检验申请').closest('li')?.textContent).toContain('整组提示')
     expect(dialog.textContent).toContain('1 条未处理草稿')
     expect(dialog.textContent).not.toMatch(/请核对以下|未采纳项目|门诊病历|未选主诉/)
-    expect(summary.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+    expect(summary.getByRole('button', { name: /^签(?:发|署)/ })).toHaveProperty('disabled', true)
   })
 
   it('切换到同修订号的新变更时不把新内容套到旧签批确认', async () => {
@@ -753,19 +753,19 @@ describe('底部签批栏与原位／汇总确认流', () => {
         onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     )
     const { rerender } = render(view('cs-1', '胸闷'))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
-    expect(await screen.findByText('胸闷')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    expect(await screen.findByText('主诉 · 胸闷')).toBeDefined()
     rerender(view('cs-2', '头痛'))
-    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
-    expect(screen.queryByText('头痛')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
+    expect(screen.queryByText('主诉 · 头痛')).toBeNull()
   })
 
-  it('单组且预演无提示时在签批栏原位确认，按钮带 data-agent-confirm', async () => {
+  it('门诊单组预演无提示时仍在中央核对，底栏入口保持原位，按钮带 data-agent-confirm', async () => {
     const onPreviewSign = vi.fn().mockResolvedValue(makePreview())
     const onSign = vi.fn().mockResolvedValue({})
     const cs = makeChangeset([
       makeGroup({
-        payload: { chiefComplaint: '胸闷 3 天' },
+        payload: { chiefComplaint: '胸闷 3 天', assessment: '初步待查' },
       }),
     ])
 
@@ -781,15 +781,18 @@ describe('底部签批栏与原位／汇总确认流', () => {
       />,
     )
 
-    const signBtn = screen.getByRole('button', { name: '签批 (1)' })
+    const signBtn = screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ })
     expect(signBtn.hasAttribute('data-agent-confirm')).toBe(true)
     expect(screen.queryByRole('button', { name: /待批准/ })).toBeNull()
 
     fireEvent.click(signBtn)
     await waitFor(() => expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1']))
 
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    const confirmBtn = screen.getByRole('button', { name: '确认签批' })
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    expect(signBtn.textContent).toBe('核对门诊病历')
+    expect(onSign).not.toHaveBeenCalled()
+    expect(dialog.textContent).toContain('评估 · 初步待查')
+    const confirmBtn = within(dialog).getByRole('button', { name: '签署门诊病历' })
     expect(confirmBtn.hasAttribute('data-agent-confirm')).toBe(true)
     fireEvent.click(confirmBtn)
     expect(confirmBtn).toHaveProperty('disabled', true)
@@ -827,13 +830,13 @@ describe('底部签批栏与原位／汇总确认流', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
-    const summary = await screen.findByRole('alertdialog', { name: '签批确认（1 项）' })
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    const summary = await screen.findByRole('alertdialog', { name: '签署前核对' })
     expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
     expect(within(summary).getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
     expect(screen.queryByText('internal preview budget exceeded')).toBeNull()
     expect(onSign).not.toHaveBeenCalled()
-    const confirm = within(summary).getByRole('button', { name: '确认签批' })
+    const confirm = within(summary).getByRole('button', { name: /^签(?:发|署)/ })
     expect(confirm.hasAttribute('data-agent-confirm')).toBe(true)
     expect((confirm as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(confirm)
@@ -854,15 +857,15 @@ describe('底部签批栏与原位／汇总确认流', () => {
       locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
       onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     const { rerender } = render(view(source))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
-    expect(await screen.findByRole('button', { name: '确认签批' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
+    expect(await screen.findByRole('button', { name: /^签(?:发|署)/ })).toBeTruthy()
     rerender(view(published))
-    expect(screen.getByRole('button', { name: '确认签批' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^签(?:发|署)/ })).toBeTruthy()
     rerender(view({ ...published, lastPreview: null }))
-    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
     rerender(view({ ...published, patientId: 'pat-2', subjectId: 'case-2' }))
     rerender(view(published))
-    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
   })
 
   it('有效确认已填写理由时切换患者，切回只恢复问题', async () => {
@@ -876,16 +879,16 @@ describe('底部签批栏与原位／汇总确认流', () => {
       locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
       onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
     const { rerender } = render(view(source))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     fireEvent.change(await screen.findByLabelText('临床放行说明'), { target: { value: '原患者人工评估' } })
-    expect(screen.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: /^签(?:发|署)/ })).toHaveProperty('disabled', false)
     rerender(view({ ...source, patientId: 'pat-2', subjectId: 'case-2' }))
     expect(screen.queryByText('需评估')).toBeNull()
     expect(screen.queryByRole('alertdialog')).toBeNull()
     rerender(view(source))
     expect(screen.getByText('需评估')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(screen.queryByRole('button', { name: /^签(?:发|署)/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     expect(await screen.findByLabelText('临床放行说明')).toHaveProperty('value', '')
   })
 
@@ -903,15 +906,15 @@ describe('底部签批栏与原位／汇总确认流', () => {
     render(<ClinicalSignBar changeset={makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })])}
       locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
       onSign={onSign} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     fireEvent.change(await screen.findByLabelText('临床放行说明'), { target: { value: '上一次人工评估理由' } })
-    fireEvent.click(screen.getByRole('button', { name: '确认签批' }))
+    fireEvent.click(screen.getByRole('button', { name: /^签(?:发|署)/ }))
     await waitFor(() => expect(screen.queryByRole('alertdialog') === null).toBe(true))
     expect(screen.getByText(error.code === 'CHANGESET_PREVIEW_STALE'
       ? '请重新预演' : '处方中的药品与患者活动过敏冲突，不能开具。请移除冲突药品或核实过敏记录。')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
     expect(await screen.findByLabelText('临床放行说明')).toHaveProperty('value', '')
-    expect(screen.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: /^签(?:发|署)/ })).toHaveProperty('disabled', true)
   })
 
   it('多组、有需填理由提示、预演降级或有未处理草稿时弹出汇总确认并仅展示临床降级话术', async () => {
@@ -986,7 +989,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:2 组|3 项检验检查)/ }))
     await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
 
     expect(screen.getByText('合成药甲 · 100mg · 频次 qd · 途径 PO · 数量 1')).toBeTruthy()
@@ -994,7 +997,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(document.body.textContent).not.toContain('internal cds timeout')
     expect(screen.getByText(/另有 3 条未处理草稿/)).toBeTruthy()
 
-    const confirmBtn = screen.getByRole('button', { name: '确认签批' })
+    const confirmBtn = screen.getByRole('button', { name: /^签(?:发|署)/ })
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(true)
 
     fireEvent.change(screen.getByLabelText('临床放行说明'), {
@@ -1134,7 +1137,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
     fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '诊断' }))
-    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }))
 
     const bundleBtn = await screen.findByRole('button', { name: '一并签署病历与诊断' })
     expect(bundleBtn.hasAttribute('data-agent-confirm')).toBe(true)

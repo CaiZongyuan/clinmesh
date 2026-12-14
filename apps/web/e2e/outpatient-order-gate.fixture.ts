@@ -308,38 +308,33 @@ export async function signChangesetInWorkspace(
     }
   }
 
-  const trigger = options.expectedGroups === undefined
-    ? bar.getByRole('button', { name: /^签批 \(\d+\)$/ })
-    : bar.getByRole('button', { name: `签批 (${options.expectedGroups})`, exact: true })
+  const trigger = bar.getByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ )/ })
   await expect(trigger).toBeEnabled()
   await trigger.click()
 
-  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
-  const inlineConfirm = bar.getByRole('button', { name: '确认签批', exact: true })
-  await expect(summaryDialog.or(inlineConfirm)).toBeVisible()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await expect(summaryDialog).toBeVisible()
+  if (options.expectedGroups !== undefined) {
+    await expect(summaryDialog.locator('[data-preview-group-id]')).toHaveCount(options.expectedGroups)
+  }
   if (options.expectedMedication) {
-    const review = await summaryDialog.isVisible() ? summaryDialog : bar
-    await expect(review.getByText(options.expectedMedication)).toBeVisible()
+    await expect(summaryDialog.getByText(options.expectedMedication)).toBeVisible()
   }
 
   const signResponsePromise = page.waitForResponse(
     response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign',
   )
-  if (await summaryDialog.isVisible()) {
-    if (options.overrideReasonLabel !== undefined) {
-      await summaryDialog.getByRole('combobox', { name: '临床放行原因', exact: true }).click()
-      await page.getByRole('option', { name: options.overrideReasonLabel, exact: true }).click()
-    }
-    if (options.overrideNote !== undefined) {
-      await summaryDialog.getByLabel('临床放行说明', { exact: true }).fill(options.overrideNote)
-    }
-    const confirmButton = summaryDialog.getByRole('button', { name: '确认签批', exact: true })
-    await expect(confirmButton).toBeEnabled()
-    await confirmButton.click()
-  } else {
-    await inlineConfirm.click()
+  if (options.overrideReasonLabel !== undefined) {
+    await summaryDialog.getByRole('combobox', { name: '临床放行原因', exact: true }).click()
+    await page.getByRole('option', { name: options.overrideReasonLabel, exact: true }).click()
   }
+  if (options.overrideNote !== undefined) {
+    await summaryDialog.getByLabel('临床放行说明', { exact: true }).fill(options.overrideNote)
+  }
+  const confirmButton = summaryDialog.getByRole('button', { name: /^签(?:发|署)/ })
+  await expect(confirmButton).toBeEnabled()
+  await confirmButton.click()
   const response = await signResponsePromise
   if (options.expectSuccess !== false) {
     expect(response.status(), await response.text()).toBe(200)

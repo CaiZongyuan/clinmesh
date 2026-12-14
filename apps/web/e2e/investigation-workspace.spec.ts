@@ -188,15 +188,9 @@ test('does not duplicate a laboratory request when the sign response is dropped 
   }, { times: 1 })
 
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
-  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
-  const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
-  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
-  await expect(inlineConfirm.or(summaryDialog)).toBeVisible()
-  if (await summaryDialog.isVisible()) {
-    await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
-  } else {
-    await inlineConfirm.click()
-  }
+  await signBar.getByRole('button', { name: /^核对\d+ 项检验检查$/ }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await summaryDialog.getByRole('button', { name: /^签发/ }).click()
   await expect.poll(() => dropped).toBe(true)
   const original = (await readCase()).laboratoryRequests!.requests
   expect(original).toHaveLength(1)
@@ -254,8 +248,8 @@ test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版�
   const draft = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
   const group = draft.groups.find(item => item.groupKind === 'prescription-sheet')!
   const review = async (tab: typeof page) => {
-    await tab.getByRole('button', { name: '签批 (1)', exact: true }).click()
-    await expect(tab.getByRole('alertdialog').getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+    await tab.getByRole('button', { name: /^核对\d+ 项检验检查$/ }).click()
+    await expect(tab.getByRole('alertdialog').getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
     const preview = (await read())!.lastPreview!
     expect(preview.rev).toBe(draft.rev)
     expect(preview.groups[0]?.issues).toContainEqual(expect.objectContaining({ fieldPath: 'prescription.items[blocked]', severity: 'hard-block' }))
@@ -267,13 +261,13 @@ test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版�
   const restored = page.getByRole('list', { name: '最近预演问题' }).locator(`[data-preview-group-id="${group.groupId}"]`)
   await expect(restored.locator(':scope > ul > li').filter({ hasText: '75 mg' })).toContainText('过敏')
   await expect(restored).not.toContainText('0.5 g')
-  await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^签(?:发|署)/ })).toHaveCount(0)
   const other = await page.context().newPage()
   try {
     const encounter = runtime.fhir.read(scope, 'Encounter', detail.encounter.id)
     runtime.fhir.update(scope, encounter, encounter.meta!.versionId!)
     await other.goto(page.url())
-    await expect(other.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
+    await expect(other.getByRole('button', { name: /^核对\d+ 项检验检查$/ })).toBeEnabled()
     await expect(other.getByRole('list', { name: '最近预演问题' })).toHaveCount(0)
     await page.bringToFront()
     await expect(restored).toHaveCount(0)
@@ -281,7 +275,7 @@ test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版�
     expect(next.payloadDigest).not.toBe(first.payloadDigest)
     await page.bringToFront()
     await expect(restored).toContainText('过敏')
-    await expect(page.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^签(?:发|署)/ })).toHaveCount(0)
   } finally {
     await other.close()
   }
@@ -350,12 +344,12 @@ test('keeps the laboratory group in draft after a stale version echo (409) and s
 
     const recoveryPanel = page.locator('[data-changeset-recovery-panel]')
     await expect(recoveryPanel).toHaveCount(0)
-    const summary = page.getByRole('alertdialog', { name: /^签批确认（/ })
+    const summary = page.getByRole('alertdialog', { name: '签署前核对' })
     const bar = page.locator('[data-changeset-sign-bar="true"]')
     await expect(bar.getByText(/请重新预演后再签批/)).toBeVisible()
     await expect(summary).toHaveCount(0)
-    await expect(bar.getByRole('button', { name: '确认签批', exact: true })).toHaveCount(0)
-    await expect(bar.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
+    await expect(bar.getByRole('button', { name: /^签(?:发|署)/ })).toHaveCount(0)
+    await expect(bar.getByRole('button', { name: /^核对\d+ 项检验检查$/ })).toBeEnabled()
     expect(previews).toHaveLength(1)
     const query = new URLSearchParams({ subjectKind: 'outpatient', subjectId: investigationCase.outpatientCaseId })
     const read = await page.request.get(`${browserApp.origin}/api/his/v1/clinical-changesets?${query}`)
@@ -490,7 +484,7 @@ test('keeps the current category when another category finishes signing a change
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(laboratory.getByRole('region', { name: '待签批检验项目', exact: true }).locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
 
-    // 本例在原位确认后切换类别；80ms 熔断分支由服务端预演测试单独覆盖。
+    // 本例在签发后切换类别；80ms 熔断分支由服务端预演测试单独覆盖。
     let previewClockMs = 0
     browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).setTestHooks?.({
       nowMs: () => previewClockMs,
@@ -499,7 +493,7 @@ test('keeps the current category when another category finishes signing a change
     const previewResponse = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/preview-sign')
     const signBar = page.locator('[data-changeset-sign-bar="true"]')
-    await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+    await signBar.getByRole('button', { name: /^核对\d+ 项检验检查$/ }).click()
     const previewResult = await previewResponse
     expect(previewResult.status()).toBe(200)
     const preview = previewClinicalChangesetSignResponseSchema.parse(await previewResult.json())
@@ -507,12 +501,11 @@ test('keeps the current category when another category finishes signing a change
     expect(preview.groups).toEqual([expect.objectContaining({
       groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'ready', issues: [],
     })])
-    await expect(page.getByRole('alertdialog', { name: /^签批确认（/ })).toHaveCount(0)
-    const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
-    await expect(inlineConfirm).toBeVisible()
+    const issue = page.getByRole('alertdialog', { name: '签署前核对' }).getByRole('button', { name: '签发1 项检验检查' })
+    await expect(issue).toBeVisible()
     const signResponse = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign')
-    await inlineConfirm.click()
+    await issue.click()
     await waitingForSign
 
     const radiologyTab = page.getByRole('tab', { name: '放射检查', exact: true })
