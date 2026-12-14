@@ -104,7 +104,7 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
     }
   }
   const expand = useFloatingConsultationStore(state => state.setExpanded)
-  const answers = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient')
+  const answers = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
   const append = (turn: Turns[number]) => {
     if (!appendHistory) return null
     const text = zh ? `患者自述（问诊第 ${turn.sequence} 条）“${turn.messageText}”`
@@ -123,7 +123,7 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
         basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
     {specialist}
-    {(!specialist || answers.length > 0) && <section className="space-y-2">
+    {!specialist && <section className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="font-semibold">{zh ? '问诊依据' : 'Interview evidence'}</h3>
         <Button size="xs" variant="outline" onClick={() => expand(true)}>{zh ? '询问患者' : 'Ask patient'}</Button>
@@ -139,7 +139,7 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
     {!specialist && (open.isError || report.isError ? <p role="status">{zh ? '部分建议暂不可用' : 'Some advice is unavailable'}</p>
       : open.isFetching || report.isFetching ? <p role="status">{zh ? '正在核对最新证据…' : 'Checking current evidence…'}</p>
         : cards.size === 0 && <p className="text-muted-foreground">{zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.'}</p>)}
-    {!specialist && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
+    {!specialist && !open.isFetching && !report.isFetching && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
       <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {
       const basis = evidence.get(card)

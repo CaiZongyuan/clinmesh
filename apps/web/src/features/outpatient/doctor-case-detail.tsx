@@ -692,28 +692,19 @@ export function CaseDetail({
             { value: 'laboratory', label: messages.laboratoryAndExamination },
             { value: 'prescription', label: messages.prescription },
           ].map(item => {
-            const pendingCompletion = completion.data?.items.filter(check => check.status === 'incomplete'
-              && caseDetailSectionByCompletionTarget[check.target] === item.value).length ?? 0
-            const hasInvestigationActivity = (detail.laboratoryRequests?.requests.some(r => r.status !== 'cancelled') ?? detail.report !== undefined)
-              || (detail.examinationRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-              || (detail.imagingRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-              || (detail.pathologyRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-            const known = item.value === 'laboratory'
-              ? completion.data !== undefined && hasInvestigationActivity
-              : completion.data !== undefined
             const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] ?? 0
             return {
               value: item.value,
               label: item.label,
               ...(tabCount > 0 ? { count: tabCount } : {}),
-              status: item.value === activeSection ? 'current' : !known || pendingCompletion > 0 ? 'pending' : 'completed',
+
             }
           })}>
 
           <span id="clinical-document-update-notice" className="sr-only" role="status">
             {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? '' : messages.clinicalDocumentHasUpdates}
           </span>
-          {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
+          {activeSection === 'record' || Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
@@ -748,7 +739,7 @@ export function CaseDetail({
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
-                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision }}
+                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision, catalog: catalog.data }}
                     allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
                     defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
                     formalCorrectionMode={correctionTarget === 'clinical-document'}

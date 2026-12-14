@@ -67,7 +67,7 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
 export function SourceLink({ label, title, zh, children }: { label: ReactNode; title: string; zh: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   return <>
-    <Button variant="link" className="h-auto max-w-full justify-start p-0 text-left text-xs whitespace-normal" size="xs"
+    <Button variant="link" className="h-auto max-w-full justify-start rounded-md bg-info/5 px-1.5 py-0.5 text-left text-xs text-info whitespace-normal hover:bg-info/10" size="xs"
       aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>{label}</Button>
     {open && <SourceWindow title={title} zh={zh} close={() => setOpen(false)}>
       <div className="space-y-3 p-4 text-sm wrap-anywhere">{children}</div>

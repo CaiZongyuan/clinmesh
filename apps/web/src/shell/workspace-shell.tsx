@@ -1,3 +1,4 @@
+import { SparklesIcon as ClinicalSparkles } from 'lucide-react'
 import { AdviceSlot } from './advice-slot.tsx'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
@@ -1261,11 +1262,15 @@ export function WorkspaceShell({
               </main>
               {doctorStation && <div data-agent-hidden="" className={
                 assistantOpen && chatSelected ? 'hidden' :
-                  `flex min-h-0 w-72 shrink-0 flex-col border-l bg-card has-[>section:empty]:hidden min-[1360px]:w-84 2xl:w-96 ${assistantOpen ? 'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20' : 'max-lg:hidden'}`
+                  `cm-doctor-advice flex min-h-0 w-[clamp(19rem,26vw,26rem)] max-w-full shrink-0 flex-col border-l bg-card has-[>section:empty]:hidden ${assistantOpen ? 'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20' : 'max-lg:hidden'}`
               }>
-                {agentRuntimeEnabled && <div className="flex gap-1 border-b p-2">
-                  <Button className="flex-1" variant="secondary" aria-pressed>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
-                  <Button className="flex-1" variant="ghost" onClick={() => { setChatSelected(true); setAssistantOpen(true) }}>{zh ? '助手对话' : 'Assistant chat'}</Button>
+                <div className="flex shrink-0 items-center gap-2 px-4 pt-4 pb-3">
+                  <ClinicalSparkles aria-hidden="true" className="size-5 text-info" />
+                  <h2 className="font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</h2>
+                </div>
+                {agentRuntimeEnabled && <div className="mx-3 mb-1 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+                  <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
+                  <Button className="flex-1 text-muted-foreground" variant="ghost" aria-pressed={false} onClick={() => { setChatSelected(true); setAssistantOpen(true) }}>{zh ? '助手对话' : 'Assistant chat'}</Button>
                 </div>}
                 <section aria-label={zh ? '诊疗建议' : 'Clinical advice'} className="min-h-0 flex-1 overflow-y-auto" ref={setAdviceSlot} />
               </div>}

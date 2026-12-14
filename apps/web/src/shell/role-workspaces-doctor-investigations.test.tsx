@@ -152,6 +152,14 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const banner = await screen.findByRole('region', { name: '当前患者' })
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
     if (!hasTriage) expect(within(banner).getByText('主诉：未记录', { exact: true })).toBeTruthy()
+    const sections = within(screen.getByRole('tablist', { name: '工作分区' }))
+    const recordTab = sections.getByRole('tab', { name: '病历记录' })
+    expect(recordTab.querySelector('svg')).toBeNull()
+    expect(recordTab.getAttribute('aria-selected')).toBe('true')
+    for (const name of ['诊断', '检验检查', '处方']) {
+      expect(sections.getByRole('tab', { name, hidden: true }).querySelector('svg')).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: '暂停整理' })).toBeTruthy()
     const consultationRegion = await openRoleConsultationWindow(user)
     expect(within(consultationRegion).getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     const composer = within(consultationRegion).getByRole('group', { name: '向患者提问' })

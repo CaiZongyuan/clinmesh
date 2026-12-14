@@ -43,8 +43,8 @@ function Guideline({ clause, basis }: { clause: keyof typeof clauses; basis: Che
 
 type Interview = NonNullable<DoctorCaseDetail['consultation']>['turns']
 type Choice = { id: string; label: string; added: boolean; edit: EditGroupInput }
-const card = 'space-y-2 rounded-xl border bg-card p-3 shadow-sm'
-const heading = 'flex items-center gap-2 font-semibold text-primary'
+const card = 'space-y-2.5 rounded-xl border border-border/80 bg-card p-3 text-sm leading-relaxed'
+const heading = 'flex items-center gap-2 font-semibold text-foreground [&_svg]:text-info'
 
 export function ChestPainAdvice({ basis, detail, catalog, turns }: {
   basis: ChestPainAssessment
@@ -59,7 +59,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
   const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
   const diagnoses = findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items
   const items = diagnosisGroupItemSchema.array().safeParse(diagnoses ?? []).data
-  const patientTurns = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient')
+  const patientTurns = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
   const corrected = patientTurns.some(turn => /说错了|记错了|更正|从来没.{0,8}胸|没有过胸|否认劳力性胸/.test(turn.messageText))
   const codes = detail.diagnosis?.confirmation?.entries ?? []
   const excluded = (pattern: RegExp) => codes.some(entry => entry.verificationStatus === 'refuted' && pattern.test(entry.code))
@@ -139,7 +139,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
       fail(true)
     }
   }
-  const row = (choice: Choice) => <label key={choice.id} className="flex items-center gap-2 text-sm">
+  const row = (choice: Choice) => <label key={choice.id} className="flex cursor-pointer items-center gap-2 text-sm font-medium has-[[data-checked]]:text-info">
     <Checkbox aria-label={choice.label} checked={choice.added || selected.includes(choice.id)}
       disabled={busy || !controller || choice.added || (dx.includes(choice) && checked.some(other => dx.includes(other) && other !== choice))}
       onCheckedChange={next => select(previous => next ? [...previous, choice.id] : previous.filter(id => id !== choice.id))} />
@@ -153,7 +153,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
         <Guideline clause="1.3.2.1" basis={basis} />
       </div>
       {questions.map(question => <Button variant="ghost" key={question} aria-label={'带入问诊 · ' + question}
-        className="h-auto w-full justify-between bg-muted/50 px-2 py-2 text-left text-sm font-normal whitespace-normal"
+        className="h-auto w-full justify-between rounded-none border-b border-border/70 px-0 py-1.5 text-left text-sm font-normal whitespace-normal last:border-0 hover:bg-info/5 hover:text-info"
         onClick={() => ask(question)}>{question}<CornerDownLeft className="text-muted-foreground" size={14} /></Button>)}
     </article>}
     {reports.length > 0 && <article className={card}>
@@ -161,7 +161,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
       {reports.map(report => <div key={report.diagnosticReportId} className="space-y-1">
         {'impression' in report ? <>
           <p>静息心电图 · {report.impression}</p>
-          {!refuted && <p>即使静息心电图正常，单凭此项也不能排除稳定性心绞痛。</p>}
+          {!refuted && <p>单凭静息心电图不能排除稳定性心绞痛。</p>}
         </> : <>
           {report.results.filter(result => typeof result.value === 'number').map(result => <p key={result.observationId}>
             {result.display} · {String(result.value)} {'unit' in result ? result.unit.display : ''} {{ high: '↑', low: '↓', abnormal: '异常', normal: '正常' }[result.interpretation]}
@@ -184,13 +184,19 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     </article>}
     {!refuted && <article className={card}>
       <h3 className={heading}><Stethoscope size={16} />诊断建议</h3>
-      <p>劳力性胸部不适，需评估心绞痛可能。先核实是否有急性症状，再结合发作和缓解规律判断。</p>
-      <div className="rounded-md bg-muted/50 px-2 py-1.5 text-xs leading-relaxed">
-        <p>{basis.respondent === 'self' ? '患者自述' : '家属代述'} · {basis.complaint.quote}</p>
-        {patientTurns.length > 0 && <p className="mt-1">最近问诊 · {patientTurns.at(-1)?.messageText}</p>}
+      <div className="space-y-1">
+        <p className="font-semibold">活动诱发胸部不适 <span className="ml-1 rounded-md bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning">心绞痛待排</span></p>
+        <p className="text-muted-foreground">核对发作、缓解规律和危险因素。出现急性症状时先评估紧急程度。</p>
       </div>
       {dx.map(row)}
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-1.5">
+        <SourceLink zh label="诊前原话" title="诊前原话">
+          <p className="font-medium">{basis.respondent === 'self' ? '患者自述' : '家属代述'} · 第 {basis.complaint.turn} 轮</p>
+          <blockquote>{basis.complaint.quote}</blockquote>
+        </SourceLink>
+        {patientTurns.length > 0 && <SourceLink zh label="诊间补问" title="诊间补问">
+          {patientTurns.map(turn => <p key={turn.id}>第 {turn.sequence} 条 · {turn.messageText}</p>)}
+        </SourceLink>}
         <Guideline clause="1.3.3.1" basis={basis} />
         <Guideline clause="1.3.3.4" basis={basis} />
         {lipid && <Guideline clause="1.4.2" basis={basis} />}
@@ -207,10 +213,10 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
       </div>)}
     </article>}
     {refuted && !reports.length && !tests.length && <p className="text-sm text-muted-foreground">已记录排除诊断，请结合其他病因评估。</p>}
-    {selected.length > 0 && <div className="sticky bottom-0 space-y-1 border-t bg-card py-2">
+    {selected.length > 0 && <div className="sticky bottom-0 flex flex-wrap items-center gap-1 border-t bg-card py-2">
       {stale && <p role="status">依据或草稿已变化，请重新勾选。</p>}
       {failed && <p role="alert">未能加入，请核对最新草稿。</p>}
-      <Button agentResponsibility size="sm" disabled={busy || stale} onClick={add}>加入草稿 · {checked.length} 项</Button>
+      <Button className="bg-info text-background hover:bg-info/90" agentResponsibility size="sm" disabled={busy || stale} onClick={add}>加入草稿 · {checked.length} 项</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => select([])}>清除勾选</Button>
     </div>}
   </>

@@ -1,3 +1,4 @@
+import { useConsultationRecord } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
@@ -8,7 +9,7 @@ import type {
   ClinicalChangesetSignPreviewResult,
   ClinicianFieldEditOperation,
 } from '@clinmesh/contracts/clinical-proposal'
-import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalCatalog, ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -170,7 +171,7 @@ function ClinicalDocumentPageContent({
   openRevisionRequest = 0,
 }: {
   actions: ClinicalDocumentPageActions
-  advice?: { scope: string; revision: string } | undefined
+  advice?: { scope: string; revision: string; catalog?: ClinicalCatalog | undefined } | undefined
   allowRevision: boolean
   changesetController?: ClinicalChangesetController | undefined
   detail: DoctorCaseDetail
@@ -285,7 +286,6 @@ function ClinicalDocumentPageContent({
   }, [baseDocument, detail.clinicalDocument?.draft, latestSignedDocument, localEdits, noteGroup, previewGroup, workingDocument])
 
   const latestMergedRef = useRef(mergedDocument)
-  latestMergedRef.current = mergedDocument
   const latestNoteGroupRef = useRef(noteGroup)
   latestNoteGroupRef.current = noteGroup
   const latestBaseRef = useRef(baseDocument)
@@ -441,6 +441,17 @@ function ClinicalDocumentPageContent({
     }
   }, [controller, flushEdits, onDocumentChange, scheduleDebouncedFlush, workingDocument])
 
+  const editedFields = useRef(new Set<keyof ClinicalDocumentContent>())
+  const notes = useConsultationRecord(detail.consultation?.turns ?? [], mergedDocument, {
+    enabled: !readOnly && !latestSignedDocument && !!detail.consultation,
+    zh: locale === 'zh-CN',
+    append: handleFieldChange,
+    protectedField: field => editedFields.current.has(field) || localEdits[field] !== undefined
+      || !!detail.clinicalDocument?.draft || workingDocument[field] !== baseDocument[field]
+      || noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]] !== undefined
+      || resolutions.get(field)?.mode === 'fill',
+  })
+  latestMergedRef.current = notes.content
   const handleFieldBlur = useCallback(() => {
     if (pendingEditsRef.current.size > 0) {
       void flushEdits(false).catch(() => {})
@@ -562,7 +573,8 @@ function ClinicalDocumentPageContent({
       ) : null}
 
       <ClinicalRecordEditor
-        content={mergedDocument}
+        content={notes.content}
+        fieldSource={notes.fieldSource}
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
         caseId={detail.caseId}
@@ -574,7 +586,11 @@ function ClinicalDocumentPageContent({
         onAdoptFill={handleAdoptFill}
         onApplySuggestion={handleApplySuggestion}
         onBlur={handleFieldBlur}
-        onChange={handleFieldChange}
+        onChange={(field, value, fromDraft) => {
+          editedFields.current.add(field)
+          notes.protectField(field)
+          handleFieldChange(field, value, fromDraft)
+        }}
         onDismissDraft={handleDismissDraft}
         pending={mutationPending}
         updates={updates}
@@ -599,14 +615,14 @@ function ClinicalDocumentPageContent({
   return (
     <section
       aria-labelledby="structured-clinical-document-heading"
-      className="flex flex-col gap-4"
+      className="flex flex-col gap-2"
       data-changeset-section="record"
       id={elementId}
       ref={root}
       tabIndex={-1}
     >
       {advice && detail.consultation && <AdvicePortal>
-        <ClinicalAdvice {...advice} patientId={detail.patient.id} caseId={detail.caseId} turns={detail.consultation.turns} locale={locale}
+        <ClinicalAdvice {...advice} detail={detail} patientId={detail.patient.id} caseId={detail.caseId} turns={detail.consultation.turns} locale={locale}
           history={mergedDocument.historyOfPresentIllness}
           appendHistory={readOnly || mutationPending || latestSignedDocument || resolutions.get('historyOfPresentIllness')?.mode === 'fill'
             ? undefined : value => handleFieldChange('historyOfPresentIllness', value)} />
@@ -614,6 +630,7 @@ function ClinicalDocumentPageContent({
       <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>
+        {notes.toolbar}
         {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
           <Button
             agentResponsibility
@@ -958,6 +975,7 @@ interface EditorFieldSpec {
 }
 
 function ClinicalRecordEditor({
+  fieldSource,
   caseId,
   content,
   disabled,
@@ -975,6 +993,7 @@ function ClinicalRecordEditor({
   updates,
   historyRequirements,
 }: {
+  fieldSource: (field: keyof ClinicalDocumentContent, label: string) => ReactNode
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
@@ -1022,7 +1041,7 @@ function ClinicalRecordEditor({
     const activeFillDraftId = resolution.mode === 'fill' ? resolution.draft.draftId : undefined
 
     return (
-      <Field key={field} data-clinical-document-field={field} className="grid grid-cols-1 items-start gap-1.5 py-1.5 @min-[420px]/case-content:grid-cols-[7.5rem_minmax(0,1fr)]">
+      <Field key={field} data-clinical-document-field={field} className="grid grid-cols-1 items-start gap-1.5 py-1.5 @min-[420px]/case-content:grid-cols-[6rem_minmax(0,1fr)]">
         <div className="flex flex-wrap items-center justify-between gap-0.5 py-1.5 text-muted-foreground">
           <ClinicalFieldLabel
             htmlFor={id}
@@ -1055,7 +1074,7 @@ function ClinicalRecordEditor({
                 <Textarea
                   data-dictation-case={caseId}
                   disabled={disabled}
-                  className="min-h-9 resize-y border-transparent py-1.5 hover:bg-muted/40"
+                  className="min-h-8 field-sizing-content resize-none border-transparent py-1.5 hover:bg-muted/40"
                   id={id}
                   maxLength={maxLength}
                   minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
@@ -1079,6 +1098,7 @@ function ClinicalRecordEditor({
                 />
               )}
             </ClinicalDocumentUpdateControl>
+            {fieldSource(field, label)}
             {field === 'physicalExamination' ? (
               <PhysicalExamMeasurementsDraftList
                 disabled={disabled}

@@ -757,3 +757,38 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
     outlet.remove()
   }
 })
+
+it('问诊完整回复整理入家族史，可暂停、核对原话、撤销，永不覆盖医生编辑', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const pair = (sequence: number, messageText: string) => {
+    const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null,
+      recordedAt: '2026-10-20T09:00:00.000Z', reportReference: null }
+    return [
+      { ...base, id: 'q' + sequence, sequence, messageText: '家人有心脏病吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
+      { ...base, id: 'a' + sequence, sequence: sequence + 1, messageText, source: 'patient-channel' as const, speaker: 'patient' as const },
+    ]
+  }
+  const turns = pair(1, '我父亲52岁时得过心梗。')
+  const page = () => <ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, consultation: { turns: [...turns], version: turns.length }, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />
+  const view = render(page())
+  const family = screen.getByLabelText('家族史') as HTMLTextAreaElement
+  expect(family.value).toContain('父亲52岁时得过心梗')
+  await user.click(screen.getByRole('button', { name: '问诊依据 · 家族史' }))
+  expect(screen.getByRole('dialog', { name: '问诊依据 · 家族史' }).textContent).toContain('我父亲52岁时得过心梗')
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '撤销更新' }))
+  expect(family.value).toBe('')
+  await user.click(screen.getByRole('button', { name: '暂停整理' }))
+  turns.push(...pair(3, '母亲有高血压。'))
+  view.rerender(page())
+  expect(family.value).toBe('')
+  await user.click(screen.getByRole('button', { name: '继续整理' }))
+  expect(family.value).toContain('母亲有高血压')
+  fireEvent.change(family, { target: { value: '医生核对中' } })
+  turns.push(...pair(5, '哥哥也有高血压。'))
+  view.rerender(page())
+  expect(family.value).toBe('医生核对中')
+  expect(screen.getByRole('button', { name: '追加到家族史' })).toBeTruthy()
+  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+})

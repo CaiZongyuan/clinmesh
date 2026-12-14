@@ -208,3 +208,63 @@
   body:has([data-registration-receipt], [data-billing-receipt]) :is(header, nav, aside, .clinmesh-shell-assistant, .clinmesh-card-flow, .clinmesh-card-queue, .clinmesh-card-scrim, .clinmesh-card-patient, .clinmesh-card-action, [aria-labelledby='registration-records-heading'], [data-billing-non-receipt]) { display: none !important; }
   .clinmesh-card-workspace:has([data-registration-receipt], [data-billing-receipt]), .clinmesh-card-workspace:has([data-registration-receipt], [data-billing-receipt]) :is(.clinmesh-card-columns, .clinmesh-card-main, .clinmesh-card-content) { height: auto; overflow: visible; padding: 0; border: 0; box-shadow: none; }
 }
+
+/* 门诊标签是可往返的工作分区。下划线只标记当前工作面。 */
+[data-doctor-region] .clinmesh-workspace-tabs[data-has-panels] { padding-inline: 0; }
+[data-doctor-region] .clinmesh-workspace-tabs > [data-slot='tabs'] { gap: 0; }
+[data-doctor-region] .clinmesh-workspace-tabs > [data-slot='tabs'] > div:first-child {
+  padding-inline: 1.125rem;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list {
+  height: auto;
+  min-height: 2.65rem;
+  padding: 0;
+  overflow: visible;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab'] {
+  position: relative;
+  min-height: 2.65rem;
+  padding: 0.5rem 0;
+  margin-inline-end: 1.125rem;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab']:hover { color: var(--info); }
+[data-doctor-region] .clinmesh-workspace-tabs-list [role='tab'][aria-selected='true'] {
+  color: var(--info);
+  font-weight: 650;
+  box-shadow: inset 0 -2px 0 var(--info);
+}
+[data-doctor-region] .clinmesh-workspace-tabs-list [data-slot='tabs-indicator'] { display: none; }
+[data-doctor-region] .clinmesh-workspace-tab-measures [data-tab-measure] { padding-inline: 0.575rem; }
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea):not(:focus) {
+  box-shadow: none;
+  background: transparent;
+}
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea):hover { background: var(--muted); }
+[data-doctor-region] [data-clinical-document-field] :is(input, textarea) { line-height: 1.55; }
+[data-workspace-id='outpatient-doctor'] .clinmesh-card-action-end > button[data-variant='default'] {
+  background: var(--info);
+  color: var(--background);
+}
+@media (min-width: 1024px) {
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) { width: clamp(12rem, 15.5vw, 15.5rem); }
+  .cm-doctor-advice {
+    background: var(--card);
+    margin: 0.75rem 0.75rem 0.75rem 0;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--border);
+  }
+  [data-cm='app-shell-card']:has(> .cm-doctor-advice),
+  [data-workspace-id='outpatient-doctor'] { background: var(--app-shell); }
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action[data-has-center] {
+    display: flex;
+    justify-content: space-between;
+  }
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center { justify-content: flex-start; }
+}

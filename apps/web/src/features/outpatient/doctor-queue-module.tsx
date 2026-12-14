@@ -129,17 +129,17 @@ export function DoctorQueueModule({
 }): React.JSX.Element {
   return (
     <aside aria-label={messages.consultationQueue} className="flex h-full min-h-0 min-w-0 flex-col">
-      <h3 className="mb-2 text-base font-semibold" id="consultation-queue-heading">{messages.consultationQueue}</h3>
+      <h3 className="mb-3 px-1.5 pt-1 text-sm font-semibold" id="consultation-queue-heading">{messages.consultationQueue}</h3>
       <div className="flex shrink-0 items-center gap-2 border-b pb-1.5">
         <div className="min-w-0 flex-1">{navigation}</div>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-1.5">
         <section aria-labelledby="consultation-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
             {onFilter && queueView !== 'waiting' && (
-              <div role="group" aria-label={messages.doctorQueueFilter} className="flex flex-wrap gap-1">
+              <div role="group" aria-label={messages.doctorQueueFilter} className="flex flex-wrap gap-0.5">
                 {([['active', messages.doctorQueueAll], ['testing', messages.doctorQueuePending], ['reports-ready', messages.doctorQueueReady]] as const)
-                  .map(([view, label]) => <Button key={view} type="button" size="sm" aria-pressed={view === queueView}
-                    variant={view === queueView ? 'default' : 'ghost'} onClick={() => onFilter(view)}>{label}</Button>)}
+                  .map(([view, label]) => <Button key={view} type="button" size="xs" className="px-1.5 text-xs text-muted-foreground aria-pressed:bg-info/10 aria-pressed:text-info" aria-pressed={view === queueView}
+                    variant="ghost" onClick={() => onFilter(view)}>{label}</Button>)}
               </div>
             )}
             {queuePending ? <Skeleton className="h-44 w-full" /> : queueError !== null ? (

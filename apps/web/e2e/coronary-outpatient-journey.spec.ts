@@ -49,17 +49,20 @@ async function submitPrevisit(phone: Page) {
   await expect(phone.getByLabel('回复')).toHaveValue(complaint)
   await phone.getByRole('button', { name: '发送', exact: true }).click()
   await phone.getByRole('button', { name: '现在没有不舒服' }).click()
+  await expect(phone.getByText('发作时有多严重，您觉得有几分？')).toBeVisible()
   await phone.getByLabel('不适程度').fill('5')
   await phone.getByRole('button', { name: '发送', exact: true }).click()
   await phone.getByRole('button', { name: '先结束' }).click()
-  await expect(phone.getByRole('article')).toContainText(complaint)
+  const summary = phone.getByRole('article')
+  await expect(summary.locator('.digest')).toContainText('现在没有不舒服')
+  await expect(summary.locator('.digest')).not.toContainText('劳力性胸闷')
   await phone.getByRole('button', { name: '确认交给医生' }).click()
   await expect(phone.getByText('已收到', { exact: true })).toBeVisible()
 }
 
 async function signFirstAssessment(doctor: Page) {
   await signInitialOutpatientRecordInWorkspace(doctor, {
-    chiefComplaint: complaint, historyOfPresentIllness: '上坡时胸口发紧，每次几分钟，休息可缓解。',
+    physicalExamination: '双肺呼吸音清，心律齐，未闻及明显杂音。',
     assessment: '劳力性胸闷病因待查，既往体检提示血脂异常，需复查。', disposition: '复查低密度脂蛋白胆固醇。', followUp: '按计划随访及复诊。',
   })
   await openWorkspaceTab(doctor, '诊断')
@@ -108,7 +111,26 @@ async function prescribe(doctor: Page) {
 test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
   test.setTimeout(180_000)
   const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
-  const app = await startBrowserServer(webRoot, { autoDispatchIntervalMs: 250, isDevelopmentMode: true, patientRoot, trustedOrigins: ['http://localhost'] })
+  const app = await startBrowserServer(webRoot, {
+    autoDispatchIntervalMs: 250, isDevelopmentMode: true, patientRoot, trustedOrigins: ['http://localhost'],
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
+        if (input.schemaName === 'previsit_intake') {
+          const plan = {
+            observations: [{ item: 'now', quote: '现在没有不舒服', presence: 'absent' }],
+            next: 'severity', question: '发作时有多严重，您觉得有几分？', hints: [],
+          }
+          return { content: JSON.stringify(input.validate?.(plan) ? plan : {
+            observations: [{ item: 'severity', quote: '5分', presence: 'present' }],
+            next: 'medication', question: '您最近有服用什么药吗？', hints: ['记不清药名'],
+          }), model: input.model }
+        }
+        return { content: JSON.stringify({ additions: [] }), model: input.model }
+      },
+    },
+  })
   const { origin, password } = app
   const pages: Page[] = []
   const errors: string[] = []
@@ -179,6 +201,23 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     const response = await doctor.request.get(origin + '/api/his/v1/outpatient/cases/' + caseId + '/disease-packs', { headers })
     expect(diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(item => item.packId === 'coronary-cad'))
       .toMatchObject({ bindingStatus: 'adopted', bindingSource: 'specialist-visit' })
+    const advice = doctor.getByRole('region', { name: '诊疗建议' })
+    await expect(advice.getByRole('textbox')).toHaveCount(0)
+    await advice.getByRole('button', { name: 'CG95 §1.3.3.1', exact: true }).click()
+    const guideline = doctor.getByRole('dialog', { name: '指南依据' })
+    await expect(guideline).toContainText('NICE CG95')
+    await expect(guideline).toContainText('病例依据')
+    await doctor.keyboard.press('Escape')
+    await advice.getByRole('button', { name: /带入问诊 · 父母/ }).click()
+    const interview = doctor.getByRole('region', { name: '问诊记录', exact: true })
+    await expect(interview.getByRole('textbox', { name: '向患者提问' })).toHaveValue(/父母/)
+    await interview.getByRole('button', { name: '向患者提问', exact: true }).click()
+    await expect(interview).toContainText('我父亲52岁时得过心梗')
+    await doctor.getByRole('button', { name: '收起问诊悬浮窗' }).click()
+    await expect(doctor.getByLabel('家族史', { exact: true })).toHaveValue(/父亲52岁/)
+    await doctor.getByRole('button', { name: '问诊依据 · 家族史' }).click()
+    await expect(doctor.getByRole('dialog', { name: '问诊依据 · 家族史' })).toContainText('我父亲52岁时得过心梗')
+    await doctor.keyboard.press('Escape')
     await signFirstAssessment(doctor)
     await openWorkspaceTab(doctor, '检验检查')
     const labId = await issueDoctorLaboratoryRequest(doctor, {
@@ -186,6 +225,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     })
     const first = await readCase()
     expect(first.clinicalDocument?.signed).toHaveLength(1)
+    expect(first.clinicalDocument?.signed[0]?.content.familyHistory).toContain('父亲52岁')
     expect(first.diagnosis?.confirmation?.entries).toMatchObject([{ role: 'primary', verificationStatus: 'provisional', code: 'E78.5' }])
     const request = first.laboratoryRequests?.requests.find(r => r.id === labId)
     expect(request?.billing?.chargeItemId).toBeTruthy()

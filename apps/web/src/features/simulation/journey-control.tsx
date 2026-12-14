@@ -37,11 +37,11 @@ export function JourneyControl({ zh }: { zh: boolean }) {
   return <div className="w-full space-y-3 border-t pt-3">
     <div className="flex flex-wrap items-center gap-3">
       <div role="group" aria-label={zh ? '岗位交接' : 'Handoff'} className="inline-flex gap-1 rounded-xl bg-muted p-1">
-        <Button type="button" variant={data.manual ? 'ghost' : 'default'} aria-pressed={!data.manual}
+        <Button agentResponsibility type="button" variant={data.manual ? 'ghost' : 'default'} aria-pressed={!data.manual}
           disabled={disabled} onClick={() => action.mutate('auto')}>
           <WorkflowIcon />{zh ? '自动交接' : 'Automatic'}
         </Button>
-        <Button type="button" variant={data.manual ? 'default' : 'ghost'} aria-pressed={data.manual}
+        <Button agentResponsibility type="button" variant={data.manual ? 'default' : 'ghost'} aria-pressed={data.manual}
           disabled={disabled} onClick={() => action.mutate('manual')}>
           <ListChecksIcon />{zh ? '逐岗核对' : 'Manual'}
         </Button>
@@ -52,8 +52,8 @@ export function JourneyControl({ zh }: { zh: boolean }) {
     </div>
     <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm">
       <span role="status" className={data.stopped ? 'mr-auto text-destructive' : 'mr-auto font-medium'}>{data.message}</span>
-      {data.task && <Button type="button" variant="outline" disabled={action.isPending} onClick={() => action.mutate('task')}>{data.task}<ArrowUpRightIcon /></Button>}
-      {data.doctor && <Button type="button" variant="outline" disabled={action.isPending} onClick={() => action.mutate('doctor')}>{zh ? '返回医生站' : 'Return to clinician'}<ArrowUpRightIcon /></Button>}
+      {data.task && <Button agentResponsibility type="button" variant="outline" disabled={action.isPending} onClick={() => action.mutate('task')}>{data.task}<ArrowUpRightIcon /></Button>}
+      {data.doctor && <Button agentResponsibility type="button" variant="outline" disabled={action.isPending} onClick={() => action.mutate('doctor')}>{zh ? '返回医生站' : 'Return to clinician'}<ArrowUpRightIcon /></Button>}
     </div>
     {data.history.length > 0 && <details className="text-sm text-muted-foreground">
       <summary className="cursor-pointer">{zh ? '交接记录' : 'History'} · {data.history.length}</summary>

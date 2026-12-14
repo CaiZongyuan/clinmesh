@@ -581,9 +581,9 @@ export function ClinicianAssistantSidebar({
       }} onKeyDown={event => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setSidebarWidth(width => clampSidebarWidth(width + (event.key === 'ArrowLeft' ? 24 : -24)))
       }} />
-    {onAdvice && <div className="flex gap-1 border-b p-2">
-      <Button className="flex-1" variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
-      <Button className="flex-1" variant="secondary" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
+    {onAdvice && <div className="mx-3 mt-3 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+      <Button className="flex-1 text-muted-foreground" aria-pressed={false} variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
+      <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
     </div>}
     <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
       <span className="truncate text-sm font-semibold" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>

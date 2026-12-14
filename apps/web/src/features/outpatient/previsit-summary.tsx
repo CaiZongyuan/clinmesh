@@ -1,3 +1,4 @@
+import { SparklesIcon } from 'lucide-react'
 import { SourceLink } from './source-window.tsx'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
@@ -20,19 +21,19 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
   })
   const count = documents.isSuccess ? documents.data.documents.length : 0
   if (!query.isError && !documents.isError && !query.data?.sessions.length && !count) return null
-  return <section className="flex flex-wrap items-start gap-2 rounded-lg border border-info/25 bg-info/5 px-3 py-2 text-sm" aria-label={zh ? '诊前小结' : 'Previsit summary'}>
+  return <section className="flex flex-wrap items-start gap-2 rounded-xl border border-info/20 bg-info/5 px-4 py-3 text-sm" aria-label={zh ? '诊前小结' : 'Previsit summary'}>
     {documents.isError && <p role="status">{zh ? '外院资料暂不可用' : 'External documents unavailable'}</p>}
     {query.isError ? <p role="status">{zh ? '诊前小结暂不可用，请当面核对。' : 'Previsit summary unavailable. Verify in person.'}</p> :
     <div className="min-w-0 flex-1 basis-60 wrap-anywhere empty:hidden">
       {query.data?.sessions.map(item => <div key={item.sessionId}>
         <div>
-          <span className="font-medium text-info">{zh ? '诊前小结 · 待采信' : 'Previsit · unverified'}</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-info"><SparklesIcon className="size-4" aria-hidden="true" />{zh ? '诊前小结 · 待采信' : 'Previsit · unverified'}</span>
           <span className="text-muted-foreground"> · {item.respondent === 'family'
             ? (zh ? '家属代填' : 'Family') : (zh ? '本人填写' : 'Patient')}</span>
           {item.flags.length > 0 && <strong className="text-destructive"> · {item.flags.join('、')}</strong>}
         </div>
-        <p className="my-1 whitespace-pre-line">{item.summary}</p>
-        {item.unresolved.length > 0 && <p className="text-xs font-medium">{zh ? `待补问 ${item.unresolved.length} 项` : 'To clarify'} · {item.unresolved.join('、')}</p>}
+        <p className="my-1.5 whitespace-pre-line leading-relaxed text-muted-foreground first-line:font-semibold first-line:text-foreground">{item.summary}</p>
+        {item.unresolved.length > 0 && <p className="mb-1 text-xs text-muted-foreground">{zh ? `待补问 ${item.unresolved.length} 项` : 'To clarify'} · {item.unresolved.join('、')}</p>}
         {!!item.sources.length && <SourceLink key={item.sessionId} zh={zh} title={zh ? '预问诊原话' : 'Original answers'} label={zh ? '预问诊原话' : 'Original answers'}>
           {item.sources.map(source => <p className="mt-1" key={`${source.answerId}-${source.item}`}>
             <span className="text-muted-foreground" >#{source.turn} · v{source.version} · {source.question}</span><br />{source.quote}</p>)}
