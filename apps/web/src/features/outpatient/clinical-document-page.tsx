@@ -1,3 +1,5 @@
+import { ReportFieldReview, ReportJudgment } from './report-draft-feedback.tsx'
+import { chestPainInvestigations, chestPainReportsReviewed } from './chest-pain-reports.ts'
 import { useConsultationRecord } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
@@ -171,7 +173,7 @@ function ClinicalDocumentPageContent({
   openRevisionRequest = 0,
 }: {
   actions: ClinicalDocumentPageActions
-  advice?: { scope: string; revision: string; catalog?: ClinicalCatalog | undefined } | undefined
+  advice?: { scope: string; revision: string; catalog?: ClinicalCatalog | undefined; onReviewAssessment?: (() => void) | undefined } | undefined
   allowRevision: boolean
   changesetController?: ClinicalChangesetController | undefined
   detail: DoctorCaseDetail
@@ -536,7 +538,7 @@ function ClinicalDocumentPageContent({
 
   const hasPendingInProgressRevision = isInProgress
     && latestSignedDocument !== undefined
-    && (hasAdoptedNoteContent || unadoptedCount > 0 || Object.keys(localEdits).length > 0)
+    && (!!noteGroup?.reportSummary || hasAdoptedNoteContent || unadoptedCount > 0 || Object.keys(localEdits).length > 0)
 
   const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
   const [revisionOpen, setRevisionOpen] = useState(
@@ -557,6 +559,26 @@ function ClinicalDocumentPageContent({
   const mutationPending = controller !== undefined
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
+  const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
+  const clinicalEvidenceCurrent = reportSummary && reportSummary.status !== 'stale' && chestPainReportsReviewed(detail)
+  const reportReview = (field: keyof ClinicalDocumentContent, label: string) => {
+    if (!reportSummary) return notes.fieldSource(field, label)
+    const zh = locale === 'zh-CN'
+    const value = notes.content[field] ?? ''
+    const update = (next: string) => handleFieldChange(field, next)
+    if (field === 'auxiliaryExamination') {
+      return <ReportFieldReview summary={reportSummary} zh={zh} value={value} onChange={update} />
+    }
+    if (!clinicalEvidenceCurrent || !zh || (field !== 'assessment' && field !== 'disposition')) return notes.fieldSource(field, label)
+    const { labs } = chestPainInvestigations(detail)
+    const high = labs.some(request => request.report?.results.some(result =>
+      ['13457-7', '2000404A', '18262-6'].includes(result.code) && result.interpretation === 'high'))
+    const text = field === 'assessment'
+      ? [high ? '本次 LDL-C 高于参考范围，需结合完整血脂谱及家族史评估。' : '',
+        '单凭静息心电图不能排除稳定性心绞痛。'].join('')
+      : '结合胸部不适的诱因、持续时间及缓解方式，进一步评估是否需要心血管专科检查。'
+    return <ReportJudgment key={JSON.stringify(reportSummary.sources)} zh={zh} label={label} value={value} text={text} accept={update} />
+  }
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">
       {!readOnly && unadoptedCount > 0 ? (
@@ -574,7 +596,7 @@ function ClinicalDocumentPageContent({
 
       <ClinicalRecordEditor
         content={notes.content}
-        fieldSource={notes.fieldSource}
+        fieldSource={reportReview}
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
         caseId={detail.caseId}

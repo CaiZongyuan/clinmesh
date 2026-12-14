@@ -1,3 +1,5 @@
+import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
+import { startHandoff } from '../../../scripts/dev/journey-handoff.ts'
 import type { Page } from '@playwright/test'
 import { billingQueueSchema, commandResponseSchema, registrationQueueSchema, encounterCompletionResponseSchema, encounterCompletionPreviewSchema } from '@clinmesh/contracts/his'
 import { syntheticCaseRegistrationListSchema, startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
@@ -35,7 +37,7 @@ async function consult(page: Page, name: string) {
   await closeQueue(page)
 }
 
-async function submitPrevisit(phone: Page) {
+async function submitPrevisit(phone: Page, correctTime = false) {
   await phone.getByText('本人填写', { exact: true }).click()
   await phone.getByLabel('回复').fill(complaint)
   await phone.getByRole('button', { name: '拍照' }).click()
@@ -56,6 +58,13 @@ async function submitPrevisit(phone: Page) {
   const summary = phone.getByRole('article')
   await expect(summary.locator('.digest')).toContainText('现在没有不舒服')
   await expect(summary.locator('.digest')).not.toContainText('劳力性胸闷')
+  if (correctTime) {
+    await summary.locator('.digest').getByRole('button', { name: '三个星期' }).click()
+    await phone.getByLabel('更正内容').fill('两周')
+    await phone.getByRole('button', { name: '保存更正' }).click()
+    await expect(summary.locator('.digest')).toContainText('两周')
+    await expect(summary.locator('.digest')).toContainText('胆固醇')
+  }
   await phone.getByRole('button', { name: '确认交给医生' }).click()
   await expect(phone.getByText('已收到', { exact: true })).toBeVisible()
 }
@@ -77,7 +86,7 @@ async function signFirstAssessment(doctor: Page) {
   await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
 }
 
-async function signReassessment(doctor: Page) {
+async function reviseDiagnosis(doctor: Page) {
   await openWorkspaceTab(doctor, '诊断')
   await doctor.getByRole('button', { name: '修改已确认诊断' }).click()
   await doctor.getByRole('button', { name: '编辑 血脂异常', exact: true }).click()
@@ -85,6 +94,10 @@ async function signReassessment(doctor: Page) {
   await edit.getByText('确诊', { exact: true }).click()
   await edit.getByLabel('诊断备注').fill('既往体检血脂异常，本次 LDL-C 6.1 mmol/L，确认血脂异常。胸闷原因仍待查。')
   await edit.getByRole('button', { name: '保存修改' }).click()
+}
+
+async function signReassessment(doctor: Page) {
+  await reviseDiagnosis(doctor)
   await signChangesetInWorkspace(doctor, { expectedGroups: 1 })
   await openWorkspaceTab(doctor, '病历记录')
   await doctor.getByRole('button', { name: '修改病历', exact: true }).click()
@@ -108,10 +121,8 @@ async function prescribe(doctor: Page) {
   })
 }
 
-test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
-  test.setTimeout(180_000)
-  const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
-  const app = await startBrowserServer(webRoot, {
+function clinicServer(webRoot: string, patientRoot: string) {
+  return startBrowserServer(webRoot, {
     autoDispatchIntervalMs: 250, isDevelopmentMode: true, patientRoot, trustedOrigins: ['http://localhost'],
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
@@ -131,6 +142,12 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
       },
     },
   })
+}
+
+test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
+  test.setTimeout(180_000)
+  const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
+  const app = await clinicServer(webRoot, patientRoot)
   const { origin, password } = app
   const pages: Page[] = []
   const errors: string[] = []
@@ -280,6 +297,78 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
       caseId, encounterId, registrationId: receipt.registrationId, patient: { id: patientId },
     }])
     expect(errors).toEqual([])
+  } finally {
+    await Promise.all(pages.map(page => page.close()))
+    await app.close()
+  }
+})
+
+test('患者局部更正后自动交接，心电图和检验均已阅才整理到同一病历，临床建议仍待选择', async ({ browser, webRoot }, info) => {
+  test.setTimeout(180_000)
+  const app = await clinicServer(webRoot, await buildPatientH5Bundle(info.outputPath('review-h5')))
+  const { origin, password } = app
+  const pages: Page[] = []
+  try {
+    const options = journeyOptions(['--headless', '--port=' + new URL(origin).port])
+    const team = await Promise.all(workspaces.slice(0, 5).map(job => openRole(browser, options, job, password)))
+    pages.push(...team.map(item => item.page))
+    const admin = team[0]!.page
+    const registrar = team[1]!.page
+    const doctor = team[3]!.page
+    await doctor.setViewportSize({ width: 1440, height: 900 })
+    let ready!: (page: Page) => void
+    const phone = new Promise<Page>(resolve => { ready = resolve })
+    const handoff = startHandoff(browser, team, origin, page => { pages.push(page); ready(page) })
+    await handoff.ready
+    const receipt = registrar.waitForResponse(r => r.url().endsWith('/actions/start-outpatient-visit'))
+    await admin.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    const { outpatientCaseId: caseId, patientId, encounterId } = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await receipt).json()).data
+    await submitPrevisit(await phone, true)
+    await doctor.locator(`[data-agent-selection="${caseId}"]`).click()
+    await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue(/劳力性胸闷.*两周/)
+    const advice = doctor.getByRole('region', { name: '诊疗建议' })
+    await expect(advice.getByText('补充问诊')).toBeVisible()
+    await signFirstAssessment(doctor)
+    await openWorkspaceTab(doctor, '检验检查')
+    await advice.getByRole('checkbox', { name: /静息/ }).click()
+    await advice.getByRole('checkbox', { name: /低密度/ }).click()
+    await advice.getByRole('button', { name: '加入草稿 · 2 项' }).click()
+    await expect(advice.getByText('已加入', { exact: true })).toHaveCount(2)
+    await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
+    await expect(advice.getByText(/静息心电图 ·/)).toBeVisible()
+    await expect(advice.getByText(/6\.1 mmol/)).toBeVisible()
+    await doctor.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+    const reader = doctor.getByRole('dialog', { name: '报告阅读与已阅确认' })
+    for (const [name, text] of [['常规十二导联心电图', '心室率'], ['低密度脂蛋白胆固醇测定', '6.1']] as const) {
+      await reader.getByRole('button', { name: '打开报告：' + name }).click()
+      await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText(text)
+      await reader.getByRole('checkbox', { name: '选择已阅：' + name }).check()
+      await expect(doctor.getByText('已整理 2 份报告')).toHaveCount(0)
+    }
+    await reader.getByRole('button', { name: '核对选中报告' }).click()
+    await doctor.getByRole('button', { name: '确认选中报告已阅' }).click()
+    await expect(reader.getByText('已整理 2 份报告')).toBeVisible()
+    await reader.getByRole('button', { name: '核对病历' }).click()
+    await expect(advice.getByText('待医生判断')).toBeVisible()
+    const findings = doctor.getByLabel('辅助检查', { exact: true })
+    await expect(findings).toHaveValue(/心电图[\s\S]*6\.1/)
+    await expect(findings).not.toHaveValue(/暂无辅助检查/)
+    const assessment = doctor.getByLabel('评估', { exact: true })
+    await expect(assessment).not.toHaveValue(/单凭静息/)
+    const before = await readDoctorBillingCase(doctor, { origin, caseId })
+    expect(before.clinicalDocument?.signed).toHaveLength(1)
+    await doctor.getByRole('button', { name: '追加到评估' }).click()
+    await expect(assessment).toHaveValue(/单凭静息/)
+    await reviseDiagnosis(doctor)
+    await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
+    const after = await readDoctorBillingCase(doctor, { origin, caseId })
+    expect(after).toMatchObject({ patient: { id: patientId }, encounter: { id: encounterId } })
+    expect(after.clinicalDocument?.signed.find(item => item.revisionNumber === 2)?.content).toMatchObject({
+      auxiliaryExamination: expect.stringMatching(/心电图[\s\S]*6\.1/),
+      assessment: expect.stringContaining('单凭静息'),
+      disposition: before.clinicalDocument?.signed[0]?.content.disposition,
+    })
   } finally {
     await Promise.all(pages.map(page => page.close()))
     await app.close()

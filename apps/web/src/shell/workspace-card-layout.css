@@ -253,7 +253,7 @@
   color: var(--background);
 }
 @media (min-width: 1024px) {
-  [data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) { width: clamp(12rem, 15.5vw, 15.5rem); }
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-queue:not([data-overlay]) { width: clamp(12rem, 15.3vw, 15.5rem); }
   .cm-doctor-advice {
     background: var(--card);
     margin: 0.75rem 0.75rem 0.75rem 0;
@@ -262,9 +262,18 @@
   }
   [data-cm='app-shell-card']:has(> .cm-doctor-advice),
   [data-workspace-id='outpatient-doctor'] { background: var(--app-shell); }
-  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action[data-has-center] {
-    display: flex;
-    justify-content: space-between;
+
+}
+
+[data-doctor-region] [data-clinical-document-field='auxiliaryExamination'] { scroll-margin-top: 0.75rem; }
+[data-doctor-region] :is([data-clinical-document-field='menstrualHistory'], [data-clinical-document-field='obstetricHistory']) { min-height: 4rem; }
+@container clinmesh-card-main (min-width: 35rem) and (max-width: 48rem) {
+  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center > * { max-width: 21rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cm-report-receipt, .cm-evidence-arrival { animation: cm-report-arrival 1.8s ease-out both; }
+  @keyframes cm-report-arrival {
+    from { box-shadow: inset 3px 0 var(--info), 0 0 0 3px color-mix(in srgb, var(--info) 18%, transparent); }
+    to { box-shadow: inset 0 0 transparent; }
   }
-  [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center { justify-content: flex-start; }
 }

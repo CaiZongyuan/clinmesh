@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, proposeClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
 import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../../server/src/modules/diagnostics/ports.ts'
-import { issueClinicalAssistGrant, reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
@@ -861,7 +861,10 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
     await expect(container).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   }
   const sign = async (remaining: number) => {
-    const { confirm } = await reviewInpatientChangeset(page, 1)
+    await page.getByRole('button', { name: '核对门诊病历', exact: true }).click()
+    const dialog = page.getByRole('alertdialog', { name: '签署前核对' })
+    await expect(dialog.locator('[data-preview-group-id]')).toHaveCount(1)
+    const confirm = dialog.getByRole('button', { name: '签署门诊病历', exact: true })
     if (remaining) await expect(page.getByText('另有 1 条未处理草稿', { exact: false })).toBeVisible()
     const response = page.waitForResponse(result => result.url() === `${baseUrl}/clinical-changesets/actions/sign` && result.request().method() === 'POST')
     await confirm.click()

@@ -217,10 +217,10 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     }
   }
 
-  async function setupCadReports() {
+  async function setupCadReports(auxiliaryExamination = '院外检查待核实。') {
     const visit = await setupBreastAndChestConsultation('visit-specialist-cad')
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
-    await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId, { auxiliaryExamination: '院外检查待核实。' })
+    await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId, { auxiliaryExamination })
     const { encounterVersion } = await confirmPrimaryOutpatientDiagnosis(runtime, doctor, outpatientCaseId)
     const catalog = clinicalCatalogSchema.parse(
       await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctor } })).json(),
@@ -262,6 +262,15 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     }
     return { ...visit, detail, read, acknowledge }
   }
+
+  it('正式报告已阅时替换空状态，保留医生手写的外院说明', async () => {
+    const { read, acknowledge } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
+    await acknowledge('laboratory')
+    await acknowledge('examination')
+    const content = (await read())!.groups[0]!.payload.auxiliaryExamination
+    expect(content).toContain('院外检查待核实。')
+    expect(content).not.toContain('暂无辅助检查结果')
+  })
 
   it('同诊两份最新报告均已阅才整理客观事实，反复已阅不重复生成或代签', async () => {
     const { read, detail, acknowledge } = await setupCadReports()

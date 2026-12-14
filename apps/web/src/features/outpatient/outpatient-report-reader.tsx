@@ -1,3 +1,5 @@
+import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
+import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -27,7 +29,10 @@ import { reportDraftKey, reportIdentity, reportRecords, reportScope, reportSnaps
 import { useOutpatientReportWriter } from '../diagnostics/index.ts'
 import { ReportText as PathologyReportText } from './pathology-page.tsx'
 
-interface ReaderProps { context: OutpatientInvestigationActionContext; detail: DoctorCaseDetail; locale: WorkspaceLocale; readOnly: boolean }
+interface ReaderProps {
+  summary?: ClinicalNoteReportSummary | undefined
+  onReview?: (() => void) | undefined
+  context: OutpatientInvestigationActionContext; detail: DoctorCaseDetail; locale: WorkspaceLocale; readOnly: boolean }
 export function OutpatientReportReader(props: ReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
@@ -78,7 +83,7 @@ const messageCopy = {
 } as const
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
 function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
-function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps) {
+function ReportReaderSession({ context, detail, locale, readOnly, summary, onReview }: ReaderProps) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const writer = useOutpatientReportWriter(context, readOnly), records = reportRecords(detail, locale)
@@ -149,6 +154,9 @@ function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps)
     {records.length === 0 && !writer.draft?.intent && !writer.error ? null : <Button aria-label={readerLabel} className="h-auto min-h-8 max-w-full flex-wrap whitespace-normal" variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{readerLabel}{unreadCount === 0 ? null : <Badge variant="secondary">{unreadCount}{text([' 份待阅', ' unread'])}</Badge>}</Button>}
     <Dialog pending={writer.busy} open={open} onOpenChange={value => { if (!value) close() }}><DialogContent showCloseButton={false} className="max-w-[min(94vw,90rem)]">
       <DialogHeader className="pr-4"><div className="flex items-start justify-between gap-3"><DialogTitle>{review ? text(['报告已阅核对', 'Review report acknowledgements']) : text(['报告阅读与已阅确认', 'Read and acknowledge reports'])}</DialogTitle><DialogClose render={<Button size="sm" variant="ghost" />}>{text(['关闭阅读窗口', 'Close reading window'])}</DialogClose></div><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。打开报告不会自动确认已阅。', ' · This patient and encounter. Opening a report does not acknowledge it.'])}</DialogDescription></DialogHeader>
+      {summary && onReview && !readOnly && !writer.busy && <div className="mx-4 mt-2">
+        <ReportDraftFeedback summary={summary} zh={locale === 'zh-CN'} onReview={() => { close(); onReview() }} />
+      </div>}
       <div className="min-h-0 overflow-y-auto p-4">
         {readOnly ? <p className="text-sm">{text(['当前就诊只读，可查看报告和查询原回执。', 'This encounter is read-only. You can view reports and query original receipts.'])}</p> : null}
         {writer.error ? <Alert variant="destructive"><AlertTitle>{text(['待确认清单存储不可用', 'Pending-list storage unavailable'])}</AlertTitle><AlertDescription>{text(messageCopy.storage)}<Button size="sm" variant="outline" onClick={writer.reload}>{text(['重新读取清单', 'Reload pending list'])}</Button></AlertDescription></Alert> : null}

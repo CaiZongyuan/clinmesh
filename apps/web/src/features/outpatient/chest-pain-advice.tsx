@@ -202,7 +202,9 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       <h3 className="flex items-center gap-2 font-semibold text-info">
         <span className="size-1.5 rounded-full bg-info" />{stage}
       </h3>
-      <span className="text-xs text-muted-foreground">{progress}</span>
+      <span role="status" key={progress} className="cm-evidence-arrival rounded-md px-1.5 py-0.5 text-xs font-medium text-info">
+        {reviewed ? '已更新 · ' + progress : progress}
+      </span>
     </header>
     {interviewing && prompts.length > 0 && <article className={card}>
       <div className="flex items-center justify-between">
@@ -218,7 +220,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
           <Button size="xs" variant="ghost" className="text-xs text-muted-foreground" aria-label={'忽略本版' + label + '提示'}
             onClick={() => ignore([...ignored, version])}>忽略本版</Button>
         </div>
-        {answer ? <blockquote>{answer.messageText}</blockquote> : !asked && <Button variant="ghost" aria-label={'带入问诊 · ' + question}
+        {answer ? <blockquote className="cm-evidence-arrival rounded-md" key={answer.id}>{answer.messageText}</blockquote> : !asked && <Button variant="ghost" aria-label={'带入问诊 · ' + question}
           className="h-auto w-full justify-between px-0 py-1 text-left text-sm font-normal whitespace-normal hover:bg-info/5 hover:text-info"
           onClick={() => ask(question)}>{question}<CornerDownLeft className="text-muted-foreground" size={14} /></Button>}
       </div>)}
@@ -230,7 +232,9 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       <h3 className={heading}><FlaskConical size={16} />检查结果分析</h3>
       {reports.map(report => <div key={report.diagnosticReportId}
         className={report.acknowledgement ? 'space-y-1' : 'space-y-1 rounded-lg border-l-2 border-info bg-info/5 p-2 motion-safe:transition-colors'}>
-        <p role="status" className={report.acknowledgement ? 'text-xs text-muted-foreground' : 'text-xs font-medium text-info'}>
+        <p role="status" key={report.revisionNumber + '-' + (report.acknowledgement?.id ?? 'unread')}
+          className={'cm-evidence-arrival inline-flex rounded-md px-1.5 py-0.5 text-xs font-medium ' + (report.acknowledgement
+            ? 'bg-success/10 text-success' : report.revisionNumber > 1 ? 'bg-warning/10 text-warning' : 'bg-info/10 text-info')}>
           {'impression' in report ? '心电图' : '血脂'} · 第 {report.revisionNumber} 版{report.acknowledgement ? '已阅' : report.revisionNumber > 1 ? '已修订，请重新核对' : '待核对'}
         </p>
         {'impression' in report ? <>
@@ -251,9 +255,11 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
         </div>
       </div>)}
     </article>}
-    {reviewed && !confirmed && !refuted && <article className={card}>
-      <h3 className={heading}>下一步评估</h3>
-      <p className="rounded-md bg-info/5 px-2 py-1 text-xs text-info">心电图与血脂已阅 · 评估及处置待医生判断</p>
+    {reviewed && !confirmed && !refuted && <article className={card + ' cm-evidence-arrival border-info/30'}>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className={heading}>下一步评估</h3>
+        <span className="rounded-md bg-info/10 px-2 py-0.5 text-xs font-medium text-info">待医生判断</span>
+      </div>
       <p>复核发作规律和检查结果。若临床评估为典型或非典型心绞痛，安排进一步诊断性检查。</p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Guideline clause="1.3.1.2" basis={basis} />

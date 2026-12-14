@@ -492,7 +492,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const previous = baseline.auxiliaryExamination
     const text = sources.map(source => source.line).join('\n')
     const reportLines = new Set([...historical, ...sources].map(source => source.line))
-    const retained = previous.split('\n').filter(line => !reportLines.has(line)).join('\n')
+    const retained = previous.split('\n').filter(line => line.trim() !== '暂无辅助检查结果。' && !reportLines.has(line)).join('\n')
     const next = [retained, text].filter(Boolean).join('\n')
     const prior = group.report_summary
     const oldValue = prior && [retained, prior.text].filter(Boolean).join('\n')

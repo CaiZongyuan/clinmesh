@@ -1,3 +1,5 @@
+import { chestPainReportsReviewed } from './chest-pain-reports.ts'
+import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
@@ -582,6 +584,30 @@ export function CaseDetail({
     }
   }, [activeSection, clearLocateRequest, investigationView.category, locateRequest, onSelectInvestigation, setActiveSection])
 
+  // 刷新只跟随报告版本和已阅状态，普通轮询不得触发定位或重复动画。
+  const reportVersion = JSON.stringify([detail.caseId,
+    ...[detail.examinationRequests, detail.laboratoryRequests].flatMap(items =>
+      items?.requests.map(item => [item.id, item.status, item.report?.revisionNumber, item.report?.acknowledgement?.id]) ?? [])])
+  const refreshNotes = changesetController?.refreshChangeset
+  const previousReports = useRef(reportVersion)
+  useEffect(() => {
+    if (previousReports.current === reportVersion) return
+    previousReports.current = reportVersion
+    if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
+  }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
+  const noteSummary = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
+    ? findOpenDraftGroup(changeset, 'clinical-note')?.reportSummary : undefined
+  const showReportReview = () => {
+    setActiveSection('record')
+    const host = detailRoot.current
+    requestAnimationFrame(() => {
+      if (!host?.isConnected || detailRoot.current !== host) return
+      const target = host.querySelector<HTMLElement>('[data-clinical-document-field="auxiliaryExamination"]')
+      target?.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+  }
+  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale' && chestPainReportsReviewed(detail)
+    ? showReportReview : undefined
   const attentionGroups = listAttentionGroups(changeset)
   const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
   const sectionBadgeCounts = computeOutpatientSectionBadgeCounts(changeset)
@@ -696,11 +722,15 @@ export function CaseDetail({
             return {
               value: item.value,
               label: item.label,
+              ...(item.value === activeSection && { status: 'current' as const }),
               ...(tabCount > 0 ? { count: tabCount } : {}),
 
             }
           })}>
 
+          {noteSummary && <div className="mx-4 mt-2 shrink-0">
+            <ReportDraftFeedback key={reportVersion} summary={noteSummary} onReview={showReportReview} zh={locale === 'zh-CN'} />
+          </div>}
           <span id="clinical-document-update-notice" className="sr-only" role="status">
             {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? '' : messages.clinicalDocumentHasUpdates}
           </span>
@@ -739,7 +769,7 @@ export function CaseDetail({
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
-                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision, catalog: catalog.data }}
+                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision, catalog: catalog.data, onReviewAssessment }}
                     allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
                     defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
                     formalCorrectionMode={correctionTarget === 'clinical-document'}
@@ -809,7 +839,7 @@ export function CaseDetail({
           <DoctorCasePanel value="laboratory">
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
               groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === investigationView.category)} /> : null}
-            {investigationActionContext === undefined ? null : <OutpatientReportReader context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />}
+            {investigationActionContext === undefined ? null : <OutpatientReportReader summary={noteSummary} onReview={showReportReview} context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />}
             <Tabs onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
               {(() => {
                 const countInvestigationPending = (kind: 'laboratory' | 'imaging' | 'pathology' | 'examination'): number => {
