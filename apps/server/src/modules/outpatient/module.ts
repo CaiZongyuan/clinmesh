@@ -1,4 +1,4 @@
-import { medicalSummary } from './domain/previsit-plan.ts'
+import { intakeFacts } from './domain/previsit-facts.ts'
 import { IntakeService, rowSchema } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
 import { roleplayRoutes } from './http/roleplay.ts'
@@ -664,17 +664,15 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             const sessions = cases.boundPrevisit(actor, caseId, visit.patient_id)
             if (sessions.length !== 1) return
             const intake = rowSchema.parse(sessions[0])
-            if (!intake.packs_json.includes('conversation') || intake.flags_json.length
-              || intake.turns_json.some(turn => turn.card.item === 'correction')) return
-            // 与医生所见主诉使用同一次识别，不从整段自由文本或号别推断症状。
-            const { chiefComplaint } = medicalSummary(intake.turns_json, intake.respondent)
-            if (!chiefComplaint.startsWith('劳力性胸闷')) return
-            const first = intake.turns_json[0]
-            const source = first?.extracted.find(item => item.code === 'complaint' && item.presence === 'present')
-            if (!first || !source?.quote) return
+            if (!intake.packs_json.includes('conversation') || intake.flags_json.length) return
+            const { exertional } = intakeFacts(intake.turns_json)
+            if (!exertional) return
+            const { answerId, turn, version } = exertional.symptom
+            const quote = intake.turns_json[turn - 1]?.extracted.find(item => item.presence === 'present')?.quote
+            if (!quote) return
             return {
               sessionId: intake.session_id, respondent: intake.respondent,
-              complaint: { answerId: first.answerId, turn: 1, version: first.card.version, quote: source.quote },
+              complaint: { answerId, turn, version, quote, facts: exertional.facts },
             }
           },
           findOutpatientCaseById: (scope, caseId) => {

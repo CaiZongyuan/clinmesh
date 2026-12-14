@@ -1,0 +1,112 @@
+import { conversation, type Turn } from './previsit.ts'
+
+const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周|星期|月|年)/
+const exertion = /上楼|活动|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
+export const relief = /^(停下来?|休息|歇一会儿?)(?:一下|后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
+const tightness = /(?:胸口?|心口|胸部|心前区)(?:发|有点)?(?:闷|紧)/
+const symptomPhrase = /胸口?痛|头痛|头疼|膝痛|腿痛|腹痛|肚子疼|胃痛|腰痛|背痛|嗓子干痒|咳嗽|干咳|气短|心慌|发热|发烧|头晕|咽痛/
+const ambiguous = /不|未|没|否认|无|疑|吗|可能|[?？]|好像|也许/
+const relative = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|哥哥|姐姐|兄弟|朋友|别人|他人|她人|家族/
+const competing = /头痛|头疼|膝|腿|肚|胃|腰|背痛|咳嗽|气短|心慌/
+type Item = 'complaint' | 'onset' | 'trigger' | 'relief' | 'report'
+type Fact = { item: Item; quote: string; answerId: string; version: number; turn: number }
+
+export function intakeFacts(turns: Turn[]) {
+  const facts = new Map<Item, Fact>()
+  const covered = new Set<string>()
+  const conflicts = new Set<Item>()
+  for (const [index, { item, answer }] of conversation(turns).entries()) {
+    const turn = turns[index]!
+    if (turn.target) {
+      conflicts.delete(turn.target)
+      facts.delete(turn.target)
+      if (!relative.test(answer) && !ambiguous.test(answer)) {
+        const options = {
+          onset: answer.match(period)?.[0],
+          complaint: answer.match(tightness)?.[0] ?? answer.match(symptomPhrase)?.[0],
+          trigger: answer.match(exertion) ? answer : undefined,
+          relief: relief.test(answer) ? answer : undefined,
+          report: answer,
+        }
+        const quote = options[turn.target]
+        if (quote) add(turn.target, quote)
+      }
+      if (!facts.has(turn.target)) conflicts.add(turn.target)
+      continue
+    }
+    const clauses = answer.split(/[，。；,;]+/).map(part => part.trim()).filter(Boolean)
+    function add(field: Item, quote: string) {
+      if (facts.has(field) && facts.get(field)?.quote !== quote && item !== 'correction') conflicts.add(field)
+      facts.set(field, { item: field, quote, answerId: turn.answerId, version: turn.card.version, turn: index + 1 })
+    }
+    for (const [position, part] of clauses.entries()) {
+      if (relative.test(part)) {
+        if (item === 'correction' && /其实|说错|弄错|不是我|更正/.test(part) && tightness.test(part)) conflicts.add('complaint')
+        continue
+      }
+      if (/体检|报告/.test(part)) {
+        if (!ambiguous.test(part)) add('report', part)
+        continue
+      }
+      if (/过敏|服药|用药|吃药/.test(part) || item === 'now') continue
+      const symptom = part.match(tightness)?.[0]
+      const general = part.match(symptomPhrase)?.[0]
+      const activity = [...part.matchAll(exertion)]
+      const time = part.match(period)?.[0]
+      const next = clauses[position + 1] ?? ''
+      const related = symptom || general || (!competing.test(part) && (facts.has('complaint')
+        || tightness.test(next) || symptomPhrase.test(next)))
+      if (ambiguous.test(part)) {
+        if ((symptom || /胸口?.{0,4}[闷紧]/.test(part)) && !/现在|目前/.test(part)) conflicts.add('complaint')
+        if (activity.length && related) conflicts.add('trigger')
+        if (/休息|停下|歇/.test(part)) conflicts.add('relief')
+        if (time && related) conflicts.add('onset')
+        continue
+      }
+      if (general && !symptom && item === 'complaint' && !facts.has('complaint') && part === general) {
+        add('complaint', general)
+        covered.add(part)
+      }
+      if (symptom && !competing.test(part)) {
+        add('complaint', symptom)
+        covered.add(part)
+      }
+      if (activity.length && related && (symptom || /时|就|会这样|引起|诱发|以后|之后/.test(part))) {
+        const start = activity[0]!.index
+        const last = activity.at(-1)!
+        add('trigger', part.slice(start, last.index + last[0].length))
+        covered.add(part)
+      }
+      if (time && (related || item === 'onset') && !competing.test(part)
+        && (symptom || item === 'onset' || /^(?:我|是|其实|已经|有|最近|大约|大概|近|约|才|差不多)*[数几半一二两三四五六七八九十百\d]+个?(?:天|周|星期|月|年)(?:前|了|左右|开始)*$/.test(part))) {
+        add('onset', time)
+        covered.add(part)
+      }
+      if (relief.test(part) && facts.has('complaint')) {
+        add('relief', part)
+        covered.add(part)
+      }
+    }
+  }
+  for (const item of conflicts) facts.delete(item)
+  const symptom = facts.get('complaint')
+  const trigger = facts.get('trigger')
+  const onset = facts.get('onset')
+  const improvement = facts.get('relief')
+  const when = onset ? (onset.turn === 1 ? '近' : '') + onset.quote.replace(/个?星期/, '周') : ''
+  const activity = trigger?.quote.match(exertion)?.map(value => value.replace(/走快了?|走得快/, '快走')).join('或')
+  const exertional = symptom && tightness.test(symptom.quote) && trigger && activity ? {
+    chief: '劳力性胸闷' + when,
+    clinical: activity + '时胸口发' + symptom.quote.slice(-1),
+    plain: trigger.quote + '时' + symptom.quote + (improvement ? '，' + improvement.quote : '')
+      + (onset ? '。这样大约有' + onset.quote + '了' : ''),
+    covered, improvement, symptom, facts: [...facts.values()],
+  } : undefined
+  const presentation = exertional ?? (symptom ? {
+    chief: symptom.quote + when,
+    clinical: symptom.quote,
+    plain: symptom.quote + (onset ? '大约有' + onset.quote + '了' : '') + (improvement ? '，' + improvement.quote : ''),
+    covered, improvement,
+  } : undefined)
+  return { presentation, exertional, conflicts, facts }
+}

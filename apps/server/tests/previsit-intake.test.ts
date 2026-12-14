@@ -588,7 +588,7 @@ for (const correction of ['青霉素过敏', '我对青霉素过敏']) it('自�
   await answer(complaint)
   await answer('现在没有不舒服')
   const edited = await (await request({ action: 'correct', revision: 3, correction })).json()
-  expect(edited).toMatchObject({ digest: expect.stringContaining('近三周') })
+  expect(edited).toMatchObject({ digest: expect.stringContaining('三个星期') })
   expect(edited.digest).toContain('青霉素过敏')
   expect(edited.digest).not.toContain('没有药物过敏')
   expect(edited.digest).not.toContain('劳力性')
@@ -688,4 +688,81 @@ it('胸部症状区分已缓解、明确否认、当前其他部位疼痛和补�
   await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
   expect(await (await answer('上楼胸闷，现在头疼')).json()).toMatchObject({ status: 'active', card: { id: 'now' } })
   expect(await (await request({ action: 'correct', revision: 2, correction: '现在还是疼' })).json()).toMatchObject({ urgent: true })
+})
+
+for (const complaint of [
+  '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。',
+  '胸口发紧三个星期了，走快了或者上坡时会这样，停下来两三分钟就好了。',
+  '最近三个星期，走快了就胸闷，休息一下就好了。',
+]) it('同义首述提取症状、诱因和时间 ' + complaint, async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer(complaint)
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 劳力性胸闷近三周')
+  expect(session.summary).toContain('快走')
+  expect(session.summary).toContain('缓解')
+  expect(session.sources).toMatchObject([{ quote: complaint }])
+})
+
+it('按原话改时间，不丢症状、诱因、缓解或来源，过敏补充不覆盖病程', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const complaint = '胸口发紧三个星期了，走快了或者上坡时会这样，停下来两三分钟就好了。'
+  const initial = await (await answer(complaint)).json()
+  expect(initial.phrases).toContainEqual({ item: 'onset', quote: '三个星期' })
+  const update = await (await request({ action: 'correct', revision: 2, correction: '是两周', target: 'onset' })).json()
+  expect(update.digest).toContain('两周')
+  expect(update.digest).not.toContain('三个星期')
+  expect(update.phrases).toEqual(expect.arrayContaining([
+    { item: 'complaint', quote: '胸口发紧' }, { item: 'trigger', quote: '走快了或者上坡' },
+    { item: 'onset', quote: '两周' }, { item: 'relief', quote: '停下来两三分钟就好了' },
+  ]))
+  await request({ action: 'submit', revision: 3, correction: '青霉素过敏' })
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 劳力性胸闷两周')
+  expect(session.sources).toMatchObject([{ quote: complaint }, { question: expect.stringContaining('三个星期'), quote: '是两周' }, { quote: '青霉素过敏' }])
+})
+
+for (const correction of ['不是运动引起的，是坐着也会发紧', '不确定是不是上楼才会这样', '上楼时没有胸闷', '其实是我父亲上楼胸闷，我是膝痛']) {
+  it('撤回或质疑症状与诱因的关联时不继续提炼劳力性主诉 ' + correction, async context => {
+    const { request, answer, startVisit, read } = await setup(context)
+    await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+    await answer('三个星期前开始上楼就胸闷')
+    await request({ action: 'submit', revision: 2, correction })
+    await startVisit()
+    const { sessions: [session] } = await (await read()).json()
+    expect(session.summary).not.toContain('劳力性胸闷')
+    expect(session.sources[1].quote).toBe(correction)
+  })
+}
+
+it('更正非胸部症状的起病时间后核对和医生摘要均仅展示最新值', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const first = await (await answer('最近三天，嗓子干痒，偶尔干咳')).json()
+  expect(first.phrases).toContainEqual({ item: 'onset', quote: '三天' })
+  const revised = await (await request({ action: 'correct', revision: 2, target: 'onset', correction: '五天了' })).json()
+  expect(revised.digest).toContain('五天')
+  expect(revised.digest).not.toContain('三天')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 嗓子干痒五天')
+  expect(session.summary).not.toContain('三天')
+  expect(session.summary).toContain('偶尔干咳')
+})
+
+it('局部修改为不确定时核对区保留新说法，不再展示已撤回的时间', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('最近三个星期，走快了就胸闷，休息一下就好了')
+  const edited = await (await request({ action: 'correct', revision: 2, target: 'onset', correction: '记不清多久了' })).json()
+  expect(edited.digest).toContain('记不清多久了')
+  expect(edited.digest).not.toContain('三个星期')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 劳力性胸闷\n')
+  expect(session.unresolved).toContain('起病时间待核对')
 })

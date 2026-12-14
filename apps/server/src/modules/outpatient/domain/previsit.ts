@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { answerSchema, cardSchema, type Card, type IntakeInput } from '@clinmesh/contracts/patient-channel'
+import { reviewItemSchema, answerSchema, cardSchema, type Card, type IntakeInput } from '@clinmesh/contracts/patient-channel'
 
 export class InvalidAnswer extends Error {}
 export class IntakeConflict extends Error { readonly code = 'EXPECTED_VERSION_CONFLICT' }
@@ -156,6 +156,7 @@ export type Observation = z.infer<typeof observationSchema>
 export type IntakeSuggestion = { card: Card; observations: Observation[] }
 export const turnSchema = z.strictObject({
   card: z.transform(value => cardSchema.parse(value)), answer: z.transform(value => answerSchema.parse(value)),
+  target: z.string().transform(value => reviewItemSchema.parse(value)).optional(),
   observations: z.array(observationSchema).max(12).optional(),
   answerId: z.string().min(1), extracted: z.array(extractionSchema), at: z.iso.datetime({ offset: true }),
 })

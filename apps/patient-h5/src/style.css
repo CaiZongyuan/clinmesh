@@ -92,3 +92,8 @@ main:has(.dialogue, .welcome) { padding: 0; background: #f3f7f8; min-height: 100
 .digest { line-height: 1.9; }
 .dialogue article .row { gap: .5rem; }
 .dialogue article .row button { padding: .5rem .2rem; }
+.dialogue .digest button {
+  display: inline; width: auto; max-width: 100%; margin: .1rem 0; padding: .15rem .28rem;
+  color: #055d55; background: #e3f4f1; text-decoration: underline; text-underline-offset: .2em;
+  font-size: inherit; line-height: 1.55; overflow-wrap: anywhere;
+}

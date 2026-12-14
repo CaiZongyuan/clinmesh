@@ -99,7 +99,10 @@ export function createPrevisitController(main: HTMLElement) {
         history.replaceState(null, '', location.pathname)
       }
       if (data?.status !== 'active') reply = {}
-      else if (reply.revision !== data.revision) reply = { revision: data.revision, attachments: reply.attachments ?? 0 }
+      else if (reply.revision !== data.revision) {
+        const pending = data.history?.at(-1)?.item === 'correction' ? reply.text : undefined
+        reply = { revision: data.revision, attachments: reply.attachments ?? 0, ...(pending && { text: pending }) }
+      }
       intake.value = data
       message.value = data ? '' : '请联系医院重新获取链接。'
       if (data?.status !== 'active') window.scrollTo(0, 0)

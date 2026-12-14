@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { intakeInputSchema, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+import { intakeInputSchema, type IntakeInput, type IntakeView, type ReviewItem } from '@clinmesh/contracts/patient-channel'
 
 export interface ReplyDraft {
   revision?: number
   text?: string
   correction?: string
+  target?: ReviewItem
   review?: boolean
   attachments?: number
 }
@@ -35,7 +36,8 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const [text, setText] = useState(reply.text ?? '')
   const [correction, setCorrection] = useState(reply.correction ?? '')
   const [review, setReview] = useState(reply.review ?? (card.id === 'review' || history.at(-1)?.item === 'correction'))
-  const [editing, setEditing] = useState(!!reply.correction)
+  const [editing, setEditing] = useState(!!reply.correction || !!reply.target)
+  const selected = view.phrases?.find(phrase => phrase.item === reply.target)
   const [expanded, setExpanded] = useState(false)
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
@@ -44,7 +46,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
   useEffect(() => () => { recognition.current?.abort(); recognition.current = undefined }, [])
   useEffect(() => {
     const panel = thread.current
-    if (panel) panel.scrollTop = review ? 0 : panel.scrollHeight
+    if (panel) panel.scrollTop = review && !editing ? 0 : panel.scrollHeight
   }, [review, editing])
   function update(value: string) {
     reply.text = value
@@ -90,6 +92,20 @@ export function Conversation({ view, busy, reply, send, upload }: {
     deliver({ action: 'answer', revision, cardId: card.id, version: card.version, value: score ? Number.parseInt(clean, 10) : clean })
   }
   const locked = busy || listening
+  function digest() {
+    const content = view.digest || history.map(entry => entry.answer).join('。') || '其他情况到诊室当面说。'
+    const phrases = (view.phrases ?? []).map(phrase => ({ ...phrase, start: content.indexOf(phrase.quote) }))
+      .sort((a, b) => a.start - b.start)
+    const parts = []
+    let offset = 0
+    for (const { item, quote, start } of phrases) {
+      if (start < offset) continue
+      parts.push(content.slice(offset, start), <button key={item} disabled={editing || busy}
+        onClick={() => { reply.target = item; setEditing(true) }}>{quote}</button>)
+      offset = start + quote.length
+    }
+    return [...parts, content.slice(offset)]
+  }
   return <div class="dialogue">
     <header>
       <span aria-hidden="true" class="spark">✦</span>
@@ -99,7 +115,8 @@ export function Conversation({ view, busy, reply, send, upload }: {
     <div class="thread" ref={thread} aria-live="polite">
       {review ? <article>
         <h2>我整理了一下，您看对吗？</h2>
-        <p class="digest">{view.digest || history.map(entry => entry.answer).join('。') || '其他情况到诊室当面说。'}</p>
+        {!!view.phrases?.length && <small>点下划线处可以单独修改，原话会留给医生核对。</small>}
+        <p class="digest">{digest()}</p>
         {!!history.length && <details onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary>查看原话（{history.length} 条）</summary>
           {expanded && history.map(({ question, answer }, index) => <p key={index}><small>{question}</small>{answer}</p>)}
@@ -107,15 +124,16 @@ export function Conversation({ view, busy, reply, send, upload }: {
         {!!reply.attachments && <p>资料已上传 {reply.attachments} 份，交给医生核对原件。</p>}
         {text.trim() && <small>输入框还有未发送的内容，可返回补充。</small>}
         {editing ? <>
-          <label>更正内容<textarea value={correction} maxLength={500} placeholder="请写下需要改正或补充的地方，原话会留给医生核对。"
+          {selected && <p>把“{selected.quote}”改成什么？</p>}
+          <label>更正内容<textarea disabled={busy} value={correction} maxLength={500} placeholder="请写下需要改正或补充的地方，原话会留给医生核对。"
             onInput={event => { reply.correction = event.currentTarget.value; setCorrection(reply.correction) }} /></label>
-          <button disabled={busy || !correction.trim()} onClick={() => deliver({ action: history.length >= 7 ? 'submit' : 'correct',
-            revision, correction: correction.replace(/\s+/g, ' ').trim() })}>{history.length >= 7 ? '确认更正并交给医生' : '保存更正'}</button>
-          <button disabled={busy} class="secondary" onClick={() => { setCorrection(''); reply.correction = ''; setEditing(false) }}>取消</button>
+          <button disabled={busy || !correction.trim() || (history.length >= 7 && !!text.trim())} onClick={() => deliver({ action: history.length >= 7 ? 'submit' : 'correct',
+            revision, target: selected?.item, correction: correction.replace(/\s+/g, ' ').trim() })}>{history.length >= 7 ? '确认更正并交给医生' : '保存更正'}</button>
+          <button disabled={busy} class="secondary" onClick={() => { setCorrection(''); delete reply.target; reply.correction = ''; setEditing(false) }}>取消</button>
         </> : <>
           <div class="row">
             <button disabled={busy} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
-            <button disabled={busy} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
+            <button disabled={busy || !!text.trim()} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
           </div>
           {history.length < 7 && <button disabled={busy} class="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
@@ -132,7 +150,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
         </div>}
         {card.kind === 'time' && <input aria-label="起病时间" type="datetime-local" onInput={event => update(event.currentTarget.value)} />}
         {card.id !== 'complaint' && <div class="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
-          <button key={option.id} disabled={locked} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
+          <button key={option.id} disabled={locked || !!text.trim()} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
         {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}

@@ -1,3 +1,4 @@
+import { intakeFacts, relief } from './previsit-facts.ts'
 import type { Card } from '@clinmesh/contracts/patient-channel'
 import { cards, chestStatus, conversation, type Turn } from './previsit.ts'
 
@@ -46,11 +47,6 @@ export function remainingQuestions(respondent: 'self' | 'family', packs: string[
   return result
 }
 
-// Keep normalization local to affirmative clauses. Uncertain or ambiguous
-// descriptions remain attributed quotes for the clinician to verify.
-const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周|星期|月|年)/
-const exertion = /上楼|活动|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
-const relief = /^(停下来?|休息|歇一会儿?)(?:后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
 const medication = /吃.{0,6}药|用药|服用|药名|长期服/
 const denials = {
   allergy: /(?:无|没有|否认)(?:药物?)?过敏|不过敏/,
@@ -68,20 +64,6 @@ function topic(part: string) {
   return 'other'
 }
 
-function describe(first: string, revised?: string) {
-  const symptom = /(?:胸口?|心口|胸部)(?:发|有点)?(闷|紧)/.exec(first)
-  const activities = first.match(exertion)
-  const time = revised ?? first.match(period)?.[0]
-  const when = time ? (!revised && /最近|近/.test(first) ? '近' : '') + time.replace(/个?星期/, '周') : ''
-  if (!symptom || !activities || /不|未|没有|否认|无|疑|吗|可能|家人|父|母|[他她]人|[?？]/.test(first)
-    || first.indexOf(activities[0]!) > symptom.index) {
-    return { chief: first.replace(/^主要是/, ''), clinical: first, plain: first }
-  }
-  const activity = activities.map(item => item.replace(/走快了?|走得快/, '快走')).join('或')
-  const clinical = activity + '时胸口发' + symptom[1]
-  return { chief: '劳力性胸闷' + when, clinical, plain: when + clinical }
-}
-
 export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   const answers = conversation(turns)
   const source = respondent === 'family' ? '家属代述' : '患者自述'
@@ -91,9 +73,12 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   const replacement = edits.findLast(value => /(?:不是|并不|没有|不再).*(?:痛|疼|闷|发紧|不适)|主诉改为|主要是/.test(value) && !value.includes('过敏'))
   const original = answers.find(entry => entry.item === 'complaint')?.answer ?? ''
   const parts = (replacement ?? original).split(/[，。；,;]+/).map(value => value.trim()).filter(Boolean)
-  const first = parts.find(part => part.startsWith('主要是')) ?? parts[0] ?? ''
-  const revised = edits.findLast(value => topic(value) === 'onset')?.match(period)?.[0]
-  const { chief: fallbackChief, clinical, plain } = describe(first, revised)
+  const first = parts.find(part => part.startsWith('主要是'))
+    ?? parts.find(part => topic(part) === 'other') ?? parts[0] ?? ''
+  const { presentation, facts, conflicts: uncertain } = intakeFacts(turns)
+  const fallbackChief = uncertain.has('complaint') ? '主诉待核对' : presentation?.chief ?? first.replace(/^主要是/, '')
+  const clinical = presentation?.clinical ?? first
+  const plain = presentation?.plain ?? first
   const observations = turns.flatMap(turn => turn.observations ?? [])
   const recorded = new Map(observations.map(value => [value.item, value]))
   const primary = recorded.get('complaint')
@@ -101,25 +86,29 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
     && !/(?:无|未|不|没有|否认).{0,5}/.test(first) ? primary.quote : fallbackChief
   const unknown = [...recorded.values()].filter(value => value.presence === 'unknown').map(value => labels[value.item] + '不详')
   const course = [clinical]
+  if (presentation?.improvement) course.push(presentation.improvement.quote.replace(relief, '$1后$2缓解').replace('停下来后', '停下后'))
   const reports: string[] = []
+  const revisedReport = turns.some(turn => turn.target === 'report')
+  const report = facts.get('report')
+  if (revisedReport && report) reports.push(report.quote)
   const details: string[] = []
   const history = { allergy: new Set<string>(), medication: new Set<string>() }
   let current: string | undefined
   for (const part of parts) {
-    if (part === first) continue
+    if (presentation ? presentation.covered.has(part) : part === first) continue
     const item = topic(part)
-    if (item === 'report') reports.push(part)
+    if (item === 'report') { if (!revisedReport) reports.push(part) }
     else if (item === 'medication' || item === 'allergy') history[item].add(part)
     else course.push(part.replace(relief, '$1后$2缓解').replace('停下来后', '停下后'))
   }
   for (const { item, answer } of answers) {
-    if (item === 'complaint' || item === 'correction') continue
+    if (item === 'complaint' || item === 'correction' || (item === 'onset' && presentation && facts.has('onset'))) continue
     if (item === 'allergy' || item === 'medication') history[item].add(answer)
     else if (item === 'now') current = answer
     else details.push((item === 'severity' ? '发作程度' : labels[item]) + answer)
   }
   const observationsForReview = observations.flatMap(({ item, quote, presence }) => {
-    if (item === 'complaint' || answers.some(entry => entry.item === item)) return []
+    if (item === 'complaint' || answers.some(entry => entry.item === item) || turns.some(turn => turn.target === item)) return []
     if (item === 'allergy' || item === 'medication') {
       if (![...history[item], ...edits].some(text => text.includes(quote))) history[item].add(quote)
       return []
@@ -137,7 +126,7 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   if (current) details.push(current === '现在没有不舒服' ? '目前无不适' : '目前症状 ' + current)
   const other: string[] = []
   const plainHistory: string[] = []
-  const conflicts: string[] = []
+  const conflicts = [...uncertain].map(item => labels[item] + '待核对')
   for (const item of ['allergy', 'medication'] as const) {
     const values = [...history[item]]
     const denied = denials[item]
@@ -154,10 +143,16 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
     source + report.replace('体检说', '体检提示') + '，待核实'), ...other, ...observationsForReview, ...supplements, ...conflicts].filter(Boolean).join('。') + '。'
   const text = [...editsForReview, chief && '主诉 ' + chief, answers.length && '现病史 ' + summary].filter(Boolean).join('\n')
   const digest = [
-    plain && [plain, ...course.slice(1)].join('，'),
+    plain && [plain, ...course.slice(presentation?.improvement ? 2 : 1)].join('，'),
     details.join('，').replace('发作程度', '最难受时有').replace('目前无不适', '现在没有不舒服'),
     ...reports, ...plainHistory,
-    ...edits.map(value => '更正与补充　' + value), ...conflicts,
+    ...answers.flatMap(({ item, answer }, i) => {
+      const target = turns[i]?.target
+      if (item !== 'correction' || (target && facts.has(target))) return []
+      return ['更正与补充　' + answer]
+    }),
+    ...conflicts.map(conflict => conflict.replace('过敏史冲突待核对', '过敏的说法不一致，请和医生核对')),
   ].filter(Boolean).join('。\n')
-  return { text, chiefComplaint: chief, summary, digest, unknown }
+  const phrases = [...facts.values()].filter(fact => digest.includes(fact.quote)).map(({ item, quote }) => ({ item, quote }))
+  return { phrases, text, chiefComplaint: chief, summary, digest, unknown }
 }

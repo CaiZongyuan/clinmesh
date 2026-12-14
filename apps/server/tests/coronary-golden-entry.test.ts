@@ -83,7 +83,9 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
     if (view.status !== 'active') throw new Error('未进入答题')
     view = await reply({ action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value })
   }
-  expect(await reply({ action: 'submit', revision: 4 })).toMatchObject({ status: 'submitted' })
+  const updated = await reply({ action: 'correct', revision: 4, target: 'onset', correction: '是两周' })
+  expect(updated).toMatchObject({ digest: expect.stringContaining('两周') })
+  expect(await reply({ action: 'submit', revision: 5, correction: '青霉素过敏' })).toMatchObject({ status: 'submitted' })
   const first = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/start-first-visit', doctor, {
     expectedVersions: { [`Encounter/${visit.encounterId}`]: '2', [`Task/${doctorTaskId}`]: '1' }, input: {},
   })
@@ -98,7 +100,12 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
     if (query.startsWith('timing=encounter-open')) {
       expect(bundle.chestPainAssessment).toMatchObject({
         encounterId: visit.encounterId, packId: 'coronary-cad', packVersion: '2026-12-11.r1',
-        complaint: { quote: complaint, turn: 1 },
+        complaint: { quote: complaint, turn: 1, facts: expect.arrayContaining([
+          expect.objectContaining({ item: 'complaint', quote: '胸口发紧', turn: 1 }),
+          expect.objectContaining({ item: 'trigger', quote: '上坡或者走快了', turn: 1 }),
+          expect.objectContaining({ item: 'relief', quote: '停下来两三分钟就好了', turn: 1 }),
+          expect.objectContaining({ item: 'onset', quote: '两周', turn: 4 }),
+        ]) },
       })
     } else {
       expect(bundle.chestPainAssessment).toBeUndefined()

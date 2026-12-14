@@ -1,3 +1,4 @@
+import { intakeFacts } from '../domain/previsit-facts.ts'
 import { chooseQuestion } from './previsit-question.ts'
 import { correctionCard, medicalSummary, remainingQuestions, reviewCard } from '../domain/previsit-plan.ts'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
@@ -108,16 +109,17 @@ export class IntakeService implements PrevisitIntakePort {
     const { row } = this.load(session)
     if (!row) return { status: 'identity', revision: 0 }
     if (!row.pending_card_json) return { status: 'submitted', urgent: !!row.flags_json.length }
+    const review = includeHistory && row.packs_json.includes('conversation') ? medicalSummary(row.turns_json, row.respondent) : undefined
     return { status: 'active', rounds: row.rounds, revision: row.revision, card: row.pending_card_json,
-      ...(includeHistory && row.packs_json.includes('conversation') ? {
-        history: conversation(row.turns_json), digest: medicalSummary(row.turns_json, row.respondent).digest, respondent: row.respondent, ...this.context(session, row.department_id),
+      ...(review ? {
+        history: conversation(row.turns_json), digest: review.digest, phrases: review.phrases, respondent: row.respondent, ...this.context(session, row.department_id),
         guidance: row.pending_card_json.modelSelected ? 'model' as const : 'controlled' as const,
       } : {}) }
   }
 
   async suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined> {
     const runtime = this.model()
-    if (input.action === 'start' || !runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) return
+    if (input.action === 'start' || (input.action !== 'answer' && input.target) || !runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) return
     const { row } = this.load(session)
     if (!row?.pending_card_json || row.revision !== input.revision || row.pending_card_json.kind === 'history'
       || !row.packs_json.includes('conversation')) return
@@ -158,13 +160,18 @@ export class IntakeService implements PrevisitIntakePort {
         const turns = row.turns_json
         const chat = row.packs_json.includes('conversation')
         if (input.action !== 'answer' && input.correction && !chat) throw new InvalidAnswer()
-        const card = input.action === 'answer' ? row.pending_card_json : correctionCard
+        const target = input.action !== 'answer' ? input.target : undefined
+        const phrase = target && intakeFacts(turns).facts.get(target)
+        if (target && (!phrase || input.action === 'answer' || !input.correction)) throw new InvalidAnswer()
+        const card = input.action === 'answer' ? row.pending_card_json : phrase
+          ? { ...correctionCard, question: '第' + phrase.turn + '轮的“' + phrase.quote.slice(0, 60) + '”应改成什么？' }
+          : correctionCard
         const answer = input.action === 'answer' ? input : input.correction ? {
           action: 'answer' as const, cardId: card.id, version: card.version, revision: input.revision, value: input.correction,
         } : undefined
         if (chat && input.action !== 'submit' && turns.length >= 7) throw new InvalidAnswer()
         const flags = answer ? screen(answer, card, turns) : []
-        const turn: Turn | undefined = answer ? { card, answer,
+        const turn: Turn | undefined = answer ? { card, answer, target,
           answerId: `${sessionId}-${input.revision}`, extracted: extract(card, answer), at: now } : undefined
         if (turn) {
           if (suggestion) turn.observations = suggestion.observations
