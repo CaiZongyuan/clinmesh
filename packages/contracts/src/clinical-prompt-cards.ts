@@ -307,7 +307,17 @@ export const clinicalPromptHistoricalReplaySchema = z.object({
 }).strict()
 export type ClinicalPromptHistoricalReplay = z.infer<typeof clinicalPromptHistoricalReplaySchema>
 
+const chestPainAssessmentSchema = z.strictObject({
+  patientId: nonEmptyId, encounterId: nonEmptyId, packId: nonEmptyId, packVersion: nonEmptyId,
+  sessionId: z.uuid(), respondent: z.enum(['self', 'family']),
+  complaint: z.strictObject({
+    answerId: nonEmptyId, turn: z.int().positive(), version: z.int().positive(), quote: z.string().min(1),
+  }),
+})
+export type ChestPainAssessment = z.infer<typeof chestPainAssessmentSchema>
+
 export const clinicalPromptBundleSchema = z.object({
+  chestPainAssessment: chestPainAssessmentSchema.optional(),
   blockedAuditCount: z.number().int().nonnegative(),
   cards: z.array(clinicalPromptCardSchema),
   evaluatedAt: dt,

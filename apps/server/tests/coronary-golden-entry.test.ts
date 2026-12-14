@@ -95,7 +95,13 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
     expect(prompts.status, query).toBe(200)
     const bundle = clinicalPromptBundleSchema.parse(await prompts.json())
     expect(bundle.cards.some(card => card.packId === 'coronary-cad' && card.source.citation)).toBe(false)
-    if (query === 'timing=report-arrived') {
+    if (query.startsWith('timing=encounter-open')) {
+      expect(bundle.chestPainAssessment).toMatchObject({
+        encounterId: visit.encounterId, packId: 'coronary-cad', packVersion: '2026-12-11.r1',
+        complaint: { quote: complaint, turn: 1 },
+      })
+    } else {
+      expect(bundle.chestPainAssessment).toBeUndefined()
       const reviews = bundle.cards.filter(card => card.category === 'missing-fact')
       expect(reviews.length).toBeGreaterThan(32)
       const groupedIds = bundle.sideBySideGroups.flatMap(group => group.cardIds)

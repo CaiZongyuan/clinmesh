@@ -1,3 +1,4 @@
+import { ChestPainAdvice } from './chest-pain-advice.tsx'
 import { SourceLink } from './source-window.tsx'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -8,7 +9,7 @@ import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { packSuggestionRows } from './pack-suggestion-model.ts'
 import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -46,8 +47,10 @@ function supportsOrder(claim: ClinicalPromptCard, checklist: ClinicalPromptCard,
     && claim.suggestions.some(item => item.actionKind === 'review-guideline' && item.itemCodes?.some(code => codes.includes(code)))
 }
 
-export function ClinicalAdvice({ caseId, patientId, locale, scope, revision, turns, appendHistory, history = '' }: {
+export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, scope, revision, turns, appendHistory, history = '' }: {
   caseId: string
+  detail?: DoctorCaseDetail
+  catalog?: ClinicalCatalog | undefined
   patientId?: string
   locale: WorkspaceLocale
   scope: string
@@ -112,8 +115,15 @@ export function ClinicalAdvice({ caseId, patientId, locale, scope, revision, tur
       {added ? (zh ? '已追加' : 'Added') : (zh ? '追加到现病史' : 'Append to history')}
     </Button>
   }
+  const basis = open.isSuccess && !open.isFetching && !open.isPlaceholderData && open.data.subjectKind === 'outpatient'
+    && open.data.subjectId === caseId ? open.data.chestPainAssessment : undefined
+  const specialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
+    && detail.caseId === caseId && basis.encounterId === detail.encounter.id
+    ? <ChestPainAdvice key={JSON.stringify([scope, caseId, basis, turns, detail.diagnosis, detail.examinationRequests, detail.laboratoryRequests])}
+        basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
-    <section className="space-y-2">
+    {specialist}
+    {(!specialist || answers.length > 0) && <section className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="font-semibold">{zh ? '问诊依据' : 'Interview evidence'}</h3>
         <Button size="xs" variant="outline" onClick={() => expand(true)}>{zh ? '询问患者' : 'Ask patient'}</Button>
@@ -125,11 +135,11 @@ export function ClinicalAdvice({ caseId, patientId, locale, scope, revision, tur
           {turn.messageText}{turn.speaker === 'patient' && append(turn)}
         </p>)}
       </SourceLink>}
-    </section>
-    {open.isError || report.isError ? <p role="status">{zh ? '部分建议暂不可用' : 'Some advice is unavailable'}</p>
+    </section>}
+    {!specialist && (open.isError || report.isError ? <p role="status">{zh ? '部分建议暂不可用' : 'Some advice is unavailable'}</p>
       : open.isFetching || report.isFetching ? <p role="status">{zh ? '正在核对最新证据…' : 'Checking current evidence…'}</p>
-        : cards.size === 0 && <p className="text-muted-foreground">{zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.'}</p>}
-    {cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
+        : cards.size === 0 && <p className="text-muted-foreground">{zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.'}</p>)}
+    {!specialist && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
       <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {
       const basis = evidence.get(card)

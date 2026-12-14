@@ -2208,7 +2208,12 @@ export class ClinicalPromptCardService {
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
     )
 
+    const chestPainAssessment = subject.kind === 'outpatient' && timing === 'encounter-open'
+      && !isHistoricalReadOnly && !systemBackgroundRefresh && persistSnapshot
+      ? this.#chestPainAssessment(context, subject, activeEvaluatedPacks, effectiveAsOf)
+      : undefined
     return clinicalPromptBundleSchema.parse({
+      ...(chestPainAssessment && { chestPainAssessment }),
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
       cards: finalizedGroups.cards.map(card => card.sideBySideGroupKey && omittedKeys.has(card.sideBySideGroupKey)
         ? { ...card, sideBySideGroupKey: null }
@@ -2222,6 +2227,26 @@ export class ClinicalPromptCardService {
       subjectId: subject.id,
       subjectKind: subject.kind,
     })
+  }
+
+  #chestPainAssessment(context: ActorContext, subject: PromptSubject, packs: EvaluatedPackForPromptBuild[], asOf: string) {
+    const pack = packs.find(({ entry, effective }) => entry.activationStatus === 'active'
+      && entry.bindingStatus === 'adopted' && entry.bindingSource === 'specialist-visit'
+      && !entry.exited && !entry.reviewReason && effective.pack.manifest.applicability?.specialtyClinicCodes?.includes('CLINIC-CARD-CAD'))
+    if (!pack) return
+    const patient = this.#fhir.read(context, 'Patient', subject.patientId)
+    if (typeof patient.birthDate !== 'string' || resolvePatientGuidelinePopulation(patient.birthDate, asOf) !== 'adult') return
+    const sessions = this.#readPort.readBoundPrevisit?.(context, subject.id)?.sessions
+    const session = sessions?.length === 1 ? sessions[0] : undefined
+    if (!session || session.flags.length || session.sources.some(item => item.item === 'correction')) return
+    const source = session.sources.find(item => item.item === 'complaint')
+    // 仅用门诊已识别的劳力性主诉，号别、体检线索和否认症状均不能替代。
+    if (!source || !session.summary.split('\n').some(line => line.startsWith('主诉 劳力性胸闷'))) return
+    const { answerId, turn, version, quote } = source
+    return {
+      patientId: subject.patientId, encounterId: subject.encounterId, packId: pack.entry.packId, packVersion: pack.entry.version,
+      sessionId: session.sessionId, respondent: session.respondent, complaint: { answerId, turn, version, quote },
+    }
   }
 
   #mergePersistedStaleSnapshots(

@@ -110,6 +110,7 @@ export interface ClinicalPromptCardReadPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundPrevisit?(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -872,6 +873,7 @@ export interface CdsOutpatientPeerPort extends CdsOutpatientDataPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  readBoundPrevisit?(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

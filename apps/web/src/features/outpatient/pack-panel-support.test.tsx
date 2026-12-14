@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { examinationFixture } from './examination.test-support.ts'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { OutpatientTestChangesetProvider } from './outpatient-changeset.test-support.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
@@ -232,4 +234,67 @@ it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事�
     expect(screen.queryByText(/合成试验条款/)).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()
   }
+})
+
+const visit = {
+  caseId: 'case-1', encounter: { id: 'encounter', versionId: '2' }, status: 'first-visit', registrationNumber: null,
+  patient: { id: 'patient-1', identifier: '001', name: '合成', versionId: '1', synthetic: true as const },
+  taskId: 'task', taskVersion: '1', allergies: [], priorFacts: [], presentation: null,
+}
+const quote = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
+const chestPainAssessment = {
+  encounterId: 'encounter', patientId: 'patient-1', packId: 'specialist', packVersion: 'v1',
+  sessionId: '12345678-1234-4234-8234-123456789012', respondent: 'self', complaint: { answerId: 'a', turn: 1, version: 1, quote },
+}
+function stubChestPain() {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/clinical-prompts')) return Response.json({ ...bundle([]), chestPainAssessment })
+    if (url.pathname.endsWith('/examination-services')) return Response.json({ items: [{ available: true, service: examinationFixture().service }] })
+    return Response.json({ items: [] })
+  }))
+}
+it('当次专病线索可回查原话和条款，勾选诊断只加入待排草稿', async () => {
+  stubChestPain()
+  const edited = vi.fn()
+  const user = userEvent.setup()
+  wrap(<OutpatientTestChangesetProvider subjectId="case-1" onEdit={edited}>
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit}
+      catalog={{ prescriptionConclusionSupported: false, medications: [], laboratory: [], diagnoses: [
+        { id: 'diagnosis-dyslipidemia', code: 'E78.5', system: 'https://example.test', nameEn: 'Dyslipidemia', nameZh: '血脂异常', version: 1 },
+      ] }} />
+  </OutpatientTestChangesetProvider>)
+  await user.click(await screen.findByRole('button', { name: 'CG95 §1.3.3.1' }))
+  expect(screen.getByRole('dialog', { name: '指南依据' }).textContent).toContain(quote)
+  expect(screen.getByRole('link').getAttribute('href')).toContain('#cg95-1_3_3_1')
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('checkbox', { name: '血脂异常（待排）' }))
+  expect(edited).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '加入草稿 · 1 项' }))
+  await waitFor(() => expect(edited.mock.calls[0]?.[0][0].operations[0].value).toMatchObject({
+    verificationStatus: 'unconfirmed', catalogItemId: 'diagnosis-dyslipidemia',
+  }))
+})
+
+it('补问保留已有私稿，心电图开立前可选，回报后只展示当次结论和局限', async () => {
+  stubChestPain()
+  const user = userEvent.setup()
+  const client = new QueryClient()
+  clients.push(client)
+  const display = (reported: boolean) => <QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1">
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]}
+      detail={{ ...visit, examinationRequests: { draftVersion: 0, requests: reported ? [examinationFixture()] : [] } }} />
+  </OutpatientTestChangesetProvider></QueryClientProvider>
+  const view = render(display(false))
+  useFloatingConsultationStore.getState().setDraft('case-1', '您好')
+  await user.click(await screen.findByRole('button', { name: /带入问诊 · 发作时/ }))
+  expect(useFloatingConsultationStore.getState().draftsByCaseId['case-1']).toContain('您好\n发作时')
+  await user.click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
+  await user.click(screen.getByRole('button', { name: '加入草稿 · 1 项' }))
+  await screen.findByText('已加入')
+  view.rerender(display(true))
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(await screen.findByText(/窦性心律/)).toBeTruthy()
+  expect(screen.getByText(/不能排除稳定性心绞痛/)).toBeTruthy()
+  expect(screen.queryByText('下一步评估')).toBeNull()
 })

@@ -657,6 +657,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             if (row === undefined) return undefined
             return { case_id: row.case_id, encounter_id: row.encounter_id, patient_id: row.patient_id }
           },
+          readBoundPrevisit: (actor, caseId) => {
+            const visit = cases.findCaseInScenarioRun(actor, caseId)
+            if (visit && !['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return outpatient.previsitSummary(actor, caseId)
+          },
           findOutpatientCaseById: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)
             if (row === undefined) return undefined
