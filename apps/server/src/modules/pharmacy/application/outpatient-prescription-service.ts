@@ -902,8 +902,9 @@ export class OutpatientPrescriptionService {
       input.context,
       outpatientCase.case_id,
     )
-    const confirmedDiagnosisIds = new Set(confirmedDiagnoses?.entries.map(entry => entry.catalogItemId))
-    if (confirmedDiagnosisIds.size === 0) {
+    const definitive = confirmedDiagnoses?.entries.filter(entry => entry.verificationStatus === 'confirmed') ?? []
+    const confirmedDiagnosisIds = new Set(definitive.map(entry => entry.catalogItemId))
+    if (!definitive.some(entry => entry.role === 'primary')) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'A confirmed diagnosis is required to issue a prescription',
@@ -911,7 +912,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED',
       )
     }
-    const confirmedCodes = confirmedDiagnoses?.entries.map(entry => entry.code) ?? []
+    const confirmedCodes = definitive.map(entry => entry.code)
     for (const medication of medications) {
       if (medication.external) continue
       const config = prescriptionMedicationCatalogConfigSchema.parse(

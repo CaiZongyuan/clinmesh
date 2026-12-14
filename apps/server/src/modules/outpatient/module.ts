@@ -647,7 +647,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readCaseSnapshotFacts: (scope, caseId) => cases.readCaseSnapshotFacts(scope, caseId),
           patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
           confirmedDiagnosisCodes: (actor, caseId) => (
-            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.map(entry => entry.code) ?? []
+            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.filter(entry => entry.verificationStatus !== 'refuted').map(entry => entry.code) ?? []
           ),
           virtualTime: (actor) => workflowContext.virtualTime(actor),
           createConflictError: (code, message) => new WorkflowError(code, message),
@@ -785,7 +785,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           ),
           assertOutpatientOrderPrerequisites: (actor, caseId) => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
-            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'investigation')
           },
         },
         { providerModuleId: 'outpatient' },
@@ -805,7 +805,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           ),
           assertOutpatientOrderPrerequisites: (actor, caseId) => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
-            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'medication')
           },
           requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
           caseByEncounter: (actor, encounterId) => workflowContext.caseByEncounter(actor, encounterId),

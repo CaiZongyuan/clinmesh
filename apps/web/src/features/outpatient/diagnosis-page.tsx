@@ -7,7 +7,7 @@ import {
   type ClinicianFieldEditOperation,
   type DiagnosisGroupItem,
 } from '@clinmesh/contracts/clinical-proposal'
-import type { ClinicalCatalog, DiagnosisDraftEntry, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalCatalog, DiagnosisDraftEntry, DiagnosisVerificationStatus, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -30,6 +30,7 @@ import {
 import {
   DiagnosisComposerDialog,
   diagnosisReferenceSnapshot,
+  diagnosisStatusLabel,
   type DiagnosisCatalogSelection,
   type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
@@ -225,7 +226,7 @@ export function DiagnosisPage({
     [adoptedItems],
   )
 
-  const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
+  const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 || adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) return false
     referenceDisplayCache.current.set(selection.catalogItemId, {
@@ -246,6 +247,7 @@ export function DiagnosisPage({
               rowId: existing.rowId,
               catalogItemId: existing.catalogItemId,
               role: 'secondary',
+              verificationStatus: existing.verificationStatus ?? 'provisional',
               ...(existing.note === undefined ? {} : { note: existing.note }),
             },
           })
@@ -260,6 +262,7 @@ export function DiagnosisPage({
       value: {
         rowId,
         catalogItemId: selection.catalogItemId,
+        verificationStatus,
         role,
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
@@ -267,7 +270,7 @@ export function DiagnosisPage({
     return runGroupEdit(operations)
   }
 
-  const applyEntryEdit = async (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
+  const applyEntryEdit = async (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined) return false
@@ -296,6 +299,7 @@ export function DiagnosisPage({
               rowId: existing.rowId,
               catalogItemId: existing.catalogItemId,
               role: 'secondary',
+              verificationStatus: existing.verificationStatus ?? 'provisional',
               ...(existing.note === undefined ? {} : { note: existing.note }),
             },
           })
@@ -310,6 +314,7 @@ export function DiagnosisPage({
       value: {
         rowId,
         catalogItemId: selection.catalogItemId,
+        verificationStatus,
         role: nextRole,
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
@@ -337,6 +342,7 @@ export function DiagnosisPage({
           rowId: first.rowId,
           catalogItemId: first.catalogItemId,
           role: 'primary',
+          verificationStatus: first.verificationStatus ?? 'provisional',
           ...(first.note === undefined ? {} : { note: first.note }),
         },
       })
@@ -362,6 +368,7 @@ export function DiagnosisPage({
           rowId,
           catalogItemId: entry.catalogItemId,
           role: entry.role,
+          verificationStatus: entry.verificationStatus ?? 'provisional',
           ...(entry.note !== undefined && entry.note.trim().length > 0 ? { note: entry.note.trim() } : {}),
         },
       }
@@ -388,6 +395,7 @@ export function DiagnosisPage({
       note: target.note ?? '',
       ...(info.referenceConcept === undefined ? {} : { referenceConcept: info.referenceConcept }),
       role: target.role,
+      verificationStatus: target.verificationStatus,
     }
   }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale, referenceById, referenceSearch.data])
 
@@ -458,13 +466,13 @@ export function DiagnosisPage({
               : new Set(adoptedItems.filter(item => item.rowId !== composerEditRowId).map(item => item.catalogItemId))}
             localCatalog={catalog}
             locale={locale}
-            onConfirm={async (selection, role, note) => {
+            onConfirm={async (selection, role, note, verificationStatus) => {
               const previous = composerEditRowId === undefined
                 ? undefined
                 : adoptedItems.find(item => item.rowId === composerEditRowId)
               const accepted = composerEditRowId === undefined
-                ? await addEntry(selection, role, note)
-                : await applyEntryEdit(composerEditRowId, selection, role, note)
+                ? await addEntry(selection, role, note, verificationStatus)
+                : await applyEntryEdit(composerEditRowId, selection, role, note, verificationStatus)
               if (!accepted) return false
               commit()
               if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
@@ -490,7 +498,7 @@ export function DiagnosisPage({
                           type="button"
                           variant="ghost"
                         >
-                          {info.display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
+                          {info.display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
                         </Button>
                         {entry.note ? <p className="break-words text-xs text-muted-foreground">{entry.note}</p> : null}
                       </div>
@@ -617,7 +625,7 @@ export function DiagnosisPage({
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
-                      {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
+                      {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
                     </Badge>
                     <span className="font-medium text-foreground break-words">{info.display}</span>
                     <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
@@ -662,7 +670,7 @@ export function DiagnosisPage({
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={item.role === 'primary' ? 'default' : 'secondary'}>
-                      {item.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
+                      {item.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, item.verificationStatus)}
                     </Badge>
                     <span className="font-medium text-foreground break-words">{info.display}</span>
                     <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
@@ -779,7 +787,7 @@ export function DiagnosisPage({
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
                         <TableCell>
                           <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
-                            {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
+                            {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, entry.verificationStatus)}
                           </Badge>
                         </TableCell>
                         <TableCell className="whitespace-normal break-words font-medium">

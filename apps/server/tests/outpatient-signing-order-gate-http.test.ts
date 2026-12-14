@@ -12,6 +12,7 @@ import {
   clinicalDocumentRevisionResponseSchema,
   clinicalCatalogSchema,
   confirmNoMedicationResponseSchema,
+  confirmDiagnosisResponseSchema,
   createPatientResponseSchema,
   diagnosisDraftResponseSchema,
   doctorCaseDetailSchema,
@@ -36,6 +37,7 @@ import {
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
+import { HospitalCatalogRepository } from '../src/modules/hospital-catalog/index.ts'
 import { EXAMINATION_ECG_SYSTEM } from '../src/modules/case-simulation/index.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import { useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
@@ -73,7 +75,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     await Promise.all(directories.splice(0).map(path => rm(path, { force: true, recursive: true })))
   })
 
-  async function setupBreastAndChestConsultation() {
+  async function setupBreastAndChestConsultation(visitTypeId?: string) {
     const bundle = breastCaseBundle({
       name: '合成门禁闭环患者',
       procedures: [lumpectomy],
@@ -199,7 +201,12 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     await prepareImaging(created.runtime, admin, [syntheticCaseId])
     await preparePathology(created.runtime, admin, [syntheticCaseId])
 
-    const visit = await startConsultation(created.runtime, admin, syntheticCaseId)
+    if (visitTypeId) {
+      new HospitalCatalogRepository(created.runtime.database).seedEpochOutpatientCatalog('workspace-demo', 'epoch-1', [
+        [visitTypeId, 'visit-type', 'CAD', '冠心病专病门诊', 'Cardiology clinic', 2000, '{}'],
+      ])
+    }
+    const visit = await startConsultation(created.runtime, admin, syntheticCaseId, { visitTypeId })
     return { ...created, ...visit, admin }
   }
 
@@ -208,6 +215,64 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       // drain synthetic outbox
     }
   }
+
+  it('allows investigations for a provisional primary but a confirmed secondary cannot authorize prescriptions or completion', async () => {
+    const { runtime, doctor, encounterId, outpatientCaseId } = await setupBreastAndChestConsultation('visit-specialist-cad')
+    const path = `/api/his/v1/encounters/${encounterId}`
+    const signed = await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId)
+    let version = signed.encounterVersion
+    const write = (suffix: string, input: Record<string, unknown>, method: 'POST' | 'PUT' = 'POST') => runtime.app.request(
+      `${path}/${suffix}`,
+      mutation(doctor, { expectedVersions: { [`Encounter/${encounterId}`]: version }, input }, method),
+    )
+    const draft = await write('diagnosis/draft', {
+      entries: [
+        { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary' },
+        { catalogItemId: 'diagnosis-influenza', role: 'secondary', verificationStatus: 'confirmed' },
+      ],
+      expectedDraftVersion: 0,
+    }, 'PUT')
+    expect(draft.status).toBe(200)
+    const diagnosis = confirmDiagnosisResponseSchema.parse(
+      await (await write('diagnosis/actions/confirm', { expectedDraftVersion: 1 })).json(),
+    ).data
+    version = diagnosis.encounterVersion
+    expect(diagnosis.confirmation.entries.map(entry => entry.verificationStatus)).toEqual(['provisional', 'confirmed'])
+    const preview = encounterCompletionPreviewSchema.parse(
+      await (await runtime.app.request(`${path}/completion`, { headers: { cookie: doctor } })).json(),
+    )
+    expect(preview.items.find(item => item.target === 'diagnosis')?.status).toBe('incomplete')
+    const rx = await write('prescription/draft', {
+      expectedDraftVersion: 0,
+      items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 10, routeCode: 'PO' }],
+    }, 'PUT')
+    expect(rx.status).toBe(200)
+    const blocked = await write('prescription/actions/issue', { expectedDraftVersion: 1 })
+    expect(blocked.status).toBe(409)
+    expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('DIAGNOSIS_UNCONFIRMED')
+    const catalog = clinicalCatalogSchema.parse(
+      await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctor } })).json(),
+    )
+    const lab = catalog.laboratory.find(item => item.id === 'lab-cbc')!
+    const request = await write('laboratory-request/draft', {
+      catalogItemId: lab.id, expectedDraftVersion: 0, indicationCode: lab.allowedIndicationCodes[0]!,
+    }, 'PUT')
+    expect(request.status).toBe(200)
+    expect((await write('laboratory-request/actions/issue', { expectedDraftVersion: 1 })).status).toBe(200)
+    const corrected = await write('diagnosis/draft', {
+      entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
+      expectedDraftVersion: diagnosis.diagnosisVersion,
+    }, 'PUT')
+    expect(corrected.status).toBe(200)
+    version = confirmDiagnosisResponseSchema.parse(
+      await (await write('diagnosis/actions/confirm', { expectedDraftVersion: 3 })).json(),
+    ).data.encounterVersion
+    for (const action of ['prescription/actions/issue', 'medication-conclusion/actions/confirm-no-medication']) {
+      const pending = await write(action, { expectedDraftVersion: 1 })
+      expect(pending.status).toBe(409)
+      expect(apiErrorSchema.parse(await pending.json()).error.message).toContain('必要报告')
+    }
+  })
 
   it('rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
     const visit = await setupBreastAndChestConsultation()

@@ -190,16 +190,23 @@ export class OutpatientDiagnosisService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The diagnosis draft version has changed')
     }
     const draft = storedDiagnosisDraftContentSchema.parse(JSON.parse(state.draft_json))
-    if (draft.entries.filter(entry => entry.role === 'primary').length !== 1) {
+    if (draft.entries.filter(entry => entry.role === 'primary').length !== 1
+      || draft.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'refuted')) {
       throw new WorkflowError('DIAGNOSIS_PRIMARY_REQUIRED', 'Exactly one primary diagnosis is required')
     }
+    // The original ordinary-visit confirmation meant a definitive diagnosis.
+    // Never infer it from an assistant draft, a specialist visit or a mixed-status set.
+    const legacyConfirmation = !this.#context.requiresSameVisitReview(input.context, outpatientCase.case_id)
+      && !input.draftingAgentActorIds?.length
+      && draft.entries.every(entry => entry.verificationStatus === undefined)
     const resolvedEntries = draft.entries.map(entry => {
       const coding = entry.referenceConcept
         ?? this.#context.resolvedDiagnosisSelection(input.context, entry).referenceConcept
       if (coding === undefined) {
         throw new WorkflowError('CATALOG_CONFLICT', 'The diagnosis coding snapshot is unavailable')
       }
-      return { ...entry, coding }
+      const verificationStatus = entry.verificationStatus ?? (legacyConfirmation ? 'confirmed' : 'provisional')
+      return { ...entry, coding, verificationStatus }
     })
     const previousConfirmation = this.#context.confirmedDiagnoses(input.context, outpatientCase.case_id)
     const revisionNumber = (previousConfirmation?.revisionNumber ?? 0) + 1
@@ -230,13 +237,13 @@ export class OutpatientDiagnosisService {
         }],
         clinicalStatus: {
           coding: [{
-            code: 'active',
+            code: entry.verificationStatus === 'refuted' ? 'inactive' : 'active',
             system: 'http://terminology.hl7.org/CodeSystem/condition-clinical',
           }],
         },
         verificationStatus: {
           coding: [{
-            code: 'confirmed',
+            code: entry.verificationStatus,
             system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status',
           }],
         },
@@ -341,6 +348,7 @@ export class OutpatientDiagnosisService {
         display: entry.coding.display,
         ...(entry.note === undefined ? {} : { note: entry.note }),
         role: entry.role,
+        verificationStatus: entry.verificationStatus,
         system: entry.coding.system,
       })),
       id: confirmationId,
@@ -415,6 +423,7 @@ export class OutpatientDiagnosisService {
     const entries: DiagnosisDraftEntry[] = parsed.items.map(item => ({
       catalogItemId: item.catalogItemId,
       role: item.role,
+      verificationStatus: item.verificationStatus,
       ...(item.note === undefined ? {} : { note: item.note }),
     }))
     const currentDraftVersion = this.#context.diagnoses.findDiagnosisState(
@@ -479,6 +488,7 @@ export class OutpatientDiagnosisService {
           display: coding.display,
           ...(note === undefined ? {} : { note }),
           role: 'primary' as const,
+          verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,
         }],
         id: `legacy-${row.document_id}`,

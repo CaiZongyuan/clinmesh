@@ -712,7 +712,11 @@ export const caseLaboratoryCatalogSearchSchema = z.object({
   total: z.number().int().nonnegative(),
 }).strict()
 
+export const diagnosisVerificationStatusSchema = z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted'])
+export type DiagnosisVerificationStatus = z.infer<typeof diagnosisVerificationStatusSchema>
+
 export const diagnosisDraftEntrySchema = z.object({
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
   catalogItemId: z.string().min(1),
   note: z.string().trim().min(1).max(500).optional(),
   referenceConcept: referenceConceptSnapshotSchema.optional(),

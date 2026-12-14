@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { clinicalReportedFactReferenceSchema } from './clinical-reported-fact.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
-import { commandResponseSchema } from './his.ts'
+import { commandResponseSchema, diagnosisVerificationStatusSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 
 // ── Subject, Status, Group Kind & Step Constants ─────────────────────────────
@@ -435,6 +435,7 @@ export const clinicalNoteGroupPayloadSchema = z.object({
 export type ClinicalNoteGroupPayload = z.infer<typeof clinicalNoteGroupPayloadSchema>
 
 export const diagnosisGroupItemSchema = z.object({
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
   rowId: changesetRowIdSchema,
   catalogItemId: z.string().trim().min(1).max(128),
   role: z.enum(['primary', 'secondary']),
@@ -570,7 +571,7 @@ export const PHYSICAL_EXAM_MEASUREMENT_SUBFIELDS = [
   'recordedAt',
 ] as const
 
-export const DIAGNOSIS_ITEM_SUBFIELDS = ['catalogItemId', 'role', 'note'] as const
+export const DIAGNOSIS_ITEM_SUBFIELDS = ['catalogItemId', 'role', 'verificationStatus', 'note'] as const
 
 export const INVESTIGATION_ITEM_SUBFIELDS_BY_KIND: Readonly<
   Record<ClinicalChangesetInvestigationKind, readonly string[]>

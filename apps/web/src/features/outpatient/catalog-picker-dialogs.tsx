@@ -7,7 +7,7 @@ import type {
   DiagnosisDraftEntry,
   LaboratoryServiceSnapshot,
 } from '@clinmesh/contracts/his'
-import { prescriptionDraftItemSchema } from '@clinmesh/contracts/his'
+import { diagnosisVerificationStatusSchema, prescriptionDraftItemSchema, type DiagnosisVerificationStatus } from '@clinmesh/contracts/his'
 import { useDiagnosisComposerDraft } from './diagnosis-draft-storage.ts'
 import type {
   ReferenceConcept,
@@ -581,7 +581,14 @@ export function DiagnosisCatalogPicker({
 
 
 
+export function diagnosisStatusLabel(locale: WorkspaceLocale, status: DiagnosisVerificationStatus = 'provisional') {
+  return locale === 'zh-CN'
+    ? { unconfirmed: '疑似', provisional: '初步', confirmed: '确诊', refuted: '已排除' }[status]
+    : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }[status]
+}
+
 export interface DiagnosisComposerTarget {
+  verificationStatus?: DiagnosisVerificationStatus | undefined
   key: string
   catalogItemId: string
   code: string
@@ -603,7 +610,7 @@ export function DiagnosisComposerDialog({
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
-  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean | Promise<boolean>
+  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode
@@ -615,6 +622,7 @@ export function DiagnosisComposerDialog({
   const composer = useDiagnosisComposerDraft(draftScope, target?.key)
   const selected = composer.value ?? undefined
   const role = selected?.role ?? defaultRole
+  const verificationStatus = selected?.verificationStatus ?? 'provisional'
   const note = selected?.note ?? ''
   const setRole = (role: DiagnosisDraftEntry['role']) => composer.save(previous => previous === null ? null : { ...previous, role })
   const setNote = (note: string) => composer.save(previous => previous === null ? null : { ...previous, note })
@@ -629,7 +637,7 @@ export function DiagnosisComposerDialog({
       composer.save(previous => current === undefined ? previous?.editingId === undefined ? previous : null
         : previous?.editingId === current.key ? previous : {
             catalogItemId: current.catalogItemId, code: current.code, display: current.display,
-            note: current.note, role: current.role, editingId: current.key,
+            note: current.note, role: current.role, editingId: current.key, verificationStatus: current.verificationStatus,
             ...(current.referenceConcept === undefined ? {} : { referenceConcept: current.referenceConcept }),
           })
     }
@@ -638,12 +646,13 @@ export function DiagnosisComposerDialog({
   const select = (selection: DiagnosisCatalogSelection | undefined) => {
     if (selection === undefined || disabled || composer.failed || atCapacity && target === undefined) return
     // 换选目录项只更换编码，保留已填的角色与备注（医生填到一半发现选错病，备注仍然适用）。
-    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole, note: previous?.note ?? '',
+    composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole,
+      verificationStatus: previous?.catalogItemId === selection.catalogItemId ? previous.verificationStatus : 'provisional', note: previous?.note ?? '',
       ...(target === undefined ? {} : { editingId: target.key }) }))
   }
   const confirm = async () => {
     if (selected === undefined || disabled || composer.failed || atCapacity && target === undefined || excludedIds.has(selected.catalogItemId)) return
-    if (!await onConfirm(selected, role, note.trim())) return
+    if (!await onConfirm(selected, role, note.trim(), verificationStatus)) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
@@ -682,6 +691,23 @@ export function DiagnosisComposerDialog({
                   <FieldDescription>{locale === 'zh-CN'
                     ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
                     : 'Keep one primary diagnosis; all other diagnoses are secondary.'}</FieldDescription>
+                </Field>
+                <Field draftKey="diagnosis-composer-verification">
+                  <FieldTitle>{locale === 'zh-CN' ? '核实状态' : 'Verification status'}</FieldTitle>
+                  <ToggleGroup aria-label={locale === 'zh-CN' ? '核实状态' : 'Verification status'} className="max-w-full flex-wrap" disabled={disabled}
+                    onValueChange={value => {
+                      const next = diagnosisVerificationStatusSchema.safeParse(value[0])
+                      if (!next.success || next.data === verificationStatus) return
+                      markEdited('diagnosis-composer-verification')
+                      composer.save(previous => previous && { ...previous, verificationStatus: next.data })
+                    }} size="sm" spacing={1} value={[verificationStatus]} variant="outline">
+                    {diagnosisVerificationStatusSchema.options.map(status => (
+                      <ToggleGroupItem key={status} value={status}>{diagnosisStatusLabel(locale, status)}</ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                  {role === 'primary' && verificationStatus === 'refuted'
+                    ? <FieldDescription>{locale === 'zh-CN' ? '签署前请另选有效主诊断。' : 'Choose another primary diagnosis before signing.'}</FieldDescription>
+                    : null}
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="diagnosis-composer-note">{messages.diagnosisNote}</FieldLabel>

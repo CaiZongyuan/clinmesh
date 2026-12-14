@@ -225,6 +225,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
+  await diagnosisDialog.getByText('确诊', { exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await signChangesetInWorkspace(page, { onlyGroupLabels: ['诊断'] })

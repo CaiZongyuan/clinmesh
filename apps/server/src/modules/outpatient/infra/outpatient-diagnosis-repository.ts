@@ -130,31 +130,6 @@ export class OutpatientDiagnosisRepository {
     )
   }
 
-  hasConfirmedPrimaryDiagnosis(context: RepositoryContext, caseId: string): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1
-      FROM diagnosis_confirmation AS confirmation
-      JOIN diagnosis_entry AS entry
-        ON entry.workspace_id = confirmation.workspace_id
-       AND entry.epoch = confirmation.epoch
-       AND entry.confirmation_id = confirmation.confirmation_id
-      WHERE confirmation.workspace_id = ? AND confirmation.epoch = ? AND confirmation.case_id = ?
-        AND confirmation.revision_number = (
-          SELECT MAX(revision_number) FROM diagnosis_confirmation
-          WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        )
-        AND entry.role = 'primary'
-      LIMIT 1
-    `).get(
-      context.workspaceId,
-      context.epoch,
-      caseId,
-      context.workspaceId,
-      context.epoch,
-      caseId,
-    ) !== undefined
-  }
-
   hasCurrentConfirmedCatalogItem(
     context: RepositoryContext,
     caseId: string,

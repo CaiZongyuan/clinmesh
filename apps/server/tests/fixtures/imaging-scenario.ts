@@ -298,7 +298,7 @@ export async function prepareImaging(runtime: Runtime, cookie: string, caseIds?:
 }
 
 /** 生成 Persona 并由挂号员开始门诊就诊；运行时需以 `persona: true` 创建。 */
-export async function startOutpatientVisit(runtime: Runtime, administrator: string, caseId: string) {
+export async function startOutpatientVisit(runtime: Runtime, administrator: string, caseId: string, visitTypeId?: string) {
   await runtime.patientPersona.enqueue({
     caseId,
     context: adminContext,
@@ -322,7 +322,7 @@ export async function startOutpatientVisit(runtime: Runtime, administrator: stri
       expectedCaseRevision: readyCase.revision,
       locationId: registration.locations[0]!.id,
       visitDate: registration.virtualDate,
-      visitTypeId: registration.visitTypes[0]!.id,
+      visitTypeId: visitTypeId ?? registration.visitTypes[0]!.id,
     }),
   )
   expect(start.status).toBe(200)
@@ -330,8 +330,8 @@ export async function startOutpatientVisit(runtime: Runtime, administrator: stri
 }
 
 /** 从开始就诊走到医生接诊：分诊、医生开始首诊。返回医生会话与本院就诊标识。 */
-export async function startConsultation(runtime: Runtime, administrator: string, caseId: string, options: { pulseBpm?: number } = {}) {
-  const visit = await startOutpatientVisit(runtime, administrator, caseId)
+export async function startConsultation(runtime: Runtime, administrator: string, caseId: string, options: { pulseBpm?: number; visitTypeId?: string | undefined } = {}) {
+  const visit = await startOutpatientVisit(runtime, administrator, caseId, options.visitTypeId)
   const triageNurse = await signIn(runtime, 'triage@demo.clinmesh.local')
   const triageResponse = await runtime.app.request(
     `/api/his/v1/encounters/${visit.encounterId}/actions/record-triage`,

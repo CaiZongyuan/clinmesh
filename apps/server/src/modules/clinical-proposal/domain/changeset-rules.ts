@@ -689,6 +689,7 @@ export function legacyDiagnosisToGroupPayload(
       rowId: `legacy-dx-${index + 1}`,
       catalogItemId: entry.catalogItemId,
       role: entry.role,
+      verificationStatus: entry.verificationStatus,
       ...(entry.note === undefined ? {} : { note: entry.note }),
     })),
   }

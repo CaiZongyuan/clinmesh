@@ -163,9 +163,11 @@ export class OutpatientWorkflowContext {
     this.reportClosure = {
       evaluate: (context, caseId) => {
         const extension = this.#reportClosureExtension?.evaluate(context, caseId)
+        const sameVisit = this.requiresSameVisitReview(context, caseId)
         if (this.#hasDiagnostics) {
           const statuses = this.#diagnostics.openRequestStatuses(context, caseId)
-          const allBuiltInClosed = statuses.every(status => status === 'acknowledged')
+          const allBuiltInClosed = (!sameVisit || statuses.length > 0)
+            && statuses.every(status => status === 'acknowledged')
           const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
           const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
           if (extension?.hasUnclosedClosureTask === true) {
@@ -176,7 +178,7 @@ export class OutpatientWorkflowContext {
               source: extension.source ?? 'closure-task-extension',
             }
           }
-          if (!allBuiltInClosed && !statuses.includes('reported') && extension?.inFlightClosureSatisfied === true) {
+          if (!sameVisit && !allBuiltInClosed && !statuses.includes('reported') && extension?.inFlightClosureSatisfied === true) {
             return {
               allClosed: true,
               handoffCount: extension.handoffCount,
@@ -199,7 +201,7 @@ export class OutpatientWorkflowContext {
           }
         }
         return {
-          allClosed: true,
+          allClosed: !sameVisit,
           source: 'diagnostics-disabled',
         }
       },
@@ -572,7 +574,11 @@ export class OutpatientWorkflowContext {
     this.assertCaseReadable(context, caseId)
   }
 
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void {
+  requiresSameVisitReview(context: ActorContext, caseId: string): boolean {
+    return this.cases.findSubjectBinding(context, caseId)?.visit_type_id === 'visit-specialist-cad'
+  }
+
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string, purpose: 'investigation' | 'medication'): void {
     if (!this.consultations.hasConsultation(context, caseId)) return
     if (this.documents.findSignedDocumentRoot(context, caseId) === undefined) {
       throw new WorkflowError(
@@ -580,11 +586,17 @@ export class OutpatientWorkflowContext {
         '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
       )
     }
-    if (!this.diagnoses.hasConfirmedPrimaryDiagnosis(context, caseId)) {
+    const primary = this.confirmedDiagnoses(context, caseId)?.entries.find(entry => entry.role === 'primary')
+    if (!primary || primary.verificationStatus === 'refuted'
+      || (purpose === 'medication' && primary.verificationStatus !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        '正式开立医嘱或确认用药结论前，须先确认至少一条有效主诊断。',
+        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有确诊主诊断。',
       )
+    }
+    if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
+      && !this.reportClosure.evaluate(context, caseId).allClosed) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', '本次就诊的必要报告尚未全部回报并确认已阅，请复核每份报告的最新版本。')
     }
   }
 
@@ -718,6 +730,7 @@ export class OutpatientWorkflowContext {
           display: coding.display,
           ...(note === undefined ? {} : { note }),
           role: row.role,
+          verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,
         }
       }),
