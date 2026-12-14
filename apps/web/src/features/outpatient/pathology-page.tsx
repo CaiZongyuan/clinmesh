@@ -37,8 +37,6 @@ import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, re
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 
 interface PathologyRequestState {
@@ -432,9 +430,8 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
  * 医生工作台的病理会诊：选择本院会诊服务、从患者可见既往病史中选择送检对应的手术并填写会诊目的，
  * 手工与自动项目共用待开具清单；目录与申请信息同屏填写，正式申请与剩余待开具项目分组管理。
  */
-export function PathologyPage({ actions, active = true, actionContext, caseId, elementId, encounter, locale, onSelectRequest, orderGate, readOnly, recommendationRevision, recommendationScope, selectedReportId, selectedRequestId, state }: {
+export function PathologyPage({ actions, active = true, caseId, elementId, encounter, locale, onSelectRequest, orderGate, readOnly, recommendationRevision, recommendationScope, selectedReportId, selectedRequestId, state }: {
   actions: PathologyPageActions
-  actionContext?: OutpatientInvestigationActionContext | undefined
   active?: boolean | undefined
   caseId: string
   editDraft?: boolean | undefined
@@ -520,7 +517,6 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
   ) : (
     <section aria-label={zh ? '开具病理会诊' : 'Prepare pathology request'} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-muted-foreground">{zh ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight consultations after closing, switching patients or reloading.'}</p>
         <AlertDialog pending={draftAction.isPending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={draftAction.isPending} />}>
           {zh ? '清空待开清单' : 'Discard pending consultations'}
         </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
@@ -603,7 +599,6 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="pathology" records={(state?.requests ?? []).map(request => ({ request, title: request.service.name, statusLabel: statusLabels[request.status][zh ? 0 : 1] }))} onSelectRequest={selectRequest} selectedRequestId={selectedRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}

@@ -85,8 +85,8 @@ export function createPharmacyContextAdapter(database: ClinMeshDatabase): Pharma
       return row !== undefined && Number(row.schema_version) >= 3
     },
 
-    createWorkflowError(code, message, conflict, reason, clinicalQuality) {
-      return new WorkflowError(code, message, conflict, reason, clinicalQuality)
+    createWorkflowError(code, message, conflict, reason, clinicalQuality, details) {
+      return new WorkflowError(code, message, conflict, reason, clinicalQuality, details)
     },
 
     createInpatientError(code, message, status = 409, reason, clinicalQuality) {

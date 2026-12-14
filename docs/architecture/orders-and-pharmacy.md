@@ -6,7 +6,7 @@
 
 ### 本院药房与国家参考目录分轨开具
 
-门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`。
+门诊处方草稿是病例级 domain-native 聚合，保存 1–8 条受控药品、单次剂量、频次、受控给药途径（`routeCode`）、疗程与数量，并以 `Encounter` expected version 和单调递增的 `expectedDraftVersion` 执行 CAS 更新；临床目录通过 `prescriptionConclusionSupported` 声明当前 Epoch 是否启用独立用药结论能力。草稿支持同窗连续加入、逐行编辑与移除（已加入行的本地未保存修改必须先保存，才允许提交正式开具或应用 Agent 建议覆盖），保存或删除草稿均不创建 FHIR `MedicationRequest`；医生端「删除草稿」一次确认后先删除服务端草稿，成功后再清除本机未提交输入。
 
 门诊药品来源显式划分为默认选中的「本院药房」（当前启用的门诊可用院内常备药目录）与「国家参考目录」（电子外延处方品规，在 `ReferenceDataService` 读取边界按剂型与通用名确定性派生 `defaultRouteCode` 与 `allowedRouteCodes`，不改动底层 Reference SQLite 物理列与发布 `content_hash`）。单张处方在草稿保存、直接正式开具与建议待办确认三个入口统一强制单一目录来源，混选两类来源一律返回 `CATALOG_CONFLICT`（`PRESCRIPTION_MIXED_CATALOG_SOURCES`）。正式开具按整张处方单笔 Command 原子执行：现代 `Consultation` 门诊病例统一先核验已签署首版根病历（`CLINICAL_DOCUMENT_UNSIGNED`）与有效已确认主诊断（`DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)），事务内重新读取目录与最新已确认正式诊断，核验药品联合禁忌、诊断适应证、有效药物过敏、单次／单日剂量、频次、允许给药途径（超范围返回 `PRESCRIPTION_ROUTE_NOT_ALLOWED`）、疗程与总数量（任一药品不满足即整单回滚并保留全部待开行；网络超时等结果未知时通过限定病例与 `prescription` 类别的医生 Session 回执接口恢复），由 `prescription_authorship` 通过 `workspace_actor` 与 `Practitioner Role` 复合外键记录负责身份，清空草稿正文并递增草稿版本：
 
@@ -50,7 +50,7 @@ Hospital Baseline 默认启用 22 种心血管及基础内科常备药并初始�
 
 - **受控给药途径与正交隔离**：门诊处方与住院药物医嘱共用八项受控给药途径编码（`PO` 口服、`IVGTT` 静脉滴注、`IV` 静脉注射、`IM` 肌内注射、`IH` 皮下注射、`SL` 舌下含服、`TOP` 外用、`INH` 吸入），每项院内药品声明 `defaultRouteCode` 与非空允许子集 `allowedRouteCodes`（如硝酸甘油支持 `SL`/`PO`、普通肝素支持 `IV`/`IVGTT`/`IH`），实际给药同步写入 `MedicationAdministration.dosage.route`；`routeCode` 与收费／医保指纹、住院 DRG 费用推演、住院指南参考意见指纹及病案归档来源哈希保持正交解耦（见[受控给药途径决策](../decisions/implemented/architecture/2026-11-23-controlled-medication-route.md)）。
 - **药理互斥与联合用药**：默认允许跨药理类别联合用药；明确拦截 `ACEI + ARB`、`ACEI + ARNI`、`ARB + ARNI`、双 `P2Y12` 受体拮抗剂、双他汀类以及同一药品有效期内重复开具。住院在用药校验仅以 `signed | verified` 在执医嘱为有效集合，已进入 `stop-requested` 待核停的医嘱（含 `stop-on-completion` 手术完成自动停嘱）立即释放重复／互斥阻断，允许医生在护士核停前即时重整开立术后药嘱。
-- **适应证前缀与过敏阻断**：适应证直接读取本次就诊／住院最新确认 `Condition` 冻结的 ICD-10 编码执行不区分大小写前缀匹配（Reference Data 诊断无需重复录入本院诊断目录，后续目录变更也不溯及已确认依据）；患者存在有效已确认药物过敏时硬性阻断开具。
+- **适应证前缀与过敏阻断**：适应证直接读取本次就诊／住院最新确认 `Condition` 冻结的 ICD-10 编码执行不区分大小写前缀匹配（Reference Data 诊断无需重复录入本院诊断目录，后续目录变更也不溯及已确认依据）；门诊开具检查全部药品，不符时以 `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED` 拒绝并在 `error.details.medicationCatalogItemIds` 列出全部不符药品的目录项标识，医生端据此标出对应药品行。患者存在有效已确认药物过敏时硬性阻断开具。
 - **疗程、极量与 PRN 保守上界**：门诊处方疗程限定 1–30 天，发药总数量须为正整数且不超过单日制剂极量乘疗程（硬上限 1,000），单次剂量结合频次同步核验单次与单日极量；住院 `PRN` 医嘱开立按每日最多 4 次的保守上界核算单日极量，并在上海时区单个业务日内严格限制同一医嘱非取消 `PRN` 任务不超过 4 次且累计制剂不超过单日极量（临时 `PRN` 最多 1 次）。
 
 药事安全拒绝在门诊返回 `PRESCRIPTION_*`、在住院返回 `MEDICATION_*` 细分原因并保留用户输入；其中绝对药事／肾功能红线（不可越权）与缺血肌酐或无细菌指征抗菌药等第二层临床路径警示（支持受审计 `Clinical Override`）的分层边界见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)，共享规则设计见[共享声明式药事安全决策](../decisions/implemented/architecture/2026-11-13-shared-medication-safety.md)。

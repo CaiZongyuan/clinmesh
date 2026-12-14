@@ -5,8 +5,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDoctorCase } from '../../shell/api-client.ts'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { LaboratoryPage } from '../outpatient/laboratory-page.tsx'
+import { InvestigationOverview } from '../outpatient/investigation-overview.tsx'
 
 const session: SessionContext = {
   actor: { actorId: 'actor-doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'run-1', practitionerRoleId: 'role-doctor',
@@ -50,31 +49,25 @@ function server() {
 function Harness() {
   const detail = useQuery({ queryKey: ['doctor-case', 'case-1'], queryFn: () => getDoctorCase('case-1') })
   if (!detail.data) return null
-  const unused = () => { throw new Error('Unrelated legacy action') }
-  const action = { error: null, onSubmit: unused, pending: false }
-  const props = { actions: { acknowledge: action, cancel: action, correct: { ...action, allowed: false }, deleteDraft: action, issue: action, retry: action, save: action },
-    catalogError: null, catalogPending: false, detail: detail.data, elementId: 'laboratory', indicationCode: '', issueLegacyOrderError: null, issueLegacyOrderPending: false,
-    laboratoryCatalog: [], laboratoryItemId: '', locale: 'zh-CN' as const, messages: getWorkspaceMessages('zh-CN'),
-    onIndicationChange: unused, onIssueLegacyOrder: unused, onLaboratoryItemChange: unused, readOnly: false, showCorrection: false,
-    referenceSearch: { data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: unused },
-    actionContext: { session, caseId: 'case-1', patientId: 'patient-1', encounterId: 'encounter-1', patientName: '合成检验患者', onChanged: () => detail.refetch() } }
-  return <LaboratoryPage {...props} />
+  return <InvestigationOverview context={{ session, caseId: 'case-1', patientId: 'patient-1', encounterId: 'encounter-1', patientName: '合成检验患者', onChanged: () => detail.refetch() }}
+    detail={detail.data} locale="zh-CN" onRead={() => undefined} readOnly={false} />
 }
 beforeEach(() => { sessionStorage.clear(); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-it('检验集中重试只选可重试项目，与取消清单分别核对并逐项使用原重试Command', async () => {
+it('检验行内重试逐项核对，每次使用独立幂等键，不支持重试的项目不提供重试', async () => {
   const api = server(), user = userEvent.setup()
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Harness /></QueryClientProvider>)
-  const unsupported = await screen.findByRole('checkbox', { name: '选择重试：合成检验3' })
-  expect(unsupported.getAttribute('aria-disabled')).toBe('true')
-  await user.click(screen.getByRole('button', { name: '全选本页可重试申请' }))
-  await user.click(screen.getByRole('button', { name: '集中重试申请' }))
-  const preview = screen.getByRole('dialog', { name: '集中重试申请核对' })
-  expect(within(preview).getAllByRole('article')).toHaveLength(2)
-  expect(screen.queryByRole('dialog', { name: '集中取消申请核对' })).toBeNull()
-  await user.click(within(preview).getByRole('button', { name: '确认重试申请' }))
-  await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 2/2'))
+  await screen.findByRole('button', { name: '重试：合成检验1' })
+  expect(screen.queryByRole('button', { name: '重试：合成检验3' })).toBeNull()
+  for (const index of [1, 2]) {
+    await user.click(screen.getByRole('button', { name: `重试：合成检验${index}` }))
+    const preview = screen.getByRole('dialog', { name: '重试申请核对' })
+    expect(within(preview).getAllByRole('article')).toHaveLength(1)
+    await user.click(within(preview).getByRole('button', { name: '确认重试申请' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: `重试：合成检验${index}` })).toBeNull())
+  }
+  expect(screen.getByRole('region', { name: '重试申请结果' }).textContent).toContain('合成检验2：办理成功')
   expect(api.posts.map(item => item.id)).toEqual(['request-1', 'request-2'])
   expect(new Set(api.posts.map(item => item.key)).size).toBe(2)
   expect(api.facts().laboratoryRequests!.requests.map(item => item.status)).toEqual(['in-progress', 'in-progress', 'generation-failed'])

@@ -34,8 +34,6 @@ import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, re
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
 
@@ -395,7 +393,7 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
 /** 放射目录与申请管理复用同一表单；报告与阅片只展示当前选中的正式申请。 */
 export function ImagingPage({
   actions, active = true, caseId, elementId, encounter, locale, readOnly, recommendationRevision, recommendationScope,
-  state, selectedRequestId, onSelectRequest, selectedReportId, actionContext, orderGate,
+  state, selectedRequestId, onSelectRequest, selectedReportId, orderGate,
 }: {
   actions: ImagingPageActions
   active?: boolean | undefined
@@ -412,7 +410,6 @@ export function ImagingPage({
   selectedRequestId?: string | undefined
   onSelectRequest?: ((id: string) => void) | undefined
   selectedReportId?: string | undefined
-  actionContext?: OutpatientInvestigationActionContext | undefined
 }) {
   const { onChanged } = actions
   const dismissDraftItem = useDoctorDraftItemEdit()
@@ -480,7 +477,6 @@ export function ImagingPage({
   ) : (
     <section aria-label={zh ? '开具放射申请' : 'Prepare imaging request'} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-muted-foreground">{zh ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight examinations after closing, switching patients or reloading.'}</p>
         <AlertDialog pending={draftAction.isPending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={draftAction.isPending} />}>
           {zh ? '清空待开清单' : 'Discard pending examinations'}
         </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
@@ -557,7 +553,6 @@ export function ImagingPage({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="imaging" records={(state?.requests ?? []).map(request => ({ request, title: request.service.name, statusLabel: statusLabels[request.status][zh ? 0 : 1] }))} onSelectRequest={selectRequest} selectedRequestId={selectedRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}

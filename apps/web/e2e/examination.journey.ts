@@ -36,7 +36,7 @@ function post(page: Page, app: App, path: string, input: unknown) {
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : '连续阅读报告', exact: true }).click()
+  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^连续阅读报告/ }).click()
   const dialog = page.getByRole('dialog', {
     name: inpatient ? '住院报告阅读与已阅确认' : '报告阅读与已阅确认',
     exact: true,
@@ -44,7 +44,8 @@ async function acknowledgeReports(page: Page, inpatient = false) {
   await expect(dialog.getByRole('checkbox', { name: /^选择已阅：/ })).toHaveCount(2)
   for (const name of names) {
     const choice = dialog.getByRole('checkbox', { name: `选择已阅：${name}`, exact: true })
-    await expect(choice).toBeDisabled()
+    // 门诊「连续阅读报告」会先打开第一份，未打开的报告才不可选。
+    if (inpatient) await expect(choice).toBeDisabled()
     await dialog.getByRole('button', { name: `打开报告：${name}`, exact: true }).click()
     await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
       name.includes('心电') ? '心室率' : 'LVEF',
@@ -109,7 +110,7 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
     const issued = page.waitForResponse((response) => response.url().endsWith('/examination-request/actions/issue'))
     await page.getByRole('button', { name: '开立功能检查', exact: true }).click()
     expect((await issued).status()).toBe(200)
-    await expect(page.getByText('暂无功能检查草稿', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '开立功能检查', exact: true })).toHaveCount(0)
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.examinationRequests?.requests).toHaveLength(2)
@@ -164,7 +165,6 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
         await page.reload()
       }),
   )
-  await page.getByRole('tab', { name: /^功能检查/ }).click()
   await acknowledgeReports(page)
   expect(
     (await readDoctorBillingCase(page, app)).examinationRequests?.requests.every(

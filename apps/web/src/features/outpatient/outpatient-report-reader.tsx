@@ -1,7 +1,6 @@
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
-import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
@@ -9,7 +8,7 @@ import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiClientError, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
@@ -22,8 +21,14 @@ import { reportDraftKey, reportIdentity, reportRecords, reportScope, reportSnaps
   type ReportRecord, type ReportRow } from '../diagnostics/index.ts'
 import { useOutpatientReportWriter } from '../diagnostics/index.ts'
 import { ReportText as PathologyReportText } from './pathology-page.tsx'
+import { InvestigationBilling } from '../billing-drg/index.ts'
+import { indicationLabel } from '../diagnostics/index.ts'
 
-interface ReaderProps { context: OutpatientInvestigationActionContext; detail: DoctorCaseDetail; locale: WorkspaceLocale; readOnly: boolean }
+interface ReaderProps {
+  context: OutpatientInvestigationActionContext; detail: DoctorCaseDetail; locale: WorkspaceLocale; readOnly: boolean
+  /** 页面上的阅读入口；open 可指定先打开哪一份报告。 */
+  children: (open: (recordId?: string) => void) => ReactNode
+}
 export function OutpatientReportReader(props: ReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
@@ -43,6 +48,9 @@ function ReportPreview({ record, locale, onReady }: { record: ReportRecord; loca
   if (!report) return null
   return <article aria-label={locale === 'zh-CN' ? '当前报告全文' : 'Current full report'} className="min-w-0 space-y-3">
     <h3 className="font-semibold">{record.title}</h3>
+    <p className="text-xs text-muted-foreground">{record.kind === 'pathology' ? locale === 'zh-CN' ? '会诊目的：' : 'Purpose: ' : locale === 'zh-CN' ? '适应证：' : 'Indication: '}
+      {'indicationCode' in record.request ? indicationLabel(record.request.indicationCode, getWorkspaceMessages(locale)) : 'purpose' in record.request ? record.request.purpose : record.request.indication}</p>
+    <InvestigationBilling billing={record.request.billing} locale={locale} />
     {'technique' in report && 'results' in report ? <ExaminationReportText report={report} locale={locale} /> : 'results' in report ? <LaboratoryReportVersion current locale={locale} messages={getWorkspaceMessages(locale)} report={report} />
       : 'microscopy' in report ? <PathologyReportText locale={locale} report={report} /> : <ImagingReportText locale={locale} report={report} />}
     {studyId === undefined ? null : study.isPending ? <p role="status">{locale === 'zh-CN' ? '正在读取影像或切片' : 'Loading images or slides'}</p>
@@ -69,8 +77,8 @@ const messageCopy = {
   unsent: ['当前就诊只读，本项尚未发送；输入已保留。', 'This encounter is read-only. This item was not sent and the input was kept.'],
 } as const
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
-function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
-function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps) {
+export function reportRecordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
+function ReportReaderSession({ children, context, detail, locale, readOnly }: ReaderProps) {
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const writer = useOutpatientReportWriter(context, readOnly), records = reportRecords(detail, locale)
   const [open, setOpen] = useState(false), [selectedId, setSelectedId] = useState<string | null>(null), [ready, setReady] = useState<Set<string>>(() => new Set())
@@ -92,7 +100,7 @@ function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps)
   }, [unavailableKey])
   const generation = useRef(0), live = useRef({ open, ready, records, unavailable })
   live.current = { open, ready, records, unavailable }
-  const selectedRecord = records.find(item => recordId(item) === selectedId), snapshot = selectedRecord && reportSnapshot(selectedRecord), shownIdentity = snapshot && reportIdentity(snapshot)
+  const selectedRecord = records.find(item => reportRecordId(item) === selectedId), snapshot = selectedRecord && reportSnapshot(selectedRecord), shownIdentity = snapshot && reportIdentity(snapshot)
   const currentPreview = useRef(shownIdentity), readerGeneration = generation.current
   currentPreview.current = shownIdentity
   const onReady = useCallback((value: boolean) => {
@@ -133,7 +141,7 @@ function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps)
     }).finally(() => { generation.current++; setReady(new Set()); setSelectedId(null) })
   }
   return <>
-    <Button aria-label={text(['连续阅读报告', 'Read reports continuously'])} className="h-auto min-h-8 max-w-full flex-wrap whitespace-normal" variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{text(['连续阅读报告', 'Read reports continuously'])}<Badge variant="secondary">{records.filter(item => item.request.status === 'reported').length}{text([' 份待阅', ' unread'])}</Badge></Button>
+    {children(id => { generation.current++; setReady(new Set()); setSelectedId(id ?? null); setOpen(true) })}
     <Dialog pending={writer.busy} open={open} onOpenChange={value => { if (!value) close() }}><DialogContent showCloseButton={false} className="max-w-[min(94vw,90rem)]">
       <DialogHeader className="pr-4"><div className="flex items-start justify-between gap-3"><DialogTitle>{review ? text(['报告已阅核对', 'Review report acknowledgements']) : text(['报告阅读与已阅确认', 'Read and acknowledge reports'])}</DialogTitle><DialogClose render={<Button size="sm" variant="ghost" />}>{text(['关闭阅读窗口', 'Close reading window'])}</DialogClose></div><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。打开报告不会自动确认已阅。', ' · This patient and encounter. Opening a report does not acknowledge it.'])}</DialogDescription></DialogHeader>
       <div className="min-h-0 overflow-y-auto p-4">
@@ -148,7 +156,7 @@ function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps)
               <Input aria-label={text(['搜索报告', 'Search reports'])} value={query} onChange={event => { setQuery(event.target.value); setPage(0) }} />
               <ToggleGroup aria-label={text(['筛选报告', 'Filter reports'])} size="sm" variant="outline" className="flex-wrap" value={[filter]} onValueChange={values => { const value = values[0]; if (value === 'all' || value === 'unread' || value === 'progress') { setFilter(value); setPage(0) } }}><ToggleGroupItem value="all">{text(['全部', 'All'])}</ToggleGroupItem><ToggleGroupItem value="unread">{text(['待阅', 'Unread'])}</ToggleGroupItem><ToggleGroupItem value="progress">{text(['进行中', 'In progress'])}</ToggleGroupItem></ToggleGroup>
               <Button size="sm" variant="outline" disabled={blocked} onClick={() => choose(visible.filter(eligible), true)}>{text(['全选本页可确认报告', 'Select eligible reports on this page'])}</Button>
-              {visible.length === 0 ? <p>{text(['没有匹配的报告', 'No matching reports'])}</p> : <ul className="space-y-2">{visible.map(record => <li key={recordId(record)} className="space-y-2 rounded-lg border p-2"><Button className="h-auto w-full justify-start whitespace-normal text-left" variant={selectedId === recordId(record) ? 'secondary' : 'ghost'} disabled={!record.request.report} aria-label={`${text(['打开报告：', 'Open report: '])}${record.title}`} onClick={() => setSelectedId(recordId(record))}>{record.title}</Button><Field orientation="horizontal"><Checkbox aria-label={`${text(['选择已阅：', 'Select acknowledgement: '])}${record.title}`} checked={rows.some(row => row.selected && sameReport(row, record))} disabled={blocked || !eligible(record)} onCheckedChange={checked => choose([record], checked)} /><FieldLabel>{text(['确认已阅', 'Acknowledge'])}</FieldLabel></Field><p className="text-xs text-muted-foreground">{eligible(record) ? text(['本轮已阅读，可选择', 'Read this session; eligible for selection']) : reason(record)}</p></li>)}</ul>}
+              {visible.length === 0 ? <p>{text(['没有匹配的报告', 'No matching reports'])}</p> : <ul className="space-y-2">{visible.map(record => <li key={reportRecordId(record)} className="space-y-2 rounded-lg border p-2"><Button className="h-auto w-full justify-start whitespace-normal text-left" variant={selectedId === reportRecordId(record) ? 'secondary' : 'ghost'} disabled={!record.request.report} aria-label={`${text(['打开报告：', 'Open report: '])}${record.title}`} onClick={() => setSelectedId(reportRecordId(record))}>{record.title}</Button><Field orientation="horizontal"><Checkbox aria-label={`${text(['选择已阅：', 'Select acknowledgement: '])}${record.title}`} checked={rows.some(row => row.selected && sameReport(row, record))} disabled={blocked || !eligible(record)} onCheckedChange={checked => choose([record], checked)} /><FieldLabel>{text(['确认已阅', 'Acknowledge'])}</FieldLabel></Field><p className="text-xs text-muted-foreground">{eligible(record) ? text(['本轮已阅读，可选择', 'Read this session; eligible for selection']) : reason(record)}</p></li>)}</ul>}
               <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{text(['上一页报告', 'Previous reports page'])}</Button><span className="text-xs">{currentPage + 1}/{Math.max(1, Math.ceil(filtered.length / 10))} · {text(['每页10项', '10 per page'])}</span><Button size="sm" variant="outline" disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)}>{text(['下一页报告', 'Next reports page'])}</Button></div>
             </section>
             <section className="min-w-0 rounded-lg border p-3">{selectedRecord && shownIdentity ? <ReportPreview key={shownIdentity} record={selectedRecord} locale={locale} onReady={onReady} /> : <p className="text-sm text-muted-foreground">{text(['请从列表打开一份报告，全文在此显示。', 'Open a report from the list to display its full content here.'])}</p>}</section>

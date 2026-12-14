@@ -101,7 +101,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await pending.getByRole('button', { name: '全选可办理项目', exact: true }).click()
   await step('04 · 一药适应症不符，整张处方拒绝；两行及全部输入保留')
   await pending.getByRole('button', { name: /^开具处方/ }).click()
-  await expect(pending.getByText('已确认的诊断不在该药品允许的目录范围内。请调整诊断或更换药品。', { exact: true })).toBeVisible()
+  await expect(pending.getByText('1 味药不能开具', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
   await expect(pending.getByRole('checkbox')).toHaveCount(2)
   const before = await readCase()

@@ -33,6 +33,8 @@ export class WorkflowError extends Error {
   readonly conflict: ApiConflict | undefined
   /** 机器可读的拒绝成因；同一 code 下区分可操作文案（如处方开具拦截的具体原因）。 */
   readonly reason: string | undefined
+  /** 随拒绝一并返回的结构化定位信息（如适应证不符的药品目录项）。 */
+  readonly details: Record<string, unknown> | undefined
   readonly status: 403 | 409
 
   constructor(
@@ -41,6 +43,7 @@ export class WorkflowError extends Error {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'WorkflowError'
@@ -48,6 +51,7 @@ export class WorkflowError extends Error {
     this.conflict = conflict
     this.reason = reason
     this.clinicalQuality = clinicalQuality
+    this.details = details
     this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : 409
   }
 }

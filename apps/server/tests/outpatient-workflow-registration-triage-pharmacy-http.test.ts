@@ -750,7 +750,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     )
     expect(invalidIndicationResponse.status).toBe(409)
     expect(apiErrorSchema.parse(await invalidIndicationResponse.json())).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' },
+      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', details: { medicationCatalogItemIds: ['medication-pci-aspirin'] } },
     })
 
     const invalidQuantityResponse = await runtime.app.request(

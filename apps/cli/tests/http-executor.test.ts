@@ -290,6 +290,7 @@ describe('HIS HTTP operation executor', () => {
           code: 'CATALOG_CONFLICT',
           message: 'The confirmed diagnosis does not allow medication-oseltamivir',
           reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+          details: { medicationCatalogItemIds: ['medication-oseltamivir'] },
         },
       }, { status: 409 })),
     })
@@ -302,6 +303,7 @@ describe('HIS HTTP operation executor', () => {
       exitCode: 5,
       problem: {
         code: 'CATALOG_CONFLICT',
+        details: { medicationCatalogItemIds: ['medication-oseltamivir'] },
         outcome: 'definitely_not_sent',
         reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
         retryable: false,

@@ -656,6 +656,39 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
+  it('names every medication whose indication excludes the confirmed diagnosis', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-fever')
+    const confirm = (selections: Array<Record<string, unknown>>) => runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: 0, selections: selections.map(selection => ({ kind: 'prescription', source: 'manual', ...selection })) },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    const oseltamivir = { catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 10, routeCode: 'PO' }
+    const acetaminophen = { catalogItemId: 'medication-acetaminophen', courseDays: 3, doseText: '0.5 g', frequencyCode: 'PRN', quantity: 6, routeCode: 'PO' }
+    const nitroglycerin = { catalogItemId: 'medication-nitroglycerin', courseDays: 30, doseText: '0.5 mg', frequencyCode: 'PRN', quantity: 10, routeCode: 'SL' }
+
+    const single = await confirm([oseltamivir, acetaminophen])
+    expect(single.status).toBe(409)
+    expect(apiErrorSchema.parse(await single.json()).error).toMatchObject({
+      code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', details: { medicationCatalogItemIds: ['medication-oseltamivir'] },
+    })
+    const multiple = await confirm([oseltamivir, acetaminophen, nitroglycerin])
+    expect(multiple.status).toBe(409)
+    expect(apiErrorSchema.parse(await multiple.json()).error).toMatchObject({
+      code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+      details: { medicationCatalogItemIds: ['medication-oseltamivir', 'medication-nitroglycerin'] },
+    })
+  })
+
   it('returns PRESCRIPTION_NO_MEDICATION_RECORDED from recommendation confirmation after no-medication is confirmed', async () => {
     const second = await setupRuntime()
     const secondVisit = await startActiveVisit(second.runtime, second.password)
