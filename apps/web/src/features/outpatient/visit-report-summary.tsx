@@ -71,11 +71,14 @@ function MeasurementHistory({ facts, locale, observationId, unit, value }: {
   value: number
 }) {
   const zh = locale === 'zh-CN'
-  const observations = facts.filter(fact => fact.category === 'laboratory' && fact.provenance.recordType === 'Observation'
-    && fact.recordStatus !== 'entered-in-error' && !fact.relation.supersededByFactId && fact.presence === 'present')
-  const current = observations.find(fact => fact.provenance.recordId === observationId && fact.institutionScope === 'local')
+  const measurements = facts.filter(fact => fact.category === 'laboratory' && fact.recordStatus !== 'entered-in-error'
+    && !fact.relation.supersededByFactId && fact.presence === 'present'
+    && (fact.provenance.recordType === 'Observation'
+      || (fact.provenance.recordType === 'ClinicalReportedFact' && fact.institutionScope === 'external'
+        && fact.provenance.sourceSystemId === 'clinmesh-external-manual-entry' && fact.clinicianVerification.verified)))
+  const current = measurements.find(fact => fact.provenance.recordId === observationId && fact.institutionScope === 'local')
   if (!current || quantity(current)?.value !== value || quantity(current)?.unit !== unit) return null
-  const history = observations.filter(fact => fact !== current && fact.itemCode.code === current.itemCode.code
+  const history = measurements.filter(fact => fact !== current && fact.itemCode.code === current.itemCode.code
     && (!fact.effectiveAt || !current.effectiveAt || Date.parse(fact.effectiveAt) <= Date.parse(current.effectiveAt)))
   const byTime = new Map<number, ClinicalFact[]>()
   const separate = []
@@ -133,11 +136,15 @@ function difference(current: ClinicalFact, fact: ClinicalFact, unit: string, zh:
 
 function FactRow({ fact, reason, locale }: { fact: ClinicalFact; reason: string | null; locale: WorkspaceLocale }) {
   const zh = locale === 'zh-CN'
-  const source = fact.institutionScope === 'local' ? (zh ? '本院' : 'Local') : (zh ? '外院' : 'External')
+  const outsideReport = fact.provenance.recordType === 'ClinicalReportedFact'
+  const source = fact.institutionScope === 'local' ? (zh ? '本院检验' : 'Local lab')
+    : outsideReport ? (zh ? '外院报告' : 'External report') : (zh ? '外院检验' : 'External lab')
+  const status = fact.clinicianVerification.verified ? (zh ? '已采信' : 'Accepted')
+    : fact.verificationStatus === 'provisional' ? (zh ? '未核实' : 'Unverified') : null
   return <div className="flex w-full flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-    {fact.effectiveAt && <time dateTime={fact.effectiveAt}>{formatClinicalDateTime(fact.effectiveAt, locale)}</time>}
+    {!outsideReport && fact.effectiveAt && <time dateTime={fact.effectiveAt}>{formatClinicalDateTime(fact.effectiveAt, locale)}</time>}
     <span className="font-medium text-foreground">{fact.value.rawText}</span>
-    <span>{source}{fact.verificationStatus === 'provisional' && (zh ? '未核实' : ' unverified')} · Observation/{fact.provenance.recordId} · v{fact.provenance.recordVersion}</span>
+    <span>{source}{status && ` · ${status}`} · v{fact.provenance.recordVersion}</span>
     {fact.method && <span>{fact.method}</span>}
     {reason && <span>{reason}</span>}
   </div>

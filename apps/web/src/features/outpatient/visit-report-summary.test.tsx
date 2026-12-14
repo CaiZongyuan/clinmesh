@@ -67,7 +67,8 @@ it('pairs the current observation with a trusted earlier measurement and its sou
   show([current, prior])
   expect(await screen.findByText(/较上次 \+0.2 mg\/L/)).toBeTruthy()
   expect(screen.getByText(/4.9 mg\/L/)).toBeTruthy()
-  expect(screen.getByText(/Observation\/prior.*v1/)).toBeTruthy()
+  expect(screen.getByText(/本院检验.*v1/)).toBeTruthy()
+  expect(screen.queryByText(/Observation|prior/)).toBeNull()
   expect(screen.queryByText(/趋势/)).toBeNull()
 })
 
@@ -90,13 +91,30 @@ it('expands trusted time points in clinical order on demand and omits superseded
   expect(screen.queryByText(/3.1 mg\/L/)).toBeNull()
   await userEvent.setup().click(toggle)
   expect(screen.getByRole('list').textContent).toMatch(/3.1 mg\/L.*4.9 mg\/L.*5.1 mg\/L/)
-  expect(screen.queryByText(/Observation\/old/)).toBeNull()
+  expect(screen.queryByText(/^9 mg\/L/)).toBeNull()
   await userEvent.setup().click(screen.getByRole('button', { name: /收起趋势/ }))
   expect(screen.queryByRole('list')).toBeNull()
 })
 
 it('does not count multiple readings at one earlier instant as distinct time points', async () => {
   show([current, prior, point('duplicate', '2026-10-08T02:00:00Z', 5)])
-  expect(await screen.findByText(/Observation\/duplicate/)).toBeTruthy()
+  expect(await screen.findByText(/^5 mg\/L/)).toBeTruthy()
   expect(screen.queryByText(/趋势|较上次/)).toBeNull()
+})
+
+it('lists the accepted outside report separately without exposing record IDs or using it for a delta', async () => {
+  const outside: ClinicalFact = {
+    ...prior, institutionScope: 'external', verificationStatus: 'provisional', method: null,
+    provenance: { recordType: 'ClinicalReportedFact', recordId: 'DocumentReference/long-internal-id',
+      recordVersion: '1', sourceSystemId: 'clinmesh-external-manual-entry' },
+    value: { ...prior.value, rawText: '合成医院 · 2026-10-08 · 第 1 页 · 合成指标 4.9 mg/L' },
+    clinicianVerification: { ...prior.clinicianVerification, verified: true, verifiedAt: issuedAt },
+  }
+  show([current, outside,
+    { ...outside, factId: 'not-accepted', clinicianVerification: prior.clinicianVerification },
+    { ...outside, factId: 'replaced', relation: { supersededByFactId: outside.factId, supersedesFactId: null } },
+    { ...outside, factId: 'withdrawn', recordStatus: 'entered-in-error' }])
+  expect(await screen.findByText(/合成医院.*2026-10-08.*4.9 mg\/L/)).toBeTruthy()
+  expect(screen.getByText(/外院.*已采信.*v1/)).toBeTruthy()
+  expect(screen.queryByText(/未核实|趋势|较上次|long-internal-id|DocumentReference/)).toBeNull()
 })
