@@ -246,10 +246,10 @@ const chestPainAssessment = {
   encounterId: 'encounter', patientId: 'patient-1', packId: 'specialist', packVersion: 'v1',
   sessionId: '12345678-1234-4234-8234-123456789012', respondent: 'self', complaint: { answerId: 'a', turn: 1, version: 1, quote },
 }
-function stubChestPain() {
+function stubChestPain(assessment = chestPainAssessment) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost')
-    if (url.pathname.endsWith('/clinical-prompts')) return Response.json({ ...bundle([]), chestPainAssessment })
+    if (url.pathname.endsWith('/clinical-prompts')) return Response.json({ ...bundle([]), chestPainAssessment: assessment })
     if (url.pathname.endsWith('/examination-services')) return Response.json({ items: [{ available: true, service: examinationFixture().service }] })
     return Response.json({ items: [] })
   }))
@@ -329,12 +329,122 @@ it('同一患者补问后保留已勾选的心电图，不自动提交', async (
   clients.push(client)
   const display = (reply: boolean) => <QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1">
     <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision={reply ? 'r2' : 'r1'} detail={visit}
-      turns={reply ? [{ id: 'a', sequence: 2, recordedAt: at, kind: 'text', speaker: 'patient', source: 'patient-channel',
+      turns={reply ? [{ id: 'q', sequence: 1, recordedAt: at, kind: 'text', speaker: 'doctor', source: 'doctor-typed',
+        messageText: '家人有心脏病吗？', personaRevision: null, actorId: null, practitionerId: null, reportReference: null },
+      { id: 'a', sequence: 2, recordedAt: at, kind: 'text', speaker: 'patient', source: 'patient-channel',
         messageText: '父亲有高血压。', personaRevision: null, actorId: null, practitionerId: null, reportReference: null }] : []} />
   </OutpatientTestChangesetProvider></QueryClientProvider>
   const view = render(display(false))
   await userEvent.setup().click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
+  const ecg = screen.getByRole('checkbox', { name: '静息 12 导联心电图' })
+  ecg.focus()
   view.rerender(display(true))
+  expect(document.activeElement).toBe(ecg)
+  expect(screen.getByText('补充问诊')).toBeTruthy()
   await screen.findByRole('button', { name: '诊间补问' })
+  expect(await screen.findByText('家族史有补充 · 第 2 条')).toBeTruthy()
+  expect(screen.getByText('父亲有高血压。')).toBeTruthy()
+  await userEvent.setup().click(screen.getByRole('button', { name: '忽略本版家族史提示' }))
+  view.rerender(display(true))
+  expect(screen.queryByText('家族史有补充 · 第 2 条')).toBeNull()
   expect((await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).getAttribute('aria-checked')).toBe('true')
+})
+
+it('单份已阅不生成下一步评估，两份均已阅才可跳到病历，修订后只重开该份', async () => {
+  stubChestPain()
+  const client = new QueryClient()
+  clients.push(client)
+  const review = vi.fn()
+  const exam = examinationFixture()
+  const acknowledgement = { id: 'ack', acknowledgedAt: at, acknowledgedBy: 'doctor' }
+  const display = (revision: number) => <QueryClientProvider client={client}>
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]}
+      onReviewAssessment={review} detail={{ ...visit, examinationRequests: { draftVersion: 0, requests: [{
+        ...exam, report: { ...exam.report!, acknowledgement },
+      }] }, laboratoryRequests: { draftVersion: 0, reportingSupported: true, requests: revision ? [{
+        id: 'ldl', catalogItemId: 'ldl', indicationCode: 'clinical-evaluation', status: 'reported', previousReports: [],
+        serviceRequestId: 'sr', serviceRequestVersion: '1', taskId: 'task', taskVersion: '1', version: revision,
+        report: { diagnosticReportId: 'lab-' + revision, diagnosticReportVersion: '1', revisionNumber: revision,
+          ...(revision === 1 ? { acknowledgement } : {}), conclusion: '合成', issuedAt: at, specimenId: 's', status: 'final',
+          results: [{ code: '13457-7', display: 'LDL-C', interpretation: 'high', observationId: 'o',
+            referenceRange: { text: '合成范围' }, unit: { code: 'mmol/L', display: 'mmol/L', system: 'http://unitsofmeasure.org' }, value: 6.1 }] },
+      }] : [] } }} />
+  </QueryClientProvider>
+  const view = render(display(0))
+  await screen.findByText(/窦性心律/)
+  expect(screen.queryByText('下一步评估')).toBeNull()
+  expect(screen.getByText('复核报告')).toBeTruthy()
+  expect(screen.queryByText('诊断建议')).toBeNull()
+  view.rerender(display(1))
+  expect(screen.getByText('综合评估')).toBeTruthy()
+  await userEvent.setup().click(screen.getByRole('button', { name: '查看病历建议' }))
+  expect(review).toHaveBeenCalledOnce()
+  view.rerender(display(2))
+  expect(screen.queryByText('下一步评估')).toBeNull()
+  expect(screen.queryByText('查看病历建议')).toBeNull()
+  expect(screen.getByText('血脂 · 第 2 版已修订，请重新核对')).toBeTruthy()
+  expect(screen.getByText('心电图 · 第 1 版已阅')).toBeTruthy()
+})
+
+it('原位更新已回答的补问，不把无关话题中的亲属当作家族史，忽略只作用于当前版本', async () => {
+  stubChestPain()
+  const client = new QueryClient()
+  clients.push(client)
+  const user = userEvent.setup()
+  const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null, recordedAt: at, reportReference: null }
+  const display = (question: string, answer: string, id: string) => <QueryClientProvider client={client}>
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" detail={visit}
+      turns={[{ ...base, id: 'q', sequence: 1, messageText: question, source: 'doctor-typed', speaker: 'doctor' },
+        { ...base, id, sequence: 2, messageText: answer, source: 'patient-channel', speaker: 'patient' }]} />
+  </QueryClientProvider>
+  const view = render(display('谁陪同你？', '我父亲。', 'a1'))
+  await screen.findByRole('button', { name: /带入问诊 · 父母/ })
+  expect(screen.queryByText(/家族史有补充/)).toBeNull()
+  await user.click(screen.getByRole('button', { name: '忽略本版家族史提示' }))
+  expect(screen.queryByRole('button', { name: /带入问诊 · 父母/ })).toBeNull()
+  view.rerender(display('家里人有心脏病吗？', '我父亲52岁时得过心梗。', 'a2'))
+  expect(screen.getByText('我父亲52岁时得过心梗。')).toBeTruthy()
+  expect(screen.getByText('家族史有补充 · 第 2 条')).toBeTruthy()
+  expect(screen.getByRole('button', { name: /带入问诊 · 发作时/ })).toBeTruthy()
+})
+
+it('分轮体检自述支持血脂候选，依据更正后只撤回相关勾选，心电图仍可用', async () => {
+  const client = new QueryClient()
+  clients.push(client)
+  const user = userEvent.setup()
+  const display = (version: number, report: string) => {
+    const complaint = { ...chestPainAssessment.complaint, quote: '走路会胸闷。', facts: [
+      { item: 'trigger', quote: '爬楼时', answerId: 'b', turn: 2, version: 1 },
+      { item: 'report', quote: report, answerId: 'c', turn: 3, version },
+    ] }
+    stubChestPain({ ...chestPainAssessment, complaint })
+    return <QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1">
+      <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision={String(version)} detail={visit}
+        turns={[]} catalog={{ prescriptionConclusionSupported: false, medications: [], laboratory: [], diagnoses: [
+          { id: 'diagnosis-dyslipidemia', code: 'E78.5', system: 'https://example.test', nameEn: 'Dyslipidemia', nameZh: '血脂异常', version: 1 },
+        ] }} />
+    </OutpatientTestChangesetProvider></QueryClientProvider>
+  }
+  const view = render(display(1, '胆固醇偏高'))
+  await user.click(await screen.findByRole('checkbox', { name: '血脂异常（待排）' }))
+  await user.click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
+  await user.click(screen.getByRole('button', { name: '诊前原话' }))
+  expect(screen.getByText('胆固醇偏高')).toBeTruthy()
+  await user.keyboard('{Escape}')
+  view.rerender(display(2, '医生说没有胆固醇偏高'))
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: '血脂异常（待排）' })).toBeNull())
+  expect(screen.getByRole('checkbox', { name: '静息 12 导联心电图' }).getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByText(/血脂异常（待排）依据已变化/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '移除失效选择' }))
+  expect(screen.getByRole('button', { name: '加入草稿 · 1 项' }).hasAttribute('disabled')).toBe(false)
+})
+
+it('更正血脂自述只撤下相关候选，心电图和核对来源仍在原处', async () => {
+  stubChestPain()
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" detail={visit}
+    turns={[{ id: 'a', sequence: 1, recordedAt: at, kind: 'text', speaker: 'patient', source: 'patient-channel',
+      messageText: '说错了，是我父亲胆固醇偏高。', personaRevision: null, actorId: null, practitionerId: null, reportReference: null }]} />)
+  await screen.findByText('血脂自述有更正 · 第 1 条，请核对原话')
+  expect(screen.getByRole('button', { name: '诊间补问' })).toBeTruthy()
+  expect(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).toBeTruthy()
 })

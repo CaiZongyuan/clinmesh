@@ -19,7 +19,7 @@ function classify(question: string, reply: string): Field | undefined {
 }
 
 type Source = { question: Turn; answer: Turn; field: Field }
-function pairs(turns: Turn[]): Source[] {
+export function consultationPairs(turns: Turn[]): Source[] {
   return turns.flatMap((answer, index) => {
     const question = turns[index - 1]
     if (!question || question.speaker !== 'doctor' || question.kind !== 'text'
@@ -41,7 +41,7 @@ export function useConsultationRecord(turns: Turn[], initial: ClinicalDocumentCo
   const { enabled, zh, protectedField, append } = options
   const [pauseAt, pause] = useState<number>()
   const [ignored, omit] = useState<string[]>([])
-  const sources = enabled ? pairs(turns).filter(item => !ignored.includes(item.answer.id) && (pauseAt === undefined || item.answer.sequence <= pauseAt)) : []
+  const sources = enabled ? consultationPairs(turns).filter(item => !ignored.includes(item.answer.id) && (pauseAt === undefined || item.answer.sequence <= pauseAt)) : []
   const content = { ...initial }
   const projected: Source[] = []
   const pending: Source[] = []
