@@ -647,7 +647,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readCaseSnapshotFacts: (scope, caseId) => cases.readCaseSnapshotFacts(scope, caseId),
           patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
           confirmedDiagnosisCodes: (actor, caseId) => (
-            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.filter(entry => entry.verificationStatus !== 'refuted').map(entry => entry.code) ?? []
+            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.filter(entry => entry.verificationStatus === 'confirmed').map(entry => entry.code) ?? []
           ),
           virtualTime: (actor) => workflowContext.virtualTime(actor),
           createConflictError: (code, message) => new WorkflowError(code, message),

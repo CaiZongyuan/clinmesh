@@ -652,6 +652,11 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
             operations: fullClinicalNoteEditOperations({
               chiefComplaint: '发热伴咽痛2天（智能体起草）',
             }),
+          }, {
+            groupKind: 'diagnosis-set',
+            action: 'patch',
+            operations: [{ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-1',
+              value: { catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' } }],
           }],
         },
       }),

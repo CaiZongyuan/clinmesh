@@ -1,3 +1,4 @@
+import { diagnosisConfirmationSchema } from '@clinmesh/contracts/his'
 import { createHash, randomUUID } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { bool, obj, opt, str } from '@earendil-works/pi-schema'
@@ -436,7 +437,9 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
       } : undefined,
       diagnosis: diagnosis ? {
         draftVersion: diagnosis.draftVersion,
-        confirmed: diagnosis.confirmation !== undefined && diagnosis.confirmation !== null,
+        confirmed: diagnosisConfirmationSchema.safeParse(diagnosis.confirmation).data?.entries.some(
+          entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+        ) === true,
         confirmation: diagnosis.confirmation ?? null,
         draft: diagnosis.draft ?? null,
       } : undefined,

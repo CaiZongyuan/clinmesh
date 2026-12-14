@@ -200,6 +200,8 @@ function PrescriptionPageContent({
   recommendationScope?: string
   referenceSearch: ReferenceCatalogSearches['medications']
 }): React.JSX.Element {
+  const primary = detail.diagnosis?.confirmation?.entries.find(entry => entry.role === 'primary')
+  const needsConfirmation = primary?.verificationStatus !== undefined && primary.verificationStatus !== 'confirmed'
   const zh = locale === 'zh-CN'
   const dismissDraftItem = useDoctorDraftItemEdit()
   const changesetContext = useOutpatientChangeset()
@@ -796,7 +798,7 @@ function PrescriptionPageContent({
           if (reason && noMedEditRef.current === reason) void flushNoMedReason(reason.value, reason.adoptedFromDraftId, true, reviewReason ? true : reason.confirmStale)
         }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
       </div> : null}
-      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
     </section>
   )
 
@@ -1093,7 +1095,7 @@ function PrescriptionPageContent({
           })}
         </div>
       )}
-      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+      {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} requiresDefinitiveDiagnosis={needsConfirmation} />}
     </section>
   )
 

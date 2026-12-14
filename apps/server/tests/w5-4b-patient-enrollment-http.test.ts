@@ -482,6 +482,23 @@ it('W5-4e 医院入组只接受匹配的就诊，撤销后保留长期决定并�
   expect(declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items).toContainEqual(expect.objectContaining({ binding: expect.objectContaining({ status: 'adopted', review: expect.objectContaining({ reason: 'hospital-revoked' }) }) }))
 })
 
+it('疑似主诊断和已排除次诊断不构成专病正式入组证据', async () => {
+  const world = await open()
+  const { patientId, encounterId, encounterVersion } = await startCase(world, '胸痛')
+  const path = `/api/his/v1/encounters/${encounterId}/diagnosis`
+  const expectedVersions = { [`Encounter/${encounterId}`]: encounterVersion }
+  const draft = await world.runtime.app.request(`${path}/draft`, {
+    method: 'PUT', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, entries: [
+      { catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'unconfirmed' },
+      { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary', verificationStatus: 'refuted' },
+    ] } }),
+  })
+  expect(draft.status, await draft.clone().text()).toBe(200)
+  confirmDiagnosisResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', `${path}/actions/confirm`, { expectedDraftVersion: 1 }, expectedVersions))
+  expect(readPatientPackBindingsResponseSchema.parse(await (await world.read(patientId)).json()).items).toEqual([])
+})
+
 it('W5-4e 门诊诊断草稿不入组，确诊后锁版，更正诊断时旧复查晚到也只标记复查', async () => {
   const gates: ReturnType<typeof barrier>[] = []
   const world = await open(undefined, () => {

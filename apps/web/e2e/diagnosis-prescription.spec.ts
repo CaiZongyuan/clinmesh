@@ -138,6 +138,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   const list = page.getByRole('region', { name: '诊断列表', exact: true })
   await expect(list).toBeVisible()
   expect((await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(1)
+  await openWorkspaceTab(page, '处方')
+  await expect(page.getByText('开具处方前须有确诊主诊断', { exact: true }).first()).toBeVisible()
+  await openWorkspaceTab(page, '诊断')
 
   await page.getByRole('button', { name: '修改已确认诊断', exact: true }).click()
   await pendingDiagnoses.getByRole('button', { name: `编辑 ${diagnosis.nameZh}`, exact: true }).click()
