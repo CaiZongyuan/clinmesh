@@ -792,3 +792,17 @@ it('问诊完整回复整理入家族史，可暂停、核对原话、撤销，�
   expect(screen.getByRole('button', { name: '追加到家族史' })).toBeTruthy()
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
 })
+
+it('新回答和已有过敏史极性相反时，保留原文并就地提示核对', () => {
+  const { props } = setup()
+  const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null,
+    recordedAt: '2026-10-20T09:00:00.000Z', reportReference: null }
+  const turns = [
+    { ...base, id: 'q', sequence: 1, messageText: '有药物过敏吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
+    { ...base, id: 'a', sequence: 2, messageText: '青霉素过敏', source: 'patient-channel' as const, speaker: 'patient' as const },
+  ]
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, consultation: { turns, version: 2 }, clinicalDocument: { signed: [] } }}
+    workingDocument={{ ...blankDocument, allergyHistory: '否认青霉素过敏' }} />)
+  expect((screen.getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('否认青霉素过敏')
+  expect(screen.getByRole('button', { name: '追加到过敏史' })).toBeTruthy()
+})

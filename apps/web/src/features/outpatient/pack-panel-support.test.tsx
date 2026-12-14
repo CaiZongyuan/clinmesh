@@ -312,3 +312,29 @@ it('更正胸闷原话时撤下旧的诊断和检查，改为提示核对', asyn
   expect(screen.queryByText('诊断建议')).toBeNull()
   expect(screen.queryByText('检查建议')).toBeNull()
 })
+
+it('已确诊心绞痛不再显示待排结论', async () => {
+  stubChestPain()
+  const diagnosis = { draftVersion: 1, confirmation: { id: 'dx', confirmedAt: at, revisionNumber: 1, provenanceId: 'pv',
+    entries: [{ role: 'primary' as const, catalogItemId: 'dx1', code: 'I20.9', display: '心绞痛', system: 'https://example.test',
+      conditionId: 'c1', conditionVersion: '1', verificationStatus: 'confirmed' as const }] } }
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" detail={{ ...visit, diagnosis }} turns={[]} />)
+  await screen.findByText(/医生已确诊/)
+  expect(screen.queryByText('心绞痛待排')).toBeNull()
+})
+
+it('同一患者补问后保留已勾选的心电图，不自动提交', async () => {
+  stubChestPain()
+  const client = new QueryClient()
+  clients.push(client)
+  const display = (reply: boolean) => <QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1">
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision={reply ? 'r2' : 'r1'} detail={visit}
+      turns={reply ? [{ id: 'a', sequence: 2, recordedAt: at, kind: 'text', speaker: 'patient', source: 'patient-channel',
+        messageText: '父亲有高血压。', personaRevision: null, actorId: null, practitionerId: null, reportReference: null }] : []} />
+  </OutpatientTestChangesetProvider></QueryClientProvider>
+  const view = render(display(false))
+  await userEvent.setup().click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
+  view.rerender(display(true))
+  await screen.findByRole('button', { name: '诊间补问' })
+  expect((await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).getAttribute('aria-checked')).toBe('true')
+})

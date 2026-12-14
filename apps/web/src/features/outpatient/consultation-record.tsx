@@ -49,10 +49,13 @@ export function useConsultationRecord(turns: Turn[], initial: ClinicalDocumentCo
     const { field, answer } = entry
     const text = answer.messageText.trim()
     const previous = content[field] ?? ''
-    if (!text || previous.includes(text)) continue
+    if (!text) continue
     const addition = (zh ? '患者补述：' : 'Patient reports: ') + text
+    if (previous.split('\n').some(line => line.trim() === addition)) continue
     const next = [previous, addition].filter(Boolean).join('\n')
-    if (protectedField(field) || next.length > (field === 'historyOfPresentIllness' ? 5000 : 4000)
+    const changedPolarity = ['气短', '出汗', '恶心', '头晕', '胸痛', '胸闷', '晕厥'].some(term =>
+      text.includes(term) && previous.includes(term) && /没有|否认|无|不伴/.test(text) !== /没有|否认|无|不伴/.test(previous))
+    if (changedPolarity || protectedField(field) || next.length > (field === 'historyOfPresentIllness' ? 5000 : 4000)
       || (field !== 'historyOfPresentIllness' && previous.trim() !== '')) {
       pending.push(entry)
     } else {

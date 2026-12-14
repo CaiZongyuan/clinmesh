@@ -9,7 +9,7 @@ import { useExaminationServices } from './outpatient-reference-queries.ts'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { CornerDownLeft, FlaskConical, MessagesSquare, Stethoscope } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
@@ -46,7 +46,9 @@ type Choice = { id: string; label: string; added: boolean; edit: EditGroupInput 
 const card = 'space-y-2.5 rounded-xl border border-border/80 bg-card p-3 text-sm leading-relaxed'
 const heading = 'flex items-center gap-2 font-semibold text-foreground [&_svg]:text-info'
 
-export function ChestPainAdvice({ basis, detail, catalog, turns }: {
+export function ChestPainAdvice({ basis, detail, catalog, turns, selected, select }: {
+  selected: string[]
+  select: Dispatch<SetStateAction<string[]>>
   basis: ChestPainAssessment
   detail: DoctorCaseDetail
   turns: Interview
@@ -54,7 +56,6 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
 }) {
   const changes = useOutpatientChangeset()
   const controller = changes?.clinicalProposalEnabled ? changes.controller : undefined
-  const [selected, select] = useState<string[]>([])
   const [failed, fail] = useState(false)
   const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
   const diagnoses = findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items
@@ -66,6 +67,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     || [...(items ?? []), ...(detail.diagnosis?.draft?.entries ?? [])].some(row => row.verificationStatus === 'refuted'
       && pattern.test(catalog?.diagnoses.find(item => row.catalogItemId === item.id)?.code ?? ''))
   const lipid = !excluded(/^E78/) && /(?:^|[，。；])(?:上个月|上周|去年|最近)?体检(?:说|提示|发现)(?:血脂|胆固醇)(?:偏高|升高|异常)/.test(basis.complaint.quote)
+  const confirmed = codes.find(entry => entry.verificationStatus === 'confirmed' && /^I2[0-5]/.test(entry.code))
   const refuted = excluded(/^I2[05]/)
   const candidates = (catalog?.diagnoses ?? []).filter(item => item.code === 'I25.1' || (lipid && item.code === 'E78.5'))
   const dx: Choice[] = refuted ? [] : candidates.flatMap(item => {
@@ -95,7 +97,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
   const labItems = parseAdoptedLabItems(findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'laboratory')?.payload.items)
   const tests: Choice[] = []
   const service = ecg.isSuccess && !ecg.isFetching && ecg.data.items.find(item => item.available && item.service.examCode === 'ecg-12-lead')?.service
-  if (service && !refuted && !exams.length && examItems && examItems.length < 8) {
+  if (service && !confirmed && !refuted && !exams.length && examItems && examItems.length < 8) {
     const rowId = buildSafeChangesetRowId('exam', service.id)
     tests.push({
       id: service.id, label: '静息 12 导联心电图', added: examItems.some(item => item.serviceId === service.id),
@@ -147,7 +149,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     {choice.added && <span className="text-xs text-muted-foreground">已加入</span>}
   </label>
   return <>
-    {questions.length > 0 && !reports.length && !refuted && <article className={card}>
+    {questions.length > 0 && !reports.length && !confirmed && !refuted && <article className={card}>
       <div className="flex items-center justify-between">
         <h3 className={heading}><MessagesSquare size={16} />建议补问</h3>
         <Guideline clause="1.3.2.1" basis={basis} />
@@ -177,12 +179,16 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
         </div>
       </div>)}
     </article>}
-    {reviewed && !refuted && <article className={card}>
+    {reviewed && !confirmed && !refuted && <article className={card}>
       <h3 className={heading}>下一步评估</h3>
       <p>复核发作规律和检查结果。若临床评估为典型或非典型心绞痛，安排进一步诊断性检查。</p>
       <Guideline clause="1.3.1.2" basis={basis} />
     </article>}
-    {!refuted && <article className={card}>
+    {confirmed && <article className={card}>
+      <h3 className={heading}><Stethoscope size={16} />医生已确诊 · {confirmed.display}</h3>
+      <p className="text-xs text-muted-foreground">本次门诊 · 诊断第 {detail.diagnosis?.confirmation?.revisionNumber} 版</p>
+    </article>}
+    {!confirmed && !refuted && <article className={card}>
       <h3 className={heading}><Stethoscope size={16} />诊断建议</h3>
       <div className="space-y-1">
         <p className="font-semibold">活动诱发胸部不适 <span className="ml-1 rounded-md bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning">心绞痛待排</span></p>

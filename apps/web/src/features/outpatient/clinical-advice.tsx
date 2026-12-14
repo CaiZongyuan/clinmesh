@@ -115,12 +115,19 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
       {added ? (zh ? '已追加' : 'Added') : (zh ? '追加到现病史' : 'Append to history')}
     </Button>
   }
+  const [picks, updatePicks] = useState<{ visit: string; ids: string[] }>({ visit: '', ids: [] })
+  const selectionScope = JSON.stringify([scope, caseId, patientId, detail?.encounter.id])
   const basis = open.isSuccess && !open.isFetching && !open.isPlaceholderData && open.data.subjectKind === 'outpatient'
     && open.data.subjectId === caseId ? open.data.chestPainAssessment : undefined
   const specialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
     && detail.caseId === caseId && basis.encounterId === detail.encounter.id
     ? <ChestPainAdvice key={JSON.stringify([scope, caseId, basis, turns, detail.diagnosis, detail.examinationRequests, detail.laboratoryRequests])}
-        basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
+        basis={basis} detail={detail} catalog={catalog} turns={turns}
+        selected={picks.visit === selectionScope ? picks.ids : []}
+        select={change => updatePicks(current => {
+          const ids = current.visit === selectionScope ? current.ids : []
+          return { visit: selectionScope, ids: typeof change === 'function' ? change(ids) : change }
+        })} /> : null
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
     {specialist}
     {!specialist && <section className="space-y-2">
