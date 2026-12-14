@@ -323,7 +323,7 @@ export class OutpatientDiagnosisService {
         ordinal: index + 1,
         conditionId: condition.id,
         catalogItemId: entry.catalogItemId,
-        codingSnapshotJson: JSON.stringify(entry.coding),
+        codingSnapshotJson: JSON.stringify({ ...entry.coding, verificationStatus: entry.verificationStatus }),
         role: entry.role,
       })
     })

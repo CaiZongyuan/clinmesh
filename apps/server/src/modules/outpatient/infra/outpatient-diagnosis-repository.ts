@@ -152,6 +152,7 @@ export class OutpatientDiagnosisRepository {
             AND current_confirmation.case_id = diagnosis_confirmation.case_id
         )
         AND diagnosis_entry.catalog_item_id = ?
+        AND COALESCE(json_extract(diagnosis_entry.coding_snapshot_json, '$.verificationStatus'), 'confirmed') = 'confirmed'
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId, catalogItemId) !== undefined
   }

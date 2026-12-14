@@ -962,6 +962,7 @@ export class OutpatientCaseRepository {
                 AND dc2.case_id = outpatient_case.case_id
             )
             AND de.catalog_item_id = ?
+            AND COALESCE(json_extract(de.coding_snapshot_json, '$.verificationStatus'), 'confirmed') = 'confirmed'
         )${legacyClause}
       )`)
       params.push(input.diagnosisFilter.catalogItemId)
