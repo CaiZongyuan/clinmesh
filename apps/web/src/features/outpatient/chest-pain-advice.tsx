@@ -16,6 +16,7 @@ import { SourceLink } from './source-window.tsx'
 
 const clauses = {
   '1.3.2.1': '询问不适部位、性质、持续时间、频率、诱因、缓解因素及伴随症状，了解心血管病史与危险因素。',
+  '1.3.3.4': '估计稳定性心绞痛的可能性时，结合年龄、吸烟史、糖尿病、高血压、血脂异常、早发冠心病家族史及既往心血管病史。',
   '1.3.3.10': '临床评估仍不能排除稳定性心绞痛时，尽早做静息 12 导联心电图。',
   '1.3.3.11': '即使静息 12 导联心电图正常，也不能单凭这一点排除稳定性心绞痛。',
   '1.3.1.2': '临床评估为典型或非典型心绞痛时，安排进一步诊断性检查。',
@@ -58,11 +59,16 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
   const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
   const diagnoses = findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items
   const items = diagnosisGroupItemSchema.array().safeParse(diagnoses ?? []).data
-  const lipid = /(?:^|[，。；])(?:上个月|上周|去年|最近)?体检(?:说|提示|发现)(?:血脂|胆固醇)(?:偏高|升高|异常)/.test(basis.complaint.quote)
+  const patientTurns = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient')
+  const corrected = patientTurns.some(turn => /说错了|记错了|更正|从来没.{0,8}胸|没有过胸|否认劳力性胸/.test(turn.messageText))
   const codes = detail.diagnosis?.confirmation?.entries ?? []
-  const refuted = codes.some(entry => entry.verificationStatus === 'refuted' && /^I2[05]/.test(entry.code))
+  const excluded = (pattern: RegExp) => codes.some(entry => entry.verificationStatus === 'refuted' && pattern.test(entry.code))
+    || [...(items ?? []), ...(detail.diagnosis?.draft?.entries ?? [])].some(row => row.verificationStatus === 'refuted'
+      && pattern.test(catalog?.diagnoses.find(item => row.catalogItemId === item.id)?.code ?? ''))
+  const lipid = !excluded(/^E78/) && /(?:^|[，。；])(?:上个月|上周|去年|最近)?体检(?:说|提示|发现)(?:血脂|胆固醇)(?:偏高|升高|异常)/.test(basis.complaint.quote)
+  const refuted = excluded(/^I2[05]/)
   const candidates = (catalog?.diagnoses ?? []).filter(item => item.code === 'I25.1' || (lipid && item.code === 'E78.5'))
-  const dx: Choice[] = candidates.flatMap(item => {
+  const dx: Choice[] = refuted ? [] : candidates.flatMap(item => {
     if (codes.length || !items || items.length >= 8 || detail.diagnosis?.draft || items.some(row => row.catalogItemId === item.id && row.verificationStatus === 'refuted')) return []
     const rowId = buildSafeChangesetRowId('dx', item.id)
     return [{
@@ -107,7 +113,8 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     })
   }
   const reports = [...exams, ...labs].flatMap(item => item.report ?? [])
-  const reviewed = reports.length > 0 && [...exams, ...labs].every(item => item.report?.acknowledgement)
+  const requests = [detail.examinationRequests, detail.laboratoryRequests, detail.imagingRequests, detail.pathologyRequests]
+  const reviewed = reports.length > 0 && requests.every(group => !group || group.requests.every(item => item.status === 'cancelled' || item.report?.acknowledgement))
   const questions = [
     '发作时还会气短、出汗或恶心吗？',
     '父母或兄弟姐妹中，有人在年轻时得过冠心病吗？',
@@ -118,6 +125,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     if (!draft.includes(question)) store.setDraft(detail.caseId, [draft, question].filter(Boolean).join('\n'))
     store.setExpanded(true)
   }
+  if (corrected) return <p role="status">请核对更正后的问诊原话，再评估诊前主诉。</p>
   const choices = [...dx, ...tests]
   const checked = choices.filter(item => selected.includes(item.id) && !item.added)
   const stale = checked.length !== selected.length
@@ -176,10 +184,15 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
     </article>}
     {!refuted && <article className={card}>
       <h3 className={heading}><Stethoscope size={16} />诊断建议</h3>
-      {!refuted && <p>劳力性胸部不适，需评估心绞痛可能。先核实是否有急性症状，再结合发作和缓解规律判断。</p>}
+      <p>劳力性胸部不适，需评估心绞痛可能。先核实是否有急性症状，再结合发作和缓解规律判断。</p>
+      <div className="rounded-md bg-muted/50 px-2 py-1.5 text-xs leading-relaxed">
+        <p>{basis.respondent === 'self' ? '患者自述' : '家属代述'} · {basis.complaint.quote}</p>
+        {patientTurns.length > 0 && <p className="mt-1">最近问诊 · {patientTurns.at(-1)?.messageText}</p>}
+      </div>
       {dx.map(row)}
       <div className="flex flex-wrap gap-3">
         <Guideline clause="1.3.3.1" basis={basis} />
+        <Guideline clause="1.3.3.4" basis={basis} />
         {lipid && <Guideline clause="1.4.2" basis={basis} />}
       </div>
     </article>}
@@ -193,6 +206,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns }: {
         </div>
       </div>)}
     </article>}
+    {refuted && !reports.length && !tests.length && <p className="text-sm text-muted-foreground">已记录排除诊断，请结合其他病因评估。</p>}
     {selected.length > 0 && <div className="sticky bottom-0 space-y-1 border-t bg-card py-2">
       {stale && <p role="status">依据或草稿已变化，请重新勾选。</p>}
       {failed && <p role="alert">未能加入，请核对最新草稿。</p>}

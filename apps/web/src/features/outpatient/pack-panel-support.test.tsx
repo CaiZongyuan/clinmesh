@@ -298,3 +298,13 @@ it('补问保留已有私稿，心电图开立前可选，回报后只展示当�
   expect(screen.getByText(/不能排除稳定性心绞痛/)).toBeTruthy()
   expect(screen.queryByText('下一步评估')).toBeNull()
 })
+
+it('更正胸闷原话时撤下旧的诊断和检查，改为提示核对', async () => {
+  stubChestPain()
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" detail={visit}
+    turns={[{ id: 'a', sequence: 1, recordedAt: at, kind: 'text', speaker: 'patient', source: 'patient-channel',
+      messageText: '说错了，我没有胸闷。', personaRevision: null, actorId: null, practitionerId: null, reportReference: null }]} />)
+  expect(await screen.findByText(/请核对更正后的问诊/)).toBeTruthy()
+  expect(screen.queryByText('诊断建议')).toBeNull()
+  expect(screen.queryByText('检查建议')).toBeNull()
+})

@@ -289,8 +289,8 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           findOutpatientCaseByEncounter(scope, encounterId) {
             return outpatientPeerRef?.findOutpatientCaseByEncounter(scope, encounterId)
           },
-          readBoundPrevisit(actor, caseId) {
-            return outpatientPeerRef?.readBoundPrevisit?.(actor, caseId)
+          readBoundChestComplaint(actor, caseId) {
+            return outpatientPeerRef?.readBoundChestComplaint?.(actor, caseId)
           },
           findOutpatientCaseById(scope, caseId) {
             return outpatientPeerRef?.findOutpatientCaseById(scope, caseId)

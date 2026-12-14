@@ -1,4 +1,5 @@
-import { IntakeService } from './application/previsit.ts'
+import { medicalSummary } from './domain/previsit-plan.ts'
+import { IntakeService, rowSchema } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
 import { roleplayRoutes } from './http/roleplay.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
@@ -657,9 +658,24 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             if (row === undefined) return undefined
             return { case_id: row.case_id, encounter_id: row.encounter_id, patient_id: row.patient_id }
           },
-          readBoundPrevisit: (actor, caseId) => {
+          readBoundChestComplaint: (actor, caseId) => {
             const visit = cases.findCaseInScenarioRun(actor, caseId)
-            if (visit && !['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return outpatient.previsitSummary(actor, caseId)
+            if (!visit || ['completed', 'cancelled', 'awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return
+            const sessions = cases.boundPrevisit(actor, caseId, visit.patient_id)
+            if (sessions.length !== 1) return
+            const intake = rowSchema.parse(sessions[0])
+            if (!intake.packs_json.includes('conversation') || intake.flags_json.length
+              || intake.turns_json.some(turn => turn.card.item === 'correction')) return
+            // 与医生所见主诉使用同一次识别，不从整段自由文本或号别推断症状。
+            const { chiefComplaint } = medicalSummary(intake.turns_json, intake.respondent)
+            if (!chiefComplaint.startsWith('劳力性胸闷')) return
+            const first = intake.turns_json[0]
+            const source = first?.extracted.find(item => item.code === 'complaint' && item.presence === 'present')
+            if (!first || !source?.quote) return
+            return {
+              sessionId: intake.session_id, respondent: intake.respondent,
+              complaint: { answerId: first.answerId, turn: 1, version: first.card.version, quote: source.quote },
+            }
           },
           findOutpatientCaseById: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)

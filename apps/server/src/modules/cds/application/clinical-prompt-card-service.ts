@@ -2208,7 +2208,7 @@ export class ClinicalPromptCardService {
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
     )
 
-    const chestPainAssessment = subject.kind === 'outpatient' && timing === 'encounter-open'
+    const chestPainAssessment = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
       && !isHistoricalReadOnly && !systemBackgroundRefresh && persistSnapshot
       ? this.#chestPainAssessment(context, subject, activeEvaluatedPacks, effectiveAsOf)
       : undefined
@@ -2236,16 +2236,11 @@ export class ClinicalPromptCardService {
     if (!pack) return
     const patient = this.#fhir.read(context, 'Patient', subject.patientId)
     if (typeof patient.birthDate !== 'string' || resolvePatientGuidelinePopulation(patient.birthDate, asOf) !== 'adult') return
-    const sessions = this.#readPort.readBoundPrevisit?.(context, subject.id)?.sessions
-    const session = sessions?.length === 1 ? sessions[0] : undefined
-    if (!session || session.flags.length || session.sources.some(item => item.item === 'correction')) return
-    const source = session.sources.find(item => item.item === 'complaint')
-    // 仅用门诊已识别的劳力性主诉，号别、体检线索和否认症状均不能替代。
-    if (!source || !session.summary.split('\n').some(line => line.startsWith('主诉 劳力性胸闷'))) return
-    const { answerId, turn, version, quote } = source
+    const evidence = this.#readPort.readBoundChestComplaint?.(context, subject.id)
+    if (!evidence) return
     return {
       patientId: subject.patientId, encounterId: subject.encounterId, packId: pack.entry.packId, packVersion: pack.entry.version,
-      sessionId: session.sessionId, respondent: session.respondent, complaint: { answerId, turn, version, quote },
+      ...evidence,
     }
   }
 
