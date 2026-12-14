@@ -127,8 +127,8 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   await expect(unsaved).toHaveCount(0)
   await expect(pending.getByText('未保存', { exact: true })).toHaveCount(0)
   await expect.poll(async () => (await readCase()).diagnosis?.draft?.entries).toMatchObject([
-    { catalogItemId: fever.id, role: 'secondary', verificationStatus: 'provisional', note: notes[0] },
     { catalogItemId: influenza.id, role: 'primary', verificationStatus: 'provisional', note: notes[1] },
+    { catalogItemId: fever.id, role: 'secondary', verificationStatus: 'provisional', note: notes[0] },
   ])
   expect((await readConditions()).total).toBe(0)
   await pending.getByRole('button', { name: '清空选择', exact: true }).click()
@@ -213,8 +213,8 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   expect(posts[1]!.key).not.toBe(posts[0]!.key)
   const frozen = confirmDoctorPreparationRequestSchema.parse(posts[1]!.body)
   expect(frozen.input.selections).toMatchObject([
-    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
     { catalogItemId: influenza.id, role: 'primary', note: notes[1] },
+    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
   ])
   await step('06 · 确认已生效但响应丢失；刷新只读取原回执，确认版本不增加')
   await page.unroute('**/recommendations/diagnosis/actions/confirm')
@@ -233,16 +233,16 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   const final = await readCase()
   expect(final.diagnosis?.confirmation?.revisionNumber).toBe(1)
   expect(final.diagnosis?.confirmation?.entries).toMatchObject([
-    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
     { catalogItemId: influenza.id, role: 'primary', note: notes[1] },
+    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
   ])
   const conditions = await readConditions()
   expect(conditions.total).toBe(2)
   const entries = final.diagnosis!.confirmation!.entries
   expect(conditions.entry?.map(entry => entry.resource.id).sort()).toEqual(entries.map(entry => entry.conditionId).sort())
-  for (const [index, diagnosis] of [fever, influenza].entries()) expect(conditions.entry?.map(entry => entry.resource)).toEqual(expect.arrayContaining([
+  for (const [index, [diagnosis, note]] of ([[influenza, notes[1]!], [fever, notes[0]!]] as const).entries()) expect(conditions.entry?.map(entry => entry.resource)).toEqual(expect.arrayContaining([
     expect.objectContaining({ resourceType: 'Condition', id: entries[index]!.conditionId,
-      code: expect.objectContaining({ coding: [expect.objectContaining({ code: diagnosis.code })] }), note: [{ text: notes[index] }] }),
+      code: expect.objectContaining({ coding: [expect.objectContaining({ code: diagnosis.code })] }), note: [{ text: note }] }),
   ]))
   const encounterResponse = await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${final.encounter.id}`)
   expect(encounterResponse.status()).toBe(200)

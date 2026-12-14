@@ -35,6 +35,7 @@ import {
 import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
 import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
 import { DiagnosisHistory } from './diagnosis-history.tsx'
+import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { DiagnosisVerificationBadge } from './diagnosis-verification.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
@@ -597,7 +598,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {detail.diagnosis.entries.map(entry => (
+                  {sortDiagnosesPrimaryFirst(detail.diagnosis.entries).map(entry => (
                     <TableRow key={entry.conditionId}>
                       <TableCell>{entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</TableCell>
                       <TableCell><DiagnosisVerificationBadge locale={locale} status={entry.verificationStatus} /></TableCell>

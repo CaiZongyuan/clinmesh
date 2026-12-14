@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { DiagnosisVerificationBadge, diagnosisVerificationLabel } from './diagnosis-verification.tsx'
 
 type DiagnosisRevision = NonNullable<DoctorCompletedCaseDetail['diagnosis']>
@@ -63,7 +64,7 @@ export function DiagnosisHistory({ confirmation, history, locale }: {
           <div className="min-w-0 overflow-x-auto"><Table><TableHeader><TableRow>
             <TableHead>{zh ? '诊断类型' : 'Role'}</TableHead><TableHead>{zh ? '诊断状态' : 'Status'}</TableHead>
             <TableHead>{zh ? '诊断名称' : 'Diagnosis'}</TableHead><TableHead>{zh ? '诊断编码' : 'Code'}</TableHead><TableHead>{zh ? '备注' : 'Note'}</TableHead>
-          </TableRow></TableHeader><TableBody>{revision.entries.map(entry => <TableRow key={`${revision.id}:${entry.conditionId}`}>
+          </TableRow></TableHeader><TableBody>{sortDiagnosesPrimaryFirst(revision.entries).map(entry => <TableRow key={`${revision.id}:${entry.conditionId}`}>
             <TableCell>{entry.role === 'primary' ? zh ? '主诊断' : 'Primary' : zh ? '次诊断' : 'Secondary'}</TableCell>
             <TableCell><DiagnosisVerificationBadge locale={locale} status={entry.verificationStatus} /></TableCell>
             <TableCell className="whitespace-normal break-words font-medium">{entry.display}</TableCell><TableCell className="font-mono text-xs">{entry.code}</TableCell>

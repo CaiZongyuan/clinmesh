@@ -242,6 +242,13 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       useFloatingConsultationStore.getState().setExpanded(true)
     }
   }, [askQuestion, detail.data, pendingAskRequest])
+  const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
+    ?? session.availableRoles[0]
+  const paperMeta = {
+    departmentName: activeRole?.organizationName,
+    hospitalName: session.hospitalName,
+    practitionerName: activeRole?.practitionerName,
+  }
   const completionSignature = stableViewKey(completion.data ?? {})
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
@@ -731,6 +738,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 issueOrder.mutate({ caseId: detail.data.caseId })
               }}
               onPreviewSign={() => previewSign.mutate({ caseId: detail.data.caseId })}
+              paperMeta={paperMeta}
               prescriptionActions={{
                 confirmNoMedication: {
                   error: confirmCaseNoMedication.variables?.caseId === detail.data.caseId

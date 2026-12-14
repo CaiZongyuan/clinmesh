@@ -1797,7 +1797,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.type(within(revisionForm).getByLabelText('过敏史'), '青霉素用药后皮疹。')
     await user.clear(within(revisionForm).getByLabelText('评估'))
     await user.type(within(revisionForm).getByLabelText('评估'), '修订后明确为甲型流感轻症。')
-    await user.type(within(revisionForm).getByLabelText('修订原因'), '补充复诊时限和危险征象。')
+    const revisionReasonInput = within(revisionForm).getByLabelText('修订原因')
+    await user.clear(revisionReasonInput)
+    await user.type(revisionReasonInput, '补充复诊时限和危险征象。')
     await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
 
     const revisionDialog = await screen.findByRole('alertdialog', { name: '确认提交病历修订' })
@@ -3015,7 +3017,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
     expect(screen.getByRole('tab', { name: '在诊' }).getAttribute('aria-selected')).toBe('true')
     const revisionForm = await screen.findByRole('form', { name: '修订病历版本' })
-    await user.type(within(revisionForm).getByLabelText('修订原因'), '补充检验复核后的处置说明。')
+    const correctionReasonInput = within(revisionForm).getByLabelText('修订原因')
+    await user.clear(correctionReasonInput)
+    await user.type(correctionReasonInput, '补充检验复核后的处置说明。')
     await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
     const revisionConfirmation = await screen.findByRole('alertdialog', {
       name: '确认提交病历修订',

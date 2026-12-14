@@ -69,7 +69,10 @@ it('places revision first, sorts all signed versions newest first and keeps inde
   expect(assessment.value).toBe('第 3 版评估。')
   await user.clear(assessment)
   await user.type(assessment, '尚未提交的新评估。')
-  await user.type(within(form).getByLabelText('修订原因'), '待核对原因。')
+  const reasonInput = within(form).getByLabelText<HTMLTextAreaElement>('修订原因')
+  expect(reasonInput.value).toBe('诊断更新')
+  await user.clear(reasonInput)
+  await user.type(reasonInput, '待核对原因。')
   await user.click(entries[2]!.querySelector('summary')!)
   await user.click(entries[0]!.querySelector('summary')!)
   expect(entries[2]!.querySelector('details')!.open).toBe(true)
@@ -195,7 +198,9 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
   expect(revisionDisclosure.getAttribute('data-reproductive-history-disclosure')).toBe('collapsed')
   expect(within(revisionForm).getByLabelText('过敏史').compareDocumentPosition(revisionDisclosure)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   expect(revisionDisclosure.compareDocumentPosition(within(revisionForm).getByLabelText('体格检查'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  await user.type(within(revisionForm).getByLabelText('修订原因'), '折叠状态下核对。')
+  const collapsedReason = within(revisionForm).getByLabelText('修订原因')
+  await user.clear(collapsedReason)
+  await user.type(collapsedReason, '折叠状态下核对。')
   await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
   await user.click(within(screen.getByRole('alertdialog', { name: '确认提交病历修订' })).getByRole('button', { name: '确认提交修订' }))
   expect(actions.revise.onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -244,7 +249,9 @@ it('treats auxiliary examination as optional during initial signing and post-sig
   const revisionAuxInput = within(revisionForm).getByLabelText<HTMLTextAreaElement>('辅助检查')
   expect(revisionAuxInput.required).toBe(false)
   expect(revisionAuxInput.closest('[data-slot="field"]')!.querySelector('[data-required-indicator]')).toBeNull()
-  await user.type(within(revisionForm).getByLabelText('修订原因'), '无辅助检查时补充评估。')
+  const blankAuxReason = within(revisionForm).getByLabelText('修订原因')
+  await user.clear(blankAuxReason)
+  await user.type(blankAuxReason, '无辅助检查时补充评估。')
   await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
   const dialog = screen.getByRole('alertdialog', { name: '确认提交病历修订' })
   await user.click(within(dialog).getByRole('button', { name: '确认提交修订' }))
@@ -345,4 +352,309 @@ it('highlights only modified fields in the post-sign revision form with diff bad
   expect(chiefField.querySelector('[data-agent-draft-source="assistant"]')).toBeNull()
 
   expect(reasonInput.closest('[data-agent-draft-source="assistant"]')).toBeNull()
+})
+
+it('renders the A4 hospital paper template with vitals, primary-first Western diagnoses (no TCM), insert dialog, clean view toggle, and formal sign preview', async () => {
+  const user = userEvent.setup()
+  const { actions, props } = setup()
+  const onDocumentChange = vi.fn()
+  const onOpenDiagnosis = vi.fn()
+  const detailedUnsigned: DoctorCaseDetail = {
+    ...detail,
+    registrationNumber: 'OP202612140038',
+    presentation: {
+      chiefComplaint: '活动后胸痛 3 天。',
+      summary: '活动后胸痛。',
+      vitalSigns: {
+        bloodPressure: { diastolicMmHg: 92, systolicMmHg: 146 },
+        oxygenSaturationPct: 98,
+        pulseBpm: 88,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+      },
+    },
+    diagnosis: {
+      draftVersion: 1,
+      confirmation: {
+        confirmedAt: '2026-12-14T14:20:00+08:00',
+        id: 'conf-1',
+        provenanceId: 'prov-1',
+        revisionNumber: 1,
+        entries: [
+          {
+            catalogItemId: 'diag-sec',
+            code: 'I10.x04',
+            conditionId: 'cond-2',
+            conditionVersion: '1',
+            display: '原发性高血压 2 级',
+            role: 'secondary',
+            system: 'https://clinmesh.example.com/icd-10',
+            verificationStatus: 'confirmed',
+          },
+          {
+            catalogItemId: 'diag-pri',
+            code: 'I20.000',
+            conditionId: 'cond-1',
+            conditionVersion: '1',
+            display: '不稳定性心绞痛',
+            role: 'primary',
+            system: 'https://clinmesh.example.com/icd-10',
+            verificationStatus: 'provisional',
+          },
+          {
+            catalogItemId: 'diag-refuted',
+            code: 'J06.900',
+            conditionId: 'cond-3',
+            conditionVersion: '1',
+            display: '急性上呼吸道感染',
+            role: 'secondary',
+            system: 'https://clinmesh.example.com/icd-10',
+            verificationStatus: 'refuted',
+          },
+        ],
+      },
+    },
+    clinicalDocument: { signed: [] },
+  }
+  const paperMeta = {
+    departmentName: '心血管内科门诊',
+    hospitalName: 'ClinMesh 附属示范医院',
+    practitionerName: '张明远',
+  }
+
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={detailedUnsigned}
+      onDocumentChange={onDocumentChange}
+      onOpenDiagnosis={onOpenDiagnosis}
+      paperMeta={paperMeta}
+    />,
+  )
+
+  expect(screen.getByText('ClinMesh 附属示范医院')).toBeTruthy()
+  expect(screen.getByText('门诊病历')).toBeTruthy()
+  expect(screen.getByText('OP202612140038')).toBeTruthy()
+  expect(screen.getByText('心血管内科门诊')).toBeTruthy()
+  expect(screen.getByText('张明远')).toBeTruthy()
+  expect(screen.getByLabelText('生命体征').textContent).toContain('146/92')
+  expect(screen.queryByText(/中医诊断/)).toBeNull()
+
+  const impressionSection = document.querySelector<HTMLElement>('[data-clinical-document-section="impression-diagnosis"]')!
+  const diagItems = within(impressionSection).getAllByRole('listitem')
+  expect(diagItems).toHaveLength(2)
+  expect(diagItems[0]!.textContent).toContain('1. 不稳定性心绞痛')
+  expect(diagItems[0]!.textContent).toContain('主诊断')
+  expect(diagItems[1]!.textContent).toContain('2. 原发性高血压 2 级')
+  expect(impressionSection.textContent).not.toContain('急性上呼吸道感染')
+
+  await user.click(within(impressionSection).getByRole('button', { name: '管理本诊诊断' }))
+  expect(onOpenDiagnosis).toHaveBeenCalledTimes(1)
+
+  await user.click(screen.getByRole('button', { name: '插入诊断' }))
+  const insertDialog = screen.getByRole('dialog', { name: '插入西医诊断' })
+  await user.click(within(insertDialog).getByRole('button', { name: '插入到评估（2）' }))
+  expect(onDocumentChange).toHaveBeenCalledWith(expect.objectContaining({
+    assessment: expect.stringContaining('1. 不稳定性心绞痛（I20.000）［主诊 · 初步诊断］'),
+  }))
+
+  await user.click(screen.getByRole('button', { name: '清洁预览' }))
+  expect(document.querySelector('[data-emr-paper-mode]')?.getAttribute('data-emr-paper-mode')).toBe('clean')
+  expect(screen.getByRole('form', { name: '结构化病历' })).toBeTruthy()
+
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={{
+        ...actions,
+        prepareSign: {
+          ...actions.prepareSign,
+          data: {
+            commitToken: 'commit-1',
+            document: { content },
+            previewId: 'preview-1',
+          },
+        },
+      }}
+      detail={detailedUnsigned}
+      onDocumentChange={onDocumentChange}
+      paperMeta={paperMeta}
+    />,
+  )
+
+  const signDialog = screen.getByRole('alertdialog', { name: '确认签署病历' })
+  expect(within(signDialog).getByText('ClinMesh 附属示范医院')).toBeTruthy()
+  expect(within(signDialog).getByText('不稳定性心绞痛', { exact: false })).toBeTruthy()
+  expect(within(signDialog).queryByText(/电子病历已签章生效/)).toBeNull()
+  expect(within(signDialog).getByText('待确认签署')).toBeTruthy()
+  expect(within(signDialog).getByRole('button', { name: '确认签署病历' }).getAttribute('data-agent-confirm')).toBe('确认签署病历')
+})
+
+it('resets InsertDiagnosisDialog selection on controlled re-open without nested buttons and syncs revision-mode insertion without premature signed seal', async () => {
+  const user = userEvent.setup()
+  const { actions, props } = setup()
+  const onDocumentChange = vi.fn()
+  const baseSignedWithDiagnoses: DoctorCaseDetail = {
+    ...detail,
+    registrationNumber: 'OP202612140099',
+    diagnosis: {
+      draftVersion: 1,
+      confirmation: {
+        id: 'diag-rev-1',
+        confirmedAt: '2026-12-14T09:15:00+08:00',
+        provenanceId: 'prov-diag-1',
+        revisionNumber: 1,
+        entries: [
+          {
+            catalogItemId: 'diag-pri',
+            code: 'I20.000',
+            conditionId: 'cond-1',
+            conditionVersion: '1',
+            display: '不稳定性心绞痛',
+            role: 'primary',
+            system: 'https://clinmesh.example.com/icd-10',
+            verificationStatus: 'provisional',
+          },
+        ],
+      },
+    },
+  }
+
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      actions={{
+        ...actions,
+        save: { error: null, hasUnsavedChanges: false, onSubmit: vi.fn(), pending: false, success: false },
+      }}
+      detail={baseSignedWithDiagnoses}
+      onDocumentChange={onDocumentChange}
+    />,
+  )
+
+  // Open InsertDiagnosisDialog, filter by query, close, add a second diagnosis, then re-open
+  await user.click(screen.getByRole('button', { name: '插入诊断' }))
+  const firstDialog = screen.getByRole('dialog', { name: '插入西医诊断' })
+  // No nested <button> inside <button>
+  expect(firstDialog.querySelector('button button')).toBeNull()
+  await user.type(within(firstDialog).getByLabelText('筛选编码或诊断名称'), '心绞痛')
+  await user.click(within(firstDialog).getByRole('button', { name: '取消' }))
+
+  const updatedWithTwoDiagnoses: DoctorCaseDetail = {
+    ...baseSignedWithDiagnoses,
+    diagnosis: {
+      draftVersion: 2,
+      confirmation: {
+        ...baseSignedWithDiagnoses.diagnosis!.confirmation!,
+        entries: [
+          ...baseSignedWithDiagnoses.diagnosis!.confirmation!.entries,
+          {
+            catalogItemId: 'diag-sec',
+            code: 'I10.x00',
+            conditionId: 'cond-2',
+            conditionVersion: '1',
+            display: '原发性高血压 2 级',
+            role: 'secondary',
+            system: 'https://clinmesh.example.com/icd-10',
+            verificationStatus: 'confirmed',
+          },
+        ],
+      },
+    },
+  }
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={{
+        ...actions,
+        save: { error: null, hasUnsavedChanges: false, onSubmit: vi.fn(), pending: false, success: false },
+      }}
+      detail={updatedWithTwoDiagnoses}
+      onDocumentChange={onDocumentChange}
+    />,
+  )
+
+  await user.click(screen.getByRole('button', { name: '插入诊断' }))
+  const reopenedDialog = screen.getByRole('dialog', { name: '插入西医诊断' })
+  expect((within(reopenedDialog).getByLabelText('筛选编码或诊断名称') as HTMLInputElement).value).toBe('')
+  expect(within(reopenedDialog).getByRole('button', { name: '插入到评估（2）' })).toBeTruthy()
+  await user.click(within(reopenedDialog).getByRole('button', { name: '插入到评估（2）' }))
+
+  const form = screen.getByRole('form', { name: '修订病历版本' })
+  expect(within(form).getByLabelText<HTMLTextAreaElement>('评估').value).toContain('原发性高血压 2 级')
+  expect(onDocumentChange).toHaveBeenCalledWith(expect.objectContaining({
+    assessment: expect.stringContaining('原发性高血压 2 级'),
+  }))
+
+  // Default revision reason starts as 「诊断更新」 and preset chips can switch it in one click
+  const revisionReasonField = within(form).getByLabelText<HTMLTextAreaElement>('修订原因')
+  expect(revisionReasonField.value).toBe('诊断更新')
+  await user.click(within(form).getByRole('button', { name: '补充检验检查结果' }))
+  expect(revisionReasonField.value).toBe('补充检验检查结果')
+  await user.click(within(form).getByRole('button', { name: '诊断更新' }))
+  expect(revisionReasonField.value).toBe('诊断更新')
+
+  await user.click(within(form).getByRole('button', { name: '提交病历修订' }))
+  const revisionDialog = screen.getByRole('alertdialog', { name: '确认提交病历修订' })
+  expect(within(revisionDialog).queryByText(/电子病历已签章生效/)).toBeNull()
+  expect(within(revisionDialog).getByText(/待确认签署（第 4 版）/)).toBeTruthy()
+  expect(within(revisionDialog).getByText('诊断更新')).toBeTruthy()
+})
+
+it('does not render duplicate vital-sign lines when physicalExamination already begins with prefilled triage vitals', () => {
+  const { actions, props } = setup()
+  const prefilledVitalsText = 'T 36.7 °C，P 96 次/分，R 19 次/分，BP 148/90 mmHg，SpO₂ 97%。'
+  const detailWithVitals: DoctorCaseDetail = {
+    ...detail,
+    presentation: {
+      chiefComplaint: '间断胸骨后闷痛 6 小时。',
+      summary: '间断胸骨后闷痛 6 小时。',
+      vitalSigns: {
+        bloodPressure: { diastolicMmHg: 90, systolicMmHg: 148 },
+        oxygenSaturationPct: 97,
+        pulseBpm: 96,
+        respirationBpm: 19,
+        temperatureC: 36.7,
+      },
+    },
+    clinicalDocument: { signed: [] },
+  }
+
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={detailWithVitals}
+      workingDocument={{ ...content, physicalExamination: prefilledVitalsText }}
+    />,
+  )
+
+  // Edit mode: textarea already holds triage vitals, so no duplicate vitals strip is rendered above it
+  expect(screen.queryByLabelText('生命体征')).toBeNull()
+  expect(screen.getByLabelText<HTMLTextAreaElement>('体格检查').value).toBe(prefilledVitalsText)
+
+  // Sign preview: shows the clean formatted vitals strip once and strips the duplicated prefix while preserving appended findings
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={{
+        ...actions,
+        prepareSign: {
+          ...actions.prepareSign,
+          data: {
+            commitToken: 'commit-vitals',
+            document: { content: { ...content, physicalExamination: `${prefilledVitalsText}\n双肺呼吸音清。` } },
+            previewId: 'preview-vitals',
+          },
+        },
+      }}
+      detail={detailWithVitals}
+      workingDocument={{ ...content, physicalExamination: `${prefilledVitalsText}\n双肺呼吸音清。` }}
+    />,
+  )
+
+  const signDialog = screen.getByRole('alertdialog', { name: '确认签署病历' })
+  const examRow = signDialog.querySelector<HTMLElement>('[data-clinical-document-field="physicalExamination"]')!
+  expect(within(examRow).getByLabelText('生命体征').textContent).toContain('148/90')
+  expect(examRow.textContent).toContain('双肺呼吸音清。')
+  expect(examRow.textContent).not.toContain('T 36.7 °C')
 })

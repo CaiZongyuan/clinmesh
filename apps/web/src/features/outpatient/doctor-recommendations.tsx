@@ -48,6 +48,7 @@ import { doctorPreparationItemIdentity as identity } from './doctor-preparation-
 import { doctorRecommendationsKey, useDoctorPreparation, useDoctorPreparationJob, type DraftPreferences, type PreparationDraft } from './doctor-preparation-state.tsx'
 import { prepareInvestigationConfirmationIntent, useInvestigationConfirmationIntent, useInvestigationPreferences, type InvestigationConfirmationIntent } from './investigation-draft-storage.ts'
 import { DiagnosisVerificationBadge, diagnosisVerificationOptions } from './diagnosis-verification.tsx'
+import { DiagnosisRoleControl, sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 
 export type { PreparationDraft } from './doctor-preparation-state.tsx'
 
@@ -130,7 +131,7 @@ function caseContainsConfirmation(detail: DoctorCaseDetail, result: Awaited<Retu
   return (version ?? 0) >= result.draftVersion && result.recordIds.every(id => ids.includes(id))
 }
 
-export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, packDiagnosis, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, confirmationBlockedReason, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
+export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, packDiagnosis, onManualChange, onManualEdit, onManualRemove, onPromotePrimaryDiagnosis, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, confirmationBlockedReason, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
   caseId: string; kind: DoctorRecommendationKind; enabled: boolean; inputRevision?: string | undefined; scope?: string | undefined; locale?: WorkspaceLocale | undefined
   disabled?: boolean | undefined
   /** Aggregate submission gate; individual rows and their editors remain available. */
@@ -150,6 +151,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   onManualChange?: ((item: ManualPreparedItem) => boolean | string | void) | undefined
   onManualEdit?: ((value: PreparationDraft) => void) | undefined
   onManualRemove?: ((value: PreparationDraft) => void) | undefined
+  onPromotePrimaryDiagnosis?: ((catalogItemId: string) => void) | undefined
   encounter?: { id: string; versionId: string } | undefined
   resolveExistingDraft?: boolean | undefined
   manualUnavailableReason?: ((value: PreparationDraft, state: DoctorRecommendationState | undefined) => string | undefined) | undefined
@@ -285,6 +287,13 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     if (!rows.some(current => current.key === row.key) && !alreadyIssued(value) && !preferences.edits[row.key]
       && !preferences.completed[row.key]?.includes(row.signature)) rows.push({ ...row, value, owner: undefined })
   })
+  if (kind === 'diagnosis' && rows.length > 1) {
+    const sorted = sortDiagnosesPrimaryFirst(rows.map(row => ({
+      role: row.value.kind === 'diagnosis' ? row.value.role : null,
+      row,
+    }))).map(item => item.row)
+    rows.splice(0, rows.length, ...sorted)
+  }
   const recordView = useRef({ identity: recordIdentity, token: 0 })
   if (recordView.current.identity !== recordIdentity) recordView.current = { identity: recordIdentity, token: recordView.current.token + 1 }
   const navigationIdentity = JSON.stringify([scope, caseId, kind, enabled])
@@ -796,7 +805,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
             <Button disabled={submitting} onClick={selectAll} size="sm" type="button" variant="ghost">{zh ? '全选可办理项目' : 'Select all eligible items'}</Button>
             <Button disabled={submitting} onClick={clearSelection} size="sm" type="button" variant="ghost">{zh ? '清空选择' : 'Clear selection'}</Button>
           </div>}
-          {rows.map(row => {
+          {rows.map((row, rowIndex) => {
             const unavail = rowUnavailable(row)
             const packDismissTarget = row.pack?.dismiss !== undefined
             const rowBadge = row.pack !== undefined ? undefined : needsReview(row.key) ? (zh ? '请核对新资料' : 'Review new information') : !complete(row.value) ? (zh ? '待补充' : 'Incomplete') : row.value.source === 'manual' ? (hideManualBadge ? undefined : zh ? '已填写' : 'Entered') : !automaticReady ? (zh ? '待更新' : 'Updating') : undefined
@@ -808,6 +817,13 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
             const canManualEdit = row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined
             const showAdjustButton = row.pack === undefined && !(hideDuplicateAdjustButton && canManualEdit && !needsReview(row.key))
             const isCleanDiagnosisCardRow = surface === 'card' && row.value.kind === 'diagnosis' && row.pack === undefined
+            const canClickPromotePrimary = isCleanDiagnosisCardRow
+              && row.value.kind === 'diagnosis'
+              && row.value.source === 'manual'
+              && row.value.role === 'secondary'
+              && row.value.verificationStatus !== 'refuted'
+              && onPromotePrimaryDiagnosis !== undefined
+            const diagnosisCatalogItemId = row.value.kind === 'diagnosis' ? row.value.catalogItemId : ''
             return <DoctorDraftItem key={row.key} id={draftItemId(row.value)} enabled={row.value.source === 'manual' && row.pack === undefined}><div role="group" aria-label={row.label} className={unavail !== undefined ? `flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card ${rowPadding} opacity-60` : `flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card ${rowPadding}`}>
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
                 {pureManualStreamlined ? null : <Checkbox aria-label={`${zh ? '选择' : 'Select '}${row.label}`} className="mt-0.5 shrink-0" checked={!preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined && complete(row.value)} disabled={!complete(row.value)} onCheckedChange={checked => update(previous => {
@@ -817,9 +833,15 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                 <div className="min-w-0 flex-1">
                   {isCleanDiagnosisCardRow && row.value.kind === 'diagnosis' ? (
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant={row.value.role === 'primary' ? 'default' : 'secondary'}>
-                        {row.value.role === null ? (zh ? '主次待确认' : 'Role pending') : row.value.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')}
-                      </Badge>
+                      <span className="w-5 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{rowIndex + 1}</span>
+                      <DiagnosisRoleControl
+                        canPromote={canClickPromotePrimary}
+                        disabled={disabled || submitting}
+                        display={row.label}
+                        locale={locale}
+                        onPromote={onPromotePrimaryDiagnosis === undefined ? undefined : () => onPromotePrimaryDiagnosis(diagnosisCatalogItemId)}
+                        role={row.value.role}
+                      />
                       <DiagnosisVerificationBadge locale={locale} status={row.value.verificationStatus} />
                       <p className="break-words text-sm font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' ? '' : undefined}>{row.label}</p>
                     </div>

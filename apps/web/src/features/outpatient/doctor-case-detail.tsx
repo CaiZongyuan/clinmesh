@@ -39,7 +39,8 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import {
   ClinicalDocumentPage,
-  type ClinicalDocumentPageActions
+  type ClinicalDocumentPageActions,
+  type ClinicalDocumentPaperMeta,
 } from './clinical-document-page.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
@@ -106,6 +107,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled,
   onPreviewSign,
   onLaboratoryItemChange,
+  paperMeta,
   pillContainer,
   prescriptionActions,
   referenceCatalogSearches,
@@ -166,6 +168,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled: () => void
   onPreviewSign: () => void
   onLaboratoryItemChange: (value: string) => void
+  paperMeta?: ClinicalDocumentPaperMeta | undefined
   pillContainer?: HTMLElement | null | undefined
   prescriptionActions: PrescriptionPageActions
   referenceCatalogSearches: ReferenceCatalogSearches
@@ -590,6 +593,7 @@ export function CaseDetail({
                     defaultRevisionOpen={correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
+                    diagnosisCatalog={catalog.data?.diagnoses}
                     hideInlineActions
                     updates={clinicalDocumentUpdates}
                     elementId={encounterCompletionTargetElementIds['clinical-document']}
@@ -597,7 +601,9 @@ export function CaseDetail({
                     locale={locale}
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
+                    onOpenDiagnosis={() => setActiveSection('diagnosis')}
                     onRevertAmbientField={onRevertAmbientField}
+                    paperMeta={paperMeta}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

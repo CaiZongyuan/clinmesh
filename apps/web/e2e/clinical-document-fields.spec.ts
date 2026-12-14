@@ -98,8 +98,9 @@ test('restores independent histories across cases and protects unsaved allergy t
     const exam = page.getByLabel('体格检查', { exact: true })
     const examBox = (await exam.boundingBox())!
     const followUpBox = (await page.getByLabel('随访', { exact: true }).boundingBox())!
-    expect(chiefBox.width).toBeGreaterThan(hpiBox.width * 1.8)
-    expect(Math.abs(chiefBox.width - followUpBox.width)).toBeLessThanOrEqual(1)
+    // A4 公文结构化病历单中，主诉、现病史与随访均采用同宽行内填写岛；月经史与孕产史展开后同行双列对齐。
+    expect(Math.abs(chiefBox.width - hpiBox.width)).toBeLessThanOrEqual(2)
+    expect(Math.abs(chiefBox.width - followUpBox.width)).toBeLessThanOrEqual(2)
     expect(Math.abs(menstrualBox.y - obstetricBox.y)).toBeLessThanOrEqual(1)
     expect(allergyBox.y).toBeLessThan(menstrualBox.y)
     expect(menstrualBox.y).toBeLessThan(examBox.y)

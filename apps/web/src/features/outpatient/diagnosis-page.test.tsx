@@ -406,8 +406,8 @@ describe('diagnosis workspace', () => {
     expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
     await user.click(panel.getByRole('button', { name: /^确认选中诊断/ }))
     await waitFor(() => expect(confirmations).toEqual([expect.objectContaining({ input: expect.objectContaining({ selections: [
-      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第一条保存备注 · A待保存' }),
       expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'primary', verificationStatus: 'confirmed' as const, note: '第二条保存备注 · B待保存' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第一条保存备注 · A待保存' }),
     ] }) })]))
   })
 
@@ -424,8 +424,8 @@ describe('diagnosis workspace', () => {
     await user.click(screen.getByRole('button', { name: '保存全部修改' }))
     expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
     await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
-      { catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第一条保存备注 · 连带降为次诊断' },
       { catalogItemId: 'diagnosis-2', role: 'primary', verificationStatus: 'confirmed' as const },
+      { catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第一条保存备注 · 连带降为次诊断' },
     ]), { timeout: 2000 })
   })
 
@@ -453,9 +453,9 @@ describe('diagnosis workspace', () => {
     await user.click(screen.getByRole('button', { name: '保存全部修改' }))
     expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
     await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
+      { catalogItemId: 'diagnosis-3', role: 'primary', verificationStatus: 'confirmed' as const, note: '第三条保存备注' },
       { catalogItemId: 'diagnosis-1', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第一条保存备注' },
       { catalogItemId: 'diagnosis-2', role: 'secondary', verificationStatus: 'confirmed' as const, note: '第二条保存备注' },
-      { catalogItemId: 'diagnosis-3', role: 'primary', verificationStatus: 'confirmed' as const, note: '第三条保存备注' },
     ]), { timeout: 2000 })
   })
 
@@ -1255,5 +1255,64 @@ describe('诊断页签弹窗双语与右列布局', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add to diagnoses to confirm' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /Edit diagnosis Synthetic diagnosis 1/ })).toBeTruthy())
+  })
+
+  it('promotes a secondary diagnosis to #1 primary by clicking its secondary badge in both draft and confirmed views without an extra right-side button', async () => {
+    const user = userEvent.setup()
+    const draftState = savedState()
+    const { rerender } = render(<DiagnosisPage {...props({ state: draftState })} />)
+
+    const pendingPanel = screen.getByRole('region', { name: '待确认诊断' })
+    expect(within(pendingPanel).queryByText('设为主诊断')).toBeNull()
+    const initialGroups = within(pendingPanel).getAllByRole('group')
+    expect(initialGroups[0]?.getAttribute('aria-label')).toBe('合成诊断1')
+    expect(initialGroups[1]?.getAttribute('aria-label')).toBe('合成诊断2')
+
+    const promoteButton = within(pendingPanel).getByRole('button', { name: '设为主诊断 合成诊断2' })
+    expect(promoteButton.textContent).toBe('次诊断')
+    await user.click(promoteButton)
+
+    const reorderedGroups = within(pendingPanel).getAllByRole('group')
+    expect(reorderedGroups[0]?.getAttribute('aria-label')).toBe('合成诊断2')
+    expect(within(reorderedGroups[0]!).getByText('主诊断')).toBeTruthy()
+    expect(reorderedGroups[1]?.getAttribute('aria-label')).toBe('合成诊断1')
+    expect(within(reorderedGroups[1]!).getByRole('button', { name: '设为主诊断 合成诊断1' }).textContent).toBe('次诊断')
+
+    // Confirmed table: primary is always #1 and clicking secondary badge enters revision with it promoted to #1
+    const confirmed = confirmedOnlyState()
+    confirmed.confirmation!.entries = [
+      confirmed.confirmation!.entries[1]!,
+      confirmed.confirmation!.entries[0]!,
+    ]
+    rerender(<DiagnosisPage {...props({ caseId: 'synthetic-case-2', state: confirmed })} />)
+    const tableRegion = screen.getByRole('region', { name: '诊断列表' })
+    const rows = within(tableRegion).getAllByRole('row').slice(1)
+    expect(within(rows[0]!).getByRole('cell', { name: '合成诊断1' })).toBeTruthy()
+    expect(within(rows[0]!).getByText('主诊断')).toBeTruthy()
+    const tableSecondaryToggle = within(rows[1]!).getByRole('button', { name: '设为主诊断 合成诊断2' })
+    expect(tableSecondaryToggle.textContent).toBe('次诊断')
+    await user.click(tableSecondaryToggle)
+
+    const revisedPanel = screen.getByRole('region', { name: '待确认诊断' })
+    const revisedGroups = within(revisedPanel).getAllByRole('group')
+    expect(revisedGroups[0]?.getAttribute('aria-label')).toBe('合成诊断2')
+    expect(within(revisedGroups[0]!).getByText('主诊断')).toBeTruthy()
+  })
+
+  it('always places primary diagnosis first inside diagnosis revision history', async () => {
+    const user = userEvent.setup()
+    const confirmed = confirmedOnlyState()
+    confirmed.confirmation!.entries = [
+      confirmed.confirmation!.entries[1]!,
+      confirmed.confirmation!.entries[0]!,
+    ]
+    render(<DiagnosisPage {...props({ state: confirmed })} />)
+    await user.click(screen.getByRole('button', { name: '查看修改历史' }))
+    const dialog = screen.getByRole('dialog', { name: '诊断修改历史' })
+    const rows = within(dialog).getAllByRole('row').slice(1)
+    expect(within(rows[0]!).getByRole('cell', { name: '主诊断' })).toBeTruthy()
+    expect(within(rows[0]!).getByRole('cell', { name: '合成诊断1' })).toBeTruthy()
+    expect(within(rows[1]!).getByRole('cell', { name: '次诊断' })).toBeTruthy()
+    expect(within(rows[1]!).getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
   })
 })
