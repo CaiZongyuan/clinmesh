@@ -22,7 +22,11 @@ import {
   hisOperationCatalog,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
-import type { DiagnosisDraftEntry } from '@clinmesh/contracts/his'
+import {
+  clinicalDocumentContentSchema,
+  type ClinicalDocumentContent,
+  type DiagnosisDraftEntry,
+} from '@clinmesh/contracts/his'
 import {
   consultationCluesRecordBodySchema,
   diseasePackPreloadMutationResponseSchema,
@@ -101,6 +105,15 @@ const batchDiagnosisStateSchema = z.object({
   }).loose().nullable().optional(),
 }).loose()
 
+const batchSignedClinicalDocumentSchema = z.object({
+  compositionId: z.string().min(1).optional(),
+  compositionVersion: z.string().regex(/^\d+$/).optional(),
+  revisionNumber: z.number().int().positive().optional(),
+  content: z.record(z.string(), z.unknown()).optional(),
+}).loose()
+
+type BatchSignedClinicalDocument = z.infer<typeof batchSignedClinicalDocumentSchema>
+
 const batchCaseSnapshotSchema = z.object({
   encounter: z.object({
     id: z.string(),
@@ -113,7 +126,7 @@ const batchCaseSnapshotSchema = z.object({
       chiefComplaint: z.string().optional(),
       content: z.record(z.string(), z.unknown()).optional(),
     }).loose().nullable().optional(),
-    signed: z.array(z.unknown()).optional(),
+    signed: z.array(batchSignedClinicalDocumentSchema).optional(),
   }).loose().nullable().optional(),
   diagnosis: batchDiagnosisStateSchema.nullable().optional(),
   laboratoryRequests: z.object({ draftVersion: z.number().int().nonnegative().optional() }).loose().nullable().optional(),
@@ -139,6 +152,140 @@ const batchSignPreviewResponseSchema = z.object({
 
 type BatchDiagnosisState = z.infer<typeof batchDiagnosisStateSchema>
 type BatchCaseSnapshot = z.infer<typeof batchCaseSnapshotSchema>
+
+const OPTIONAL_CLINICAL_DOCUMENT_FIELDS = new Set<AmbientClinicalDocumentFieldKey>([
+  'allergyHistory',
+  'auxiliaryExamination',
+  'familyHistory',
+  'menstrualHistory',
+  'obstetricHistory',
+  'priorMedicalHistory',
+])
+
+function extractDraftFieldSource(
+  draft: NonNullable<NonNullable<BatchCaseSnapshot['clinicalDocument']>['draft']> | null | undefined,
+): Record<string, unknown> | undefined {
+  if (draft === null || draft === undefined) return undefined
+  return draft.content !== undefined ? draft.content : draft
+}
+
+function getLatestSignedClinicalDocument(
+  signed: readonly BatchSignedClinicalDocument[] | undefined,
+): BatchSignedClinicalDocument | undefined {
+  if (signed === undefined || signed.length === 0) return undefined
+  return [...signed].sort((left, right) => (left.revisionNumber ?? 0) - (right.revisionNumber ?? 0)).at(-1)
+}
+
+function hasPendingClinicalDocumentRevision(
+  clinicalDocument: BatchCaseSnapshot['clinicalDocument'],
+): boolean {
+  const latestSigned = getLatestSignedClinicalDocument(clinicalDocument?.signed)
+  const draftSource = extractDraftFieldSource(clinicalDocument?.draft)
+  if (latestSigned === undefined || latestSigned.content === undefined || draftSource === undefined) {
+    return false
+  }
+  return ambientClinicalDocumentFieldKeySchema.options.some((field) => {
+    const draftValue = typeof draftSource[field] === 'string' ? draftSource[field].trim() : ''
+    const signedValue = typeof latestSigned.content?.[field] === 'string' ? latestSigned.content[field].trim() : ''
+    return draftValue !== signedValue
+  })
+}
+
+function buildStructuredRevisionDocumentFromDraft(
+  draft: NonNullable<NonNullable<BatchCaseSnapshot['clinicalDocument']>['draft']> | null | undefined,
+): ClinicalDocumentContent {
+  const source = extractDraftFieldSource(draft) ?? {}
+  const candidate: Record<string, string> = {}
+  for (const field of ambientClinicalDocumentFieldKeySchema.options) {
+    const rawValue = typeof source[field] === 'string' ? source[field].trim() : ''
+    if (OPTIONAL_CLINICAL_DOCUMENT_FIELDS.has(field)) {
+      if (rawValue.length > 0) {
+        candidate[field] = rawValue
+      }
+    } else {
+      candidate[field] = rawValue
+    }
+  }
+  return clinicalDocumentContentSchema.parse(candidate)
+}
+
+interface NormalizedSuggestionOutcome {
+  readonly valid: Array<z.infer<typeof ambientSuggestedActionSchema>>
+  readonly dropped: Array<{
+    readonly index: number
+    readonly id?: string
+    readonly kind?: string
+    readonly reason: string
+  }>
+}
+
+function normalizeClinicalSuggestions(rawList: readonly unknown[]): NormalizedSuggestionOutcome {
+  const valid: Array<z.infer<typeof ambientSuggestedActionSchema>> = []
+  const dropped: NormalizedSuggestionOutcome['dropped'] = []
+
+  for (const [index, rawItem] of rawList.entries()) {
+    if (valid.length >= 6) break
+    if (rawItem === null || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      dropped.push({ index, reason: '条目必须为对象' })
+      continue
+    }
+    const rec = rawItem as Record<string, unknown>
+    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+    const kind = typeof rec.kind === 'string' ? rec.kind.trim() : ''
+    const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+
+    let projected: unknown = rawItem
+    if (kind === 'ask-patient') {
+      const reason = typeof rec.reason === 'string' ? rec.reason.trim() : ''
+      projected = {
+        id,
+        kind: 'ask-patient',
+        label,
+        question: typeof rec.question === 'string' ? rec.question.trim() : undefined,
+        ...(reason.length > 0 ? { reason } : {}),
+      }
+    } else if (kind === 'assistant-action') {
+      projected = {
+        id,
+        kind: 'assistant-action',
+        label,
+        prompt: typeof rec.prompt === 'string' ? rec.prompt.trim() : undefined,
+        ...(typeof rec.requiresConfirmationHint === 'boolean'
+          ? { requiresConfirmationHint: rec.requiresConfirmationHint }
+          : {}),
+      }
+    } else if (kind === 'inspect-record') {
+      const parsedField = ambientClinicalDocumentFieldKeySchema.safeParse(
+        typeof rec.field === 'string' ? rec.field.trim() : undefined,
+      )
+      projected = {
+        id,
+        kind: 'inspect-record',
+        label,
+        target: typeof rec.target === 'string' ? rec.target.trim() : undefined,
+        ...(parsedField.success ? { field: parsedField.data } : {}),
+      }
+    }
+
+    const parsed = ambientSuggestedActionSchema.safeParse(projected)
+    if (parsed.success) {
+      valid.push(parsed.data)
+    } else {
+      const reason = parsed.error.issues
+        .slice(0, 3)
+        .map(issue => `${issue.path.join('.') || 'item'}: ${issue.message}`)
+        .join('; ')
+      dropped.push({
+        index,
+        ...(id ? { id } : {}),
+        ...(kind ? { kind } : {}),
+        reason,
+      })
+    }
+  }
+
+  return { valid, dropped }
+}
 
 function batchDiagnosisDraftError(diagnosis: BatchDiagnosisState | null | undefined): string | undefined {
   const draftEntries = diagnosis?.draft?.entries ?? []
@@ -1053,8 +1200,70 @@ const LAB_SHORT_QUERY_EXPANSIONS: Record<string, string> = {
   凝血: '凝血酶原',
   血常规: '白细胞',
   甲功: '甲状腺',
+  甲功三项: '甲状腺',
+  甲功五项: '甲状腺',
+  甲状腺功能: '甲状腺',
+  促甲状腺: '甲状腺',
+  促甲状腺激素: '甲状腺',
   电解质: '钾',
+  血钾: '钾',
   尿常规: '尿液',
+  脑钠肽: '利钠肽',
+  二聚体: 'D-二聚体',
+  低密度: '低密度脂蛋白胆固醇',
+  TSH: '甲状腺',
+  FT3: '甲状腺',
+  FT4: '甲状腺',
+  T3: '甲状腺',
+  T4: '甲状腺',
+  HBA1C: '糖化血红蛋白',
+  A1C: '糖化血红蛋白',
+  BNP: '利钠肽',
+  'NT-PROBNP': '利钠肽',
+  NTPROBNP: '利钠肽',
+  'D-DIMER': 'D-二聚体',
+  DDIMER: 'D-二聚体',
+  'HS-CTNI': '肌钙蛋白',
+  HSCTNI: '肌钙蛋白',
+  CTNI: '肌钙蛋白',
+  CTNT: '肌钙蛋白',
+  CTN: '肌钙蛋白',
+  TROPONIN: '肌钙蛋白',
+  'CK-MB': '肌酸激酶',
+  CKMB: '肌酸激酶',
+  'LDL-C': '低密度脂蛋白胆固醇',
+  LDLC: '低密度脂蛋白胆固醇',
+  LDL: '低密度脂蛋白胆固醇',
+  'HDL-C': '高密度脂蛋白胆固醇',
+  HDLC: '高密度脂蛋白胆固醇',
+  HDL: '高密度脂蛋白胆固醇',
+  TC: '总胆固醇',
+  TG: '甘油三酯',
+  ALT: '转氨酶',
+  AST: '转氨酶',
+  CR: '肌酐',
+  SCR: '肌酐',
+  CREA: '肌酐',
+  EGFR: '肌酐',
+  CBC: '白细胞',
+  WBC: '白细胞',
+  GLU: '葡萄糖',
+  FBG: '葡萄糖',
+  FPG: '葡萄糖',
+  PT: '凝血酶原',
+  APTT: '凝血酶原',
+  INR: '凝血酶原',
+}
+
+function expandLabShortQuery(query: string): string {
+  const trimmed = query.trim()
+  const direct = LAB_SHORT_QUERY_EXPANSIONS[trimmed]
+  if (direct !== undefined) return direct
+  const upper = trimmed.toUpperCase()
+  const upperDirect = LAB_SHORT_QUERY_EXPANSIONS[upper]
+  if (upperDirect !== undefined) return upperDirect
+  const compact = upper.replaceAll(/[\s_-]+/g, '')
+  return LAB_SHORT_QUERY_EXPANSIONS[compact] ?? trimmed
 }
 
 function truncateText(text: string, maxLen = 72): string {
@@ -1098,6 +1307,7 @@ export interface HisToolsBundleOptions {
 
 export interface ExecuteHisOperationOptions {
   readonly idempotencyKey?: string
+  readonly internalSubCall?: boolean
 }
 
 export interface ProductionHisToolsBundle {
@@ -1207,13 +1417,16 @@ export function createProductionHisToolsBundle(
     if (auth === undefined) {
       throw new Error(formatAuthContextExpiredError())
     }
+    const isInternalSubCall = typeof execOptions === 'object' && execOptions?.internalSubCall === true
     const op = getHisOperation(operationId)
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
     try {
       assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
-      const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
+      const watchdogHint = isInternalSubCall
+        ? null
+        : options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
       throw new Error(watchdogHint ? `${errMsg}\n${watchdogHint}` : errMsg)
     }
     const { path, remaining } = encodePath(op.http.path, input)
@@ -1261,11 +1474,15 @@ export function createProductionHisToolsBundle(
     const rawText = await response.text()
     if (!response.ok) {
       const formatted = formatHttpError(response.status, rawText)
-      const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
+      const watchdogHint = isInternalSubCall
+        ? null
+        : options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
       throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
     }
     const parsedJson = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
-    options.devReflection?.recordToolOutcome(conversationId, operationId, true)
+    if (!isInternalSubCall) {
+      options.devReflection?.recordToolOutcome(conversationId, operationId, true)
+    }
     if (op.risk !== 'read') {
       await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)
     }
@@ -1285,7 +1502,12 @@ export function createProductionHisToolsBundle(
     let liveCase: Record<string, unknown> | null = null
     if (auth?.caseId && auth.roleCode === 'outpatient-doctor') {
       try {
-        const fetched = await executeHisOperation(conversationId, 'doctor.case.get', { caseId: auth.caseId })
+        const fetched = await executeHisOperation(
+          conversationId,
+          'doctor.case.get',
+          { caseId: auth.caseId },
+          { internalSubCall: true },
+        )
         if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
       } catch {
         // Non-blocking enrichment: fall back to argument fields below.
@@ -1641,7 +1863,8 @@ export function createProductionHisToolsBundle(
             return park
           }
 
-          // Woken from park: clear pending card and inspect clinician decision
+          // Woken from park: stop human-wait timer, clear pending card, and inspect clinician decision
+          options.devReflection?.recordApprovalResumed(api.conversationId)
           const checkpoint = api.checkpoint
           const approvalId = checkpoint?.approvalId ?? ''
           if (approvalId) {
@@ -1767,6 +1990,7 @@ export function createProductionHisToolsBundle(
         required: ['clues'],
         additionalProperties: false,
       },
+      structuredOutputSchema: { type: 'object' },
       callers: ['model', 'tools'],
       replay: 'unsafe',
       execute: async (raw, api) => {
@@ -1779,7 +2003,9 @@ export function createProductionHisToolsBundle(
           clues: z.array(consultationClueInputSchema).max(64),
         }).strict().safeParse(raw)
         if (!args.success) {
-          return { isError: true, output: [{ type: 'text', text: `INVALID_CONSULTATION_CLUES: ${args.error.issues[0]?.message ?? '线索格式无效'}` }] }
+          const msg = `INVALID_CONSULTATION_CLUES: ${args.error.issues[0]?.message ?? '线索格式无效'}`
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'record_consultation_clues', false, msg)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${msg}\n${hint}` : msg }] }
         }
         try {
           assertBoundPatientScope(options.scopeResolver, auth, undefined, args.data)
@@ -1794,12 +2020,17 @@ export function createProductionHisToolsBundle(
             if (args.data.clues.length === 0) {
               throw new Error('INVALID_CONSULTATION_CLUES: 零线索提交须提供实际处理到的 throughSequence。')
             }
-            const visible = ambientCaseProjectionSchema.parse(await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }))
+            const visible = ambientCaseProjectionSchema.parse(await executeHisOperation(
+              api.conversationId,
+              'doctor.case.get',
+              { caseId },
+              { internalSubCall: true },
+            ))
             const turnsById = new Map((visible.consultation?.turns ?? []).filter(turn => turn.kind === 'text').map(turn => [turn.id, turn.sequence]))
             const sourceSequences = args.data.clues.flatMap(clue => clue.sourceRefs.map(ref => {
               const sequence = turnsById.get(ref.turnId)
               if (sequence === undefined) {
-                throw new Error('CONSULTATION_CLUE_SOURCE_INVALID: 问诊线索必须引用本次就诊的已公开原话。')
+                throw new Error(`CONSULTATION_CLUE_SOURCE_INVALID: 问诊线索引用的 turnId=${ref.turnId} 不属于本次就诊已公开原话。`)
               }
               return sequence
             }))
@@ -1822,6 +2053,7 @@ export function createProductionHisToolsBundle(
                 callId: api.callId,
                 canonicalInputHash: canonicalIdempotencyInputHash({ caseId, ...input }),
               }),
+              internalSubCall: true,
             },
           ))
           const result = {
@@ -1832,9 +2064,12 @@ export function createProductionHisToolsBundle(
             additionalPreloadCount: Math.max(0, (response.data.preloads?.length ?? 0) - 3),
             reminder: '候选内容仅供追问、排查与指南核对，不代表确诊，不改变正式专病激活或治疗门禁。',
           }
+          options.devReflection?.recordToolOutcome(api.conversationId, 'record_consultation_clues', true)
           return { output: [{ type: 'text', text: JSON.stringify(result) }], structuredOutput: toJsonValue(result) }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'record_consultation_clues', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
@@ -1862,12 +2097,13 @@ export function createProductionHisToolsBundle(
         }
         try {
           const [caseDetail, scores, completion] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }),
+            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }, { internalSubCall: true }),
             encounterId
-              ? executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId })
+              ? executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }, { internalSubCall: true })
               : Promise.resolve(null),
           ])
+          options.devReflection?.recordToolOutcome(api.conversationId, 'macro_clinical_briefing', true)
           return {
             output: [{
               type: 'text',
@@ -1879,7 +2115,9 @@ export function createProductionHisToolsBundle(
             }],
           }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_clinical_briefing', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
@@ -1916,7 +2154,7 @@ export function createProductionHisToolsBundle(
             : []),
         ]
         const settled = await Promise.allSettled(
-          slices.map(slice => executeHisOperation(api.conversationId, slice.opId, { admissionId })),
+          slices.map(slice => executeHisOperation(api.conversationId, slice.opId, { admissionId }, { internalSubCall: true })),
         )
         const result: Record<string, unknown> = { admissionId }
         const errors: Record<string, string> = {}
@@ -1930,14 +2168,17 @@ export function createProductionHisToolsBundle(
           }
         }
         if (result.admission === undefined && result.clinical === undefined) {
+          const errText = `无法读取住院患者 ${admissionId} 的病历资料：${Object.values(errors)[0] ?? '权限或住院记录不可用'}`
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_inpatient_briefing', false, errText)
           return {
             isError: true,
-            output: [{ type: 'text', text: `无法读取住院患者 ${admissionId} 的病历资料：${Object.values(errors)[0] ?? '权限或住院记录不可用'}` }],
+            output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }],
           }
         }
         if (Object.keys(errors).length > 0) {
           result.partialErrors = errors
         }
+        options.devReflection?.recordToolOutcome(api.conversationId, 'macro_inpatient_briefing', true)
         return {
           output: [{ type: 'text', text: JSON.stringify(result) }],
         }
@@ -1967,13 +2208,14 @@ export function createProductionHisToolsBundle(
         }
         try {
           const [caseDetail, completion, quality, scores, guidelines, orderSets] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }),
-            executeHisOperation(api.conversationId, 'encounter.clinical-quality.read', { encounterId, gate: 'outpatient-completion' }),
-            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.guideline-topics.read', { caseId }),
-            executeHisOperation(api.conversationId, 'doctor.case.order-set-drafts.read', { caseId }),
+            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'encounter.clinical-quality.read', { encounterId, gate: 'outpatient-completion' }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'doctor.case.clinical-scores.read', { caseId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'doctor.case.guideline-topics.read', { caseId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'doctor.case.order-set-drafts.read', { caseId }, { internalSubCall: true }),
           ])
+          options.devReflection?.recordToolOutcome(api.conversationId, 'macro_safety_completion_audit', true)
           return {
             output: [{
               type: 'text',
@@ -1988,7 +2230,9 @@ export function createProductionHisToolsBundle(
             }],
           }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_safety_completion_audit', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
@@ -2016,10 +2260,11 @@ export function createProductionHisToolsBundle(
         }
         try {
           const [caseDetail, catalog, completion] = await Promise.all([
-            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
-            executeHisOperation(api.conversationId, 'catalog.clinical.read', {}),
-            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }),
+            executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'catalog.clinical.read', {}, { internalSubCall: true }),
+            executeHisOperation(api.conversationId, 'encounter.completion.preview', { encounterId }, { internalSubCall: true }),
           ])
+          options.devReflection?.recordToolOutcome(api.conversationId, 'macro_outpatient_write_preflight', true)
           return {
             output: [{
               type: 'text',
@@ -2031,7 +2276,9 @@ export function createProductionHisToolsBundle(
             }],
           }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_outpatient_write_preflight', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
@@ -2119,7 +2366,7 @@ export function createProductionHisToolsBundle(
           return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或提问内容 message。' }] }
         }
         try {
-          const rawCase = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as {
+          const rawCase = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }) as {
             encounter?: { id?: string; versionId?: string }
             taskId?: string
             taskVersion?: string
@@ -2157,9 +2404,10 @@ export function createProductionHisToolsBundle(
                   stepKey: 'retry-pending-reply',
                   canonicalInputHash: canonicalIdempotencyInputHash({ encounterId }),
                 }),
+                internalSubCall: true,
               },
             )
-            const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as typeof rawCase
+            const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }) as typeof rawCase
             const nextConsultVersion = refreshed.consultation?.version ?? consultationVersion
             const askRes = await executeHisOperation(
               api.conversationId,
@@ -2181,8 +2429,10 @@ export function createProductionHisToolsBundle(
                   stepKey: 'ask-after-retry',
                   canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
                 }),
+                internalSubCall: true,
               },
             ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
+            options.devReflection?.recordToolOutcome(api.conversationId, 'macro_consultation_ask', true)
             return {
               output: [{
                 type: 'text',
@@ -2216,9 +2466,11 @@ export function createProductionHisToolsBundle(
                 stepKey: 'ask',
                 canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
               }),
+              internalSubCall: true,
             },
           ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
 
+          options.devReflection?.recordToolOutcome(api.conversationId, 'macro_consultation_ask', true)
           return {
             output: [{
               type: 'text',
@@ -2231,13 +2483,15 @@ export function createProductionHisToolsBundle(
             }],
           }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_consultation_ask', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
     defineTool({
       name: 'macro_search_clinical_catalog',
-      description: '【临床目录批量检索宏】一次按多个关键词（支持 2 字简写如“血脂/肝功/肾功/血糖”）并行查询有效的检验/功能检查/影像/病理/诊断/药品目录 ID，返回极简结果永不截断。',
+      description: '【临床目录批量检索宏】一次按多个关键词（支持常见简写与缩写如“血脂/肝功/肾功/血糖/TSH/HbA1c/NT-proBNP/D-dimer”）并行查询有效的检验/功能检查/影像/病理/诊断/药品目录 ID，返回极简结果永不截断。',
       parameters: {
         type: 'object',
         properties: {
@@ -2272,13 +2526,14 @@ export function createProductionHisToolsBundle(
               : args.kind === 'imaging'
                 ? 'doctor.case.imaging-services.list'
                 : 'doctor.case.pathology-services.list'
-            const data = compactHisOperationOutput(opId, await executeHisOperation(api.conversationId, opId, { caseId })) as {
+            const data = compactHisOperationOutput(opId, await executeHisOperation(api.conversationId, opId, { caseId }, { internalSubCall: true })) as {
               items?: Array<{ available?: boolean; id?: string; code?: string; name?: string; department?: string }>
             }
             const allItems = data.items ?? []
             const filtered = queries.length === 0
               ? allItems
               : allItems.filter(it => queries.some(q => (it.name ?? '').toLowerCase().includes(q.toLowerCase()) || (it.code ?? '').toLowerCase().includes(q.toLowerCase())))
+            options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
             return { output: [{ type: 'text', text: JSON.stringify({ kind: args.kind, items: filtered.length > 0 ? filtered : allItems }) }] }
           }
 
@@ -2289,11 +2544,12 @@ export function createProductionHisToolsBundle(
                 caseId,
                 page: 1,
                 pageSize: 30,
-              })
+              }, { internalSubCall: true })
               const compacted = compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as {
                 total?: number
                 items?: unknown[]
               }
+              options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
               return {
                 output: [{
                   type: 'text',
@@ -2308,15 +2564,24 @@ export function createProductionHisToolsBundle(
             const results: Record<string, unknown> = {}
             let hadMiss = false
             await Promise.all(queries.map(async (kw) => {
-              const expanded = LAB_SHORT_QUERY_EXPANSIONS[kw] ?? kw
+              const expanded = expandLabShortQuery(kw)
               try {
                 const rawRes = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
                   caseId,
                   query: expanded,
                   page: 1,
                   pageSize: 8,
-                })
-                const items = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as { items?: unknown[] }).items ?? []
+                }, { internalSubCall: true })
+                let items = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as { items?: unknown[] }).items ?? []
+                if (items.length === 0 && expanded !== kw) {
+                  const rawFallback = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
+                    caseId,
+                    query: kw,
+                    page: 1,
+                    pageSize: 8,
+                  }, { internalSubCall: true })
+                  items = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawFallback) as { items?: unknown[] }).items ?? []
+                }
                 if (items.length === 0) hadMiss = true
                 results[kw] = items
               } catch (err) {
@@ -2331,7 +2596,7 @@ export function createProductionHisToolsBundle(
                   caseId,
                   page: 1,
                   pageSize: 30,
-                })
+                }, { internalSubCall: true })
                 const allCompacted = compactHisOperationOutput('doctor.case.laboratory-catalog.search', allRaw) as {
                   total?: number
                   items?: unknown[]
@@ -2352,6 +2617,7 @@ export function createProductionHisToolsBundle(
                 // Ignore catalog summary fallback failure.
               }
             }
+            options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
             return {
               output: [{
                 type: 'text',
@@ -2375,18 +2641,21 @@ export function createProductionHisToolsBundle(
                   query: effectiveQuery.trim(),
                   page: 1,
                   pageSize: 8,
-                })
+                }, { internalSubCall: true })
                 results[kw] = (compactHisOperationOutput(opId, rawRes) as { items?: unknown[] }).items ?? []
               } catch (err) {
                 results[kw] = { error: err instanceof Error ? err.message : String(err) }
               }
             }))
+            options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
             return { output: [{ type: 'text', text: JSON.stringify({ kind: args.kind, results }) }] }
           }
 
           return { isError: true, output: [{ type: 'text', text: `Unsupported catalog kind: ${args.kind}` }] }
         } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          const errText = error instanceof Error ? error.message : String(error)
+          const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', false, errText)
+          return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
         }
       },
     }),
@@ -2396,6 +2665,7 @@ export function createProductionHisToolsBundle(
         caseId?: string
         encounterId?: string
         signClinicalDocument?: boolean
+        clinicalDocumentRevisionReason?: string
         confirmDiagnosis?: boolean
         laboratoryRequests?: Array<{ catalogItemId: string; serviceName: string; indicationCode?: string }>
         examinationRequests?: Array<{ serviceId: string; serviceName: string; indication: string }>
@@ -2420,7 +2690,14 @@ export function createProductionHisToolsBundle(
           title: { type: 'string', description: '确认卡片标题（如“批量开立胸痛检验与心电图”）' },
           caseId: { type: 'string' },
           encounterId: { type: 'string' },
-          signClinicalDocument: { type: 'boolean', description: '正式签署当前已保存的结构化病历草稿（若已签署则自动跳过）' },
+          signClinicalDocument: {
+            type: 'boolean',
+            description: '正式签署当前已保存的结构化病历草稿（若首版已签且病历草稿有新修改，将自动发起正式修订重签；若已签且无新草稿则自动跳过）',
+          },
+          clinicalDocumentRevisionReason: {
+            type: 'string',
+            description: '可选，病历正式修订重签理由（仅当首版病历已签且草稿有新修改时使用，默认依据最新诊疗进展补充修订）',
+          },
           confirmDiagnosis: { type: 'boolean', description: '正式确认当前已保存的诊断草稿（支持检查回报后保存新诊断草稿并重确认；若已确认且无待确认新草稿则自动跳过）' },
           laboratoryRequests: {
             type: 'array',
@@ -2484,8 +2761,9 @@ export function createProductionHisToolsBundle(
 
       return defineTool<typeof batchParams, JsonValue, BatchCheckpoint>({
         name: 'batch_confirm_clinical_orders',
-        description: '【统一批量确认提交（1 张卡片一次确认）】将多项高危正式提交（签署病历、确认诊断、多项检验、功能检查、影像、病理、处方签发、完诊）合并为 1 张可读清单由医生一键确认后由后端自动刷新版本顺序执行，彻底避免逐项弹窗打扰医生。',
+        description: '【统一批量确认提交（1 张卡片一次确认）】将多项高危正式提交（签署或修订重签病历、确认诊断、多项检验、功能检查、影像、病理、处方签发、完诊）合并为 1 张可读清单由医生一键确认后由后端自动刷新版本顺序执行，彻底避免逐项弹窗打扰医生。',
         parameters: batchParams,
+        structuredOutputSchema: { type: 'object' },
         callers: ['model'],
         replay: 'unsafe',
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
@@ -2519,7 +2797,7 @@ export function createProductionHisToolsBundle(
             let liveCase: BatchCaseSnapshot | null = null
             try {
               liveCase = batchCaseSnapshotSchema.parse(
-                await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
+                await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }),
               )
             } catch {
               // continue only when no draft-backed or completion precheck is needed
@@ -2541,10 +2819,15 @@ export function createProductionHisToolsBundle(
               || input.issuePrescription === true
               || Boolean(input.confirmNoMedicationReason)
 
+            const preParkClinicalDocState = liveCase?.clinicalDocument ?? undefined
+            const preParkIsDocSigned = (preParkClinicalDocState?.signed?.length ?? 0) > 0
+            const preParkHasPendingDocRevision = preParkIsDocSigned
+              && hasPendingClinicalDocumentRevision(preParkClinicalDocState)
+
             if (liveCase !== null) {
               const hasConsultation = liveCase.consultation !== undefined && liveCase.consultation !== null
-              const clinicalDocState = liveCase.clinicalDocument ?? undefined
-              const isDocSigned = (clinicalDocState?.signed?.length ?? 0) > 0
+              const clinicalDocState = preParkClinicalDocState
+              const isDocSigned = preParkIsDocSigned
               const hasDocDraft = clinicalDocState?.draft !== undefined && clinicalDocState?.draft !== null
               const diagnosisState = liveCase.diagnosis ?? undefined
               const diagnosisEntries = diagnosisState?.confirmation?.entries ?? []
@@ -2562,10 +2845,8 @@ export function createProductionHisToolsBundle(
                   }],
                 }
               }
-              if (input.signClinicalDocument && !isDocSigned && hasDocDraft) {
-                const rawDraft = clinicalDocState?.draft ?? undefined
-                const draftFields: Record<string, unknown> | undefined =
-                  rawDraft?.content !== undefined ? rawDraft.content : rawDraft
+              if (input.signClinicalDocument && (!isDocSigned || preParkHasPendingDocRevision) && hasDocDraft) {
+                const draftFields = extractDraftFieldSource(clinicalDocState?.draft)
                 const requiredSignFields: ReadonlyArray<{ key: string; label: string }> = [
                   { key: 'chiefComplaint', label: '主诉(chiefComplaint)' },
                   { key: 'historyOfPresentIllness', label: '现病史(historyOfPresentIllness)' },
@@ -2656,13 +2937,27 @@ export function createProductionHisToolsBundle(
 
             if (input.signClinicalDocument) {
               const draftObj = liveCase?.clinicalDocument?.draft ?? undefined
-              const contentCc = typeof draftObj?.content?.chiefComplaint === 'string' ? draftObj.content.chiefComplaint : undefined
-              const cc = draftObj?.chiefComplaint ?? contentCc
-              details.push({
-                label: '正式签署门诊病历',
-                value: cc ? `主诉：${truncateText(cc, 48)}` : '按当前病历草稿电子签名',
-                badge: '病历',
-              })
+              const draftFields = extractDraftFieldSource(draftObj)
+              const cc = typeof draftFields?.chiefComplaint === 'string' ? draftFields.chiefComplaint : undefined
+              const assessment = typeof draftFields?.assessment === 'string' ? draftFields.assessment : undefined
+              if (preParkHasPendingDocRevision) {
+                const latestSigned = getLatestSignedClinicalDocument(preParkClinicalDocState?.signed)
+                const nextRev = (latestSigned?.revisionNumber ?? 1) + 1
+                const detailText = assessment
+                  ? `生成第 ${nextRev} 版修订病历 · 评估：${truncateText(assessment, 44)}`
+                  : `基于最新草稿生成第 ${nextRev} 版修订病历`
+                details.push({
+                  label: '正式修订重签门诊病历',
+                  value: detailText,
+                  badge: '病历修订',
+                })
+              } else {
+                details.push({
+                  label: '正式签署门诊病历',
+                  value: cc ? `主诉：${truncateText(cc, 48)}` : '按当前病历草稿电子签名',
+                  badge: '病历',
+                })
+              }
             }
             if (input.confirmDiagnosis) {
               const diagObj = liveCase?.diagnosis ?? undefined
@@ -2731,7 +3026,7 @@ export function createProductionHisToolsBundle(
 
             const reviewedVersions: NonNullable<BatchCheckpoint['reviewedVersions']> = {}
             if (liveCase !== null) {
-              if (input.signClinicalDocument && !(liveCase.clinicalDocument?.signed?.length)) {
+              if (input.signClinicalDocument && (!preParkIsDocSigned || preParkHasPendingDocRevision)) {
                 reviewedVersions.clinicalDocument = liveCase.clinicalDocument?.draft?.version ?? 0
               }
               if (input.confirmDiagnosis || input.issuePrescription || input.completeEncounter) {
@@ -2754,6 +3049,7 @@ export function createProductionHisToolsBundle(
             }
           }
 
+          options.devReflection?.recordApprovalResumed(api.conversationId)
           const approvalId = api.checkpoint?.approvalId ?? ''
           if (approvalId) {
             const approvalsSnap = await api.snapshot(ClinMeshPendingApprovalsDoc, api.conversationId, context)
@@ -2765,14 +3061,21 @@ export function createProductionHisToolsBundle(
             if (priorBatch !== undefined) {
               let parsedPrior: JsonValue | undefined
               try {
-                parsedPrior = toJsonValue(JSON.parse(priorBatch.text))
+                const candidate = JSON.parse(priorBatch.text) as unknown
+                if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+                  parsedPrior = toJsonValue(candidate)
+                }
               } catch {
                 parsedPrior = undefined
               }
               return {
                 isError: priorBatch.isError,
                 output: [{ type: 'text', text: priorBatch.text }],
-                ...(parsedPrior === undefined ? {} : { structuredOutput: parsedPrior }),
+                ...(parsedPrior !== undefined
+                  ? { structuredOutput: parsedPrior }
+                  : priorBatch.isError
+                    ? {}
+                    : { structuredOutput: { ok: true } }),
               }
             }
           }
@@ -2820,10 +3123,11 @@ export function createProductionHisToolsBundle(
               ...(approvalId ? { approvalId } : { callId: api.callId }),
               stepKey,
             }),
+            internalSubCall: true,
           })
 
           const readFresh = async (): Promise<BatchCaseSnapshot> => batchCaseSnapshotSchema.parse(
-            await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }),
+            await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }, { internalSubCall: true }),
           )
 
           const receipt: Array<{ step: string; ok: boolean; skipped?: boolean; detail?: string; error?: string }> = []
@@ -2832,9 +3136,10 @@ export function createProductionHisToolsBundle(
             try {
               const fresh = await readFresh()
               const alreadySigned = (fresh.clinicalDocument?.signed?.length ?? 0) > 0
+              const pendingRevision = alreadySigned && hasPendingClinicalDocumentRevision(fresh.clinicalDocument)
               if (
                 reviewedVersions?.clinicalDocument !== undefined
-                && !alreadySigned
+                && (!alreadySigned || pendingRevision)
                 && (fresh.clinicalDocument?.draft?.version ?? 0) !== reviewedVersions.clinicalDocument
               ) {
                 return { isError: true, output: [{ type: 'text', text: 'WORKFLOW_CONFLICT: 批量确认发起后，病历草稿已更新。请重新核对并发起审批。' }] }
@@ -2868,13 +3173,44 @@ export function createProductionHisToolsBundle(
             }
           }
 
-          // 1. Sign clinical document first (unlocks outpatient order gate!)
+          // 1. Sign or formally revise clinical document first (unlocks outpatient order gate!)
           if (input.signClinicalDocument) {
             try {
               const fresh = await readFresh()
               const alreadySigned = (fresh.clinicalDocument?.signed?.length ?? 0) > 0
-              if (alreadySigned) {
-                receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署，自动跳过' })
+              const pendingRevision = alreadySigned && hasPendingClinicalDocumentRevision(fresh.clinicalDocument)
+              if (alreadySigned && !pendingRevision) {
+                receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署且无待修订新草稿，自动跳过' })
+              } else if (alreadySigned && pendingRevision) {
+                if (
+                  reviewedVersions?.clinicalDocument !== undefined
+                  && (fresh.clinicalDocument?.draft?.version ?? 0) !== reviewedVersions.clinicalDocument
+                ) {
+                  throw new Error('WORKFLOW_CONFLICT: 病历草稿在执行批量确认时已更新，请重新核对并发起审批。')
+                }
+                const latestSigned = getLatestSignedClinicalDocument(fresh.clinicalDocument?.signed)
+                if (!latestSigned?.compositionId) {
+                  throw new Error('WORKFLOW_CONFLICT: 未找到最新已签门诊病历的 compositionId，无法发起正式修订。')
+                }
+                const revisionDocument = buildStructuredRevisionDocumentFromDraft(fresh.clinicalDocument?.draft)
+                const rawReason = input.clinicalDocumentRevisionReason?.trim() ?? ''
+                const reason = rawReason.length >= 2
+                  ? rawReason.slice(0, 500)
+                  : '依据最新问诊及检查检验结果补充修订门诊病历'
+                await executeHisOperation(
+                  api.conversationId,
+                  'clinical-document.revise',
+                  {
+                    compositionId: latestSigned.compositionId,
+                    compositionVersion: latestSigned.compositionVersion ?? '1',
+                    encounterId: fresh.encounter.id,
+                    encounterVersion: fresh.encounter.versionId,
+                    reason,
+                    document: revisionDocument,
+                  },
+                  stepIdempotency('clinical-document.revise', 'step-1-doc-revise'),
+                )
+                receipt.push({ step: '修订重签门诊病历', ok: true, detail: '已按最新病历草稿生成正式修订版电子签名' })
               } else {
                 if (
                   reviewedVersions?.clinicalDocument !== undefined
@@ -3186,6 +3522,13 @@ export function createProductionHisToolsBundle(
           }
           const serialized = JSON.stringify(payload)
           const isError = failedCount > 0
+          const firstFailureError = receipt.find(r => !r.ok)?.error
+          options.devReflection?.recordToolOutcome(
+            api.conversationId,
+            'batch_confirm_clinical_orders',
+            !isError,
+            firstFailureError,
+          )
 
           if (approvalId) {
             await api.commit(async (tx) => {
@@ -3258,7 +3601,7 @@ export function createProductionHisToolsBundle(
 
       return defineTool({
         name: 'macro_clinical_document_patch_draft',
-        description: '【门诊病历增量补丁宏】仅按新增/细化的病历字段增量更新当前门诊 12 字段病历草稿。自动读取最新版本与分诊基线、跳过医生手改字段、硬拦截体格检查臆测写入，并记录字段级问诊原话溯源。',
+        description: '【门诊病历增量补丁宏】仅按新增/细化的病历字段增量更新当前门诊 12 字段病历草稿。自动读取最新版本与分诊基线、跳过医生手改字段、硬拦截体格检查臆测写入，并记录字段级问诊原话溯源。注意：sourceTurnId、sourceTurnSequence、roundNumber、mode 均为顶层字段，切勿放进 patch 内部。',
         parameters: {
           type: 'object',
           properties: {
@@ -3266,7 +3609,7 @@ export function createProductionHisToolsBundle(
             encounterId: { type: 'string', description: '可选，默认使用当前绑定接诊' },
             patch: {
               type: 'object',
-              description: '仅传入本轮有新增或修订的病历字段键值对（如 historyOfPresentIllness、allergyHistory、familyHistory、priorMedicalHistory、assessment 等；严禁传 physicalExamination）',
+              description: '仅传入本轮有新增或修订的病历字段键值对（如 historyOfPresentIllness、allergyHistory、familyHistory、priorMedicalHistory、assessment 等；严禁传 physicalExamination，且不要把 sourceTurnId/sourceTurnSequence/roundNumber 放进 patch 内）',
               properties: patchFieldProperties,
               additionalProperties: false,
             },
@@ -3275,9 +3618,9 @@ export function createProductionHisToolsBundle(
               enum: ['merge', 'replace'],
               description: '默认 merge（在保留既有非占位正文的前提下增量补充），仅需整体重写单字段时传 replace',
             },
-            sourceTurnId: { type: 'string', description: '触发本次提取的患者问诊轮次 ID（用于病历字段溯源定位原话）' },
-            sourceTurnSequence: { type: 'number', description: '触发本次提取的问诊轮次序号' },
-            roundNumber: { type: 'number', description: '当前问诊轮次编号（从 1 开始）' },
+            sourceTurnId: { type: 'string', description: '顶层字段：触发本次提取的患者问诊轮次 ID（用于病历字段溯源定位原话）' },
+            sourceTurnSequence: { type: 'number', description: '顶层字段：触发本次提取的问诊轮次序号' },
+            roundNumber: { type: 'number', description: '顶层字段：当前问诊轮次编号（从 1 开始）' },
             humanEditedFields: {
               type: 'array',
               items: {
@@ -3290,16 +3633,40 @@ export function createProductionHisToolsBundle(
           required: ['patch'],
           additionalProperties: false,
         },
+        structuredOutputSchema: { type: 'object' },
         callers: ['model', 'tools'],
         replay: 'unsafe',
         execute: async (raw, api, context) => {
           const auth = options.getAuthContext(api.conversationId)
           if (auth === undefined) return authExpiredToolResult()
-          const parsedArgs = macroPatchArgsSchema.safeParse(raw)
+          let normalizedRaw: unknown = raw
+          if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+            const top = { ...(raw as Record<string, unknown>) }
+            if (top.patch !== null && typeof top.patch === 'object' && !Array.isArray(top.patch)) {
+              const patchCopy = { ...(top.patch as Record<string, unknown>) }
+              for (const metaKey of ['sourceTurnId', 'sourceTurnSequence', 'roundNumber', 'mode', 'humanEditedFields'] as const) {
+                if (metaKey in patchCopy) {
+                  if (top[metaKey] === undefined) {
+                    top[metaKey] = patchCopy[metaKey]
+                  }
+                  Reflect.deleteProperty(patchCopy, metaKey)
+                }
+              }
+              top.patch = patchCopy
+            }
+            normalizedRaw = top
+          }
+          const parsedArgs = macroPatchArgsSchema.safeParse(normalizedRaw)
           if (!parsedArgs.success) {
+            const issueText = parsedArgs.error.issues
+              .slice(0, 3)
+              .map(issue => `${issue.path.join('.') || 'args'}: ${issue.message}`)
+              .join('; ')
+            const msg = `INVALID_PATCH_ARGS: ${issueText || '参数格式无效'}`
+            const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_clinical_document_patch_draft', false, msg)
             return {
               isError: true,
-              output: [{ type: 'text', text: `INVALID_PATCH_ARGS: ${parsedArgs.error.issues[0]?.message ?? '参数格式无效'}` }],
+              output: [{ type: 'text', text: hint ? `${msg}\n${hint}` : msg }],
             }
           }
           const args = parsedArgs.data
@@ -3335,7 +3702,8 @@ export function createProductionHisToolsBundle(
               roundNumber: args.roundNumber ?? activeMeta?.roundNumber,
               humanEditedFields: [...mergedHumanEdited],
               allowAfterSign: activeMeta === null,
-              executeHisOperation,
+              executeHisOperation: (convId, opId, opArgs, opts) =>
+                executeHisOperation(convId, opId, opArgs, { ...opts, internalSubCall: true }),
               deriveIdempotencyKey: ({ encounterId: encId, expectedDraftVersion, document }) => deriveDeterministicIdempotencyKey({
                 operationId: 'encounter.clinical-document.draft.set',
                 conversationId: api.conversationId,
@@ -3360,20 +3728,29 @@ export function createProductionHisToolsBundle(
                 }, context)
               },
             })
+            const isError = !result.ok && result.code !== 'CLINICAL_DOCUMENT_ALREADY_SIGNED' && result.code !== 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED'
+            options.devReflection?.recordToolOutcome(
+              api.conversationId,
+              'macro_clinical_document_patch_draft',
+              !isError,
+              isError ? result.message : undefined,
+            )
             return {
-              isError: !result.ok && result.code !== 'CLINICAL_DOCUMENT_ALREADY_SIGNED' && result.code !== 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+              isError,
               output: [{ type: 'text', text: JSON.stringify(result) }],
               structuredOutput: toJsonValue(result),
             }
           } catch (error) {
-            return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+            const errText = error instanceof Error ? error.message : String(error)
+            const hint = options.devReflection?.recordToolOutcome(api.conversationId, 'macro_clinical_document_patch_draft', false, errText)
+            return { isError: true, output: [{ type: 'text', text: hint ? `${errText}\n${hint}` : errText }] }
           }
         },
       })
     })(),
     defineTool({
       name: 'emit_clinical_suggestions',
-      description: '【结构化临床推荐芯片】在右侧助手回复下方输出 1–6 条可点击的下一步临床推荐（ask-patient 推荐追问、assistant-action 推荐临床操作、inspect-record 定位病历或指南），不直接执行任何高危写入。',
+      description: '【结构化临床推荐芯片】在右侧助手回复下方输出 1–6 条可点击的下一步临床推荐（ask-patient 传 question/可选 reason；assistant-action 传 prompt/可选 requiresConfirmationHint；inspect-record 传 target/可选 field），不直接执行任何高危写入。',
       parameters: {
         type: 'object',
         properties: {
@@ -3386,12 +3763,16 @@ export function createProductionHisToolsBundle(
                 id: { type: 'string' },
                 kind: { type: 'string', enum: ['ask-patient', 'assistant-action', 'inspect-record'] },
                 label: { type: 'string' },
-                question: { type: 'string' },
-                reason: { type: 'string' },
-                prompt: { type: 'string' },
-                requiresConfirmationHint: { type: 'boolean' },
-                target: { type: 'string', enum: ['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines'] },
-                field: { type: 'string' },
+                question: { type: 'string', description: '仅用于 kind="ask-patient"：向患者发送的追问内容' },
+                reason: { type: 'string', description: '仅用于 kind="ask-patient"：可选追问原因说明' },
+                prompt: { type: 'string', description: '仅用于 kind="assistant-action"：医生点击后发给助手的执行指令' },
+                requiresConfirmationHint: { type: 'boolean', description: '仅用于 kind="assistant-action"：是否提示后续需医生确认' },
+                target: {
+                  type: 'string',
+                  enum: ['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines'],
+                  description: '仅用于 kind="inspect-record"：定位的临床面板',
+                },
+                field: { type: 'string', description: '仅用于 kind="inspect-record" 且 target="record"：可选 12 项病历字段键名' },
               },
               required: ['id', 'kind', 'label'],
             },
@@ -3400,23 +3781,42 @@ export function createProductionHisToolsBundle(
         required: ['suggestions'],
         additionalProperties: false,
       },
+      structuredOutputSchema: { type: 'object' },
       callers: ['model', 'tools'],
       replay: 'safe',
       execute: async (raw, api, context) => {
         const rawList = Array.isArray((raw as { suggestions?: unknown })?.suggestions)
           ? (raw as { suggestions: unknown[] }).suggestions
           : []
-        const valid = rawList
-          .map(item => ambientSuggestedActionSchema.safeParse(item))
-          .filter((res): res is { success: true; data: z.infer<typeof ambientSuggestedActionSchema> } => res.success)
-          .map(res => res.data)
-          .slice(0, 6)
+        const { valid, dropped } = normalizeClinicalSuggestions(rawList)
+        if (rawList.length > 0 && valid.length === 0) {
+          const payload = {
+            ok: false,
+            count: 0,
+            suggestions: [],
+            dropped,
+            message: '所有临床推荐条目均未通过字段校验（ask-patient 需 question，assistant-action 需 prompt，inspect-record 需 target），未更新推荐芯片。',
+          }
+          const serialized = JSON.stringify(payload)
+          options.devReflection?.recordToolOutcome(api.conversationId, 'emit_clinical_suggestions', false, serialized)
+          return {
+            isError: true,
+            output: [{ type: 'text', text: serialized }],
+            structuredOutput: toJsonValue(payload),
+          }
+        }
         await api.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshAmbientStateDoc, api.conversationId)
           doc.latestSuggestedActions = valid.map(toStoredAmbientSuggestedAction)
           doc.lastSyncedAt = new Date().toISOString()
         }, context)
-        const payload = { ok: true, count: valid.length, suggestions: valid }
+        const payload = {
+          ok: true,
+          count: valid.length,
+          suggestions: valid,
+          ...(dropped.length > 0 ? { dropped } : {}),
+        }
+        options.devReflection?.recordToolOutcome(api.conversationId, 'emit_clinical_suggestions', true)
         return {
           output: [{ type: 'text', text: JSON.stringify(payload) }],
           structuredOutput: toJsonValue(payload),

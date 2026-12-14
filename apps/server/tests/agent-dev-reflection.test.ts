@@ -809,4 +809,43 @@ describe('agent-dev-reflection clearConversation cleanup', () => {
     expect(await readFile(join(doubleForeignDir, 'dev-reflections.index.jsonl'), 'utf8')).toBe(foreignFallback)
     expect(await readFile(join(doubleForeignDir, 'clinmesh-dev-reflections.index.jsonl'), 'utf8')).toContain('refl-isolated-2')
   })
+
+  it('excludes human approval park wait time from turnDurationMs so long doctor confirmation does not trigger false slow-loop', () => {
+    const originalDateNow = Date.now
+    let fakeNow = Date.parse('2026-12-13T10:00:00.000Z')
+    Date.now = () => fakeNow
+    try {
+      const runtime = createDevReflectionRuntime({
+        enabled: true,
+        maxTurnDurationSec: 45,
+        minToolCallsForSlowTrigger: 2,
+        cooldownMinutes: 0,
+      })
+      const conversationId = 9819
+      runtime.startTurn(conversationId)
+
+      // 2 fast tool calls taking 3 seconds total
+      fakeNow += 1_500
+      runtime.recordToolOutcome(conversationId, 'macro_clinical_briefing', true)
+      fakeNow += 1_500
+      runtime.recordToolOutcome(conversationId, 'macro_search_clinical_catalog', true)
+
+      // Approval card parked while clinician thinks for 10 minutes!
+      runtime.recordApprovalParked(conversationId, 'batch.clinical-orders.confirm')
+      fakeNow += 600_000
+      runtime.recordApprovalResumed(conversationId)
+
+      // Post-approval execution takes 4 seconds
+      fakeNow += 4_000
+      runtime.recordToolOutcome(conversationId, 'batch_confirm_clinical_orders', true)
+
+      const telemetry = runtime.getTelemetry(conversationId)
+      expect(telemetry.turnToolCalls).toBe(3)
+      expect(telemetry.turnApprovals).toBe(1)
+      expect(telemetry.turnDurationMs).toBe(7_000)
+      expect(runtime.buildFallbackWatchdogReflection(conversationId)).toBeNull()
+    } finally {
+      Date.now = originalDateNow
+    }
+  })
 })

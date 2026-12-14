@@ -184,7 +184,7 @@ export type AmbientHisOperationExecutor = (
   conversationId: number,
   operationId: string,
   rawArgs: unknown,
-  opts?: { idempotencyKey?: string },
+  opts?: { idempotencyKey?: string; internalSubCall?: boolean },
 ) => Promise<unknown>
 
 export interface PatchClinicalDocumentAdapterInput {

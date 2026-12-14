@@ -24,8 +24,10 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   list_agent_capabilities: { zh: '核查当前岗位能力清单', en: 'List role capabilities' },
   dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' },
 
-  // Deterministic outpatient clinical macros & batch confirmation
+  // Deterministic outpatient & inpatient clinical macros & batch confirmation
   macro_clinical_briefing: { zh: '执行接诊全景核查宏', en: 'Run clinical briefing macro' },
+  macro_inpatient_briefing: { zh: '执行住院病例全景核查宏', en: 'Run inpatient briefing macro' },
+  record_consultation_clues: { zh: '记录问诊专病线索', en: 'Record consultation clues' },
   macro_consultation_ask: { zh: '向虚拟患者发起问诊', en: 'Ask virtual patient' },
   macro_search_clinical_catalog: { zh: '检索医院诊断/药品/检查目录', en: 'Search clinical catalogs' },
   macro_outpatient_write_preflight: { zh: '核验门诊开立前置条件', en: 'Run outpatient write preflight' },

@@ -34,17 +34,52 @@ export class OutpatientConsultationClueService {
     const turns = this.#context.consultations.listConsultationTurns(context, caseId)
     const availableThrough = turns.at(-1)?.sequence ?? 0
     if (input.throughSequence > availableThrough) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', '问诊线索超出已公开轮次范围', undefined, 'CONSULTATION_CLUE_SOURCE_INVALID')
+      throw new WorkflowError(
+        'WORKFLOW_CONFLICT',
+        `问诊线索 throughSequence=${input.throughSequence} 超出已公开轮次范围（当前最大 seq=${availableThrough}）`,
+        undefined,
+        'CONSULTATION_CLUE_SOURCE_INVALID',
+      )
     }
     const turnsById = new Map(turns.filter(turn => turn.kind === 'text').map(turn => [turn.turn_id, turn]))
+    const sortedAllowedConceptCodes = [...allowedConceptCodes].sort()
     const incoming = input.clues.map((clue) => {
       if (!allowedConceptCodes.has(clue.conceptCode)) {
-        throw new WorkflowError('WORKFLOW_CONFLICT', '问诊线索概念未由可用专病包声明', undefined, 'CONSULTATION_CLUE_CONCEPT_UNKNOWN')
+        const preview = sortedAllowedConceptCodes.length > 0
+          ? `（当前可用概念码：${sortedAllowedConceptCodes.slice(0, 20).join(', ')}${sortedAllowedConceptCodes.length > 20 ? ` 等共 ${sortedAllowedConceptCodes.length} 项` : ''}）`
+          : '（当前无可用专病包概念码）'
+        throw new WorkflowError(
+          'WORKFLOW_CONFLICT',
+          `问诊线索概念 ${clue.conceptCode} 未由可用专病包声明${preview}`,
+          undefined,
+          'CONSULTATION_CLUE_CONCEPT_UNKNOWN',
+        )
       }
       const refs = clue.sourceRefs.map((ref) => {
         const turn = turnsById.get(ref.turnId)
-        if (turn === undefined || turn.sequence > input.throughSequence || !turn.message_text.includes(ref.quote)) {
-          throw new WorkflowError('WORKFLOW_CONFLICT', '问诊线索必须引用本次就诊的已公开原话', undefined, 'CONSULTATION_CLUE_SOURCE_INVALID')
+        if (turn === undefined) {
+          throw new WorkflowError(
+            'WORKFLOW_CONFLICT',
+            `问诊线索引用的 turnId=${ref.turnId} 不属于本次就诊已公开文本轮次`,
+            undefined,
+            'CONSULTATION_CLUE_SOURCE_INVALID',
+          )
+        }
+        if (turn.sequence > input.throughSequence) {
+          throw new WorkflowError(
+            'WORKFLOW_CONFLICT',
+            `问诊线索引用的 turnId=${ref.turnId}（seq=${turn.sequence}）超出本轮 throughSequence=${input.throughSequence}`,
+            undefined,
+            'CONSULTATION_CLUE_SOURCE_INVALID',
+          )
+        }
+        if (!turn.message_text.includes(ref.quote)) {
+          throw new WorkflowError(
+            'WORKFLOW_CONFLICT',
+            `问诊线索在 turnId=${ref.turnId}（seq=${turn.sequence}）中未找到逐字匹配的原话片段「${ref.quote.slice(0, 40)}」，请直接逐字复制该轮原话`,
+            undefined,
+            'CONSULTATION_CLUE_SOURCE_INVALID',
+          )
         }
         return { quote: ref.quote, sequence: turn.sequence, speaker: turn.speaker, turnId: turn.turn_id }
       }).sort((left, right) => left.sequence - right.sequence || left.quote.localeCompare(right.quote))

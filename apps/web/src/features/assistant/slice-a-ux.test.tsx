@@ -81,6 +81,10 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(label.length).toBeGreaterThan(2)
 
     expect(formatToolDisplayName('show_widget', true)).toBe('生成对话内交互视图')
+    expect(formatToolDisplayName('macro_inpatient_briefing', true)).toBe('执行住院病例全景核查宏')
+    expect(formatToolDisplayName('macro_inpatient_briefing', false)).toBe('Run inpatient briefing macro')
+    expect(formatToolDisplayName('record_consultation_clues', true)).toBe('记录问诊专病线索')
+    expect(formatToolDisplayName('record_consultation_clues', false)).toBe('Record consultation clues')
     const bigHtml = `<div>${'x'.repeat(2_048)}</div>`
     const argsJson = JSON.stringify({ title: '近三次肌酐趋势', html: bigHtml })
     const summary = summarizeToolArguments('show_widget', argsJson, true)

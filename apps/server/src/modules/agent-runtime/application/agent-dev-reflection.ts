@@ -81,6 +81,8 @@ export {
 
 interface TurnFrictionState {
   startedAtMs: number
+  parkedStartedAtMs: number | null
+  accumulatedParkedMs: number
   toolCalls: number
   errors: number
   approvals: number
@@ -143,6 +145,7 @@ export interface DevReflectionRuntime {
     errorText?: string,
   ) => string | null
   recordApprovalParked: (conversationId: number, operationId: string) => void
+  recordApprovalResumed: (conversationId: number) => void
   getTelemetry: (conversationId: number) => AgentDevReflectionTelemetry
   buildFallbackWatchdogReflection: (conversationId: number) => StoredDevReflection | null
   clearConversation: (conversationId: number) => void
@@ -187,6 +190,8 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     if (st === undefined) {
       st = {
         startedAtMs: Date.now(),
+        parkedStartedAtMs: null,
+        accumulatedParkedMs: 0,
         toolCalls: 0,
         errors: 0,
         approvals: 0,
@@ -221,11 +226,14 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
         topCode = code
       }
     }
+    const nowMs = Date.now()
+    const activeParkedMs = st.parkedStartedAtMs === null ? 0 : Math.max(0, nowMs - st.parkedStartedAtMs)
+    const activeDurationMs = Math.max(0, nowMs - st.startedAtMs - st.accumulatedParkedMs - activeParkedMs)
     return redactTelemetry({
       turnToolCalls: st.toolCalls,
       turnErrors: st.errors,
       turnApprovals: st.approvals,
-      turnDurationMs: Math.max(0, Date.now() - st.startedAtMs),
+      turnDurationMs: activeDurationMs,
       topErrorCode: topCode,
     })
   }
@@ -234,6 +242,8 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     if (!currentSettings.enabled) return
     stateByConversation.set(conversationId, {
       startedAtMs: Date.now(),
+      parkedStartedAtMs: null,
+      accumulatedParkedMs: 0,
       toolCalls: 0,
       errors: 0,
       approvals: 0,
@@ -292,6 +302,17 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     const st = getOrCreateState(conversationId)
     st.approvals += 1
     st.affectedTools.add(redactSensitiveDevText(operationId).trim() || 'unknown_operation')
+    if (st.parkedStartedAtMs === null) {
+      st.parkedStartedAtMs = Date.now()
+    }
+  }
+
+  const recordApprovalResumed = (conversationId: number): void => {
+    if (!currentSettings.enabled) return
+    const st = stateByConversation.get(conversationId)
+    if (st === undefined || st.parkedStartedAtMs === null) return
+    st.accumulatedParkedMs += Math.max(0, Date.now() - st.parkedStartedAtMs)
+    st.parkedStartedAtMs = null
   }
 
   const buildFallbackWatchdogReflection = (conversationId: number): StoredDevReflection | null => {
@@ -524,6 +545,7 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
     startTurn,
     recordToolOutcome,
     recordApprovalParked,
+    recordApprovalResumed,
     getTelemetry,
     buildFallbackWatchdogReflection,
     clearConversation: (conversationId: number) => {

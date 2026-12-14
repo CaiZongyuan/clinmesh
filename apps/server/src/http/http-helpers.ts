@@ -38,6 +38,18 @@ export function apiErrorBody(
   }
 }
 
+export function formatZodInvalidInputMessage(
+  error: z.ZodError,
+  fallback = 'The request is invalid',
+): string {
+  const summaries = error.issues
+    .filter(issue => issue.path.length > 0)
+    .slice(0, 3)
+    .map(issue => `${issue.path.join('.')}: ${issue.message}`)
+  if (summaries.length === 0) return fallback
+  return `${fallback} (${summaries.join('; ')})`
+}
+
 export function invalidInputResponse(context: Context, message = 'The request is invalid') {
   return context.json(apiErrorBody(context, 'INVALID_INPUT', message), 400)
 }

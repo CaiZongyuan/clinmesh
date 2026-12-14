@@ -310,7 +310,7 @@ export class OutpatientWorkflowContext {
     }
     const catalog = this.catalog.findActiveDiagnosisById(context, entry.catalogItemId)
     if (catalog === undefined) {
-      throw new WorkflowError('CATALOG_CONFLICT', 'The diagnosis catalog item is unavailable')
+      throw new WorkflowError('CATALOG_CONFLICT', `The diagnosis catalog item is unavailable: ${entry.catalogItemId}`)
     }
     return {
       ...draftEntry,

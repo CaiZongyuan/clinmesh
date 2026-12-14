@@ -164,6 +164,31 @@ describe('就诊级问诊线索 HTTP 合同', () => {
       const rejected = await fixture.post(path, { clues: [clue], throughSequence: patient.sequence })
       expect(rejected.status, await rejected.clone().text()).toBe(409)
     }
+    const unknownConcept = await fixture.post(path, {
+      clues: [{ ...dizzinessClue(patient.id, '是。'), conceptCode: 'symptom:unknown_981' }],
+      throughSequence: patient.sequence,
+    })
+    expect(unknownConcept.status).toBe(409)
+    const unknownConceptJson = await unknownConcept.json() as { error: { reason: string; message: string } }
+    expect(unknownConceptJson.error.reason).toBe('CONSULTATION_CLUE_CONCEPT_UNKNOWN')
+    expect(unknownConceptJson.error.message).toContain('symptom:unknown_981')
+    expect(unknownConceptJson.error.message).toContain('symptom:dizziness')
+
+    const badTurn = await fixture.post(path, {
+      clues: [dizzinessClue('other-encounter-turn', '头晕')],
+      throughSequence: patient.sequence,
+    })
+    expect(badTurn.status).toBe(409)
+    expect((await badTurn.json()).error.message).toContain('other-encounter-turn')
+
+    const badQuote = await fixture.post(path, {
+      clues: [dizzinessClue(patient.id, '不存在的原话')],
+      throughSequence: patient.sequence,
+    })
+    expect(badQuote.status).toBe(409)
+    const badQuoteMsg = (await badQuote.json()).error.message as string
+    expect(badQuoteMsg).toContain(patient.id)
+    expect(badQuoteMsg).toContain('不存在的原话')
     const confirmed = await fixture.post(path, {
       clues: [{ ...dizzinessClue(patient.id, '是。'), sourceRefs: [{ turnId: doctor.id, quote: '是否还有头晕' }, { turnId: patient.id, quote: '是。' }] }],
       throughSequence: patient.sequence,
