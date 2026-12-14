@@ -627,4 +627,216 @@ describe('W4-24a care operations HTTP contract, launch routing, and invalidation
     expect(readBatchSpy.mock.calls.some(call => call[2].includes(deniedPatientId))).toBe(false)
     expect(readRefsSpy.mock.calls.some(call => call[1].some(ref => ref.id === deniedPatientId))).toBe(false)
   })
+
+  it('publishes access-filtered longitudinal SSE invalidation when patient readFollowup only emits CareOutreachAttempt effects', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-24a-outreach-sse-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const nowMs = Date.parse('2026-06-01T02:00:00.000Z')
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'w4-24a-outreach-auth-secret-at-least-32-chars',
+      cursorSecret: 'w4-24a-outreach-cursor-secret-at-least-32-chars',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: DEFAULT_DEMO_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(() => runtime.close())
+
+    const doctorCookie = await signIn(runtime.app, 'doctor@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const nurseCookie = await signIn(runtime.app, 'followup@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const registrarCookie = await signIn(runtime.app, 'registrar@demo.clinmesh.local', DEFAULT_DEMO_PASSWORD)
+    const doctorHeaders = {
+      'content-type': 'application/json',
+      cookie: doctorCookie,
+      origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
+    }
+    const nurseHeaders = {
+      'content-type': 'application/json',
+      cookie: nurseCookie,
+      origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-followup-nurse',
+    }
+    const doctorActor = (await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveSessionContext(new Headers(doctorHeaders))).actor
+    const patientId = randomUUID()
+    const birthDate = '1968-03-15'
+    runtime.fhir.forModule('identity').create(doctorActor, {
+      resourceType: 'Patient',
+      id: patientId,
+      active: true,
+      birthDate,
+      name: [{ text: '合成患者已读测试' }],
+    })
+    const source = { subjectKind: 'patient' as const, subjectId: patientId }
+    runtime.commands.runInTransaction(() => runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(doctorActor, {
+      ...source,
+      patientId,
+      organizationId: doctorActor.organizationId!,
+      practitionerRoleId: doctorActor.practitionerRoleId!,
+    }))
+    const pack = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
+    const postDoctor = (path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+    expect((await postDoctor(`/api/his/v1/patients/${patientId}/disease-pack-bindings/confirm`, {
+      input: { packId: pack.packId, responsibility: { kind: 'patient', id: patientId }, expectedRevision: 0, reason: '冠心病随访', evidence: [{ kind: 'clinician-assessment', note: '合成评估' }] },
+    })).status).toBe(200)
+    expect((await postDoctor(`/api/his/v1/patients/${patientId}/disease-pack-bindings/adopt`, {
+      input: { ...source, ...pack, expectedRevision: 0, reason: '冠心病随访' },
+    })).status).toBe(200)
+    const protocol = runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).getDeclaration(pack.packId, pack.packVersion)!.followUpProtocols[0]!
+    const edited = await postDoctor('/api/his/v1/clinical-changesets/actions/edit', {
+      input: {
+        ...source,
+        expectedRev: 0,
+        edits: [{
+          groupKind: 'longitudinal-action',
+          operations: [{
+            kind: 'set',
+            fieldPath: 'longitudinal.actions',
+            value: {
+              patientId,
+              actions: [{
+                ...pack,
+                kind: 'activate' as const,
+                bindingRevision: 1,
+                decisionId: 'followup.main',
+                protocol,
+                goals: ['规律服药'],
+                reason: '院后随访计划',
+                unitPool: true,
+              }],
+            },
+          }],
+        }],
+      },
+    })
+    expect(edited.status, await edited.clone().text()).toBe(200)
+    const editedBody = editClinicalChangesetResponseSchema.parse(await edited.json())
+    const groupId = editedBody.data.changeset.groups.find(g => g.status === 'draft')!.groupId
+    const preview = await postDoctor('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      input: { ...source, expectedRev: editedBody.data.changeset.rev, selectedGroupIds: [groupId] },
+    })
+    expect(preview.status, await preview.clone().text()).toBe(200)
+    const { payloadDigest, expectedVersions } = previewClinicalChangesetSignResponseSchema.parse(await preview.json())
+    expect((await postDoctor('/api/his/v1/clinical-changesets/actions/sign', {
+      input: {
+        ...source,
+        expectedRev: editedBody.data.changeset.rev,
+        selectedGroupIds: [groupId],
+        previewDigest: payloadDigest,
+        expectedVersions,
+      },
+    })).status).toBe(200)
+
+    const clockCtx = { workspaceId: doctorActor.workspaceId, epoch: doctorActor.epoch, scenarioRunId: doctorActor.scenarioRunId }
+    const startMs = Date.parse(runtime.commands.businessClock.now(clockCtx))
+    runtime.commands.businessClock.advanceTo(clockCtx, new Date(startMs + 8 * 86_400_000).toISOString())
+    await runtime.commands.businessClock.waitForDueWork(clockCtx)
+
+    const listRes = await runtime.app.request(`/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: nurseHeaders })
+    expect(listRes.status).toBe(200)
+    const item = workItemListOutput.parse(await listRes.json()).workItems[0]!
+
+    const postNurse = (path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...nurseHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+    const claimed = workItemMutationOutput.parse(await (await postNurse(`/api/his/v1/longitudinal/work-items/${item.workItemId}/claim`, {
+      input: { expectedRevision: item.revision },
+    })).json()).data.workItem
+    const issued = issueEntryResponseSchema.parse(await (await postNurse('/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: item.workItemId },
+    })).json())
+    const contactRes = await postNurse(`/api/his/v1/longitudinal/work-items/${item.workItemId}/record-contact`, {
+      input: {
+        expectedRevision: claimed.revision,
+        connected: true,
+        notified: true,
+        entryDelivered: true,
+        deliveryChannel: 'manual-phone',
+        deliveryBasis: '电话交付随访入口',
+        outcome: 'entry-delivered',
+      },
+    })
+    expect(contactRes.status, await contactRes.clone().text()).toBe(200)
+
+    // 患者兑换并同意后，先打开两个 SSE 订阅（随访护士有权限；挂号员无权限），再由患者 GET /api/patient-channel/followup 触发 readFollowup（仅发射 CareOutreachAttempt/... 效果）
+    const exchangeRes = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ entryToken: issued.entryToken, birthDate }),
+    })
+    expect(exchangeRes.status, await exchangeRes.clone().text()).toBe(200)
+    const patientCookie = exchangeRes.headers.get('set-cookie')!.split(';', 1)[0]!
+    const patientPageId = exchangeRes.headers.get('x-patient-page')!
+    const patientHeaders = { cookie: patientCookie, 'x-patient-page': patientPageId }
+    expect((await runtime.app.request('/api/patient-channel/followup/consent', {
+      method: 'POST',
+      headers: { ...patientHeaders, origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ agree: true }),
+    })).status).toBe(200)
+
+    const eventsAbort = new AbortController()
+    cleanups.push(async () => { eventsAbort.abort() })
+    const nurseEventsRes = await runtime.app.request('/api/his/v1/workspace/events', {
+      headers: nurseHeaders,
+      signal: eventsAbort.signal,
+    })
+    const registrarEventsRes = await runtime.app.request('/api/his/v1/workspace/events', {
+      headers: { cookie: registrarCookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar' },
+      signal: eventsAbort.signal,
+    })
+    const openReader = (res: Response) => {
+      const reader = res.body!.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      return {
+        reader,
+        async readFrame() {
+          while (!buffer.includes('\n')) {
+            const chunk = await reader.read()
+            if (chunk.done) throw new Error('workspace events stream ended unexpectedly')
+            buffer += decoder.decode(chunk.value, { stream: true })
+          }
+          const idx = buffer.indexOf('\n')
+          const line = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 1)
+          return workspaceEventFrameSchema.parse(JSON.parse(line))
+        },
+      }
+    }
+    const nurseStream = openReader(nurseEventsRes)
+    const registrarStream = openReader(registrarEventsRes)
+    expect((await nurseStream.readFrame()).type).toBe('ready')
+    expect((await registrarStream.readFrame()).type).toBe('ready')
+
+    const readRes = await runtime.app.request('/api/patient-channel/followup', { headers: patientHeaders })
+    expect(readRes.status, await readRes.clone().text()).toBe(200)
+
+    // 随访护士必须收到归属父工作项的 longitudinal 失效事件，不能落入 5 秒心跳
+    const nurseFrame = await nurseStream.readFrame()
+    expect(nurseFrame).toMatchObject({
+      type: 'invalidate',
+      event: { family: 'longitudinal', subjectId: item.workItemId },
+    })
+
+    // 无权限岗位（挂号员）被访问控制过滤，收到的是后续无关事件而非该工作项失效
+    const registrarFramePromise = registrarStream.readFrame()
+    runtime.commands.businessClock.advanceTo(clockCtx, new Date(startMs + 8 * 86_400_000 + 60_000).toISOString())
+    const registrarFrame = await registrarFramePromise
+    expect(registrarFrame).toMatchObject({
+      type: 'invalidate',
+      event: { family: 'clock' },
+    })
+
+    await nurseStream.reader.cancel()
+    await registrarStream.reader.cancel()
+  })
 })

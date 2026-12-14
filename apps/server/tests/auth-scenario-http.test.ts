@@ -364,6 +364,13 @@ describe('trusted session and Scenario HTTP contract', () => {
       practitionerId: 'practitioner-cashier',
       practitionerName: '合成收费员',
     }, {
+      code: 'followup-nurse',
+      id: 'practitioner-role-followup-nurse',
+      locationId: 'location-followup-nurse', locationName: '合成随访护士工作区',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-followup-nurse',
+      practitionerName: '合成随访护士',
+    }, {
       code: 'inpatient-doctor', id: 'practitioner-role-inpatient-doctor', locationId: 'ward-general', locationName: '住院病区',
       organizationId: 'organization-inpatient-medicine', practitionerId: 'practitioner-inpatient-doctor', practitionerName: '合成住院医生',
     }, {
@@ -904,9 +911,9 @@ describe('trusted session and Scenario HTTP contract', () => {
 
     for (const [resourceType, total] of [
       ['Organization', 2],
-      ['Location', 19],
-      ['Practitioner', 12],
-      ['PractitionerRole', 10],
+      ['Location', 20],
+      ['Practitioner', 13],
+      ['PractitionerRole', 11],
       ['Medication', 24],
     ] as const) {
       const response = await runtime.app.request(

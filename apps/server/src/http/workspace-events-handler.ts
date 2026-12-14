@@ -54,6 +54,9 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
       if (!id) continue
       if (kind === 'CareWorkItem') {
         workItemIds.add(id)
+      } else if (kind === 'CareOutreachAttempt') {
+        const workItemId = longitudinal?.findWorkItemIdByOutreachAttempt(scope, id)
+        if (workItemId) workItemIds.add(workItemId)
       } else if (kind === 'Consultation') {
         const subject = outpatient?.findCaseScopeByCaseId(scope, id)
         if (subject) cases.add(subject.caseId)

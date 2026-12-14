@@ -1142,6 +1142,21 @@ export class IdentityRepository {
     })
   }
 
+  listSupportedRoleCodes(): ReadonlySet<string> | undefined {
+    const row = this.#database.driver.prepare(
+      "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'practitioner_role_binding'",
+    ).get() as { readonly sql?: string | null } | undefined
+    const ddl = row?.sql
+    if (typeof ddl !== 'string') return undefined
+    const match = /\brole_code\s+IN\s*\(([^)]+)\)/i.exec(ddl)
+    if (!match?.[1]) return undefined
+    const codes = new Set<string>()
+    for (const literal of match[1].matchAll(/'([^']+)'/g)) {
+      if (literal[1]) codes.add(literal[1])
+    }
+    return codes.size > 0 ? codes : undefined
+  }
+
   upsertSeededRolesAndMemberships(input: {
     readonly accounts: ReadonlyArray<{
       readonly actorId: string
@@ -1158,10 +1173,11 @@ export class IdentityRepository {
   }): void {
     this.#inWriteTransaction(() => {
       const insertRoleBinding = this.#database.driver.prepare(`
-        INSERT OR IGNORE INTO practitioner_role_binding (
+        INSERT INTO practitioner_role_binding (
           workspace_id, practitioner_role_id, practitioner_id, role_code,
           organization_id, location_id, active
         ) VALUES (?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT (workspace_id, practitioner_role_id) DO NOTHING
       `)
       const insertMembership = this.#database.driver.prepare(`
         INSERT OR IGNORE INTO workspace_membership (

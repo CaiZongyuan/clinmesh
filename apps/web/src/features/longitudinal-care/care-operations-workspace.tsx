@@ -38,7 +38,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ApiClientError, apiGet, apiMutation, newIdempotencyKey } from '../../shell/api-client.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { patientEntryQr } from '../../shell/patient-entry-qr.ts'
@@ -288,6 +288,10 @@ export function CareOperationsWorkspace({
     () => workItems.find(item => item.workItemId === effectiveSelectedId) ?? null,
     [effectiveSelectedId, workItems],
   )
+  const selectedWorkItemIdRef = useRef<string | null>(selectedItem?.workItemId ?? null)
+  useLayoutEffect(() => {
+    selectedWorkItemIdRef.current = selectedItem?.workItemId ?? null
+  }, [selectedItem?.workItemId])
 
   const outreachQuery = useQuery({
     queryKey: selectedItem
@@ -322,7 +326,6 @@ export function CareOperationsWorkspace({
   const [resolveKey, setResolveKey] = useState(newIdempotencyKey)
 
   const invalidateQueue = useCallback(async () => {
-    setValidationError(null)
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: listKey }),
       queryClient.invalidateQueries({ queryKey: outreachPrefix }),
@@ -350,7 +353,8 @@ export function CareOperationsWorkspace({
         reissued: input.isReissue,
       } satisfies IssuedFollowupEntry
     },
-    onSuccess: (entry) => {
+    onSuccess: (entry, input) => {
+      if (selectedWorkItemIdRef.current !== input.item.workItemId) return
       setValidationError(null)
       setIssuedEntry(entry)
     },
@@ -364,9 +368,11 @@ export function CareOperationsWorkspace({
       { input: { expectedRevision: item.revision } },
       { method: 'POST', idempotencyKey: claimKey },
     ),
-    onSuccess: async () => {
-      setValidationError(null)
-      setClaimKey(newIdempotencyKey())
+    onSuccess: async (_data, item) => {
+      if (selectedWorkItemIdRef.current === item.workItemId) {
+        setValidationError(null)
+        setClaimKey(newIdempotencyKey())
+      }
       await invalidateQueue()
     },
   })
@@ -394,12 +400,14 @@ export function CareOperationsWorkspace({
         { method: 'POST', idempotencyKey: contactKey },
       )
     },
-    onSuccess: async () => {
-      setValidationError(null)
-      setDeliveryBasis('')
-      setPhoneSummary('')
-      setPhoneAlsoDelivered(false)
-      setContactKey(newIdempotencyKey())
+    onSuccess: async (_data, item) => {
+      if (selectedWorkItemIdRef.current === item.workItemId) {
+        setValidationError(null)
+        setDeliveryBasis('')
+        setPhoneSummary('')
+        setPhoneAlsoDelivered(false)
+        setContactKey(newIdempotencyKey())
+      }
       await invalidateQueue()
     },
   })
@@ -412,10 +420,12 @@ export function CareOperationsWorkspace({
       { input: { expectedRevision: item.revision, reason: escalateReason.trim() } },
       { method: 'POST', idempotencyKey: escalateKey },
     ),
-    onSuccess: async () => {
-      setValidationError(null)
-      setEscalateReason('')
-      setEscalateKey(newIdempotencyKey())
+    onSuccess: async (_data, item) => {
+      if (selectedWorkItemIdRef.current === item.workItemId) {
+        setValidationError(null)
+        setEscalateReason('')
+        setEscalateKey(newIdempotencyKey())
+      }
       await invalidateQueue()
     },
   })
@@ -435,10 +445,12 @@ export function CareOperationsWorkspace({
       },
       { method: 'POST', idempotencyKey: resolveKey },
     ),
-    onSuccess: async () => {
-      setValidationError(null)
-      setResolutionNote('')
-      setResolveKey(newIdempotencyKey())
+    onSuccess: async (_data, item) => {
+      if (selectedWorkItemIdRef.current === item.workItemId) {
+        setValidationError(null)
+        setResolutionNote('')
+        setResolveKey(newIdempotencyKey())
+      }
       await invalidateQueue()
     },
   })
@@ -483,11 +495,17 @@ export function CareOperationsWorkspace({
   }, [selectedItem?.workItemId, selectedItem?.revision, resetMutationStates])
 
   const refreshQueue = async () => {
+    setValidationError(null)
     resetMutationStates()
     await invalidateQueue()
   }
 
-  const activeError = issueEntryMutation.error ?? claimMutation.error ?? recordContactMutation.error ?? escalateMutation.error ?? resolveMutation.error
+  const currentWorkItemId = selectedItem?.workItemId ?? null
+  const activeError = (issueEntryMutation.variables?.item.workItemId === currentWorkItemId ? issueEntryMutation.error : null)
+    ?? (claimMutation.variables?.workItemId === currentWorkItemId ? claimMutation.error : null)
+    ?? (recordContactMutation.variables?.workItemId === currentWorkItemId ? recordContactMutation.error : null)
+    ?? (escalateMutation.variables?.workItemId === currentWorkItemId ? escalateMutation.error : null)
+    ?? (resolveMutation.variables?.workItemId === currentWorkItemId ? resolveMutation.error : null)
   const isConflictError = activeError instanceof ApiClientError && activeError.status === 409
 
   const bucketDefinitions: ReadonlyArray<{

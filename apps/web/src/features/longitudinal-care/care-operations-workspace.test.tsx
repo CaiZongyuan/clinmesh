@@ -961,4 +961,197 @@ describe('CareOperationsWorkspace', () => {
     expect(container.textContent).not.toMatch(/attempt-internal-uuid-2|session-secret-internal-uuid/)
     eventController?.close()
   })
+
+  it('scopes record-contact, escalate, resolve, and entry-issue success cleanup to the submitted work item so switching patients while pending preserves the new patient draft', async () => {
+    const user = userEvent.setup()
+    let items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-patient-a',
+        patientId: 'pat-a',
+        patientName: '合成张伟',
+        status: 'pending-contact',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-09T02:00:00.000Z',
+        revision: 1,
+      }),
+      makeWorkItem({
+        workItemId: 'wi-patient-b',
+        patientId: 'pat-b',
+        patientName: '合成李梅',
+        status: 'pending-contact',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-09T02:05:00.000Z',
+        revision: 1,
+      }),
+    ]
+
+    let listReads = 0
+    let resolveIssueA: ((response: Response) => void) | undefined
+    let resolveContactA: ((response: Response) => void) | undefined
+    let resolveEscalateA: ((response: Response) => void) | undefined
+    let resolveResolveA: ((response: Response) => void) | undefined
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      if (url.includes('/api/his/v1/workspace/events')) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"type":"ready","cursor":"1.tok"}\n'))
+          },
+        }))
+      }
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.includes('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.includes('wi-patient-b') ? 'wi-patient-b' : 'wi-patient-a'
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        listReads += 1
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/identity/patient-channel/entries') && method === 'POST') {
+        return await new Promise<Response>((resolve) => {
+          resolveIssueA = resolve
+        })
+      }
+      if (url.endsWith('/wi-patient-a/record-contact') && method === 'POST') {
+        return await new Promise<Response>((resolve) => {
+          resolveContactA = resolve
+        })
+      }
+      if (url.endsWith('/wi-patient-a/escalate') && method === 'POST') {
+        return await new Promise<Response>((resolve) => {
+          resolveEscalateA = resolve
+        })
+      }
+      if (url.endsWith('/wi-patient-a/resolve') && method === 'POST') {
+        return await new Promise<Response>((resolve) => {
+          resolveResolveA = resolve
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    const queue = screen.getByRole('region', { name: '随访队列' })
+    const detail = screen.getByRole('region', { name: '工作项详情与处置' })
+    await within(detail).findByText('张伟')
+
+    // 1. 患者 A 提交联系记录（请求挂起）-> 切到患者 B 开始填写交付依据与电话核实摘要 -> A 成功回调不得清空 B 表单，且仍触发列表刷新
+    await user.click(within(detail).getByRole('button', { name: '登记联系记录' }))
+    await waitFor(() => expect(resolveContactA).toBeDefined())
+
+    await user.click(within(queue).getByRole('button', { name: /李梅/ }))
+    await within(detail).findByText('李梅')
+    const outcomeSelect = within(detail).getByRole('combobox', { name: '联系结果' })
+    outcomeSelect.focus()
+    await user.keyboard('{Enter}')
+    await user.click(await screen.findByRole('option', { name: '电话核实' }))
+    await user.click(within(detail).getByRole('checkbox', { name: '同步标记随访入口已交付' }))
+    await user.type(within(detail).getByLabelText('交付依据'), '患者B交付依据')
+    await user.type(within(detail).getByLabelText('电话核实摘要'), '患者B电话核实摘要')
+
+    const readsBeforeContact = listReads
+    items = items.map(item => item.workItemId === 'wi-patient-a' ? { ...item, revision: 2 } : item)
+    await act(async () => {
+      resolveContactA!(new Response(JSON.stringify(makeCommandReceipt('audit-contact-a', items[0]!)), {
+        headers: { 'content-type': 'application/json' },
+        status: 200,
+      }))
+    })
+    await waitFor(() => expect(listReads).toBeGreaterThan(readsBeforeContact))
+    expect((within(detail).getByLabelText('交付依据') as HTMLInputElement).value).toBe('患者B交付依据')
+    expect((within(detail).getByLabelText('电话核实摘要') as HTMLTextAreaElement).value).toBe('患者B电话核实摘要')
+    expect(within(detail).getByRole('checkbox', { name: '同步标记随访入口已交付' }).getAttribute('aria-checked')).toBe('true')
+
+    // 2. 患者 A 提交升级（请求挂起）-> 切到患者 B 输入升级原因 -> A 升级成功不得清空 B 升级原因
+    await user.click(within(queue).getByRole('button', { name: /张伟/ }))
+    await within(detail).findByText('张伟')
+    await user.type(within(detail).getByLabelText('升级原因'), '患者A胸闷')
+    await user.click(within(detail).getByRole('button', { name: '升级给责任医生' }))
+    await waitFor(() => expect(resolveEscalateA).toBeDefined())
+
+    await user.click(within(queue).getByRole('button', { name: /李梅/ }))
+    await within(detail).findByText('李梅')
+    await user.type(within(detail).getByLabelText('升级原因'), '患者B待医生评估')
+
+    const readsBeforeEscalate = listReads
+    items = items.map(item => item.workItemId === 'wi-patient-a' ? { ...item, status: 'pending-escalation', revision: 3 } : item)
+    await act(async () => {
+      resolveEscalateA!(new Response(JSON.stringify(makeCommandReceipt('audit-escalate-a', items[0]!)), {
+        headers: { 'content-type': 'application/json' },
+        status: 200,
+      }))
+    })
+    await waitFor(() => expect(listReads).toBeGreaterThan(readsBeforeEscalate))
+    expect((within(detail).getByLabelText('升级原因') as HTMLInputElement).value).toBe('患者B待医生评估')
+
+    // 3. 患者 A 签发入口（请求挂起）-> 切到患者 B -> A 签发成功不得将 A 的一次性链接展示到 B
+    await user.click(within(queue).getByRole('button', { name: /张伟/ }))
+    await within(detail).findByText('张伟')
+    await user.click(within(detail).getByRole('button', { name: '签发患者随访入口' }))
+    await waitFor(() => expect(resolveIssueA).toBeDefined())
+
+    await user.click(within(queue).getByRole('button', { name: /李梅/ }))
+    await within(detail).findByText('李梅')
+    await act(async () => {
+      resolveIssueA!(new Response(JSON.stringify({
+        auditId: 'audit-issue-a',
+        data: {
+          sessionId: 'sess-a',
+          scopeKind: 'followup',
+          scopeId: 'wi-patient-a',
+          expiresAt: '2026-06-17T02:00:00.000Z',
+        },
+        effects: [],
+        entryPath: '/p/followup#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        entryToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        requestId: 'req-issue-a',
+        warnings: [],
+      }), {
+        headers: { 'content-type': 'application/json' },
+        status: 200,
+      }))
+    })
+    expect(within(detail).queryByLabelText('一次性随访链接')).toBeNull()
+
+    // 4. 患者 A 提交结案（请求挂起）-> 切到患者 B 输入结案说明 -> A 结案成功不得清空 B 结案说明
+    await user.click(within(queue).getByRole('button', { name: /张伟/ }))
+    await within(detail).findByText('张伟')
+    await user.type(within(detail).getByLabelText('结案说明'), '患者A已完成随访')
+    await user.click(within(detail).getByRole('button', { name: '处置结案' }))
+    await waitFor(() => expect(resolveResolveA).toBeDefined())
+
+    await user.click(within(queue).getByRole('button', { name: /李梅/ }))
+    await within(detail).findByText('李梅')
+    await user.type(within(detail).getByLabelText('结案说明'), '患者B结案草稿')
+
+    const readsBeforeResolve = listReads
+    items = items.map(item => item.workItemId === 'wi-patient-a' ? { ...item, status: 'resolved', revision: 4 } : item)
+    await act(async () => {
+      resolveResolveA!(new Response(JSON.stringify(makeCommandReceipt('audit-resolve-a', items[0]!)), {
+        headers: { 'content-type': 'application/json' },
+        status: 200,
+      }))
+    })
+    await waitFor(() => expect(listReads).toBeGreaterThan(readsBeforeResolve))
+    expect((within(detail).getByLabelText('结案说明') as HTMLTextAreaElement).value).toBe('患者B结案草稿')
+  }, 15_000)
 })
