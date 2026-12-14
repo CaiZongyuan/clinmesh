@@ -248,8 +248,8 @@ test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版�
   const draft = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
   const group = draft.groups.find(item => item.groupKind === 'prescription-sheet')!
   const review = async (tab: typeof page) => {
-    await tab.getByRole('button', { name: /^核对\d+ 项检验检查$/ }).click()
-    await expect(tab.getByRole('alertdialog').getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
+    await tab.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+    await expect(tab.getByRole('alertdialog', { name: '签署前核对' }).getByRole('button', { name: '签发处方（2 种药）', exact: true })).toBeDisabled()
     const preview = (await read())!.lastPreview!
     expect(preview.rev).toBe(draft.rev)
     expect(preview.groups[0]?.issues).toContainEqual(expect.objectContaining({ fieldPath: 'prescription.items[blocked]', severity: 'hard-block' }))
@@ -267,7 +267,7 @@ test('门诊刷新恢复处方过敏问题到对应行，另一窗口更新版�
     const encounter = runtime.fhir.read(scope, 'Encounter', detail.encounter.id)
     runtime.fhir.update(scope, encounter, encounter.meta!.versionId!)
     await other.goto(page.url())
-    await expect(other.getByRole('button', { name: /^核对\d+ 项检验检查$/ })).toBeEnabled()
+    await expect(other.getByRole('button', { name: '核对处方（2 种药）', exact: true })).toBeEnabled()
     await expect(other.getByRole('list', { name: '最近预演问题' })).toHaveCount(0)
     await page.bringToFront()
     await expect(restored).toHaveCount(0)

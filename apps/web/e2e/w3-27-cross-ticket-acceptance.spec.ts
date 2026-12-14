@@ -395,7 +395,8 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeVisible()
 
     // 签批（确认汇总提示仍有 2 条未处理草稿）
-    const { confirm } = await reviewInpatientChangeset(page, 1)
+    await page.getByRole('button', { name: '核对门诊病历', exact: true }).click()
+    const confirm = page.getByRole('alertdialog', { name: '签署前核对' }).getByRole('button', { name: '签署门诊病历', exact: true })
     await expect(page.getByText('另有 2 条未处理草稿', { exact: false })).toBeVisible()
     const signResponse = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/sign') && r.request().method() === 'POST')
     await confirm.click()

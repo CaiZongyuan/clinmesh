@@ -1,8 +1,9 @@
+import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, proposeClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
 import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../../server/src/modules/diagnostics/ports.ts'
-import { issueClinicalAssistGrant, reviewInpatientChangeset, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { issueClinicalAssistGrant, reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
@@ -196,7 +197,8 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await expect(page.getByRole('region', { name: '待签批处方清单', exact: true })).toBeVisible()
   await page.reload()
   await openWorkspaceTab(page, '处方')
-  await signInpatientChangeset(page, 1)
+  await expect(page.getByRole('button', { name: '核对处方（1 种药）', exact: true })).toBeEnabled()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(bell).toHaveCount(0)
   await openQueue(page)
   await expect(list).toHaveCount(0)
@@ -365,7 +367,8 @@ test('W3-30 部分采纳结转 → 药师退回 → 浏览器丢弃剩余建议 
   await returned.getByRole('button', { name: '修改后重签', exact: true }).click()
   await expect(returned.getByRole('alert')).toHaveCount(0)
   await expect(page.getByRole('region', { name: '待签批处方清单', exact: true })).toBeVisible()
-  await signInpatientChangeset(page, 1)
+  await expect(page.getByRole('button', { name: '核对处方（1 种药）', exact: true })).toBeEnabled()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.locator('[data-downstream-returns] summary')).toContainText('退回历史 (1)')
   const finalChangeset = await readCurrent()
   expect(finalChangeset.groups.find(group => group.groupId === rxGroup.groupId)).toMatchObject({

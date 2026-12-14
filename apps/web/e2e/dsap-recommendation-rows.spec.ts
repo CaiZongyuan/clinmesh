@@ -42,6 +42,7 @@ test('排雷清单：逐项进待签批检验项目并标来源与目的，已�
   const renalTitle = before.packs.packs.find(pack => pack.packId === renal.packId)!.titleZh
 
   await openWorkspaceTab(page, '检验检查')
+  await page.getByRole('tab', { name: '检验', exact: true }).click()
   const panel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const troponin = panel.getByRole('group', { name: byId('serial-hs-ctni').labelZh })
   const dDimer = panel.getByRole('group', { name: byId('d-dimer').labelZh })
