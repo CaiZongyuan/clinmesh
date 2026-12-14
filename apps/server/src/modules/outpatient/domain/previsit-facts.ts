@@ -15,7 +15,17 @@ export function intakeFacts(turns: Turn[]) {
   const facts = new Map<Item, Fact>()
   const covered = new Set<string>()
   const conflicts = new Set<Item>()
-  for (const [index, { item, answer }] of conversation(turns).entries()) {
+  const answers = conversation(turns)
+  // A change of subject may span clauses and omit the original symptom entirely.
+  // Preserve the source turns and their numbers, but do not reuse the disputed history.
+  const change = answers.findLastIndex(({ item, answer }, index) => item === 'correction'
+    && (!turns[index]?.target || turns[index]?.target === 'complaint') && relative.test(answer)
+    && (/不是(?:我|本人|患者)(?:本人)?(?:的)?(?:[，。；,;\s]|而是|是|$)/.test(answer)
+      || (/其实|说错|弄错|更正/.test(answer) && tightness.test(answer))))
+  if (change >= 0) conflicts.add('complaint')
+  const active = turns.filter(({ card }, index) => index >= change || card.item === 'allergy' || card.item === 'medication')
+  for (const [index, { item, answer }] of answers.entries()) {
+    if (index <= change) continue
     const turn = turns[index]!
     if (turn.target) {
       conflicts.delete(turn.target)
@@ -108,5 +118,5 @@ export function intakeFacts(turns: Turn[]) {
     plain: symptom.quote + (onset ? '大约有' + onset.quote + '了' : '') + (improvement ? '，' + improvement.quote : ''),
     covered, improvement,
   } : undefined)
-  return { presentation, exertional, conflicts, facts }
+  return { presentation, exertional, conflicts, facts, active }
 }

@@ -13,7 +13,8 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
+for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
+  : '管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const runtime = await createTestClinMeshRuntime({
     authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
@@ -60,7 +61,7 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
   const visit = receipt.data
   expect(receipt.effects
     .some(effect => effect.reference.startsWith('PatientPackBinding/'))).toBe(false)
-  const complaint = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
+  const complaint = changeSubject ? '上楼胸闷，三个月，休息后缓解' : '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
   const triage = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/record-triage',
     await signIn(runtime, 'triage@demo.clinmesh.local'), {
       expectedVersions: { [`Encounter/${visit.encounterId}`]: '1', [`Task/${visit.queueTaskId}`]: '1' },
@@ -83,13 +84,31 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
     if (view.status !== 'active') throw new Error('未进入答题')
     view = await reply({ action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value })
   }
-  const updated = await reply({ action: 'correct', revision: 4, target: 'onset', correction: '是两周' })
-  expect(updated).toMatchObject({ digest: expect.stringContaining('两周') })
+  const updated = await reply(changeSubject
+    ? { action: 'correct', revision: 4, correction: '不是我，是我爸' }
+    : { action: 'correct', revision: 4, target: 'onset', correction: '是两周' })
+  if (changeSubject) {
+    expect.soft(updated).toMatchObject({ digest: expect.not.stringMatching(/上楼|胸闷|三个月|休息/), phrases: [] })
+  } else expect(updated).toMatchObject({ digest: expect.stringContaining('两周') })
   expect(await reply({ action: 'submit', revision: 5, correction: '青霉素过敏' })).toMatchObject({ status: 'submitted' })
   const first = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/start-first-visit', doctor, {
     expectedVersions: { [`Encounter/${visit.encounterId}`]: '2', [`Task/${doctorTaskId}`]: '1' }, input: {},
   })
   expect(first.status).toBe(200)
+  if (changeSubject) {
+    const path = '/api/his/v1/doctor/cases/' + visit.outpatientCaseId
+    const { presentation } = await get(path, doctor)
+    expect.soft(presentation.chiefComplaint).toContain('待核对')
+    expect.soft(presentation.summary).not.toMatch(/胸闷|三个月|休息后缓解/)
+    expect.soft(presentation.summary).toContain('青霉素过敏')
+    const { sessions: [session] } = await get(path + '/previsit', doctor)
+    expect.soft(session.summary).not.toMatch(/上楼|胸闷|三个月|休息后缓解/)
+    expect(session.sources[0].quote).toBe(complaint)
+    expect(session.sources[3].quote).toBe('不是我，是我爸')
+    const prompts = clinicalPromptBundleSchema.parse(await get(path + '/clinical-prompts?timing=encounter-open', doctor))
+    expect(prompts.chestPainAssessment).toBeUndefined()
+    return
+  }
   const started = await first.json()
   expect(started.effects).toContainEqual(expect.objectContaining({ reference: expect.stringMatching(/^PatientPackBinding\//) }))
   for (const query of ['timing=encounter-open&includeDismissed=true', 'timing=report-arrived']) {

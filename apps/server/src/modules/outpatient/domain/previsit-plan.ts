@@ -64,7 +64,8 @@ function topic(part: string) {
   return 'other'
 }
 
-export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
+export function medicalSummary(sourceTurns: Turn[], respondent: 'self' | 'family') {
+  const { presentation, facts, conflicts: uncertain, active: turns } = intakeFacts(sourceTurns)
   const answers = conversation(turns)
   const source = respondent === 'family' ? '家属代述' : '患者自述'
   const edits = answers.filter(entry => entry.item === 'correction').map(entry => entry.answer)
@@ -75,7 +76,6 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   const parts = (replacement ?? original).split(/[，。；,;]+/).map(value => value.trim()).filter(Boolean)
   const first = parts.find(part => part.startsWith('主要是'))
     ?? parts.find(part => topic(part) === 'other') ?? parts[0] ?? ''
-  const { presentation, facts, conflicts: uncertain } = intakeFacts(turns)
   const fallbackChief = uncertain.has('complaint') ? '主诉待核对' : presentation?.chief ?? first.replace(/^主要是/, '')
   const clinical = presentation?.clinical ?? first
   const plain = presentation?.plain ?? first
