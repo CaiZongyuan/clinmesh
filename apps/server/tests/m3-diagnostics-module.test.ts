@@ -120,6 +120,7 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     prepareReportAcknowledgement: unsupported,
     isReportAcknowledged: unsupported,
     pendingServiceRequestIds: unsupported,
+    queueRequests: unsupported,
     openRequestStatuses: unsupported,
     registerOutpatientRequestContext: unsupported,
     firstUnacknowledgedRequestKind: unsupported,

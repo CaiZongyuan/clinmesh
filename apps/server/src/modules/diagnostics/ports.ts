@@ -550,6 +550,11 @@ export interface DiagnosticsPort {
     Promise<((transaction: CommandTransaction) => CommandEffect[]) | undefined>
   isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
   pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
+  queueRequests(context: ActorContext, caseIds: readonly string[]): {
+    caseId: string
+    requestId: string
+    status: ClinicalRequestStatus
+  }[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(

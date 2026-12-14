@@ -1,3 +1,4 @@
+import { insuranceSettlementSchema } from '@clinmesh/contracts/insurance'
 import { createHash } from 'node:crypto'
 import {
   outpatientInvestigationBillingSchema,
@@ -13,6 +14,7 @@ import type {
   CommandTransaction,
   FhirRepository,
   PaymentGatePolicy,
+  RepositoryContext,
 } from '../../../kernel/index.ts'
 import {
   laboratoryOutpatientPrice,
@@ -231,6 +233,27 @@ export class OutpatientInvestigationBilling {
       adjustedFen,
       remainingFen: Math.max(0, row.total_fen - adjustedFen - balance.paidFen - insuranceFen),
     }
+  }
+
+  unpaidInvestigationIds(context: RepositoryContext, requestIds: readonly string[]): ReadonlySet<string> {
+    const unpaid = new Set<string>()
+    if (!requestIds.length) return unpaid
+    const charges = this.#repository.listInvestigationAmounts(context, requestIds)
+    if (!charges.length) return unpaid
+    const balances = new Map(this.#repository.readOutpatientChargeBalances(context, charges.map(row => row.chargeItemId))
+      .map(row => [row.chargeItemId, row]))
+    const coverage = new Map<string, number>()
+    for (const json of this.#repository.listActiveInsuranceEventJsons(context, charges.map(row => row.caseId))) {
+      for (const item of insuranceSettlementSchema.parse(JSON.parse(json)).allocations) {
+        coverage.set(item.reference, (coverage.get(item.reference) ?? 0) + item.fundFen + item.accountFen)
+      }
+    }
+    for (const charge of charges) {
+      const balance = balances.get(charge.chargeItemId)!
+      const insuranceFen = coverage.get(`ChargeItem/${charge.chargeItemId}`) ?? 0
+      if (balance.unresolved > 0 || balance.paidFen + insuranceFen < charge.amountFen) unpaid.add(charge.requestId)
+    }
+    return unpaid
   }
 
   read(context: ActorContext, requestId: string) {

@@ -2,7 +2,7 @@ import type { DoctorQueueItem, DoctorQueueView } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import { CircleAlertIcon, StethoscopeIcon } from 'lucide-react'
@@ -62,7 +62,9 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
     </time>
   )
   const statusBadge = (
-    <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="outline">{doctorQueueStatusLabel(item.status, messages)}</Badge>
+    <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant={item.investigationProgress === 'reports-ready' ? 'warning' : 'outline'}>
+      {doctorQueueStatusLabel(item, messages)}
+    </Badge>
   )
   return (
     <li aria-label={label} className="list-none [&_[data-selected]_.truncate]:font-semibold">
@@ -137,7 +139,6 @@ export function DoctorQueueModule({
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><StethoscopeIcon aria-hidden="true" /></EmptyMedia>
                   <EmptyTitle>{queueView === 'active' ? messages.doctorActiveQueueEmpty : messages.noConsultationCases}</EmptyTitle>
-                  <EmptyDescription>{messages.noConsultationCasesDescription}</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (

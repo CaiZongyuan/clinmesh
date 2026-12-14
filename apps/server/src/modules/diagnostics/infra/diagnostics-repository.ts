@@ -277,6 +277,19 @@ export class DiagnosticsRepository {
     `).all(context.workspaceId, context.epoch, caseId)).map(row => row.id)
   }
 
+  queueRequests(context: RepoScope, caseIds: readonly string[]) {
+    if (caseIds.length === 0) return []
+    return z.array(z.object({
+      caseId: z.string().min(1),
+      requestId: z.string().min(1),
+      status: clinicalRequestStatusSchema,
+    })).parse(this.#database.driver.prepare(`
+      SELECT case_id AS caseId, request_id AS requestId, status FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND case_id IN (${caseIds.map(() => '?').join(',')})
+        AND status <> 'cancelled'
+    `).all(context.workspaceId, context.epoch, ...caseIds))
+  }
+
   listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
     const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
       this.#database.driver.prepare(`

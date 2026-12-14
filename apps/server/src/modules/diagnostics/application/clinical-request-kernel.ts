@@ -158,6 +158,10 @@ export class ClinicalRequestKernel {
     return this.#repository.findReportAcknowledgement(context, reportId, version) !== undefined
   }
 
+  queueRequests(context: ActorContext, caseIds: readonly string[]) {
+    return this.#repository.queueRequests(context, caseIds)
+  }
+
   pendingServiceRequestIds(context: ActorContext, caseId: string) {
     return this.#repository.pendingServiceRequestIds(context, caseId)
   }

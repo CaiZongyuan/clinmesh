@@ -132,7 +132,8 @@ export function useDoctorCaseModel({
   const visibleQueue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page, queueView),
     queryKey: ['doctor-queue', ...scope, queueView, page],
-    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item =>
+      item.status === 'awaiting-report' || item.investigationProgress !== undefined) === true
       ? 1_500
       : false,
   })
@@ -155,6 +156,9 @@ export function useDoctorCaseModel({
     }))
   }, [])
   const activeCaseId = selectedCaseId ?? visibleQueue.data?.items[0]?.caseId
+  useEffect(() => {
+    if (selectedCaseId === undefined && activeCaseId !== undefined) onSelectedCaseIdChange(activeCaseId)
+  }, [activeCaseId, selectedCaseId, onSelectedCaseIdChange])
   const activeCaseIdRef = useRef(activeCaseId)
   activeCaseIdRef.current = activeCaseId
   const [investigationSelection, setInvestigationSelection] = useState<InvestigationView>()
@@ -249,6 +253,33 @@ export function useDoctorCaseModel({
     // 完诊纠错由详情页选择目标分区，不能被切例初始化覆盖。
     if (correctionNavigation?.caseId !== activeCaseId || correctionNavigation?.handled !== false) setActiveCaseSection('record')
   }, [activeCaseId, session.actor.epoch, session.actor.workspaceId])
+  const [reviewCaseId, setReviewCaseId] = useState<string>()
+  const selectQueueCase = (caseId: string) => {
+    const item = visibleQueue.data?.items.find(row => row.caseId === caseId)
+    onSelectedCaseIdChange(caseId)
+    if (item?.investigationProgress === 'reports-ready' || item?.investigationProgress === 'partial-reports') {
+      setReviewCaseId(caseId)
+      void queryClient.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
+    } else setReviewCaseId(undefined)
+  }
+  useEffect(() => {
+    if (!reviewCaseId) return
+    if (reviewCaseId !== activeCaseId || detail.isError) {
+      setReviewCaseId(undefined)
+      return
+    }
+    if (detail.data?.caseId !== reviewCaseId || detail.isFetching) return
+    setReviewCaseId(undefined)
+    const requests = caseInvestigationRequests(detail.data)
+    for (const category of ['laboratory', 'examination', 'imaging', 'pathology'] as const) {
+      const request = requests[category].find(item => item.status === 'reported')
+      if (request) {
+        setActiveCaseSection('laboratory')
+        selectInvestigation(category, request.id)
+        break
+      }
+    }
+  }, [activeCaseId, detail.data, detail.isError, detail.isFetching, reviewCaseId, selectInvestigation, setActiveCaseSection])
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
     queryKey: ['clinical-catalog', ...scope],
@@ -1057,6 +1088,7 @@ export function useDoctorCaseModel({
     caseDetailRoot,
     queue,
     visibleQueue,
+    selectQueueCase,
     setLaboratoryItemId,
     setIndicationCode,
     workingClinicalDocuments,

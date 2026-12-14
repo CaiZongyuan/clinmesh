@@ -690,6 +690,10 @@ export class BillingService implements BillingPort {
     return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').hasPendingCancellationRefunds(context)
   }
 
+  unpaidInvestigationIds(context: RepositoryContext, requestIds: readonly string[]) {
+    return this.#require(this.#outpatientInvestigationBilling, 'outpatientInvestigationBilling').unpaidInvestigationIds(context, requestIds)
+  }
+
   listInsuredPatientIds(context: RepositoryContext, patientIds: readonly string[]): ReadonlySet<string> {
     return this.#require(this.#billingRepository, 'billingRepository').listInsuredPatientIds(context, patientIds)
   }

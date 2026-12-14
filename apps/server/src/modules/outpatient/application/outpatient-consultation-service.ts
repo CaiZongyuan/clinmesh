@@ -25,6 +25,7 @@ import {
   serviceCatalogSearchSchema,
   startVisitResponseSchema,
   type ClinicalCatalog,
+  type DoctorQueueItem,
   type DoctorQueueView,
 } from '@clinmesh/contracts/his'
 import {
@@ -387,6 +388,32 @@ export class OutpatientConsultationService {
 
   // ── Doctor Queue, Case Detail, Completed Cases & History ───────────────────
 
+  #queueProgress(context: ActorContext, caseIds: string[]) {
+    const progress = new Map<string, DoctorQueueItem['investigationProgress']>()
+    if (!this.#context.hasDiagnostics) return progress
+    const requests = this.#context.diagnostics.queueRequests(context, caseIds)
+    const unpaid = this.#context.hasBilling
+      ? this.#context.billing.unpaidInvestigationIds(context, requests.filter(item => item.status === 'issued').map(item => item.requestId))
+      : new Set<string>()
+    const byCase = new Map<string, typeof requests>()
+    for (const request of requests) {
+      const group = byCase.get(request.caseId)
+      if (group) group.push(request)
+      else byCase.set(request.caseId, [request])
+    }
+    for (const [caseId, items] of byCase) {
+      if (items.every(item => item.status === 'acknowledged')) continue
+      if (items.every(item => item.status === 'reported' || item.status === 'acknowledged')) {
+        progress.set(caseId, 'reports-ready')
+      } else if (items.some(item => item.status === 'reported' || item.status === 'acknowledged')) {
+        progress.set(caseId, 'partial-reports')
+      } else {
+        progress.set(caseId, items.some(item => unpaid.has(item.requestId)) ? 'awaiting-payment' : 'in-progress')
+      }
+    }
+    return progress
+  }
+
   doctorQueue(context: ActorContext, pageSize: number, page = 1, view?: DoctorQueueView) {
     this.#context.assertRole(context, ['outpatient-doctor'])
     const statuses: readonly string[] = view === undefined
@@ -405,6 +432,7 @@ export class OutpatientConsultationService {
       page,
       pageSize,
     })
+    const progress = this.#queueProgress(context, paged.map(row => row.case_id))
     const encounters = this.#context.fhir.readBatch(context, 'Encounter', paged.map(row => row.encounter_id))
     const patients = this.#context.fhir.readBatch(context, 'Patient', paged.map(row => row.patient_id))
     const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
@@ -426,6 +454,7 @@ export class OutpatientConsultationService {
           : readPatientPayerTypeExtension(patient)
         return [{
           arrivedAt: row.arrived_at,
+          investigationProgress: progress.get(row.case_id),
           caseId: row.case_id,
           ...(row.diagnostic_report_id === null ? {} : { diagnosticReportId: row.diagnostic_report_id }),
           encounterId: row.encounter_id,

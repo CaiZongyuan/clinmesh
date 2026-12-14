@@ -975,6 +975,15 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       status: 'cancelled',
       statusReason: { concept: { coding: [{ code: 'no-longer-needed' }] } },
     })
+
+    expect(await dispatchAfterQualityChecks(runtime)).toMatchObject({ kind: 'laboratory.report-request', status: 'completed' })
+    const progress = async () => {
+      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=active', { headers: { cookie: doctorCookie } })
+      return doctorQueueSchema.parse(await response.json()).items.find(item => item.caseId === started.caseId)?.investigationProgress
+    }
+    expect(await progress()).toBe('reports-ready')
+    await saveAndIssue('lab-crp', active.draftVersion)
+    expect(await progress()).toBe('partial-reports')
   })
 
   it('rejects laboratory cancellation from another role held by the responsible practitioner', async () => {
@@ -2596,6 +2605,13 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expect(issueResponse.status, await issueResponse.clone().text()).toBe(200)
     const issued = issueLaboratoryRequestResponseSchema.parse(await issueResponse.json()).data
 
+    const queueItem = async () => {
+      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=active', {
+        headers: { cookie: doctorCookie },
+      })
+      return doctorQueueSchema.parse(await response.json()).items.find(item => item.caseId === visit.outpatientCaseId)
+    }
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'awaiting-payment' })
     const payment = await payIndependentLaboratoryRequest(
       runtime,
       password,
@@ -2603,6 +2619,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       issued.request,
     )
     expect(payment.outcome).toBe('success')
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'in-progress' })
 
     for (const kind of [
       'laboratory.accept-request',
@@ -2621,6 +2638,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     const request = doctorCaseDetailSchema.parse(await detailResponse.json())
       .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
 
+    expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'reports-ready' })
     expect(request?.status, request?.generationError?.code).toBe('reported')
     expect(request?.generationError).toBeUndefined()
     expect(request?.report?.results).toEqual([expect.objectContaining({

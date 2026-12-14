@@ -493,7 +493,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               setPage(nextPage)
               onSelectedCaseIdChange(undefined)
             }}
-            onSelectCase={caseId => { onSelectedCaseIdChange(caseId); showDetail() }}
+            onSelectCase={caseId => { model.selectQueueCase(caseId); showDetail() }}
             queueData={visibleQueue.data}
             queueError={visibleQueue.error}
             queuePending={visibleQueue.isPending}

@@ -156,6 +156,10 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#requests.isReportAcknowledged(context, reportId, version)
   }
 
+  queueRequests(context: ActorContext, caseIds: readonly string[]) {
+    return this.#requests.queueRequests(context, caseIds)
+  }
+
   pendingServiceRequestIds(context: ActorContext, caseId: string) {
     return this.#requests.pendingServiceRequestIds(context, caseId)
   }
