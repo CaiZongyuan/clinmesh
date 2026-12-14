@@ -468,6 +468,18 @@ export function applyAgentDraftEntryToPayload(
       lockPaths: [rowCanonical],
     }
   }
+  // 核实状态属于原疾病，不能随着助手替换编码移交给另一诊断。
+  if (groupKind === 'diagnosis-set' && parsedPath.kind === 'list-row-field' && parsedPath.subField === 'catalogItemId') {
+    const row = readItemsArray(payload, parsedPath.listField).find(item => item.rowId === parsedPath.rowId)
+    if (row && row.catalogItemId !== entry.value) {
+      const statusPath = `${parsedPath.root}.${parsedPath.listField}[${parsedPath.rowId}].verificationStatus`
+      const changed = applyFieldSet(payload, parsedPath, entry.value)
+      return {
+        payload: applyFieldSet(changed, { ...parsedPath, subField: 'verificationStatus', canonicalPath: statusPath }, 'unconfirmed'),
+        lockPaths: [parsedPath.canonicalPath, statusPath],
+      }
+    }
+  }
   return {
     payload: applyFieldSet(payload, parsedPath, entry.value),
     lockPaths: [parsedPath.canonicalPath],

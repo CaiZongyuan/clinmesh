@@ -140,7 +140,7 @@ function FactRow({ fact, reason, locale }: { fact: ClinicalFact; reason: string 
   const source = fact.institutionScope === 'local' ? (zh ? '本院检验' : 'Local lab')
     : outsideReport ? (zh ? '外院报告' : 'External report') : (zh ? '外院检验' : 'External lab')
   const status = fact.clinicianVerification.verified ? (zh ? '已采信' : 'Accepted')
-    : fact.verificationStatus === 'provisional' ? (zh ? '未核实' : 'Unverified') : null
+    : fact.verificationStatus === 'provisional' ? (zh ? '待医生核对' : 'Unverified') : null
   return <div className="flex w-full flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
     {!outsideReport && fact.effectiveAt && <time dateTime={fact.effectiveAt}>{formatClinicalDateTime(fact.effectiveAt, locale)}</time>}
     <span className="font-medium text-foreground">{fact.value.rawText}</span>
