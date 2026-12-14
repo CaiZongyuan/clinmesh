@@ -31,7 +31,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
-import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
+import {
+  AGENT_PRESENCE_SCAN_DURATION_MS,
+  useAgentPresenceStore,
+  type AgentPresenceRect,
+} from '../../shell/agent-presence-store.ts'
 import {
   readCachedDoctorCaseDetail,
   resolveConsultationAmbientEnabled,
@@ -203,7 +207,7 @@ async function executeBrowserUiBridgeRequest(
       const entries = bridge.scopedSnapshot(selector).map(entry =>
         serializeSnapshotEntry(entry as unknown as Record<string, unknown>),
       )
-      presence.finishUiAction(900)
+      presence.finishUiAction(AGENT_PRESENCE_SCAN_DURATION_MS)
       return {
         ok: true,
         resultJson: JSON.stringify({

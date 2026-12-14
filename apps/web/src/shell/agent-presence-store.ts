@@ -26,6 +26,7 @@ export interface AgentPresenceState {
   headline: string
   sublabel: string | null
   scanning: boolean
+  scanSequence: number
   cursor: {
     visible: boolean
     x: number
@@ -70,6 +71,8 @@ export interface AgentPresenceState {
 }
 
 const PAUSED_STORAGE_KEY = 'clinmesh.agent-presence.effects-paused'
+/** Matches `.cm-presence-scan-beam`'s 1.6s CSS sweep plus a small buffer so the beam finishes exiting cleanly. */
+export const AGENT_PRESENCE_SCAN_DURATION_MS = 1_650
 
 function readInitialPaused(): boolean {
   if (typeof window === 'undefined') return false
@@ -92,9 +95,10 @@ function writePaused(paused: boolean): void {
 let settleTimer: number | null = null
 let clickTimer: number | null = null
 let scanTimer: number | null = null
+let lastSessionScanKey: string | null = null
 let eventSeq = 0
 
-function clearTimers(): void {
+function clearTransientActionTimers(): void {
   if (typeof window === 'undefined') return
   if (settleTimer !== null) {
     window.clearTimeout(settleTimer)
@@ -104,10 +108,28 @@ function clearTimers(): void {
     window.clearTimeout(clickTimer)
     clickTimer = null
   }
+}
+
+function clearScanTimer(): void {
+  if (typeof window === 'undefined') return
   if (scanTimer !== null) {
     window.clearTimeout(scanTimer)
     scanTimer = null
   }
+}
+
+function clearAllTimers(): void {
+  clearTransientActionTimers()
+  clearScanTimer()
+}
+
+function scheduleScanReset(set: (partial: Partial<AgentPresenceState>) => void): void {
+  if (typeof window === 'undefined') return
+  clearScanTimer()
+  scanTimer = window.setTimeout(() => {
+    scanTimer = null
+    set({ scanning: false })
+  }, AGENT_PRESENCE_SCAN_DURATION_MS)
 }
 
 export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
@@ -118,6 +140,7 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
   headline: '',
   sublabel: null,
   scanning: false,
+  scanSequence: 0,
   cursor: {
     visible: false,
     x: 0,
@@ -174,12 +197,16 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
     triggerClickRipple = false,
     scan = false,
   }) => {
-    clearTimers()
+    clearTransientActionTimers()
     get().pushTraceEvent({ category, label: headline, source: 'ui' })
 
+    const prev = get()
     const hasRect = targetRect !== null && targetRect.width > 0 && targetRect.height > 0
-    const nextCursorX = hasRect ? targetRect.left + targetRect.width * 0.5 : get().cursor.x
-    const nextCursorY = hasRect ? targetRect.top + targetRect.height * 0.5 : get().cursor.y
+    const nextCursorX = hasRect ? targetRect.left + targetRect.width * 0.5 : prev.cursor.x
+    const nextCursorY = hasRect ? targetRect.top + targetRect.height * 0.5 : prev.cursor.y
+    const startNewScan = scan && !prev.scanning
+    const nextScanning = scan || prev.scanning
+    const nextScanSequence = startNewScan ? prev.scanSequence + 1 : prev.scanSequence
 
     set({
       active: true,
@@ -187,7 +214,8 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
       phase: category,
       headline,
       sublabel,
-      scanning: scan,
+      scanning: nextScanning,
+      scanSequence: nextScanSequence,
       cursor: hasRect
         ? {
             visible: true,
@@ -197,7 +225,7 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
             clicking: triggerClickRipple,
             phase: category,
           }
-        : get().cursor,
+        : prev.cursor,
       highlight: hasRect
         ? {
             visible: true,
@@ -222,28 +250,28 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
       }, 520)
     }
 
-    if (typeof window !== 'undefined' && scan) {
-      scanTimer = window.setTimeout(() => {
-        scanTimer = null
-        set({ scanning: false })
-      }, 1_400)
+    if (startNewScan || (nextScanning && scanTimer === null)) {
+      scheduleScanReset(set)
     }
   },
 
   finishUiAction: (settleMs = 950) => {
     const closeTransientUi = () => {
-      set(state => {
-        const stillActive = state.sessionActive
-        return {
-          uiActionActive: false,
-          active: stillActive,
-          phase: stillActive ? state.phase : 'idle',
-          headline: stillActive ? state.headline : '',
-          sublabel: stillActive ? state.sublabel : null,
-          scanning: stillActive ? state.scanning : false,
-          cursor: { ...state.cursor, visible: false, clicking: false },
-          highlight: { ...state.highlight, visible: false },
-        }
+      const state = get()
+      const stillActive = state.sessionActive
+      if (!stillActive) {
+        clearScanTimer()
+        lastSessionScanKey = null
+      }
+      set({
+        uiActionActive: false,
+        active: stillActive,
+        phase: stillActive ? state.phase : 'idle',
+        headline: stillActive ? state.headline : '',
+        sublabel: stillActive ? state.sublabel : null,
+        scanning: stillActive ? state.scanning : false,
+        cursor: { ...state.cursor, visible: false, clicking: false },
+        highlight: { ...state.highlight, visible: false },
       })
     }
 
@@ -270,9 +298,10 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
   }) => {
     const prev = get()
     if (!active) {
+      lastSessionScanKey = null
       // Session finished: exit presence mode cleanly once any in-flight UI click ripple settles
       if (!prev.uiActionActive) {
-        clearTimers()
+        clearAllTimers()
         set({
           active: false,
           sessionActive: false,
@@ -297,6 +326,16 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
         prev.pushTraceEvent({ category: phase, label: headline, source: 'his' })
       }
     }
+    const sessionScanKey = scanning ? `${phase}:${sublabel ?? headline}` : null
+    let startNewScan = false
+    if (sessionScanKey === null) {
+      lastSessionScanKey = null
+    } else if (sessionScanKey !== lastSessionScanKey) {
+      lastSessionScanKey = sessionScanKey
+      startNewScan = !prev.scanning
+    }
+    const nextScanning = startNewScan || prev.scanning
+    const nextScanSequence = startNewScan ? prev.scanSequence + 1 : prev.scanSequence
     const hasRect = targetRect !== null && targetRect.width > 0 && targetRect.height > 0
     set(state => ({
       active: true,
@@ -304,7 +343,8 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
       phase,
       headline,
       sublabel,
-      scanning: scanning || state.scanning,
+      scanning: nextScanning,
+      scanSequence: nextScanSequence,
       onStopActiveRun: onStop,
       // Backend HIS events highlight the target clinical region cleanly without faking cursor clicks
       highlight: hasRect
@@ -319,10 +359,15 @@ export const useAgentPresenceStore = create<AgentPresenceState>((set, get) => ({
           : { ...state.highlight, visible: false },
       cursor: state.cursor,
     }))
+
+    if (startNewScan || (nextScanning && scanTimer === null)) {
+      scheduleScanReset(set)
+    }
   },
 
   clearPresence: () => {
-    clearTimers()
+    clearAllTimers()
+    lastSessionScanKey = null
     set({
       active: false,
       sessionActive: false,

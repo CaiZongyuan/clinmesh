@@ -67,14 +67,14 @@
     transform: translate3d(0, -100%, 0);
     opacity: 0;
   }
-  15% {
+  10% {
     opacity: 0.9;
   }
-  85% {
-    opacity: 0.75;
+  84% {
+    opacity: 0.85;
   }
   100% {
-    transform: translate3d(0, 100%, 0);
+    transform: translate3d(0, calc(10000% / var(--cm-scan-beam-height-pct, 36)), 0);
     opacity: 0;
   }
 }
@@ -89,10 +89,11 @@
 }
 
 .cm-presence-scan-beam {
+  --cm-scan-beam-height-pct: 36;
   position: absolute;
   inset-inline: 0;
   top: 0;
-  height: 36%;
+  height: calc(var(--cm-scan-beam-height-pct) * 1%);
   background: linear-gradient(
     to bottom,
     transparent,
@@ -101,11 +102,12 @@
     transparent
   );
   opacity: 0;
+  will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .cm-presence-scan[data-scanning="true"][data-paused="false"] .cm-presence-scan-beam {
-    animation: cm-presence-scan-sweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: cm-presence-scan-sweep 1.6s cubic-bezier(0.37, 0, 0.63, 1) forwards;
   }
 }
 

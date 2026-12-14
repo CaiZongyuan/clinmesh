@@ -31,6 +31,7 @@ export function AgentPresenceOverlay({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 
   const headline = useAgentPresenceStore(s => s.headline)
   const sublabel = useAgentPresenceStore(s => s.sublabel)
   const scanning = useAgentPresenceStore(s => s.scanning)
+  const scanSequence = useAgentPresenceStore(s => s.scanSequence)
   const cursor = useAgentPresenceStore(s => s.cursor)
   const highlight = useAgentPresenceStore(s => s.highlight)
   const recentEvents = useAgentPresenceStore(s => s.recentEvents)
@@ -67,7 +68,11 @@ export function AgentPresenceOverlay({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 
         data-scanning={active && scanning && showVisualFx ? 'true' : 'false'}
         data-testid="agent-presence-scan"
       >
-        <div className="cm-presence-scan-beam" />
+        <div
+          className="cm-presence-scan-beam"
+          data-testid="agent-presence-scan-beam"
+          key={scanSequence}
+        />
       </div>
 
       {/* 3. Element Highlighting / Action Overlay */}
