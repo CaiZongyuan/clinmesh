@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { commandResponseSchema, registrationCatalogSchema, scenarioStateSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
@@ -57,20 +60,52 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
   const visit = receipt.data
   expect(receipt.effects
     .some(effect => effect.reference.startsWith('PatientPackBinding/'))).toBe(false)
+  const complaint = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
   const triage = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/record-triage',
     await signIn(runtime, 'triage@demo.clinmesh.local'), {
       expectedVersions: { [`Encounter/${visit.encounterId}`]: '1', [`Task/${visit.queueTaskId}`]: '1' },
       input: { acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 80, systolicMmHg: 122 },
-        chiefComplaint: '复查血脂', oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7 },
+        chiefComplaint: complaint, oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7 },
     })
   expect(triage.status).toBe(200)
   const { doctorTaskId } = triageResponseSchema.parse(await triage.json()).data
+  const entry = issueEntryResponseSchema.parse(await (await post('/api/his/v1/identity/patient-channel/entries', registrar, {
+    input: { scopeKind: 'previsit', scopeId: visit.registrationId },
+  })).json())
+  const exchange = await post('/api/patient-channel/exchange', '', { entryToken: entry.entryToken })
+  const headers = { origin: 'http://localhost', 'content-type': 'application/json', 'x-patient-page': entry.data.sessionId,
+    cookie: exchange.headers.get('set-cookie')!.split(';')[0]! }
+  const reply = async (body: unknown) => intakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', {
+    method: 'POST', headers, body: JSON.stringify(body),
+  })).json())
+  let view = await reply({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  for (const value of [complaint, '现在没有不舒服', '5']) {
+    if (view.status !== 'active') throw new Error('未进入答题')
+    view = await reply({ action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value })
+  }
+  expect(await reply({ action: 'submit', revision: 4 })).toMatchObject({ status: 'submitted' })
   const first = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/start-first-visit', doctor, {
     expectedVersions: { [`Encounter/${visit.encounterId}`]: '2', [`Task/${doctorTaskId}`]: '1' }, input: {},
   })
   expect(first.status).toBe(200)
   const started = await first.json()
   expect(started.effects).toContainEqual(expect.objectContaining({ reference: expect.stringMatching(/^PatientPackBinding\//) }))
+  for (const query of ['timing=encounter-open&includeDismissed=true', 'timing=report-arrived']) {
+    const prompts = await runtime.app.request('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?' + query, { headers: { cookie: doctor } })
+    expect(prompts.status, query).toBe(200)
+    const bundle = clinicalPromptBundleSchema.parse(await prompts.json())
+    expect(bundle.cards.some(card => card.packId === 'coronary-cad' && card.source.citation)).toBe(false)
+    if (query === 'timing=report-arrived') {
+      const reviews = bundle.cards.filter(card => card.category === 'missing-fact')
+      expect(reviews.length).toBeGreaterThan(32)
+      const groupedIds = bundle.sideBySideGroups.flatMap(group => group.cardIds)
+      for (const card of reviews) expect(groupedIds).toContain(card.cardId)
+      for (const group of bundle.sideBySideGroups) {
+        const grouped = reviews.filter(card => card.sideBySideGroupKey === group.groupKey)
+        if (grouped.length) expect(new Set(grouped.map(card => card.basedOnFactVersions[0]!.factId)).size).toBe(1)
+      }
+    }
+  }
   const packs = diseasePackRuntimeBundleSchema.parse(await get('/api/his/v1/outpatient/cases/' + visit.outpatientCaseId + '/disease-packs', doctor))
   expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({
     bindingStatus: 'adopted', bindingSource: 'specialist-visit',

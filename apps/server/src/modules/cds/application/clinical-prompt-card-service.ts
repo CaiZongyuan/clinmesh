@@ -2190,7 +2190,17 @@ export class ClinicalPromptCardService {
       return true
     })
 
-    const finalizedGroups = attachRiskTagsAndSideBySide(filteredVisibility, new Map())
+    // 诊前一次可提交多条自述，各包会逐条生成核实卡。只并排比较同一事实的不同包。
+    const groupedCards = filteredVisibility.map(card => {
+      if (card.timing !== 'report-arrived' || card.category !== 'missing-fact' || card.basedOnFactVersions.length !== 1) return card
+      return { ...card, sideBySideGroupKey: `report-arrived:missing-fact:${canonicalJsonHash(card.basedOnFactVersions[0])}` }
+    })
+    const finalizedGroups = attachRiskTagsAndSideBySide(groupedCards, new Map())
+    // 合同对并排索引限量，超出时仍独立展示完整的卡片和来源。
+    const sideBySideGroups = finalizedGroups.sideBySideGroups
+      .filter(group => group.cardIds.length <= 32 && group.packIds.length <= 16)
+      .slice(0, 32)
+    const omittedKeys = new Set(finalizedGroups.sideBySideGroups.filter(group => !sideBySideGroups.includes(group)).map(group => group.groupKey))
     const persistedBlockCount = this.#promptCards.countPromptSafetyBlockAudits(
       context,
       subject.kind,
@@ -2200,13 +2210,15 @@ export class ClinicalPromptCardService {
 
     return clinicalPromptBundleSchema.parse({
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
-      cards: finalizedGroups.cards,
+      cards: finalizedGroups.cards.map(card => card.sideBySideGroupKey && omittedKeys.has(card.sideBySideGroupKey)
+        ? { ...card, sideBySideGroupKey: null }
+        : card),
       evaluatedAt: effectiveAsOf,
       historicalReplay,
       llmInvocationCount: 0,
       ...(pendingIndications.length === 0 ? {} : { pendingIndications }),
       ...(reevaluateDiffs === undefined ? {} : { reevaluateDiffs }),
-      sideBySideGroups: finalizedGroups.sideBySideGroups,
+      sideBySideGroups,
       subjectId: subject.id,
       subjectKind: subject.kind,
     })
