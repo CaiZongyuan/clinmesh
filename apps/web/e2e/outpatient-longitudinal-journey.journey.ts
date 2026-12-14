@@ -264,7 +264,7 @@ async function assertTokenNotPersisted(page: Page, token: string) {
 /**
  * 第 1 段：诊前预问诊
  * 挂号员在 `/registration` 挂号并签发 `previsit` 一次性入口 ->
- * 患者移动端上下文（360×740）完成本人填写预设卡与静态病史（含“记不清”记为 `unknown`）->
+ * 患者移动端上下文（360×740）完成本人填写通用预问诊（含“记不清”记为 `unknown`）->
  * 分诊护士登记生命体征入医生待诊队列。
  */
 export async function step1PrevisitIntake(
@@ -313,36 +313,12 @@ export async function step1PrevisitIntake(
     expect(await patientPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     verifyPatientEntry(server.patientRoot, (await scripts.settled()).map(script => new URL(script).pathname))
 
-    // 1) 主诉（文本）
-    await patientPage.locator('input[type=text]').fill('发热伴咳嗽两天')
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 2) 起病时间（点“记不清”落盘为 unknown）
-    await expect(patientPage.locator('input[type=datetime-local]')).toBeVisible()
+    await patientPage.getByLabel('回复').fill('发热伴咳嗽两天，以前住过院')
+    await patientPage.getByRole('button', { name: '发送', exact: true }).click()
     await patientPage.getByRole('button', { name: '记不清', exact: true }).click()
-    // 3) 持续时间（单选）
-    await patientPage.getByRole('button', { name: '几个小时', exact: true }).click()
-    // 4) 严重程度（数字）
-    await patientPage.locator('input[type=number]').fill('4')
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 5) 伴随症状（多选）
-    await patientPage.getByLabel('咳嗽', { exact: true }).check()
-    await patientPage.getByRole('button', { name: '下一题', exact: true }).click()
-    // 6) 静态病史整屏勾选（家族史勾“记不清”落盘 unknown，既往史勾“住过院”，其余勾“以上都没有”）
-    const fieldsets = patientPage.locator('fieldset')
-    const fieldsetCount = await fieldsets.count()
-    expect(fieldsetCount).toBeGreaterThanOrEqual(5)
-    for (let index = 0; index < fieldsetCount; index += 1) {
-      const group = fieldsets.nth(index)
-      const legend = (await group.locator('legend').innerText()).trim()
-      if (legend === '既往史') {
-        await group.getByLabel('住过院', { exact: true }).check()
-      } else if (legend === '家族史') {
-        await group.getByLabel('记不清', { exact: true }).check()
-      } else {
-        await group.getByLabel('以上都没有', { exact: true }).check()
-      }
-    }
-    await patientPage.getByRole('button', { name: '提交', exact: true }).click()
+    await expect(patientPage.getByText('记不清', { exact: true }).first()).toBeVisible()
+    await patientPage.getByRole('button', { name: '先结束', exact: true }).click()
+    await patientPage.getByRole('button', { name: '确认交给医生', exact: true }).click()
     await expect(patientPage.getByText('已收到', { exact: true })).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(0)
 
@@ -493,9 +469,8 @@ export async function step2ConsultationSignAndInFlightComplete(
     .facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-previsit-intake')
   expect(previsitFacts.length).toBeGreaterThan(0)
   expect(previsitFacts.every(fact => fact.eligibleForScoringAndRedLine === false)).toBe(true)
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'onset')?.presence).toBe('unknown')
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'family-similar')?.presence).toBe('unknown')
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'past-hospitalized')?.presence).toBe('present')
+  expect(previsitFacts.some(fact => fact.presence === 'unknown')).toBe(true)
+  expect(previsitFacts.find(fact => fact.itemCode.code === 'complaint')?.value.rawText).toContain('住过院')
 
   // 1) W3 单轨签署门诊病历
   await signInitialOutpatientRecordInWorkspace(doctorPage, {

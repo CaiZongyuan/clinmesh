@@ -38,7 +38,7 @@ export class IntakeRepository {
     return this.database.driver.prepare(`UPDATE previsit_intake_session SET turns_json=?, rounds=?, static_done=?, notified_roles_json=?,
       pending_card_json=?, status=?, unresolved_json=?, summary=?, flags_json=?, revision=revision+1, updated_at=?
       WHERE workspace_id=? AND epoch=? AND session_id=? AND revision=? AND status='active'`)
-      .run(JSON.stringify(data.turns), data.turns.length, Number(data.turns.at(-1)?.card.kind === 'history'), JSON.stringify(data.recipients),
+      .run(JSON.stringify(data.turns), data.turns.length, Number(data.turns.at(-1)?.card.kind === 'history' || data.turns.at(-1)?.card.id === 'correction'), JSON.stringify(data.recipients),
         data.pending ? JSON.stringify(data.pending) : null, data.pending ? 'active' : 'submitted', JSON.stringify(data.unresolved),
         data.summary, JSON.stringify(data.flags), data.now, session.workspaceId, session.epoch, session.sessionId, data.revision).changes
   }

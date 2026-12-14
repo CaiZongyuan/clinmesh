@@ -32,6 +32,7 @@ afterEach(() => {
 })
 
 it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回放原意图', async () => {
+  vi.stubGlobal('scrollTo', () => {})
   vi.stubGlobal('File', SyntheticFile)
   history.replaceState(null, '', '/p/previsit#synthetic')
   document.body.innerHTML = '<main></main>'
@@ -48,7 +49,7 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
     return Response.json(data)
   })
   await import('../src/main.tsx')
-  const click = (text: string) => Array.from(document.querySelectorAll('button')).find(button => button.textContent === text)!.click()
+  const click = (text: string) => Array.from(document.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)!.click()
   await act(async () => click('进入诊前上传'))
   await vi.waitFor(() => expect(!!picker()).toBe(true))
   const send = () => act(async () => {

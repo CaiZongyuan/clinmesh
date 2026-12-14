@@ -8,11 +8,13 @@ import {
   type IntakeView,
   type PatientDocuments,
 } from '@clinmesh/contracts/patient-channel'
-import { Previsit, previsitRequest } from './previsit.tsx'
+import { Previsit, previsitRequest, type ReplyDraft } from './previsit.tsx'
 import { Upload, type UploadDraft } from './upload.tsx'
 
 export function createPrevisitController(main: HTMLElement) {
   let draft: UploadDraft = {}
+  let camera = false
+  let reply: ReplyDraft = {}
   let entryToken = ''
   let page = ''
   let exchangeRequest: AbortController | undefined
@@ -63,7 +65,7 @@ export function createPrevisitController(main: HTMLElement) {
   function switchPrevisit(next: 'intake' | 'documents') {
     if (mode.value === next) return
     mode.value = next
-    document.title = next === 'documents' ? '诊前资料' : '诊前补充病史'
+    document.title = next === 'documents' ? '诊前资料' : '诊前对话'
     message.value = ''
     if (!page) return
     bindPage()
@@ -73,6 +75,7 @@ export function createPrevisitController(main: HTMLElement) {
     busy.value = false
     if (next === 'documents') {
       intake.value = undefined
+      window.scrollTo(0, 0)
       void refresh()
     } else {
       documents.value = undefined
@@ -95,9 +98,11 @@ export function createPrevisitController(main: HTMLElement) {
         draft = {}
         history.replaceState(null, '', location.pathname)
       }
+      if (data?.status !== 'active') reply = {}
+      else if (reply.revision !== data.revision) reply = { revision: data.revision, attachments: reply.attachments ?? 0 }
       intake.value = data
       message.value = data ? '' : '请联系医院重新获取链接。'
-      window.scrollTo(0, 0)
+      if (data?.status !== 'active') window.scrollTo(0, 0)
     } catch {
       if (controller !== request) return
       intake.value = undefined
@@ -126,6 +131,7 @@ export function createPrevisitController(main: HTMLElement) {
         if (controller === request) {
           page = ''
           draft = {}
+          reply = {}
           history.replaceState(null, '', location.pathname)
         }
         throw new Error()
@@ -134,6 +140,7 @@ export function createPrevisitController(main: HTMLElement) {
       const data = patientDocumentsSchema.parse(await response.json())
       if (controller !== request) return
       if (!data.verified && draft.target) draft = {}
+      reply.attachments = data.documents.length
       documents.value = data
       message.value = ''
       timer = window.setTimeout(refresh, 15_000)
@@ -190,15 +197,21 @@ export function createPrevisitController(main: HTMLElement) {
   }
 
   function PrevisitApp() {
+    const uploading = mode.value === 'documents'
     return <div class="intake">
-      <h1>{mode.value === 'documents' ? '诊前资料' : '诊前补充病史'}</h1>
-      {(page || (entryToken && !message.value)) && <button type="button" class="secondary"
-        onClick={() => switchPrevisit(mode.value === 'documents' ? 'intake' : 'documents')}>
-        {mode.value === 'documents' ? '返回诊前补充病史' : '进入诊前上传'}
-      </button>}
+      {!(intake.value?.status === 'active' && intake.value.history) && <header>
+        <h1>{uploading ? '诊前资料' : '诊前对话'}</h1>
+        {(page || (entryToken && !message.value)) && !(intake.value?.status === 'submitted' && intake.value.urgent) && <button type="button" disabled={!!intake.value && busy.value}
+          aria-label={uploading ? '返回诊前对话' : '进入诊前上传'} onClick={() => switchPrevisit(uploading ? 'intake' : 'documents')}>
+          {uploading ? '返回诊前对话' : '照片与报告'}
+        </button>}
+      </header>}
       {mode.value === 'documents'
-        ? (documents.value && <Upload key={`${page}:${documents.value.verified}`} page={page} data={documents.value} draft={draft} refresh={refresh} />)
-        : (intake.value && <Previsit view={intake.value} busy={busy.value} send={loadIntake} />)}
+        ? (documents.value && <Upload key={`${page}:${documents.value.verified}`} camera={camera} page={page} data={documents.value} draft={draft} refresh={refresh} />)
+        : (intake.value && <Previsit view={intake.value} reply={reply} upload={capture => {
+          camera = capture
+          switchPrevisit('documents')
+        }} busy={busy.value} send={loadIntake} />)}
       <p role="status">{message.value || (busy.value || (page && !documents.value && !intake.value) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
       {message.value && (page
         ? <button disabled={busy.value} onClick={() => void (mode.value === 'documents' ? refresh() : loadIntake())}>重新加载</button>
@@ -233,6 +246,7 @@ export function createPrevisitController(main: HTMLElement) {
 
   function mount(onMismatch: () => void) {
     draft = {}
+    reply = {}
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
@@ -246,7 +260,7 @@ export function createPrevisitController(main: HTMLElement) {
     const restored = entryToken ? undefined : restoredState()
     page = restored?.page ?? ''
     mode.value = restored?.mode === 'documents' ? 'documents' : 'intake'
-    document.title = mode.value === 'documents' ? '诊前资料' : '诊前补充病史'
+    document.title = mode.value === 'documents' ? '诊前资料' : '诊前对话'
     if (!page) history.replaceState(null, '', location.pathname)
     render(<PrevisitApp />, main)
     restore(onMismatch)
@@ -254,6 +268,7 @@ export function createPrevisitController(main: HTMLElement) {
 
   function unmount() {
     draft = {}
+    reply = {}
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined

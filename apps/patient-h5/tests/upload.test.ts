@@ -80,3 +80,17 @@ it('交替上传和切换补件目标后按文件与目标回放未确认意图'
   expect(await send(1, 'A')).not.toBe(first)
   expect(await send(0, 'A')).toBe(first)
 })
+
+it('手机拍照与原文件共用上传确认，切换补件不会带入上一张照片', () => {
+  mount()
+  const capture = document.querySelector<HTMLInputElement>('input[capture=environment]')!
+  act(() => {
+    Object.defineProperty(capture, 'files', { value: [new File(['synthetic'], 'camera.jpg', { type: 'image/jpeg' })] })
+    capture.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(document.querySelector('form')?.textContent).toContain('camera.jpg')
+  expect(picker().required).toBe(false)
+  act(() => document.querySelector<HTMLButtonElement>('article button')!.click())
+  expect(document.querySelector('form')?.textContent).not.toContain('camera.jpg')
+  expect(picker().required).toBe(true)
+})

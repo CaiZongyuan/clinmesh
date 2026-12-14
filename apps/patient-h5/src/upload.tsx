@@ -48,16 +48,18 @@ function uploadKey() {
   return Array.from(bytes, (byte, index) => ([4, 6, 8, 10].includes(index) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('')
 }
 
-export function Upload({ page, data, draft, refresh }: { page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
+export function Upload({ page, data, draft, refresh, camera }: { camera?: boolean; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [target, setTarget] = useState(draft.target)
+  const [photo, setPhoto] = useState<File>()
   const request = useRef<AbortController>()
   const picker = useRef<HTMLInputElement>(null)
   const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && item.status === 'pending')
   function changeTarget(next?: Target) {
     if (next && next.documentId === target?.documentId && next.version === target.version) return
     if (picker.current) picker.current.value = ''
+    setPhoto(undefined)
     draft.target = next
     setTarget(next)
     setNotice('')
@@ -126,12 +128,22 @@ export function Upload({ page, data, draft, refresh }: { page: string; data: Pat
     finally { setBusy(false) }
   }
   return <>
-    <form onSubmit={event => { event.preventDefault(); void submit(picker.current?.files?.[0]) }}>
-      <h2>{target ? '补交完整报告' : '上传外院资料'}</h2>
+    <form onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
+      <h2>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</h2>
       {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
       <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
-      <label>选择图片或 PDF<input ref={picker} required disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
-        onChange={() => setNotice('')} /></label>
+      <label>选择图片或 PDF<input ref={picker} required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
+        onChange={() => { setPhoto(undefined); setNotice('') }} /></label>
+      <label class="take-photo">拍照<input type="file" disabled={busy} accept="image/*" capture="environment"
+        onChange={event => {
+          const captured = event.currentTarget.files?.[0]
+          if (!captured) return
+          event.currentTarget.value = ''
+          if (picker.current) picker.current.value = ''
+          setPhoto(captured)
+          setNotice('')
+        }} /></label>
+      {photo && <small>已拍摄 · {photo.name}</small>}
       <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
       {target && <button type="button" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
       <p role="status">{notice}</p>

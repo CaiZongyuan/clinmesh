@@ -277,8 +277,13 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const cases = new OutpatientCaseRepository(database)
       const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       const facts = context.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
+      let modelExecution: KernelModelExecutionPort | undefined
       const intake = facts && new IntakeService(context.unitOfWork, cases, facts, context.ports.tryResolve(DUTY_ROSTER_PORT),
-        (scope, departmentId) => hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId))
+        (scope, departmentId) => hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId),
+        (scope, departmentId) => ({
+          department: hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, departmentId, 'department')?.name_zh ?? '门诊',
+          voiceAllowed: context.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? false,
+        }), () => modelExecution)
       if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
       patientChannel?.registerResolver('previsit', (target, issuer) => {
         const visit = cases.previsitRegistration(target)
@@ -294,7 +299,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       let inpatientPeer: OutpatientInpatientPeerPort | undefined
       let simulationPort: OutpatientSimulationPort | undefined
-      let modelExecution: KernelModelExecutionPort | undefined
 
       const catalogPort: OutpatientCatalogPort = {
         findActiveOutpatientItem(scope, itemId, kind) {

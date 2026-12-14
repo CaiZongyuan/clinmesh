@@ -1,3 +1,5 @@
+import { Conversation, type ReplyDraft } from './conversation.tsx'
+export type { ReplyDraft }
 import { useState } from 'preact/hooks'
 import { intakeInputSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
 
@@ -48,11 +50,20 @@ function Question({ card, revision, send, busy }: { card: Card; revision: number
   </form>
 }
 
-export function Previsit({ view, send, busy }: { view: IntakeView; send: Send; busy: boolean }) {
-  if (view.status === 'submitted') return <article>{view.urgent && <p role="alert">请尽快线下就医，不要等待线上回复。</p>}<h2>已收到</h2></article>
-  if (view.status === 'identity') return <article><h2>谁来填写这次就诊信息？</h2>
-    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'self' })}>本人填写</button>
-    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family' })}>家属代填</button>
+export function Previsit({ view, send, busy, reply, upload }: {
+  view: IntakeView; send: Send; busy: boolean; reply: ReplyDraft; upload: (camera: boolean) => void
+}) {
+  if (view.status === 'submitted') return <article class={view.urgent ? 'alert-red' : ''}>
+    {view.urgent ? <p role="alert">请立即联系现场医护人员。不要继续等待线上回复或普通叫号。如果不在医院，请立即寻求急诊帮助，必要时拨打 120。</p>
+      : <p>请留意现场叫号。需要补充的情况，可以直接告诉接诊医生。</p>}<h2>已收到</h2></article>
+  if (view.status === 'identity') return <article>
+    <p>您好，我是 AI 预问诊助手。候诊时可以先跟我说说这次哪里不舒服，我会整理好交给医生核对。</p>
+    <h2>今天由谁来说明情况？</h2>
+    <div class="row">
+      <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'self', conversation: true })}>本人填写</button>
+      <button class="secondary" disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family', conversation: true })}>家属代填</button>
+    </div>
   </article>
+  if (view.history) return <Conversation key={view.revision} {...{ view, reply, send, busy, upload }} />
   return <Question key={view.revision} card={view.card} revision={view.revision} busy={busy} send={send} />
 }

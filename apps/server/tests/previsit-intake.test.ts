@@ -8,13 +8,15 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { commandHeaders, createTriagedCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-async function setup(context: TestContext, options: { future?: boolean; gender?: 'male' | 'female'; earlierVisit?: boolean } = {}) {
+async function setup(context: TestContext, options: { provider?: JsonChatCompletionsProvider; future?: boolean; gender?: 'male' | 'female'; earlierVisit?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'previsit-'))
   const password = 'Synthetic-Intake-978!'
   const origin = 'http://localhost'
   const runtime = await createTestClinMeshRuntime({ databasePath: join(root, 'db.sqlite'), migrationMode: 'apply',
+    ...(options.provider && { chatCompletionsProvider: options.provider, consultationModel: 'controlled-intake' }),
     demoPassword: password, authBaseUrl: origin, trustedOrigins: [origin],
     authSecret: 'synthetic-previsit-auth-secret-978', cursorSecret: 'synthetic-previsit-cursor-secret-978' })
   context.onTestFinished(async () => { await runtime.close(); rmSync(root, { recursive: true, force: true }) })
@@ -383,4 +385,62 @@ it('诊前命令版本冲突、同键异载荷与互斥校验失败均写入统�
 
   expect(await (await answer({ past: ['none'], medication: ['none'], allergy: ['none'], family: ['none'], personal: ['none'] })).json())
     .toEqual({ status: 'submitted', urgent: false })
+})
+
+it('通用对话先核对当前风险，多信息口述跳过已答，提前结束保留更正与原答', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  const start = await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(start.status).toBe(200)
+  const complaint = '最近一周上楼胸口发闷，每次两三分钟，休息就好，没有药物过敏'
+  expect(await (await answer(complaint)).json()).toMatchObject({ card: { id: 'now' }, history: [{ answer: complaint }] })
+  expect(await (await answer('现在没有不舒服')).json()).toMatchObject({ card: { id: 'severity' } })
+  expect(await (await answer('说不清')).json()).toMatchObject({ card: { id: 'medication' } })
+  expect(await (await request({ action: 'submit', revision: 4, correction: '其实有两周了' })).json()).toEqual({ status: 'submitted', urgent: false })
+  expect((await startVisit()).status).toBe(200)
+  const summary = await (await read()).json()
+  expect(summary).toMatchObject({ sessions: [{ summary: expect.stringContaining('劳力性胸闷'),
+    unresolved: expect.arrayContaining([expect.stringContaining('难受'), expect.stringContaining('药')]),
+    sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { quote: '说不清' }, { quote: '其实有两周了' }] }] })
+})
+it('通用对话只允许受控模型从未答项目选择下一题，重放复用结果、非法生成降级，危险信号不等模型', async context => {
+  const calls: Parameters<JsonChatCompletionsProvider['completeJson']>[0][] = []
+  const { request, answer } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson(input) {
+      calls.push(input)
+      const result = calls.length === 1
+        ? { next: 'medication', quote: '血脂', lead: 'clarify' }
+        : { next: 'complaint', quote: '杜撰', lead: '已经确诊冠心病，请立即服药' }
+      return { content: JSON.stringify(result), model: input.model }
+    },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const first = { action: 'answer', revision: 1, cardId: 'complaint', version: 1, value: '最近三周活动时胸闷，现在已缓解，想看看血脂' }
+  const [one, two] = await Promise.all([request(first), request(first)])
+  const view = await one.json()
+  expect(view).toMatchObject({ card: { id: 'medication', question: expect.stringContaining('再确认一下') } })
+  expect(await two.json()).toEqual(view)
+  expect(await (await request(first)).json()).toEqual(view)
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({ schemaName: 'previsit_intake', maxAttempts: 1,
+    usageContext: { actorId: 'actor-previsit-intake-system' } })
+  expect(calls[0]!.validate?.({ next: 'medication', quote: '杜撰', lead: 'clarify' })).toBe(false)
+  expect(calls[0]!.validate?.({ next: 'complaint', quote: '血脂', lead: 'clarify' })).toBe(false)
+  expect(await (await answer('药名记不清')).json()).toMatchObject({ card: { id: 'duration' } })
+  expect(await (await answer('一直胸痛')).json()).toEqual({ status: 'submitted', urgent: true })
+  expect(calls).toHaveLength(2)
+})
+
+
+it('原型口述及补充提到现有胸部不适即终止并提醒，否认则继续', async context => {
+  for (const reply of ['现在还不舒服', '现在没有不舒服']) {
+    const { request, answer } = await setup(context)
+    await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+    expect(await (await answer('最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。')).json()).toMatchObject({ card: { id: 'now' } })
+    expect(await (await answer(reply)).json()).toMatchObject(reply === '现在还不舒服' ? { status: 'submitted', urgent: true } : { card: { id: 'severity' } })
+  }
+  const { request } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family', conversation: true })
+  expect(await (await request({ action: 'submit', revision: 1, correction: '我现在还在胸痛，已经持续半小时了，一直没有缓解。' })).json())
+    .toEqual({ status: 'submitted', urgent: true })
 })

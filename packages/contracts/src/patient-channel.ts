@@ -241,7 +241,7 @@ const version = z.int().check(z.positive())
 const option = z.strictObject({ id: key, label: text })
 const group = z.strictObject({ id: key, label: text, options: z.array(option) })
 export const cardSchema = z.strictObject({
-  id: key, version, item: key, question: text, kind: z.enum(['text', 'number', 'time', 'single', 'multiple', 'history']),
+  id: key, version, item: key, question: text, modelSelected: z.optional(z.boolean()), allowText: z.optional(z.boolean()), kind: z.enum(['text', 'number', 'time', 'single', 'multiple', 'history']),
   options: z.array(option).check(z.maxLength(16)), groups: z.array(group).check(z.maxLength(7)), unit: z.optional(text),
 }).check(z.refine(card => (card.kind === 'number') === !!card.unit && (card.kind === 'history') === !!card.groups.length
   && card.id === card.item && /^[^？?。！!]+？$/u.test(card.question)
@@ -255,13 +255,15 @@ export const answerSchema = z.strictObject({
   value: z.union([text, z.number().check(z.gte(0), z.lte(10)), selections, z.record(key, selections)]),
 })
 export const intakeInputSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('start'), revision: z.literal(0), respondent: respondentSchema }),
-  answerSchema, z.strictObject({ action: z.literal('submit'), revision: version }),
+  z.strictObject({ action: z.literal('start'), revision: z.literal(0), respondent: respondentSchema, conversation: z.optional(z.literal(true)) }),
+  answerSchema, z.strictObject({ action: z.literal('submit'), revision: version, correction: z.optional(text) }),
 ])
 export type IntakeInput = z.infer<typeof intakeInputSchema>
 export const intakeViewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('identity'), revision: z.literal(0) }),
-  z.strictObject({ status: z.literal('active'), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema }),
+  z.strictObject({ status: z.literal('active'), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema,
+    voiceAllowed: z.optional(z.boolean()), department: z.optional(label), respondent: z.optional(respondentSchema), guidance: z.optional(z.enum(['controlled', 'model'])),
+    history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text })).check(z.maxLength(7))) }),
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean() }),
 ])
 export type IntakeView = z.infer<typeof intakeViewSchema>

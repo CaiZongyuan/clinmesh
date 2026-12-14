@@ -42,7 +42,6 @@ function answerText(card: Card, value: Extract<IntakeInput, { action: 'answer' }
   }
   if (typeof value !== 'string' || exclusive(value)) return ''
   const selected = card.options.find(item => item.id === value)
-  if (card.kind === 'single') return selected?.label ?? ''
   return selected?.label ?? value
 }
 
@@ -50,15 +49,21 @@ export function screen(answer: Extract<IntakeInput, { action: 'answer' }>, card:
   const current = answerText(card, answer.value)
   const parts = affirmedSegments(current)
   const matched = new Set(warnings.filter(([, pattern]) => parts.some(part => pattern.test(part))).map(([label]) => label))
-  if (!matched.has('持续胸痛') && ['complaint', 'site', 'quality', 'duration'].includes(card.id)) {
+  if (parts.some(part => /(?:现在|目前|正在|此刻)(?:还在|仍然|还|有|仍有)?(?:胸|心口).{0,2}(?:痛|疼|闷|紧)/.test(part))
+    || (card.id === 'now' && parts.some(part => /还不舒服|仍有|没缓解|还在|^有|^是|胸.{0,3}[痛疼闷紧]/.test(part)))) matched.add('当前胸部不适')
+  if (!matched.has('持续胸痛')) {
     const context = new Map<string, string[]>()
+    // A narrative may be unstructured in the ledger but still contain a red flag.
     for (const turn of turns) {
-      if (!['complaint', 'site', 'quality', 'duration'].includes(turn.card.id)) continue
-      const presentQuotes = turn.extracted.filter(item => item.presence === 'present').map(item => item.quote)
-      if (presentQuotes.length) context.set(turn.card.id, presentQuotes.flatMap(affirmedSegments))
+      const prior = affirmedSegments(answerText(turn.card, turn.answer.value))
+      if (prior.length) context.set(turn.card.id, prior)
     }
     if (parts.length) context.set(card.id, parts)
-    const locationParts = [...(context.get('complaint') ?? []), ...(context.get('site') ?? [])]
+    // Other cards can describe chest pain too. Keep unrelated symptoms (e.g.
+    // a headache) from supplying pain solely because another card mentions the chest.
+    const chestReports = [...context.values()].filter(segments =>
+      segments.some(part => chestSite.test(part) && chestPain.test(part)))
+    const locationParts = [...(context.get('complaint') ?? []), ...(context.get('site') ?? []), ...chestReports.flat()]
     const painParts = [...locationParts, ...(context.get('quality') ?? [])]
     const durationParts = [...locationParts, ...(context.get('duration') ?? [])]
     const hasChest = locationParts.some(part => chestSite.test(part))
@@ -78,7 +83,7 @@ const group = (id: string, label: string, ...choices: Card['options']) => ({ id,
 export function cards(respondent: 'self' | 'family', complaint: string, packs: string[]): Card[] {
   const who = respondent === 'family' ? '患者' : '您'
   function card(item: string, kind: Card['kind'], question: string, options: Card['options'] = []): Card {
-    return { id: item, version: 1, item, kind, question: who + question, options: [...options, ...unknown], groups: [] }
+    return { id: item, version: 1, item, kind, ...(kind === 'time' ? { allowText: true } : {}), question: who + question, options: [...options, ...unknown], groups: [] }
   }
   const history = card('history', 'history', '有哪些情况需要告诉医生？')
   history.groups = [
@@ -97,7 +102,7 @@ export function cards(respondent: 'self' | 'family', complaint: string, packs: s
     card('onset', 'time', '大约什么时候开始不舒服的？'),
     ...(detailed ? [card('site', 'text', '具体哪个部位最不舒服？'),
       card('quality', 'single', '感觉更像哪一种？', [option('sharp', '针刺感'), option('pressure', '压迫感'), option('other', '其他感觉')])] : []),
-    card('duration', 'single', '的不适每次会持续多久？', [option('brief', '几分钟以内'), option('hours', '几个小时'), option('continuous', '一直持续')]),
+    card('duration', 'single', '每次不舒服会持续多久？', [option('brief', '几分钟以内'), option('hours', '几个小时'), option('continuous', '一直持续')]),
     { ...card('severity', 'number', '现在有多难受（0 分没感觉，10 分最严重）？'), unit: '分' },
     card('associated', 'multiple', '还有哪些伴随症状或诱因、缓解因素？', [option('cough', '咳嗽'), option('nausea', '恶心'),
       option('exercise', '活动时加重'), option('rest', '休息后缓解'), option('syncope', '晕厥'), option('bleeding', '呕血或黑便'),
@@ -133,15 +138,20 @@ export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answ
     if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== card.groups.length) throw new InvalidAnswer()
     return card.groups.flatMap(item => choices(item.id, item.options, value[item.id] ?? []))
   }
+  if (card.allowText && typeof value === 'string' && ['multiple', 'single', 'number'].includes(card.kind)
+    && !card.options.some(option => option.id === value)) {
+    // Do not infer a score or positive/negative symptoms from an ambiguous narrative.
+    return [{ code: card.item, label: card.question, presence: 'unknown', quote: value }]
+  }
   if (card.kind === 'multiple') {
     if (!Array.isArray(value)) throw new InvalidAnswer()
     return choices(card.id, card.options, value)
   }
-  const uncertain = unknown.find(item => item.id === value || item.label === value) || (typeof value === 'string' && /^(?:不清楚|不知道|不详)$/.test(value))
+  const uncertain = unknown.find(item => item.id === value || item.label === value) || (typeof value === 'string' && /^(?:不清楚|不知道|不详|说不清|记不清.*|不记得)$/.test(value))
   const selected = card.options.find(item => item.id === value)
   if (!uncertain && ((card.kind === 'number' && typeof value !== 'number') || (card.kind === 'single' && !selected)
-    || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()
-  const quote = selected?.label ?? `${value}${card.unit ?? ''}`
+    || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !(card.allowText && typeof value === 'string') && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()
+  const quote = selected?.label ?? `${value}${typeof value === 'number' ? card.unit ?? '' : ''}`
   const denied = card.kind === 'text' && /^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
   return [{ code: card.item, label: card.question, presence: uncertain ? 'unknown' : denied ? 'absent' : 'present', quote }]
 }
@@ -151,4 +161,15 @@ export function unasked(card: Card): Extraction[] {
   const covered = groups.length ? groups.flatMap(item => item.options.filter(choice => !exclusive(choice.id))
     .map(choice => ({ code: `${item.id}-${choice.id}`, label: choice.label }))) : [{ code: card.id, label: card.question }]
   return covered.map(item => ({ ...item, presence: 'not-asked', quote: '' }))
+}
+
+export function conversation(turns: readonly Turn[]) {
+  return turns.map(({ card, answer }) => {
+    const value = answer.value
+    if (Array.isArray(value)) return { item: card.item, question: card.question,
+      answer: card.options.filter(option => value.includes(option.id)).map(option => option.label).join('、') }
+    if (typeof value !== 'string' && typeof value !== 'number') throw new InvalidAnswer()
+    return { item: card.item, question: card.question, answer: card.options.find(option => option.id === value)?.label
+      ?? (typeof value === 'number' ? `${value}${card.unit ?? ''}` : value) }
+  })
 }
