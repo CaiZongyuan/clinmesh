@@ -535,6 +535,19 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       ['clinical-changeset.read', 'clinical-changeset.propose'],
     )
 
+    const definitiveSuggestion = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: ORIGIN },
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: 0, turnId: randomUUID(),
+        proposals: [{ groupKind: 'diagnosis-set', entries: [{
+          draftId: 'draft-confirmed', fieldPath: 'diagnosis.items', operation: 'list-add', rowId: 'dx-1',
+          value: { catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' },
+        }] }],
+      } }),
+    })
+    expect(definitiveSuggestion.status).toBe(400)
+
     // 1. 智能体提出草稿（包含病历、诊断、检验、处方 + 一条保持未采纳的辅助检查草稿）
     const proposeRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
       method: 'POST',
