@@ -43,15 +43,22 @@ export function formatZodInvalidInputMessage(
   fallback = 'The request is invalid',
 ): string {
   const summaries = error.issues
-    .filter(issue => issue.path.length > 0)
+    .filter(issue => issue.path.length > 0 || issue.code === 'unrecognized_keys')
     .slice(0, 3)
-    .map(issue => `${issue.path.join('.')}: ${issue.message}`)
+    .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
   if (summaries.length === 0) return fallback
   return `${fallback} (${summaries.join('; ')})`
 }
 
-export function invalidInputResponse(context: Context, message = 'The request is invalid') {
-  return context.json(apiErrorBody(context, 'INVALID_INPUT', message), 400)
+export function invalidInputResponse(
+  context: Context,
+  message = 'The request is invalid',
+  error?: unknown,
+) {
+  const resolved = error instanceof z.ZodError
+    ? formatZodInvalidInputMessage(error, message)
+    : message
+  return context.json(apiErrorBody(context, 'INVALID_INPUT', resolved), 400)
 }
 
 export function requestIdempotencyKey(context: Context): string {

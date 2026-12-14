@@ -16,9 +16,21 @@ import {
   doctorCaseDetailSchema,
 } from '@clinmesh/contracts/his'
 import {
+  acuteBronchitis,
+  caseBundle,
+  createImagingRuntime,
+  generateCase,
+  mutation as imagingMutation,
+  signIn as imagingSignIn,
+  startConsultation as startImagingConsultation,
+} from './fixtures/imaging-scenario.ts'
+import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
+import {
   createDevReflectionRuntime,
   createProductionHisToolsBundle,
 } from '../src/modules/agent-runtime/index.ts'
+import { compactHisOperationOutput } from '../src/modules/agent-runtime/application/agent-his-tools.ts'
+import { createVisibleCaseReader } from '../src/modules/agent-runtime/application/agent-clinical-reader.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -29,6 +41,7 @@ import {
 } from './fixtures/consultation.ts'
 import {
   defaultOutpatientGateDocument,
+  satisfyOutpatientOrderPrerequisites,
   signInitialOutpatientDocument,
 } from './fixtures/outpatient-order-gate.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -611,5 +624,366 @@ describe('Clinician Assistant runtime friction fixes (#981)', () => {
     const badPreviewErr = apiErrorSchema.parse(await badPreviewRes.json())
     expect(badPreviewErr.error.code).toBe('INVALID_INPUT')
     expect(badPreviewErr.error.message).toContain('input.expectedDraftVersion')
+
+    // 5. Custom fallback invalidInputMessage preserves Zod field paths (not swallowed)
+    const badServiceRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/services/svc-1/actions/order`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        'idempotency-key': `bad-svc-${Date.now()}`,
+      },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${encounterId}`]: detail.encounter.versionId },
+        input: { clinicalOverride: { reason: '' } },
+      }),
+    })
+    expect(badServiceRes.status).toBe(400)
+    const badServiceErr = apiErrorSchema.parse(await badServiceRes.json())
+    expect(badServiceErr.error.code).toBe('INVALID_INPUT')
+    expect(badServiceErr.error.message).toContain('The Hospital Service order request is invalid')
+    expect(badServiceErr.error.message).toContain('input.clinicalOverride')
+
+    // 6. Non-outpatient module routes (e.g. inpatient referrals) also surface Zod field paths
+    const badReferralRes = await runtime.app.request('/api/his/v1/inpatient/referrals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        'idempotency-key': `bad-ref-${Date.now()}`,
+      },
+      body: JSON.stringify({
+        input: { encounterId, encounterVersion: detail.encounter.versionId, wardId: 'ward-general' },
+      }),
+    })
+    expect(badReferralRes.status).toBe(400)
+    const badReferralErr = apiErrorSchema.parse(await badReferralRes.json())
+    expect(badReferralErr.error.code).toBe('INVALID_INPUT')
+    expect(badReferralErr.error.message).toContain('input.reason')
+
+    // 7. Strict root unrecognized_keys surfaces the rejected key name
+    const badNoMedRes = await runtime.app.request(
+      `/api/his/v1/encounters/${encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin,
+          'idempotency-key': `bad-nomed-${Date.now()}`,
+        },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${encounterId}`]: detail.encounter.versionId },
+          input: { expectedDraftVersion: 0, reason: 'unexpected-field' },
+          unexpectedRootKey: true,
+        }),
+      },
+    )
+    expect(badNoMedRes.status).toBe(400)
+    const badNoMedErr = apiErrorSchema.parse(await badNoMedRes.json())
+    expect(badNoMedErr.error.code).toBe('INVALID_INPUT')
+    expect(badNoMedErr.error.message).toContain('unexpectedRootKey')
+  })
+
+  it('hoists misplaced meta keys inside macro_clinical_document_patch_draft.patch through the real pi-durable tool validation harness', async () => {
+    const toolResults: Array<{ toolName: string; isError: boolean; text: string }> = []
+    let step = 0
+    const runtime = await createRuntime((context) => {
+      for (const msg of context.messages) {
+        if (msg.role === 'toolResult') {
+          const text = msg.content
+            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+            .map(b => b.text)
+            .join('\n')
+          toolResults.push({ toolName: msg.toolName, isError: msg.isError, text })
+        }
+      }
+      step += 1
+      if (step === 1) {
+        return fauxAssistantMessage([
+          fauxToolCall('macro_clinical_document_patch_draft', {
+            patch: {
+              historyOfPresentIllness: '快走后胸闷 3 周，持续数分钟缓解。',
+              sourceTurnId: 'turn-1',
+              sourceTurnSequence: 1,
+              roundNumber: 1,
+            },
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('PATCH_HARNESS_DONE')])
+    })
+
+    const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+
+    const sessionRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({
+        title: '补丁宏真实校验层验证',
+        encounterId,
+        caseId: outpatientCaseId,
+        patientId: detail.patient.id,
+      }),
+    })
+    const { session } = agentSessionDetailSchema.parse(await sessionRes.json())
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '帮我增量写入病历' }),
+    })
+    expect(sendRes.status).toBe(202)
+    await waitForCondition(runtime, doctorCookie, session.sessionId, d => d.session.status === 'idle', 10_000)
+
+    const patchResult = toolResults.find(r => r.toolName === 'macro_clinical_document_patch_draft')
+    expect(patchResult).toBeDefined()
+    expect(patchResult!.isError).toBe(false)
+    expect(patchResult!.text).toContain('"ok":true')
+  })
+
+  it('batch_confirm_clinical_orders executes confirmNoMedicationReason without illegal reason key and supports bundled inpatientReferral', async () => {
+    const batchResults: Array<{ isError: boolean; text: string }> = []
+    let step = 0
+    let activeCaseId = ''
+    let activeEncounterId = ''
+
+    const runtime = await createRuntime((context) => {
+      for (const msg of context.messages) {
+        if (msg.role === 'toolResult' && msg.toolName === 'batch_confirm_clinical_orders') {
+          const text = msg.content
+            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+            .map(b => b.text)
+            .join('\n')
+          batchResults.push({ isError: msg.isError, text })
+        }
+      }
+      step += 1
+      if (step === 1) {
+        return fauxAssistantMessage([
+          fauxToolCall('batch_confirm_clinical_orders', {
+            title: '确诊 + 无需门诊用药 + 开立住院证 + 完诊',
+            caseId: activeCaseId,
+            encounterId: activeEncounterId,
+            confirmDiagnosis: true,
+            confirmNoMedicationReason: '确诊 NSTEMI 病情高危，转心内科住院按路径治疗，门诊不予开药',
+            inpatientReferral: {
+              wardId: 'ward-general',
+              wardName: '心内一病区',
+              reason: '急性非 ST 段抬高型心肌梗死高危，需住院监护与早期介入评估',
+            },
+            completeEncounter: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('BATCH_NO_MED_REFERRAL_DONE')])
+    })
+
+    const started = await startDoctorVisit(runtime)
+    const { doctorCookie } = started
+    activeCaseId = started.outpatientCaseId
+    activeEncounterId = started.encounterId
+    await signInitialOutpatientDocument(runtime, doctorCookie, activeCaseId)
+
+    const catalog = await (await runtime.app.request('/api/his/v1/catalogs/clinical', {
+      headers: { cookie: doctorCookie },
+    })).json() as { diagnoses: Array<{ id: string }> }
+    const primaryDiag = catalog.diagnoses[0]!
+
+    const detail0 = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${activeCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    const diagDraftRes = await runtime.app.request(`/api/his/v1/encounters/${activeEncounterId}/diagnosis/draft`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        'idempotency-key': `batch-nomed-diag-${Date.now()}`,
+      },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${activeEncounterId}`]: detail0.encounter.versionId },
+        input: {
+          expectedDraftVersion: detail0.diagnosis?.draftVersion ?? 0,
+          entries: [{ catalogItemId: primaryDiag.id, role: 'primary', verificationStatus: 'confirmed' }],
+        },
+      }),
+    })
+    expect(diagDraftRes.status).toBe(200)
+
+    const sessionRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({
+        title: '批量无需用药与转住院验证',
+        encounterId: activeEncounterId,
+        caseId: activeCaseId,
+        patientId: detail0.patient.id,
+      }),
+    })
+    const { session } = agentSessionDetailSchema.parse(await sessionRes.json())
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        origin,
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '确认诊断，不用开药，转住院并完诊' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    const parked = await waitForCondition(
+      runtime,
+      doctorCookie,
+      session.sessionId,
+      d => (d.pendingApprovals?.length ?? 0) === 1,
+      10_000,
+    )
+    const approval = parked.pendingApprovals![0]!
+    expect((approval.details ?? []).some(d => d.label.includes('确认无需用药'))).toBe(true)
+    expect((approval.details ?? []).some(d => d.label.includes('住院证'))).toBe(true)
+
+    const approveRes = await runtime.app.request(
+      `/api/agents/sessions/${session.sessionId}/approvals/${approval.approvalId}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+        body: JSON.stringify({ approved: true }),
+      },
+    )
+    expect(approveRes.status).toBe(200)
+
+    await waitForCondition(runtime, doctorCookie, session.sessionId, d => d.session.status === 'idle', 10_000)
+
+    expect(batchResults.length).toBeGreaterThanOrEqual(1)
+    const finalBatch = batchResults.at(-1)!
+    expect(finalBatch.isError).toBe(false)
+    expect(finalBatch.text).toContain('"status":"succeeded"')
+    expect(finalBatch.text).toContain('"failedCount":0')
+    expect(finalBatch.text).toContain('确认无需用药结论')
+    expect(finalBatch.text).toContain('开立住院证')
+    expect(finalBatch.text).toContain('门诊完诊')
+
+    const referralsRes = await runtime.app.request('/api/his/v1/inpatient/referrals', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(referralsRes.status).toBe(200)
+    const referralsBody = await referralsRes.json() as { items: Array<{ encounterId: string; wardId: string }> }
+    expect(referralsBody.items.some(r => r.encounterId === activeEncounterId && r.wardId === 'ward-general')).toBe(true)
+  })
+
+  it('exposes examination report IDs and versions in read_imaging_reports and doctor_case_get so examination_report_acknowledge succeeds directly', async () => {
+    const bundle = caseBundle({
+      gender: 'male',
+      index: [{ ...acuteBronchitis, resourceType: 'Condition' }],
+      name: '功能检查回执合成患者',
+    })
+    bundle.entry = bundle.entry.filter(entry => entry.resource.id !== 'prior-fact-0')
+    const item = await createImagingRuntime([bundle], { persona: true })
+    runtimes.push(item.runtime)
+    directories.push(item.directory)
+
+    const adminCookie = await imagingSignIn(item.runtime)
+    const source = await generateCase(item.runtime, adminCookie)
+    const visit = await startImagingConsultation(item.runtime, adminCookie, source)
+    const prereq = await satisfyOutpatientOrderPrerequisites(item.runtime, visit.doctor, visit.outpatientCaseId)
+
+    const examDraft = await item.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/examination-request/draft`,
+      imagingMutation(
+        visit.doctor,
+        {
+          expectedVersions: { [`Encounter/${visit.encounterId}`]: prereq.encounterVersion },
+          input: { expectedDraftVersion: 0, serviceId: 'examination-ecg-12-lead', indication: '胸部不适排查心肌缺血' },
+        },
+        'PUT',
+      ),
+    )
+    expect(examDraft.status, await examDraft.clone().text()).toBe(200)
+
+    const examIssue = await item.runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/examination-request/actions/issue`,
+      imagingMutation(visit.doctor, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: prereq.encounterVersion },
+        input: { expectedDraftVersion: 1 },
+      }),
+    )
+    expect(examIssue.status, await examIssue.clone().text()).toBe(200)
+    const issuedExam = (await examIssue.json()).data.request as { billing: { chargeItemId: string } }
+
+    await payOutpatientInvestigation(item.runtime, {
+      caseId: visit.outpatientCaseId,
+      category: 'examination',
+      chargeItemId: issuedExam.billing.chargeItemId,
+    })
+    while (await item.runtime.dispatcher.dispatchOnce() !== undefined) { /* drain outbox */ }
+
+    const rawDetail = await (await item.runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: visit.doctor } },
+    )).json()
+    const parsedDetail = doctorCaseDetailSchema.parse(rawDetail)
+    expect(parsedDetail.examinationRequests?.requests[0]?.report).toBeDefined()
+
+    // 1. read_imaging_reports includes requestId / requestVersion / diagnosticReportId / diagnosticReportVersion
+    const visibleReader = createVisibleCaseReader(() => parsedDetail)
+    const imagingText = visibleReader.readImagingReports?.({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      roleCode: 'outpatient-doctor',
+      encounterId: visit.encounterId,
+      caseId: visit.outpatientCaseId,
+    }) ?? ''
+    const examReq = parsedDetail.examinationRequests!.requests[0]!
+    expect(imagingText).toContain(`requestId=${examReq.id}`)
+    expect(imagingText).toContain(`requestVersion=${examReq.version}`)
+    expect(imagingText).toContain(`diagnosticReportId=${examReq.report!.diagnosticReportId}`)
+    expect(imagingText).toContain(`diagnosticReportVersion=${examReq.report!.diagnosticReportVersion}`)
+
+    // 2. compactHisOperationOutput('doctor.case.get', rawDetail) exposes the exact fields needed to acknowledge
+    const compacted = compactHisOperationOutput('doctor.case.get', rawDetail) as {
+      examinationRequests: Array<{
+        requestId: string
+        requestVersion: number
+        diagnosticReportId: string | null
+        diagnosticReportVersion: string | null
+        acknowledged: boolean
+      }>
+    }
+    const compactedExam = compacted.examinationRequests[0]!
+    expect(compactedExam.requestId).toBe(examReq.id)
+    expect(compactedExam.requestVersion).toBe(examReq.version)
+    expect(compactedExam.diagnosticReportId).toBe(examReq.report!.diagnosticReportId)
+    expect(compactedExam.diagnosticReportVersion).toBe(examReq.report!.diagnosticReportVersion)
+    expect(compactedExam.acknowledged).toBe(false)
+
+    // 3. Using ONLY those compacted fields, examination-report.acknowledge succeeds end-to-end
+    const ackRes = await item.runtime.app.request(
+      `/api/his/v1/examination-requests/${compactedExam.requestId}/reports/${compactedExam.diagnosticReportId}/actions/acknowledge`,
+      imagingMutation(visit.doctor, {
+        expectedVersions: { [`DiagnosticReport/${compactedExam.diagnosticReportId}`]: compactedExam.diagnosticReportVersion },
+        input: { expectedRequestVersion: compactedExam.requestVersion },
+      }),
+    )
+    expect(ackRes.status, await ackRes.clone().text()).toBe(200)
   })
 })

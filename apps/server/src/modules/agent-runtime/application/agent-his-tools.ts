@@ -136,6 +136,7 @@ const batchCaseSnapshotSchema = z.object({
   medicationConclusion: z.object({
     draftVersion: z.number().int().nonnegative().optional(),
     draft: z.object({ items: z.array(z.unknown()).optional() }).loose().nullable().optional(),
+    noMedication: z.unknown().nullable().optional(),
   }).loose().nullable().optional(),
 }).loose()
 
@@ -697,6 +698,21 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
     const labReqs = labState?.requests ?? []
     const consultationTurns = Array.isArray(consultation?.turns) ? consultation.turns : []
     const lastTextTurn = [...consultationTurns].reverse().find(t => t.kind === 'text')
+    const compactDiagnosticRequest = (r: Record<string, unknown>) => {
+      const rep = r.report as Record<string, unknown> | undefined
+      return {
+        id: r.id,
+        requestId: r.id,
+        requestVersion: r.version,
+        serviceRequestId: r.serviceRequestId,
+        serviceName: (r.service as Record<string, unknown> | undefined)?.name,
+        status: r.status,
+        reportId: rep?.diagnosticReportId ?? null,
+        diagnosticReportId: rep?.diagnosticReportId ?? null,
+        diagnosticReportVersion: rep?.diagnosticReportVersion ?? null,
+        acknowledged: rep?.acknowledgement != null,
+      }
+    }
     return {
       caseId: obj.caseId,
       status: obj.status,
@@ -709,6 +725,8 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         turnCount: consultationTurns.length,
         hasPendingDoctorTurn: lastTextTurn?.speaker === 'doctor',
         latestTurns: consultationTurns.slice(-6).map(t => ({
+          turnId: t.id,
+          sequence: t.sequence,
           speaker: t.speaker,
           messageText: typeof t.messageText === 'string' ? t.messageText.slice(0, 220) : '',
         })),
@@ -731,6 +749,8 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         latestSigned: Array.isArray(clinicalDoc.signed) && clinicalDoc.signed.length > 0
           ? {
               compositionId: (clinicalDoc.signed[clinicalDoc.signed.length - 1] as Record<string, unknown>).compositionId,
+              compositionVersion: (clinicalDoc.signed[clinicalDoc.signed.length - 1] as Record<string, unknown>).compositionVersion,
+              revisionNumber: (clinicalDoc.signed[clinicalDoc.signed.length - 1] as Record<string, unknown>).revisionNumber,
               content: (clinicalDoc.signed[clinicalDoc.signed.length - 1] as Record<string, unknown>).content,
             }
           : null,
@@ -756,24 +776,12 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
           ?? (labState.draft.referenceConcept as Record<string, unknown> | undefined)?.nameZh,
       } : null,
       examinationDraftVersion: examState?.draftVersion ?? 0,
-      examinationRequests: (examState?.requests ?? []).map(r => ({
-        id: r.id,
-        serviceName: (r.service as Record<string, unknown> | undefined)?.name,
-        status: r.status,
-      })),
+      examinationRequests: (examState?.requests ?? []).map(compactDiagnosticRequest),
       imagingDraftVersion: imgState?.draftVersion ?? 0,
-      imagingRequests: (imgState?.requests ?? []).map(r => ({
-        id: r.id,
-        serviceName: (r.service as Record<string, unknown> | undefined)?.name,
-        status: r.status,
-      })),
+      imagingRequests: (imgState?.requests ?? []).map(compactDiagnosticRequest),
       pathologyDraftVersion: pathState?.draftVersion ?? 0,
-      pathologyRequests: (pathState?.requests ?? []).map(r => ({
-        id: r.id,
-        serviceName: (r.service as Record<string, unknown> | undefined)?.name,
-        status: r.status,
-      })),
-      laboratoryReports: labReqs.map(r => {
+      pathologyRequests: (pathState?.requests ?? []).map(compactDiagnosticRequest),
+      laboratoryReports: labReqs.map((r) => {
         const rep = r.report as Record<string, unknown> | undefined
         const rawResults = Array.isArray(rep?.results) ? rep.results : []
         const results = (rawResults as Array<Record<string, unknown>>).map(it => ({
@@ -784,12 +792,18 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
           referenceRange: it.referenceRangeText ?? it.referenceRange,
           interpretation: it.interpretation ?? it.flag,
         }))
+        const labService = r.laboratoryService as Record<string, unknown> | undefined
+        const refConcept = r.referenceConcept as Record<string, unknown> | undefined
         return {
           requestId: r.id,
+          requestVersion: r.version,
+          serviceRequestId: r.serviceRequestId,
           serviceId: r.serviceId ?? r.catalogItemId,
-          serviceName: r.serviceNameZh ?? r.serviceName ?? r.display,
+          serviceName: labService?.nameZh ?? refConcept?.display ?? r.serviceNameZh ?? r.serviceName ?? r.display,
           status: r.status,
           reportId: rep?.diagnosticReportId ?? null,
+          diagnosticReportId: rep?.diagnosticReportId ?? null,
+          diagnosticReportVersion: rep?.diagnosticReportVersion ?? null,
           conclusion: rep?.conclusion ?? null,
           acknowledged: rep?.acknowledgement != null,
           results,
@@ -927,6 +941,39 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         }))
       : obj
     return { drafts }
+  }
+
+  if (opId === 'fhir.resource.search' && obj.resourceType === 'Bundle' && Array.isArray(obj.entry)) {
+    const serializedBundle = JSON.stringify(raw)
+    if (serializedBundle.length <= 6_500) return raw
+    const entries = (obj.entry as Array<Record<string, unknown>>).map((entry) => {
+      const res = (entry.resource ?? {}) as Record<string, unknown>
+      const meta = res.meta as Record<string, unknown> | undefined
+      const conclusion = typeof res.conclusion === 'string' ? truncateText(res.conclusion, 120) : undefined
+      const description = typeof res.description === 'string' ? truncateText(res.description, 120) : undefined
+      return {
+        resource: {
+          resourceType: res.resourceType,
+          id: res.id,
+          ...(meta === undefined ? {} : { meta: { versionId: meta.versionId, lastUpdated: meta.lastUpdated } }),
+          ...(res.status === undefined ? {} : { status: res.status }),
+          ...(res.intent === undefined ? {} : { intent: res.intent }),
+          ...(res.code === undefined ? {} : { code: res.code }),
+          ...(res.category === undefined ? {} : { category: res.category }),
+          ...(res.subject === undefined ? {} : { subject: res.subject }),
+          ...(res.encounter === undefined ? {} : { encounter: res.encounter }),
+          ...(res.basedOn === undefined ? {} : { basedOn: res.basedOn }),
+          ...(conclusion === undefined ? {} : { conclusion }),
+          ...(description === undefined ? {} : { description }),
+        },
+      }
+    })
+    return {
+      resourceType: 'Bundle',
+      type: obj.type ?? 'searchset',
+      total: obj.total ?? entries.length,
+      entry: entries,
+    }
   }
 
   const serialized = JSON.stringify(raw)
@@ -2673,6 +2720,7 @@ export function createProductionHisToolsBundle(
         pathologyRequests?: Array<{ serviceId: string; serviceName: string; purpose: string; sourceProcedureReference: string }>
         issuePrescription?: boolean
         confirmNoMedicationReason?: string
+        inpatientReferral?: { wardId: string; wardName?: string; reason: string }
         completeEncounter?: boolean
       }
       type BatchCheckpoint = {
@@ -2754,6 +2802,17 @@ export function createProductionHisToolsBundle(
           },
           issuePrescription: { type: 'boolean', description: '正式签发当前已保存的处方草稿' },
           confirmNoMedicationReason: { type: 'string', description: '若本次无需用药，填写理由以一并登记无需用药结论' },
+          inpatientReferral: {
+            type: 'object',
+            description: '若需转住院治疗，传入目标病区与转住院理由，与病历/诊断/无需用药/完诊合并在 1 张确认卡片中一次提交',
+            properties: {
+              wardId: { type: 'string', description: '接收住院病区 ID（通过 inpatient_catalog 查询 acceptingAdmissions=true 的病区）' },
+              wardName: { type: 'string', description: '可选，病区中文名称（用于确认卡片清晰展示）' },
+              reason: { type: 'string', description: '住院证临床理由' },
+            },
+            required: ['wardId', 'reason'],
+            additionalProperties: false,
+          },
           completeEncounter: { type: 'boolean', description: '在所有前置步骤完成后一并办理完诊' },
         },
         additionalProperties: false,
@@ -2761,7 +2820,7 @@ export function createProductionHisToolsBundle(
 
       return defineTool<typeof batchParams, JsonValue, BatchCheckpoint>({
         name: 'batch_confirm_clinical_orders',
-        description: '【统一批量确认提交（1 张卡片一次确认）】将多项高危正式提交（签署或修订重签病历、确认诊断、多项检验、功能检查、影像、病理、处方签发、完诊）合并为 1 张可读清单由医生一键确认后由后端自动刷新版本顺序执行，彻底避免逐项弹窗打扰医生。',
+        description: '【统一批量确认提交（1 张卡片一次确认）】将多项高危正式提交（签署或修订重签病历、确认诊断、多项检验、功能检查、影像、病理、处方签发、无需用药结论、开立住院证、完诊）合并为 1 张可读清单由医生一键确认后由后端自动刷新版本顺序执行，彻底避免逐项弹窗打扰医生。',
         parameters: batchParams,
         structuredOutputSchema: { type: 'object' },
         callers: ['model'],
@@ -2991,6 +3050,14 @@ export function createProductionHisToolsBundle(
             }
             if (input.confirmNoMedicationReason) {
               details.push({ label: '确认无需用药', value: truncateText(input.confirmNoMedicationReason, 60), badge: '用药结论' })
+            }
+            if (input.inpatientReferral) {
+              const wardLabel = input.inpatientReferral.wardName?.trim() || input.inpatientReferral.wardId
+              details.push({
+                label: `开立住院证（${wardLabel}）`,
+                value: truncateText(input.inpatientReferral.reason, 60),
+                badge: '转住院',
+              })
             }
             if (input.completeEncounter) {
               details.push({ label: '正式完诊', value: '完成本次门诊接诊并锁定文书', badge: '完诊' })
@@ -3457,20 +3524,48 @@ export function createProductionHisToolsBundle(
             } else {
               try {
                 const fresh = await readFresh()
+                if (fresh.medicationConclusion?.noMedication != null) {
+                  receipt.push({ step: '确认无需用药结论', ok: true, detail: '无需用药结论已确认，自动跳过' })
+                } else {
+                  await executeHisOperation(
+                    api.conversationId,
+                    'encounter.medication-conclusion.confirm-none',
+                    {
+                      encounterId: fresh.encounter.id,
+                      encounterVersion: fresh.encounter.versionId,
+                      expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
+                    },
+                    stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
+                  )
+                  receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
+                }
+              } catch (err) {
+                receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
+              }
+            }
+          }
+
+          // 7b. Issue inpatient referral (before completion so Encounter remains active)
+          if (input.inpatientReferral) {
+            if (skipDependentOrders) {
+              receipt.push({ step: '开立住院证', ok: false, skipped: true, error: '本次诊断未提交，已跳过住院证开立。' })
+            } else {
+              try {
+                const fresh = await readFresh()
                 await executeHisOperation(
                   api.conversationId,
-                  'encounter.medication-conclusion.confirm-none',
+                  'inpatient.referral.issue',
                   {
                     encounterId: fresh.encounter.id,
                     encounterVersion: fresh.encounter.versionId,
-                    expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
-                    reason: input.confirmNoMedicationReason,
+                    wardId: input.inpatientReferral.wardId,
+                    reason: input.inpatientReferral.reason,
                   },
-                  stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
+                  stepIdempotency('inpatient.referral.issue', 'step-7b-inpatient-referral'),
                 )
-                receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
+                receipt.push({ step: '开立住院证', ok: true, detail: '已开立' })
               } catch (err) {
-                receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
+                receipt.push({ step: '开立住院证', ok: false, error: err instanceof Error ? err.message : String(err) })
               }
             }
           }
@@ -3611,7 +3706,8 @@ export function createProductionHisToolsBundle(
               type: 'object',
               description: '仅传入本轮有新增或修订的病历字段键值对（如 historyOfPresentIllness、allergyHistory、familyHistory、priorMedicalHistory、assessment 等；严禁传 physicalExamination，且不要把 sourceTurnId/sourceTurnSequence/roundNumber 放进 patch 内）',
               properties: patchFieldProperties,
-              additionalProperties: false,
+              // Keep additionalProperties open at JSON Schema layer so misplaced top-level meta keys
+              // reach execute() for hoisting; unknown patch keys are still strictly rejected by patchObjectSchema.strict().
             },
             mode: {
               type: 'string',

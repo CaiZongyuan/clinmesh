@@ -102,7 +102,7 @@ function inpatientErrorResponse(
   invalidInputMessage?: string,
 ) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
-    return invalidInputResponse(context, invalidInputMessage)
+    return invalidInputResponse(context, invalidInputMessage, error)
   }
   if (error instanceof ClinicalQualityError) {
     return context.json(

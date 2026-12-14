@@ -26,7 +26,6 @@ import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import {
   apiErrorBody,
-  formatZodInvalidInputMessage,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
@@ -76,11 +75,8 @@ function outpatientErrorResponse(
   error: unknown,
   invalidInputMessage?: string,
 ) {
-  if (error instanceof SyntaxError) {
-    return invalidInputResponse(context, invalidInputMessage)
-  }
-  if (error instanceof z.ZodError) {
-    return invalidInputResponse(context, invalidInputMessage ?? formatZodInvalidInputMessage(error))
+  if (error instanceof SyntaxError || error instanceof z.ZodError) {
+    return invalidInputResponse(context, invalidInputMessage, error)
   }
   if (error instanceof ClinicalQualityError) {
     return context.json(

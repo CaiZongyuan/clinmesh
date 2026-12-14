@@ -21,7 +21,7 @@ export interface CaseSimulationPreviewRouterDeps {
 
 function handlePreviewRouteError(context: Context, error: unknown) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
-    return invalidInputResponse(context)
+    return invalidInputResponse(context, undefined, error)
   }
   if (
     error instanceof IdentityError

@@ -32,7 +32,7 @@ function voiceErrorResponse(
   invalidInputMessage?: string,
 ) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
-    return invalidInputResponse(context, invalidInputMessage)
+    return invalidInputResponse(context, invalidInputMessage, error)
   }
   if (error instanceof VoiceServiceError && error.retryAfterSec !== undefined) {
     context.header('Retry-After', String(error.retryAfterSec))

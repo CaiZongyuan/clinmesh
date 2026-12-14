@@ -20,7 +20,7 @@ import { IdentityError, type IdentityPort } from '../ports.ts'
 
 function identityErrorResponse(context: Context, error: unknown) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
-    return invalidInputResponse(context)
+    return invalidInputResponse(context, undefined, error)
   }
   if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)

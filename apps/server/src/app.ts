@@ -116,7 +116,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         )
         return context.json(readHisCommandReceipt(commands, actor, query.operationId, query.idempotencyKey))
       } catch (error) {
-        if (error instanceof z.ZodError) return invalidInputResponse(context)
+        if (error instanceof z.ZodError) return invalidInputResponse(context, undefined, error)
         if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
           return context.json(apiErrorBody(context, error.code, error.message), error.status)
         }

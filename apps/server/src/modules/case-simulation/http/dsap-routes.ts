@@ -258,7 +258,7 @@ function dsapErrorResponse(
   invalidInputMessage?: string,
 ) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
-    return invalidInputResponse(context, invalidInputMessage)
+    return invalidInputResponse(context, invalidInputMessage, error)
   }
   if (error instanceof DiseasePackValidationError || error instanceof ConceptVocabularyError) {
     return context.json(apiErrorBody(context, error.code, error.message), 400)

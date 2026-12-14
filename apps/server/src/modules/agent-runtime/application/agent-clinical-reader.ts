@@ -105,10 +105,11 @@ export function createVisibleCaseReader(
     for (const req of requests) {
       const name = formatLabRequestName(req)
       if (req.report === undefined) {
-        lines.push(`- 【${name}】状态：${req.status}（尚未出报告）`)
+        lines.push(`- 【${name}】状态：${req.status}（尚未出报告；requestId=${req.id}, requestVersion=${req.version}）`)
         continue
       }
-      lines.push(`- 【${name}】已报告（${req.report.issuedAt}）：${req.report.conclusion}`)
+      const ackText = req.report.acknowledgement ? '已确认已阅' : '待医生确认已阅'
+      lines.push(`- 【${name}】已报告（${req.report.issuedAt}；${ackText}；requestId=${req.id}, requestVersion=${req.version}, diagnosticReportId=${req.report.diagnosticReportId}, diagnosticReportVersion=${req.report.diagnosticReportVersion}）：${req.report.conclusion}`)
       for (const item of req.report.results) {
         const unitText = 'unit' in item && item.unit ? ` ${item.unit.display}` : ''
         const refText = item.referenceRange?.text ? `（参考范围：${item.referenceRange.text}）` : ''
@@ -139,9 +140,10 @@ export function createVisibleCaseReader(
     for (const req of detail.imagingRequests?.requests ?? []) {
       const title = `${req.service.name} (${req.service.modality})`
       if (req.report === undefined) {
-        lines.push(`- 【放射影像 · ${title}】状态：${req.status}（尚未出报告）`)
+        lines.push(`- 【放射影像 · ${title}】状态：${req.status}（尚未出报告；requestId=${req.id}, requestVersion=${req.version}）`)
       } else {
-        lines.push(`- 【放射影像 · ${title}】已报告（${req.report.issuedAt}）`)
+        const ackText = req.report.acknowledgement ? '已确认已阅' : '待医生确认已阅'
+        lines.push(`- 【放射影像 · ${title}】已报告（${req.report.issuedAt}；${ackText}；requestId=${req.id}, requestVersion=${req.version}, diagnosticReportId=${req.report.diagnosticReportId}, diagnosticReportVersion=${req.report.diagnosticReportVersion}）`)
         lines.push(`  · 检查技术：${req.report.technique}`)
         lines.push(`  · 影像所见：${req.report.findings}`)
         lines.push(`  · 诊断意见：${req.report.impression}`)
@@ -150,9 +152,10 @@ export function createVisibleCaseReader(
     for (const req of detail.examinationRequests?.requests ?? []) {
       const title = `${req.service.name} (${req.service.modality})`
       if (req.report === undefined) {
-        lines.push(`- 【功能检查 · ${title}】状态：${req.status}（尚未出报告）`)
+        lines.push(`- 【功能检查 · ${title}】状态：${req.status}（尚未出报告；requestId=${req.id}, requestVersion=${req.version}）`)
       } else {
-        lines.push(`- 【功能检查 · ${title}】已报告（${req.report.issuedAt}）`)
+        const ackText = req.report.acknowledgement ? '已确认已阅' : '待医生确认已阅'
+        lines.push(`- 【功能检查 · ${title}】已报告（${req.report.issuedAt}；${ackText}；requestId=${req.id}, requestVersion=${req.version}, diagnosticReportId=${req.report.diagnosticReportId}, diagnosticReportVersion=${req.report.diagnosticReportVersion}）`)
         lines.push(`  · 所见：${req.report.findings}`)
         lines.push(`  · 结论：${req.report.impression}`)
       }
@@ -160,9 +163,10 @@ export function createVisibleCaseReader(
     for (const req of detail.pathologyRequests?.requests ?? []) {
       const title = req.service.name
       if (req.report === undefined) {
-        lines.push(`- 【病理会诊 · ${title}】状态：${req.status}（尚未出报告）`)
+        lines.push(`- 【病理会诊 · ${title}】状态：${req.status}（尚未出报告；requestId=${req.id}, requestVersion=${req.version}）`)
       } else {
-        lines.push(`- 【病理会诊 · ${title}】已报告（${req.report.issuedAt}）`)
+        const ackText = req.report.acknowledgement ? '已确认已阅' : '待医生确认已阅'
+        lines.push(`- 【病理会诊 · ${title}】已报告（${req.report.issuedAt}；${ackText}；requestId=${req.id}, requestVersion=${req.version}, diagnosticReportId=${req.report.diagnosticReportId}, diagnosticReportVersion=${req.report.diagnosticReportVersion}）`)
         lines.push(`  · 镜下所见：${req.report.microscopy}`)
         lines.push(`  · 免疫组化：${req.report.immunohistochemistry}`)
         lines.push(`  · 病理诊断：${req.report.diagnosis}`)
