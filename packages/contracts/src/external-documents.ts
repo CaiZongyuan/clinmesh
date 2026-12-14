@@ -1,12 +1,17 @@
 import { z } from 'zod'
 import { commandResponseSchema } from './his.ts'
 
+export const documentOriginSchema = z.strictObject({
+  institution: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/).optional(),
+  date: z.iso.date().optional(),
+})
 export const documentTargetSchema = z.strictObject({ documentId: z.uuid(), version: z.int().positive() })
 export const documentVersionTextSchema = z.string().regex(/^[1-9]\d{0,8}$/)
 export const supplementTargetSchema = z.strictObject({ id: z.uuid(), version: documentVersionTextSchema })
 export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/) })
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
+  ...documentOriginSchema.shape,
   patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
   source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf']),

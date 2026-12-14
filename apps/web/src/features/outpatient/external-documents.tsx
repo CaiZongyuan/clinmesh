@@ -44,8 +44,8 @@ function Review({ item, caseId, patientId, path, refresh }: {
   const [metric, setMetric] = useState<DocumentReview['metric']>('13457-7')
   const [unit, setUnit] = useState('mmol/L')
   const [value, setValue] = useState('')
-  const [institution, setInstitution] = useState('')
-  const [date, setDate] = useState('')
+  const [institution, setInstitution] = useState(item.institution ?? '')
+  const [date, setDate] = useState(item.date ?? '')
   const [page, setPage] = useState('1')
   const [pending, setPending] = useState<{ input: DocumentReview; idempotencyKey: string }>()
   const [notice, notify] = useState('')
@@ -165,6 +165,7 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
       : !items.length ? <p className="p-4">暂无待核对资料</p> : (active ? [active] : items).map(item =>
         <section key={item.documentId + ':' + item.version} className="grid gap-2 border-b p-4 text-sm">
           <strong>患者上传 · {item.mediaType === 'image/jpeg' ? '图片' : 'PDF'} · 第 {item.version} 版</strong>
+          <p>患者填写 · {item.institution ?? '机构不详'} · {item.date ?? '报告日期不详'}</p>
           <p>上传于 {new Date(item.uploadedAt).toLocaleString()} · {item.documentId.slice(0, 8)}{item.supplements && ` · 补件关联 ${item.supplements.slice(0, 8)}`}</p>
           {item.hasSupplement ? <p>已有补件，请重新核对完整报告。</p> : item.available &&
             item.accepted?.map(entry => <p key={entry.factId}>已采信 · {entry.description}</p>)}

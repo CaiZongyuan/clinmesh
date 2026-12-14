@@ -50,6 +50,8 @@ function uploadKey() {
 
 export function Upload({ page, data, draft, refresh, camera }: { camera?: boolean; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
   const [notice, setNotice] = useState('')
+  const [institution, setInstitution] = useState('')
+  const [date, setDate] = useState('')
   const [busy, setBusy] = useState(false)
   const [target, setTarget] = useState(draft.target)
   const [photo, setPhoto] = useState<File>()
@@ -60,6 +62,8 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
     if (next && next.documentId === target?.documentId && next.version === target.version) return
     if (picker.current) picker.current.value = ''
     setPhoto(undefined)
+    setInstitution('')
+    setDate('')
     draft.target = next
     setTarget(next)
     setNotice('')
@@ -79,7 +83,9 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
       let key: string | undefined
       if (file) {
         body = await prepare(file)
-        const scope = `${page}:${target?.documentId}:${target?.version}:${body.type}`
+        const scope = JSON.stringify([page, target?.documentId, target?.version, body.type, institution.trim(), date])
+        if (institution.trim()) headers.set('X-Document-Institution', encodeURIComponent(institution.trim()))
+        if (date) headers.set('X-Document-Date', date)
         const pending = draft.pending ??= new Map()
         const content = crypto.subtle
           ? new Uint8Array(await crypto.subtle.digest('SHA-256', await body.arrayBuffer())).join('-') : body
@@ -132,6 +138,10 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
       <h2>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</h2>
       {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
       <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
+      <label>报告机构（选填）<input disabled={busy} value={institution} maxLength={120} autoComplete="off"
+        onInput={event => setInstitution(event.currentTarget.value)} /></label>
+      <label>报告日期（选填）<input disabled={busy} type="date" value={date}
+        onInput={event => setDate(event.currentTarget.value)} /></label>
       <label>选择图片或 PDF<input ref={picker} required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
         onChange={() => { setPhoto(undefined); setNotice('') }} /></label>
       <label class="take-photo">拍照<input type="file" disabled={busy} accept="image/*" capture="environment"

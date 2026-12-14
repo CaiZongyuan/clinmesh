@@ -1011,6 +1011,7 @@ it('逐项采信原件时核实本人、版本和单位，核验与入账同事�
   const baseline = hospitalProjections(runtime)
   const image = jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data
   const uploaded = await runtime.app.request(`${prefix}/documents`, { method: 'POST', headers: { origin, cookie: session,
+    'x-document-institution': encodeURIComponent('合成体检中心'), 'x-document-date': '2026-08-23',
     'x-patient-page': scope.sessionId, 'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() }, body: new Uint8Array(image) })
   const { documentId } = documentReceiptSchema.parse(await uploaded.json())
   expect(hospitalProjections(runtime)).toEqual(baseline)
@@ -1022,6 +1023,8 @@ it('逐项采信原件时核实本人、版本和单位，核验与入账同事�
       [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {} }),
   })
   expect(start.status).toBe(200)
+  const list = () => runtime.app.request(path, { headers: { cookie: doctorCookie } })
+  expect(await (await list()).json()).toMatchObject({ documents: [{ documentId, institution: '合成体检中心', date: '2026-08-23' }] })
   const key = crypto.randomUUID()
   const input = { documentId, version: 1, patientId: scope.patientId, metric: '2160-0', value: 1.2, unit: 'mg/dL', page: 1,
     institution: '合成体检中心', date: '2026-08-23', decision: 'adopt', previousFactId: null }
@@ -1038,6 +1041,11 @@ it('逐项采信原件时核实本人、版本和单位，核验与入账同事�
   expect((await review({}, crypto.randomUUID(), registrarCookie)).status).toBe(403)
   expect((await review({ decision: 'ignore' })).status).toBe(200)
   expect(await facts()).toEqual([])
+  const db = runtime.database.driver
+  db.exec("CREATE TEMP TRIGGER reject_verify BEFORE INSERT ON clinical_fact_verification BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+  expect((await review({}, key)).status).toBeGreaterThanOrEqual(400)
+  expect(await facts()).toEqual([])
+  db.exec('DROP TRIGGER reject_verify')
   const accepted = await review({}, key)
   const result = await accepted.json()
   expect(accepted.status, JSON.stringify(result)).toBe(200)
@@ -1047,6 +1055,11 @@ it('逐项采信原件时核实本人、版本和单位，核验与入账同事�
   expect((await review({ value: 1.3 })).status).toBe(409)
   expect((await review({ value: 1.3, previousFactId: result.data.factId })).status).toBe(200)
   expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine)).toMatchObject([{ value: { normalizedValue: { value: 1.3 } } }])
+  const originalExpiry = db.prepare('SELECT expires_at FROM patient_document WHERE document_id=?').get(documentId) as { expires_at: number }
+  db.prepare('UPDATE patient_document SET expires_at=0 WHERE document_id=?').run(documentId)
+  expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)
+  expect((await review({ metric: '13457-7' })).status).toBe(409)
+  db.prepare('UPDATE patient_document SET expires_at=? WHERE document_id=?').run(originalExpiry.expires_at, documentId)
   expect((await runtime.app.request(path + '/archive', { method: 'POST', headers: commandHeaders(doctorCookie),
     body: JSON.stringify({ input: { documentId, version: 1 } }) })).status).toBe(200)
   expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)

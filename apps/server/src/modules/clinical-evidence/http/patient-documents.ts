@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
-import { supplementTargetSchema } from '@clinmesh/contracts/external-documents'
+import { documentOriginSchema, supplementTargetSchema } from '@clinmesh/contracts/external-documents'
 import { maxPatientDocumentBytes, type patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
 import { CommandConflictError, type UnitOfWork } from '../../../kernel/index.ts'
 import { apiErrorBody } from '../../../http/http-helpers.ts'
@@ -64,11 +64,15 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const revision = context.req.header('x-document-version')
     if ((parent !== undefined || revision !== undefined) && !session.verified) denied()
     const target = parent === undefined && revision === undefined ? null : supplementTargetSchema.parse({ id: parent, version: revision })
+    const encoded = context.req.header('x-document-institution')
+    let institution: string | undefined
+    try { if (encoded) institution = decodeURIComponent(encoded) } catch { return context.json(apiErrorBody(context, 'INVALID_INPUT', '机构名称无效'), 400) }
+    const origin = documentOriginSchema.parse({ institution, date: context.req.header('x-document-date') })
     const mediaType = mediaTypeSchema.safeParse(context.req.header('content-type')).data
     const bytes = await limitedBody(context.req.raw, maxPatientDocumentBytes)
     if (!mediaType) throw new InvalidDocument()
     return context.json(await uploadDocument(unit, channel, store, policy, {
-      cookie, page: session.sessionId, key, bytes, mediaType, target,
+      cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
     }))
   })
   return router

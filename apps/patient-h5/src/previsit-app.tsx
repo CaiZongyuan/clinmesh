@@ -225,7 +225,7 @@ export function createPrevisitController(main: HTMLElement) {
       clearTimeout(timer)
       request?.abort()
       request = undefined
-      const birth = main.querySelector<HTMLInputElement>('input[type="date"]')
+      const birth = main.querySelector<HTMLInputElement>('input[type="date"][required]')
       if (birth) birth.value = ''
       if (!document.hidden) void refresh()
       return

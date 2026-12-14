@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { documentReviewInputSchema, documentTargetSchema, documentVersionTextSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import { documentOriginSchema, documentReviewInputSchema, documentTargetSchema, documentVersionTextSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { CommandConflictError, ExpectedVersionConflictError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 import { apiErrorBody, requestIdempotencyKey } from '../../../http/http-helpers.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import type { PatientDocumentStore } from '../infra/patient-document-store.ts'
 
+import { documentInstitutionUrl } from '../application/upload-document.ts'
 import { AccessDenied, doctorDocuments } from '../application/doctor-documents.ts'
 
 export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, store: PatientDocumentStore,
@@ -35,11 +36,23 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
     return context.json(auditedRead(actor, 'evidence.document.list', { caseId }, () => {
       const scope = subject(actor, caseId)
       const all = store.list(scope)
-      const documents = all.filter(row => row.registration_id === scope.registrationId).filter(row => row.version === 1).map(row => ({
-        patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
-        documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
-        source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
-      }))
+      const documents = all.filter(row => row.registration_id === scope.registrationId && row.version === 1).map(row => {
+        const { resource } = exact(scope, row.document_id, row.version)
+        const data = z.object({
+          extension: z.array(z.object({ url: z.string(), valueString: z.string().optional() })).optional(),
+          content: z.tuple([z.object({ attachment: z.object({ creation: z.string().optional() }) })]),
+        }).parse(resource)
+        const origin = documentOriginSchema.parse({
+          institution: data.extension?.find(entry => entry.url === documentInstitutionUrl)?.valueString,
+          date: data.content[0].attachment.creation,
+        })
+        return {
+          ...origin,
+          patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
+          documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
+          source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
+        }
+      })
       return externalDocumentsSchema.parse({ documents })
     }))
   })
