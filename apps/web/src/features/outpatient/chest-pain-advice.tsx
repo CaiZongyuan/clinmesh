@@ -37,7 +37,7 @@ function PrevisitSources({ basis }: { basis: ChestPainAssessment }) {
   </>
 }
 
-function Guideline({ clause, basis }: { clause: keyof typeof clauses; basis: ChestPainAssessment }) {
+export function Guideline({ clause, basis }: { clause: keyof typeof clauses; basis: ChestPainAssessment }) {
   const lipid = clause === '1.4.2'
   const guide = lipid ? 'NG238' : 'CG95'
   const id = guide.toLowerCase()
@@ -60,21 +60,8 @@ type Choice = { id: string; label: string; added: boolean; edit: EditGroupInput 
 const card = 'space-y-2.5 rounded-xl border border-border/80 bg-card p-3 text-sm leading-relaxed'
 const heading = 'flex items-center gap-2 font-semibold text-foreground [&_svg]:text-info'
 
-export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onReviewAssessment }: {
-  onReviewAssessment: (() => void) | undefined
-  refreshing: boolean
-  basis: ChestPainAssessment
-  detail: DoctorCaseDetail
-  turns: Interview
-  catalog: ClinicalCatalog | undefined
-}) {
-  const changes = useOutpatientChangeset()
-  const controller = changes?.clinicalProposalEnabled ? changes.controller : undefined
-  const [failed, fail] = useState(false)
-  const [selected, select] = useState<{ id: string; version: string; label: string }[]>([])
-  const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
-  const diagnoses = findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items
-  const items = diagnosisGroupItemSchema.array().safeParse(diagnoses ?? []).data
+export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview, catalog: ClinicalCatalog | undefined,
+  items: ReadonlyArray<{ catalogItemId: string; verificationStatus?: string | undefined }> | undefined, basis: ChestPainAssessment) {
   const patientTurns = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
   const corrections = patientTurns.filter(turn => /说错|记错|更正|说反/.test(turn.messageText))
   const lipidCorrection = corrections.findLast(turn => /血脂|胆固醇/.test(turn.messageText))
@@ -92,6 +79,26 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
     && /(?:血脂|胆固醇)(?:有点|略|稍|偏)?(?:高|升高|异常)/.test(sentence))
   const confirmed = codes.find(entry => entry.verificationStatus === 'confirmed' && /^I2[0-5]/.test(entry.code))
   const refuted = excluded(/^I2[05]/)
+  return { patientTurns, lipidCorrection, corrected, codes, confirmed, refuted, lipid }
+}
+
+export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onReviewAssessment }: {
+  onReviewAssessment: (() => void) | undefined
+  refreshing: boolean
+  basis: ChestPainAssessment
+  detail: DoctorCaseDetail
+  turns: Interview
+  catalog: ClinicalCatalog | undefined
+}) {
+  const changes = useOutpatientChangeset()
+  const controller = changes?.clinicalProposalEnabled ? changes.controller : undefined
+  const [failed, fail] = useState(false)
+  const [selected, select] = useState<{ id: string; version: string; label: string }[]>([])
+  const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
+  const diagnoses = findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items
+  const items = diagnosisGroupItemSchema.array().safeParse(diagnoses ?? []).data
+  const { patientTurns, lipidCorrection, corrected, codes, confirmed, refuted, lipid } =
+    chestPainReviewState(detail, turns, catalog, items, basis)
   const { exams, labs } = chestPainInvestigations(detail)
   const candidates = (catalog?.diagnoses ?? []).filter(item => item.code === 'I25.1' || (lipid && item.code === 'E78.5'))
   const dx: Choice[] = refuted ? [] : candidates.flatMap(item => {
@@ -163,7 +170,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
   const choices = [...dx, ...tests]
   const version = (choice: Choice) => {
     const lipidItem = choice.edit.investigationKind === 'laboratory' || candidates.some(item => item.id === choice.id && item.code === 'E78.5')
-    const sources = facts?.filter(fact => (fact.item === 'report') === lipidItem) ?? [basis.complaint]
+    const sources = basis.complaint.facts?.filter(fact => (fact.item === 'report') === lipidItem) ?? [basis.complaint]
     return JSON.stringify([basis.packVersion, basis.sessionId, sources.map(source => [source.answerId, source.version]), choice.edit])
   }
   const chosen = (item: Choice) => selected.some(pick => pick.id === item.id && pick.version === version(item))

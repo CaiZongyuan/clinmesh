@@ -37,3 +37,12 @@ it('手改与报告分开核对，不直接替换医生的辅助检查，来源�
   view.rerender(<ReportFieldReview summary={{ ...summary, status: 'stale' }} value="医生保留的描述" onChange={append} zh />)
   expect(screen.queryByText('追加到辅助检查')).toBeNull()
 })
+
+it('换版时只替换旧的自动行，保留医生的原话和未变的报告', async () => {
+  const onChange = vi.fn()
+  const updated = { ...summary, status: 'suggested' as const, obsoleteLines: ['血脂旧值'] }
+  render(<ReportFieldReview summary={updated} value={'本人补充。\n心电图结果\n血脂旧值'} onChange={onChange} zh />)
+  expect(screen.queryByText('追加到辅助检查')).toBeNull()
+  await userEvent.setup().click(screen.getByRole('button', { name: '仅更新修订的报告' }))
+  expect(onChange).toHaveBeenCalledWith('本人补充。\n心电图结果\n血脂结果')
+})
