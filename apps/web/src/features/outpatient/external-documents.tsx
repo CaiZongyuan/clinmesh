@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 import { archiveDocumentResponseSchema, externalDocumentsSchema, documentReviewInputSchema, documentReviewResponseSchema, documentMetrics, type DocumentReview } from '@clinmesh/contracts/external-documents'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
-import { createPortal } from 'react-dom'
+import { SourceWindow } from './source-window.tsx'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
 import { apiGet, apiGetBinary, apiMutation } from '../../shell/api-transport.ts'
 
@@ -97,13 +97,13 @@ function Review({ item, caseId, patientId, path, refresh }: {
       <p>第 {item.version} 版 · 第 {page} 页 · {definition.label} {value} {unit}
         {pending.input.decision === 'adopt' && '。确认患者和原件一致后，此项可用于适用的临床计算。'}</p>
       <div className="flex gap-2">
-        <Button disabled={save.isPending} data-agent-confirm="人工核验外院指标" onClick={() => save.mutate(pending)}>
+        <Button agentResponsibility disabled={save.isPending} data-agent-confirm="人工核验外院指标" onClick={() => save.mutate(pending)}>
           {pending.input.decision === 'adopt' ? '确认采信' : '重试忽略'}</Button>
         <Button variant="outline" disabled={save.isPending} onClick={() => { setPending(undefined); save.reset() }}>返回修改</Button>
       </div>
     </> : <div className="flex gap-2">
-      <Button onClick={() => prepare('adopt')}>{previous ? '更正已采信项' : '采信此项'}</Button>
-      <Button variant="outline" data-agent-confirm="忽略本次录入" onClick={() => prepare('ignore')}>忽略此项</Button>
+      <Button agentResponsibility onClick={() => prepare('adopt')}>{previous ? '更正已采信项' : '采信此项'}</Button>
+      <Button agentResponsibility variant="outline" data-agent-confirm="忽略本次录入" onClick={() => prepare('ignore')}>忽略此项</Button>
     </div>}
     {notice && <p role="status">{notice}</p>}
     {save.isError && <p role="alert">未确认写入。请核对版本和日期，回执丢失可重试。</p>}
@@ -116,8 +116,6 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
   const path = `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/external-documents`
   const client = useQueryClient()
   const [selected, select] = useState<string>()
-  const panel = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ x: number; y: number } | undefined>(undefined)
   const list = useQuery({ queryKey: ['external-documents', scope, caseId], retry: false, gcTime: 0,
     refetchInterval: selected ? 3000 : false, queryFn: ({ signal }) => apiGet(path, externalDocumentsSchema, signal) })
   const denied = list.isError || list.isPaused || list.data?.documents.some(item => patientId && item.patientId !== patientId)
@@ -140,26 +138,8 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
       { input: { documentId, version } }, { idempotencyKey: crypto.randomUUID() }),
     onSettled: refresh,
   })
-  return createPortal(<div role="dialog" aria-label={zh ? '外院资料' : 'External documents'} data-agent-hidden=""
-    ref={panel} onKeyDown={event => { if (event.key === 'Escape') { if (active) select(undefined); else close() } }}
-    className="bg-background text-foreground fixed top-[12vh] left-[10vw] z-50 max-h-[78vh] w-[min(80vw,62rem)] overflow-y-auto rounded-xl border shadow-xl">
-    <div className="bg-background sticky top-0 z-10 flex items-center gap-2 border-b px-4 py-2">
-      <h2 className="flex-1 cursor-move touch-none select-none font-semibold"
-        onPointerDown={event => {
-          if (!panel.current) return
-          event.currentTarget.setPointerCapture(event.pointerId)
-          drag.current = { x: event.clientX - panel.current.offsetLeft, y: event.clientY - panel.current.offsetTop }
-        }}
-        onLostPointerCapture={() => { drag.current = undefined }}
-        onPointerMove={event => {
-          const node = panel.current
-          if (!node || !drag.current) return
-          node.style.left = Math.max(0, Math.min(innerWidth - node.offsetWidth, event.clientX - drag.current.x)) + 'px'
-          node.style.top = Math.max(0, Math.min(innerHeight - node.offsetHeight, event.clientY - drag.current.y)) + 'px'
-        }}>外院资料 · {active ? '核对原件' : '本次挂号'}</h2>
-      {active && <Button variant="outline" size="sm" onClick={() => select(undefined)}>返回列表</Button>}
-      <Button variant="ghost" size="sm" onClick={close}>关闭</Button>
-    </div>
+  return <SourceWindow title={zh ? '外院资料' : 'External documents'} heading={zh ? '外院资料 · ' + (active ? '核对原件' : '本次挂号') : 'External documents'}
+    close={close} back={active ? () => select(undefined) : undefined} zh={zh} wide>
     {archive.isError && <p role="alert">归档失败，请核对最新版本。</p>}
     {denied ? <p role="alert">无法确认当前查看权限。</p> : list.isPending ? <p>正在读取…</p>
       : !items.length ? <p className="p-4">暂无待核对资料</p> : (active ? [active] : items).map(item =>
@@ -172,11 +152,11 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
           {!active ? <div className="flex gap-2">
             <Button disabled={!item.available || archive.isPending} onClick={() => select(item.documentId)}>
               {item.available ? '查看原件' : '原件已过期'}</Button>
-            <Button variant="outline" data-agent-confirm="忽略归档" disabled={!canWrite || archive.isPending}
+            <Button agentResponsibility variant="outline" data-agent-confirm="忽略归档" disabled={!canWrite || archive.isPending}
               onClick={() => archive.mutate(item)}>忽略归档</Button>
           </div> : <Original caseId={caseId} item={item}>
             {canWrite && !item.hasSupplement && item.patientId && <Review item={item} caseId={caseId} patientId={item.patientId} path={path} refresh={refresh} />}
           </Original>}
         </section>)}
-  </div>, document.body)
+  </SourceWindow>
 }

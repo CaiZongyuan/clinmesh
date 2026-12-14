@@ -1,3 +1,4 @@
+import { SourceLink } from './source-window.tsx'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -32,11 +33,10 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
         </div>
         <p className="my-1 whitespace-pre-line">{item.summary}</p>
         {item.unresolved.length > 0 && <p className="text-xs font-medium">{zh ? `待补问 ${item.unresolved.length} 项` : 'To clarify'} · {item.unresolved.join('、')}</p>}
-        {!!item.sources.length && <details className="mt-1 text-xs">
-          <summary className="cursor-pointer text-info">{zh ? '预问诊原话' : 'Original answers'}</summary>
+        {!!item.sources.length && <SourceLink key={item.sessionId} zh={zh} title={zh ? '预问诊原话' : 'Original answers'} label={zh ? '预问诊原话' : 'Original answers'}>
           {item.sources.map(source => <p className="mt-1" key={`${source.answerId}-${source.item}`}>
-            <span className="text-muted-foreground" title={`v${source.version} · ${source.at}`}>#{source.turn} · {source.question}</span> {source.quote}</p>)}
-        </details>}
+            <span className="text-muted-foreground" >#{source.turn} · v{source.version} · {source.question}</span><br />{source.quote}</p>)}
+        </SourceLink>}
       </div>)}
     </div>}
     {count > 0 && <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} />}

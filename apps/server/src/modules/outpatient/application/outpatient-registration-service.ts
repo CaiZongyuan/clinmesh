@@ -942,11 +942,11 @@ export class OutpatientRegistrationService {
         status: 'awaiting-triage' as const,
         totalFen: requiresLocalPayment ? visitType.price_fen : 0,
       },
-      effects: [...[encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
+      effects: [encounter, task, account, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
         kind: 'created' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      }))],
+      })),
       outpatientCaseId: caseId,
     }
   }

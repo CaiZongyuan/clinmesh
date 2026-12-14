@@ -749,7 +749,8 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
     </AdviceSlot.Provider>)
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
     fireEvent.change(history, { target: { value: '原有记录。' } })
-    await user.click(await within(outlet).findByRole('button', { name: '追加到现病史' }))
+    await user.click(await within(outlet).findByRole('button', { name: /问诊原话/ }))
+    await user.click(within(screen.getByRole('dialog', { name: '问诊原话' })).getByRole('button', { name: '追加到现病史' }))
     expect(history.value).toBe('原有记录。\n患者自述（问诊第 1 条）“快走时胸闷。”')
     expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
   } finally {

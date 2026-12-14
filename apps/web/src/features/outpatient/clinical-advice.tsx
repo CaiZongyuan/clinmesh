@@ -1,3 +1,4 @@
+import { SourceLink } from './source-window.tsx'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import { useState } from 'react'
@@ -101,7 +102,6 @@ export function ClinicalAdvice({ caseId, patientId, locale, scope, revision, tur
   }
   const expand = useFloatingConsultationStore(state => state.setExpanded)
   const answers = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient')
-  const latest = answers.at(-1)
   const append = (turn: Turns[number]) => {
     if (!appendHistory) return null
     const text = zh ? `患者自述（问诊第 ${turn.sequence} 条）“${turn.messageText}”`
@@ -118,31 +118,34 @@ export function ClinicalAdvice({ caseId, patientId, locale, scope, revision, tur
         <h3 className="font-semibold">{zh ? '问诊依据' : 'Interview evidence'}</h3>
         <Button size="xs" variant="outline" onClick={() => expand(true)}>{zh ? '询问患者' : 'Ask patient'}</Button>
       </div>
-      {latest && <blockquote className="border-l-2 border-info pl-2">{latest.messageText}{append(latest)}</blockquote>}
-      {answers.length > 0 && <details className="text-xs">
-        <summary className="cursor-pointer text-info">{zh ? '问诊原话' : 'Original interview'} · {answers.length}</summary>
+      {answers.length > 0 && <SourceLink key={caseId} title={zh ? '问诊原话' : 'Original interview'} zh={zh}
+        label={`${zh ? '问诊原话' : 'Original interview'} · ${answers.length}`}>
         {turns.map(turn => turn.kind === 'text' && <p key={turn.id} className="mt-2">
           <span className="block text-muted-foreground">{turn.speaker === 'patient' ? (zh ? '患者' : 'Patient') : (zh ? '医生' : 'Doctor')} · {formatClinicalDateTime(turn.recordedAt, locale)}</span>
-          {turn.messageText}{turn.speaker === 'patient' && latest !== turn && append(turn)}
+          {turn.messageText}{turn.speaker === 'patient' && append(turn)}
         </p>)}
-      </details>}
+      </SourceLink>}
     </section>
     {open.isError || report.isError ? <p role="status">{zh ? '部分建议暂不可用' : 'Some advice is unavailable'}</p>
       : open.isFetching || report.isFetching ? <p role="status">{zh ? '正在核对最新证据…' : 'Checking current evidence…'}</p>
         : cards.size === 0 && <p className="text-muted-foreground">{zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.'}</p>}
+    {cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
+      <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {
       const basis = evidence.get(card)
       const citation = basis ? card.source.citation : undefined
+      if (!citation) return null
       return <article className="space-y-2 rounded-lg border bg-card p-3" key={card.cardId}>
         <h3 className="font-semibold">{card.summary}</h3>
-        {basis ? <p>{zh ? '病例依据' : 'Evidence'} · {basis}</p>
-          : <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据' : 'Case evidence missing'}</p>}
-        {citation && card.detail !== card.summary && <p>{card.detail}</p>}
-        {citation && card.trialDisclaimerZh && <p className="text-xs text-muted-foreground">{card.trialDisclaimerZh}</p>}
-        {citation ? <details className="text-xs">
-          <summary className="cursor-pointer text-info">{citation.title} · {citation.version} · {zh ? '第' : 'p.'} {citation.page} {zh ? '页' : ''} {citation.locator}</summary>
+        <p>{zh ? '病例依据' : 'Evidence'} · {basis}</p>
+        {card.detail !== card.summary && <p>{card.detail}</p>}
+        {card.trialDisclaimerZh && <p className="text-xs text-muted-foreground">{card.trialDisclaimerZh}</p>}
+        <SourceLink key={JSON.stringify([caseId, citation])} title={zh ? '指南依据' : 'Guideline source'} zh={zh}
+          label={`${citation.title} · ${citation.version} · ${zh ? '第' : 'p.'} ${citation.page} ${zh ? '页' : ''} ${citation.locator ?? ''}`}>
+          <h3 className="font-medium">{citation.title} · {citation.version}</h3>
+          <p>{citation.locator} · {zh ? '第' : 'p.'} {citation.page} {zh ? '页' : ''}</p>
           <blockquote className="mt-2 border-l-2 pl-2">{citation.quoteFragment}</blockquote>
-        </details> : <p className="text-xs text-muted-foreground">{card.source.label} · {zh ? '缺少已核对的指南条款' : 'Verified citation missing'}</p>}
+        </SourceLink>
         {controller && labs.filter(lab => lab.card === card).map(lab => (
           <label key={lab.key} className="flex items-center gap-2">
             <Checkbox aria-label={lab.label} checked={lab.added || selected.includes(lab.key)}

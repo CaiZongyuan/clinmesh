@@ -77,6 +77,10 @@ it('管理员只准备冠心病门诊，登记员带出专病号，正式接诊�
   })
   expect((await prepare(admin)).status).toBe(200)
   expect((await queue()).total).toBe(0)
+  for (const timing of ['encounter-open&includeDismissed=true', 'report-arrived']) {
+    const prompts = await runtime.app.request('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?timing=' + timing, { headers: { cookie: doctor } })
+    expect(prompts.status, timing + ' ' + (prompts.ok ? '' : await prompts.text())).toBe(200)
+  }
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')
 }, 60_000)

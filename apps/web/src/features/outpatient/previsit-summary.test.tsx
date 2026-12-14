@@ -21,7 +21,7 @@ it('接诊时展示主诉、待补问及上传份数，点击展开资料列表�
   const at = '2026-08-24T10:00:00Z'
   const documentId = crypto.randomUUID()
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.endsWith('/external-documents')) return Response.json({ documents: [{ documentId, version: 1,
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [{ documentId, patientId: url.includes('/case-b/') ? 'case-b' : 'case-a', version: 1,
       source: 'patient-upload', mediaType: 'application/pdf', uploadedAt: at, size: 1024, supplements: null, available: true }] })
     return Response.json({ sessions: url.includes('/case-b/') ? [] : [{ sessionId: crypto.randomUUID(), respondent: 'family',
       flags: [], summary: '快走时胸闷；用药史：记不清；过敏史：以上都没有', rounds: 1, unresolved: ['何时开始？'],
@@ -32,6 +32,11 @@ it('接诊时展示主诉、待补问及上传份数，点击展开资料列表�
   expect(screen.getByText(/用药史：记不清；过敏史：以上都没有/)).toBeTruthy()
   expect(screen.getByText(/家属代填/)).toBeTruthy()
   expect(screen.getByText(/待补问 1 项/)).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const quote = screen.getByRole('button', { name: '预问诊原话' })
+  fireEvent.click(quote)
+  expect(screen.getByRole('dialog', { name: '预问诊原话' }).textContent).toContain('哪里不舒服？')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
   expect(screen.queryByRole('dialog')).toBeNull()
   fireEvent.click(button)
   await screen.findByText(/患者上传.*第 1 版/)
