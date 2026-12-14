@@ -14,11 +14,37 @@ const warnings: [string, RegExp][] = [
 const negationPrefix = /^(?:(?:患者|本人|我|目前|现在|暂时?|一直|至今|从未|均|都|也|并|尚)*)(?:否认|没有|无(?!力|法|意识|缓解|好转|休止)(?:明显)?|未(?:出现|见|发生|有)?|不伴|并无|绝无)/
 const affirmationPrefix = /^(?:有|出现|存在|发生)/
 const chestSite = /胸|心前区|心口/
-const immediate = /现在|目前|正在|此刻|这会儿?|眼下|当下|仍然|还在/
-const chestSymptom = /(?:胸部?|胸口|心口|心前区)(?:现在|目前|正在|此刻|这会儿?|眼下|当下|仍然?|还在?|感觉|觉得|有点|很|有些|发|隐隐|特别|厉害|一阵阵|剧烈|有|些|些许|的)*(?:痛|疼|闷|紧|不舒服|不适|压迫|压榨)/
-function currentChest(part: string) {
-  return immediate.test(part) && chestSymptom.test(part)
-    && !/(?:没有|否认|不再|没|并无|无)(?:明显|感觉|觉得|出现)?(?:胸|心前区|心口)|已(?:经)?缓解/.test(part)
+const immediate = /现在|目前|正在|此刻|这会儿?|眼下|当下|仍然?|还在|依然|此时/
+const discomfort = /痛|疼|闷|紧|难受|不舒服|不适|压迫|压榨|没缓解|未缓解|不缓解/
+const otherSite = /头|胃|肚|腹|腿|膝|脚|手|牙|肩|腰|背|嗓子|咽喉/
+const settled = /(?:不再|不|没|没有|无|否认)(?:感觉|觉得|明显|出现|任何|再|那么|很|太|一点)?(?:胸部?|胸口|心口|心前区)?(?:发|很|非常)?(?:痛|疼|闷|紧|不舒服|不适|难受)|(?:已(?:经)?|完全|都|全)?(?:好了|没事|正常|缓解了|已缓解|已经缓解)/
+
+// A current statement may omit the site after an affirmative chest complaint.
+// Use the same interpretation for urgent stopping and the pending safety check.
+export function chestStatus(text: string, context = false, prompted = false) {
+  let relevant = context
+  let state: 'absent' | 'unclear' | 'unrelated' = context ? 'unclear' : 'unrelated'
+  for (const part of text.replace(/\s/g, '').split(/[，。；,;！!？?]|但是?|不过|然而|却|而是/)) {
+    if (!part) continue
+    const explicit = chestSite.test(part)
+    if (explicit) relevant = true
+    if (!relevant) continue
+    if (!explicit && otherSite.test(part)) continue
+    if (settled.test(part) && !/(?:不|没有|没|未)缓解/.test(part)) {
+      if (immediate.test(part) || prompted || /已(?:经)?缓解/.test(part)) state = 'absent'
+      if (explicit && negationPrefix.test(part)) relevant = false
+      continue
+    }
+    if (negationPrefix.test(part) && !/(?:不|没有|没|未)缓解/.test(part)) {
+      if (explicit || prompted || immediate.test(part)) state = 'absent'
+      if (explicit) relevant = false
+      continue
+    }
+    if (state === 'unrelated') state = 'unclear'
+    if (/(?:说不清|不确定|不知道|记不清)/.test(part)) continue
+    if ((immediate.test(part) || prompted) && (discomfort.test(part) || /^(?:有|是|还在|仍有)$/.test(part))) return 'present'
+  }
+  return state
 }
 const chestPain = /[疼痛]|压迫|压榨|针刺|闷痛|绞痛|刺痛|紧缩/
 const persistentDuration = /持续|一直|不停|不缓解|没停/
@@ -56,10 +82,10 @@ export function screen(answer: Extract<IntakeInput, { action: 'answer' }>, card:
   // Preserve the temporal modifier before splitting lists at “还有”.
   const parts = affirmedSegments(current.replace(/(现在|目前|正在|此刻)还有/g, '$1仍有'))
   const matched = new Set(warnings.filter(([, pattern]) => parts.some(part => pattern.test(part))).map(([label]) => label))
-  if (parts.some(currentChest)
-    || parts.some((part, index) => /^(?:现在|目前|此刻)(?:还|仍然?)不舒服/.test(part)
-      && /(?:胸口?|心口)(?:发)?[痛疼闷紧]$/.test(parts[index - 1] ?? ''))
-    || (card.id === 'now' && parts.some(part => /还不舒服|仍有|没缓解|还在|^有|^是|胸.{0,3}[痛疼闷紧]/.test(part)))) matched.add('当前胸部不适')
+  const prompted = card.id === 'now'
+  const chestContext = prompted || (card.id === 'correction' && turns.some(turn =>
+    chestStatus(answerText(turn.card, turn.answer.value)) === 'unclear'))
+  if (chestStatus(current, chestContext, prompted) === 'present') matched.add('当前胸部不适')
   if (!matched.has('持续胸痛')) {
     const context = new Map<string, string[]>()
     // A narrative may be unstructured in the ledger but still contain a red flag.

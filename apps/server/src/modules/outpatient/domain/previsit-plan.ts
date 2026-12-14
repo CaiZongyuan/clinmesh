@@ -1,5 +1,5 @@
 import type { Card } from '@clinmesh/contracts/patient-channel'
-import { cards, conversation, type Turn } from './previsit.ts'
+import { cards, chestStatus, conversation, type Turn } from './previsit.ts'
 
 const chest = /胸|心口|心前区/
 const checkup = /^(?:上个月|上周|去年|最近|昨天|今天)?体检(?:说|提示|发现)/
@@ -32,7 +32,7 @@ export function remainingQuestions(respondent: 'self' | 'family', packs: string[
     if ((card.id === 'now' || !covered.has(card.id)) && !answers.some(entry => entry.item === card.id) && !answered?.test(evidence)) result.push(card)
   }
   add(prompt('complaint', who + '这次主要哪里不舒服？'))
-  if (chest.test(text)) add(prompt('now', who + '现在还有胸部不适吗？', 'text', ['现在没有不舒服', '现在还不舒服']), now)
+  if (chestStatus(text) === 'unclear') add(prompt('now', who + '现在还有胸部不适吗？', 'text', ['现在没有不舒服', '现在还不舒服']))
   const symptoms = text.split(/[，。；,;]+/).filter(clause => !checkup.test(clause)).join('。')
   add(prompt('onset', who + '大约什么时候开始不舒服的？', 'time', ['今天', '最近一周']), onset, symptoms)
   if (chest.test(text) || /反复|每次|发作|痛|疼|闷|间断/.test(text)) {
@@ -52,7 +52,10 @@ const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周
 const exertion = /上楼|活动|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
 const relief = /^(停下来?|休息|歇一会儿?)(?:后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
 const medication = /吃.{0,6}药|用药|服用|药名|长期服/
-const deniedAllergy = /(?:无|没有|否认)(?:药物?)?过敏/
+const denials = {
+  allergy: /(?:无|没有|否认)(?:药物?)?过敏|不过敏/,
+  medication: /(?:没有|没|未|否认)(?:在|长期|近期)?(?:吃药|服药|服用|用药)/,
+}
 
 function topic(part: string) {
   if (part.includes('过敏')) return 'allergy'
@@ -100,46 +103,61 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   const course = [clinical]
   const reports: string[] = []
   const details: string[] = []
-  const history = new Map<string, string>()
+  const history = { allergy: new Set<string>(), medication: new Set<string>() }
+  let current: string | undefined
   for (const part of parts) {
     if (part === first) continue
     const item = topic(part)
     if (item === 'report') reports.push(part)
-    else if (item === 'medication' || item === 'allergy') history.set(item, part)
+    else if (item === 'medication' || item === 'allergy') history[item].add(part)
     else course.push(part.replace(relief, '$1后$2缓解').replace('停下来后', '停下后'))
   }
   for (const { item, answer } of answers) {
     if (item === 'complaint' || item === 'correction') continue
-    if (item === 'allergy' || item === 'medication' || item === 'now') history.set(item, answer)
+    if (item === 'allergy' || item === 'medication') history[item].add(answer)
+    else if (item === 'now') current = answer
     else details.push((item === 'severity' ? '发作程度' : labels[item]) + answer)
   }
-  const observationsForReview = [...recorded.values()].flatMap(({ item, quote, presence }) => {
-    if (item === 'complaint' || history.has(item) || answers.some(entry => entry.item === item)) return []
+  const observationsForReview = observations.flatMap(({ item, quote, presence }) => {
+    if (item === 'complaint' || answers.some(entry => entry.item === item)) return []
     if (item === 'allergy' || item === 'medication') {
-      history.set(item, quote)
+      if (![...history[item], ...edits].some(text => text.includes(quote))) history[item].add(quote)
       return []
     }
     return [labels[item] + (presence === 'unknown' ? '不详' : '') + ' ' + quote]
   })
-  const supplements: string[] = []
+  const supplements = edits.map(edit => editLabel + ' ' + edit + '（待核对）')
   for (const edit of edits) {
-    const item = topic(edit)
-    const previous = history.get(item)
-    if (item === 'allergy' || item === 'medication' || item === 'now') history.set(item, edit)
-    const conflict = item === 'allergy' && previous && deniedAllergy.test(previous) !== deniedAllergy.test(edit)
-    supplements.push(editLabel + ' ' + edit + (conflict ? '（过敏史冲突待核对）' : '（待核对）'))
+    for (const part of edit.split(/[，。；,;]+/)) {
+      const item = topic(part)
+      if (item === 'allergy' || item === 'medication') history[item].add(part)
+      else if (item === 'now') current = part
+    }
   }
-  const current = history.get('now')
   if (current) details.push(current === '现在没有不舒服' ? '目前无不适' : '目前症状 ' + current)
-  const other = [...history].filter(([item]) => item !== 'now').map(([item, value]) => labels[item] + ' ' + value)
+  const other: string[] = []
+  const plainHistory: string[] = []
+  const conflicts: string[] = []
+  for (const item of ['allergy', 'medication'] as const) {
+    const values = [...history[item]]
+    const denied = denials[item]
+    const conflict = values.some(value => denied.test(value))
+      && values.some(value => !denied.test(value) && !/不详|不清|不知道/.test(value))
+    if (conflict) conflicts.push(labels[item] + '冲突待核对')
+    const originalValues = values.filter(value => !edits.some(edit => edit.includes(value)))
+    const confirmed = originalValues.filter(value => !conflict || !denied.test(value))
+    if (originalValues.length) other.push(labels[item] + ' ' + originalValues.join('、'))
+    if (confirmed.length) plainHistory.push(labels[item] + ' ' + confirmed.join('、'))
+  }
+  unknown.push(...conflicts)
   const summary = [clinical && source + course.join('，'), details.join('，'), ...reports.map(report =>
-    source + report.replace('体检说', '体检提示') + '，待核实'), ...other, ...observationsForReview, ...supplements].filter(Boolean).join('。') + '。'
+    source + report.replace('体检说', '体检提示') + '，待核实'), ...other, ...observationsForReview, ...supplements, ...conflicts].filter(Boolean).join('。') + '。'
   const text = [...editsForReview, chief && '主诉 ' + chief, answers.length && '现病史 ' + summary].filter(Boolean).join('\n')
   const digest = [
     plain && [plain, ...course.slice(1)].join('，'),
     details.join('，').replace('发作程度', '最难受时有').replace('目前无不适', '现在没有不舒服'),
-    ...reports, ...other.filter(value => !edits.some(edit => value.endsWith(edit))),
-    ...edits.map(value => '更正与补充　' + value),
+    ...reports, ...plainHistory,
+    ...edits.map(value => '更正与补充　' + value), ...conflicts,
   ].filter(Boolean).join('。\n')
   return { text, chiefComplaint: chief, summary, digest, unknown }
 }

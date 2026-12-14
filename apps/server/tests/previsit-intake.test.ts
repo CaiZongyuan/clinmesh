@@ -646,3 +646,46 @@ it('助手不可将药物指令伪装成用药问题或将否定片段改作肯�
   expect(result).toMatchObject({ guidance: 'controlled', card: { id: 'duration' } })
   expect(JSON.stringify(result)).not.toContain('阿司匹林')
 })
+
+it('同轮多项过敏和用药逐条保留，补充不覆盖前项，否认冲突交医生核实', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const facts = ['青霉素过敏', '头孢过敏', '服用甲药', '服用乙药']
+  const original = ['头晕', ...facts].join('，')
+  const first = await (await answer(original)).json()
+  for (const fact of facts) expect(first.digest).toContain(fact)
+  const addition = '补充磺胺过敏，还在服用丙药'
+  const corrected = await (await request({ action: 'correct', revision: 2, correction: addition })).json()
+  for (const fact of [...facts, addition]) expect(corrected.digest).toContain(fact)
+  const denial = '没有药物过敏，最近没有吃药'
+  await request({ action: 'submit', revision: 3, correction: denial })
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.sources).toMatchObject([{ quote: original }, { quote: addition }, { quote: denial }])
+  for (const fact of [...facts, addition, denial]) expect(session.summary).toContain(fact)
+  expect(session.unresolved).toEqual(expect.arrayContaining(['过敏史冲突待核对', '近期用药冲突待核对']))
+})
+
+for (const value of ['上楼胸口发闷，现在还疼', '我现在胸口非常疼', '胸部这会儿格外难受', '心口闷，目前还是有些隐痛']) {
+  it('当前胸部症状在首述和更正中均先预警 ' + value, async context => {
+    for (const mode of ['answer', 'correct']) {
+      const { request, answer } = await setup(context)
+      await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+      const result = mode === 'answer' ? await answer(value)
+        : await request({ action: 'correct', revision: 1, correction: value })
+      expect(await result.json()).toEqual({ status: 'submitted', urgent: true })
+    }
+  })
+}
+
+it('胸部症状区分已缓解、明确否认、当前其他部位疼痛和补充的省略主语', async context => {
+  for (const value of ['昨天胸痛，现在已经缓解', '昨天胸部发紧，目前没有不适', '我现在胸口不疼']) {
+    const { request, answer } = await setup(context)
+    await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+    expect(await (await answer(value)).json()).toMatchObject({ status: 'active', card: { id: expect.not.stringMatching(/^now$/) } })
+  }
+  const { request, answer } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await answer('上楼胸闷，现在头疼')).json()).toMatchObject({ status: 'active', card: { id: 'now' } })
+  expect(await (await request({ action: 'correct', revision: 2, correction: '现在还是疼' })).json()).toMatchObject({ urgent: true })
+})
