@@ -141,23 +141,25 @@ export function CompletedCaseLineageTab({
     <div className="flex min-w-0 flex-col gap-3">
       {/* Sub-View Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
-        <SegmentedControl<LineageSubTab>
-          aria-label={zh ? '数据治理子视图' : 'Data governance views'}
-          onValueChange={value => {
-            if (value === 'dag' || value === 'assets' || value === 'audit') onSubTabChange(value)
-          }}
-          value={subTab}
-        >
-          <SegmentedControlItem value="dag">
-            {zh ? `FHIR R5 实体血缘图 (${graph.nodes.length})` : `FHIR Lineage DAG (${graph.nodes.length})`}
-          </SegmentedControlItem>
-          <SegmentedControlItem value="assets">
-            {zh ? '资产清单 & SQL on FHIR v2' : 'Assets & SQL on FHIR v2'}
-          </SegmentedControlItem>
-          <SegmentedControlItem value="audit">
-            {zh ? '全链路审计轴 & 原始问诊' : 'Audit trail & consultation'}
-          </SegmentedControlItem>
-        </SegmentedControl>
+        <div className="max-w-full overflow-x-auto">
+          <SegmentedControl<LineageSubTab>
+            aria-label={zh ? '数据治理子视图' : 'Data governance views'}
+            onValueChange={value => {
+              if (value === 'dag' || value === 'assets' || value === 'audit') onSubTabChange(value)
+            }}
+            value={subTab}
+          >
+            <SegmentedControlItem value="dag">
+              {zh ? `FHIR R5 实体血缘图 (${graph.nodes.length})` : `FHIR Lineage DAG (${graph.nodes.length})`}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="assets">
+              {zh ? '资产清单 & SQL on FHIR v2' : 'Assets & SQL on FHIR v2'}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="audit">
+              {zh ? '全链路审计轴 & 原始问诊' : 'Audit trail & consultation'}
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
         <span className="font-mono text-[11px] text-muted-foreground">
           {zh ? '点击节点或引用可穿透上下游血缘' : 'Click any node or reference to trace lineage'}
         </span>

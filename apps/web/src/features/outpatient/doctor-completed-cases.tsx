@@ -553,8 +553,8 @@ function CompletedCaseGovernanceView({
     : Math.round((metrics.acknowledgedInvestigationCount / metrics.activeInvestigationCount) * 100)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* 1. Sticky Governance Archive Header & 4-Dimension Posture Strip */}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-background">
+      {/* 1. Sticky Governance Archive Header & 4-Dimension Posture Strip (scrolls with detail only on <560px narrow mobile) */}
       <header className="flex shrink-0 flex-col gap-2.5 border-b bg-card px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -711,7 +711,7 @@ function CompletedCaseGovernanceView({
 
       {/* 2. Five Progressive Workspace Tabs */}
       <Tabs
-        className="flex min-h-0 flex-1 flex-col gap-0"
+        className="flex min-w-0 flex-col gap-0 @min-[560px]/case-content:min-h-0 @min-[560px]/case-content:flex-1 @min-[560px]/case-content:overflow-hidden"
         onValueChange={value => {
           if (
             value === 'overview'
@@ -725,7 +725,7 @@ function CompletedCaseGovernanceView({
         }}
         value={activeTab}
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b bg-card px-4 py-2">
+        <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b bg-card px-4 py-2 @min-[560px]/case-content:static">
           <TabsList
             aria-label={zh ? '已完诊病例分区' : 'Completed case sections'}
             className="h-9 w-fit gap-1 rounded-lg border border-border bg-muted/75 p-1"
@@ -791,7 +791,7 @@ function CompletedCaseGovernanceView({
           </TabsList>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-4">
+        <div className="min-w-0 bg-background p-4 @min-[560px]/case-content:min-h-0 @min-[560px]/case-content:flex-1 @min-[560px]/case-content:overflow-y-auto @min-[560px]/case-content:overscroll-contain">
           <TabsContent className="m-0" value="overview">
             <CompletedCaseOverviewTab
               catalog={catalog}
