@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, type TestContext } from 'vitest'
-import { doctorQueueSchema } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
@@ -387,6 +387,51 @@ it('诊前命令版本冲突、同键异载荷与互斥校验失败均写入统�
     .toEqual({ status: 'submitted', urgent: false })
 })
 
+it('接诊后将诊前自述分为主诉、病程与体检线索，保留原答并区分缓解时间和发作时长', async context => {
+  const { runtime, visit, request, answer, read, startVisit } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const complaint = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
+  await answer(complaint)
+  await answer('现在没有不舒服')
+  await answer(5)
+  expect((await startVisit()).status).toBe(200)
+  const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`,
+    { headers: { cookie: visit.doctorCookie } })).json())
+  expect(detail.presentation).toMatchObject({
+    chiefComplaint: '劳力性胸闷近三周',
+    summary: '患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。',
+  })
+  const summary = await (await read()).json()
+  expect(summary).toMatchObject({ sessions: [{ summary: expect.stringContaining('主诉 劳力性胸闷近三周'),
+    sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { quote: '5分' }] }] })
+})
+
+it('家属更正与否定优先核对，旧症状不作为当前主诉', async context => {
+  const { request, answer, startVisit, read, runtime, visit } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family', conversation: true })
+  await answer('最近一周上楼胸口发闷')
+  await request({ action: 'submit', revision: 2, correction: '上楼并不胸闷，是膝痛' })
+  await startVisit()
+  const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`,
+    { headers: { cookie: visit.doctorCookie } })).json())
+  expect(detail.presentation?.chiefComplaint).not.toContain('劳力性胸闷')
+  expect(detail.presentation?.summary).toContain('家属更正')
+  expect(detail.presentation?.summary).toContain('上楼并不胸闷，是膝痛')
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ summary: expect.not.stringContaining('主诉 劳力性胸闷') }] })
+})
+
+it('否定诱因不提炼为阳性，体检日期不抵作症状起病时间', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('上楼并不会胸闷，主要是膝痛。上个月体检说胆固醇偏高。')
+  await answer('现在没有不舒服')
+  await startVisit()
+  expect(await (await read()).json()).toMatchObject({ sessions: [{
+    summary: expect.not.stringContaining('劳力性胸闷'),
+    unresolved: expect.arrayContaining([expect.stringContaining('什么时候开始')]),
+  }] })
+})
+
 it('通用对话先核对当前风险，多信息口述跳过已答，提前结束保留更正与原答', async context => {
   const { request, answer, startVisit, read } = await setup(context)
   const start = await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
@@ -398,7 +443,7 @@ it('通用对话先核对当前风险，多信息口述跳过已答，提前结�
   expect(await (await request({ action: 'submit', revision: 4, correction: '其实有两周了' })).json()).toEqual({ status: 'submitted', urgent: false })
   expect((await startVisit()).status).toBe(200)
   const summary = await (await read()).json()
-  expect(summary).toMatchObject({ sessions: [{ summary: expect.stringContaining('劳力性胸闷'),
+  expect(summary).toMatchObject({ sessions: [{ summary: expect.stringContaining('主诉 劳力性胸闷两周'),
     unresolved: expect.arrayContaining([expect.stringContaining('难受'), expect.stringContaining('药')]),
     sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { quote: '说不清' }, { quote: '其实有两周了' }] }] })
 })

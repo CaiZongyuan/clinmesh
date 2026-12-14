@@ -72,7 +72,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await button('按住口述').click()
     await page.keyboard.press('Escape')
     const field = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
-    await expect(field).toHaveValue('T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。')
+    await expect(field).toHaveValue('分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。')
     await field.selectText()
     await page.keyboard.down('Alt'); await page.keyboard.down('Space')
     await expect.poll(() => voice.audioFrames).toBeGreaterThan(frames)
@@ -152,7 +152,7 @@ for (const exam of [false, true]) test(exam
     const fieldPath = exam ? 'clinicalNote.physicalExamination' : 'clinicalNote.presentIllness'
     const field = page.locator(`[data-changeset-section="record"] [data-changeset-field="${fieldPath}"]`)
     const physical = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
-    const vitals = 'T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
+    const vitals = '分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
     await expect(field).toHaveAttribute('data-changeset-draft-mode', exam ? 'suggestion' : 'fill')
     const source = field.locator('details').filter({ hasText: streamId })
     await expect(source.locator('summary')).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)

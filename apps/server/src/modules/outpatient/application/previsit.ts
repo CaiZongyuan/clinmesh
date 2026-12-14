@@ -168,7 +168,7 @@ export class IntakeService implements PrevisitIntakePort {
         const remaining = plan.flatMap(unasked)
         const unresolved = [...turns.flatMap(item => item.extracted), ...remaining]
           .filter(item => item.presence === 'unknown' || item.presence === 'not-asked').map(item => item.label)
-        const summary = chat ? medicalSummary(turns) : turns.flatMap(item => item.extracted.filter(fact => fact.presence !== 'not-asked')
+        const summary = chat ? medicalSummary(turns, row.respondent).text : turns.flatMap(item => item.extracted.filter(fact => fact.presence !== 'not-asked')
           .map(fact => `${fact.label} ${fact.quote}`)).join('；')
         if (turn) {
           this.registerFacts(recorder, {

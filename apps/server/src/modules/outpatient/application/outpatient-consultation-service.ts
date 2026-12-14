@@ -1,3 +1,5 @@
+import { medicalSummary } from '../domain/previsit-plan.ts'
+import { rowSchema } from './previsit.ts'
 import { createHash } from 'node:crypto'
 import { consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { type RoleplayAnswer } from '@clinmesh/contracts/patient-channel'
@@ -874,6 +876,18 @@ export class OutpatientConsultationService {
       if (page.nextCursor === undefined) break
       priorParameters.set('_cursor', page.nextCursor)
     }
+    const presentation = casePresentation(triage)
+    if (presentation && context.agentGrantId === undefined && encounter.status === 'in-progress') {
+      const bound = this.#context.cases.boundPrevisit(context, row.case_id, row.patient_id)
+      const intake = bound.length === 1 ? rowSchema.parse(bound[0]) : undefined
+      if (intake?.packs_json.includes('conversation') && intake.rounds) {
+        const note = medicalSummary(intake.turns_json, intake.respondent)
+        if (note.chiefComplaint) {
+          presentation.chiefComplaint = note.chiefComplaint
+          presentation.summary = note.summary
+        }
+      }
+    }
     const consultation = this.#context.consultationSnapshot(context, row.case_id)
     const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(context, row.case_id)
     const laboratoryRequests = this.#context.hasDiagnostics
@@ -934,7 +948,7 @@ export class OutpatientConsultationService {
       ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
-      presentation: casePresentation(triage),
+      presentation,
       priorFacts,
       ...(report === undefined ? {} : { report }),
       ...(drafts === undefined ? {} : { drafts }),

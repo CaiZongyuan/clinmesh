@@ -409,7 +409,7 @@ export function useDoctorCaseModel({
     [currentDetail.caseId]: merged,
   }
     })
-  }, [detail.data?.caseId, persistedClinicalDocumentVersion])
+  }, [detail.data?.caseId, detail.data?.presentation?.chiefComplaint, detail.data?.presentation?.summary, persistedClinicalDocumentVersion])
   const usesIndependentLaboratoryRequests = detail.data?.consultation !== undefined
   const laboratoryCatalog = catalog.data?.laboratory.filter(item => (
     usesIndependentLaboratoryRequests
