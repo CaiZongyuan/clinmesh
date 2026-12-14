@@ -822,8 +822,8 @@ function ClinicalDocumentPageContent({
   )
 }
 
-const editorGridClassName = 'grid grid-cols-1 gap-4 @min-[640px]/case-content:grid-cols-2'
-const revisionGridClassName = 'grid grid-cols-1 gap-3 @min-[768px]/case-content:grid-cols-2'
+const editorGridClassName = 'grid grid-cols-1 gap-0 divide-y'
+const revisionGridClassName = 'grid grid-cols-1 gap-3'
 
 function hasReproductiveHistoryContent(content: Pick<ClinicalDocumentContent, 'menstrualHistory' | 'obstetricHistory'>): boolean {
   return Boolean(content.menstrualHistory?.trim() || content.obstetricHistory?.trim())
@@ -945,7 +945,6 @@ interface EditorFieldSpec {
   label: string
   maxLength: number
   multiline: boolean
-  fullSpan?: boolean | undefined
 }
 
 function ClinicalRecordEditor({
@@ -984,7 +983,7 @@ function ClinicalRecordEditor({
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
   const leadingFields: EditorFieldSpec[] = [
-    { field: 'chiefComplaint', label: messages.chiefComplaint, maxLength: 1_000, multiline: false, fullSpan: true },
+    { field: 'chiefComplaint', label: messages.chiefComplaint, maxLength: 1_000, multiline: false },
     { field: 'historyOfPresentIllness', label: messages.historyOfPresentIllness, maxLength: 5_000, multiline: true },
     { field: 'priorMedicalHistory', label: messages.priorMedicalHistory, maxLength: 4_000, multiline: true },
     { field: 'familyHistory', label: messages.familyHistory, maxLength: 4_000, multiline: true },
@@ -999,9 +998,9 @@ function ClinicalRecordEditor({
     { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, maxLength: 4_000, multiline: true },
     { field: 'assessment', label: messages.assessment, maxLength: 4_000, multiline: true },
     { field: 'disposition', label: messages.disposition, maxLength: 4_000, multiline: true },
-    { field: 'followUp', label: messages.followUp, maxLength: 4_000, multiline: true, fullSpan: true },
+    { field: 'followUp', label: messages.followUp, maxLength: 4_000, multiline: true },
   ]
-  const renderField = ({ field, label, maxLength, multiline, fullSpan }: EditorFieldSpec, collapseAction: ReactNode = null) => {
+  const renderField = ({ field, label, maxLength, multiline }: EditorFieldSpec, collapseAction: ReactNode = null) => {
     const id = `${idPrefix}-${field}`
     const value = content[field] ?? ''
     const reproductiveHistory = field === 'menstrualHistory' || field === 'obstetricHistory'
@@ -1013,8 +1012,8 @@ function ClinicalRecordEditor({
     const activeFillDraftId = resolution.mode === 'fill' ? resolution.draft.draftId : undefined
 
     return (
-      <Field key={field} data-clinical-document-field={field} className={cn('flex flex-col gap-1.5', fullSpan && 'col-span-full')}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <Field key={field} data-clinical-document-field={field} className="grid grid-cols-1 items-start gap-1.5 py-1.5 @min-[420px]/case-content:grid-cols-[7.5rem_minmax(0,1fr)]">
+        <div className="flex flex-wrap items-center justify-between gap-0.5 py-1.5 text-muted-foreground">
           <ClinicalFieldLabel
             htmlFor={id}
             label={label}
@@ -1046,7 +1045,7 @@ function ClinicalRecordEditor({
                 <Textarea
                   data-dictation-case={caseId}
                   disabled={disabled}
-                  className="min-h-[4.5rem] resize-y"
+                  className="min-h-9 resize-y border-transparent py-1.5 hover:bg-muted/40"
                   id={id}
                   maxLength={maxLength}
                   minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
@@ -1057,6 +1056,7 @@ function ClinicalRecordEditor({
                 />
               ) : (
                 <Input
+                  className="border-transparent hover:bg-muted/40"
                   data-dictation-case={caseId}
                   disabled={disabled}
                   id={id}

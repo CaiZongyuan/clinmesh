@@ -101,9 +101,10 @@ test('restores independent histories across cases and protects unsaved allergy t
     const exam = page.getByLabel('体格检查', { exact: true })
     const examBox = (await exam.boundingBox())!
     const followUpBox = (await page.getByLabel('随访', { exact: true }).boundingBox())!
-    expect(chiefBox.width).toBeGreaterThan(hpiBox.width * 1.8)
+    expect(Math.abs(chiefBox.width - hpiBox.width)).toBeLessThanOrEqual(1)
+    expect(chiefBox.y).toBeLessThan(hpiBox.y)
     expect(Math.abs(chiefBox.width - followUpBox.width)).toBeLessThanOrEqual(1)
-    expect(Math.abs(menstrualBox.y - obstetricBox.y)).toBeLessThanOrEqual(1)
+    expect(menstrualBox.y).toBeLessThan(obstetricBox.y)
     expect(allergyBox.y).toBeLessThan(menstrualBox.y)
     expect(menstrualBox.y).toBeLessThan(examBox.y)
     await disclosure.getByRole('button', { name: '收起', exact: true }).click()

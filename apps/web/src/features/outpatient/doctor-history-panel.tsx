@@ -12,11 +12,11 @@ import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 
 const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
 
-function DocumentEntry({ caseId, scope, zh }: { caseId: string; scope: string; zh: boolean }) {
+export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
   const [open, setOpen] = useState(false)
   return <>
-    <Button variant="outline" size="sm" className="shrink-0 self-end" onClick={() => setOpen(true)}>{zh ? '外院资料' : 'External documents'}</Button>
-    {open && <Documents caseId={caseId} scope={scope} close={() => setOpen(false)} />}
+    <Button variant="outline" size="sm" aria-label={zh ? '外院资料' : 'External documents'} onClick={() => setOpen(true)}>{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>
+    {open && <Documents {...{caseId, scope, zh, patientId, canWrite}} close={() => setOpen(false)} />}
   </>
 }
 
@@ -82,7 +82,7 @@ export function DoctorHistoryPanel({ caseId, scope, locale }: { caseId: string; 
     queryFn: ({ signal }) => getDoctorCaseHistory(caseId, page, signal) })
   const detail = useQuery({ queryKey: ['doctor-patient-history-detail', scope, caseId, selected], enabled: open && selected !== undefined,
     queryFn: ({ signal }) => getDoctorCaseHistoryDetail(caseId, selected!, signal) })
-  return <><DocumentEntry key={`${scope}:${caseId}`} scope={scope} caseId={caseId} zh={zh} />
+  return <>
   <details className="shrink-0 border-b px-4 py-2 text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">{zh ? '本院既往诊疗（门诊与已出院住院）' : 'Previous care at this hospital (outpatient and discharged inpatient)'}</summary>
     {open ? <div className="mt-3 flex max-h-96 min-w-0 flex-col gap-3 overflow-auto">

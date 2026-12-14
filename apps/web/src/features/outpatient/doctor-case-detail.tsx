@@ -94,6 +94,7 @@ const OutpatientReportReader = lazyWorkspace(loadReportReader)
 export function CaseDetail({
   investigationActionContext,
   patientActions,
+  previsit,
   clinicalDocumentUpdates,
   onCompletionNavigateChange,
   agentDraftHydrationRevisions,
@@ -152,6 +153,7 @@ export function CaseDetail({
   workingClinicalDocument,
 }: {
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
+  previsit?: ReactNode
   patientActions: ReactNode
   clinicalDocumentUpdates: ClinicalDocumentUpdates
   agentDraftHydrationRevisions: DoctorAgentDraftHydrationRevisions
@@ -648,17 +650,6 @@ export function CaseDetail({
           )}
         />
 
-        {clinicalReadOnly ? null : (
-          <SectionErrorBoundary
-            locale={locale}
-            resetKey={detail.caseId}
-            sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
-            variant="inline"
-          >
-            <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
-          </SectionErrorBoundary>
-        )}
-
         {overviewWorkflow === null ? null : (
           <div className="shrink-0 border-b p-4">{overviewWorkflow}</div>
         )}
@@ -726,7 +717,18 @@ export function CaseDetail({
           </Button>}
 
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              {previsit}
+              {clinicalReadOnly ? null : (
+                <SectionErrorBoundary
+                  locale={locale}
+                  resetKey={detail.caseId}
+                  sectionLabel={locale === 'zh-CN' ? '既往病史面板' : 'Clinical history panel'}
+                  variant="inline"
+                >
+                  <DoctorHistoryPanel key={detail.caseId} caseId={detail.caseId} scope={recommendationScope} locale={locale} />
+                </SectionErrorBoundary>
+              )}
               <div className="min-w-0">
                 {visitNotStarted ? (
                   <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 text-sm">

@@ -1,25 +1,44 @@
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { useQuery } from '@tanstack/react-query'
 import { apiGet } from '../../shell/api-client.ts'
+import { DocumentEntry } from './doctor-history-panel.tsx'
 
-export function PrevisitSummary({ session, caseId, zh }: { session: SessionContext; caseId: string; zh: boolean }) {
+export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrite }: { session: SessionContext; caseId: string; zh: boolean; scope: string; patientId: string; canWrite: boolean }) {
   const { workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId } = session.actor
   const query = useQuery({
     queryKey: ['previsit', workspaceId, epoch, scenarioRunId, actorId, practitionerRoleId, caseId],
     queryFn: ({ signal }) => apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/previsit`, previsitSummarySchema, signal, { practitionerRoleId }),
     retry: false,
   })
-  if (query.isError) return <p role="status">{zh ? '诊前小结暂不可用，请当面核对。' : 'Previsit summary unavailable. Verify in person.'}</p>
-  if (!query.data?.sessions.length) return null
-  return <section className="max-h-36 shrink-0 overflow-auto border-b px-3 py-2 text-sm" aria-label={zh ? '诊前小结' : 'Previsit summary'}>
-    {query.data.sessions.map(item => <details key={item.sessionId} open={!!item.flags.length}>
-      <summary className="cursor-pointer wrap-anywhere">{zh ? '诊前小结 · 待采信' : 'Previsit · unverified'} · {item.respondent === 'family'
-        ? (zh ? '家属代填' : 'Family') : (zh ? '本人填写' : 'Patient')} {item.flags.join('、')} {item.summary.slice(0, 48)}</summary>
-      <p className="wrap-anywhere">{item.summary}</p>
-      {item.unresolved.length > 0 && <p>{zh ? '待补问' : 'To clarify'} · {item.unresolved.join('、')}</p>}
-      {item.sources.map(source => <p className="wrap-anywhere text-muted-foreground" key={`${source.answerId}-${source.item}`}>
-        #{source.turn} · v{source.version} · {source.item} · {source.question} {source.quote}</p>)}
-    </details>)}
+  const documents = useQuery({
+    queryKey: ['external-documents', scope, caseId], gcTime: 0, retry: false,
+    refetchInterval: 15000,
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/external-documents`, externalDocumentsSchema, signal, { practitionerRoleId }),
+  })
+  const count = documents.isSuccess ? documents.data.documents.length : 0
+  if (!query.isError && !documents.isError && !query.data?.sessions.length && !count) return null
+  return <section className="flex flex-wrap items-start gap-2 rounded-lg border border-info/25 bg-info/5 px-3 py-2 text-sm" aria-label={zh ? '诊前小结' : 'Previsit summary'}>
+    {documents.isError && <p role="status">{zh ? '外院资料暂不可用' : 'External documents unavailable'}</p>}
+    {query.isError ? <p role="status">{zh ? '诊前小结暂不可用，请当面核对。' : 'Previsit summary unavailable. Verify in person.'}</p> :
+    <div className="min-w-0 flex-1 basis-60 wrap-anywhere empty:hidden">
+      {query.data?.sessions.map(item => <div key={item.sessionId}>
+        <div>
+          <span className="font-medium text-info">{zh ? '诊前小结 · 待采信' : 'Previsit · unverified'}</span>
+          <span className="text-muted-foreground"> · {item.respondent === 'family'
+            ? (zh ? '家属代填' : 'Family') : (zh ? '本人填写' : 'Patient')}</span>
+          {item.flags.length > 0 && <strong className="text-destructive"> · {item.flags.join('、')}</strong>}
+        </div>
+        <p className="my-1 whitespace-pre-line">{item.summary}</p>
+        {item.unresolved.length > 0 && <p className="text-xs font-medium">{zh ? `待补问 ${item.unresolved.length} 项` : 'To clarify'} · {item.unresolved.join('、')}</p>}
+        {!!item.sources.length && <details className="mt-1 text-xs">
+          <summary className="cursor-pointer text-info">{zh ? '预问诊原话' : 'Original answers'}</summary>
+          {item.sources.map(source => <p className="mt-1" key={`${source.answerId}-${source.item}`}>
+            <span className="text-muted-foreground" title={`v${source.version} · ${source.at}`}>#{source.turn} · {source.question}</span> {source.quote}</p>)}
+        </details>}
+      </div>)}
+    </div>}
+    {count > 0 && <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} />}
   </section>
 }

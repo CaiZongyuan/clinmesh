@@ -503,7 +503,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
         )}>
         <DoctorCaseDetailRegion containerRef={caseDetailRoot} labelledBy="case-detail-heading">
           <h2 className="sr-only" id="case-detail-heading">{messages.caseDetail}</h2>
-          {consulting && detail.data && <PrevisitSummary session={session} caseId={detail.data.caseId} zh={locale === 'zh-CN'} />}
           {consulting && !clinicalProposalEnabled ? (
             <Alert data-testid="clinical-proposal-disabled-notice">
               <AlertTitle>{locale === 'zh-CN' ? '待签批变更模块未启用' : 'Clinical proposal module disabled'}</AlertTitle>
@@ -548,6 +547,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <CaseDetail
+              previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
