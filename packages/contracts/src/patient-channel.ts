@@ -254,16 +254,19 @@ export const answerSchema = z.strictObject({
   action: z.literal('answer'), revision: version, cardId: key, version,
   value: z.union([text, z.number().check(z.gte(0), z.lte(10)), selections, z.record(key, selections)]),
 })
+export const reviewItemSchema = z.enum(['complaint', 'trigger', 'onset', 'relief', 'report'])
+export type ReviewItem = z.infer<typeof reviewItemSchema>
 export const intakeInputSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start'), revision: z.literal(0), respondent: respondentSchema, conversation: z.optional(z.literal(true)) }),
-  answerSchema, z.strictObject({ action: z.literal('correct'), revision: version, correction: text }),
-  z.strictObject({ action: z.literal('submit'), revision: version, correction: z.optional(text) }),
+  answerSchema, z.strictObject({ action: z.literal('correct'), revision: version, target: z.optional(reviewItemSchema), correction: text }),
+  z.strictObject({ action: z.literal('submit'), revision: version, target: z.optional(reviewItemSchema), correction: z.optional(text) }),
 ])
 export type IntakeInput = z.infer<typeof intakeInputSchema>
 export const intakeViewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('identity'), revision: z.literal(0) }),
   z.strictObject({ status: z.literal('active'), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema,
     voiceAllowed: z.optional(z.boolean()), department: z.optional(label), respondent: z.optional(respondentSchema), guidance: z.optional(z.enum(['controlled', 'model'])),
+    phrases: z.optional(z.array(z.strictObject({ item: reviewItemSchema, quote: text })).check(z.maxLength(5))),
     digest: z.optional(z.string().check(z.maxLength(8192))),
     history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text })).check(z.maxLength(7))) }),
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean() }),
