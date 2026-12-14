@@ -69,6 +69,7 @@ import { InvestigationService, investigationFailure } from './application/invest
 import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 import { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 import { PatientPersonaService } from './application/patient-persona-service.ts'
+import { coronaryJourney } from './application/coronary-journey.ts'
 import { ScenarioDataService } from './application/scenario-data-service.ts'
 import { ScenarioService } from './application/scenario-service.ts'
 import { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
@@ -441,7 +442,9 @@ export function createCaseSimulationModule(
         }
       }
 
+      const coronary = coronaryJourney(hospitalCatalogRepo)
       const caseVisits = new SyntheticCaseVisitService({
+        preferredRegistration: coronary.preferredRegistration,
         briefs: patientPersonas,
         cases: syntheticCases,
         commands,
@@ -468,6 +471,7 @@ export function createCaseSimulationModule(
           workspaceRepository: workspaceRepo,
           ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
           replaySyntheticCases: input => {
+            coronary.replay(input.fromContext, input.toContext)
             if (outpatientEnabled) {
               attachableOutpatient.port.replaySyntheticCases(input)
             }
@@ -520,6 +524,7 @@ export function createCaseSimulationModule(
       })
 
       const scenarioData = new ScenarioDataService({
+        prepareCoronaryClinic: coronary.prepare,
         accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         personas: patientPersonas,
         cases: syntheticCases,

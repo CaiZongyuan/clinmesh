@@ -31,8 +31,10 @@ export class SyntheticCaseVisitService {
   readonly #inpatient: InpatientPort
   readonly #outpatient: OutpatientPort
   readonly #profiles: SyntheticPatientProfileRepository
+  readonly #preferredRegistration: ((context: ActorContext) => { sourceHash: string; visitTypeId: string } | undefined) | undefined
 
   constructor(input: {
+    preferredRegistration?: (context: ActorContext) => { sourceHash: string; visitTypeId: string } | undefined
     briefs: PatientPersonaRepository
     cases: SyntheticCaseRepository
     commands: CommandExecutor
@@ -40,6 +42,7 @@ export class SyntheticCaseVisitService {
     outpatient: OutpatientPort
     profiles: SyntheticPatientProfileRepository
   }) {
+    this.#preferredRegistration = input.preferredRegistration
     this.#briefs = input.briefs
     this.#cases = input.cases
     this.#commands = input.commands
@@ -61,6 +64,7 @@ export class SyntheticCaseVisitService {
       )
     }
     return this.#cases.listForRegistration({
+      preferred: this.#preferredRegistration?.(input.context),
       page: input.page,
       pageSize: input.pageSize,
       ...(input.search === undefined ? {} : { search: input.search }),

@@ -110,6 +110,11 @@ export const pciCaseSourceSchema = z.object({
 }).strict()
 export const pciCaseSourceResponseSchema = commandResponseSchema(pciCaseSourceSchema)
 export const authoredCasePackPrepareRequestSchema = inpatientPciDataPrepareRequestSchema
+export const goldenCasePackPrepareRequestSchema = z.object({
+  input: authoredCasePackPrepareRequestSchema.shape.input.extend({
+    journey: z.literal('coronary-outpatient').optional(),
+  }),
+}).strict()
 export const authoredCasePackEntrySchema = z.object({
   draftId: id, title: text, titleEn: text,
   recommendedEntry: z.enum(['outpatient', 'inpatient']), profileId: id,

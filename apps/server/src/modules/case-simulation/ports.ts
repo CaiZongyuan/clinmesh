@@ -9,6 +9,7 @@ import type {
 import type { advanceVirtualTimeResponseSchema } from '@clinmesh/contracts/inpatient'
 import type {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackPrepareRequestSchema,
   authoredCasePackSummarySchema,
   pciCaseSourcePrepareRequestSchema,
   pciCaseSourceSchema,
@@ -199,7 +200,7 @@ export interface CaseSimulationPort {
   readGoldenCasePack(context: ActorContext): z.infer<typeof authoredCasePackSummarySchema>
   prepareGoldenCasePack(
     context: ActorContext,
-    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   materializeCasePack(input: {

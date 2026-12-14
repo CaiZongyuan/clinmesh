@@ -1445,12 +1445,15 @@ export class OutpatientConsultationService {
     })
     this.#context.bindPrevisit(context, input.caseId, now)
     this.#context.cases.markRegistrationInProgress(context, input.caseId)
+    const packEffects = this.#context.packSelection?.visitCreated(context, {
+      kind: 'outpatient', id: input.caseId, patientId: input.patientId,
+    }) ?? []
     return {
-      effects: [updatedEncounter, updatedTask].map(resource => ({
+      effects: [...[updatedEncounter, updatedTask].map(resource => ({
         kind: 'updated' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      })),
+      })), ...packEffects],
       encounterVersion: updatedEncounter.meta?.versionId ?? '1',
       taskVersion: updatedTask.meta?.versionId ?? '1',
     }

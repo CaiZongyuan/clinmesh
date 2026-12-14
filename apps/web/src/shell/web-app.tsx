@@ -120,6 +120,13 @@ function resetWorkspaceSessionScope(): void {
   clinmeshUiAgentBridge.resetScope()
 }
 
+// Only re-read active handoff lists. Refetching the whole workspace here can
+// overwrite in-progress edits when the presenter returns to the doctor window.
+const handoffQueries = new Set([
+  'registration-catalog', 'registration-queue', 'registration-synthetic-cases', 'triage-queue',
+  'doctor-queue', 'personal-items', 'billing-queue', 'pharmacy-queue', 'golden-case-pack',
+])
+
 function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.JSX.Element {
   const { preferences, setPreferences } = useWebPreferences()
   const messages = getWorkspaceMessages(preferences.locale)
@@ -175,6 +182,17 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const roleCode = session.data?.actor.roleCode
   const worldMode = session.data?.worldMode
   const enabledModules = session.data?.enabledModules
+
+  useEffect(() => {
+    if (worldMode !== 'sandbox') return
+    function refreshHandoffs() {
+      void queryClient.refetchQueries({ type: 'active', predicate: ({ queryKey: [group, name] }) =>
+        typeof group === 'string' && (handoffQueries.has(group) || (group === 'scenario' && name === 'virtual-time')),
+      }, { cancelRefetch: false })
+    }
+    window.addEventListener('focus', refreshHandoffs)
+    return () => window.removeEventListener('focus', refreshHandoffs)
+  }, [worldMode, queryClient])
 
   useEffect(() => {
     if (roleCode === undefined) return

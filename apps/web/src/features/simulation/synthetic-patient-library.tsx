@@ -81,6 +81,7 @@ import { PathologyCoveragePanel, PatientPathologyPreparation } from './pathology
 import { PatientCaseTruth } from './patient-case-truth.tsx'
 
 import { ScenarioResetControl } from './scenario-reset-control.tsx'
+import { GoldenCaseEntry } from './golden-case-entry.tsx'
 import { VirtualTimeControl } from './virtual-time-control.tsx'
 import { WorkspaceCard, WorkspaceCardLayout, WorkspaceHeaderPatient, WorkspaceQueueCard, WorkspaceTabs, useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
 
@@ -715,6 +716,7 @@ function ScopedSyntheticPatientLibrary({ locale, session }: { locale: WorkspaceL
     ]}>
       <TabsContent className={cn('min-h-0 flex-1 overflow-auto', section !== 'preparation' && 'hidden')} keepMounted value="preparation">
         <div className="flex flex-col gap-3">
+          <GoldenCaseEntry locale={locale} session={session} />
           <VirtualTimeControl locale={locale} session={session} />
           <WorkspaceCard title={locale === 'zh-CN' ? '演示准备' : 'Demo preparation'} description={locale === 'zh-CN' ? '准备固定编排演示病例或重置当前模拟进度。' : 'Prepare curated authored demo cases or reset the current simulation run.'}
             actions={<div className="flex flex-wrap gap-2"><ScenarioResetControl disabled={scenario.data === undefined} error={reset.error} locale={locale} onReset={clear => reset.mutateAsync(clear)} pending={reset.isPending} /></div>}>

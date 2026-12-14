@@ -1,0 +1,40 @@
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures.ts'
+
+async function login(page: Page, password: string, role: string) {
+  await page.getByLabel('账户邮箱').fill(`${role}@demo.clinmesh.local`)
+  await page.getByLabel('账户密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
+}
+
+test('选择冠心病黄金案例后登记员直接确认专病号，签发本次挂号的预问诊入口', async ({ page, browserApp, browser }) => {
+  test.setTimeout(100_000)
+  await page.goto(browserApp.origin + '/scenario-data')
+  await login(page, browserApp.password, 'admin')
+  const entry = page.getByRole('region', { name: '黄金案例' })
+  const staff = await browser.newPage()
+  try {
+    await staff.goto(browserApp.origin + '/registration')
+    await login(staff, browserApp.password, 'registrar')
+    await expect(staff.getByRole('region', { name: '患者选择' })).toBeVisible()
+    await page.bringToFront()
+    await entry.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    await expect(entry).toContainText('已就绪')
+    await page.reload()
+    await expect(entry).toContainText('已就绪')
+    await staff.bringToFront()
+    // Headless Chromium can keep every isolated context visible.
+    await staff.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(staff.getByRole('button', { name: /^已选择病例/ })).toBeVisible()
+    await expect(staff.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
+    await staff.getByRole('button', { name: '确认挂号', exact: true }).click()
+    await staff.getByRole('button', { name: '签发诊前入口', exact: true }).click()
+    await expect(staff.getByLabel('一次性患者链接')).toHaveValue(/\/p\/previsit#.+/)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(entry).toContainText('已挂号')
+    await expect(entry.getByRole('button', { name: '冠心病门诊', exact: true })).toBeDisabled()
+  } finally {
+    await staff.close()
+  }
+})

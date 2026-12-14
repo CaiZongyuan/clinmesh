@@ -31,6 +31,7 @@ export class AuthoredCasePackService {
     readonly options: {
       prepareOperation?: string
       readAuditOperation?: string
+      prepareCatalog?: ((actor: ActorContext) => CommandEffect[]) | undefined
     } = {},
   ) {}
 
@@ -103,7 +104,7 @@ export class AuthoredCasePackService {
       operation: this.options.prepareOperation ?? 'synthetic-case.authored-pack.prepare',
     }, () => {
       const now = new Date().toISOString()
-      const effects: CommandEffect[] = []
+      const effects = this.options.prepareCatalog?.(context) ?? []
       const entries = this.pack.cases.map((compiledCase) => {
         const fixedProfile = buildAuthoredCaseProfile({
           compiledCase,

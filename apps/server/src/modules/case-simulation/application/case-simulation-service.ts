@@ -1,5 +1,6 @@
 import type {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackPrepareRequestSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -126,7 +127,7 @@ export class CaseSimulationService implements CaseSimulationPort {
 
   prepareGoldenCasePack(
     context: ActorContext,
-    input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
+    input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ) {
     return this.scenarioData.prepareGoldenCasePack(context, input, idempotencyKey)

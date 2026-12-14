@@ -4,6 +4,7 @@ import { prepareImagingCasesRequestSchema } from '@clinmesh/contracts/imaging'
 import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
 import {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackPrepareRequestSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -213,7 +214,7 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
-      const body = authoredCasePackPrepareRequestSchema.parse(await context.req.json())
+      const body = goldenCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       return context.json(caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey))
     } catch (error) {

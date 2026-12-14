@@ -488,7 +488,7 @@ export class OutpatientRegistrationService {
         intakeSource: intake.intakeSource,
         createdAt: now,
       })
-      const packEffects = intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+      const packEffects = !isFirstVisit || intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
       this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
         caseId,
         patientId: patient.id,
@@ -908,7 +908,6 @@ export class OutpatientRegistrationService {
       intakeSource: 'registrar',
       createdAt: now,
     })
-    const packEffects = this.#context.packSelection?.visitCreated(context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
     this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
       caseId,
       patientId: patient.id,
@@ -947,7 +946,7 @@ export class OutpatientRegistrationService {
         kind: 'created' as const,
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
-      })), ...packEffects],
+      }))],
       outpatientCaseId: caseId,
     }
   }

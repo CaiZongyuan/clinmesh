@@ -1,3 +1,4 @@
+import type { goldenCasePackPrepareRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { randomUUID } from 'node:crypto'
 import {
   administratorCaseTruthSchema,
@@ -13,7 +14,7 @@ import {
   type SyntheticPatientIdentity,
 } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
-import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
 import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
@@ -34,6 +35,7 @@ import type { ScenarioGenerationJobRepository } from '../infra/scenario-generati
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 import { compiledDsapExtraGoldenCasePack } from '../domain/dsap-golden-case-pack.ts'
+import { coronaryGoldenCase } from './coronary-journey.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
 import {
   CasePackMaterializerService,
@@ -87,9 +89,11 @@ export class ScenarioDataService {
   readonly #provider: ScenarioGenerationProvider | undefined
   readonly #resolveInstalledPack: InstalledCasePackResolver | undefined
   readonly #targets: ScenarioGenerationTargets | undefined
+  readonly #prepareCoronaryClinic: ((actor: ActorContext) => CommandEffect[]) | undefined
   #accessJudgment: AccessJudgmentPort | undefined
 
   constructor(input: {
+    prepareCoronaryClinic?: (actor: ActorContext) => CommandEffect[]
     accessJudgment?: AccessJudgmentPort | undefined
     cases: SyntheticCaseRepository
     commands: CommandExecutor
@@ -105,6 +109,7 @@ export class ScenarioDataService {
     resolveInstalledPack?: InstalledCasePackResolver | undefined
     targets?: ScenarioGenerationTargets | undefined
   }) {
+    this.#prepareCoronaryClinic = input.prepareCoronaryClinic
     this.#accessJudgment = input.accessJudgment
     this.#cases = input.cases
     this.#commands = input.commands
@@ -143,15 +148,16 @@ export class ScenarioDataService {
     ).read(...args)
   }
 
-  prepareGoldenCasePack(...args: Parameters<AuthoredCasePackService['prepare']>) {
+  prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
+    const pack = input.journey ? { ...compiledDsapExtraGoldenCasePack, cases: [coronaryGoldenCase()] } : compiledDsapExtraGoldenCasePack
     return new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
       this.#personas,
-      compiledDsapExtraGoldenCasePack,
-      { prepareOperation: 'synthetic-case.golden-pack.prepare', readAuditOperation: 'admin.golden-case-pack.read' },
-    ).prepare(...args)
+      pack,
+      { prepareOperation: 'synthetic-case.golden-pack.prepare', prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined },
+    ).prepare(context, input, idempotencyKey)
   }
 
   materializeCasePack(input: {
