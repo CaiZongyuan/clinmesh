@@ -20,6 +20,7 @@ export const LAUNCH_WORKBENCH_PATH_BY_ROLE: Readonly<Record<LaunchableRoleCode, 
   'medical-records': '/inpatient',
   'medical-insurance': '/inpatient',
   'triage-nurse': '/triage',
+  'followup-nurse': '/care-operations',
   registrar: '/registration',
   cashier: '/billing',
   pharmacist: '/pharmacy',
@@ -68,6 +69,12 @@ const INTENT_ALLOWED_ROLES: Readonly<Record<string, readonly LaunchableRoleCode[
   'record-review': ['medical-records'],
   'medical-insurance': ['medical-insurance'],
   'insurance-review': ['medical-insurance'],
+  // 随访运营台
+  'care-operations': ['followup-nurse'],
+  followup: ['followup-nurse'],
+  'follow-up': ['followup-nurse'],
+  'followup-nurse': ['followup-nurse'],
+  'longitudinal-care': ['followup-nurse'],
   // 跨角色临床查看意图（由科室/病区进一步收敛；若仍命中多岗则进入选岗）
   'inpatient-clinical': ['inpatient-doctor', 'ward-nurse'],
   'clinical-review': [
@@ -468,13 +475,18 @@ export function serializeLaunchSessionCookie(input: {
   return attributes.join('; ')
 }
 
-function isLaunchableCandidate(candidate: LaunchCandidateRole): candidate is NonAdminLaunchCandidateRole {
-  return candidate.roleCode !== 'administrator' && candidate.roleCode !== 'followup-nurse'
+function isLaunchableCandidate(
+  candidate: LaunchCandidateRole,
+  longitudinalCareEnabled: boolean,
+): candidate is NonAdminLaunchCandidateRole {
+  if (candidate.roleCode === 'administrator') return false
+  if (candidate.roleCode === 'followup-nurse' && !longitudinalCareEnabled) return false
+  return true
 }
 
 /**
  * 一人多岗拉起匹配规则：
- * 1. 永不自动进入管理员岗位（亦禁止拉起时显式选择管理员岗位），未开放工作台的随访护士岗位不进入拉起候选；
+ * 1. 永不自动进入管理员岗位（亦禁止拉起时显式选择管理员岗位），`longitudinal-care` 未启用时随访护士不进入拉起候选；
  * 2. 按拉起上下文中的发起意图（`intent`）、就诊科室（`departmentId`）与病区（`wardId`）过滤；
  * 3. 命中唯一岗位直接选定；命中多个返回岗位选择；命中 0 个拒绝拉起。
  */
@@ -483,6 +495,7 @@ export function matchLaunchPractitionerRoles(input: {
   readonly departmentId?: string | undefined
   readonly wardId?: string | undefined
   readonly intent?: string | undefined
+  readonly longitudinalCareEnabled?: boolean | undefined
   readonly selectedPractitionerRoleId?: string | undefined
 }): LaunchRoleMatchResult {
   const normalizedIntent = input.intent?.trim().toLowerCase()
@@ -506,7 +519,8 @@ export function matchLaunchPractitionerRoles(input: {
     )
   }
 
-  const launchableCandidates = input.candidates.filter(isLaunchableCandidate)
+  const longitudinalCareEnabled = input.longitudinalCareEnabled ?? true
+  const launchableCandidates = input.candidates.filter(candidate => isLaunchableCandidate(candidate, longitudinalCareEnabled))
   if (launchableCandidates.length === 0) {
     if (
       input.candidates.length > 0

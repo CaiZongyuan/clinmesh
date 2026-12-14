@@ -1,10 +1,12 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import {
   ActivityIcon,
   BlocksIcon,
   BotIcon,
   ChartNoAxesCombinedIcon,
+  ClipboardCheckIcon,
   ClipboardPlusIcon,
   CloudUploadIcon,
   ComponentIcon,
@@ -32,6 +34,7 @@ export const workspaceRoutes = [
   { key: 'registration', path: '/registration', icon: ClipboardPlusIcon },
   { key: 'triage', path: '/triage', icon: HeartPulseIcon },
   { key: 'consultation', path: '/consultation', icon: StethoscopeIcon },
+  { key: 'careOperations', path: '/care-operations', icon: ClipboardCheckIcon },
   { key: 'billing', path: '/billing', icon: ReceiptTextIcon },
   { key: 'pharmacy', path: '/pharmacy', icon: PillIcon },
   { key: 'inpatient', path: '/inpatient', icon: HeartPulseIcon },
@@ -84,19 +87,62 @@ export function sectionToAppSpace(section: AppSection): AppSpaceId {
   return 'clinical'
 }
 
+export interface RoleWorkspaceAccess {
+  readonly defaultSection: WorkspaceSection
+  readonly allowedSections: readonly WorkspaceSection[]
+}
+
+export const roleWorkspaceAccess: Record<SessionContext['actor']['roleCode'], RoleWorkspaceAccess> = {
+  administrator: { defaultSection: 'scenarioData', allowedSections: ['scenarioData'] },
+  cashier: { defaultSection: 'billing', allowedSections: ['billing'] },
+  'outpatient-doctor': { defaultSection: 'consultation', allowedSections: ['consultation', 'careOperations'] },
+  'inpatient-doctor': { defaultSection: 'inpatient', allowedSections: ['inpatient'] },
+  'ward-nurse': { defaultSection: 'inpatient', allowedSections: ['inpatient'] },
+  'medical-records': { defaultSection: 'inpatient', allowedSections: ['inpatient'] },
+  'medical-insurance': { defaultSection: 'inpatient', allowedSections: ['inpatient'] },
+  pharmacist: { defaultSection: 'pharmacy', allowedSections: ['pharmacy'] },
+  registrar: { defaultSection: 'registration', allowedSections: ['registration'] },
+  'triage-nurse': { defaultSection: 'triage', allowedSections: ['triage'] },
+  'followup-nurse': { defaultSection: 'careOperations', allowedSections: ['careOperations'] },
+}
+
 export const roleSections: Record<SessionContext['actor']['roleCode'], WorkspaceSection> = {
-  administrator: 'scenarioData',
-  cashier: 'billing',
-  'outpatient-doctor': 'consultation',
-  'inpatient-doctor': 'inpatient',
-  'ward-nurse': 'inpatient',
-  'medical-records': 'inpatient',
-  'medical-insurance': 'inpatient',
-  pharmacist: 'pharmacy',
-  registrar: 'registration',
-  'triage-nurse': 'triage',
-  // 随访工作台尚未上线，不新增独立路由，回落至根路径。
-  'followup-nurse': 'overview',
+  administrator: roleWorkspaceAccess.administrator.defaultSection,
+  cashier: roleWorkspaceAccess.cashier.defaultSection,
+  'outpatient-doctor': roleWorkspaceAccess['outpatient-doctor'].defaultSection,
+  'inpatient-doctor': roleWorkspaceAccess['inpatient-doctor'].defaultSection,
+  'ward-nurse': roleWorkspaceAccess['ward-nurse'].defaultSection,
+  'medical-records': roleWorkspaceAccess['medical-records'].defaultSection,
+  'medical-insurance': roleWorkspaceAccess['medical-insurance'].defaultSection,
+  pharmacist: roleWorkspaceAccess.pharmacist.defaultSection,
+  registrar: roleWorkspaceAccess.registrar.defaultSection,
+  'triage-nurse': roleWorkspaceAccess['triage-nurse'].defaultSection,
+  'followup-nurse': roleWorkspaceAccess['followup-nurse'].defaultSection,
+}
+
+export function isWorkspaceSectionAllowedForRole(
+  roleCode: SessionContext['actor']['roleCode'],
+  section: WorkspaceSection,
+  enabledModules?: readonly ContractModuleId[],
+  runtimeDisabled: readonly ContractModuleId[] = [],
+): boolean {
+  if (!roleWorkspaceAccess[roleCode].allowedSections.includes(section)) return false
+  if (section === 'careOperations') {
+    if (runtimeDisabled.includes('longitudinal-care')) return false
+    if (enabledModules !== undefined && !enabledModules.includes('longitudinal-care')) return false
+  }
+  return true
+}
+
+export function getAllowedWorkspaceRoutesForRole(
+  roleCode: SessionContext['actor']['roleCode'],
+  enabledModules?: readonly ContractModuleId[],
+  runtimeDisabled: readonly ContractModuleId[] = [],
+): ReadonlyArray<(typeof workspaceRoutes)[number]> {
+  return roleWorkspaceAccess[roleCode].allowedSections
+    .filter(section => isWorkspaceSectionAllowedForRole(roleCode, section, enabledModules, runtimeDisabled))
+    .map(section => workspaceRoutes.find(route => route.key === section))
+    .filter((route): route is (typeof workspaceRoutes)[number] => route !== undefined)
 }
 
 export function resolveRoleHomePath(

@@ -76,6 +76,7 @@ import {
   type AppSection,
   isPlatformSpaceSection,
   isSettingsSection,
+  isWorkspaceSectionAllowedForRole,
   platformSpaceRoutes,
   resolveRoleHomePath,
   roleSections,
@@ -173,6 +174,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   })
   const roleCode = session.data?.actor.roleCode
   const worldMode = session.data?.worldMode
+  const enabledModules = session.data?.enabledModules
 
   useEffect(() => {
     if (roleCode === undefined) return
@@ -182,10 +184,15 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       return
     }
     const roleSection = roleSections[roleCode]
-    if (activeSection === roleSection) return
+    if (
+      activeSection === roleSection
+      || isWorkspaceSectionAllowedForRole(roleCode, activeSection, enabledModules, runtimeDisabled)
+    ) {
+      return
+    }
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, navigate, roleCode, worldMode])
+  }, [activeSection, enabledModules, navigate, roleCode, runtimeDisabled, worldMode])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale
@@ -237,6 +244,12 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     : session.data.worldMode === 'live' && session.data.actor.roleCode === 'administrator'
       ? 'staffAccounts'
       : activeSection === roleSection
+        || isWorkspaceSectionAllowedForRole(
+          session.data.actor.roleCode,
+          activeSection,
+          session.data.enabledModules,
+          runtimeDisabled,
+        )
         ? activeSection
         : roleSection
   const sectionEnabled = isAppSectionEnabled(effectiveSection, session.data.enabledModules, runtimeDisabled)
@@ -329,6 +342,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           <RoleWorkspace
             activeSection={effectiveSection}
             locale={preferences.locale}
+            onNavigate={path => handleJump(path)}
             session={session.data}
           />
         )}

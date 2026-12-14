@@ -832,8 +832,8 @@ describe('住院检查检验 HTTP 合同', () => {
       const prepaidPreviews = `SELECT workspace_id,epoch,preview_id FROM captured.payment_preview WHERE (workspace_id,epoch,charge_item_id) IN (${prepaidCharges})`
       const historicalChargeResources = `NOT (resource_type='ChargeItem' AND (workspace_id,epoch,resource_id) IN (${prepaidCharges}))`
       const sourceFilters: Record<string, string> = {
-        // 医保办岗位是 81 新增，78 旧枚举不容纳。
-        practitioner_role_binding: "role_code NOT IN ('medical-insurance')",
+        // 医保办岗位（82 迁移）与随访护士岗位（146 迁移）在 78 旧枚举不容纳。
+        practitioner_role_binding: "role_code NOT IN ('medical-insurance', 'followup-nurse')",
         charge_record: `(workspace_id,epoch,charge_item_id) NOT IN (${prepaidCharges})`,
         payment_preview: `(workspace_id,epoch,preview_id) NOT IN (${prepaidPreviews})`,
         payment_transaction: `(workspace_id,epoch,preview_id) NOT IN (${prepaidPreviews})`,

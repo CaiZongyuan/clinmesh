@@ -39,7 +39,7 @@ export const workspaceEventFrameSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('invalidate'), cursor: workspaceCursorSchema,
     event: z.strictObject({
-      family: z.enum(['clock', 'outpatient', 'queue']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
+      family: z.enum(['clock', 'outpatient', 'queue', 'longitudinal']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
     }),
   }),
 ])

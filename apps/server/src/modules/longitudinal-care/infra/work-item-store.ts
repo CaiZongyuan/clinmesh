@@ -69,11 +69,30 @@ const rawWorkItemRowSchema = z.object({
   updated_at: z.string(),
 })
 
-function parseWorkItemRow(raw: unknown): CareWorkItem {
+function extractPatientDisplayName(patient: Record<string, unknown> | undefined): string | undefined {
+  if (!patient || !Array.isArray(patient.name)) return undefined
+  for (const entry of patient.name) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const record = entry as Record<string, unknown>
+    if (typeof record.text === 'string' && record.text.trim().length > 0) {
+      return record.text.trim()
+    }
+    const family = typeof record.family === 'string' ? record.family.trim() : ''
+    const given = Array.isArray(record.given)
+      ? record.given.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean).join('')
+      : ''
+    const combined = `${family}${given}`.trim()
+    if (combined.length > 0) return combined
+  }
+  return undefined
+}
+
+function parseWorkItemRow(raw: unknown, patientName?: string): CareWorkItem {
   const row = rawWorkItemRowSchema.parse(raw)
   return careWorkItemSchema.parse({
     workItemId: row.work_item_id,
     patientId: row.patient_id,
+    ...(patientName ? { patientName } : {}),
     organizationId: row.organization_id,
     carePlanId: row.care_plan_id,
     carePlanVersion: row.care_plan_version,
@@ -196,6 +215,10 @@ export function workItemStore(
     return carePlanSchema.parse(JSON.parse(row.snapshot_json))
   }
 
+  function resolvePatientName(scope: { workspaceId: string; epoch: string }, patientId: string): string | undefined {
+    return extractPatientDisplayName(fhir.tryRead(scope, 'Patient', patientId))
+  }
+
   return {
     subjectFor,
     isPatientDeceasedOrClosed,
@@ -294,18 +317,26 @@ export function workItemStore(
       return row?.patientId
     },
 
+    findWorkItemSubject(scope: { workspaceId: string; epoch: string }, workItemId: string) {
+      const row = db.prepare(
+        'SELECT patient_id, care_plan_id, closure_id FROM care_work_item WHERE workspace_id = ? AND epoch = ? AND work_item_id = ?',
+      ).get(scope.workspaceId, scope.epoch, workItemId) as { patient_id: string; care_plan_id: string | null; closure_id: string | null } | undefined
+      if (!row) return undefined
+      return subjectFor({ patientId: row.patient_id, carePlanId: row.care_plan_id, closureId: row.closure_id })
+    },
+
     get(scope: { workspaceId: string; epoch: string }, workItemId: string): CareWorkItem | undefined {
       const row = db.prepare(
         `SELECT ${WORK_ITEM_COLUMNS} FROM care_work_item WHERE workspace_id = ? AND epoch = ? AND work_item_id = ?`,
-      ).get(scope.workspaceId, scope.epoch, workItemId)
-      return row ? parseWorkItemRow(row) : undefined
+      ).get(scope.workspaceId, scope.epoch, workItemId) as { patient_id: string } | undefined
+      return row ? parseWorkItemRow(row, resolvePatientName(scope, row.patient_id)) : undefined
     },
 
     findByStableKey(scope: { workspaceId: string; epoch: string }, stableKey: string): CareWorkItem | undefined {
       const row = db.prepare(
         `SELECT ${WORK_ITEM_COLUMNS} FROM care_work_item WHERE workspace_id = ? AND epoch = ? AND stable_key = ?`,
-      ).get(scope.workspaceId, scope.epoch, stableKey)
-      return row ? parseWorkItemRow(row) : undefined
+      ).get(scope.workspaceId, scope.epoch, stableKey) as { patient_id: string } | undefined
+      return row ? parseWorkItemRow(row, resolvePatientName(scope, row.patient_id)) : undefined
     },
 
     listForActor(actor: ActorContext, filter: WorkItemListInput): CareWorkItem[] {
@@ -317,10 +348,22 @@ export function workItemStore(
       if (filter.tier) { clauses.push('tier = ?'); params.push(filter.tier) }
       const rows = db.prepare(
         `SELECT ${WORK_ITEM_COLUMNS} FROM care_work_item WHERE ${clauses.join(' AND ')} ORDER BY due_at ASC, work_item_id ASC`,
-      ).all(...params)
-      return rows
-        .map(parseWorkItemRow)
-        .filter(item => access.evaluateSubjectAccess(actor, subjectFor(item)).canRead)
+      ).all(...params) as Array<{ patient_id: string; care_plan_id: string | null; closure_id: string | null }>
+      const accessibleRows = rows.filter(row => access.evaluateSubjectAccess(actor, subjectFor({
+        patientId: row.patient_id,
+        carePlanId: row.care_plan_id,
+        closureId: row.closure_id,
+      })).canRead)
+      if (accessibleRows.length === 0) return []
+      const patientsById = fhir.readBatch(
+        actor,
+        'Patient',
+        accessibleRows.map(row => row.patient_id),
+      )
+      return accessibleRows.map(row => parseWorkItemRow(
+        row,
+        extractPatientDisplayName(patientsById.get(row.patient_id)),
+      ))
     },
 
     listDueCandidates(

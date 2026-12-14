@@ -13,7 +13,7 @@ export interface CommandPaletteProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   locale: WorkspaceLocale
-  session?: Pick<SessionContext, 'enabledModules'> | null | undefined
+  session?: Pick<SessionContext, 'enabledModules'> & Partial<Pick<SessionContext, 'actor'>> | null | undefined
   clinicalHomePath: string
   onNavigate: (path: string, anchor?: string) => void
   onToggleAssistant?: (() => void) | undefined

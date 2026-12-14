@@ -132,6 +132,18 @@ roles:
     dataScope: DEPARTMENT
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor_role == "pharmacist"
     description: 审方与发药受已完诊、有效处方及收费门禁约束；退回仅由药师本人办理，要求尚未审方发药并填写理由。
+  - id: ROLE-FOLLOWUP-NURSE
+    name: 随访护士岗位
+    code: followup-nurse
+    inheritsFrom: []
+    permissions:
+      - PERM-CARE-PLAN-READ
+      - PERM-WORK-ITEM-READ
+      - PERM-WORK-ITEM-DISPOSE
+      - PERM-DOCTOR-CARE-TEAM-LIST
+    dataScope: DEPARTMENT
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor.roleCode == "followup-nurse"
+    description: 对应 ClinMesh roleCode=followup-nurse，仅在 longitudinal-care 启用时进入 /care-operations 随访运营台，严格隔离门诊/住院单元池与临床签批。
   - id: ROLE-ADMINISTRATOR
     name: 系统管理员岗位
     code: administrator
@@ -336,6 +348,24 @@ permissions:
     targetAggregate: AGG-CARE-WORK-ITEM
     allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ, BEH-QRY-WORK-ITEM-OUTREACH-LIST]
     abacCondition: workspace_epoch_match && care_work_item_subject_read
+  - id: PERM-WORK-ITEM-DISPOSE
+    name: 人类本人认领、登记人工联系交付、升级与结案随访工作项
+    code: longitudinal.work-item.dispose
+    targetType: BEHAVIOR
+    targetRef: BEH-WORK-ITEM-RESOLVE
+    dataScope: SELF
+    targetAggregate: AGG-CARE-WORK-ITEM
+    allowedBehaviors:
+      - BEH-WORK-ITEM-CLAIM
+      - BEH-WORK-ITEM-RECORD-CONTACT
+      - BEH-WORK-ITEM-ESCALATE
+      - BEH-WORK-ITEM-RESOLVE
+    abacCondition: workspace_epoch_match && human_actor && actor.roleCode in ["followup-nurse", "outpatient-doctor"]
+    uiControlledElements:
+      - btnClaimWorkItem
+      - btnRecordWorkItemContact
+      - btnEscalateWorkItem
+      - btnResolveWorkItem
   - id: PERM-DOCTOR-CLOSURE
     name: 责任医生本人编辑预演与签批闭环动作组
     code: longitudinal.action.apply

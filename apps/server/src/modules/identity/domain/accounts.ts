@@ -13,7 +13,7 @@ import {
 import { z } from 'zod'
 
 /**
- * Default local/sandbox demonstration password shared by all 10 synthetic accounts.
+ * Default local/sandbox demonstration password shared by all 11 synthetic accounts.
  * Must stay synchronized with `.env.example` (`CLINMESH_DEMO_PASSWORD`) and `docs/guides/deployment.md`.
  */
 export const DEFAULT_DEMO_PASSWORD = 'ClinMesh-demo-password-2026!'
@@ -87,6 +87,13 @@ export const syntheticAccounts = [
     name: '合成医保办人员',
     practitionerId: 'practitioner-medical-insurance',
     roleCode: 'medical-insurance',
+  },
+  {
+    actorId: 'actor-followup-nurse',
+    email: 'followup@demo.clinmesh.local',
+    name: '合成随访护士',
+    practitionerId: 'practitioner-followup-nurse',
+    roleCode: 'followup-nurse',
   },
   {
     actorId: 'actor-administrator',

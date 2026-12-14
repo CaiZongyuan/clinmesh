@@ -105,16 +105,20 @@ import {
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale, type WorkspaceMessageKey } from './workspace-i18n.ts'
 import { useWorkspaceMode, workspaceModeScope } from './workspace-mode.tsx'
 import {
+  getAllowedWorkspaceRoutesForRole,
   isPlatformSpaceSection,
   isSettingsSection,
+  isWorkspaceSectionAllowedForRole,
   platformSpaceRoutes,
   resolveRoleHomePath,
   roleSections,
+  roleWorkspaceAccess,
   sectionToAppSpace,
   settingsRoutes,
   workspaceRoutes,
   type AppSection,
   type PlatformSpaceSection,
+  type RoleWorkspaceAccess,
   type SettingsSection,
   type WorkspaceSection,
   type WorkspaceTheme,
@@ -122,16 +126,20 @@ import {
 import { WorkspaceSelect } from './workspace-select.tsx'
 
 export {
+  getAllowedWorkspaceRoutesForRole,
   isPlatformSpaceSection,
   isSettingsSection,
+  isWorkspaceSectionAllowedForRole,
   platformSpaceRoutes,
   resolveRoleHomePath,
   roleSections,
+  roleWorkspaceAccess,
   sectionToAppSpace,
   settingsRoutes,
   workspaceRoutes,
   type AppSection,
   type PlatformSpaceSection,
+  type RoleWorkspaceAccess,
   type SettingsSection,
   type WorkspaceSection,
   type WorkspaceTheme,
@@ -442,12 +450,22 @@ function UserMenu({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
-            <LayoutDashboardIcon aria-hidden="true" />
-            {session.worldMode === 'live' && session.actor.roleCode === 'administrator'
-              ? messages.staffAccounts
-              : messages[roleSections[session.actor.roleCode]]}
-          </DropdownMenuItem>
+          {session.worldMode === 'live' && session.actor.roleCode === 'administrator' ? (
+            <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
+              <LayoutDashboardIcon aria-hidden="true" />
+              {messages.staffAccounts}
+            </DropdownMenuItem>
+          ) : (
+            getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled).map(route => {
+              const Icon = route.icon
+              return (
+                <DropdownMenuItem key={route.key} render={<Link to={route.path} />}>
+                  <Icon aria-hidden="true" />
+                  {messages[route.key]}
+                </DropdownMenuItem>
+              )
+            })
+          )}
           {chatEnabled ? (
             <DropdownMenuItem render={<Link to="/chat" />}>
               <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}

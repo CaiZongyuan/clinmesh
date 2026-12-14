@@ -648,6 +648,7 @@ function localReferences(value: unknown): string[] {
 
 const databasesWithSourceModuleColumn = new WeakSet<ClinMeshDatabase>()
 const writeSequences = new WeakMap<ClinMeshDatabase['driver'], Map<string, number>>()
+let batchSavepointSequence = 0
 
 export class FhirRepository {
   readonly #cursorSecret: string | undefined
@@ -703,6 +704,14 @@ export class FhirRepository {
 
   create(context: RepositoryContext, input: FhirResource, options?: FhirWriteOptions): FhirResource {
     return this.#create(context, input, 'fhir-native', options)
+  }
+
+  createBatch(
+    context: RepositoryContext,
+    inputs: readonly FhirResource[],
+    options?: FhirWriteOptions,
+  ): FhirResource[] {
+    return this.#createBatch(context, inputs, 'fhir-native', options)
   }
 
   createProjection(context: RepositoryContext, input: FhirResource, options?: FhirWriteOptions): FhirResource {
@@ -775,6 +784,330 @@ export class FhirRepository {
     }
     const targetSourceModule: FhirSourceModule = options?.sourceModule ?? this.#sourceModule ?? FHIR_LEGACY_SOURCE_MODULE
     return this.#write(context, resource, 1, ownerKind, targetSourceModule)
+  }
+
+  #createBatch(
+    context: RepositoryContext,
+    inputs: readonly FhirResource[],
+    ownerKind: FhirResourceOwnerKind,
+    options?: FhirWriteOptions,
+  ): FhirResource[] {
+    if (inputs.length === 0) return []
+    const parsedResources: FhirResource[] = []
+    const batchKeySet = new Set<string>()
+    for (const input of inputs) {
+      const resource = fhirResourceSchema.parse(input)
+      if (getResourceOwnership(resource.resourceType) !== ownerKind) {
+        throw new FhirRepositoryError(
+          'NOT_SUPPORTED',
+          `${resource.resourceType} cannot be created through the ${ownerKind} write path`,
+        )
+      }
+      const key = `${resource.resourceType}/${resource.id}`
+      if (batchKeySet.has(key)) {
+        throw new FhirRepositoryError('CONFLICT', `${key} already exists`)
+      }
+      batchKeySet.add(key)
+      parsedResources.push(resource)
+    }
+
+    const hasSourceModule = this.#hasSourceModuleColumn()
+    const sourceModuleSelect = hasSourceModule ? ', resource.source_module' : ''
+    const alreadyInTransaction = this.#database.driver.inTransaction
+    const savepointName = alreadyInTransaction
+      ? `clinmesh_fhir_batch_sp_${++batchSavepointSequence}`
+      : undefined
+    let savepointOpen = false
+
+    if (savepointName !== undefined) {
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
+    } else {
+      this.#database.driver.exec('BEGIN IMMEDIATE')
+    }
+    try {
+      const existingRows = this.#database.driver.prepare(`
+        SELECT resource.resource_type, resource.resource_id, resource.deleted, resource.version_id${sourceModuleSelect}
+        FROM json_each(?) AS requested
+        JOIN fhir_resource AS resource
+          ON resource.workspace_id = ? AND resource.epoch = ?
+         AND resource.resource_type = json_extract(requested.value, '$.resourceType')
+         AND resource.resource_id = json_extract(requested.value, '$.id')
+      `).all(
+        JSON.stringify(parsedResources.map(resource => ({
+          id: resource.id,
+          resourceType: resource.resourceType,
+        }))),
+        context.workspaceId,
+        context.epoch,
+      ) as Array<{
+        deleted: number
+        resource_id: string
+        resource_type: string
+        source_module?: string
+        version_id: number
+      }>
+      const existingByKey = new Map(existingRows.map(row => [`${row.resource_type}/${row.resource_id}`, row]))
+
+      const prepared: Array<{
+        committed: FhirResource
+        content: string
+        hash: string
+        recreated: boolean
+        sourceModule: FhirSourceModule
+        versionId: number
+      }> = []
+
+      for (const resource of parsedResources) {
+        const key = `${resource.resourceType}/${resource.id}`
+        const existing = existingByKey.get(key)
+        let versionId = 1
+        let targetSourceModule: FhirSourceModule
+        let recreated = false
+        if (existing !== undefined) {
+          if (existing.deleted === 0) {
+            throw new FhirRepositoryError('CONFLICT', `${key} already exists`)
+          }
+          const existingSourceModule = normalizeStoredSourceModule(existing.source_module)
+          if (
+            this.#sourceModule !== undefined
+            && options?.sourceModule !== undefined
+            && options.sourceModule !== this.#sourceModule
+          ) {
+            throw new FhirRepositoryError(
+              'CROSS_MODULE_WRITE_FORBIDDEN',
+              `Module "${this.#sourceModule}" cannot impersonate "${options.sourceModule}" when recreating ${key}`,
+              {
+                existingSourceModule,
+                resourceId: resource.id,
+                resourceType: resource.resourceType,
+                writerModule: this.#sourceModule,
+              },
+            )
+          }
+          const writerModule = this.#sourceModule ?? options?.sourceModule
+          targetSourceModule = this.#assertCrossModuleWriteAllowed(
+            resource.resourceType,
+            resource.id,
+            existingSourceModule,
+            writerModule,
+          )
+          versionId = existing.version_id + 1
+          recreated = true
+        } else {
+          if (
+            options?.sourceModule !== undefined
+            && options.sourceModule !== this.#sourceModule
+            && !isModuleAuthorizedForLegacyFhirResource(resource.resourceType, options.sourceModule)
+          ) {
+            throw new FhirRepositoryError(
+              'CROSS_MODULE_WRITE_FORBIDDEN',
+              `Module "${this.#sourceModule ?? 'root'}" cannot assign ownership of ${key} to unauthorized module "${options.sourceModule}"`,
+              {
+                existingSourceModule: FHIR_LEGACY_SOURCE_MODULE,
+                resourceId: resource.id,
+                resourceType: resource.resourceType,
+                writerModule: this.#sourceModule ?? options.sourceModule,
+              },
+            )
+          }
+          targetSourceModule = options?.sourceModule ?? this.#sourceModule ?? FHIR_LEGACY_SOURCE_MODULE
+        }
+
+        const committed = fhirResourceSchema.parse({
+          ...resource,
+          meta: {
+            ...resource.meta,
+            lastUpdated: this.#now().toISOString(),
+            versionId: String(versionId),
+          },
+        })
+        const content = JSON.stringify(committed)
+        prepared.push({
+          committed,
+          content,
+          hash: contentHash(content),
+          recreated,
+          sourceModule: targetSourceModule,
+          versionId,
+        })
+      }
+
+      const chunkSize = 100
+      for (let offset = 0; offset < prepared.length; offset += chunkSize) {
+        const chunk = prepared.slice(offset, offset + chunkSize)
+        const historyPlaceholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')
+        const historyParams: Array<string | number | undefined> = []
+        for (const item of chunk) {
+          historyParams.push(
+            context.workspaceId,
+            context.epoch,
+            item.committed.resourceType,
+            item.committed.id,
+            item.versionId,
+            item.committed.meta?.lastUpdated,
+            ownerKind,
+            item.content,
+            item.hash,
+          )
+        }
+        this.#database.driver.prepare(`
+          INSERT INTO fhir_history (
+            workspace_id, epoch, resource_type, resource_id, version_id,
+            last_updated, owner_kind, content_json, content_hash
+          ) VALUES ${historyPlaceholders}
+        `).run(...historyParams)
+
+        if (hasSourceModule) {
+          const resourcePlaceholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')
+          const resourceParams: Array<string | number | undefined> = []
+          for (const item of chunk) {
+            resourceParams.push(
+              context.workspaceId,
+              context.epoch,
+              item.committed.resourceType,
+              item.committed.id,
+              item.versionId,
+              item.committed.meta?.lastUpdated,
+              ownerKind,
+              item.content,
+              item.hash,
+              item.sourceModule,
+            )
+          }
+          this.#database.driver.prepare(`
+            INSERT INTO fhir_resource (
+              workspace_id, epoch, resource_type, resource_id, version_id,
+              last_updated, owner_kind, content_json, content_hash, source_module
+            ) VALUES ${resourcePlaceholders}
+            ON CONFLICT (workspace_id, epoch, resource_type, resource_id)
+            DO UPDATE SET
+              version_id = excluded.version_id,
+              last_updated = excluded.last_updated,
+              owner_kind = excluded.owner_kind,
+              deleted = 0,
+              content_json = excluded.content_json,
+              content_hash = excluded.content_hash,
+              source_module = excluded.source_module
+          `).run(...resourceParams)
+        } else {
+          this.#database.driver.prepare(`
+            INSERT INTO fhir_resource (
+              workspace_id, epoch, resource_type, resource_id, version_id,
+              last_updated, owner_kind, content_json, content_hash
+            ) VALUES ${historyPlaceholders}
+            ON CONFLICT (workspace_id, epoch, resource_type, resource_id)
+            DO UPDATE SET
+              version_id = excluded.version_id,
+              last_updated = excluded.last_updated,
+              owner_kind = excluded.owner_kind,
+              deleted = 0,
+              content_json = excluded.content_json,
+              content_hash = excluded.content_hash
+          `).run(...historyParams)
+        }
+      }
+
+      const externalRefs = new Map<string, { id: string; resourceType: string }>()
+      const searchEntries: Array<{
+        exactValue: string
+        normalized: string
+        param: string
+        resourceId: string
+        resourceType: string
+      }> = []
+
+      for (const item of prepared) {
+        for (const reference of new Set(localReferences(item.committed))) {
+          if (batchKeySet.has(reference)) continue
+          const match = localReferencePattern.exec(reference)
+          if (match === null) continue
+          const [, targetType, targetId] = match
+          if (targetType !== undefined && targetId !== undefined) {
+            externalRefs.set(reference, { id: targetId, resourceType: targetType })
+          }
+        }
+        if (item.recreated) {
+          this.#database.driver.prepare(`
+            DELETE FROM fhir_sp_string
+            WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+          `).run(context.workspaceId, context.epoch, item.committed.resourceType, item.committed.id)
+        }
+        searchEntries.push(...this.#collectSearchIndexEntries(item.committed))
+      }
+
+      if (externalRefs.size > 0) {
+        const foundRows = this.#database.driver.prepare(`
+          SELECT DISTINCT resource.resource_type, resource.resource_id
+          FROM json_each(?) AS requested
+          JOIN fhir_resource AS resource
+            ON resource.workspace_id = ? AND resource.epoch = ?
+           AND resource.resource_type = json_extract(requested.value, '$.resourceType')
+           AND resource.resource_id = json_extract(requested.value, '$.id')
+           AND resource.deleted = 0
+        `).all(JSON.stringify([...externalRefs.values()]), context.workspaceId, context.epoch) as Array<{
+          resource_id: string
+          resource_type: string
+        }>
+        const foundKeys = new Set(foundRows.map(row => `${row.resource_type}/${row.resource_id}`))
+        for (const reference of externalRefs.keys()) {
+          if (!foundKeys.has(reference)) {
+            throw new FhirRepositoryError(
+              'INVALID',
+              `The FHIR reference target was not found in the active context: ${reference}`,
+            )
+          }
+        }
+      }
+
+      for (let offset = 0; offset < searchEntries.length; offset += chunkSize) {
+        const chunk = searchEntries.slice(offset, offset + chunkSize)
+        const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')
+        const params: string[] = []
+        for (const entry of chunk) {
+          params.push(
+            context.workspaceId,
+            context.epoch,
+            entry.resourceType,
+            entry.resourceId,
+            entry.param,
+            entry.normalized,
+            entry.exactValue,
+          )
+        }
+        this.#database.driver.prepare(`
+          INSERT OR IGNORE INTO fhir_sp_string (
+            workspace_id, epoch, resource_type, resource_id, param, normalized, exact_value
+          ) VALUES ${placeholders}
+        `).run(...params)
+      }
+
+      const sequences = writeSequences.get(this.#database.driver)
+      if (sequences !== undefined) {
+        for (const item of prepared) {
+          sequences.set(item.committed.resourceType, (sequences.get(item.committed.resourceType) ?? 0) + 1)
+        }
+      }
+
+      if (savepointName !== undefined) {
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        savepointOpen = false
+      } else {
+        this.#database.driver.exec('COMMIT')
+      }
+      return prepared.map(item => item.committed)
+    } catch (error) {
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+      } else if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      throw error
+    }
   }
 
   update(
@@ -1908,16 +2241,20 @@ export class FhirRepository {
     }
   }
 
-  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource): void {
-    this.#database.driver.prepare(`
-      DELETE FROM fhir_sp_string
-      WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
-    `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
-    const insert = this.#database.driver.prepare(`
-      INSERT OR IGNORE INTO fhir_sp_string (
-        workspace_id, epoch, resource_type, resource_id, param, normalized, exact_value
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `)
+  #collectSearchIndexEntries(resource: FhirResource): Array<{
+    exactValue: string
+    normalized: string
+    param: string
+    resourceId: string
+    resourceType: string
+  }> {
+    const entries: Array<{
+      exactValue: string
+      normalized: string
+      param: string
+      resourceId: string
+      resourceType: string
+    }> = []
     for (const capability of getResourceSearchParameters(resource.resourceType)) {
       if (capability.type !== 'reference') continue
       for (const path of capability.paths ?? []) {
@@ -1938,19 +2275,17 @@ export class FhirRepository {
           ) {
             throw new FhirRepositoryError('INVALID', 'An indexed FHIR reference has an unsupported target type')
           }
-          insert.run(
-            context.workspaceId,
-            context.epoch,
-            resource.resourceType,
-            resource.id,
-            capability.name,
-            reference.normalize('NFKC').toLocaleLowerCase(),
-            reference,
-          )
+          entries.push({
+            exactValue: reference,
+            normalized: reference.normalize('NFKC').toLocaleLowerCase(),
+            param: capability.name,
+            resourceId: resource.id,
+            resourceType: resource.resourceType,
+          })
         }
       }
     }
-    if (resource.resourceType !== 'Patient') return
+    if (resource.resourceType !== 'Patient') return entries
 
     const names: unknown[] = Array.isArray(resource.name) ? resource.name : []
     for (const candidate of names) {
@@ -1964,15 +2299,13 @@ export class FhirRepository {
           : []),
       ].filter((value): value is string => value !== undefined && value.length > 0)
       for (const value of values) {
-        insert.run(
-          context.workspaceId,
-          context.epoch,
-          resource.resourceType,
-          resource.id,
-          'name',
-          value.normalize('NFKC').toLocaleLowerCase(),
-          value,
-        )
+        entries.push({
+          exactValue: value,
+          normalized: value.normalize('NFKC').toLocaleLowerCase(),
+          param: 'name',
+          resourceId: resource.id,
+          resourceType: resource.resourceType,
+        })
       }
     }
     const identifiers: unknown[] = Array.isArray(resource.identifier) ? resource.identifier : []
@@ -1980,14 +2313,38 @@ export class FhirRepository {
       if (typeof candidate !== 'object' || candidate === null) continue
       const value = (candidate as Record<string, unknown>).value
       if (typeof value !== 'string' || value.length === 0) continue
+      entries.push({
+        exactValue: value,
+        normalized: value.normalize('NFKC').toLocaleLowerCase(),
+        param: 'identifier',
+        resourceId: resource.id,
+        resourceType: resource.resourceType,
+      })
+    }
+    return entries
+  }
+
+  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource): void {
+    this.#database.driver.prepare(`
+      DELETE FROM fhir_sp_string
+      WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+    `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
+    const entries = this.#collectSearchIndexEntries(resource)
+    if (entries.length === 0) return
+    const insert = this.#database.driver.prepare(`
+      INSERT OR IGNORE INTO fhir_sp_string (
+        workspace_id, epoch, resource_type, resource_id, param, normalized, exact_value
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `)
+    for (const entry of entries) {
       insert.run(
         context.workspaceId,
         context.epoch,
-        resource.resourceType,
-        resource.id,
-        'identifier',
-        value.normalize('NFKC').toLocaleLowerCase(),
-        value,
+        entry.resourceType,
+        entry.resourceId,
+        entry.param,
+        entry.normalized,
+        entry.exactValue,
       )
     }
   }

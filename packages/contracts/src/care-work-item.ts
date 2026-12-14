@@ -155,6 +155,7 @@ export type WorkItemTriageResult = z.infer<typeof workItemTriageResultSchema>
 export const careWorkItemSchema = z.strictObject({
   workItemId: id,
   patientId: id,
+  patientName: z.string().trim().min(1).max(200).optional(),
   organizationId: id,
   carePlanId: id.nullable(),
   carePlanVersion: z.number().int().positive().nullable(),

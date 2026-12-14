@@ -45,6 +45,7 @@ import {
   listStaffAccounts,
   staffAccountsQueryKey,
 } from '../../shell/api-client.ts'
+import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   SettingsCard,
   SettingsScopeBadge,
@@ -104,6 +105,7 @@ export function StaffAccountsSettingsPage({
   const messages = getWorkspaceMessages(locale)
   const queryClient = useQueryClient()
   const isAdministrator = session.actor.roleCode === 'administrator'
+  const longitudinalCareEnabled = useModuleEnabled('longitudinal-care', session)
 
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -171,7 +173,7 @@ export function StaffAccountsSettingsPage({
   const departmentsById = new Map(departments.map(dept => [dept.id, dept]))
 
   const roleItems: WorkspaceSelectItem<RoleCode>[] = roleCodeSchema.options
-    .filter(code => code !== 'followup-nurse')
+    .filter(code => code !== 'followup-nurse' || longitudinalCareEnabled)
     .map(code => ({
       value: code,
       label: messages[ROLE_MESSAGE_KEYS[code]],

@@ -891,17 +891,6 @@ export class ScenarioService {
     inventoryLots: readonly SeededInventoryLotView[],
   ): void {
     const context = { epoch: input.epoch, workspaceId: input.workspaceId }
-    this.#fhir.create(context, {
-      resourceType: 'Organization',
-      id: 'organization-clinmesh',
-      active: true,
-      identifier: [{
-        system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-organization',
-        value: 'CM-SYN-HOSPITAL-001',
-      }],
-      name: '安康市临床仿真医院',
-      alias: ['Ankang Clinical Simulation Hospital'],
-    })
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
       ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
@@ -913,8 +902,19 @@ export class ScenarioService {
           `${account.roleCode} workspace`,
         ] as const),
     ]
-    for (const [id, nameZh, nameEn] of locations) {
-      this.#fhir.create(context, {
+    this.#fhir.createBatch(context, [
+      {
+        resourceType: 'Organization',
+        id: 'organization-clinmesh',
+        active: true,
+        identifier: [{
+          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-organization',
+          value: 'CM-SYN-HOSPITAL-001',
+        }],
+        name: '安康市临床仿真医院',
+        alias: ['Ankang Clinical Simulation Hospital'],
+      },
+      ...locations.map(([id, nameZh, nameEn]) => ({
         resourceType: 'Location',
         id,
         status: 'active',
@@ -931,30 +931,31 @@ export class ScenarioService {
               }],
             }
           : {}),
-      })
-    }
-    for (const account of syntheticAccounts) {
-      this.#fhir.create(context, {
-        resourceType: 'Practitioner',
-        id: account.practitionerId,
-        active: true,
-        identifier: [{
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-practitioner',
-          value: `CM-SYN-${account.roleCode.toUpperCase()}`,
-        }],
-        name: [{ text: account.name }],
-      })
-      if (['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)) continue
-      this.#fhir.create(context, {
-        resourceType: 'PractitionerRole',
-        id: `practitioner-role-${account.roleCode}`,
-        active: true,
-        practitioner: { reference: `Practitioner/${account.practitionerId}` },
-        organization: { reference: 'Organization/organization-clinmesh' },
-        code: [{ text: account.roleCode }],
-        location: [{ reference: `Location/location-${account.roleCode}` }],
-      })
-    }
+      })),
+      ...syntheticAccounts.flatMap(account => [
+        {
+          resourceType: 'Practitioner',
+          id: account.practitionerId,
+          active: true,
+          identifier: [{
+            system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/synthetic-practitioner',
+            value: `CM-SYN-${account.roleCode.toUpperCase()}`,
+          }],
+          name: [{ text: account.name }],
+        },
+        ...(['inpatient-doctor', 'ward-nurse'].includes(account.roleCode)
+          ? []
+          : [{
+              resourceType: 'PractitionerRole',
+              id: `practitioner-role-${account.roleCode}`,
+              active: true,
+              practitioner: { reference: `Practitioner/${account.practitionerId}` },
+              organization: { reference: 'Organization/organization-clinmesh' },
+              code: [{ text: account.roleCode }],
+              location: [{ reference: `Location/location-${account.roleCode}` }],
+            }]),
+      ]),
+    ])
     const medications = input.blueprint.medicationRulesVersion === 'prescription-conclusion-v1'
       ? hospitalBaseline.catalog.medications.map(medication => ({
           code: medication.code,

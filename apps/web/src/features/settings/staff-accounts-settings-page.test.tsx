@@ -242,4 +242,48 @@ describe('StaffAccountsSettingsPage & live-world UI guards', () => {
     expect(screen.queryByRole('button', { name: '推进虚拟时间' })).toBeNull()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it('switches safely between administrator and non-administrator roles without violating React Rules of Hooks', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/api/his/v1/identity/staff-accounts')) {
+        return jsonResponse({
+          hospitalOrganizationId: 'org-hospital',
+          departments: [{ id: 'org-hospital', name: '心脑血管专科中心', isHospitalRoot: true }],
+          wards: [],
+          items: [],
+        })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const adminSession = makeLiveAdminSession('administrator')
+    const nurseSession = makeLiveAdminSession('followup-nurse')
+    const view = render(
+      <QueryClientProvider client={client}>
+        <StaffAccountsSettingsPage locale="zh-CN" session={adminSession} />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('职工账号与一次性激活')).toBeTruthy()
+
+    // 管理员切换到非管理员岗位时同步重渲染不得触发 Hooks 数量不一致崩溃
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <StaffAccountsSettingsPage locale="zh-CN" session={nurseSession} />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('仅限人类管理员操作')).toBeTruthy()
+
+    // 非管理员切换回管理员岗位同样保持 Hook 调用次序稳定
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <StaffAccountsSettingsPage locale="zh-CN" session={adminSession} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('职工账号与一次性激活')).toBeTruthy()
+  })
 })

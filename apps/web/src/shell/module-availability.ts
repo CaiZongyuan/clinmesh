@@ -255,6 +255,9 @@ export function isPathEnabled(
   if (path === '/chat' || path.startsWith('/chat/')) return isSpaceEnabled('chat', enabledModules, runtimeDisabled)
   if (path === '/agents' || path.startsWith('/agents/')) return isSpaceEnabled('agents', enabledModules, runtimeDisabled)
   if (path === '/research' || path.startsWith('/research/')) return isSpaceEnabled('research', enabledModules, runtimeDisabled)
+  if (path === '/care-operations' || path.startsWith('/care-operations/')) {
+    return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
+  }
   return isSettingsSearchItemEnabled({ path }, enabledModules, runtimeDisabled)
 }
 
@@ -286,8 +289,7 @@ export function isRoleEnabled(
       return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
         && isModuleEnabled(enabledModules, 'drg-cn', runtimeDisabled)
     case 'followup-nurse':
-      // 随访工作台尚未上线，前端岗位切换器与导航不暴露随访护士入口。
-      return false
+      return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
   }
 }
 
@@ -313,6 +315,9 @@ export function isAppSectionEnabled(
     || section === 'openArtifactStudio'
   ) {
     return isSettingsSectionEnabled(section, enabledModules, runtimeDisabled)
+  }
+  if (section === 'careOperations') {
+    return isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
   }
   return true
 }

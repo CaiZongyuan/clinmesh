@@ -37,6 +37,7 @@ const enUS = {
   registration: 'Registration',
   triage: 'Triage',
   consultation: 'Consultation',
+  careOperations: 'Care operations',
   billing: 'Billing',
   pharmacy: 'Pharmacy',
   workspaceEntries: 'Workspace entries',

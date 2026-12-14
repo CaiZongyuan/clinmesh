@@ -1218,9 +1218,13 @@ export class IdentityService implements IdentityPort {
   }
 
   async seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void> {
+    const supportedRoleCodes = this.#repository.listSupportedRoleCodes()
+    const accountsToSeed = supportedRoleCodes === undefined
+      ? syntheticAccounts
+      : syntheticAccounts.filter(account => supportedRoleCodes.has(account.roleCode))
     const userIdsByEmail = new Map<string, string>()
     const missingAccounts: Array<(typeof syntheticAccounts)[number]> = []
-    for (const account of syntheticAccounts) {
+    for (const account of accountsToSeed) {
       const existingUserId = this.#repository.findUserIdByEmail(account.email)
       if (existingUserId === undefined) missingAccounts.push(account)
       else userIdsByEmail.set(account.email, existingUserId)
@@ -1237,11 +1241,11 @@ export class IdentityService implements IdentityPort {
         workspaceWorldMode === 'sandbox'
         && !this.#hasCustomPasswordHasher
         && input.password === DEFAULT_DEMO_PASSWORD
-        && missingAccounts.length === syntheticAccounts.length
+        && missingAccounts.length === accountsToSeed.length
         && this.#repository.countUsers() === 0
       ) {
         attemptedPrehash = true
-        const prehashedEntries = syntheticAccounts.map(account => ({
+        const prehashedEntries = accountsToSeed.map(account => ({
           accountRowId: randomUUID(),
           email: account.email.toLowerCase(),
           name: account.name,
@@ -1265,7 +1269,7 @@ export class IdentityService implements IdentityPort {
         let accountsToSignUp = missingAccounts
         if (attemptedPrehash) {
           accountsToSignUp = []
-          for (const account of syntheticAccounts) {
+          for (const account of accountsToSeed) {
             const existingUserId = this.#repository.findUserIdByEmail(account.email)
             if (existingUserId === undefined) accountsToSignUp.push(account)
             else userIdsByEmail.set(account.email, existingUserId)
@@ -1301,7 +1305,7 @@ export class IdentityService implements IdentityPort {
 
     const createdAt = this.#now().toISOString()
     this.#repository.upsertSeededRolesAndMemberships({
-      accounts: syntheticAccounts.map((account) => {
+      accounts: accountsToSeed.map((account) => {
         const userId = userIdsByEmail.get(account.email)
         if (userId === undefined) throw new Error(`Synthetic account was not persisted for ${account.roleCode}`)
         return {
@@ -2055,10 +2059,12 @@ export class IdentityService implements IdentityPort {
     }
 
     const candidates = this.#resolveAuthorizedLaunchCandidates(workspace.workspaceId, staff)
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates,
       ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
       ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+      longitudinalCareEnabled,
       ...(input.request.selectedPractitionerRoleId === undefined
         ? {}
         : { selectedPractitionerRoleId: input.request.selectedPractitionerRoleId }),
@@ -2215,8 +2221,10 @@ export class IdentityService implements IdentityPort {
     const narrowedCandidates = activeCandidates.filter(
       candidate => allowedSet.has(candidate.practitionerRoleId),
     )
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates: narrowedCandidates,
+      longitudinalCareEnabled,
       selectedPractitionerRoleId: input.request.selectedPractitionerRoleId,
     })
     if (matchResult.kind !== 'selected') {

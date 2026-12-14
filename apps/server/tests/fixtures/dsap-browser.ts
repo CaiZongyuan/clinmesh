@@ -659,7 +659,10 @@ export async function prepareDsapScenarios(app: DsapBrowserApp): Promise<DsapSce
 }
 
 /** 启动浏览器服务端：DSAP 参考库 + 合成病例；`close` 一并删除参考库临时目录。 */
-export async function startDsapBrowserServer(webRoot: string) {
+export async function startDsapBrowserServer(
+  webRoot: string,
+  options: { readonly patientRoot?: string | undefined } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-browser-'))
   let app: Awaited<ReturnType<typeof startBrowserServer>> | undefined
   try {
@@ -670,6 +673,7 @@ export async function startDsapBrowserServer(webRoot: string) {
       activeReferenceReleaseId: dsapReferenceReleaseId,
       extraEnabledModules: ['clinical-proposal'],
       guidelineDatabasePath,
+      ...(options.patientRoot === undefined ? {} : { patientRoot: options.patientRoot }),
       referenceDatabasePath: await buildDsapReferenceDb(directory),
     })
     const scenarios = await prepareDsapScenarios(app)

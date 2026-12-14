@@ -95,7 +95,7 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
     expect(readme).toContain(`\`${DEFAULT_DEMO_PASSWORD}\``)
   })
 
-  it('seeds all 10 sandbox synthetic accounts in one transaction with 0 scrypt calls, 10 distinct salts, and full real better-auth sign-in compatibility', async () => {
+  it('seeds all 11 sandbox synthetic accounts in one transaction with 0 scrypt calls, 11 distinct salts, and full real better-auth sign-in compatibility', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-prehashed-seed-'))
     cleanups.push(() => rm(directory, { force: true, recursive: true }))
 
@@ -142,7 +142,7 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
     cleanups.push(() => runtime.close())
 
     // Cold sandbox startup with DEFAULT_DEMO_PASSWORD must execute 0 scrypt calculations
-    // and insert all 10 user + 10 account rows inside a single SQLite transaction.
+    // and insert all 11 user + 11 account rows inside a single SQLite transaction.
     expect(scryptProbe.count()).toBe(0)
     expect(userAccountWriteCount).toBe(syntheticAccounts.length * 2)
     expect([...userAccountWriteTransactionIds]).toHaveLength(1)
@@ -174,7 +174,8 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
     `).all())
 
     expect(rows).toHaveLength(syntheticAccounts.length)
-    expect(rows).toHaveLength(10)
+    expect(rows).toHaveLength(11)
+    expect(rows.some(row => row.email === 'followup@demo.clinmesh.local')).toBe(true)
 
     const salts = new Set<string>()
     for (const row of rows) {
@@ -213,7 +214,7 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
       expect(context.user.name).toBe(account.name)
     }
 
-    // Proves real scrypt verification actually executed for all 10 logins (non-tautological probe check).
+    // Proves real scrypt verification actually executed for all 11 logins (non-tautological probe check).
     expect(scryptProbe.count()).toBe(syntheticAccounts.length)
 
     const wrongPasswordResponse = await runtime.app.request('/api/auth/sign-in/email', {
