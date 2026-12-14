@@ -120,6 +120,14 @@ export function outreachStore(database: ClinMeshDatabase) {
       return row ? parseOutreachAttemptRow(row) : undefined
     },
 
+    findWorkItemIdByAttemptId(scope: { workspaceId: string; epoch: string }, attemptId: string): string | undefined {
+      const row = db.prepare(
+        'SELECT work_item_id FROM care_outreach_attempt WHERE workspace_id = ? AND epoch = ? AND attempt_id = ?',
+      ).get(scope.workspaceId, scope.epoch, attemptId)
+      if (!row) return undefined
+      return z.object({ work_item_id: z.string().nullable() }).parse(row).work_item_id ?? undefined
+    },
+
     listByWorkItem(scope: { workspaceId: string; epoch: string }, workItemId: string): CareOutreachAttempt[] {
       const rows = db.prepare(
         `SELECT ${OUTREACH_COLUMNS} FROM care_outreach_attempt

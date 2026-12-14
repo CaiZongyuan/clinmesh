@@ -1324,11 +1324,11 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
       for(const {name} of tables) {
         if (isRetiredCapturedTable(legacy, name)) continue
         const quoted=`"${name.replaceAll('"','""')}"`,columns=z.array(z.object({name:z.string()})).parse(legacy.driver.pragma(`table_info(${quoted})`)),list=columns.map(column=>`"${column.name.replaceAll('"','""')}"`).join(',')
-        // 医保办岗位是 81 迁移新增，77 旧枚举不容纳；升级回归只搬 77 已有岗位行。
-        const source=name==='practitioner_role_binding'?"(SELECT * FROM captured.practitioner_role_binding WHERE role_code NOT IN ('medical-insurance'))":`captured.${quoted}`
+        // 医保办岗位（82 迁移）与随访护士岗位（146 迁移）在 77 旧枚举不容纳；升级回归只搬 77 已有岗位行。
+        const source=name==='practitioner_role_binding'?"(SELECT * FROM captured.practitioner_role_binding WHERE role_code NOT IN ('medical-insurance', 'followup-nurse'))":`captured.${quoted}`
         legacy.driver.exec(`INSERT OR REPLACE INTO ${quoted}(${list}) SELECT ${list} FROM ${source}`)
       }
-      // 成员引用跟着岗位走：清掉指向未搬入岗位（81 新增枚举外）的成员行，保持旧库引用完整。
+      // 成员引用跟着岗位走：清掉指向未搬入岗位（82/146 新增枚举外）的成员行，保持旧库引用完整。
       legacy.driver.prepare(`DELETE FROM membership_practitioner_role WHERE (workspace_id,practitioner_role_id) NOT IN (SELECT workspace_id,practitioner_role_id FROM practitioner_role_binding)`).run()
       legacy.driver.exec('COMMIT');legacy.driver.exec('DETACH DATABASE captured');legacy.driver.pragma('foreign_keys = ON')
       expect(legacy.driver.pragma('foreign_key_check')).toEqual([])

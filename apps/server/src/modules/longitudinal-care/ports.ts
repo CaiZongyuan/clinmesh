@@ -12,6 +12,7 @@ export interface LongitudinalScopeLookupPort {
     readonly subjectId: string
     readonly patientId: string
   } | undefined
+  findWorkItemIdByOutreachAttempt(scope: { workspaceId: string; epoch: string }, attemptId: string): string | undefined
 }
 
 export const LONGITUDINAL_SCOPE_LOOKUP_PORT = createPortToken<LongitudinalScopeLookupPort>('longitudinal-care.scope-lookup', {
