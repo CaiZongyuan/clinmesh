@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Browser, Page, Response } from '@playwright/test'
 import { z } from 'zod'
 import {
-  billingCaseSchema, commandResponseSchema,
+  billingCaseSchema, commandResponseSchema, encounterCompletionResponseSchema,
   paymentPreviewResponseSchema, paymentResponseSchema,
   PRACTITIONER_ROLE_HEADER, triageQueueSchema, triageResponseSchema, type SessionContext,
 } from '../../packages/contracts/src/his.ts'
@@ -65,7 +65,7 @@ async function selectTask(page: Page, id: string) {
 }
 
 export function startHandoff(browser: Browser, staff: Staff[], origin: string, patientOpened: (page: Page) => void,
-  simulatorRule: 'success' | 'ambiguous' | 'decline' = 'success') {
+  simulatorRule: 'success' | 'ambiguous' | 'decline' = 'success', initialManual = false) {
   const role = (code: string) => staff.find(item => item.actor.roleCode === code)!
   const admin = role('administrator')
   const registrar = role('registrar')
@@ -73,10 +73,46 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
   const doctor = role('outpatient-doctor')
   const cashier = role('cashier')
   let active = true
-  function stop(reason = '已转人工。请先核对在途操作和原单回执，勿重复办理。') {
-    if (active) console.info(reason)
+  let manual = initialManual
+  let locked = false
+  let doctorReady = false
+  let message = '请选择冠心病门诊。办理中锁定模式，下一岗位交接前可切换。'
+  let target: { label: string; page: Page } | undefined
+  const history: string[] = []
+  const notify = () => admin.page.evaluate(() => window.dispatchEvent(new Event('journey-change'))).catch(() => false)
+  function update(text: string, busy = true, task?: typeof target) {
+    if (!active) return
+    message = text
+    locked = busy
+    target = task
+    history.push(text)
+    void notify()
+  }
+  function stop(reason = '已转人工。请先核对在途操作和原单回执，勿重复办理。', task = target) {
+    if (!active) return
+    console.info(reason)
+    update(reason, true, task)
     active = false
   }
+  const ready = admin.page.exposeBinding('clinmeshJourney', async ({ frame }, action: unknown) => {
+    ensure(frame === admin.page.mainFrame() && frame.url() === origin + '/scenario-data')
+    if (action !== 'status') {
+      await admin.verify()
+      if (action === 'task' && target) {
+        await staff.find(item => item.page === target?.page)?.verify()
+        if (target) await focus(target.page)
+      }
+      if (action === 'doctor' && doctorReady) {
+        await doctor.verify()
+        await focus(doctor.page)
+      }
+      if ((action === 'auto' || action === 'manual') && !locked && active) {
+        manual = action === 'manual'
+        history.push(manual ? '切换为逐岗核对' : '切换为自动交接')
+      }
+    }
+    return { manual, locked, stopped: !active, message, task: target?.label ?? null, doctor: doctorReady, history }
+  }).then(notify).catch(() => stop('交接入口未连接，请人工核对。'))
   async function verify() {
     ensure(active)
     await Promise.all([admin, registrar, nurse, doctor, cashier].map(async item => {
@@ -108,8 +144,8 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     try {
       ensure(active)
       const [result] = await Promise.all([
-        page.waitForResponse(response => response.url() === url && response.request().method() === 'POST'),
-        page.getByRole('button', { name: label, exact: true }).click(),
+        page.waitForResponse(response => response.url() === url && response.request().method() === 'POST', { timeout: manual ? 0 : 30_000 }),
+        manual ? update('等待挂号员 · ' + label, true, { page, label: '进入挂号台' }) : page.getByRole('button', { name: label, exact: true }).click(),
       ])
       ensure(result.ok())
       return await result.json()
@@ -122,7 +158,10 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
       .find(entry => entry.draftId === 'fh-premature-cad-clue-v1')?.case
     ensure(draft?.status === 'brief-ready' && draft.workspaceId === admin.actor.workspaceId)
     await registrar.page.goto(origin + '/registration')
-    await focus(registrar.page)
+    if (manual) await focus(registrar.page)
+    ensure(/^[a-zA-Z0-9_.:-]+$/.test(draft.caseId))
+    const candidate = registrar.page.locator('[data-agent-selection="' + draft.caseId + '"]')
+    if (await candidate.getAttribute('aria-pressed') !== 'true') await candidate.click()
     await registrar.page.getByRole('combobox', { name: '号别' }).filter({ hasText: '冠心病专病门诊' }).waitFor()
     const started = await clickRegistrar('确认挂号', 'synthetic-cases/' + encode(draft.caseId) + '/actions/start-outpatient-visit', body => {
       const request = startSyntheticCaseRequestSchema.parse(body)
@@ -131,6 +170,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     })
     const visit = commandResponseSchema(startSyntheticCaseResultSchema).parse(started).data
     ensure(visit.syntheticCaseId === draft.caseId)
+    await admin.page.evaluate(() => window.dispatchEvent(new Event('focus')))
     const issued = await clickRegistrar('签发诊前入口', 'identity/patient-channel/entries', body => {
       const { input } = issueEntryRequestSchema.parse(body)
       return input.scopeKind === 'previsit' && input.scopeId === visit.registrationId
@@ -140,6 +180,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const patient = await browser.newPage({ serviceWorkers: 'block', viewport: { width: 390, height: 820 } })
     await patient.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
     patientOpened(patient)
+    update('挂号完成 · 请患者填写预问诊', false, { label: '进入患者端', page: patient })
     let submitted = false
     let binding: string | undefined
     patient.on('response', result => {
@@ -157,7 +198,14 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
         const view = intakeViewSchema.parse(await result.json())
         if (view.status !== 'submitted' || submitted) return
         submitted = true
-        await triage(visit, view.urgent)
+        update('正在核对本次预问诊回执')
+        const receipt = await patient.request.get(origin + '/api/patient-channel/previsit', {
+          headers: { 'X-Patient-Page': binding }, maxRedirects: 0, timeout: 15_000,
+        })
+        ensure(receipt.ok())
+        const current = intakeViewSchema.parse(await receipt.json())
+        ensure(current.status === 'submitted' && current.urgent === view.urgent)
+        await triage(visit, current.urgent)
       })().catch(() => stop('预问诊或分诊未核实，请在 3 分诊台人工核对。'))
     })
     await patient.goto(origin + entryPath)
@@ -167,7 +215,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
   async function triage(visit: Visit, urgent: boolean) {
     await verify()
     if (urgent) {
-      stop('紧急症状，已停止自动办理，立即交医护人员处理。')
+      stop('紧急症状，已停止自动办理，立即交医护人员处理。', { label: '进入分诊台', page: nurse.page })
       await focus(nurse.page)
       await selectTask(nurse.page, visit.outpatientCaseId)
       return
@@ -175,9 +223,20 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const queue = triageQueueSchema.parse(await api(nurse, 'triage/queue?page=1&pageSize=20&status=pending'))
     const item = queue.items.find(row => row.caseId === visit.outpatientCaseId)
     ensure(item && item.encounterId === visit.encounterId && item.patient.id === visit.patientId && item.taskId === visit.queueTaskId && !item.riskFlags.length)
-    console.info('合成分诊 · 三级，36.6 ℃，脉搏 78，呼吸 18，血压 128/78，血氧 98%。')
+    const path = 'encounters/' + encode(visit.encounterId) + '/actions/record-triage'
+    if (manual) {
+      await focus(nurse.page)
+      await selectTask(nurse.page, visit.outpatientCaseId)
+      update('等待护士核对主诉、体征与分级', true, { label: '进入分诊台', page: nurse.page })
+      const response = await nurse.page.waitForResponse(result => result.url() === origin + his + path && result.request().method() === 'POST', { timeout: 0 })
+      ensure(response.ok() && response.request().headers()[PRACTITIONER_ROLE_HEADER.toLowerCase()] === nurse.actor.practitionerRoleId)
+      ensure(triageResponseSchema.parse(await response.json()).data.encounterId === visit.encounterId)
+      await verify()
+      return consult(visit)
+    }
+    update('合成分诊 · 三级，36.6 ℃，脉搏 78，呼吸 18，血压 128/78，血氧 98%。')
     await verify()
-    const triaged = triageResponseSchema.parse(await api(nurse, 'encounters/' + encode(visit.encounterId) + '/actions/record-triage', {
+    const triaged = triageResponseSchema.parse(await api(nurse, path, {
       expectedVersions: { ['Encounter/' + visit.encounterId]: item.encounterVersion, ['Task/' + item.taskId]: item.taskVersion },
       input: {
         acuityCode: 'level-3', chiefComplaint: '详见本次患者预问诊自述（合成分诊体征）',
@@ -185,6 +244,12 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
       },
     }))
     ensure(active && triaged.data.encounterId === visit.encounterId)
+    await consult(visit)
+  }
+
+  async function consult(visit: Visit) {
+    doctorReady = true
+    update((manual ? '人工' : '合成') + '分诊完成 · 等待医生接诊与签发', false)
     watchOrders(visit)
     await focus(doctor.page)
     const queueTab = doctor.page.getByRole('tab', { name: '待诊', exact: true })
@@ -197,16 +262,27 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const seen = new Set<string>()
     let tail = Promise.resolve()
     doctor.page.on('response', response => {
-      if (!active || response.url() !== signed || !response.ok() || response.request().method() !== 'POST') return
+      if (!active || !response.ok() || response.request().method() !== 'POST') return
+      if (response.url() === origin + his + 'encounters/' + encode(visit.encounterId) + '/actions/complete') {
+        tail = tail.then(async () => {
+          const receipt = encounterCompletionResponseSchema.parse(await response.json()).data
+          ensure(receipt.encounterId === visit.encounterId && receipt.status === 'completed')
+          update('医生已签署完诊 · 本院处方由收费台和药房独立办理。')
+          active = false
+        }).catch(() => stop('请医生核对完诊回执。'))
+        return
+      }
+      if (response.url() !== signed) return
       tail = tail.then(async () => {
         ensure(response.request().headers()[PRACTITIONER_ROLE_HEADER.toLowerCase()] === doctor.actor.practitionerRoleId)
         for (const { id, category, label } of signedOrders(signClinicalChangesetResponseSchema.parse(await response.json()).data, visit)) {
           if (seen.has(id)) continue
           seen.add(id)
+          update('正在核对' + label + '与原单回执')
           await verify()
           await pay(visit, id, category, label)
         }
-      }).catch(() => stop('请在 5 收费台核对原申请和支付回执。已停止自动办理。'))
+      }).catch(() => stop('请在收费台核对原申请和支付回执，勿重复支付。', { label: '进入收费台', page: cashier.page }))
     })
   }
 
@@ -217,8 +293,9 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const charge = bill.charges.find(item => item.requestId === requestId && item.category === category)
     ensure(charge)
     const { chargeItemId, chargeVersion, amountFen } = charge
-    const manual = async (status: string) => {
-      stop('支付未核实，已转人工。请在 5 收费台核对原单，勿重复支付。')
+    const task = { label: '进入收费台', page: cashier.page }
+    const locate = async (status: string) => {
+      if (status !== '待缴') stop('支付' + status + '，请在收费台核对原单，勿重复支付。', task)
       await focus(cashier.page)
       await cashier.page.locator('#billing-category-filter').click({ timeout: 4000 })
       await cashier.page.getByRole('option', { name: label, exact: true }).click()
@@ -227,8 +304,28 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     }
     const attempt = bill.payments.find(item => item.outcome !== 'success' &&
       (item.chargeItemId === chargeItemId || item.allocations?.some(row => row.chargeItemId === chargeItemId)))
-    if (attempt) return manual(attempt.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
+    if (attempt) return locate(attempt.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
     ensure(bill.paymentsPagination.total === bill.payments.length && charge.status === 'billable' && amountFen > 0 && charge.remainingFen === amountFen)
+    if (manual) {
+      await locate('待缴')
+      update('等待收费员核对' + label + '与金额', true, task)
+      const response = await cashier.page.waitForResponse(result => {
+        if (!result.url().startsWith(origin + his + 'payments/') || !result.url().endsWith('/actions/confirm') || result.request().method() !== 'POST') return false
+        const body = z.object({ expectedVersions: z.record(z.string(), z.string()) }).parse(result.request().postDataJSON())
+        return body.expectedVersions['ChargeItem/' + chargeItemId] === String(chargeVersion)
+      }, { timeout: 0 })
+      ensure(response.ok() && response.request().headers()[PRACTITIONER_ROLE_HEADER.toLowerCase()] === cashier.actor.practitionerRoleId)
+      const result = paymentResponseSchema.parse(await response.json()).data
+      await verify()
+      const paid = billingCaseSchema.parse(await api(cashier, 'billing/cases/' + encode(caseId)))
+      ensure(paid.caseId === caseId && paid.encounterId === visit.encounterId && paid.patient.id === visit.patientId)
+      ensure(paid.payments.some(row => row.paymentId === result.paymentId && row.chargeItemId === chargeItemId && row.outcome === result.outcome))
+      if (result.outcome !== 'success') return locate(result.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
+      ensure(result.amountFen === amountFen && paid.charges.some(row => row.chargeItemId === chargeItemId && row.remainingFen === 0))
+      update(label + '已核对收款回执 · 等待医生复核报告', false)
+      await focus(doctor.page)
+      return
+    }
     const expectedVersions = { ['ChargeItem/' + chargeItemId]: String(chargeVersion) }
     await verify()
     const preview = paymentPreviewResponseSchema.parse(await api(cashier, 'payments/actions/preview', {
@@ -240,9 +337,9 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const result = paymentResponseSchema.parse(await api(cashier, 'payments/' + encode(preview.previewId) + '/actions/confirm', {
       expectedVersions, input: { commitToken: preview.commitToken },
     })).data
-    if (result.outcome !== 'success') return manual(result.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
+    if (result.outcome !== 'success') return locate(result.outcome === 'ambiguous' ? '结果未知' : '已拒绝')
     ensure(result.amountFen === amountFen)
-    console.info(label + '合成支付成功，已交医技系统执行。')
+    update(label + '合成支付成功 · 等待医生复核报告', false)
   }
 
   console.info('请管理员在黄金案例中选择冠心病门诊。')
@@ -252,8 +349,9 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     admin.page.off('response', chosen)
     const input = z.object({ input: z.object({ journey: z.literal('coronary-outpatient'), expectedEpoch: z.literal(admin.actor.epoch) }) })
     if (!response.ok() || !input.safeParse(response.request().postDataJSON()).success) return stop('未确认本次选例，请人工核对。')
+    update(manual ? '正在定位挂号任务' : '合成岗位正在挂号并签发诊前入口')
     void register(response).catch(() => stop('未完成挂号或签发，请在 2 挂号台核对原回执。'))
   }
   admin.page.on('response', chosen)
-  return { stop }
+  return { stop, ready }
 }

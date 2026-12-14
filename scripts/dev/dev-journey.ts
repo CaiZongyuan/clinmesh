@@ -57,7 +57,7 @@ export async function checkServer(origin: string) {
 export async function openRole(browser: Browser, options: ReturnType<typeof journeyOptions>, job: typeof workspaces[number], passwordValue = DEFAULT_DEMO_PASSWORD): Promise<Staff> {
   const account = syntheticAccounts.find(item => item.roleCode === job.role)!
   const { origin } = options
-  const context = await browser.newContext({ viewport: null, serviceWorkers: 'block' })
+  const context = await browser.newContext({ viewport: options.headless ? { width: 1440, height: 900 } : null, serviceWorkers: 'block' })
   await context.route('**/*', async route => {
     const request = route.request()
     if (new URL(request.url()).origin !== origin) return route.abort()
@@ -130,9 +130,10 @@ async function run() {
     }
     const pages: Page[] = staff.map(item => item.page)
     if (options.headless) return
-    const handoff = options.manual ? undefined : startHandoff(browser, staff, options.origin, page => pages.push(page), options.payment)
+    const handoff = startHandoff(browser, staff, options.origin, page => pages.push(page), options.payment, options.manual)
+    await handoff.ready
     await pages[0]!.bringToFront()
-    console.info('输入数字切换岗位，8 为患者端。输入 m 永久转人工，q 退出。')
+    console.info('在黄金案例页选择交接模式。可选数字切换岗位，8 为患者端。输入 m 永久转人工，q 退出。')
     const input = createInterface({ input: process.stdin })
     try {
       await new Promise<void>(resolve => {

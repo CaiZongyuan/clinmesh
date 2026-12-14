@@ -1,3 +1,4 @@
+import { JourneyControl } from './journey-control.tsx'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { Button } from '@clinmesh/ui/components/button'
@@ -50,6 +51,7 @@ export function GoldenCaseEntry({ locale, session }: { locale: WorkspaceLocale; 
         onClick={() => prepare.mutate(newIdempotencyKey())}>
         <HeartPulseIcon aria-hidden="true" />{prepare.isPending ? zh ? '正在准备…' : 'Preparing…' : zh ? '冠心病门诊' : 'Coronary disease clinic'}
       </Button>
+      {session.worldMode === 'sandbox' && <JourneyControl zh={zh} />}
       {error && <p role="alert" className="w-full text-sm text-destructive">{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</p>}
     </section>
   </WorkspaceCard>
