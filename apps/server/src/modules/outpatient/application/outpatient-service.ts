@@ -134,6 +134,8 @@ export class OutpatientService implements OutpatientPort {
     if (!latest) return undefined
     const draft = this.context.documents.findStructuredDocumentDraft(context, caseId)
     return {
+      assessment: latest.content.assessment,
+      disposition: latest.content.disposition,
       auxiliaryExamination: latest.content.auxiliaryExamination ?? '',
       pendingDraft: draft !== undefined && hasPendingClinicalDocumentRevisionDraft(
         latest.content, clinicalDocumentDraftContentSchema.parse(JSON.parse(draft.content_json)),

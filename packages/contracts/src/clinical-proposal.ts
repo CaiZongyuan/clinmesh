@@ -1010,6 +1010,8 @@ export const downstreamCorrectionSchema = z.discriminatedUnion('downstreamStatus
 export const changesetReturnHistorySchema = z.array(z.union([returnHistoryEntrySchema, downstreamCorrectionSchema]))
 
 export const clinicalNoteReportSummarySchema = z.object({
+  reviewFields: z.array(z.enum(['assessment', 'disposition'])).optional(),
+  obsoleteLines: z.array(z.string().min(1)).optional(),
   status: z.enum(['applied', 'suggested', 'stale']),
   previous: z.string(),
   text: z.string().min(1),

@@ -295,16 +295,20 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const { read, detail, acknowledge, runtime, doctor, admin, outpatientCaseId } = await setupCadReports()
     await acknowledge('examination')
     await acknowledge('laboratory')
-    const edit = async (expectedRev: number, value: string) => {
+    const edit = async (expectedRev: number, value: string, field = 'auxiliaryExamination') => {
       const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
         input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev, edits: [{
-          groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.auxiliaryExamination', value }],
+          groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: `clinicalNote.${field}`, value }],
         }] },
       }))
       expect(response.status, await response.clone().text()).toBe(200)
     }
     const original = (await read())!
     if (handEdited) await edit(original.rev, `本人补充。\n${original.groups[0]!.payload.auxiliaryExamination}`)
+    if (handEdited) {
+      await edit((await read())!.rev, '原评估', 'assessment')
+      await edit((await read())!.rev, '原处置', 'disposition')
+    }
     const before = (await read())!
     const groupId = before.groups[0]!.groupId
     const input = { subjectKind: 'outpatient', subjectId: outpatientCaseId, selectedGroupIds: [groupId] }
@@ -331,11 +335,23 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       const note = review.groups[0]!
       expect(note.reportSummary?.status).toBe('suggested')
       expect(note.payload.auxiliaryExamination).toContain('本人补充。')
+      expect(note.reportSummary?.obsoleteLines).toEqual(['检验报告（第1版）：白细胞计数 6.8 10^9/L'])
       expect((await preview(review.rev)).status).toBe(409)
       await edit(review.rev, `本人补充。\n${note.reportSummary!.text}`)
+      const reviewed = (await read())!
+      expect(reviewed.groups[0]!.reportSummary?.reviewFields).toEqual(['assessment', 'disposition'])
+      expect(reviewed.groups[0]!.reportSummary?.obsoleteLines).toBeUndefined()
+      expect(reviewed.groups[0]!.payload).toMatchObject({ assessment: '原评估', disposition: '原处置' })
+      expect((await preview(reviewed.rev)).status).toBe(409)
+      await edit(reviewed.rev, '原评估', 'assessment')
+      const partial = (await read())!
+      expect(partial.groups[0]!.reportSummary?.reviewFields).toEqual(['disposition'])
+      expect((await preview(partial.rev)).status).toBe(409)
+      await edit(partial.rev, '新处置', 'disposition')
     }
     const revised = (await read())!
     expect(revised.groups).toHaveLength(1)
+    expect(revised.groups[0]!.reportSummary?.reviewFields).toBeUndefined()
     expect(revised.groups[0]!.groupId).toBe(groupId)
     expect(revised.groups[0]!.payload.auxiliaryExamination).toContain('第2版')
     expect(revised.groups[0]!.payload.auxiliaryExamination).toContain('7.7 10^9/L')

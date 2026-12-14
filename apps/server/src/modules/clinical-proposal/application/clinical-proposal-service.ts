@@ -461,6 +461,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     if (!current || !sameReportSources(group.report_summary.sources, current.sources)) {
       throw new ClinicalProposalError('CHANGESET_PREVIEW_STALE', '辅助检查引用的报告有变化，请重新确认当前版本并核对草稿。', 409)
     }
+    if (group.report_summary.reviewFields?.length) {
+      throw new ClinicalProposalError('CHANGESET_PREVIEW_STALE', '报告已更正，请重新核对本次评估或处置。', 409,
+        { reviewFields: group.report_summary.reviewFields })
+    }
     const value = parseGroupPayloadJson(group.payload_json).auxiliaryExamination
     if (typeof value === 'string' && current.historical.some(old => value.includes(old.line))) {
       throw new ClinicalProposalError('CHANGESET_PREVIEW_STALE', '辅助检查仍有旧版报告，请核对并更新该段后再签署。', 409)
@@ -502,10 +506,21 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const apply = !protectedField && next.length <= 4000 && (payload.auxiliaryExamination === undefined
       || (prior?.status === 'applied' && payload.auxiliaryExamination === oldValue))
     if (apply) payload.auxiliaryExamination = next
+    const auxiliary = payload.auxiliaryExamination
+    const corrected = prior?.sources.some(source => historical.some(old => old.reportId === source.reportId))
+    const reviewFields = (['assessment', 'disposition'] as const).filter(field =>
+      prior?.reviewFields?.includes(field) || (corrected && typeof payload[field] === 'string' && payload[field] !== baseline[field]))
+    const obsoleteLines = historical.filter(old => typeof auxiliary === 'string' && auxiliary.includes(old.line)
+      && (prior?.sources.some(source => source.reportId === old.reportId) || prior?.obsoleteLines?.includes(old.line)))
+      .map(old => old.line)
     const updated = this.#repository.updateDraftGroup(actor, {
       changesetId, groupId: group.group_id, payloadJson: JSON.stringify(payload),
       lockedFieldPathsJson: group.locked_field_paths_json, agentDraftJson: group.agent_draft_json,
-      reportSummary: { status: apply ? 'applied' : 'suggested', previous, sources, text }, updatedAt: now,
+      reportSummary: { status: apply ? 'applied' : 'suggested', previous, sources, text,
+        ...(obsoleteLines.length > 0 && { obsoleteLines }),
+        ...(reviewFields.length > 0 && { reviewFields }),
+      },
+      updatedAt: now,
     })
     if (!updated) throw this.#stalePreview()
     const rev = this.#finalizeChangesetRev(actor, changesetId, createdNew, expectedRevForBump, now)
@@ -1783,9 +1798,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           )
         }
 
+        // 已阅后，对同一字段再次明确提交原值也算核对。单改其他字段不解除拦截。
+        const summary = targetGroup.report_summary
+        if (summary && !this.#reportSummaryStale(input.context, subject.subjectId, targetGroup)) {
+          summary.reviewFields = summary.reviewFields?.filter(field =>
+            !editItem.operations?.some(op => op.kind === 'set' && op.fieldPath === `clinicalNote.${field}`))
+          const auxiliary = payload.auxiliaryExamination
+          summary.obsoleteLines = summary.obsoleteLines?.filter(line => typeof auxiliary === 'string' && auxiliary.includes(line))
+          if (!summary.reviewFields?.length) delete summary.reviewFields
+          if (!summary.obsoleteLines?.length) delete summary.obsoleteLines
+        }
         const updated = this.#repository.updateDraftGroup(input.context, {
           changesetId,
           groupId: targetGroup.group_id,
+          ...(summary && { reportSummary: summary }),
           payloadJson: JSON.stringify(validation.data),
           lockedFieldPathsJson: JSON.stringify(lockedPaths),
           agentDraftJson: JSON.stringify(agentDrafts),
