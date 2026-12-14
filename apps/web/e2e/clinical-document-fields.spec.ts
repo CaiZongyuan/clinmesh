@@ -8,7 +8,7 @@ import { expect, test } from './fixtures.ts'
 
 test('restores independent histories across cases and protects unsaved allergy text', async ({ page, webRoot }) => {
   const server = await startBrowserServer(webRoot, {
-    extraEnabledModules: ['clinical-proposal'],
+    extraEnabledModules: ['clinical-proposal', 'agent-runtime'],
     syntheaProvider: new class extends StubSyntheaProvider {
       generated = 0
       override async generate() {
@@ -50,6 +50,18 @@ test('restores independent histories across cases and protects unsaved allergy t
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(page.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
     await openWorkspaceTab(page, '病历记录')
+    const advice = page.getByRole('region', { name: '诊疗建议' })
+    await expect(advice).toBeVisible()
+    await expect(advice.getByRole('textbox')).toHaveCount(0)
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
+    const draft = page.getByRole('complementary', { name: '临床助手侧栏' }).getByRole('textbox').first()
+    await draft.fill('整理病史，先不要发送')
+    await page.getByRole('button', { name: '诊疗建议', exact: true }).click()
+    await expect(advice).toBeVisible()
+    await expect(draft).toBeHidden()
+    await page.getByRole('button', { name: '助手对话', exact: true }).click()
+    await expect(draft).toHaveValue('整理病史，先不要发送')
+    await page.getByRole('button', { name: '诊疗建议', exact: true }).click()
     await expect(page.getByRole('button', { name: '保存病历草稿', exact: true })).toHaveCount(0)
     await page.getByLabel('月经史', { exact: true }).fill('患者自述月经不规律。')
     await page.getByLabel('孕产史', { exact: true }).fill('患者自述从未妊娠。')

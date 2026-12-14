@@ -1,3 +1,4 @@
+import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { investigationStatusLabels } from '../diagnostics/index.ts'
 import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
@@ -394,16 +395,6 @@ export function LaboratoryPage({
   )
 }
 
-function parseAdoptedLabItems(rawItems: unknown): LaboratoryBatchItem[] {
-  if (!Array.isArray(rawItems)) return []
-  const items: LaboratoryBatchItem[] = []
-  for (const raw of rawItems) {
-    const parsed = laboratoryBatchItemSchema.safeParse(raw)
-    if (parsed.success) items.push(parsed.data)
-  }
-  return items
-}
-
 function parseAgentLabItem(draft: ChangesetAgentDraftEntry): LaboratoryBatchItem | undefined {
   if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return undefined
   const rec = draft.value as Record<string, unknown>
@@ -741,7 +732,6 @@ function LaboratoryRequestEditor({
           locale={locale}
           onAdoptOrderableRow={(draft) => {
             if (draft.kind !== 'laboratory' || controller === undefined || readOnly) return
-            const rowId = buildSafeChangesetRowId('lab', draft.catalogItemId)
             if (draft.reviewedService !== undefined) {
               displayCacheRef.current.set(draft.catalogItemId, {
                 display: resolveLabDisplay(draft.catalogItemId).display,
@@ -751,25 +741,7 @@ function LaboratoryRequestEditor({
               })
             }
             setEditError(null)
-            void controller.enqueueEdit([
-              {
-                groupKind: 'investigation-batch',
-                investigationKind: 'laboratory',
-                action: 'patch',
-                operations: [
-                  {
-                    kind: 'upsert-row',
-                    fieldPath: 'investigation.items',
-                    rowId,
-                    value: {
-                      rowId,
-                      catalogItemId: draft.catalogItemId,
-                      indicationCode: draft.indicationCode,
-                    },
-                  },
-                ],
-              },
-            ]).catch((error) => {
+            void controller.enqueueEdit([labDraftEdit([draft])]).catch((error) => {
               setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
             })
           }}

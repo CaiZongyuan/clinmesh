@@ -1,3 +1,5 @@
+import { AdvicePortal } from '../../shell/advice-slot.tsx'
+import { ClinicalAdvice } from './clinical-advice.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
 import type {
   ChangesetAgentDraftEntry,
@@ -152,6 +154,7 @@ export function ClinicalDocumentPage(props: Parameters<typeof ClinicalDocumentPa
 
 function ClinicalDocumentPageContent({
   actions,
+  advice,
   allowRevision,
   changesetController: propChangesetController,
   detail,
@@ -167,6 +170,7 @@ function ClinicalDocumentPageContent({
   openRevisionRequest = 0,
 }: {
   actions: ClinicalDocumentPageActions
+  advice?: { scope: string; revision: string } | undefined
   allowRevision: boolean
   changesetController?: ClinicalChangesetController | undefined
   detail: DoctorCaseDetail
@@ -601,6 +605,12 @@ function ClinicalDocumentPageContent({
       ref={root}
       tabIndex={-1}
     >
+      {advice && detail.consultation && <AdvicePortal>
+        <ClinicalAdvice {...advice} patientId={detail.patient.id} caseId={detail.caseId} turns={detail.consultation.turns} locale={locale}
+          history={mergedDocument.historyOfPresentIllness}
+          appendHistory={readOnly || mutationPending || latestSignedDocument || resolutions.get('historyOfPresentIllness')?.mode === 'fill'
+            ? undefined : value => handleFieldChange('historyOfPresentIllness', value)} />
+      </AdvicePortal>}
       <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>

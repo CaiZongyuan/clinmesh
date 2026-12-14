@@ -1,3 +1,4 @@
+import { AdviceSlot } from './advice-slot.tsx'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -969,6 +970,9 @@ export function WorkspaceShell({
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
+  const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
+  const [chatSelected, setChatSelected] = useState(false)
+  const doctorStation = activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor'
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -1019,7 +1023,7 @@ export function WorkspaceShell({
   const canQuote = clinicalMode && agentRuntimeEnabled && session.actor.roleCode === 'outpatient-doctor'
     && !roleChangePending && !signOutPending
   useEffect(() => {
-    if (canQuote) return deferAmbientQuotes(() => setAssistantOpen(true))
+    if (canQuote) return deferAmbientQuotes(() => { setChatSelected(true); setAssistantOpen(true) })
   }, [canQuote, session.user.id, session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId])
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
@@ -1133,7 +1137,7 @@ export function WorkspaceShell({
                 ? (assistantOpen ? '收起临床助手' : '展开临床助手')
                 : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
               className="relative"
-              onClick={() => setAssistantOpen(open => !open)}
+              onClick={() => { setChatSelected(true); setAssistantOpen(open => !open) }}
               size="icon"
               title={locale === 'zh-CN'
                 ? (assistantOpen ? '收起临床助手' : '展开临床助手')
@@ -1216,7 +1220,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => { setChatSelected(true); setAssistantOpen(open => !open) } : undefined}
       open={commandOpen}
       session={session}
     />
@@ -1253,8 +1257,18 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {content}
+                <AdviceSlot.Provider value={doctorStation ? adviceSlot : null}>{content}</AdviceSlot.Provider>
               </main>
+              {doctorStation && <div data-agent-hidden="" className={
+                assistantOpen && chatSelected ? 'hidden' :
+                  `flex min-h-0 w-72 shrink-0 flex-col border-l bg-card has-[>section:empty]:hidden min-[1360px]:w-84 2xl:w-96 ${assistantOpen ? 'max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20' : 'max-lg:hidden'}`
+              }>
+                {agentRuntimeEnabled && <div className="flex gap-1 border-b p-2">
+                  <Button className="flex-1" variant="secondary" aria-pressed>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
+                  <Button className="flex-1" variant="ghost" onClick={() => { setChatSelected(true); setAssistantOpen(true) }}>{zh ? '助手对话' : 'Assistant chat'}</Button>
+                </div>}
+                <section aria-label={zh ? '诊疗建议' : 'Clinical advice'} className="min-h-0 flex-1 overflow-y-auto" ref={setAdviceSlot} />
+              </div>}
               {clinicalMode && agentRuntimeEnabled && assistantOpen !== undefined ? (
                 <SectionErrorBoundary
                   agentHidden
@@ -1266,7 +1280,9 @@ export function WorkspaceShell({
                   testId="assistant-sidebar-error-boundary"
                   variant={assistantOpen ? 'panel' : 'silent'}
                 >
+                  <div className={doctorStation && assistantOpen && !chatSelected ? 'hidden' : 'contents'}>
                   <ClinicianAssistantSidebar
+                    onAdvice={doctorStation ? () => setChatSelected(false) : undefined}
                     locale={locale}
                     onCollapse={() => setAssistantOpen(false)}
                     onExpand={() => setAssistantOpen(true)}
@@ -1274,6 +1290,7 @@ export function WorkspaceShell({
                     open={assistantOpen}
                     session={session}
                   />
+                  </div>
                 </SectionErrorBoundary>
               ) : null}
             </div>

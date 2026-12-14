@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { OutpatientTestChangesetProvider } from './outpatient-changeset.test-support.tsx'
+import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
@@ -17,9 +19,10 @@ const card = (extra: object) => ({
   source: { label: '来源' }, summary: '摘要', timing: 'encounter-open', ...extra,
 })
 const bundle = (cards: object[]) => ({ blockedAuditCount: 0, cards, evaluatedAt: at, historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: 'case-1', subjectKind: 'outpatient' })
-const openCards = [card({ ruleOutItems: [
+const sampleLabs = [
   { catalogItemId: 'lab-cr', catalogItemKind: 'laboratory', id: 'cr', reviewedService: { id: 'lab-cr', outpatientBilling: null, version: 1 }, itemCodes: ['2160-0'], labelZh: '血清肌酐', purposeZh: '核对肾功能', status: 'not-ordered' },
-] })]
+]
+const openCards = [card({ ruleOutItems: sampleLabs })]
 const reportCards = [card({
   basedOnFactVersions: [{ factId: fullFactId, itemCode: '2160-0', recordId: 'r', recordType: 'Observation', recordVersion: '3' }], cardId: 'ext-1', category: 'missing-fact',
   suggestions: [{ actionKind: 'verify-external-fact', id: 'v', itemCodes: ['2160-0'], labelZh: '形式核实外院血清肌酐' }], summary: '外院血清肌酐待形式核实', timing: 'report-arrived',
@@ -169,4 +172,60 @@ describe('usePackPanelSupport', () => {
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: '核实外院结果' })).toBeTruthy()
   })
+})
+
+it('诊疗建议只展示本病例当前有效的患者依据与可追溯指南条款', async () => {
+  stub(undefined, [
+    card({ timing: 'report-arrived', category: 'guideline-advice', summary: '复查肾功能', factSummaryZh: '既往肌酐偏高',
+      source: { label: '合成规则', citation: { sourceId: 'synthetic', title: '合成指南', version: '2026', page: 17,
+        locator: '第二节', quoteFragment: '合成条款原文', sha256: 'a'.repeat(64) } } }),
+    card({ cardId: 'retired', timing: 'report-arrived', stale: true, summary: '过期资料' }),
+  ])
+  wrap(<ClinicalAdvice caseId="case-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} />)
+  expect(await screen.findByText('复查肾功能')).toBeTruthy()
+  expect(screen.getByText(/既往肌酐偏高/)).toBeTruthy()
+  await userEvent.setup().click(screen.getByText(/合成指南.*2026.*17.*第二节/))
+  expect(screen.getByText('合成条款原文')).toBeTruthy()
+  expect(screen.queryByText('过期资料')).toBeNull()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('医生勾选有依据的检查并加入同次门诊检验草稿', async () => {
+  stub(undefined, [card({
+    ruleOutItems: sampleLabs, timing: 'report-arrived', cardId: 'report-card', factSummaryZh: '肾功能需复核',
+    source: { label: '合成规则', citation: { sourceId: 'synthetic', title: '合成指南', version: '2026', page: 17,
+      locator: '第二节', quoteFragment: '合成条款原文', sha256: 'a'.repeat(64) } },
+  })])
+  const user = userEvent.setup()
+  wrap(<OutpatientTestChangesetProvider subjectId="case-1">
+    <ClinicalAdvice caseId="case-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} />
+  </OutpatientTestChangesetProvider>)
+  await user.click(await screen.findByRole('checkbox', { name: '血清肌酐' }))
+  await user.click(screen.getByRole('button', { name: '加入检验草稿 · 1 项' }))
+  expect(await screen.findByText('已加入检验草稿')).toBeTruthy()
+})
+
+it.each(['2', '3'])('按同版本事实与指南概念核对独立清单，事实版本 %s', async version => {
+  const basedOnFactVersions = [{ factId: 'reported-1', itemCode: '2160-0', recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: version }]
+  const ledger = reportedLedger()
+  Object.assign(ledger.facts[0]!, { requiresRecheckPrompt: false, qualityFlags: [], eligibleForScoringAndRedLine: true, ineligibleReasons: [] })
+  stub(undefined, [card({ cardId: 'report-list', timing: 'report-arrived', ruleOutItems: sampleLabs, basedOnFactVersions }),
+    card({ cardId: 'claim', timing: 'report-arrived', category: 'guideline-advice', basedOnFactVersions,
+      knowledgeStatus: 'auto-verified', trialBadgeZh: '试用版', trialDisclaimerZh: '未经医生检查，仅用于仿真',
+      suggestions: [{ actionKind: 'review-guideline', id: 'review', labelZh: '核对', itemCodes: ['2160-0'] }],
+      source: { label: '合成规则', citation: { sourceId: 'synthetic', title: '合成试验条款', version: '2026', page: 18,
+        quoteFragment: '试验原文', sha256: 'a'.repeat(64) } },
+    })], ledger)
+  wrap(<OutpatientTestChangesetProvider subjectId="case-1">
+    <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} />
+  </OutpatientTestChangesetProvider>)
+  if (version === '2') {
+    expect(await screen.findByRole('checkbox', { name: '血清肌酐' })).toBeTruthy()
+    expect(screen.getByText(/合成试验条款/)).toBeTruthy()
+    expect(screen.getByText(/未经医生检查/)).toBeTruthy()
+  } else {
+    await screen.findAllByText(/缺少病例依据/)
+    expect(screen.queryByText(/合成试验条款/)).toBeNull()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  }
 })

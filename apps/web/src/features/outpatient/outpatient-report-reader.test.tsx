@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { VisitReportSummary } from './visit-report-summary.tsx'
 import { examinationFixture } from './examination.test-support.ts'
 import { doctorCaseDetailSchema, type DoctorCaseDetail, type SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -727,3 +728,14 @@ it('每页10份；全选仅当前页本轮已打开项，跨页搜索筛选保�
   expect(within(pending).getAllByRole('checkbox')).toHaveLength(20)
   expect(api.posts).toHaveLength(0)
 }, 30_000)
+
+it('复诊摘要只显示本次最新报告并定位对应版本', async () => {
+  const open = vi.fn()
+  const view = render(<VisitReportSummary detail={facts(0)} locale="zh-CN" onOpen={open} />)
+  expect(screen.queryByRole('region', { name: '复诊摘要' })).toBeNull()
+  view.rerender(<VisitReportSummary detail={facts(1)} locale="zh-CN" onOpen={open} />)
+  const summary = within(screen.getByRole('region', { name: '复诊摘要' }))
+  expect(summary.getByText(/合成检验结论1/)).toBeTruthy()
+  await userEvent.setup().click(summary.getByRole('button', { name: /合成检验1.*待复核/ }))
+  expect(open).toHaveBeenCalledWith('laboratory', 'request-1', 'report-1')
+})

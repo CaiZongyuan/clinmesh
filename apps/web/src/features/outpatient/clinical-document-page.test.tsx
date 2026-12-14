@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { AdviceSlot } from '../../shell/advice-slot.tsx'
 import { act, cleanup, fireEvent, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -729,4 +730,29 @@ it('W3-27 手写、普通建议与听写/口述查体建议共存部分采纳后
   expect((screen.getByLabelText('家族史') as HTMLTextAreaElement).value).toBe('普通建议家族史：父亲有高血压。')
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
   expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.physicalExamination')).toBeTruthy()
+})
+
+it('医生明确追加问诊原话后保留手改内容和来源，不写入体格检查', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const outlet = document.createElement('section')
+  document.body.append(outlet)
+  const consultation = { turns: [{
+    actorId: null, id: 'answer-1', kind: 'text' as const, messageText: '快走时胸闷。', personaRevision: 1, practitionerId: null,
+    recordedAt: '2026-10-20T09:00:00.000Z', reportReference: null, sequence: 1,
+    source: 'patient-agent' as const, speaker: 'patient' as const,
+  }], version: 1 }
+  try {
+    render(<AdviceSlot.Provider value={outlet}>
+      <ClinicalDocumentPage {...props} advice={{ scope: 'doctor', revision: '1' }}
+        detail={{ ...inProgressDetail, consultation, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />
+    </AdviceSlot.Provider>)
+    const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
+    fireEvent.change(history, { target: { value: '原有记录。' } })
+    await user.click(await within(outlet).findByRole('button', { name: '追加到现病史' }))
+    expect(history.value).toBe('原有记录。\n患者自述（问诊第 1 条）“快走时胸闷。”')
+    expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+  } finally {
+    outlet.remove()
+  }
 })

@@ -464,6 +464,7 @@ export function describeToolPresence(toolName: string, zh: boolean): {
 export interface ClinicianAssistantSidebarProps {
   locale: WorkspaceLocale
   open: boolean
+  onAdvice?: (() => void) | undefined
   onCollapse: () => void
   onExpand: () => void
   onRunningChange?: (running: boolean) => void
@@ -471,7 +472,7 @@ export interface ClinicianAssistantSidebarProps {
 }
 
 export function ClinicianAssistantSidebar({
-  locale, open, onCollapse, onExpand, onRunningChange, session,
+  locale, open, onAdvice, onCollapse, onExpand, onRunningChange, session,
 }: ClinicianAssistantSidebarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -580,6 +581,10 @@ export function ClinicianAssistantSidebar({
       }} onKeyDown={event => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setSidebarWidth(width => clampSidebarWidth(width + (event.key === 'ArrowLeft' ? 24 : -24)))
       }} />
+    {onAdvice && <div className="flex gap-1 border-b p-2">
+      <Button className="flex-1" variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
+      <Button className="flex-1" variant="secondary" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
+    </div>}
     <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
       <span className="truncate text-sm font-semibold" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
       <div className="flex items-center gap-0.5">

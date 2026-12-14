@@ -1,3 +1,4 @@
+import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
@@ -718,6 +719,10 @@ export function CaseDetail({
 
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
+              <VisitReportSummary detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
+                onSelectInvestigation(kind, requestId, reportId)
+                setActiveSection('laboratory')
+              }} />
               {previsit}
               {clinicalReadOnly ? null : (
                 <SectionErrorBoundary
@@ -743,6 +748,7 @@ export function CaseDetail({
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
+                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision }}
                     allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
                     defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
                     formalCorrectionMode={correctionTarget === 'clinical-document'}
