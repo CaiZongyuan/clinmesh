@@ -245,7 +245,7 @@ export async function startOutpatientLongitudinalJourneyServer(
   }
 }
 
-async function loginStaffPage(page: Page, origin: string, path: string, email: string, password: string) {
+export async function loginStaffPage(page: Page, origin: string, path: string, email: string, password: string) {
   await page.goto(`${origin}${path}`)
   await page.getByLabel('账户邮箱').fill(email)
   await page.getByLabel('账户密码').fill(password)
