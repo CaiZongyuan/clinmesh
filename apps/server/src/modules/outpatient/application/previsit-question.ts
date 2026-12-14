@@ -4,7 +4,6 @@ import type { KernelModelExecutionPort } from '../../../kernel/index.ts'
 import type { PatientChannelSession } from '../../identity/ports.ts'
 import { conversation, observationSchema, type IntakeSuggestion, type Turn } from '../domain/previsit.ts'
 import { reviewCard } from '../domain/previsit-plan.ts'
-import { runIntakeTurn } from '../infra/previsit-agent.ts'
 
 const planSchema = z.strictObject({
   observations: z.array(observationSchema).min(1).max(12),
@@ -78,6 +77,8 @@ export async function chooseQuestion(runtime: KernelModelExecutionPort, session:
     ({ id, question, kind, words: words[id], hints: options.slice(0, -2).map(option => option.label) })) }
   try {
     const model = await runtime.bindModel(workspaceId, taskId, runtime.consultationModel, signal)
+    // 离线专病考卷也会装配门诊端口。只有实际启用模型的预问诊才加载助手运行时。
+    const { runIntakeTurn } = await import('../infra/previsit-agent.ts')
     const content = await runIntakeTurn({ signal, requestId: taskId, instructions, transcript: JSON.stringify(userPayload),
       invoke: async () => (await provider.completeJson({
         model, signal, maxAttempts: 1, schemaName: 'previsit_intake',
