@@ -6,7 +6,7 @@
 
 ## 外院资料权限
 
-`evidence.document.list` 与 `evidence.document.archive` 仅限当前责任门诊医生本人使用，均不向助手或委托会话开放。原件检视只在[接诊右栏](examinations-and-reports.md#外院资料原件)提供，原件内容不得进入模型上下文。
+`evidence.document.list`、`evidence.document.review` 与 `evidence.document.archive` 仅限当前责任门诊医生本人使用，均不向助手或委托会话开放。原件检视只在[接诊资料浮窗](examinations-and-reports.md#外院资料原件)提供，原件内容不得进入模型上下文。
 
 ## 检查结果闭环查询
 

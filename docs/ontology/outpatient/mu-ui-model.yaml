@@ -185,7 +185,7 @@ screens:
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
       | [btnListCarePlans] [cmpCarePlanDetails] [cmpCareWorkItemSummary] [cmpCareWorkItemDetail] [cmpCareWorkItemOutreach] |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
-      | [btnExternalDocuments] [btnArchiveDocument]                             |
+      | [btnExternalDocuments] [btnArchiveDocument] [btnReviewDocument]          |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
@@ -305,6 +305,7 @@ screens:
         required: false
         permissionRef: PERM-DOCTOR-INVESTIGATION
       - { elementId: btnExternalDocuments, name: 查看外院资料, label: 外院资料, elementType: BUTTON, io: ACTION, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
+      - { elementId: btnReviewDocument, name: 核验外院指标, label: 确认采信, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-DOCTOR-EXTERNAL-REVIEW }
       - { elementId: btnArchiveDocument, name: 忽略归档外院资料, label: 忽略归档, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
       - elementId: btnListCarePlans
         name: 读取计划
@@ -571,6 +572,13 @@ screens:
         permissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
         callChain:
           - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-QRY-EXTERNAL-DOCUMENTS }
+      - eventId: EV-DOC-REVIEW-EXTERNAL-DOCUMENT
+        name: 核验外院指标
+        triggerElementId: btnReviewDocument
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-EXTERNAL-REVIEW]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-REVIEW-EXTERNAL-DOCUMENT }
       - eventId: EV-DOC-ARCHIVE-EXTERNAL-DOCUMENT
         name: 忽略归档外院资料
         triggerElementId: btnArchiveDocument

@@ -6,7 +6,7 @@
 
 ## 外院资料
 
-责任医生本人可在接诊右栏打开原件。使用 CLI 时，按[医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)查询本次挂号的资料列表，确认无关后按确切版本忽略归档。助手不能代办这两项操作，详见[外院资料权限](../architecture/agent-integration.md#外院资料权限)。
+责任医生本人可在接诊资料浮窗打开原件。使用 CLI 时，按[医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)查询本次挂号的资料列表，逐项核验指标或按确切版本忽略归档。助手不能代办这些操作，详见[外院资料权限](../architecture/agent-integration.md#外院资料权限)。
 
 ## 检查结果闭环
 

@@ -23,7 +23,7 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 | 业务线 | 主要岗位 | 当前能力与合同 owner |
 | --- | --- | --- |
-| 仿真病例 | 管理员 | 准备固定 PCI 病例、五例心肾专病 `Authored Case Pack` 或外部导入的来源中性 `Golden Case` / `Case Pack`（`clinmesh.pack.v1`），在统一 Data Catalog 与声明式医院配置包（`Epoch` 版本冻结）下查看只读外部病历、编辑 `Patient Persona` 并启动门诊或住院 `Case Run`，见[仿真、病例与素材](architecture/simulation.md)与[数据架构与素材边界](DATA.md) |
+| 仿真病例 | 管理员 | 准备冠心病门诊单例、固定 PCI 病例、五例心肾专病 `Authored Case Pack` 或外部导入的来源中性 `Golden Case` / `Case Pack`（`clinmesh.pack.v1`），在统一 Data Catalog 与声明式医院配置包（`Epoch` 版本冻结）下查看只读外部病历、编辑 `Patient Persona` 并启动门诊或住院 `Case Run`，见[仿真、病例与素材](architecture/simulation.md)与[数据架构与素材边界](DATA.md) |
 | 普通门诊 | 挂号员、分诊护士、门诊医生、收费员、药师 | 一个 Encounter 贯穿挂号、分诊、语音／文字问诊、12 字段结构化病历签署、诊断、医技检查与处方；收费后药房发药完成本次场景，见[门诊业务流程](architecture/outpatient-workflows.md)与[处方、医嘱与药事](architecture/orders-and-pharmacy.md) |
 | 检验检查 | 门诊医生、住院医生、病区护士、系统执行者 | 检验申请与按采血管合管送检、结构化报告；无像素心电／心超功能检查、胸片与胸部 CT 平扫阅片及乳腺切片病理会诊，见[检验、检查与报告](architecture/examinations-and-reports.md) |
 | 住院与手术 | 登记员、病区护士、住院医生、病案人员 | 住院证与直接入院、分床转科、长临／PRN 医嘱校对与给药、手术六要素与知情同意、同台造影转 PCI、台内基数用药与耗材核实、出院结算清床、病案首页审核归档，见[住院与手术流程](architecture/inpatient-workflows.md) |

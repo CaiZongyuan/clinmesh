@@ -765,6 +765,15 @@ behaviors:
     requiredPermissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
     queryReportRef: RPT-EXTERNAL-DOCUMENTS
 
+  - id: BEH-REVIEW-EXTERNAL-DOCUMENT
+    name: 核验外院原件指标
+    alias: 外院指标采信
+    ownerEntity: AGG-EXTERNAL-DOCUMENT
+    behaviorType: COMMAND
+    description: 责任医生本人核对确切版本的原件与页码，逐项采信、更正或忽略。登记和核验在同一事务内完成。
+    requiredPermissions: [PERM-DOCTOR-EXTERNAL-REVIEW]
+    uiEventRefs: [EV-DOC-REVIEW-EXTERNAL-DOCUMENT]
+
   - id: BEH-ARCHIVE-EXTERNAL-DOCUMENT
     name: 忽略归档无关外院资料
     alias: 外院资料归档

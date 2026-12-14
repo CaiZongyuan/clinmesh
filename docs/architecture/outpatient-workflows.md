@@ -4,11 +4,17 @@
 
 ## 诊前补充病史
 
-挂号回执可签发 `/p/previsit` 一次性入口。本人或家属选择身份后，页面只显示当前问题。医院科室代码和本次主诉决定是否追加部位、性质，人口学信息与门诊病史规则决定是否展示月经婚育组。常规五次对话，详细七次，静态分组共占一轮。每张卡都可提前结束。首次就诊和未经核对的入口均不回显既往自述。
+挂号回执可签发 `/p/previsit` 一次性入口。患者端在本人或家属选择身份后以 `conversation` 开启通用对话。首次叙述后按未答信息逐轮补问，允许文字、受控选项、程度和时间输入。患者可上传资料、随时结束，在提交前核对和更正。诊前不加载专病包。原有未指定对话模式的客户端仍可使用分组采集。
 
-`GET /api/patient-channel/previsit` 只返回身份步骤、当前卡或收讫状态。`POST` 接受选择身份、回答当前卡或结束。红旗立即结束采集并提示尽快线下就医，分诊与医生候诊队列优先显示该挂号。跨日命中会记录当前科室分诊及值班岗位，查看本人事项时再按时窗核对。岗位提醒只提供挂号引用。
+`GET /api/patient-channel/previsit` 返回身份步骤、进行中的当前问题或收讫状态。对话模式仅回显本会话已经作答的内容。`POST` 接受选择身份、回答当前卡或结束。红旗立即结束采集并提示尽快线下就医，分诊与医生候诊队列优先显示该挂号。跨日命中会记录当前科室分诊及值班岗位，查看本人事项时再按时窗核对。岗位提醒只提供挂号引用。
 
 首次接诊在同一事务绑定本次挂号已答内容，缺少会话也可接诊。`outpatient.previsit.read` 按门诊医生岗位和当前病例照护权限返回逐轮原话、填写人、待补问与红旗。`clinmesh-previsit-intake` 的本院事实在采信前不进入评分和红线。授权与回执见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
+## 冠心病门诊首例
+
+全院沙盒在黄金案例入口只准备合成病例，挂号后由患者进入通用对话。实际开始首诊时才按专病号别绑定适用的专病包。签署初步诊断和首诊记录后可以按条件开具检查。冠心病专病号要求至少一项未取消的检查，全部必要申请的最新报告均须明确确认已阅，修订后重新核对。处方与完诊均要求医生明确确诊主诊断。不开药也要满足完诊条件。[同次门诊决策](../decisions/implemented/architecture/2026-12-14-same-visit-review.md)说明与闭环回诊的分界。
+
+在已启动的本机全院沙盒运行 `pnpm dev:journey`，可用 `--port` 指定本机端口。选例后由合成岗位挂号并签发患者入口。患者提交后正常分诊，医生本人接诊和签署，检查费用经模拟支付回执核实后放行医技。紧急风险、支付结果未知及拒付停在人工处理环节。终端输入 `m` 停止自动办理，`q` 退出。使用 `--manual` 开启逐岗操作。切换窗口不会改变岗位权限。断线后由当前岗位核对原单及回执。
 
 ## 闭环回诊
 
@@ -95,7 +101,9 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 闭环报告的本人事项按闭环、报告和版本生成，顶栏与列表点击后以事项键复查，再打开[同一版本的报告详情](examinations-and-reports.md#闭环报告逐版复核)。切换岗位、患者或队列时关闭旧详情。未启用门诊的纵向预设只显示本人事项，直接按闭环读取报告。
 
-门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。完诊清单只在底部与签批共用位置呈现；诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
+门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。底部的核对入口显示签署对象与数量，医生在中部窗口核对后签署或返回修改。诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
+
+病历在主工作面单列逐行编辑。队列按授权后的当前页批量读取检查与付款进度，区分待缴费、检查中、部分回报和报告已回。新报告不替医生切换患者。医生主动选择已回病例时定位原就诊的待阅申请。
 
 ## 门诊诊断草稿与线性确认修订
 
@@ -103,7 +111,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，医生编辑与采纳的智能体草稿统一保存到临床变更，由底部签批栏预演并提交。原推荐批量确认及其专用回执 HTTP 入口不再提供；已经提交的原命令回执保持不可变，检查取消／重试和已阅继续使用通用回执查询恢复。
 
-正式确认要求恰有一个主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
+诊断的主次角色与核实状态分开记录。疑似、初步、确诊、已排除分别对应 `unconfirmed`、`provisional`、`confirmed`、`refuted`。排除项不参与有效主诊断判断。助手不能代为确诊。正式确认要求恰有一个有效主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
 
 ## 主接诊责任、完诊门禁与已完诊病例时间线
 
@@ -111,7 +119,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 一个普通门诊 `Encounter` 同时只能有一名主接诊医生，由 `outpatient_case_responsibility` 按 `Workspace`、`Epoch` 与病例唯一记录首次分配的 `Practitioner Role` 与虚拟时间。无责任人的 `awaiting-doctor` 病例须先由接诊 Command 分配责任才开放临床写入，他人抢占接管返回权限冲突，完诊后纠错同样校验该持久责任。
 
-`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（已出报告均须已阅；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
+`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已阅；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 

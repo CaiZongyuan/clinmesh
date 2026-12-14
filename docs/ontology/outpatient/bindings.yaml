@@ -592,6 +592,16 @@ operations:
       - path: apps/web/src/features/outpatient/external-documents.tsx
     testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
 
+  - ontologyId: BEH-REVIEW-EXTERNAL-DOCUMENT
+    operationId: evidence.document.review
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/doctor-documents.ts
+      - path: apps/web/src/features/outpatient/external-documents.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
   - ontologyId: BEH-ARCHIVE-EXTERNAL-DOCUMENT
     operationId: evidence.document.archive
     status: implemented
