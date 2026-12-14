@@ -42,6 +42,7 @@ import { DoctorQueueModule } from './doctor-queue-module.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
+import { useClinicalSuggestionsLinkage } from './use-clinical-suggestions-linkage.ts'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import {
   agentSessionDetailQueryKey,
@@ -242,6 +243,20 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       useFloatingConsultationStore.getState().setExpanded(true)
     }
   }, [askQuestion, detail.data, pendingAskRequest])
+  useClinicalSuggestionsLinkage({
+    activeCaseId,
+    detail: detailUnavailable ? undefined : detail.data,
+    catalog: catalog.data,
+    pageScope,
+    currentClinicalDocument,
+    setWorkingClinicalDocuments,
+    saveDocumentDraft: input => saveDocumentDraft.mutate(input),
+    saveCaseDiagnosis: input => saveCaseDiagnosis.mutate(input),
+    savePrescription: input => savePrescription.mutate(input),
+    removePrescriptionDraft: input => removePrescriptionDraft.mutate(input),
+    setActiveCaseSection,
+    selectInvestigation,
+  })
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
     ?? session.availableRoles[0]
   const paperMeta = {

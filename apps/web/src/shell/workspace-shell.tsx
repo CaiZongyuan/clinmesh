@@ -43,7 +43,7 @@ import {
 } from '@clinmesh/ui/components/sidebar'
 import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
-import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
@@ -53,6 +53,7 @@ import {
   ChevronDownIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
+  LoaderCircleIcon,
   LogOutIcon,
   MaximizeIcon,
   MenuIcon,
@@ -63,10 +64,9 @@ import {
   MoonIcon,
   PaletteIcon,
   PanelLeftOpenIcon,
-  PanelRightCloseIcon,
-  PanelRightOpenIcon,
   SearchIcon,
   SettingsIcon,
+  SparklesIcon,
   StethoscopeIcon,
   SunIcon,
   UserRoundIcon,
@@ -89,6 +89,7 @@ import { useLlmSettings } from './llm-settings-storage.ts'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
+import { useClinicalSuggestionsBridgeStore } from './clinical-suggestions-bridge.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
@@ -777,6 +778,7 @@ export function WorkspaceShell({
     }
   }, [assistantOpen, onAssistantOpenChange])
   const [assistantRunning, setAssistantRunning] = useState(false)
+  const suggestionHeaderStatus = useClinicalSuggestionsBridgeStore(s => s.headerStatus)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
@@ -920,29 +922,65 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {showAssistantSidebar ? (
-            <Button
-              aria-expanded={assistantOpen}
-              aria-label={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
-              className="relative"
-              onClick={() => setAssistantOpen(open => !open)}
-              size="icon"
-              title={locale === 'zh-CN'
-                ? (assistantOpen ? '收起临床助手' : '展开临床助手')
-                : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
-              type="button"
-              variant="ghost"
-            >
-              {assistantOpen
-                ? <PanelRightCloseIcon aria-hidden="true" />
-                : <PanelRightOpenIcon aria-hidden="true" />}
-              {!assistantOpen && assistantRunning ? (
-                <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
-              ) : null}
-            </Button>
-          ) : null}
+          {showAssistantSidebar ? (() => {
+            const toggleLabel = locale === 'zh-CN'
+              ? (assistantOpen ? '收起临床助手' : '展开临床助手')
+              : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')
+            const tooltipDescription = locale === 'zh-CN'
+              ? '临床助手与智能建议（病历起草、诊断、检验检查与处方推荐）'
+              : 'Clinician Assistant & Smart Suggestions (EMR, diagnosis, orders & Rx)'
+            const pendingCount = suggestionHeaderStatus.pendingSuggestionCount
+            const approvalCount = suggestionHeaderStatus.pendingApprovalCount
+            const triggerButton = (
+              <Button
+                aria-expanded={assistantOpen}
+                aria-label={toggleLabel}
+                className={assistantOpen
+                  ? 'relative h-7 shrink-0 gap-1.5 rounded-md border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info'
+                  : 'relative h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium text-foreground'}
+                data-cm="header-assistant-trigger"
+                onClick={() => setAssistantOpen(open => !open)}
+                size="sm"
+                title={toggleLabel}
+                type="button"
+                variant="outline"
+              >
+                {assistantRunning ? (
+                  <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
+                ) : (
+                  <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                )}
+                <span className="hidden @min-[540px]/workspace-header:inline">
+                  {locale === 'zh-CN' ? '临床助手' : 'Assistant'}
+                </span>
+                {pendingCount > 0 ? (
+                  <Badge
+                    className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                    data-testid="header-assistant-suggestion-count"
+                    variant="info"
+                  >
+                    {pendingCount}
+                  </Badge>
+                ) : approvalCount > 0 ? (
+                  <Badge
+                    className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                    data-testid="header-assistant-approval-count"
+                    variant="warning"
+                  >
+                    {approvalCount}
+                  </Badge>
+                ) : null}
+              </Button>
+            )
+            return (
+              <Tooltip>
+                <TooltipTrigger render={triggerButton} />
+                <TooltipContent side="bottom">
+                  <span>{tooltipDescription}</span>
+                </TooltipContent>
+              </Tooltip>
+            )
+          })() : null}
           <StandaloneDisplayButton locale={locale} />
           <UserMenu
             locale={locale}

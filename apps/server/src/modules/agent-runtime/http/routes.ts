@@ -10,6 +10,7 @@ import {
   resolveAgentApprovalRequestSchema,
   resolveAgentDevReflectionRequestSchema,
   resolveAmbientFieldProvenanceRequestSchema,
+  resolveClinicalSuggestionRequestSchema,
   sendAgentMessageRequestSchema,
   sideChatRequestSchema,
   submitAgentUiBridgeResultRequestSchema,
@@ -829,6 +830,24 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       return context.json(result)
     } catch (error) {
       return agentRuntimeErrorResponse(context, error, 'The ambient field provenance payload is invalid')
+    }
+  })
+
+  router.post('/api/agents/sessions/:sessionId/suggestions/:suggestionId/resolve', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const body = resolveClinicalSuggestionRequestSchema.parse(await context.req.json())
+      const result = await agentSessions.resolveClinicalSuggestion(
+        actor,
+        context.req.param('sessionId'),
+        context.req.param('suggestionId'),
+        body,
+      )
+      return context.json(result)
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The clinical suggestion resolution payload is invalid')
     }
   })
 

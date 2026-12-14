@@ -1,5 +1,10 @@
 import type { AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
-import type { AgentUiBridgeRequest, AmbientSuggestedAction } from '@clinmesh/contracts/agent-sessions'
+import type {
+  AgentUiBridgeRequest,
+  AmbientFieldProvenance,
+  AmbientSuggestedAction,
+  ClinicalSuggestionItem,
+} from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -12,6 +17,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from '@clinmesh/ui/components/message-scroller'
+import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
@@ -20,11 +26,13 @@ import {
   GitForkIcon,
   LoaderCircleIcon,
   Maximize2Icon,
+  MessageSquareIcon,
   MessageSquarePlusIcon,
   Minimize2Icon,
   PanelRightCloseIcon,
   RadioIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   Undo2Icon,
   XIcon,
@@ -41,13 +49,16 @@ import {
   resolveConsultationAmbientEnabled,
   useConsultationAmbientStore,
 } from '../../shell/consultation-ambient-store.ts'
+import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
+import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { isAgentSessionQueryKey } from './agent-query-keys.ts'
 import {
   resolveAmbientFieldProvenance,
+  resolveClinicalSuggestion,
   submitAgentUiBridgeResult,
 } from './agent-sessions-api.ts'
 import { ArtifactCard } from './artifact-card.tsx'
@@ -69,6 +80,10 @@ import {
   RetryCountdownBanner,
 } from './assistant-turn-components.tsx'
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
+import {
+  ClinicalSuggestionsPane,
+  useUnifiedClinicalSuggestions,
+} from './clinical-suggestions-pane.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { OpenArtifactCard } from './open-artifact-card.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
@@ -79,6 +94,8 @@ const WIDTH_STORAGE_KEY = 'clinmesh.assistant.sidebarWidth.v1'
 const DEFAULT_SIDEBAR_WIDTH = 396
 const MIN_SIDEBAR_WIDTH = 320
 const MAX_SIDEBAR_WIDTH = 680
+const EMPTY_CLINICAL_SUGGESTIONS: readonly ClinicalSuggestionItem[] = []
+const EMPTY_AMBIENT_FIELD_PROVENANCE: Readonly<Record<string, AmbientFieldProvenance>> = {}
 
 function clampSidebarWidth(width: number): number {
   const maxByViewport = typeof window !== 'undefined'
@@ -443,6 +460,12 @@ function describeToolPresence(toolName: string, zh: boolean): {
       headline: zh ? '正在整理下一步临床推荐动作' : 'Preparing clinical next-step suggestions',
     }
   }
+  if (toolName === 'propose_clinical_suggestions') {
+    return {
+      phase: 'compute',
+      headline: zh ? '正在整理病历/诊断/检查/处方智能建议卡片' : 'Preparing structured clinical suggestion cards',
+    }
+  }
   if (toolName.includes('clinical_document')) {
     return {
       phase: toolName.includes('preview') ? 'verify' : toolName.endsWith('_sign') ? 'approval' : 'draft',
@@ -735,6 +758,82 @@ export function ClinicianAssistantSidebar({
 
   const [guidelineDrawerNonce, setGuidelineDrawerNonce] = useState(0)
   const setAmbientEnabled = useConsultationAmbientStore(state => state.setAmbientEnabled)
+  const rightSidebarTabPref = useSpaceNavigationStore(state => state.rightSidebarTab)
+  const setRightSidebarTabPref = useSpaceNavigationStore(state => state.setRightSidebarTab)
+  const showSuggestionsTab = session.actor.roleCode === 'outpatient-doctor'
+  const activeOutpatientCaseId = activeEncounter.targetKind === 'outpatient' ? activeEncounter.caseId : null
+
+  const {
+    rows: unifiedSuggestionRows,
+    pendingCount: pendingSuggestionCount,
+    serverPendingCount,
+  } = useUnifiedClinicalSuggestions({
+    activeCaseId: activeOutpatientCaseId,
+    session,
+    serverSuggestions: activeDetail?.clinicalSuggestions ?? EMPTY_CLINICAL_SUGGESTIONS,
+    ambientFieldProvenance: activeDetail?.ambientState?.fieldProvenance ?? EMPTY_AMBIENT_FIELD_PROVENANCE,
+    specialtyContext,
+    zh,
+  })
+
+  const effectiveRightTab: 'suggestions' | 'chat' = !showSuggestionsTab
+    ? 'chat'
+    : rightSidebarTabPref !== null
+      ? rightSidebarTabPref
+      : (serverPendingCount > 0 && !hasMessages ? 'suggestions' : 'chat')
+
+  useEffect(() => {
+    useClinicalSuggestionsBridgeStore.getState().setHeaderStatus({
+      pendingSuggestionCount: showSuggestionsTab ? pendingSuggestionCount : 0,
+      pendingApprovalCount: pendingApprovals.length,
+    })
+  }, [pendingApprovals.length, pendingSuggestionCount, showSuggestionsTab])
+
+  useEffect(() => () => {
+    useClinicalSuggestionsBridgeStore.getState().setHeaderStatus({
+      pendingSuggestionCount: 0,
+      pendingApprovalCount: 0,
+    })
+  }, [])
+
+  const handleServerResolveSuggestion = useCallback((
+    suggestionId: string,
+    action: 'accept' | 'undo' | 'dismiss' | 'restore',
+  ) => {
+    const caseId = activeOutpatientCaseId
+    const targetSessionId = (caseId !== null
+      ? useConsultationAmbientStore.getState().activeSessionIdByCaseId[caseId]
+      : null) ?? selectedSessionId
+    if (targetSessionId === null) return
+    void resolveClinicalSuggestion(targetSessionId, suggestionId, { action })
+      .then((res) => {
+        applySessionDetailSnapshot(res.detail, { insertIfMissing: true, mergeNewer: true })
+        if (caseId !== null) {
+          useClinicalSuggestionsBridgeStore.getState().setOptimisticStatus(caseId, suggestionId, null)
+        }
+      })
+      .catch(() => {
+        // Keep optimistic UI state on transient failure; next snapshot aligns cleanly.
+      })
+  }, [activeOutpatientCaseId, applySessionDetailSnapshot, selectedSessionId])
+
+  const pendingServerResolveQueue = useClinicalSuggestionsBridgeStore(s => s.pendingServerResolveQueue)
+  useEffect(() => {
+    if (pendingServerResolveQueue.length === 0) return
+    const next = pendingServerResolveQueue[0]!
+    useClinicalSuggestionsBridgeStore.getState().consumeServerResolve(next.nonce)
+    handleServerResolveSuggestion(next.suggestionId, next.action)
+  }, [handleServerResolveSuggestion, pendingServerResolveQueue])
+
+  const handleAskAssistantForSuggestions = useCallback(() => {
+    setRightSidebarTabPref('chat')
+    sendDirect(
+      zh
+        ? '请结合当前病例的问诊、分诊体征、既往史与已出报告，检索医院可用目录并调用 `propose_clinical_suggestions` 一次性为右侧「智能建议」面板生成结构化的病历录入、诊断、检验检查与处方建议（仅提案入待采纳卡片，严禁编造体格检查，不直接发起高危正式签发）。'
+        : 'Review the visible clinical case, look up hospital catalogs, and call `propose_clinical_suggestions` to propose structured EMR, diagnosis, investigation, and prescription cards in the Smart Suggestions panel without fabricating physical exam or triggering high-risk signing.',
+    )
+  }, [sendDirect, setRightSidebarTabPref, zh])
+
   const { ambientEnabled, ambientActive } = useConsultationAmbientBridge({
     session,
     activeCaseId: activeEncounter.targetKind === 'inpatient' ? null : activeEncounter.caseId,
@@ -1145,24 +1244,294 @@ export function ClinicianAssistantSidebar({
           tabIndex={0}
         />
 
-        {/* Single calm 48px Claude Desktop-style header */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            {isRunning ? (
-              <span
-                aria-hidden="true"
-                className="cm-assistant-running-dot"
-                data-indicator={assistantUx.ongoingIndicator}
+        {/* Top 48px Header: Dual-Tab Switcher for outpatient doctor, classic header for other roles */}
+        {showSuggestionsTab ? (
+          <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-2.5">
+            <Tabs
+              className="min-w-0 flex-1"
+              onValueChange={(value) => {
+                if (value === 'suggestions' || value === 'chat') {
+                  setRightSidebarTabPref(value)
+                }
+              }}
+              value={effectiveRightTab}
+            >
+              <TabsList
+                aria-label={zh ? '右侧栏模式切换' : 'Right sidebar mode'}
+                className="grid h-8 w-full grid-cols-2"
+                data-testid="assistant-right-tabs"
+              >
+                <TabsTrigger
+                  className="gap-1.5 px-2 text-xs"
+                  data-testid="assistant-tab-suggestions"
+                  value="suggestions"
+                >
+                  <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                  <span className="truncate">{zh ? '智能建议' : 'Suggestions'}</span>
+                  {pendingSuggestionCount > 0 ? (
+                    <Badge
+                      className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                      data-testid="assistant-tab-suggestions-count"
+                      variant="info"
+                    >
+                      {pendingSuggestionCount}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+                <TabsTrigger
+                  className="gap-1.5 px-2 text-xs"
+                  data-testid="assistant-tab-chat"
+                  value="chat"
+                >
+                  {isRunning ? (
+                    <span
+                      aria-hidden="true"
+                      className="cm-assistant-running-dot"
+                      data-indicator={assistantUx.ongoingIndicator}
+                    />
+                  ) : (
+                    <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{zh ? 'AI 助手' : 'Assistant'}</span>
+                  {pendingApprovals.length > 0 ? (
+                    <Badge
+                      className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                      variant="warning"
+                    >
+                      {pendingApprovals.length}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-label={wideMode ? (zh ? '恢复标准宽度' : 'Restore standard width') : (zh ? '宽屏阅读模式' : 'Wide reading mode')}
+                aria-pressed={wideMode}
+                onClick={() => setWideMode(prev => !prev)}
+                size="icon-sm"
+                title={wideMode ? (zh ? '标准宽度' : 'Standard width') : (zh ? '宽屏模式' : 'Wide mode')}
+                type="button"
+                variant="ghost"
+              >
+                {wideMode ? (
+                  <Minimize2Icon aria-hidden="true" className="size-3.5" />
+                ) : (
+                  <Maximize2Icon aria-hidden="true" className="size-3.5" />
+                )}
+              </Button>
+              <Button
+                aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
+                onClick={onCollapse}
+                size="icon-sm"
+                title={zh ? '收起侧栏' : 'Collapse sidebar'}
+                type="button"
+                variant="ghost"
+              >
+                <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+              </Button>
+            </div>
+          </header>
+        ) : (
+          <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              {isRunning ? (
+                <span
+                  aria-hidden="true"
+                  className="cm-assistant-running-dot"
+                  data-indicator={assistantUx.ongoingIndicator}
+                />
+              ) : (
+                <BotIcon aria-hidden="true" className="size-4 shrink-0 text-foreground/80" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
+                      ? 'cm-ongoing-title-shimmer truncate text-sm font-semibold'
+                      : 'truncate text-sm font-semibold text-foreground'}
+                    data-testid="assistant-session-title"
+                  >
+                    {activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}
+                  </span>
+                  {activeDetail?.session.forkedFromSessionId ? (
+                    <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="outline">
+                      {zh ? '分支' : 'Branch'}
+                    </Badge>
+                  ) : null}
+                </div>
+              </div>
+              {activeEncounter.patientName ? (
+                <Badge
+                  className="hidden max-w-20 shrink-0 truncate text-[0.6875rem] @[390px]/assistant-sidebar:inline-flex"
+                  variant="secondary"
+                >
+                  {activeEncounter.patientName}
+                </Badge>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-0.5" data-testid="assistant-header-actions">
+              <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
+
+              <AssistantPreferencesMenu
+                autoCompact={autoCompactEnabled}
+                customInstructions={effectiveCustomInstructions}
+                onOpenOverrideChange={setPreferencesOpen}
+                onSaveSessionSettings={handleSaveSessionSettings}
+                openOverride={preferencesOpen}
+                presentationEnabled={effectivePresentationEnabled}
+                roleCode={session.actor.roleCode}
+                savePending={updateSettingsMutation.isPending}
+                sessionId={selectedSessionId}
+                workspaceId={session.actor.workspaceId}
+                zh={zh}
               />
-            ) : (
-              <BotIcon aria-hidden="true" className="size-4 shrink-0 text-foreground/80" />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-1.5">
+
+              <AssistantHistoryMenu
+                createPending={false}
+                deletePending={deleteMutation.isPending}
+                encounterId={activeEncounter.encounterId}
+                epoch={session.actor.epoch}
+                exportPending={exportMutation.isPending}
+                forkPending={forkMutation.isPending}
+                onCreateSession={startNewDraftSession}
+                onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
+                onExportSession={sessionId => handleExportSession(sessionId)}
+                onForkSession={sessionId => forkMutation.mutate({ sourceSessionId: sessionId })}
+                onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
+                onSelectSession={selectExistingSession}
+                renamePending={renameMutation.isPending}
+                roleCode={session.actor.roleCode}
+                selectedSessionId={selectedSessionId}
+                sessions={sessions}
+                workspaceId={session.actor.workspaceId}
+                zh={zh}
+              />
+
+              <Button
+                aria-label={zh ? '新建助手会话' : 'New assistant session'}
+                onClick={startNewDraftSession}
+                size="icon-sm"
+                title={zh ? '新建对话' : 'New conversation'}
+                type="button"
+                variant="ghost"
+              >
+                <MessageSquarePlusIcon aria-hidden="true" className="size-4" />
+              </Button>
+
+              <Button
+                aria-label={zh ? '从当前会话创建分支' : 'Fork current session'}
+                disabled={activeDetail === null || !hasMessages || isRunning || forkMutation.isPending}
+                onClick={() => {
+                  if (activeDetail !== null) {
+                    forkMutation.mutate({ sourceSessionId: activeDetail.session.sessionId })
+                  }
+                }}
+                size="icon-sm"
+                title={zh ? '创建对话分支' : 'Fork conversation'}
+                type="button"
+                variant="ghost"
+              >
+                <GitForkIcon aria-hidden="true" className="size-4" />
+              </Button>
+
+              <Button
+                aria-label={wideMode ? (zh ? '恢复标准宽度' : 'Restore standard width') : (zh ? '宽屏阅读模式' : 'Wide reading mode')}
+                aria-pressed={wideMode}
+                onClick={() => setWideMode(prev => !prev)}
+                size="icon-sm"
+                title={wideMode ? (zh ? '标准宽度' : 'Standard width') : (zh ? '宽屏模式' : 'Wide mode')}
+                type="button"
+                variant="ghost"
+              >
+                {wideMode ? (
+                  <Minimize2Icon aria-hidden="true" className="size-3.5" />
+                ) : (
+                  <Maximize2Icon aria-hidden="true" className="size-3.5" />
+                )}
+              </Button>
+
+              <Button
+                aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
+                onClick={onCollapse}
+                size="icon-sm"
+                title={zh ? '收起助手' : 'Collapse assistant'}
+                type="button"
+                variant="ghost"
+              >
+                <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+              </Button>
+            </div>
+          </header>
+        )}
+
+        {/* Cross-tab high-risk approval reminder banner when clinician is on Suggestions tab */}
+        {showSuggestionsTab && effectiveRightTab === 'suggestions' && pendingApprovals.length > 0 ? (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-warning/35 bg-warning/10 px-3 py-1.5 text-xs text-warning"
+            data-testid="assistant-cross-tab-approval-banner"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
+              <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="truncate">
+                {zh
+                  ? `有 ${pendingApprovals.length} 项高危操作待医生审批`
+                  : `${pendingApprovals.length} high-risk action(s) awaiting approval`}
+              </span>
+            </span>
+            <Button
+              className="h-6 shrink-0 border-warning/40 bg-background/80 px-2 text-[11px] text-warning hover:bg-background"
+              onClick={() => setRightSidebarTabPref('chat')}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {zh ? '去审批 ›' : 'Review ›'}
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub */}
+        {showSuggestionsTab && effectiveRightTab === 'suggestions' ? (
+          <ClinicalSuggestionsPane
+            activeCaseId={activeOutpatientCaseId}
+            ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
+            isRunning={isRunning}
+            onAmbientAction={handleAmbientAction}
+            onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
+            onOpenGuidelineDrawer={() => setGuidelineDrawerNonce(current => current + 1)}
+            onRevertAmbientField={(field, previousValue, updatedAt) => {
+              if (activeOutpatientCaseId === null) return
+              useConsultationAmbientStore.getState().requestResolveProvenance(
+                activeOutpatientCaseId,
+                field,
+                'revert',
+                previousValue,
+                updatedAt,
+              )
+            }}
+            onServerResolve={handleServerResolveSuggestion}
+            rows={unifiedSuggestionRows}
+            specialtyContext={specialtyContext}
+            zh={zh}
+          />
+        ) : null}
+
+        {/* Phase 1 Tab 2: AI Assistant Chat Pane (kept mounted so composer/scroll/guideline sheet stay alive) */}
+        <div
+          className={effectiveRightTab === 'chat' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+          data-testid="assistant-chat-pane"
+        >
+          {showSuggestionsTab ? (
+            <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-muted/15 px-3">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                <BotIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
                 <span
                   className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
-                    ? 'cm-ongoing-title-shimmer truncate text-sm font-semibold'
-                    : 'truncate text-sm font-semibold text-foreground'}
+                    ? 'cm-ongoing-title-shimmer truncate text-xs font-medium'
+                    : 'truncate text-xs font-medium text-foreground'}
                   data-testid="assistant-session-title"
                 >
                   {activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}
@@ -1173,110 +1542,70 @@ export function ClinicianAssistantSidebar({
                   </Badge>
                 ) : null}
               </div>
+
+              <div className="flex shrink-0 items-center gap-0.5" data-testid="assistant-header-actions">
+                <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
+                <AssistantPreferencesMenu
+                  autoCompact={autoCompactEnabled}
+                  customInstructions={effectiveCustomInstructions}
+                  onOpenOverrideChange={setPreferencesOpen}
+                  onSaveSessionSettings={handleSaveSessionSettings}
+                  openOverride={preferencesOpen}
+                  presentationEnabled={effectivePresentationEnabled}
+                  roleCode={session.actor.roleCode}
+                  savePending={updateSettingsMutation.isPending}
+                  sessionId={selectedSessionId}
+                  workspaceId={session.actor.workspaceId}
+                  zh={zh}
+                />
+                <AssistantHistoryMenu
+                  createPending={false}
+                  deletePending={deleteMutation.isPending}
+                  encounterId={activeEncounter.encounterId}
+                  epoch={session.actor.epoch}
+                  exportPending={exportMutation.isPending}
+                  forkPending={forkMutation.isPending}
+                  onCreateSession={startNewDraftSession}
+                  onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
+                  onExportSession={sessionId => handleExportSession(sessionId)}
+                  onForkSession={sessionId => forkMutation.mutate({ sourceSessionId: sessionId })}
+                  onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
+                  onSelectSession={selectExistingSession}
+                  renamePending={renameMutation.isPending}
+                  roleCode={session.actor.roleCode}
+                  selectedSessionId={selectedSessionId}
+                  sessions={sessions}
+                  workspaceId={session.actor.workspaceId}
+                  zh={zh}
+                />
+                <Button
+                  aria-label={zh ? '新建助手会话' : 'New assistant session'}
+                  onClick={startNewDraftSession}
+                  size="icon-sm"
+                  title={zh ? '新建对话' : 'New conversation'}
+                  type="button"
+                  variant="ghost"
+                >
+                  <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
+                </Button>
+                <Button
+                  aria-label={zh ? '从当前会话创建分支' : 'Fork current session'}
+                  disabled={activeDetail === null || !hasMessages || isRunning || forkMutation.isPending}
+                  onClick={() => {
+                    if (activeDetail !== null) {
+                      forkMutation.mutate({ sourceSessionId: activeDetail.session.sessionId })
+                    }
+                  }}
+                  size="icon-sm"
+                  title={zh ? '创建对话分支' : 'Fork conversation'}
+                  type="button"
+                  variant="ghost"
+                >
+                  <GitForkIcon aria-hidden="true" className="size-3.5" />
+                </Button>
+              </div>
             </div>
-            {activeEncounter.patientName ? (
-              <Badge
-                className="hidden max-w-20 shrink-0 truncate text-[0.6875rem] @[390px]/assistant-sidebar:inline-flex"
-                variant="secondary"
-              >
-                {activeEncounter.patientName}
-              </Badge>
-            ) : null}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-0.5" data-testid="assistant-header-actions">
-            <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
-
-            <AssistantPreferencesMenu
-              autoCompact={autoCompactEnabled}
-              customInstructions={effectiveCustomInstructions}
-              onOpenOverrideChange={setPreferencesOpen}
-              onSaveSessionSettings={handleSaveSessionSettings}
-              openOverride={preferencesOpen}
-              presentationEnabled={effectivePresentationEnabled}
-              roleCode={session.actor.roleCode}
-              savePending={updateSettingsMutation.isPending}
-              sessionId={selectedSessionId}
-              workspaceId={session.actor.workspaceId}
-              zh={zh}
-            />
-
-            <AssistantHistoryMenu
-              createPending={false}
-              deletePending={deleteMutation.isPending}
-              encounterId={activeEncounter.encounterId}
-              epoch={session.actor.epoch}
-              exportPending={exportMutation.isPending}
-              forkPending={forkMutation.isPending}
-              onCreateSession={startNewDraftSession}
-              onDeleteSession={sessionId => deleteMutation.mutate(sessionId)}
-              onExportSession={sessionId => handleExportSession(sessionId)}
-              onForkSession={sessionId => forkMutation.mutate({ sourceSessionId: sessionId })}
-              onRenameSession={(sessionId, title) => renameMutation.mutate({ sessionId, title })}
-              onSelectSession={selectExistingSession}
-              renamePending={renameMutation.isPending}
-              roleCode={session.actor.roleCode}
-              selectedSessionId={selectedSessionId}
-              sessions={sessions}
-              workspaceId={session.actor.workspaceId}
-              zh={zh}
-            />
-
-            <Button
-              aria-label={zh ? '新建助手会话' : 'New assistant session'}
-              onClick={startNewDraftSession}
-              size="icon-sm"
-              title={zh ? '新建对话' : 'New conversation'}
-              type="button"
-              variant="ghost"
-            >
-              <MessageSquarePlusIcon aria-hidden="true" className="size-4" />
-            </Button>
-
-            <Button
-              aria-label={zh ? '从当前会话创建分支' : 'Fork current session'}
-              disabled={activeDetail === null || !hasMessages || isRunning || forkMutation.isPending}
-              onClick={() => {
-                if (activeDetail !== null) {
-                  forkMutation.mutate({ sourceSessionId: activeDetail.session.sessionId })
-                }
-              }}
-              size="icon-sm"
-              title={zh ? '创建对话分支' : 'Fork conversation'}
-              type="button"
-              variant="ghost"
-            >
-              <GitForkIcon aria-hidden="true" className="size-4" />
-            </Button>
-
-            <Button
-              aria-label={wideMode ? (zh ? '恢复标准宽度' : 'Restore standard width') : (zh ? '宽屏阅读模式' : 'Wide reading mode')}
-              aria-pressed={wideMode}
-              onClick={() => setWideMode(prev => !prev)}
-              size="icon-sm"
-              title={wideMode ? (zh ? '标准宽度' : 'Standard width') : (zh ? '宽屏模式' : 'Wide mode')}
-              type="button"
-              variant="ghost"
-            >
-              {wideMode ? (
-                <Minimize2Icon aria-hidden="true" className="size-3.5" />
-              ) : (
-                <Maximize2Icon aria-hidden="true" className="size-3.5" />
-              )}
-            </Button>
-
-            <Button
-              aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
-              onClick={onCollapse}
-              size="icon-sm"
-              title={zh ? '收起助手' : 'Collapse assistant'}
-              type="button"
-              variant="ghost"
-            >
-              <PanelRightCloseIcon aria-hidden="true" className="size-4" />
-            </Button>
-          </div>
-        </header>
+          ) : null}
 
         {session.actor.roleCode === 'outpatient-doctor' ? (
           <div
@@ -1711,6 +2040,7 @@ export function ClinicianAssistantSidebar({
             value={composerText}
             zh={zh}
           />
+        </div>
         </div>
 
         {activeArtifact !== null ? (

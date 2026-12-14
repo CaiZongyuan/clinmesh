@@ -47,6 +47,13 @@ import {
   type AmbientTurnRuntimeTracker,
 } from './ambient-consultation-service.ts'
 import {
+  ClinMeshClinicalSuggestionsDoc,
+  mergeClinicalSuggestionsList,
+  normalizeAndEnrichClinicalSuggestions,
+  toPublicClinicalSuggestions,
+  toStoredClinicalSuggestionItems,
+} from './clinical-suggestions-service.ts'
+import {
   AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS,
   ambientCaseProjectionSchema,
   isAmbientForbiddenTool,
@@ -3913,6 +3920,125 @@ export function createProductionHisToolsBundle(
           ...(dropped.length > 0 ? { dropped } : {}),
         }
         options.devReflection?.recordToolOutcome(api.conversationId, 'emit_clinical_suggestions', true)
+        return {
+          output: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredOutput: toJsonValue(payload),
+        }
+      },
+    }),
+    defineTool({
+      name: 'propose_clinical_suggestions',
+      description: '【结构化临床建议提案】向右侧「智能建议」面板推送可由医生一键采纳进入中间草稿区或一键撤销的结构化建议（覆盖 record 病历字段、diagnosis 临床诊断、investigation 检验/放射/病理/功能检查、prescription 处方用药）。不直接修改或签发正式记录，服务端自动核验医院目录、价格快照、防重复检查与过敏安全红线（禁止编造 physicalExamination）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          suggestions: {
+            type: 'array',
+            maxItems: 12,
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                domain: { type: 'string', enum: ['record', 'diagnosis', 'investigation', 'prescription'] },
+                title: { type: 'string' },
+                rationale: { type: 'string' },
+                evidence: { type: 'string' },
+                guidelineRef: { type: 'string' },
+                safetyWarning: { type: 'string' },
+                safetyBlocker: { type: 'string' },
+                field: { type: 'string', description: '仅 domain="record"：12 项标准病历字段键名（严禁 physicalExamination）' },
+                proposedValue: { type: 'string', description: '仅 domain="record"：建议写入该病历字段的正文内容' },
+                mode: { type: 'string', enum: ['append', 'replace'] },
+                catalogItemId: { type: 'string', description: '诊断/检验检查/处方对应的医院目录 ID 或服务 ID' },
+                code: { type: 'string', description: '仅 domain="diagnosis"：ICD-10 诊断编码' },
+                display: { type: 'string', description: '诊断/检查/药品的展示名称' },
+                role: { type: 'string', enum: ['primary', 'secondary'] },
+                verificationStatus: { type: 'string', enum: ['unconfirmed', 'provisional', 'confirmed', 'refuted'] },
+                note: { type: 'string' },
+                subKind: { type: 'string', enum: ['laboratory', 'imaging', 'pathology', 'examination'] },
+                indicationCode: { type: 'string', description: '仅 subKind="laboratory"：允许的适应证编码' },
+                indication: { type: 'string', description: '仅 subKind="imaging" 或 "examination"：检查指征说明' },
+                purpose: { type: 'string', description: '仅 subKind="pathology"：会诊目的' },
+                sourceProcedureReference: { type: 'string', description: '仅 subKind="pathology"：来源取材操作引用' },
+                sourceTrack: { type: 'string', enum: ['hospital', 'reference'] },
+                doseText: { type: 'string', description: '仅 domain="prescription"：单次剂量' },
+                frequencyCode: { type: 'string', description: '仅 domain="prescription"：给药频次编码（如 qd/bid/tid/prn）' },
+                routeCode: { type: 'string', description: '仅 domain="prescription"：给药途径编码（如 PO/IVGTT/IV/IM/IH/SL/TOP/INH）' },
+                courseDays: { type: 'number', description: '仅 domain="prescription"：疗程天数（正整数）' },
+                quantity: { type: 'number', description: '仅 domain="prescription"：开药数量（正整数）' },
+                instructions: { type: 'string' },
+              },
+              required: ['domain'],
+            },
+          },
+        },
+        required: ['suggestions'],
+        additionalProperties: false,
+      },
+      structuredOutputSchema: { type: 'object' },
+      callers: ['model', 'tools'],
+      replay: 'safe',
+      execute: async (raw, api, context) => {
+        const auth = options.getAuthContext(api.conversationId)
+        const rawList = Array.isArray((raw as { suggestions?: unknown })?.suggestions)
+          ? (raw as { suggestions: unknown[] }).suggestions
+          : []
+        const activeMeta = options.ambientTracker?.getActiveMeta(api.conversationId) ?? null
+        const isAmbient = activeMeta !== null
+        const caseId = activeMeta?.caseId ?? auth?.caseId ?? undefined
+        const nowIso = new Date(api.now()).toISOString()
+
+        const { valid, dropped } = await normalizeAndEnrichClinicalSuggestions({
+          rawSuggestions: rawList,
+          defaultSource: isAmbient ? 'ambient' : 'agent',
+          defaultSourceLabel: isAmbient ? `随问诊 · 第${activeMeta.roundNumber}轮` : 'AI 助手',
+          nowIso,
+          conversationId: api.conversationId,
+          ...(caseId !== undefined ? { caseId } : {}),
+          ...(activeMeta?.roundNumber !== undefined ? { roundNumber: activeMeta.roundNumber } : {}),
+          ...(activeMeta?.latestPatientTurnId !== undefined ? { sourceTurnId: activeMeta.latestPatientTurnId } : {}),
+          ...(auth !== undefined
+            ? {
+                executeHisOperation: (convId, opId, opArgs, opts) =>
+                  executeHisOperation(convId, opId, opArgs, { ...opts, internalSubCall: true }),
+              }
+            : {}),
+        })
+
+        if (rawList.length > 0 && valid.length === 0) {
+          const payload = {
+            ok: false,
+            count: 0,
+            suggestions: [],
+            dropped,
+            message: '所有结构化临床建议条目均未通过字段校验，未更新右侧智能建议面板。',
+          }
+          const serialized = JSON.stringify(payload)
+          options.devReflection?.recordToolOutcome(api.conversationId, 'propose_clinical_suggestions', false, serialized)
+          return {
+            isError: true,
+            output: [{ type: 'text', text: serialized }],
+            structuredOutput: toJsonValue(payload),
+          }
+        }
+
+        let storedCount = 0
+        await api.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshClinicalSuggestionsDoc, api.conversationId)
+          const existing = toPublicClinicalSuggestions(doc)
+          const merged = mergeClinicalSuggestionsList(existing, valid)
+          doc.items = toStoredClinicalSuggestionItems(merged)
+          storedCount = merged.length
+        }, context)
+
+        const payload = {
+          ok: true,
+          count: valid.length,
+          totalStored: storedCount,
+          suggestions: valid,
+          ...(dropped.length > 0 ? { dropped } : {}),
+        }
+        options.devReflection?.recordToolOutcome(api.conversationId, 'propose_clinical_suggestions', true)
         return {
           output: [{ type: 'text', text: JSON.stringify(payload) }],
           structuredOutput: toJsonValue(payload),

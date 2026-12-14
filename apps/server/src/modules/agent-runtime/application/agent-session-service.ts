@@ -74,6 +74,8 @@ import {
   type ResolveAgentDevReflectionResponse,
   type ResolveAmbientFieldProvenanceRequest,
   type ResolveAmbientFieldProvenanceResponse,
+  type ResolveClinicalSuggestionRequest,
+  type ResolveClinicalSuggestionResponse,
   type SearchAgentSessionsResponse,
   type SendAgentMessageRequest,
   type SessionContextResponse,
@@ -134,6 +136,12 @@ import {
   toPublicAmbientConsultationState,
   type StoredAmbientTurnMeta,
 } from './ambient-consultation-service.ts'
+import {
+  applyClinicalSuggestionResolution,
+  ClinMeshClinicalSuggestionsDoc,
+  toPublicClinicalSuggestions,
+  toStoredClinicalSuggestionItems,
+} from './clinical-suggestions-service.ts'
 import {
   ambientCaseProjectionSchema,
   buildAmbientDeltaContextPrompt,
@@ -420,7 +428,7 @@ function clinicianAssistantSystemPrompt(
         '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
         '2. **多项检验/检查/签署/确诊/处方一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立检查/处方时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，并先自主保存对应草稿（病历用 `macro_clinical_document_patch_draft` 补齐 `chiefComplaint`、`historyOfPresentIllness`、`assessment`、`disposition`、`followUp` 且严禁编造 `physicalExamination`；诊断用 `tool_search` 加载 `encounter_diagnosis_draft_set`，**当检验/检查/影像回报后临床诊断从初诊升级或明确（如从“胸痛/ACS 待查”确诊为“急性非 ST 段抬高型心肌梗死 NSTEMI”）时，须重新调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断编码（如 `I21.401`），严禁复用初诊阶段较宽泛的旧搜索结果**，保存新诊断草稿后在 `batch_confirm_clinical_orders` 中设 `confirmDiagnosis: true` 即可一并重确认。若本批还要签发处方，保存草稿时须按临床依据将主诊断的 `verificationStatus` 设为 `confirmed`；处方前先查 `macro_safety_completion_audit` 核对肾功能 eGFR 与专病安全红线——例如已证实 `eGFR < 30` 时主动拒绝二甲双胍/达格列净并推荐肾功能安全替代药如甘精胰岛素，再用 `encounter_prescription_draft_set` 保存草稿），然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！',
         '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
-        '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；输出可点击下一步推荐动作调 `emit_clinical_suggestions`；不确定流程调 `read_clinical_playbook`。',
+        '4. **高频门诊快捷宏与结构化智能建议**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；当医生希望先审阅并一键采纳/撤销病历、诊断、检验检查或处方提案时，调用 `propose_clinical_suggestions` 将结构化卡片推送到右侧「智能建议」面板；输出可点击下一步推荐动作调 `emit_clinical_suggestions`；不确定流程调 `read_clinical_playbook`。',
         '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
         '6. **候选专病预加载**：问诊出现本院包支持的症状线索时，用 `record_consultation_clues` 提交带原话引用的线索并在同轮读取返回的追问、排雷与指南；候选仅代表待核实，不替代确诊、不补造客观评分输入。概念码从当前专病运行态 `preloadConceptCodes` 读取；医生提问、亲属病史与否认必须如实区分。',
         '7. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
@@ -2891,6 +2899,38 @@ export class AgentSessionService {
     }
   }
 
+  async resolveClinicalSuggestion(
+    actor: AgentSessionActor,
+    sessionId: string,
+    suggestionId: string,
+    input: ResolveClinicalSuggestionRequest,
+  ): Promise<ResolveClinicalSuggestionResponse> {
+    const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    const nowIso = new Date().toISOString()
+    let updatedSuggestion: ResolveClinicalSuggestionResponse['suggestion'] | undefined
+
+    await conversation.commit(async (tx) => {
+      const doc = await tx.doc(ClinMeshClinicalSuggestionsDoc, conversation.id)
+      const currentItems = toPublicClinicalSuggestions(doc)
+      const idx = currentItems.findIndex(item => item.id === suggestionId)
+      if (idx === -1) return
+      const next = applyClinicalSuggestionResolution(currentItems[idx]!, input.action, nowIso)
+      const nextItems = [...currentItems]
+      nextItems[idx] = next
+      doc.items = toStoredClinicalSuggestionItems(nextItems)
+      updatedSuggestion = next
+    }, BACKGROUND_CONTEXT)
+
+    if (updatedSuggestion === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_INVALID', '未找到对应的临床智能建议记录。', 404)
+    }
+    const detail = await this.#buildDetail(conversation)
+    return {
+      suggestion: updatedSuggestion,
+      detail,
+    }
+  }
+
   async recallQueuedClinicianInput(
     actor: ActorContext,
     sessionId: string,
@@ -4039,7 +4079,7 @@ export class AgentSessionService {
       watchController.abort()
     }
 
-    type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes' | 'ambient'
+    type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes' | 'ambient' | 'suggestions'
     const META_KIND = ClinMeshSessionMetaDoc.definition.kind
     const CONTEXT_KIND = ClinMeshContextSnapshotsDoc.definition.kind
     const APPROVALS_KIND = ClinMeshPendingApprovalsDoc.definition.kind
@@ -4047,6 +4087,7 @@ export class AgentSessionService {
     const REFLECTIONS_KIND = ClinMeshDevReflectionsDoc.definition.kind
     const PENDING_WAKES_KIND = ClinMeshOpenArtifactPendingWakesDoc.definition.kind
     const AMBIENT_KIND = ClinMeshAmbientStateDoc.definition.kind
+    const SUGGESTIONS_KIND = ClinMeshClinicalSuggestionsDoc.definition.kind
 
     let cachedMeta: StoredSessionMeta | undefined
     let cachedSnapDoc: StoredContextSnapshotsDoc | undefined
@@ -4055,6 +4096,7 @@ export class AgentSessionService {
     let cachedReflectionsDoc: DocState<typeof ClinMeshDevReflectionsDoc> | undefined
     let cachedPendingWakesDoc: DocState<typeof ClinMeshOpenArtifactPendingWakesDoc> | undefined
     let cachedAmbientDoc: DocState<typeof ClinMeshAmbientStateDoc> | undefined
+    let cachedSuggestionsDoc: DocState<typeof ClinMeshClinicalSuggestionsDoc> | undefined
 
     const bufferedDocs = new Map<CustomDocKind, { retired: boolean; value: unknown }>()
     const dirtyCustomDocs = new Set<CustomDocKind>()
@@ -4102,6 +4144,9 @@ export class AgentSessionService {
           break
         case 'ambient':
           cachedAmbientDoc = retired ? undefined : (value as DocState<typeof ClinMeshAmbientStateDoc>)
+          break
+        case 'suggestions':
+          cachedSuggestionsDoc = retired ? undefined : (value as DocState<typeof ClinMeshClinicalSuggestionsDoc>)
           break
       }
     }
@@ -4157,6 +4202,7 @@ export class AgentSessionService {
           cachedAmbientDoc,
           this.#ambientTracker.isAmbientTurn(conversation.id),
         ),
+        clinicalSuggestions: toPublicClinicalSuggestions(cachedSuggestionsDoc),
         mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
       }
     }
@@ -4210,6 +4256,9 @@ export class AgentSessionService {
               ),
             }
           : {}),
+        ...(dirty.has('suggestions')
+          ? { clinicalSuggestions: toPublicClinicalSuggestions(cachedSuggestionsDoc) }
+          : {}),
       }
       onEvent(patch)
     }
@@ -4230,6 +4279,8 @@ export class AgentSessionService {
           return 'pendingWakes'
         case AMBIENT_KIND:
           return 'ambient'
+        case SUGGESTIONS_KIND:
+          return 'suggestions'
         default:
           return null
       }
@@ -4276,6 +4327,7 @@ export class AgentSessionService {
         initialReflectionsDoc,
         initialPendingWakesDoc,
         initialAmbientDoc,
+        initialSuggestionsDoc,
         watch,
       ] = await Promise.all([
         this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
@@ -4285,6 +4337,7 @@ export class AgentSessionService {
         this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshClinicalSuggestionsDoc, conversation.id, BACKGROUND_CONTEXT),
         conversation.watch(watchContext, {
           min: SESSION_HISTORY_WINDOW_LIMIT,
           max: SESSION_HISTORY_WINDOW_LIMIT,
@@ -4302,6 +4355,7 @@ export class AgentSessionService {
       cachedReflectionsDoc = initialReflectionsDoc
       cachedPendingWakesDoc = initialPendingWakesDoc
       cachedAmbientDoc = initialAmbientDoc
+      cachedSuggestionsDoc = initialSuggestionsDoc
       for (const [kind, entry] of bufferedDocs) {
         applyDocValue(kind, entry.value, entry.retired)
       }
@@ -4844,6 +4898,7 @@ export class AgentSessionService {
       reflectionsDoc,
       pendingWakesDoc,
       ambientDoc,
+      suggestionsDoc,
       latestEntries,
     ] = await Promise.all([
       this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
@@ -4855,6 +4910,7 @@ export class AgentSessionService {
       this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshClinicalSuggestionsDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#loadLatestEntries(conversation),
     ])
     if (meta === undefined) {
@@ -4879,6 +4935,7 @@ export class AgentSessionService {
         ambientDoc,
         this.#ambientTracker.isAmbientTurn(conversation.id),
       ),
+      clinicalSuggestions: toPublicClinicalSuggestions(suggestionsDoc),
       mutationVersion: approvalsDoc?.mutationVersion ?? 0,
     }
   }

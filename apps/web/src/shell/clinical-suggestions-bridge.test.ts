@@ -1,0 +1,393 @@
+import type { ClinicalSuggestionItem } from '@clinmesh/contracts/agent-sessions'
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { describe, expect, it } from 'vitest'
+import {
+  reconcileSuggestionVisualState,
+  type CenterDraftSnapshot,
+} from './clinical-suggestions-bridge.ts'
+
+const NOW = '2026-12-14T10:00:00.000Z'
+
+function makeRecordSuggestion(): Extract<ClinicalSuggestionItem, { domain: 'record' }> {
+  return {
+    id: 'sug-rec-1',
+    domain: 'record',
+    source: 'agent',
+    sourceLabel: 'AI 助手',
+    title: '起草「现病史」',
+    status: 'pending',
+    field: 'historyOfPresentIllness',
+    proposedValue: '咳嗽发热3天，伴黄脓痰。',
+    mode: 'replace',
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
+}
+
+function makeDiagnosisSuggestion(): Extract<ClinicalSuggestionItem, { domain: 'diagnosis' }> {
+  return {
+    id: 'sug-dx-1',
+    domain: 'diagnosis',
+    source: 'agent',
+    sourceLabel: 'AI 助手',
+    title: '社区获得性肺炎',
+    status: 'pending',
+    catalogItemId: 'dx-cap',
+    code: 'J18.900',
+    display: '社区获得性肺炎',
+    role: 'primary',
+    verificationStatus: 'provisional',
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
+}
+
+function makeInvestigationSuggestion(
+  subKind: 'laboratory' | 'imaging' | 'pathology' | 'examination',
+  catalogItemId: string,
+): Extract<ClinicalSuggestionItem, { domain: 'investigation' }> {
+  return {
+    id: `sug-inv-${subKind}`,
+    domain: 'investigation',
+    subKind,
+    source: 'agent',
+    sourceLabel: 'AI 助手',
+    title: `检查-${subKind}`,
+    status: 'pending',
+    catalogItemId,
+    display: `检查-${subKind}`,
+    actionable: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
+}
+
+function makePrescriptionSuggestion(
+  sourceTrack: 'hospital' | 'reference' = 'hospital',
+): Extract<ClinicalSuggestionItem, { domain: 'prescription' }> {
+  return {
+    id: 'sug-rx-1',
+    domain: 'prescription',
+    source: 'agent',
+    sourceLabel: 'AI 助手',
+    title: '阿奇霉素片',
+    status: 'pending',
+    catalogItemId: 'med-azith',
+    display: '阿奇霉素片',
+    sourceTrack,
+    doseText: '0.5 g',
+    frequencyCode: 'qd',
+    routeCode: 'PO',
+    courseDays: 3,
+    quantity: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
+}
+
+describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () => {
+  it('reconciles EMR record suggestions across pending, humanEditConflict, accepted, modified, committed, and dismissed', () => {
+    const suggestion = makeRecordSuggestion()
+
+    // Pending with manual human edit conflict
+    const conflicted = reconcileSuggestionVisualState({
+      suggestion,
+      caseDetail: undefined,
+      centerDraft: { emrFields: { historyOfPresentIllness: '医生自己写了现病史' } },
+      undoSnapshot: undefined,
+      optimisticStatus: undefined,
+      humanEditedFields: ['historyOfPresentIllness'],
+    })
+    expect(conflicted).toEqual({ status: 'pending', humanEditConflict: true })
+
+    // Accepted and unchanged
+    const accepted = reconcileSuggestionVisualState({
+      suggestion: { ...suggestion, status: 'accepted' },
+      caseDetail: undefined,
+      centerDraft: { emrFields: { historyOfPresentIllness: '咳嗽发热3天，伴黄脓痰。' } },
+      undoSnapshot: {
+        kind: 'record',
+        field: 'historyOfPresentIllness',
+        previousValue: '',
+        appliedValue: '咳嗽发热3天，伴黄脓痰。',
+      },
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(accepted).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    // Accepted then manually modified by clinician in center EMR
+    const modified = reconcileSuggestionVisualState({
+      suggestion: { ...suggestion, status: 'accepted' },
+      caseDetail: undefined,
+      centerDraft: { emrFields: { historyOfPresentIllness: '咳嗽发热3天，伴黄脓痰及胸痛。' } },
+      undoSnapshot: {
+        kind: 'record',
+        field: 'historyOfPresentIllness',
+        previousValue: '',
+        appliedValue: '咳嗽发热3天，伴黄脓痰。',
+      },
+      optimisticStatus: undefined,
+      humanEditedFields: ['historyOfPresentIllness'],
+    })
+    expect(modified).toEqual({ status: 'modified', humanEditConflict: false })
+
+    // Signed EMR transitions accepted suggestion to committed
+    const committed = reconcileSuggestionVisualState({
+      suggestion: { ...suggestion, status: 'accepted' },
+      caseDetail: {
+        clinicalDocument: { signed: [{ id: 'doc-1' }] },
+      } as unknown as DoctorCaseDetail,
+      centerDraft: undefined,
+      undoSnapshot: undefined,
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(committed).toEqual({ status: 'committed', humanEditConflict: false })
+
+    // Dismissed overrides everything
+    const dismissed = reconcileSuggestionVisualState({
+      suggestion,
+      caseDetail: undefined,
+      centerDraft: undefined,
+      undoSnapshot: undefined,
+      optimisticStatus: 'dismissed',
+      humanEditedFields: [],
+    })
+    expect(dismissed).toEqual({ status: 'dismissed', humanEditConflict: false })
+  })
+
+  it('reconciles diagnosis suggestions across accepted, modified, reverse-deleted to pending, and confirmed committed', () => {
+    const suggestion = makeDiagnosisSuggestion()
+    const undoSnapshot = {
+      kind: 'diagnosis' as const,
+      catalogItemId: 'dx-cap',
+      appliedRole: 'primary' as const,
+      appliedVerificationStatus: 'provisional',
+      appliedNote: '',
+    }
+
+    // In center draft matching applied fields -> accepted
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: { ...suggestion, status: 'accepted' },
+        caseDetail: undefined,
+        centerDraft: {
+          diagnosisEntries: [
+            { catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'provisional', note: '' },
+          ],
+        },
+        undoSnapshot,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    // Clinician changed role/verificationStatus in center -> modified
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: { ...suggestion, status: 'accepted' },
+        caseDetail: undefined,
+        centerDraft: {
+          diagnosisEntries: [
+            { catalogItemId: 'dx-cap', role: 'secondary', verificationStatus: 'confirmed', note: '补充说明' },
+          ],
+        },
+        undoSnapshot,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'modified', humanEditConflict: false })
+
+    // Clinician removed it from center draft -> reverse-sync back to pending!
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: { ...suggestion, status: 'accepted' },
+        caseDetail: undefined,
+        centerDraft: { diagnosisEntries: [] },
+        undoSnapshot,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'pending', humanEditConflict: false })
+
+    // Formally confirmed on server -> committed
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion,
+        caseDetail: {
+          diagnosis: {
+            confirmation: { entries: [{ catalogItemId: 'dx-cap' }] },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: { diagnosisEntries: [] },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'committed', humanEditConflict: false })
+  })
+
+  it('reconciles all 4 investigation sub-kinds across draft, reverse-delete, cancelled, and issued', () => {
+    const centerDraft: CenterDraftSnapshot = {
+      investigationIds: {
+        laboratory: ['lab-cbc'],
+        imaging: ['img-ct'],
+        pathology: [],
+        examination: ['exam-ecg'],
+      },
+    }
+
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: makeInvestigationSuggestion('laboratory', 'lab-cbc'),
+        caseDetail: {
+          laboratoryRequests: { requests: [{ catalogItemId: 'lab-cbc', status: 'cancelled' }] },
+        } as unknown as DoctorCaseDetail,
+        centerDraft,
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    // Pathology removed from center draft -> pending
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: makeInvestigationSuggestion('pathology', 'path-1'),
+        caseDetail: undefined,
+        centerDraft,
+        undoSnapshot: undefined,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'pending', humanEditConflict: false })
+
+    // Issued imaging request -> committed
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: makeInvestigationSuggestion('imaging', 'img-ct'),
+        caseDetail: {
+          imagingRequests: { requests: [{ service: { id: 'img-ct' }, status: 'ordered' }] },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: { investigationIds: { imaging: [] } },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'committed', humanEditConflict: false })
+
+    // Issued examination request -> committed
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: makeInvestigationSuggestion('examination', 'exam-ecg'),
+        caseDetail: {
+          examinationRequests: { requests: [{ service: { id: 'exam-ecg' }, status: 'active' }] },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: { investigationIds: { examination: [] } },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'committed', humanEditConflict: false })
+  })
+
+  it('reconciles prescription suggestions including dose modification, reverse-delete, issued Rx, and hospital/reference track conflict', () => {
+    const hospitalRx = makePrescriptionSuggestion('hospital')
+    const undoSnapshot = {
+      kind: 'prescription' as const,
+      catalogItemId: 'med-azith',
+      appliedDoseText: '0.5 g',
+      appliedFrequencyCode: 'qd',
+      appliedRouteCode: 'PO',
+      appliedCourseDays: 3,
+      appliedQuantity: 1,
+    }
+
+    // Accepted unchanged
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: hospitalRx,
+        caseDetail: undefined,
+        centerDraft: {
+          prescriptionItems: [{
+            catalogItemId: 'med-azith',
+            doseText: '0.5 g',
+            frequencyCode: 'qd',
+            routeCode: 'PO',
+            courseDays: 3,
+            quantity: 1,
+            sourceTrack: 'hospital',
+          }],
+        },
+        undoSnapshot,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    // Dose modified in center draft -> modified
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: hospitalRx,
+        caseDetail: undefined,
+        centerDraft: {
+          prescriptionItems: [{
+            catalogItemId: 'med-azith',
+            doseText: '0.25 g',
+            frequencyCode: 'qd',
+            routeCode: 'PO',
+            courseDays: 5,
+            quantity: 2,
+            sourceTrack: 'hospital',
+          }],
+        },
+        undoSnapshot,
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'modified', humanEditConflict: false })
+
+    // Cross-track conflict: center draft has hospital Rx, suggestion is reference track
+    const refRx = makePrescriptionSuggestion('reference')
+    const conflict = reconcileSuggestionVisualState({
+      suggestion: refRx,
+      caseDetail: undefined,
+      centerDraft: {
+        prescriptionItems: [{
+          catalogItemId: 'med-other',
+          doseText: '1 片',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          courseDays: 3,
+          quantity: 1,
+          sourceTrack: 'hospital',
+        }],
+      },
+      undoSnapshot: undefined,
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(conflict.status).toBe('pending')
+    expect(conflict.trackConflictReason).toContain('本院药房')
+
+    // Active non-withdrawn server prescription -> committed
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: hospitalRx,
+        caseDetail: {
+          medicationConclusion: {
+            prescription: {
+              status: 'issued',
+              items: [{ catalogItemId: 'med-azith' }],
+            },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: { prescriptionItems: [] },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'committed', humanEditConflict: false })
+  })
+})

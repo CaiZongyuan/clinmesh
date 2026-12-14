@@ -17,6 +17,7 @@ import {
   modelCallDetailResponseSchema,
   resolveAgentDevReflectionResponseSchema,
   resolveAmbientFieldProvenanceResponseSchema,
+  resolveClinicalSuggestionResponseSchema,
   searchAgentSessionsResponseSchema,
   sessionContextResponseSchema,
   sideChatResponseSchema,
@@ -33,6 +34,7 @@ import {
   type ResolveAgentApprovalRequest,
   type ResolveAgentDevReflectionRequest,
   type ResolveAmbientFieldProvenanceRequest,
+  type ResolveClinicalSuggestionRequest,
   type SendAgentMessageRequest,
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
@@ -198,6 +200,18 @@ export function resolveAmbientFieldProvenance(
   return apiMutation(
     `/api/agents/sessions/${encodeURIComponent(sessionId)}/ambient-provenance`,
     resolveAmbientFieldProvenanceResponseSchema,
+    input,
+  )
+}
+
+export function resolveClinicalSuggestion(
+  sessionId: string,
+  suggestionId: string,
+  input: ResolveClinicalSuggestionRequest,
+) {
+  return apiMutation(
+    `/api/agents/sessions/${encodeURIComponent(sessionId)}/suggestions/${encodeURIComponent(suggestionId)}/resolve`,
+    resolveClinicalSuggestionResponseSchema,
     input,
   )
 }
@@ -462,6 +476,9 @@ export function applyAgentSessionSseEvent(
           ? { pendingOpenArtifactWakes: event.pendingOpenArtifactWakes }
           : {}),
         ...(event.ambientState !== undefined ? { ambientState: event.ambientState } : {}),
+        ...(event.clinicalSuggestions !== undefined
+          ? { clinicalSuggestions: event.clinicalSuggestions }
+          : {}),
         ...(event.mutationVersion !== undefined ? { mutationVersion: event.mutationVersion } : {}),
       }
     }
@@ -770,6 +787,7 @@ export function mergeNewerSessionDetail(
       && (current.queuedInputs?.length ?? 0) >= (incoming.queuedInputs?.length ?? 0)
       && (current.pendingApprovals?.length ?? 0) === (incoming.pendingApprovals?.length ?? 0)
       && (current.pendingOpenArtifactWakes?.length ?? 0) === (incoming.pendingOpenArtifactWakes?.length ?? 0)
+      && JSON.stringify(current.clinicalSuggestions ?? []) === JSON.stringify(incoming.clinicalSuggestions ?? [])
     ) {
       return current
     }

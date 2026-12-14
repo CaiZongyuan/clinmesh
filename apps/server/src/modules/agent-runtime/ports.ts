@@ -16,6 +16,8 @@ import type {
   ResolveAgentDevReflectionResponse,
   ResolveAmbientFieldProvenanceRequest,
   ResolveAmbientFieldProvenanceResponse,
+  ResolveClinicalSuggestionRequest,
+  ResolveClinicalSuggestionResponse,
   SearchAgentSessionsResponse,
   SendAgentMessageRequest,
   SessionContextResponse,
@@ -602,6 +604,12 @@ export interface AgentSessionsRouterPort {
     body: ResolveAmbientFieldProvenanceRequest,
     headers: Headers,
   ): Promise<ResolveAmbientFieldProvenanceResponse>
+  resolveClinicalSuggestion(
+    actor: AgentSessionActor,
+    sessionId: string,
+    suggestionId: string,
+    body: ResolveClinicalSuggestionRequest,
+  ): Promise<ResolveClinicalSuggestionResponse>
   recallQueuedClinicianInput(actor: AgentSessionActor, sessionId: string, submissionId: number): Promise<unknown>
   compactClinicianSession(actor: AgentSessionActor, sessionId: string, body: CompactAgentSessionRequest, headers: Headers): Promise<AgentSessionDetail>
   resetClinicianSession(actor: AgentSessionActor, sessionId: string, body: ResetAgentSessionRequest): Promise<AgentSessionDetail>

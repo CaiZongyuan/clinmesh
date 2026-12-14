@@ -5,7 +5,13 @@ import {
   artifactSourcesArraySchema,
   focusedArtifactContextSchema,
 } from './artifacts.ts'
+import { reviewedInvestigationServiceSchema } from './investigation-billing.ts'
+import { medicationRouteSchema } from './medication-safety.ts'
 import { openArtifactPendingWakeSchema } from './open-artifact.ts'
+import {
+  referenceConceptSnapshotSchema,
+  referenceMedicationProductSchema,
+} from './reference-data.ts'
 
 export const LLM_RUNTIME_HEADERS = {
   mode: 'x-clinmesh-llm-mode',
@@ -414,6 +420,116 @@ export const ambientConsultationStateSchema = z.object({
 }).strict()
 export type AmbientConsultationState = z.infer<typeof ambientConsultationStateSchema>
 
+export const clinicalSuggestionDomainSchema = z.enum([
+  'record',
+  'diagnosis',
+  'investigation',
+  'prescription',
+])
+export type ClinicalSuggestionDomain = z.infer<typeof clinicalSuggestionDomainSchema>
+
+export const clinicalSuggestionSourceSchema = z.enum([
+  'agent',
+  'ambient',
+  'cds',
+])
+export type ClinicalSuggestionSource = z.infer<typeof clinicalSuggestionSourceSchema>
+
+export const clinicalSuggestionStatusSchema = z.enum([
+  'pending',
+  'accepted',
+  'dismissed',
+])
+export type ClinicalSuggestionStatus = z.infer<typeof clinicalSuggestionStatusSchema>
+
+export const clinicalSuggestionInvestigationSubKindSchema = z.enum([
+  'laboratory',
+  'imaging',
+  'pathology',
+  'examination',
+])
+export type ClinicalSuggestionInvestigationSubKind = z.infer<typeof clinicalSuggestionInvestigationSubKindSchema>
+
+const clinicalSuggestionBaseShape = {
+  id: z.string().min(1).max(120),
+  source: clinicalSuggestionSourceSchema,
+  sourceLabel: z.string().min(1).max(80),
+  title: z.string().min(1).max(160),
+  status: clinicalSuggestionStatusSchema,
+  autoApplied: z.boolean().optional(),
+  rationale: z.string().max(1_000).optional(),
+  evidence: z.string().max(1_000).optional(),
+  guidelineRef: z.string().max(500).optional(),
+  safetyWarning: z.string().max(500).optional(),
+  safetyBlocker: z.string().max(500).optional(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+  sourceTurnId: z.string().min(1).optional(),
+  roundNumber: z.number().int().positive().optional(),
+}
+
+const clinicalSuggestionReferenceProductSchema = referenceMedicationProductSchema.extend({
+  defaultRouteCode: medicationRouteSchema.optional(),
+  allowedRouteCodes: z.array(medicationRouteSchema).min(1).optional(),
+}).strict()
+
+export const clinicalSuggestionItemSchema = z.discriminatedUnion('domain', [
+  z.object({
+    ...clinicalSuggestionBaseShape,
+    domain: z.literal('record'),
+    field: ambientClinicalDocumentFieldKeySchema,
+    proposedValue: z.string().min(1).max(4_000),
+    mode: z.enum(['append', 'replace']).optional(),
+    previousValue: z.string().max(4_000).optional(),
+  }).strict(),
+  z.object({
+    ...clinicalSuggestionBaseShape,
+    domain: z.literal('diagnosis'),
+    catalogItemId: z.string().min(1).max(256),
+    code: z.string().max(64).optional(),
+    display: z.string().min(1).max(240),
+    role: z.enum(['primary', 'secondary']),
+    verificationStatus: z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted']),
+    note: z.string().max(500).optional(),
+    referenceConcept: referenceConceptSnapshotSchema.optional(),
+  }).strict(),
+  z.object({
+    ...clinicalSuggestionBaseShape,
+    domain: z.literal('investigation'),
+    subKind: clinicalSuggestionInvestigationSubKindSchema,
+    catalogItemId: z.string().min(1).max(256),
+    display: z.string().min(1).max(240),
+    indicationCode: z.string().max(64).optional(),
+    indication: z.string().max(500).optional(),
+    purpose: z.string().max(500).optional(),
+    sourceProcedureReference: z.string().max(512).optional(),
+    priceText: z.string().max(64).optional(),
+    reviewedService: reviewedInvestigationServiceSchema.optional(),
+    actionable: z.boolean().optional(),
+    unavailableReason: z.string().max(240).optional(),
+  }).strict(),
+  z.object({
+    ...clinicalSuggestionBaseShape,
+    domain: z.literal('prescription'),
+    catalogItemId: z.string().min(1).max(256),
+    display: z.string().min(1).max(240),
+    sourceTrack: z.enum(['hospital', 'reference']).optional(),
+    doseText: z.string().min(1).max(256),
+    frequencyCode: z.string().min(1).max(128),
+    routeCode: z.string().min(1).max(64),
+    courseDays: z.number().int().min(1).max(365),
+    quantity: z.number().int().min(1).max(10_000),
+    instructions: z.string().max(500).optional(),
+    referenceProduct: clinicalSuggestionReferenceProductSchema.optional(),
+  }).strict(),
+])
+export type ClinicalSuggestionItem = z.infer<typeof clinicalSuggestionItemSchema>
+
+export const resolveClinicalSuggestionRequestSchema = z.object({
+  action: z.enum(['accept', 'undo', 'dismiss', 'restore']),
+}).strict()
+export type ResolveClinicalSuggestionRequest = z.infer<typeof resolveClinicalSuggestionRequestSchema>
+
 export const agentSessionMessageSchema = z.object({
   id: z.string().min(1),
   entryId: z.number().int().positive().nullable(),
@@ -653,9 +769,16 @@ export const agentSessionDetailSchema = z.object({
   devReflections: z.array(agentDevReflectionSchema).optional(),
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
   ambientState: ambientConsultationStateSchema.optional(),
+  clinicalSuggestions: z.array(clinicalSuggestionItemSchema).optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionDetail = z.infer<typeof agentSessionDetailSchema>
+
+export const resolveClinicalSuggestionResponseSchema = z.object({
+  suggestion: clinicalSuggestionItemSchema,
+  detail: agentSessionDetailSchema,
+}).strict()
+export type ResolveClinicalSuggestionResponse = z.infer<typeof resolveClinicalSuggestionResponseSchema>
 
 export const triggerAmbientConsultationRequestSchema = z.object({
   caseId: z.string().min(1),
@@ -924,6 +1047,7 @@ export const agentSessionSseStatusPatchEventSchema = z.object({
   devReflections: z.array(agentDevReflectionSchema).optional(),
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
   ambientState: ambientConsultationStateSchema.optional(),
+  clinicalSuggestions: z.array(clinicalSuggestionItemSchema).optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionSseStatusPatchEvent = z.infer<typeof agentSessionSseStatusPatchEventSchema>

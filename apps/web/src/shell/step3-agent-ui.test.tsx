@@ -20,6 +20,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { useAgentPresenceStore } from './agent-presence-store.ts'
+import { useClinicalSuggestionsBridgeStore } from './clinical-suggestions-bridge.ts'
+import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { resolveAgentApproval, submitAgentUiBridgeResult } from '../features/assistant/agent-sessions-api.ts'
 import { ClinicianAssistantSidebar } from '../features/assistant/clinician-assistant-sidebar.tsx'
 import { ModelsSettingsPage } from '../features/settings/models-settings-page.tsx'
@@ -289,6 +291,18 @@ beforeEach(() => {
   localStorage.clear()
   writeLlmSettings(DEFAULT_LLM_SETTINGS)
   useActiveEncounterStore.getState().clearActiveEncounter()
+  useSpaceNavigationStore.getState().setRightSidebarTab(null)
+  useClinicalSuggestionsBridgeStore.setState({
+    headerStatus: { pendingSuggestionCount: 0, pendingApprovalCount: 0 },
+    centerDraftByCaseId: {},
+    undoSnapshotsByCaseId: {},
+    optimisticStatusByCaseId: {},
+    flashingCenterTarget: null,
+    pendingApplyQueue: [],
+    pendingUndoQueue: [],
+    pendingLocateRequest: null,
+    pendingServerResolveQueue: [],
+  })
   vi.stubGlobal('scrollTo', vi.fn())
 })
 
@@ -1585,5 +1599,156 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       draftEl.remove()
       ;(window as unknown as { __clinmeshAgent?: unknown }).__clinmeshAgent = prevBridge
     }
+  })
+
+  it('renders outpatient dual-tab right sidebar (智能建议 | AI 助手), syncs header badge counts, and routes cross-tab approval banner', async () => {
+    const user = userEvent.setup()
+    const nowIso = new Date().toISOString()
+
+    const sessionWithSuggestions: AgentSessionDetail = {
+      session: {
+        sessionId: 'asess-sug-1',
+        conversationId: 21,
+        kind: 'clinician-assistant',
+        title: '门诊智能建议测试',
+        scope: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          roleCode: 'outpatient-doctor',
+          encounterId: 'enc-sug-1',
+          caseId: 'case-sug-1',
+          patientId: 'pat-sug-1',
+        },
+        forkedFromSessionId: null,
+        status: 'idle',
+        lastError: null,
+        messageCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      messages: [],
+      canRetryLatest: false,
+      pendingApprovals: [
+        {
+          approvalId: 'appr-sug-1',
+          taskId: 21,
+          callId: 'tc-sign-1',
+          operationId: 'encounter.clinical-document.sign',
+          toolName: 'encounter_clinical_document_sign',
+          title: '正式签署门急诊结构化病历',
+          summary: '准备正式签署门诊病历',
+          risk: 'high-risk-write',
+          details: [{ label: '主诉', value: '发热咳嗽3天' }],
+          argumentsPreview: '{}',
+          createdAt: nowIso,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        },
+      ],
+      clinicalSuggestions: [
+        {
+          id: 'sug-dx-cap',
+          domain: 'diagnosis',
+          source: 'agent',
+          sourceLabel: 'AI 助手',
+          title: '社区获得性肺炎',
+          status: 'pending',
+          catalogItemId: 'dx-cap',
+          code: 'J18.900',
+          display: '社区获得性肺炎',
+          role: 'primary',
+          verificationStatus: 'provisional',
+          rationale: '发热咳嗽伴肺部感染表现',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ],
+    }
+
+    useActiveEncounterStore.getState().setActiveEncounter({
+      encounterId: 'enc-sug-1',
+      caseId: 'case-sug-1',
+      patientId: 'pat-sug-1',
+      patientName: '张琴',
+      targetKind: 'outpatient',
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return Response.json({ sessions: [sessionWithSuggestions.session] })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-sug-1' && method === 'GET') {
+        return Response.json(sessionWithSuggestions)
+      }
+      if (url.pathname.includes('/clinical-entities')) {
+        return Response.json({ encounterId: 'enc-sug-1', caseId: 'case-sug-1', entities: [] })
+      }
+      if (url.pathname === '/api/agents/memory' && method === 'GET') {
+        return Response.json({ items: [] })
+      }
+      if (url.pathname.includes('/disease-packs')) {
+        return Response.json({ packs: [], preloads: [] })
+      }
+      if (url.pathname.includes('/clinical-scores')) {
+        return Response.json({ scores: [] })
+      }
+      if (url.pathname.includes('/clinical-prompts')) {
+        return Response.json({ cards: [] })
+      }
+      if (url.pathname.includes('/guideline-topics')) {
+        return Response.json({ items: [] })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-sug-1/suggestions/sug-dx-cap/resolve' && method === 'POST') {
+        return Response.json({
+          suggestion: { ...sessionWithSuggestions.clinicalSuggestions![0]!, status: 'accepted' },
+          detail: {
+            ...sessionWithSuggestions,
+            clinicalSuggestions: [{ ...sessionWithSuggestions.clinicalSuggestions![0]!, status: 'accepted' }],
+          },
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    renderWithRouter(
+      <ClinicianAssistantSidebar
+        locale="zh-CN"
+        onCollapse={vi.fn()}
+        onExpand={vi.fn()}
+        open
+        session={doctorSession}
+      />,
+    )
+
+    // Outpatient doctor sees dual segmented tabs and auto-lands on 智能建议 when server suggestions exist with 0 messages
+    expect(await screen.findByTestId('assistant-right-tabs')).toBeTruthy()
+    expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
+    expect(await screen.findByTestId('clinical-suggestion-card-sug-dx-cap')).toBeTruthy()
+    expect(screen.getByTestId('assistant-tab-suggestions-count').textContent).toBe('1')
+
+    // Bridge headerStatus syncs live counts for top-bar trigger badge
+    await waitFor(() => {
+      expect(useClinicalSuggestionsBridgeStore.getState().headerStatus).toEqual({
+        pendingSuggestionCount: 1,
+        pendingApprovalCount: 1,
+      })
+    })
+
+    // Cross-tab amber approval banner is visible on Suggestions tab and jumps to AI 助手 tab
+    const banner = screen.getByTestId('assistant-cross-tab-approval-banner')
+    expect(banner.textContent).toContain('1 项高危操作待医生审批')
+    await user.click(screen.getByRole('button', { name: '去审批 ›' }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('clinical-suggestions-pane')).toBeNull()
+    })
+    expect(screen.getByText('正式签署门急诊结构化病历')).toBeTruthy()
+
+    // Switching back to 智能建议 keeps preference persisted
+    await user.click(screen.getByTestId('assistant-tab-suggestions'))
+    expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
+    expect(useSpaceNavigationStore.getState().rightSidebarTab).toBe('suggestions')
   })
 })

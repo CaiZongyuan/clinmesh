@@ -9,6 +9,10 @@ export interface RecentVisit {
 }
 
 const SPECIALTY_DOCK_STORAGE_KEY = 'clinmesh.assistant.specialtyDockExpanded.v1'
+const RIGHT_TAB_STORAGE_KEY = 'clinmesh.assistant.rightTab.v1'
+
+export type RightSidebarTab = 'suggestions' | 'chat'
+export type AssistantPresentationMode = 'tabbed-rail' | 'floating-orb'
 
 function readStoredSpecialtyDockExpanded(): boolean {
   if (typeof window === 'undefined') return true
@@ -16,6 +20,16 @@ function readStoredSpecialtyDockExpanded(): boolean {
     return window.localStorage.getItem(SPECIALTY_DOCK_STORAGE_KEY) !== 'false'
   } catch {
     return true
+  }
+}
+
+function readStoredRightTab(): RightSidebarTab | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(RIGHT_TAB_STORAGE_KEY)
+    return raw === 'suggestions' || raw === 'chat' ? raw : null
+  } catch {
+    return null
   }
 }
 
@@ -29,6 +43,12 @@ interface SpaceNavigationState {
   /** Clinician assistant right-sidebar open state, preserved across route/department transitions. */
   assistantOpen: boolean
   setAssistantOpen: (open: boolean) => void
+  /** Explicit clinician preference for right-sidebar active tab (null = smart default). */
+  rightSidebarTab: RightSidebarTab | null
+  setRightSidebarTab: (tab: RightSidebarTab | null) => void
+  /** Container presentation mode (Phase 1: tabbed-rail; Phase 2 reserved: floating-orb). */
+  assistantPresentationMode: AssistantPresentationMode
+  setAssistantPresentationMode: (mode: AssistantPresentationMode) => void
   /** Right-sidebar specialty companion dock collapse state, persisted across reloads. */
   specialtyDockExpanded: boolean
   setSpecialtyDockExpanded: (expanded: boolean) => void
@@ -46,6 +66,23 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>(set => ({
   recentVisits: [],
   assistantOpen: false,
   setAssistantOpen: open => set({ assistantOpen: open }),
+  rightSidebarTab: readStoredRightTab(),
+  setRightSidebarTab: tab => {
+    try {
+      if (typeof window !== 'undefined') {
+        if (tab === null) {
+          window.localStorage.removeItem(RIGHT_TAB_STORAGE_KEY)
+        } else {
+          window.localStorage.setItem(RIGHT_TAB_STORAGE_KEY, tab)
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    set({ rightSidebarTab: tab })
+  },
+  assistantPresentationMode: 'tabbed-rail',
+  setAssistantPresentationMode: mode => set({ assistantPresentationMode: mode }),
   specialtyDockExpanded: readStoredSpecialtyDockExpanded(),
   setSpecialtyDockExpanded: expanded => {
     try {
