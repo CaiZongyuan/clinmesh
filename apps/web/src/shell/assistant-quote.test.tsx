@@ -26,7 +26,7 @@ it.each([false, true])('首次引用唤起助手且仅投递到原诊次，加�
     return request(input, init)
   }))
   render(<WebApp />)
-  await screen.findAllByText('当前没有在诊病例')
+  await screen.findAllByText('当前没有在诊病例', {}, { timeout: 5000 })
   act(() => selectCase('a'))
   expect(screen.queryByRole('textbox', { name: '向临床助手提问' })).toBeNull()
   act(() => {

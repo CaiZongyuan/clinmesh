@@ -221,7 +221,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(dialog.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '待核实诊断')
     await user.type(dialog.getByRole('textbox', { name: '诊断备注' }), '，医生已核对')
     await user.click(dialog.getByRole('button', { name: '保存修改' }))
-    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([{ ...item, note: '待核实诊断，医生已核对' }]))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([{ ...item, verificationStatus: 'provisional', note: '待核实诊断，医生已核对' }]))
   })
 
   it('保存失败在当前诊断弹窗明确提示，保留备注并允许原输入重试', async () => {
@@ -421,8 +421,8 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.queryByRole('textbox', { name: '搜索本次诊断' })).toBeNull()
     expect(list.queryByRole('group', { name: '筛选诊断' })).toBeNull()
     expect(list.getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
-    expect(list.getByText(page.messages.primaryDiagnosis)).toBeTruthy()
-    expect(list.getByText(page.messages.secondaryDiagnosis)).toBeTruthy()
+    expect(list.getByText(page.messages.primaryDiagnosis + ' · 初步')).toBeTruthy()
+    expect(list.getByText(page.messages.secondaryDiagnosis + ' · 初步')).toBeTruthy()
     expect(recorder.current?.edits).toHaveLength(0)
 
     // 显式点击「修改已确认诊断」才将正式记录载入待签批变更

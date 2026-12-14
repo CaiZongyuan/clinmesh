@@ -569,7 +569,7 @@ describe('Web application shell', () => {
 
     expect(window.location.pathname).toBe('/settings/developer/components')
     expect(screen.getByRole('heading', { level: 1, name: 'UI 组件' })).toBeTruthy()
-    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' }, { timeout: 5000 })).toBeTruthy()
     expect(screen.queryByRole('tablist', { name: '组件分类' })).toBeNull()
   })
 

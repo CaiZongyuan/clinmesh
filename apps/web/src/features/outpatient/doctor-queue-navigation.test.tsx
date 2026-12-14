@@ -987,7 +987,7 @@ it('等检查自动更新，只有主动点击报告已回患者才切到原就�
   const user = renderPersonalWorkspace()
   await screen.findByText(/等检查.*检查中/)
   ready = true
-  await screen.findByText('报告已回', {}, { timeout: 4000 })
+  await within(screen.getByRole('button', { name: /等报告乙/ })).findByText('报告已回', {}, { timeout: 4000 })
   expect(opened).toContain('current')
   expect(opened).not.toContain('other')
   await user.click(screen.getByRole('button', { name: /等报告乙/ }))
