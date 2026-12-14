@@ -447,14 +447,19 @@ it('通用对话先核对当前风险，多信息口述跳过已答，提前结�
     unresolved: expect.arrayContaining([expect.stringContaining('难受'), expect.stringContaining('药')]),
     sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { quote: '说不清' }, { quote: '其实有两周了' }] }] })
 })
-it('通用对话只允许受控模型从未答项目选择下一题，重放复用结果、非法生成降级，危险信号不等模型', async context => {
+it('受限助手按原话提炼并产生追问与受控选项，重放复用结果、非法生成降级，危险信号不等模型', async context => {
+  const plan = {
+    observations: [{ item: 'complaint', quote: '活动时胸闷', presence: 'present' },
+      { item: 'trigger', quote: '活动时', presence: 'present' }, { item: 'onset', quote: '最近三周', presence: 'present' }],
+    next: 'medication', question: '您最近在吃什么药吗？', hints: ['记不清药名'],
+  }
   const calls: Parameters<JsonChatCompletionsProvider['completeJson']>[0][] = []
   const { request, answer } = await setup(context, { provider: {
     supportsUsageAccounting: true,
     async completeJson(input) {
       calls.push(input)
       const result = calls.length === 1
-        ? { next: 'medication', quote: '血脂', lead: 'clarify' }
+        ? plan
         : { next: 'complaint', quote: '杜撰', lead: '已经确诊冠心病，请立即服药' }
       return { content: JSON.stringify(result), model: input.model }
     },
@@ -463,13 +468,16 @@ it('通用对话只允许受控模型从未答项目选择下一题，重放复�
   const first = { action: 'answer', revision: 1, cardId: 'complaint', version: 1, value: '最近三周活动时胸闷，现在已缓解，想看看血脂' }
   const [one, two] = await Promise.all([request(first), request(first)])
   const view = await one.json()
-  expect(view).toMatchObject({ card: { id: 'medication', question: expect.stringContaining('再确认一下') } })
+  expect(view).toMatchObject({ guidance: 'model', card: { id: 'medication', question: plan.question } })
+  expect(view.card.options.map((option: {label: string}) => option.label)).toEqual(['记不清药名', '记不清', '没查过'])
   expect(await two.json()).toEqual(view)
   expect(await (await request(first)).json()).toEqual(view)
   expect(calls).toHaveLength(1)
   expect(calls[0]).toMatchObject({ schemaName: 'previsit_intake', maxAttempts: 1,
     usageContext: { actorId: 'actor-previsit-intake-system' } })
-  expect(calls[0]!.validate?.({ next: 'medication', quote: '杜撰', lead: 'clarify' })).toBe(false)
+  expect(calls[0]!.validate?.(plan)).toBe(true)
+  expect(calls[0]!.validate?.({ ...plan, question: '您现在应该服用哪种药？' })).toBe(false)
+  expect(calls[0]!.validate?.({ ...plan, observations: [{ item: 'complaint', quote: '杜撰', presence: 'present' }] })).toBe(false)
   expect(calls[0]!.validate?.({ next: 'complaint', quote: '血脂', lead: 'clarify' })).toBe(false)
   expect(await (await answer('药名记不清')).json()).toMatchObject({ card: { id: 'duration' } })
   expect(await (await answer('一直胸痛')).json()).toEqual({ status: 'submitted', urgent: true })
@@ -554,4 +562,85 @@ it('首述否定胸闷时不把其他不适误报为当前胸部不适', async c
   const { request, answer } = await setup(context)
   await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
   expect(await (await answer('没有胸闷，头痛现在还不舒服')).json()).toMatchObject({ status: 'active' })
+})
+
+for (const value of ['胸口现在还在痛', '我现在觉得胸口很疼', '心前区这会儿发紧']) it('当前胸部不适不受语序影响，先预警且不等待模型 ' + value, async context => {
+  let calls = 0
+  const { request, answer, startVisit, read } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson() { calls++; throw new Error('unexpected') },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await answer(value)).json()).toEqual({ status: 'submitted', urgent: true })
+  expect(calls).toBe(0)
+  await startVisit()
+  expect(await (await read()).json()).toMatchObject({ sessions: [{
+    flags: expect.arrayContaining(['当前胸部不适']), sources: [{ quote: value }],
+  }] })
+})
+
+for (const correction of ['青霉素过敏', '我对青霉素过敏']) it('自由更正只修订相应内容并保留多项来源 ' + correction, async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const complaint = '我最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。没有药物过敏。'
+  await answer(complaint)
+  await answer('现在没有不舒服')
+  const edited = await (await request({ action: 'correct', revision: 3, correction })).json()
+  expect(edited).toMatchObject({ digest: expect.stringContaining('近三周') })
+  expect(edited.digest).toContain('青霉素过敏')
+  expect(edited.digest).not.toContain('没有药物过敏')
+  expect(edited.digest).not.toContain('劳力性')
+  expect(edited.digest).toContain('胆固醇偏高')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session).toMatchObject({ summary: expect.stringContaining('主诉 劳力性胸闷近三周'),
+    sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { item: 'correction', quote: correction }] })
+  expect(session.summary).toContain('青霉素过敏')
+  expect(session.summary).toContain('过敏史冲突待核对')
+  expect(session.summary).toContain('目前无不适')
+})
+
+it('通用助手用多项原答提炼非胸痛病史，提交更正后保留不详与原文', async context => {
+  const plans = [
+    {
+      observations: [
+        { item: 'complaint', quote: '嗓子干痒', presence: 'present' },
+        { item: 'onset', quote: '入秋后', presence: 'present' },
+        { item: 'associated', quote: '干咳', presence: 'present' },
+        { item: 'medication', quote: '药盒找不到了', presence: 'unknown' },
+      ],
+      next: 'allergy', question: '您以前对什么药过敏吗？', hints: [],
+    },
+    { observations: [{ item: 'allergy', quote: '头孢过敏', presence: 'present' }],
+      next: 'review', question: '还有想补充的情况吗？', hints: [] },
+  ]
+  const { request, answer, startVisit, read } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson(input) { return { content: JSON.stringify(plans.shift()), model: input.model } },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const narrative = '入秋后我总嗓子干痒和干咳，药盒找不到了'
+  const initial = await (await answer(narrative)).json()
+  expect(initial).toMatchObject({ guidance: 'model', card: { id: 'allergy' }, digest: expect.stringContaining('干咳') })
+  expect(await (await request({ action: 'correct', revision: 2, correction: '头孢过敏' })).json())
+    .toMatchObject({ guidance: 'model', card: { id: 'review' }, digest: expect.stringContaining('头孢过敏') })
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 嗓子干痒')
+  expect(session.summary).toContain('伴随症状 干咳')
+  expect(session.unresolved).toContain('近期用药不详')
+  expect(session.sources).toMatchObject([{ quote: narrative }, { quote: '头孢过敏' }])
+})
+
+it('助手不可将药物指令伪装成用药问题或将否定片段改作肯定', async context => {
+  const plan = { observations: [{ item: 'allergy', quote: '药物过敏', presence: 'present' }],
+    next: 'medication', question: '您今晚吃两片阿司匹林再告诉我还有什么药？', hints: [] }
+  const { request, answer } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson(input) { return { content: JSON.stringify(plan), model: input.model } },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const result = await (await answer('最近三天头痛，没有药物过敏')).json()
+  expect(result).toMatchObject({ guidance: 'controlled', card: { id: 'duration' } })
+  expect(JSON.stringify(result)).not.toContain('阿司匹林')
 })

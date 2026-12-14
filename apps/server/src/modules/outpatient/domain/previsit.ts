@@ -13,7 +13,13 @@ const warnings: [string, RegExp][] = [
 
 const negationPrefix = /^(?:(?:患者|本人|我|目前|现在|暂时?|一直|至今|从未|均|都|也|并|尚)*)(?:否认|没有|无(?!力|法|意识|缓解|好转|休止)(?:明显)?|未(?:出现|见|发生|有)?|不伴|并无|绝无)/
 const affirmationPrefix = /^(?:有|出现|存在|发生)/
-const chestSite = /胸|心前区|胸骨/
+const chestSite = /胸|心前区|心口/
+const immediate = /现在|目前|正在|此刻|这会儿?|眼下|当下|仍然|还在/
+const chestSymptom = /(?:胸部?|胸口|心口|心前区)(?:现在|目前|正在|此刻|这会儿?|眼下|当下|仍然?|还在?|感觉|觉得|有点|很|有些|发|隐隐|特别|厉害|一阵阵|剧烈|有|些|些许|的)*(?:痛|疼|闷|紧|不舒服|不适|压迫|压榨)/
+function currentChest(part: string) {
+  return immediate.test(part) && chestSymptom.test(part)
+    && !/(?:没有|否认|不再|没|并无|无)(?:明显|感觉|觉得|出现)?(?:胸|心前区|心口)|已(?:经)?缓解/.test(part)
+}
 const chestPain = /[疼痛]|压迫|压榨|针刺|闷痛|绞痛|刺痛|紧缩/
 const persistentDuration = /持续|一直|不停|不缓解|没停/
 
@@ -50,7 +56,7 @@ export function screen(answer: Extract<IntakeInput, { action: 'answer' }>, card:
   // Preserve the temporal modifier before splitting lists at “还有”.
   const parts = affirmedSegments(current.replace(/(现在|目前|正在|此刻)还有/g, '$1仍有'))
   const matched = new Set(warnings.filter(([, pattern]) => parts.some(part => pattern.test(part))).map(([label]) => label))
-  if (parts.some(part => /(?:现在|目前|正在|此刻)(?:还在|仍然|还|有|仍有)?(?:胸|心口).{0,2}(?:痛|疼|闷|紧)/.test(part))
+  if (parts.some(currentChest)
     || parts.some((part, index) => /^(?:现在|目前|此刻)(?:还|仍然?)不舒服/.test(part)
       && /(?:胸口?|心口)(?:发)?[痛疼闷紧]$/.test(parts[index - 1] ?? ''))
     || (card.id === 'now' && parts.some(part => /还不舒服|仍有|没缓解|还在|^有|^是|胸.{0,3}[痛疼闷紧]/.test(part)))) matched.add('当前胸部不适')
@@ -116,8 +122,15 @@ export function cards(respondent: 'self' | 'family', complaint: string, packs: s
 export const extractionSchema = z.strictObject({ code: z.string().min(1), label: z.string().min(1),
   presence: z.enum(['present', 'absent', 'unknown', 'not-asked']), quote: z.string() })
 export type Extraction = z.infer<typeof extractionSchema>
+export const observationSchema = z.strictObject({
+  item: z.enum(['complaint', 'now', 'onset', 'duration', 'severity', 'associated', 'medication', 'allergy', 'trigger', 'relief', 'report']),
+  presence: z.enum(['present', 'absent', 'unknown']), quote: z.string().trim().min(1).max(120),
+})
+export type Observation = z.infer<typeof observationSchema>
+export type IntakeSuggestion = { card: Card; observations: Observation[] }
 export const turnSchema = z.strictObject({
   card: z.transform(value => cardSchema.parse(value)), answer: z.transform(value => answerSchema.parse(value)),
+  observations: z.array(observationSchema).max(12).optional(),
   answerId: z.string().min(1), extracted: z.array(extractionSchema), at: z.iso.datetime({ offset: true }),
 })
 export type Turn = z.output<typeof turnSchema>

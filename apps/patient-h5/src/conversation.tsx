@@ -19,9 +19,13 @@ type Speech = {
 }
 type SpeechConstructor = new () => Speech
 
-const labels: Record<string, string> = {
-  complaint: '这次来医院的原因', onset: '开始时间', now: '现在的情况', duration: '每次持续多久',
-  severity: '难受程度', medication: '最近吃的药', allergy: '药物过敏', associated: '其他不舒服', review: '补充说明', correction: '更正与补充',
+const tools = {
+  voice: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6',
+  camera: 'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0',
+  file: 'M7 12l7-7c4-4 9 2 5 6L10 20c-5 5-12-2-7-7l10-10 M9 10l-4 4c-3 3 1 6 3 4l8-8',
+}
+function Icon({ name }: { name: keyof typeof tools }) {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={tools[name]} /></svg>
 }
 
 export function Conversation({ view, busy, reply, send, upload }: {
@@ -32,6 +36,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const [correction, setCorrection] = useState(reply.correction ?? '')
   const [review, setReview] = useState(reply.review ?? (card.id === 'review' || history.at(-1)?.item === 'correction'))
   const [editing, setEditing] = useState(!!reply.correction)
+  const [expanded, setExpanded] = useState(false)
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
   const thread = useRef<HTMLDivElement>(null)
@@ -91,11 +96,14 @@ export function Conversation({ view, busy, reply, send, upload }: {
       <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · {view.department}</small></div>
       {!review && <button disabled={locked} onClick={() => verify(true)}>先结束</button>}
     </header>
-    <div class="thread" ref={thread}>
+    <div class="thread" ref={thread} aria-live="polite">
       {review ? <article>
         <h2>我整理了一下，您看对吗？</h2>
-        {!history.length && <p>其他情况到诊室当面说。</p>}
-        {history.map(({ item, answer }, index) => <p key={index}><strong>{labels[item]}</strong><br />{answer}</p>)}
+        <p class="digest">{view.digest || history.map(entry => entry.answer).join('。') || '其他情况到诊室当面说。'}</p>
+        {!!history.length && <details onToggle={event => setExpanded(event.currentTarget.open)}>
+          <summary>查看原话（{history.length} 条）</summary>
+          {expanded && history.map(({ question, answer }, index) => <p key={index}><small>{question}</small>{answer}</p>)}
+        </details>}
         {!!reply.attachments && <p>资料已上传 {reply.attachments} 份，交给医生核对原件。</p>}
         {text.trim() && <small>输入框还有未发送的内容，可返回补充。</small>}
         {editing ? <>
@@ -105,9 +113,11 @@ export function Conversation({ view, busy, reply, send, upload }: {
             revision, correction: correction.replace(/\s+/g, ' ').trim() })}>{history.length >= 7 ? '确认更正并交给医生' : '保存更正'}</button>
           <button disabled={busy} class="secondary" onClick={() => { setCorrection(''); reply.correction = ''; setEditing(false) }}>取消</button>
         </> : <>
-          <button disabled={busy} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
-          <button disabled={busy} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
-          {history.length < 7 && <button disabled={busy} class="secondary" onClick={() => verify(false)}>再补充几句</button>}
+          <div class="row">
+            <button disabled={busy} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
+            <button disabled={busy} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
+          </div>
+          {history.length < 7 && <button disabled={busy} class="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
       </article> : <>
         <div class="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · 候诊中</div>
@@ -124,7 +134,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
         {card.id !== 'complaint' && <div class="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
           <button key={option.id} disabled={locked} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
-        {view.guidance === 'controlled' && <small>当前按规则提示，原话将交给医生核对。</small>}
+        {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}
       {notice && <p role="alert">{notice}</p>}
     </div>
@@ -136,9 +146,9 @@ export function Conversation({ view, busy, reply, send, upload }: {
         <button disabled={locked || !text.trim()}>发送</button>
       </div>
       <div class="tools">
-        <button disabled={busy} type="button" onClick={dictate}>{listening ? '停止' : '语音'}</button>
-        <button disabled={locked} type="button" onClick={() => upload(true)}>拍照</button>
-        <button disabled={locked} type="button" onClick={() => upload(false)}>资料</button>
+        <button disabled={busy} type="button" onClick={dictate}><Icon name="voice" />{listening ? '停止' : '语音'}</button>
+        <button disabled={locked} type="button" onClick={() => upload(true)}><Icon name="camera" />拍照</button>
+        <button disabled={locked} type="button" onClick={() => upload(false)}><Icon name="file" />资料</button>
         <button disabled={locked} type="button" onClick={() => verify(true)}>当面补充</button>
       </div>
     </form>}

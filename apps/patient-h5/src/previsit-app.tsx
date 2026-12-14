@@ -200,7 +200,10 @@ export function createPrevisitController(main: HTMLElement) {
     const uploading = mode.value === 'documents'
     return <div class="intake">
       {!(intake.value?.status === 'active' && intake.value.history) && <header>
-        <h1>{uploading ? '诊前资料' : '诊前对话'}</h1>
+        {uploading ? <h1>诊前资料</h1> : <>
+          <span aria-hidden="true" class="spark">✦</span>
+          <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · 门诊</small></div>
+        </>}
         {(page || (entryToken && !message.value)) && !(intake.value?.status === 'submitted' && intake.value.urgent) && <button type="button" disabled={!!intake.value && busy.value}
           aria-label={uploading ? '返回诊前对话' : '进入诊前上传'} onClick={() => switchPrevisit(uploading ? 'intake' : 'documents')}>
           {uploading ? '返回诊前对话' : '照片与报告'}

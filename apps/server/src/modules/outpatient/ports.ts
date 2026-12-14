@@ -1,3 +1,4 @@
+import type { IntakeSuggestion } from './domain/previsit.ts'
 import type {
   DoctorCaseHistoryDetail,
   DoctorCaseHistoryDetailInput,
@@ -53,7 +54,7 @@ import type {
   serviceCatalogSearchSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import type { Card, IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
+import type { IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
 import type { ReferenceConcept, ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
 import type {
   PatientPersonaRevision,
@@ -457,8 +458,8 @@ export interface PrevisitItems {
 
 export interface PrevisitIntakePort {
   read(session: PatientChannelSession): IntakeView
-  suggest(session: PatientChannelSession, input: IntakeInput): Promise<Card | undefined>
-  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: Card): IntakeView
+  suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined>
+  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion): IntakeView
 }
 
 export interface OutpatientPort {

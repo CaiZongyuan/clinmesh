@@ -7,8 +7,8 @@ import type { DutyRosterPort } from '../../identity/ports.ts'
 import { z } from 'zod'
 import { resolveClinicalHistoryRequirements } from '@clinmesh/core/clinical-document'
 import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
-import { IntakeConflict, conversation, InvalidAnswer, extract, screen, turnSchema, unasked, type Extraction, type Turn } from '../domain/previsit.ts'
-import { cardSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+import { IntakeConflict, conversation, InvalidAnswer, extract, screen, turnSchema, unasked, type IntakeSuggestion, type Extraction, type Turn } from '../domain/previsit.ts'
+import { cardSchema, intakeViewSchema, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
 import type { ActorContext, KernelModelExecutionPort, UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession } from '../../identity/ports.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
@@ -33,7 +33,7 @@ const viewSchema = z.pipe(z.unknown(), z.transform(value => intakeViewSchema.par
 
 export class IntakeService implements PrevisitIntakePort {
   private readonly repository: IntakeRepository
-  private readonly suggestions = new Map<string, { answer: string; choice: Promise<Card | undefined> }>()
+  private readonly suggestions = new Map<string, { answer: string; choice: Promise<IntakeSuggestion | undefined> }>()
   constructor(private readonly unit: UnitOfWork, private readonly cases: OutpatientCaseRepository,
     private readonly facts: ClinicalReportedFactsPort, private readonly duty: DutyRosterPort | undefined,
     private readonly departmentCode: (session: PatientChannelSession, departmentId: string) => string | undefined,
@@ -110,19 +110,24 @@ export class IntakeService implements PrevisitIntakePort {
     if (!row.pending_card_json) return { status: 'submitted', urgent: !!row.flags_json.length }
     return { status: 'active', rounds: row.rounds, revision: row.revision, card: row.pending_card_json,
       ...(includeHistory && row.packs_json.includes('conversation') ? {
-        history: conversation(row.turns_json), respondent: row.respondent, ...this.context(session, row.department_id),
+        history: conversation(row.turns_json), digest: medicalSummary(row.turns_json, row.respondent).digest, respondent: row.respondent, ...this.context(session, row.department_id),
         guidance: row.pending_card_json.modelSelected ? 'model' as const : 'controlled' as const,
       } : {}) }
   }
 
-  async suggest(session: PatientChannelSession, input: IntakeInput): Promise<Card | undefined> {
+  async suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined> {
     const runtime = this.model()
-    if (input.action !== 'answer' || !runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) return
+    if (input.action === 'start' || !runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) return
     const { row } = this.load(session)
     if (!row?.pending_card_json || row.revision !== input.revision || row.pending_card_json.kind === 'history'
-      || !row.packs_json.includes('conversation') || row.rounds >= 6 || screen(input, row.pending_card_json, row.turns_json).length) return
+      || !row.packs_json.includes('conversation')) return
+    const card = input.action === 'answer' ? row.pending_card_json : correctionCard
+    const response = input.action === 'answer' ? input : input.correction ? {
+      action: 'answer' as const, cardId: card.id, version: card.version, revision: input.revision, value: input.correction,
+    } : undefined
+    if (!response || screen(response, card, row.turns_json).length) return
     let extracted: Extraction[]
-    try { extracted = extract(row.pending_card_json, input) } catch (error) {
+    try { extracted = extract(card, response) } catch (error) {
       if (error instanceof InvalidAnswer) return // Reject and audit in the command.
       throw error
     }
@@ -130,15 +135,15 @@ export class IntakeService implements PrevisitIntakePort {
     const answer = JSON.stringify(input)
     const current = this.suggestions.get(answerId)
     if (current) return current.answer === answer ? current.choice : undefined
-    const turns = [...row.turns_json, { answerId, answer: input, card: row.pending_card_json, at: row.updated_at, extracted }]
+    const turns = [...row.turns_json, { answerId, answer: response, card, at: row.updated_at, extracted }]
     const candidates = remainingQuestions(row.respondent, row.packs_json, turns).filter(item => item.kind !== 'history')
     if (candidates[0]?.id === 'now') return
-    const choice = chooseQuestion(runtime, session, turns, candidates)
+    const choice = chooseQuestion(runtime, session, turns, candidates, row.respondent)
     this.suggestions.set(answerId, { answer, choice })
     try { return await choice } finally { this.suggestions.delete(answerId) }
   }
 
-  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: Card) {
+  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion) {
     const { sessionId, patientId } = session
     const key = `previsit-${sessionId}-${input.revision}`
     const command = { input: { sessionId, input }, expectedVersions: {}, sourceModule: 'outpatient' as const }
@@ -161,14 +166,19 @@ export class IntakeService implements PrevisitIntakePort {
         const flags = answer ? screen(answer, card, turns) : []
         const turn: Turn | undefined = answer ? { card, answer,
           answerId: `${sessionId}-${input.revision}`, extracted: extract(card, answer), at: now } : undefined
-        if (turn) turns.push(turn)
+        if (turn) {
+          if (suggestion) turn.observations = suggestion.observations
+          turns.push(turn)
+        }
         const plan = remainingQuestions(row.respondent, row.packs_json, turns)
         const pending = flags.length || input.action === 'submit' ? undefined
-          : chat && (!plan.length || turns.length >= 7) ? reviewCard : suggestion ?? plan[0]
+          : chat && turns.length >= 7 ? reviewCard : suggestion?.card ?? plan[0] ?? (chat ? reviewCard : undefined)
         const remaining = plan.flatMap(unasked)
         const unresolved = [...turns.flatMap(item => item.extracted), ...remaining]
           .filter(item => item.presence === 'unknown' || item.presence === 'not-asked').map(item => item.label)
-        const summary = chat ? medicalSummary(turns, row.respondent).text : turns.flatMap(item => item.extracted.filter(fact => fact.presence !== 'not-asked')
+        const note = chat ? medicalSummary(turns, row.respondent) : undefined
+        if (note) unresolved.push(...note.unknown)
+        const summary = note?.text ?? turns.flatMap(item => item.extracted.filter(fact => fact.presence !== 'not-asked')
           .map(fact => `${fact.label} ${fact.quote}`)).join('；')
         if (turn) {
           this.registerFacts(recorder, {

@@ -264,6 +264,7 @@ export const intakeViewSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('identity'), revision: z.literal(0) }),
   z.strictObject({ status: z.literal('active'), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema,
     voiceAllowed: z.optional(z.boolean()), department: z.optional(label), respondent: z.optional(respondentSchema), guidance: z.optional(z.enum(['controlled', 'model'])),
+    digest: z.optional(z.string().check(z.maxLength(8192))),
     history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text })).check(z.maxLength(7))) }),
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean() }),
 ])
