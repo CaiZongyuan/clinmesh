@@ -132,8 +132,8 @@ export function useDoctorCaseModel({
   const visibleQueue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page, queueView),
     queryKey: ['doctor-queue', ...scope, queueView, page],
-    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item =>
-      item.status === 'awaiting-report' || item.investigationProgress !== undefined) === true
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && (queueView === 'reports-ready' || query.state.data?.items.some(item =>
+      item.status === 'awaiting-report' || item.investigationProgress !== undefined) === true)
       ? 1_500
       : false,
   })

@@ -48,7 +48,9 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
   const age = patientAge(item.patient.birthDate)
   const demographics = [item.patient.gender === undefined ? undefined : messages[`gender_${item.patient.gender}` as 'gender_male'],
     age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))].filter(Boolean).join(' · ')
-  const chiefComplaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint ?? messages.triageNotRecorded
+  const complaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint
+  const chiefComplaint = complaint === '详见本次患者预问诊自述（合成分诊体征）'
+    ? messages.doctorQueueCheckComplaint : complaint ?? messages.triageNotRecorded
   const arrivedDateTime = item.arrivedAt === undefined ? undefined : formatShanghaiMinute(item.arrivedAt)
   const arrivedShortDateTime = arrivedDateTime?.slice(5)
   const payerBadge = item.payerType === 'social-insurance'
@@ -105,6 +107,7 @@ export function DoctorQueueModule({
   queueView,
   activeCaseId,
   messages,
+  onFilter,
   onQueuePageChange,
   onSelectCase,
   queueData,
@@ -116,6 +119,7 @@ export function DoctorQueueModule({
   queueView: DoctorQueueView
   activeCaseId: string | undefined
   messages: WorkspaceMessages
+  onFilter?: (view: DoctorQueueView) => void
   onQueuePageChange: (page: number) => void
   onSelectCase: (caseId: string) => void
   queueData: DoctorQueuePage | undefined
@@ -125,12 +129,19 @@ export function DoctorQueueModule({
 }): React.JSX.Element {
   return (
     <aside aria-label={messages.consultationQueue} className="flex h-full min-h-0 min-w-0 flex-col">
+      <h3 className="mb-2 text-base font-semibold" id="consultation-queue-heading">{messages.consultationQueue}</h3>
       <div className="flex shrink-0 items-center gap-2 border-b pb-1.5">
         <div className="min-w-0 flex-1">{navigation}</div>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-1.5">
         <section aria-labelledby="consultation-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-            <h3 className="sr-only" id="consultation-queue-heading">{messages.consultationQueue}</h3>
+            {onFilter && queueView !== 'waiting' && (
+              <div role="group" aria-label={messages.doctorQueueFilter} className="flex flex-wrap gap-1">
+                {([['active', messages.doctorQueueAll], ['testing', messages.doctorQueuePending], ['reports-ready', messages.doctorQueueReady]] as const)
+                  .map(([view, label]) => <Button key={view} type="button" size="sm" aria-pressed={view === queueView}
+                    variant={view === queueView ? 'default' : 'ghost'} onClick={() => onFilter(view)}>{label}</Button>)}
+              </div>
+            )}
             {queuePending ? <Skeleton className="h-44 w-full" /> : queueError !== null ? (
               <><ErrorAlert error={queueError} fallbackTitle={messages.consultationUnavailable} messages={messages} />
                 {onRetry === undefined ? null : <Button onClick={onRetry} type="button" variant="outline">{messages.suggestionRetry}</Button>}</>
@@ -138,7 +149,7 @@ export function DoctorQueueModule({
               <Empty className="min-h-44 border">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><StethoscopeIcon aria-hidden="true" /></EmptyMedia>
-                  <EmptyTitle>{queueView === 'active' ? messages.doctorActiveQueueEmpty : messages.noConsultationCases}</EmptyTitle>
+                  <EmptyTitle>{queueView === 'active' ? messages.doctorActiveQueueEmpty : queueView === 'waiting' ? messages.noConsultationCases : messages.doctorQueueNoMatch}</EmptyTitle>
                 </EmptyHeader>
               </Empty>
             ) : (

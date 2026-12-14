@@ -207,7 +207,7 @@ function DoctorWorkspaceScope({
       setReturnTarget(undefined)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
-    }} value={activeTab}>
+    }} value={activeTab === 'testing' || activeTab === 'reports-ready' ? 'active' : activeTab}>
       <div aria-hidden="true" className="pointer-events-none fixed -left-10000 top-0" ref={navigationParking} />
       {createPortal(navigation, navigationHost)}
       {activeTab !== 'completed' ? (
@@ -487,11 +487,12 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           <DoctorQueueModule
             navigation={navigation}
             queueView={queueView}
+            onFilter={props.onQueueViewChange}
             activeCaseId={activeCaseId}
             messages={messages}
             onQueuePageChange={(nextPage) => {
               setPage(nextPage)
-              onSelectedCaseIdChange(undefined)
+              if (queueView !== 'testing' && queueView !== 'reports-ready') onSelectedCaseIdChange(undefined)
             }}
             onSelectCase={caseId => { model.selectQueueCase(caseId); showDetail() }}
             queueData={visibleQueue.data}

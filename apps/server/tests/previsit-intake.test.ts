@@ -401,6 +401,8 @@ it('接诊后将诊前自述分为主诉、病程与体检线索，保留原答�
     chiefComplaint: '劳力性胸闷近三周',
     summary: '患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。',
   })
+  const queue = await runtime.app.request('/api/his/v1/doctor/queue?view=active', { headers: { cookie: visit.doctorCookie } })
+  expect(doctorQueueSchema.parse(await queue.json()).items.find(item => item.caseId === visit.caseId)?.presentation?.chiefComplaint).toBe('劳力性胸闷近三周')
   const summary = await (await read()).json()
   expect(summary).toMatchObject({ sessions: [{ summary: expect.stringContaining('主诉 劳力性胸闷近三周'),
     sources: [{ quote: complaint }, { quote: '现在没有不舒服' }, { quote: '5分' }] }] })

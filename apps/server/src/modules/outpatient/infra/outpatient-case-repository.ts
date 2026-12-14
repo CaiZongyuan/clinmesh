@@ -118,12 +118,18 @@ export class OutpatientCaseRepository {
   }
 
   boundPrevisit(context: RepositoryContext, caseId: string, patientId: string) {
+    return this.boundPrevisitBatch(context, [caseId], patientId)
+  }
+
+  boundPrevisitBatch(context: RepositoryContext, caseIds: readonly string[], patientId?: string) {
+    if (!caseIds.length) return []
     return this.#database.driver.prepare(`SELECT intake.* FROM previsit_intake_session intake
       JOIN registration r ON r.workspace_id=intake.workspace_id AND r.epoch=intake.epoch AND r.patient_id=intake.patient_id
         AND r.registration_id=intake.visit_id AND r.case_id=intake.case_id AND r.visit_date=intake.visit_date AND r.visit_type_id=intake.slot_kind
       JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch AND c.case_id=r.case_id AND c.department_id=intake.department_id
-      WHERE intake.workspace_id=? AND intake.epoch=? AND intake.case_id=? AND intake.patient_id=? AND intake.status='bound'
-      ORDER BY intake.updated_at, intake.session_id`).all(context.workspaceId, context.epoch, caseId, patientId)
+      WHERE intake.workspace_id=? AND intake.epoch=? AND intake.case_id IN (SELECT value FROM json_each(?))
+        AND c.patient_id=intake.patient_id AND (? IS NULL OR intake.patient_id=?) AND intake.status='bound'
+      ORDER BY intake.updated_at, intake.session_id`).all(context.workspaceId, context.epoch, JSON.stringify(caseIds), patientId ?? null, patientId ?? null)
   }
 
   constructor(database: ClinMeshDatabase) {
@@ -822,17 +828,29 @@ export class OutpatientCaseRepository {
     }
   }
 
+  authorizedDoctorQueueIds(context: RepositoryContext, statuses: readonly string[], accessPredicate?: SqlPredicate) {
+    const { whereSql, params } = this.#buildDoctorQueueWhere(context, statuses, accessPredicate)
+    return z.array(z.object({ case_id: z.string() })).parse(this.#database.driver.prepare(
+      'SELECT case_id FROM outpatient_case ' + whereSql,
+    ).all(...params)).map(row => row.case_id)
+  }
+
   listDoctorQueuePage(
     context: RepositoryContext,
     input: {
       readonly statuses: readonly string[]
       readonly accessPredicate?: SqlPredicate | undefined
+      readonly caseIds?: string[] | undefined
       readonly page: number
       readonly pageSize: number
     },
   ) {
     if (input.statuses.length === 0) return { total: 0, rows: [] }
-    const { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
+    let { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
+    if (input.caseIds) {
+      whereSql += ' AND outpatient_case.case_id IN (SELECT value FROM json_each(?))'
+      params.push(JSON.stringify(input.caseIds))
+    }
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS count

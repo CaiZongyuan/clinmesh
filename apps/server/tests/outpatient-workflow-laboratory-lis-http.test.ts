@@ -2605,13 +2605,15 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expect(issueResponse.status, await issueResponse.clone().text()).toBe(200)
     const issued = issueLaboratoryRequestResponseSchema.parse(await issueResponse.json()).data
 
-    const queueItem = async () => {
-      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=active', {
+    const queueItem = async (view = 'active') => {
+      const response = await runtime.app.request('/api/his/v1/doctor/queue?view=' + view + '&pageSize=1', {
         headers: { cookie: doctorCookie },
       })
       return doctorQueueSchema.parse(await response.json()).items.find(item => item.caseId === visit.outpatientCaseId)
     }
     expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'awaiting-payment' })
+    expect((await queueItem('testing'))?.caseId).toBe(visit.outpatientCaseId)
+    expect(await queueItem('reports-ready')).toBeUndefined()
     const payment = await payIndependentLaboratoryRequest(
       runtime,
       password,
@@ -2639,6 +2641,8 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
 
     expect(await queueItem()).toMatchObject({ encounterId: visit.encounterId, investigationProgress: 'reports-ready' })
+    expect((await queueItem('reports-ready'))?.caseId).toBe(visit.outpatientCaseId)
+    expect(await queueItem('testing')).toBeUndefined()
     expect(request?.status, request?.generationError?.code).toBe('reported')
     expect(request?.generationError).toBeUndefined()
     expect(request?.report?.results).toEqual([expect.objectContaining({

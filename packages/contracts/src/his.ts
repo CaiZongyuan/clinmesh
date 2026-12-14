@@ -1117,7 +1117,7 @@ const triageVitalSummarySchema = triageSummarySchema.extend({
   weightKg: z.number().finite().min(1).max(400).optional(),
 })
 
-export const doctorQueueViewSchema = z.enum(['active', 'waiting'])
+export const doctorQueueViewSchema = z.enum(['active', 'waiting', 'testing', 'reports-ready'])
 export type DoctorQueueView = z.infer<typeof doctorQueueViewSchema>
 
 export const doctorQueueStatusSchema = z.enum([
@@ -1129,8 +1129,11 @@ export const doctorQueueStatusSchema = z.enum([
 ])
 export type DoctorQueueStatus = z.infer<typeof doctorQueueStatusSchema>
 
+const activeDoctorStatuses = ['first-visit', 'awaiting-report', 'revisit-draft'] as const
 export const doctorQueueViewStatusGroups: Record<DoctorQueueView, readonly DoctorQueueStatus[]> = {
-  active: ['first-visit', 'awaiting-report', 'revisit-draft'],
+  active: activeDoctorStatuses,
+  testing: activeDoctorStatuses,
+  'reports-ready': activeDoctorStatuses,
   waiting: ['awaiting-doctor', 'awaiting-revisit'],
 }
 

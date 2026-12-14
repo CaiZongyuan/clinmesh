@@ -428,15 +428,29 @@ export class OutpatientConsultationService {
       patientIdExpr: 'outpatient_case.patient_id',
       statusExpr: 'outpatient_case.status',
     })
+    const filtered = view === 'testing' || view === 'reports-ready'
+      ? this.#queueProgress(context, this.#context.cases.authorizedDoctorQueueIds(context, statuses, accessPredicate))
+      : undefined
+    const caseIds = filtered && Array.from(filtered).flatMap(([id, state]) =>
+      (state === 'reports-ready') === (view === 'reports-ready') ? [id] : [])
     const { total, rows: paged } = this.#context.cases.listDoctorQueuePage(context, {
+      caseIds,
       statuses,
       ...(accessPredicate === undefined ? {} : { accessPredicate }),
       page,
       pageSize,
     })
-    const progress = this.#queueProgress(context, paged.map(row => row.case_id))
+    const progress = filtered ?? this.#queueProgress(context, paged.map(row => row.case_id))
     const encounters = this.#context.fhir.readBatch(context, 'Encounter', paged.map(row => row.encounter_id))
     const patients = this.#context.fhir.readBatch(context, 'Patient', paged.map(row => row.patient_id))
+    const intakeByCase = new Map<string, ReturnType<typeof rowSchema.parse> | null>()
+    if (context.agentGrantId === undefined) {
+      const started = paged.filter(row => encounters.get(row.encounter_id)?.status === 'in-progress')
+      for (const raw of this.#context.cases.boundPrevisitBatch(context, started.map(row => row.case_id))) {
+        const intake = rowSchema.parse(raw)
+        if (intake.case_id) intakeByCase.set(intake.case_id, intakeByCase.has(intake.case_id) ? null : intake)
+      }
+    }
     const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', taskIds)
     const insuredPatientIds = this.#context.hasBilling
@@ -451,6 +465,12 @@ export class OutpatientConsultationService {
         const triage = row.vital_json === null
           ? undefined
           : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
+        const presentation = casePresentation(triage)
+        const intake = intakeByCase.get(row.case_id)
+        if (presentation && intake?.packs_json.includes('conversation') && intake.rounds) {
+          const { chiefComplaint } = medicalSummary(intake.turns_json, intake.respondent)
+          if (chiefComplaint) presentation.chiefComplaint = chiefComplaint
+        }
         const payerType = insuredPatientIds.has(row.patient_id)
           ? 'social-insurance' as const
           : readPatientPayerTypeExtension(patient)
@@ -464,7 +484,7 @@ export class OutpatientConsultationService {
           patient: patientSummary(patient),
           ...(payerType === undefined ? {} : { payerType }),
           registrationNumber: doctorQueueItemSchema.shape.registrationNumber.parse(row.registration_number),
-          presentation: casePresentation(triage),
+          presentation,
           status: row.status,
           taskId: row.doctor_task_id!,
           taskVersion,
