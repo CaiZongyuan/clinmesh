@@ -20,8 +20,9 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
     queryFn: ({ signal }) => apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/external-documents`, externalDocumentsSchema, signal, { practitionerRoleId }),
   })
   const count = documents.isSuccess ? documents.data.documents.length : 0
-  if (!query.isError && !documents.isError && !query.data?.sessions.length && !count) return null
-  return <section className="flex flex-wrap items-start gap-2 rounded-xl border border-info/20 bg-info/5 px-4 py-3 text-sm" aria-label={zh ? '诊前小结' : 'Previsit summary'}>
+  // 最后一份资料归档后隐藏入口，保留已打开的原件窗口，直到关闭或切换病例。
+  const empty = !query.isError && !documents.isError && !query.data?.sessions.length && !count
+  return <section className={empty ? 'hidden' : "flex flex-wrap items-start gap-2 rounded-xl border border-info/20 bg-info/5 px-4 py-3 text-sm"} aria-label={zh ? '诊前小结' : 'Previsit summary'}>
     {documents.isError && <p role="status">{zh ? '外院资料暂不可用' : 'External documents unavailable'}</p>}
     {query.isError ? <p role="status">{zh ? '诊前小结暂不可用，请当面核对。' : 'Previsit summary unavailable. Verify in person.'}</p> :
     <div className="min-w-0 flex-1 basis-60 wrap-anywhere empty:hidden">
@@ -40,6 +41,6 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
         </SourceLink>}
       </div>)}
     </div>}
-    {count > 0 && <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} />}
+    <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} />
   </section>
 }

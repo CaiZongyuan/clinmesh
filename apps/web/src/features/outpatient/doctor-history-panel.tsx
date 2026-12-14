@@ -15,7 +15,7 @@ const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
 export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
   const [open, setOpen] = useState(false)
   return <>
-    <Button variant="outline" size="sm" aria-label={zh ? '外院资料' : 'External documents'} onClick={() => setOpen(true)}>{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>
+    {count > 0 && <Button variant="outline" size="sm" aria-label={zh ? '外院资料' : 'External documents'} onClick={() => setOpen(true)}>{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>}
     {open && <Documents {...{caseId, scope, zh, patientId, canWrite}} close={() => setOpen(false)} />}
   </>
 }

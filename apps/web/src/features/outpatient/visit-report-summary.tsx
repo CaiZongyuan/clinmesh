@@ -6,7 +6,7 @@ import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { reportRecords, type ReportRecord } from '../diagnostics/index.ts'
+import { reportRecords, type ReportRecord } from '../../shell/outpatient-report-records.ts'
 
 type SummaryProps = {
   detail: DoctorCaseDetail

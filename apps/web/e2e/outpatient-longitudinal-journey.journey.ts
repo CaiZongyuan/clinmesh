@@ -451,10 +451,13 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expect(previsitRegion).toBeVisible()
   await expect(previsitRegion).toContainText('诊前小结 · 待采信')
   await expect(previsitRegion).toContainText('本人填写')
-  const previsitDetails = previsitRegion.locator('details').first()
-  if ((await previsitDetails.getAttribute('open')) === null) {
-    await previsitDetails.locator('summary').click()
-  }
+  await previsitRegion.getByRole('button', { name: '预问诊原话', exact: true }).click()
+  const originalAnswers = doctorPage.getByRole('dialog', { name: '预问诊原话', exact: true })
+  await expect(originalAnswers).toBeVisible()
+  await expect(originalAnswers).toContainText('发热伴咳嗽两天，以前住过院')
+  await expect(originalAnswers).toContainText('记不清')
+  await originalAnswers.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(originalAnswers).toBeHidden()
   await expect(previsitRegion).toContainText('发热伴咳嗽两天')
   await expect(previsitRegion).toContainText('住过院')
   await expect(previsitRegion).toContainText('待补问')

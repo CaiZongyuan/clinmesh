@@ -1,5 +1,7 @@
+import type { ReportRecord } from '../../shell/outpatient-report-records.ts'
+export { reportRecords, type ReportRecord } from '../../shell/outpatient-report-records.ts'
 import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
-import { apiConflictSchema, apiErrorSchema, sessionContextSchema, type DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { apiConflictSchema, apiErrorSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations-runtime'
 import { z } from 'zod'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
@@ -86,17 +88,6 @@ export function reportCommand(row: ReportRow) {
   const input = operation.input.parse({ requestId: snapshot.requestId, expectedRequestVersion: snapshot.requestVersion,
     diagnosticReportId: snapshot.reportId, diagnosticReportVersion: snapshot.reportVersion })
   return commandSchema.parse({ operation: operation.id, input, body: operation.http.encodeBody?.(input) })
-}
-export type ReportRecord = { kind: ReportSnapshot['kind']; title: string; request: NonNullable<DoctorCaseDetail['laboratoryRequests']>['requests'][number]
-  | NonNullable<DoctorCaseDetail['examinationRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['imagingRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['pathologyRequests']>['requests'][number] }
-export function reportRecords(detail: DoctorCaseDetail, locale: string): ReportRecord[] {
-  return [
-    ...(detail.laboratoryRequests?.requests ?? []).map(request => ({ kind: 'laboratory' as const, request,
-      title: (locale === 'zh-CN' ? request.laboratoryService?.nameZh : request.laboratoryService?.nameEn ?? request.laboratoryService?.nameZh) ?? request.referenceConcept?.display ?? request.catalogItemId })),
-    ...(detail.examinationRequests?.requests ?? []).map(request => ({ kind: 'examination' as const, request, title: request.service.name })),
-    ...(detail.imagingRequests?.requests ?? []).map(request => ({ kind: 'imaging' as const, request, title: request.service.name })),
-    ...(detail.pathologyRequests?.requests ?? []).map(request => ({ kind: 'pathology' as const, request, title: request.service.name })),
-  ]
 }
 export function reportSnapshot(record: ReportRecord): ReportSnapshot | undefined {
   const report = record.request.report
