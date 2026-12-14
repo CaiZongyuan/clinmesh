@@ -719,7 +719,7 @@ export function CaseDetail({
 
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
-              {activeSection === 'record' && <VisitReportSummary detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
+              {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
                 onSelectInvestigation(kind, requestId, reportId)
                 setActiveSection('laboratory')
               }} />}
