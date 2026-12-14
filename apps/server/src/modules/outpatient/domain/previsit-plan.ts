@@ -57,7 +57,9 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
   const [first = '', ...rest] = clauses
   const match = effort.exec(first)
   const source = respondent === 'family' ? '家属代述' : '患者自述'
-  const edits = answers.filter(entry => entry.item === 'correction')
+  const corrections = answers.filter(entry => entry.item === 'correction')
+  const additions = corrections.filter(entry => entry.answer.startsWith('补充'))
+  const edits = corrections.filter(entry => !additions.includes(entry))
   const edit = edits.at(-1)?.answer
   const correction = edit && (respondent === 'family' ? '家属更正' : '患者更正') + '（优先核对）' + edit
   const correctedPeriod = edits.length === 1 && match?.[2]
@@ -85,7 +87,12 @@ export function medicalSummary(turns: Turn[], respondent: 'self' | 'family') {
     .map(entry => (entry.item === 'severity' ? '发作程度' : labels[entry.item]) + entry.answer)
   const current = answers.find(entry => entry.item === 'now')
   if (current) details.push(current.answer === '现在没有不舒服' ? '目前无不适' : '目前症状 ' + current.answer)
-  const summary = [source + course.join('，'), details.join('，'), ...reports.map(report => source + report)]
+  const supplements = additions.map(({ answer }) => {
+    const conflict = answer.includes('过敏') && answers.some(item => item.item !== 'correction'
+      && /(?:无|没有|否认)(?:药物?)?过敏/.test(item.answer))
+    return source + answer + (conflict ? '（过敏史冲突待核对）' : '（待核对）')
+  })
+  const summary = [source + course.join('，'), details.join('，'), ...reports.map(report => source + report), ...supplements]
     .filter(Boolean).join('。') + '。'
   const text = [correction, chiefComplaint && '主诉 ' + chiefComplaint,
     complaint && '现病史 ' + summary].filter(Boolean).join('\n')

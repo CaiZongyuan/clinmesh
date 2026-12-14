@@ -47,9 +47,12 @@ function answerText(card: Card, value: Extract<IntakeInput, { action: 'answer' }
 
 export function screen(answer: Extract<IntakeInput, { action: 'answer' }>, card: Card, turns: readonly Turn[] = []) {
   const current = answerText(card, answer.value)
-  const parts = affirmedSegments(current)
+  // Preserve the temporal modifier before splitting lists at “还有”.
+  const parts = affirmedSegments(current.replace(/(现在|目前|正在|此刻)还有/g, '$1仍有'))
   const matched = new Set(warnings.filter(([, pattern]) => parts.some(part => pattern.test(part))).map(([label]) => label))
   if (parts.some(part => /(?:现在|目前|正在|此刻)(?:还在|仍然|还|有|仍有)?(?:胸|心口).{0,2}(?:痛|疼|闷|紧)/.test(part))
+    || parts.some((part, index) => /^(?:现在|目前|此刻)(?:还|仍然?)不舒服/.test(part)
+      && /(?:胸口?|心口)(?:发)?[痛疼闷紧]$/.test(parts[index - 1] ?? ''))
     || (card.id === 'now' && parts.some(part => /还不舒服|仍有|没缓解|还在|^有|^是|胸.{0,3}[痛疼闷紧]/.test(part)))) matched.add('当前胸部不适')
   if (!matched.has('持续胸痛')) {
     const context = new Map<string, string[]>()
@@ -152,6 +155,10 @@ export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answ
   if (!uncertain && ((card.kind === 'number' && typeof value !== 'number') || (card.kind === 'single' && !selected)
     || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !(card.allowText && typeof value === 'string') && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()
   const quote = selected?.label ?? `${value}${typeof value === 'number' ? card.unit ?? '' : ''}`
+  // Not taking a long-term drug leaves recent or short-term use unknown.
+  if (card.item === 'medication' && /^(?:没有|没|未)长期(?:吃药|用药|服药)[。.]?$/.test(quote)) {
+    return [{ code: card.item, label: card.question, presence: 'unknown', quote }]
+  }
   const denied = card.kind === 'text' && (/^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
     || (card.id === 'allergy' && /^(?:否认|没有|无)(?:药物?)?过敏(?:史)?[。.]?$/.test(quote))
     || (card.id === 'medication' && /^(?:最近)?(?:没有|没)(?:吃药|用药)[。.]?$/.test(quote))

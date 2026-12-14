@@ -523,5 +523,35 @@ it('模型超时降级且不重复已答，无药物过敏按明确否认入账'
   await answer('没有长期吃药')
   await answer('没有药物过敏')
   await startVisit()
-  expect((await facts()).find(item => item.itemCode.code === 'allergy')).toMatchObject({ presence: 'absent', value: { rawText: '没有药物过敏' } })
+  expect((await facts()).find(item => item.itemCode.code === 'medication')).toMatchObject({ category: 'medication', presence: 'unknown' })
+  expect((await facts()).find(item => item.itemCode.code === 'allergy')).toMatchObject({ category: 'allergy', presence: 'absent', value: { rawText: '没有药物过敏' } })
+})
+
+for (const kind of ['口述', '更正', '分句']) it('当前胸痛的' + kind + '立即提醒', async context => {
+  const { request, answer } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  if (kind === '更正') await answer('昨天胸痛，现在没有不舒服')
+  const response = kind !== '更正' ? await answer(kind === '分句' ? '胸闷，现在还不舒服' : '现在还有胸痛')
+    : await request({ action: 'correct', revision: 2, correction: '现在还有胸痛' })
+  expect(await response.json()).toEqual({ status: 'submitted', urgent: true })
+})
+
+it('补充过敏与原否认冲突，保留主诉、病程并提示核对', async context => {
+  const { request, answer, startVisit, runtime, visit } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('最近一周上楼胸口发闷，休息就好，没有药物过敏')
+  await request({ action: 'submit', revision: 2, correction: '补充青霉素过敏' })
+  await startVisit()
+  const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`,
+    { headers: { cookie: visit.doctorCookie } })).json())
+  expect(detail.presentation?.chiefComplaint).toBe('劳力性胸闷近一周')
+  expect(detail.presentation?.summary).toContain('休息后缓解')
+  expect(detail.presentation?.summary).toContain('青霉素过敏')
+  expect(detail.presentation?.summary).toContain('冲突待核对')
+})
+
+it('首述否定胸闷时不把其他不适误报为当前胸部不适', async context => {
+  const { request, answer } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await answer('没有胸闷，头痛现在还不舒服')).json()).toMatchObject({ status: 'active' })
 })

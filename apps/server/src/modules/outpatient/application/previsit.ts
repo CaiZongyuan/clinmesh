@@ -82,7 +82,7 @@ export class IntakeService implements PrevisitIntakePort {
     for (const fact of input.facts) {
       this.facts.registerInCurrentTransaction(actor, {
         patientId: input.patientId, subjectKind: 'outpatient', subjectId: input.caseId, sourceSystemId: 'clinmesh-previsit-intake',
-        category: fact.code.startsWith('allergy-') ? 'allergy' : fact.code.startsWith('medication-') ? 'medication' : 'bedside-questionnaire',
+        category: /^allergy(?:-|$)/.test(fact.code) ? 'allergy' : /^medication(?:-|$)/.test(fact.code) ? 'medication' : 'bedside-questionnaire',
         itemCode: { code: fact.code, display: fact.label, system: 'urn:clinmesh:previsit' }, presence: fact.presence,
         value: { respondent: input.respondent, rawText: fact.quote, normalizedValue: null }, institutionScope: 'local',
         sourceReference: input.sourceReference, sourceVersion: input.sourceVersion,
