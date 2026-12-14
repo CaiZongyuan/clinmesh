@@ -7,6 +7,28 @@ export const supplementTargetSchema = z.strictObject({ id: z.uuid(), version: do
 export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/) })
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
+  patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
+  accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
   source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf']),
   uploadedAt: z.iso.datetime(), supplements: z.uuid().nullable(), size: z.int().positive(), available: z.boolean(),
 })) })
+
+export const documentMetrics = {
+  '13457-7': { label: '低密度脂蛋白胆固醇', units: ['mmol/L', 'mg/dL'] },
+  '2093-3': { label: '总胆固醇', units: ['mmol/L', 'mg/dL'] },
+  '2085-9': { label: '高密度脂蛋白胆固醇', units: ['mmol/L', 'mg/dL'] },
+  '2571-8': { label: '甘油三酯', units: ['mmol/L', 'mg/dL'] },
+  '2160-0': { label: '血清肌酐', units: ['umol/L', 'mg/dL'] },
+}
+const metric = z.enum(['13457-7', '2093-3', '2085-9', '2571-8', '2160-0'])
+export const documentReviewInputSchema = archiveDocumentInputSchema.extend({
+  patientId: z.string().min(1).max(128), metric, page: z.int().positive().max(9999),
+  value: z.number().finite().positive(), unit: z.string().min(1).max(16),
+  institution: z.string().trim().min(1).max(120).nullable(), date: z.iso.date().nullable(),
+  decision: z.enum(['adopt', 'ignore']), previousFactId: z.uuid().nullable(),
+}).refine(input => (input.decision === 'ignore' || !!input.date) && documentMetrics[input.metric].units.includes(input.unit))
+export type DocumentReview = z.infer<typeof documentReviewInputSchema>
+export const documentReviewReceiptSchema = documentTargetSchema.extend({
+  metric, decision: z.enum(['adopt', 'ignore']), factId: z.uuid().nullable(),
+})
+export const documentReviewResponseSchema = commandResponseSchema(documentReviewReceiptSchema)

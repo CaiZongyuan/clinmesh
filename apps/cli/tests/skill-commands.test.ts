@@ -314,13 +314,13 @@ it('责任医生外院资料示例绑定人类专属目录，归档必须提供�
   const input = archive.input.parse({ ...query, documentId, version })
   expect(archive.http.encodeBody?.(input)).toEqual({ input: { documentId, version } })
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
-  for (const id of ['evidence.document.list', 'evidence.document.archive'] as const) {
+  for (const id of ['evidence.document.list', 'evidence.document.archive', 'evidence.document.review'] as const) {
     const operation = getHisOperation(id)
     const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
     expect(line).toBeDefined()
     expect(inspectExample(program, line!).operation?.id).toBe(id)
     expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [id], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
-    if (id === 'evidence.document.archive') {
+    if (id !== 'evidence.document.list') {
       expect(line).toContain('--yes')
       expect(operation.input.safeParse({ caseId: 'case', documentId: crypto.randomUUID() }).success).toBe(false)
     }

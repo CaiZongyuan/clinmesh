@@ -1,3 +1,4 @@
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { PatientDocumentStore } from '../src/modules/clinical-evidence/infra/patient-document-store.ts'
@@ -997,4 +998,56 @@ it('live 不提供对讲网页、受限会话读写或切换操作', async () =>
   ] as const) {
     expect((await runtime.app.request(path, { method })).status).toBe(404)
   }
+})
+
+it('逐项采信原件时核实本人、版本和单位，核验与入账同事务，归档后退出计算', async () => {
+  const runtime = await boot()
+  const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, password)
+  const { entryToken } = await issued(await runtime.app.request(issuePath, { method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }) }))
+  const exchange = await runtime.app.request(`${prefix}/exchange`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }) })
+  const session = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const scope = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT).authenticate(session.split('=')[1]!)
+  const baseline = hospitalProjections(runtime)
+  const image = jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data
+  const uploaded = await runtime.app.request(`${prefix}/documents`, { method: 'POST', headers: { origin, cookie: session,
+    'x-patient-page': scope.sessionId, 'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() }, body: new Uint8Array(image) })
+  const { documentId } = documentReceiptSchema.parse(await uploaded.json())
+  expect(hospitalProjections(runtime)).toEqual(baseline)
+  const path = `/api/his/v1/doctor/cases/${caseId}/external-documents`
+  const read = (version: string | number = 1, cookie = doctorCookie) => runtime.app.request(`/api/clinical-evidence/cases/${caseId}/originals/${documentId}/${version}`, { headers: { cookie } })
+  await rejected(await read(), 403)
+  const start = await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ expectedVersions: {
+      [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {} }),
+  })
+  expect(start.status).toBe(200)
+  const key = crypto.randomUUID()
+  const input = { documentId, version: 1, patientId: scope.patientId, metric: '2160-0', value: 1.2, unit: 'mg/dL', page: 1,
+    institution: '合成体检中心', date: '2026-08-23', decision: 'adopt', previousFactId: null }
+  const review = (patch: object, id = crypto.randomUUID(), cookie = doctorCookie) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: { ...commandHeaders(cookie), 'idempotency-key': id }, body: JSON.stringify({ input: { ...input, ...patch } }),
+  })
+  const facts = async () => {
+    const result = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers: { cookie: doctorCookie } })
+    return clinicalFactLedgerSchema.parse(await result.json()).facts.filter(item => item.provenance.recordId === 'DocumentReference/' + documentId)
+  }
+  expect((await review({ unit: 'mmol/L' })).status).toBe(400)
+  expect((await review({ patientId: 'another' })).status).toBe(403)
+  expect((await review({ version: 2 })).status).toBe(409)
+  expect((await review({}, crypto.randomUUID(), registrarCookie)).status).toBe(403)
+  expect((await review({ decision: 'ignore' })).status).toBe(200)
+  expect(await facts()).toEqual([])
+  const accepted = await review({}, key)
+  const result = await accepted.json()
+  expect(accepted.status, JSON.stringify(result)).toBe(200)
+  expect(await (await review({}, key)).json()).toEqual(result)
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: true, institutionScope: 'external',
+    value: { normalizedValue: { value: 1.2, unit: 'mg/dL' } } }])
+  expect((await review({ value: 1.3 })).status).toBe(409)
+  expect((await review({ value: 1.3, previousFactId: result.data.factId })).status).toBe(200)
+  expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine)).toMatchObject([{ value: { normalizedValue: { value: 1.3 } } }])
+  expect((await runtime.app.request(path + '/archive', { method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ input: { documentId, version: 1 } }) })).status).toBe(200)
+  expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)
 })

@@ -307,7 +307,7 @@ export function createClinicalEvidenceModule(
         const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
         if (channel) {
           documentStore = new PatientDocumentStore(database)
-          context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, (actor, caseId) => {
+          context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, () => clinicalFactLedger, (actor, caseId) => {
             if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
             outpatientContextRef.assertCaseResponsibility(actor, caseId)
             const visit = outpatientResolverRef?.resolveOutpatientSubject(actor, caseId)

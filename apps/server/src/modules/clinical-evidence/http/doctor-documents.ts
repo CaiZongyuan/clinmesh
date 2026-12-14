@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { documentTargetSchema, documentVersionTextSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import { documentReviewInputSchema, documentTargetSchema, documentVersionTextSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { CommandConflictError, ExpectedVersionConflictError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 import { apiErrorBody, requestIdempotencyKey } from '../../../http/http-helpers.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
@@ -9,9 +9,9 @@ import type { PatientDocumentStore } from '../infra/patient-document-store.ts'
 import { AccessDenied, doctorDocuments } from '../application/doctor-documents.ts'
 
 export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, store: PatientDocumentStore,
-  resolve: (actor: ActorContext, caseId: string) => { patientId: string; registrationId?: string | undefined } | undefined) {
+  facts: () => import('../ports.ts').ClinicalReportedFactsPort, resolve: (actor: ActorContext, caseId: string) => { patientId: string; registrationId?: string | undefined } | undefined) {
   const router = new Hono()
-  const { subject, exact, archive } = doctorDocuments(unit, store, resolve)
+  const { subject, exact, archive, review, accepted } = doctorDocuments(unit, store, facts, resolve)
   router.onError((error, context) => {
     if (error instanceof IdentityError) return context.json(apiErrorBody(context, error.code, error.message), error.status)
     if (error instanceof AccessDenied) return context.json(apiErrorBody(context, 'ROLE_NOT_ALLOWED', '无当前接诊责任'), 403)
@@ -34,7 +34,9 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
     const caseId = context.req.param('caseId')
     return context.json(auditedRead(actor, 'evidence.document.list', { caseId }, () => {
       const scope = subject(actor, caseId)
-      const documents = store.list(scope, scope.registrationId).filter(row => row.version === 1).map(row => ({
+      const all = store.list(scope)
+      const documents = all.filter(row => row.registration_id === scope.registrationId).filter(row => row.version === 1).map(row => ({
+        patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
         documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
         source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
       }))
@@ -63,6 +65,14 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
     const actor = await identity.resolveActorContext(context.req.raw.headers, 'evidence.document.archive')
     const caseId = context.req.param('caseId')
     return context.json(archive(actor, caseId, input, requestIdempotencyKey(context)))
+  })
+  router.post('/api/his/v1/doctor/cases/:caseId/external-documents/review', async context => {
+    identity.assertTrustedMutation(context.req.raw.headers)
+    const { input } = z.strictObject({ input: z.record(z.string(), z.unknown()) }).parse(await context.req.json())
+    if ('caseId' in input) throw new AccessDenied()
+    const body = documentReviewInputSchema.parse({ ...input, caseId: context.req.param('caseId') })
+    const actor = await identity.resolveActorContext(context.req.raw.headers, 'evidence.document.review')
+    return context.json(review(actor, body, requestIdempotencyKey(context)))
   })
   return router
 }

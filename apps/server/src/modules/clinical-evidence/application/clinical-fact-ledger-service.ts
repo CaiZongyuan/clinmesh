@@ -1,3 +1,5 @@
+import { PatientDocumentStore } from '../infra/patient-document-store.ts'
+import { matchesOriginal } from './doctor-documents.ts'
 import { clinicalReportedFactInputSchema, patientClinicalFactVerificationInputSchema, type PatientClinicalFactVerificationInput, type ClinicalReportedFactInput, type ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
 import {
   clinicalFactCategorySchema,
@@ -373,6 +375,7 @@ const allergyIntoleranceHistoryPayloadSchema = z.object({
 }).loose()
 
 export class ClinicalFactLedgerService {
+  readonly #documents: PatientDocumentStore
   readonly #reported: ClinicalReportedFactRepository
   #longitudinalResolver: LongitudinalEvidenceSubjectResolverPort | undefined
   #activePromptsResolver: ActivePackPromptsResolver | undefined
@@ -388,6 +391,7 @@ export class ClinicalFactLedgerService {
   readonly #readPort: ClinicalFactLedgerReadPort | undefined
 
   constructor(options: ClinicalFactLedgerServiceOptions) {
+    this.#documents = new PatientDocumentStore(options.database)
     this.#reported = new ClinicalReportedFactRepository(options.database)
     this.#accessJudgment = options.accessJudgment
     this.#activePromptsResolver = options.activePromptsResolver
@@ -860,6 +864,21 @@ export class ClinicalFactLedgerService {
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
     const evidence = this.#evidence.listPatientFactEvidence(context, subject.patientId)
     const verifications = this.#mapClinicianVerifications(evidence.verifications)
+    // Recheck the current source on every projection, including patient-wide reads.
+    // Archive, replacement and a later supplement cannot inherit a clinician's verification.
+    const originals = new Map<string, boolean>()
+    const reportedFacts = evidence.reportedFacts.filter(fact => {
+      if (fact.sourceSystemId !== 'clinmesh-external-manual-entry' || !fact.sourceReference.startsWith('DocumentReference/')) return true
+      if (fact.sourceVersion !== '1') return false
+      const id = fact.sourceReference.slice('DocumentReference/'.length)
+      if (!originals.has(id)) {
+        const documents = this.#documents.list({ workspaceId: context.workspaceId, epoch: context.epoch, patientId: subject.patientId })
+        const row = documents.find(item => item.document_id === id)
+        originals.set(id, !!row && row.expires_at > Date.now() && !documents.some(item => item.supplements === id)
+          && matchesOriginal(row, this.#fhir.tryRead(context, 'DocumentReference', id), subject.patientId, 1))
+      }
+      return originals.get(id)
+    })
 
     const baseCandidates = this.#applyApprovedExactConceptMappings(
       context,
@@ -869,7 +888,7 @@ export class ClinicalFactLedgerService {
         ...encounterContextCandidates,
         ...visibleCandidates,
         ...bedsideCandidates,
-        ...evidence.reportedFacts.map(fact => applyApprovedExactConceptMappingToCandidate({
+        ...reportedFacts.map(fact => applyApprovedExactConceptMappingToCandidate({
           factId: fact.reportedFactId, category: fact.category, itemCode: fact.itemCode, value: fact.value,
           method: null, specimenOrSite: null, orderedAt: null, effectiveAt: fact.effectiveAt,
           reportedAt: fact.registeredAt, ingestedAt: fact.registeredAt,
