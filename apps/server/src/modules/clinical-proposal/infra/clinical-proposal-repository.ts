@@ -1,4 +1,6 @@
 import {
+  clinicalNoteReportSummarySchema,
+  type ClinicalNoteReportSummary,
   changesetAgentDraftEntrySchema,
   changesetReturnSourceSchema,
   changesetReturnHistorySchema,
@@ -75,6 +77,7 @@ const clinicalChangesetGroupRowSchema = z.object({
   step_no: z.number().int(),
   created_seq: z.number().int(),
   payload_json: z.string(),
+  report_summary: z.string().nullish().transform(json => json ? clinicalNoteReportSummarySchema.parse(JSON.parse(json)) : undefined),
   locked_field_paths_json: z.string(),
   agent_draft_json: z.string(),
   status: clinicalChangesetGroupStatusSchema,
@@ -174,7 +177,9 @@ const DIRECTIVE_SELECT_COLUMNS = `
 
 const GROUP_SELECT_COLUMNS = `
   workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
-  order_action, step_no, created_seq, payload_json, locked_field_paths_json,
+  order_action, step_no, created_seq,
+  json_remove(payload_json, '$._reportSummary') AS payload_json,
+  json_extract(payload_json, '$._reportSummary') AS report_summary, locked_field_paths_json,
   agent_draft_json, status, run_id, saga_definition_version, execution_binding,
   catalog_operation_id, command_operation, execution_idempotency_key,
   frozen_payload_sha256, approved_by_actor_id, approved_by_practitioner_role_id,
@@ -622,12 +627,14 @@ export class ClinicalProposalRepository {
     )
   }
 
+  // 服务端维护的来源快照与组同存。对外正文、编辑与执行载荷均不包含此元数据。
   updateDraftGroup(
     scope: ClinicalProposalScope,
     input: {
       readonly changesetId: string
       readonly groupId: string
       readonly payloadJson: string
+      readonly reportSummary?: ClinicalNoteReportSummary
       readonly lockedFieldPathsJson: string
       readonly agentDraftJson: string
       readonly updatedAt: string
@@ -635,10 +642,16 @@ export class ClinicalProposalRepository {
   ): boolean {
     const result = this.#database.driver.prepare(`
       UPDATE clinical_changeset_group
-      SET payload_json = ?, locked_field_paths_json = ?, agent_draft_json = ?, updated_at = ?
+      SET payload_json = CASE
+        WHEN ? IS NOT NULL THEN json_set(?, '$._reportSummary', json(?))
+        WHEN json_type(payload_json, '$._reportSummary') IS NOT NULL
+          THEN json_set(?, '$._reportSummary', json_extract(payload_json, '$._reportSummary'))
+        ELSE json_remove(?, '$._reportSummary') END,
+        locked_field_paths_json = ?, agent_draft_json = ?, updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'draft'
     `).run(
-      input.payloadJson,
+      input.reportSummary ? 1 : null, input.payloadJson, JSON.stringify(input.reportSummary ?? null),
+      input.payloadJson, input.payloadJson,
       input.lockedFieldPathsJson,
       input.agentDraftJson,
       input.updatedAt,

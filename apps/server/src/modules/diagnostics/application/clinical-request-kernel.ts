@@ -1,4 +1,4 @@
-import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
+import { DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
@@ -630,6 +630,12 @@ export class ClinicalRequestKernel {
       acknowledgedAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
+    // 钩子内禁止重入 CommandExecutor，返回后仍在原事务内追加独立的系统审计。
+    const audits: Array<() => void> = []
+    transaction.publishHook(DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK, {
+      context, caseId: request.case_id, recordAudit: record => audits.push(record),
+    })
+    for (const record of audits) record()
     return {
       acknowledgedAt: input.now,
       acknowledgedBy: practitionerId,

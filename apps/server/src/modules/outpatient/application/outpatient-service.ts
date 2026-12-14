@@ -24,7 +24,7 @@ import type {
   OutpatientSubjectSummary,
   OutpatientUncommittedLegacyDrafts,
 } from '../ports.ts'
-import { storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
+import { hasPendingClinicalDocumentRevisionDraft, storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
 import { ConsultationReplyAttempts } from './consultation-reply-attempts.ts'
 
 class ConsultationDialogueUnavailableError extends Error {
@@ -125,6 +125,19 @@ export class OutpatientService implements OutpatientPort {
       encounterId: row.encounter_id,
       patientId: row.patient_id,
       status: row.status,
+    }
+  }
+
+  readSameVisitNoteBaseline(context: ActorContext, caseId: string) {
+    if (!this.context.requiresSameVisitReview(context, caseId)) return undefined
+    const latest = this.clinicalDocuments.structuredClinicalDocuments(context, caseId).at(-1)
+    if (!latest) return undefined
+    const draft = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    return {
+      auxiliaryExamination: latest.content.auxiliaryExamination ?? '',
+      pendingDraft: draft !== undefined && hasPendingClinicalDocumentRevisionDraft(
+        latest.content, clinicalDocumentDraftContentSchema.parse(JSON.parse(draft.content_json)),
+      ),
     }
   }
 

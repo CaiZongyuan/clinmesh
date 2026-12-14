@@ -147,6 +147,12 @@ export const DIAGNOSTICS_REQUEST_CANCELLED_HOOK = createInTransactionHookToken<{
   serviceRequestId: string
 }>('diagnostics.request.cancelled', { publisherModuleId: 'diagnostics', description: '院内检查退单' })
 
+export const DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK = createInTransactionHookToken<{
+  recordAudit: (record: () => void) => void
+  context: ActorContext
+  caseId: string
+}>('diagnostics.report.acknowledged', { publisherModuleId: 'diagnostics', description: '当前版本的报告首次明确已阅' })
+
 export interface DiagnosticsReportPublishedHookPayload {
   readonly kind: ClinicalRequestKind
   readonly context: ActorContext

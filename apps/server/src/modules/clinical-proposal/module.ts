@@ -14,6 +14,7 @@ import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, CLINICAL_REPORTED_FACTS_PORT } 
 import {
   DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
   DIAGNOSTICS_PORT,
+  DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsPort,
 } from '../diagnostics/ports.ts'
@@ -72,6 +73,7 @@ const CLINICAL_PROPOSAL_MODULE_METADATA = {
   ],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT],
   subscribesHooks: [
+    DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK,
     CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
     DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   ],
@@ -262,6 +264,17 @@ export function createClinicalProposalModule(
             }
             if (linkContext.isModuleEnabled('diagnostics')) {
               unregisterHooks.push(
+                inTransactionHooks.register(DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: ({ context, caseId, recordAudit }) => {
+                    if (context.roleCode !== 'outpatient-doctor') return
+                    const actor = identity.tryResolveSystemActor({
+                      ...context, actorId: 'actor-system-background',
+                      operation: 'clinical-changeset.summarize-reports', resource: 'clinical-note',
+                    })
+                    if (actor) service.summarizeReviewedReports(context, caseId, actor, recordAudit)
+                  },
+                }),
                 inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
                   subscriberModuleId: 'clinical-proposal',
                   handler: (payload) => {

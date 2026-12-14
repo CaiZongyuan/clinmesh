@@ -1009,7 +1009,21 @@ export const downstreamCorrectionSchema = z.discriminatedUnion('downstreamStatus
 
 export const changesetReturnHistorySchema = z.array(z.union([returnHistoryEntrySchema, downstreamCorrectionSchema]))
 
+export const clinicalNoteReportSummarySchema = z.object({
+  status: z.enum(['applied', 'suggested', 'stale']),
+  previous: z.string(),
+  text: z.string().min(1),
+  sources: z.array(z.object({
+    name: z.string().min(1),
+    reportId: z.string().min(1),
+    version: z.string().regex(/^[1-9]\d*$/),
+    line: z.string().min(1),
+  }).strict()).min(2),
+}).strict()
+export type ClinicalNoteReportSummary = z.infer<typeof clinicalNoteReportSummarySchema>
+
 export const clinicalChangesetGroupViewSchema = z.object({
+  reportSummary: clinicalNoteReportSummarySchema.optional(),
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
   investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
