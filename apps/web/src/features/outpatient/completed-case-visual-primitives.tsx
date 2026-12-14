@@ -1,0 +1,279 @@
+import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
+import type { ClinicalCatalog, DoctorCompletedCaseDetail } from '@clinmesh/contracts/his'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
+import { cn } from '@clinmesh/ui/lib/utils'
+import { getWorkspaceMessages, type WorkspaceLocale, type WorkspaceMessageKey } from '../../shell/workspace-i18n.ts'
+import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
+import {
+  isNonNormalInterpretation,
+  parseLabReferenceRangeGeometry,
+  type CompletedLaboratoryResult,
+} from './completed-case-governance-model.ts'
+
+export type CompletedPrescription = NonNullable<
+  NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
+>
+
+const prescriptionStatusMessageKeys = {
+  dispensed: 'prescriptionStatus_dispensed',
+  paid: 'prescriptionStatus_paid',
+  signed: 'prescriptionStatus_signed',
+  withdrawn: 'prescriptionStatus_withdrawn',
+} satisfies Record<CompletedPrescription['status'], WorkspaceMessageKey>
+
+const dateTimeFormatters = {
+  'en-US': new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }),
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }),
+} satisfies Record<WorkspaceLocale, Intl.DateTimeFormat>
+
+const clockFormatters = {
+  'en-US': new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }),
+} satisfies Record<WorkspaceLocale, Intl.DateTimeFormat>
+
+export function formatCompletedDateTime(value: string, locale: WorkspaceLocale): string {
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) return value
+  return dateTimeFormatters[locale].format(new Date(ms))
+}
+
+export function formatCompletedClock(value: string | undefined, locale: WorkspaceLocale): string | undefined {
+  if (value === undefined) return undefined
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) return undefined
+  return clockFormatters[locale].format(new Date(ms))
+}
+
+export interface ClosedLoopStep {
+  readonly label: string
+  readonly state: 'done' | 'muted' | 'warn'
+  readonly time?: string | undefined
+}
+
+export function ClosedLoopStepper({
+  steps,
+}: {
+  steps: readonly ClosedLoopStep[]
+}): React.JSX.Element {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs">
+      {steps.map((step, index) => (
+        <span className="inline-flex items-center gap-1.5" key={`${step.label}:${index}`}>
+          {index === 0 ? null : (
+            <span aria-hidden="true" className="text-muted-foreground">→</span>
+          )}
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums',
+              step.state === 'done' && 'border-success/35 bg-success/10 text-success',
+              step.state === 'warn' && 'border-warning/40 bg-warning/10 text-warning',
+              step.state === 'muted' && 'border-dashed border-border bg-card text-muted-foreground',
+            )}
+          >
+            <span>{step.label}</span>
+            {step.time === undefined ? null : (
+              <span className="font-mono text-[11px] opacity-85">{step.time}</span>
+            )}
+          </span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+export function LabRangeBar({
+  locale,
+  result,
+}: {
+  locale: WorkspaceLocale
+  result: CompletedLaboratoryResult
+}): React.JSX.Element {
+  const geometry = parseLabReferenceRangeGeometry(result.value, result.referenceRange?.text, locale)
+  if (geometry === undefined) {
+    return <span className="text-xs text-muted-foreground">—</span>
+  }
+  const isCritical = result.critical === true
+  const isAbnormal = isNonNormalInterpretation(result.interpretation)
+  return (
+    <div
+      className="flex min-w-28 flex-col gap-0.5"
+      data-lab-range-bar=""
+      title={`${String(result.value)}${result.unit?.display ? ` ${result.unit.display}` : ''} · ${result.referenceRange?.text ?? ''}`}
+    >
+      <div className="relative h-2 w-full rounded-full border border-border bg-secondary">
+        <div
+          className="absolute inset-y-0 rounded-full border-x border-success/45 bg-success/15"
+          style={{
+            left: `${geometry.normLeftPct.toFixed(1)}%`,
+            width: `${geometry.normWidthPct.toFixed(1)}%`,
+          }}
+        />
+        <span
+          aria-hidden="true"
+          className={cn(
+            'absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-card',
+            isCritical
+              ? 'bg-destructive ring-2 ring-destructive/30'
+              : isAbnormal
+                ? 'bg-warning'
+                : 'bg-success',
+          )}
+          style={{ left: `${geometry.dotPct.toFixed(1)}%` }}
+        />
+      </div>
+      <div className="relative h-3.5 font-mono text-[10px] leading-none text-muted-foreground tabular-nums">
+        <span
+          className={cn(
+            'absolute top-0 whitespace-nowrap',
+            geometry.lowerTickPct === 0 ? 'left-0' : '-translate-x-1/2',
+          )}
+          style={geometry.lowerTickPct === 0 ? undefined : { left: `${geometry.lowerTickPct.toFixed(1)}%` }}
+        >
+          {geometry.lowerTickLabel}
+        </span>
+        {geometry.upperTickLabel === undefined || geometry.upperTickPct === undefined ? null : (
+          <span
+            className="absolute top-0 -translate-x-1/2 whitespace-nowrap"
+            style={{ left: `${geometry.upperTickPct.toFixed(1)}%` }}
+          >
+            {geometry.upperTickLabel}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function CompletedMedicationSection({
+  catalog,
+  detail,
+  locale,
+  showResourceIds = false,
+}: {
+  catalog: ClinicalCatalog | undefined
+  detail: DoctorCompletedCaseDetail
+  locale: WorkspaceLocale
+  showResourceIds?: boolean | undefined
+}): React.JSX.Element {
+  const messages = getWorkspaceMessages(locale)
+  const zh = locale === 'zh-CN'
+  const conclusion = detail.medicationConclusion
+  if (conclusion?.prescription === undefined && conclusion?.noMedication === undefined) {
+    return <p className="text-sm text-muted-foreground">{messages.noMedicationConclusion}</p>
+  }
+  const catalogById = new Map((catalog?.medications ?? []).map(item => [item.id, item]))
+  const prescription = conclusion.prescription
+
+  const rxSteps: ClosedLoopStep[] = prescription === undefined
+    ? []
+    : prescription.status === 'withdrawn'
+      ? [
+          { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(prescription.authoredAt, locale) },
+          { label: zh ? '② 撤回留痕' : '2. Withdrawn', state: 'warn', time: formatCompletedClock(prescription.withdrawal?.withdrawnAt, locale) },
+        ]
+      : [
+          { label: zh ? '① 开方签署' : '1. Signed', state: 'done', time: formatCompletedClock(prescription.authoredAt, locale) },
+          { label: zh ? '② 门诊收费' : '2. Paid', state: prescription.status === 'paid' || prescription.status === 'dispensed' ? 'done' : 'muted' },
+          { label: zh ? '③ 药房发药' : '3. Dispensed', state: prescription.status === 'dispensed' ? 'done' : 'muted' },
+        ]
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {prescription === undefined ? null : (
+        <div className="flex min-w-0 flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary">{messages.prescriptionNumber} {prescription.number}</Badge>
+              <Badge
+                variant={
+                  prescription.status === 'dispensed'
+                    ? 'success'
+                    : prescription.status === 'withdrawn'
+                      ? 'warning'
+                      : 'outline'
+                }
+              >
+                {messages[prescriptionStatusMessageKeys[prescription.status]]}
+              </Badge>
+            </div>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {messages.authoredAt} {formatCompletedDateTime(prescription.authoredAt, locale)}
+              {prescription.authoredByName === undefined
+                ? null
+                : ` · ${zh ? '开方医生' : 'Prescribed by'} ${prescription.authoredByName}`}
+            </span>
+          </div>
+
+          <ClosedLoopStepper steps={rxSteps} />
+
+          {prescription.withdrawal === undefined ? null : (
+            <div className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+              {messages.prescriptionWithdrawn} · {formatCompletedDateTime(prescription.withdrawal.withdrawnAt, locale)}
+            </div>
+          )}
+
+          <div className="min-w-0 overflow-x-auto rounded-md border">
+            <Table className="min-w-[40rem]">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{messages.medication}</TableHead>
+                  <TableHead>{zh ? '规格与包装' : 'Strength & package'}</TableHead>
+                  <TableHead>{messages.dose}</TableHead>
+                  <TableHead>{messages.frequency}</TableHead>
+                  <TableHead>{messages.route}</TableHead>
+                  <TableHead>{messages.course}</TableHead>
+                  <TableHead>{messages.quantity}</TableHead>
+                  {showResourceIds ? <TableHead>FHIR Resource</TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {prescription.items.map(item => {
+                  const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(
+                    item,
+                    catalogById.get(item.catalogItemId),
+                  )
+                  return (
+                    <TableRow
+                      className={prescription.status === 'withdrawn' ? 'opacity-65 line-through' : undefined}
+                      key={item.medicationRequestId}
+                    >
+                      <TableCell className="whitespace-normal break-words font-medium">{item.display}</TableCell>
+                      <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                        {specText ? <span title={packageDescription}>{specText}</span> : '—'}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs tabular-nums">{item.doseText}</TableCell>
+                      <TableCell>{formatMedicationFrequency(item.frequencyCode, locale)}</TableCell>
+                      <TableCell>{formatMedicationRoute(item.routeCode, locale)}</TableCell>
+                      <TableCell className="tabular-nums">{item.courseDays} {messages.days}</TableCell>
+                      <TableCell className="font-mono text-xs tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
+                      {showResourceIds ? (
+                        <TableCell className="font-mono text-[11px] text-muted-foreground">
+                          MedicationRequest/{item.medicationRequestId}
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
+      {conclusion.noMedication === undefined ? null : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-success/35 bg-success/10 px-3 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            <Badge variant="success">{messages.noMedicationConfirmed}</Badge>
+            <span className="text-foreground">
+              {zh ? '本诊次已显式确认无需开具药品处方' : 'Confirmed no medication prescription required'}
+            </span>
+          </div>
+          <span className="font-mono text-muted-foreground tabular-nums">
+            {messages.authoredAt} {formatCompletedDateTime(conclusion.noMedication.authoredAt, locale)}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}

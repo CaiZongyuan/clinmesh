@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
 import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
+import { parseLabReferenceRangeGeometry, projectCompletedCaseSqlOnFhir } from './completed-case-governance-model.ts'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -467,6 +468,8 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     )
 
     await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    await user.click(await screen.findByRole('tab', { name: /数据血缘与审计/ }))
+    await user.click(await screen.findByRole('radio', { name: '全链路审计轴 & 原始问诊' }))
     const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
     const items = within(timeline).getAllByRole('listitem')
 
@@ -494,8 +497,108 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     const draftDisclosure = within(timeline).getByTestId('timeline-draft-actions')
     expect(draftDisclosure.hasAttribute('open')).toBe(false)
     expect(within(draftDisclosure).getByText('删除处方草稿')).toBeTruthy()
-    // Zero raw FHIR references leaked
-    expect(timeline.textContent).not.toContain('Composition/composition-tl-1')
-    expect(timeline.textContent).not.toContain('DiagnosticReport/diag-rep-tl-1')
+
+    // Clicking a FHIR provenance reference jumps to the interactive Lineage DAG inspector
+    await user.click(within(timeline).getByRole('button', { name: 'Composition/composition-tl-2' }))
+    const inspector = await screen.findByTestId('lineage-node-inspector')
+    expect(inspector.textContent).toContain('Composition/composition-tl-2')
+
+    // SQL on FHIR v2 analytical projection renders flattened clinical observations
+    await user.click(screen.getByRole('radio', { name: '资产清单 & SQL on FHIR v2' }))
+    expect(screen.getByText(/clinmesh-clinical-observations-v1/)).toBeTruthy()
+    expect(screen.getByText('obs-tl-1')).toBeTruthy()
+
+    // Document tab shows A4 record with priorMedicalHistory & auxiliaryExamination, supports field matrix & v1->v2 diff
+    await user.click(screen.getByRole('tab', { name: /正式病历/ }))
+    expect(screen.getByText('高血压 8 年。')).toBeTruthy()
+    expect(screen.getByText('待完善检查。')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: /对比修订差异/ }))
+    expect(screen.getByText(/修订留痕比对：v1/)).toBeTruthy()
+    await user.click(screen.getByRole('radio', { name: '结构化字段矩阵' }))
+    expect(screen.getByText('priorMedicalHistory')).toBeTruthy()
+    expect(screen.getByText('auxiliaryExamination')).toBeTruthy()
+
+    // Diagnostics tab renders closed-loop stepper and Range Bar when reference range is available
+    await user.click(screen.getByRole('tab', { name: /检验检查与闭环/ }))
+    expect(screen.getByText('ServiceRequest/sr-tl-1')).toBeTruthy()
+    expect(screen.getByText('obs-tl-1')).toBeTruthy()
+
+    // Governance posture strip displays real computed metrics
+    const posture = screen.getByTestId('completed-case-governance-strip')
+    expect(posture.textContent).toContain('10/10 (100%)')
+    expect(posture.textContent).toContain('ICD-10 · 1/1')
+    expect(posture.textContent).toContain('报告已阅 1/1')
+  })
+
+  it('parses bounded, upper-only, and lower-only lab reference ranges for Range Bar visualization', () => {
+    const bounded = parseLabReferenceRangeGeometry(2.4, '0.0–5.0', 'zh-CN')
+    expect(bounded).toBeDefined()
+    expect(bounded!.lowerTickLabel).toBe('0')
+    expect(bounded!.upperTickLabel).toBe('5')
+    expect(bounded!.dotPct).toBeGreaterThan(bounded!.normLeftPct)
+    expect(bounded!.dotPct).toBeLessThan(bounded!.normLeftPct + bounded!.normWidthPct)
+
+    const upperOnly = parseLabReferenceRangeGeometry(0.086, '< 0.034', 'zh-CN')
+    expect(upperOnly).toBeDefined()
+    expect(upperOnly!.upperTickLabel).toBe('上限 0.034')
+    expect(upperOnly!.dotPct).toBeGreaterThan(upperOnly!.normWidthPct)
+
+    const lowerOnly = parseLabReferenceRangeGeometry(46, '≥ 60', 'zh-CN')
+    expect(lowerOnly).toBeDefined()
+    expect(lowerOnly!.lowerTickLabel).toBe('下限 60')
+    expect(lowerOnly!.dotPct).toBeLessThan(lowerOnly!.normLeftPct)
+
+    expect(parseLabReferenceRangeGeometry('positive', '阴性', 'zh-CN')).toBeUndefined()
+  })
+
+  it('projects completed case entities onto all four SQL on FHIR v2 ViewDefinitions', () => {
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-sql-fhir-1',
+      clinicalDocuments: [],
+      completedAt: '2026-12-14T14:42:00+08:00',
+      diagnosis: {
+        confirmedAt: '2026-12-14T14:32:00+08:00',
+        entries: [{
+          code: 'I20.0',
+          conditionId: 'cond-1',
+          conditionVersion: '1',
+          display: '不稳定型心绞痛',
+          role: 'primary',
+          system: 'http://hl7.org/fhir/sid/icd-10',
+          verificationStatus: 'confirmed',
+        }],
+        id: 'diag-1',
+        provenanceId: 'prov-1',
+        revisionNumber: 1,
+      },
+      encounter: { id: 'enc-1', status: 'completed', versionId: '3' },
+      laboratoryRequests: [],
+      patient: {
+        birthDate: '1968-04-12',
+        gender: 'male',
+        id: 'pat-1',
+        identifier: 'P-001',
+        name: '林致远',
+        synthetic: true,
+        versionId: '1',
+      },
+      timeline: [],
+    })
+    const demographics = projectCompletedCaseSqlOnFhir(detail, 'patient_demographics', 'zh-CN')
+    expect(demographics.viewDefinitionId).toBe('clinmesh-patient-demographics-v1')
+    expect(demographics.rows).toHaveLength(1)
+    expect(demographics.rows[0]).toContain('pat-1')
+
+    const encounters = projectCompletedCaseSqlOnFhir(detail, 'clinical_encounters', 'zh-CN')
+    expect(encounters.viewDefinitionId).toBe('clinmesh-clinical-encounters-v1')
+    expect(encounters.rows[0]).toContain('AMB')
+
+    const conditions = projectCompletedCaseSqlOnFhir(detail, 'clinical_conditions', 'zh-CN')
+    expect(conditions.viewDefinitionId).toBe('clinmesh-clinical-conditions-v1')
+    expect(conditions.rows[0]).toContain('I20.0')
+
+    const observations = projectCompletedCaseSqlOnFhir(detail, 'clinical_observations', 'zh-CN')
+    expect(observations.viewDefinitionId).toBe('clinmesh-clinical-observations-v1')
+    expect(observations.rows).toHaveLength(0)
   })
 })

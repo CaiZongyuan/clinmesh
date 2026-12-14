@@ -4,9 +4,10 @@ import type {
   DoctorCompletedCaseTimelineEvent,
 } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { ChevronDownIcon, Clock3Icon } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   getWorkspaceMessages,
   type WorkspaceLocale,
@@ -556,13 +557,38 @@ function describeEvent(
   }
 }
 
-export function CompletedCaseTimeline({ catalog, detail, locale }: {
+type TimelineDomainFilter = 'all' | 'consultation' | 'document' | 'diagnosis' | 'diagnostics' | 'medication'
+
+function eventDomain(kind: DoctorCompletedCaseTimelineEvent['kind']): Exclude<TimelineDomainFilter, 'all'> | 'encounter' {
+  if (kind === 'consultation-recorded') return 'consultation'
+  if (kind === 'clinical-document-signed' || kind === 'clinical-document-revised') return 'document'
+  if (kind === 'diagnosis-confirmed') return 'diagnosis'
+  if (
+    kind === 'prescription-issued'
+    || kind === 'prescription-withdrawn'
+    || kind === 'prescription-draft-deleted'
+    || kind === 'no-medication-confirmed'
+  ) return 'medication'
+  if (kind === 'encounter-completed') return 'encounter'
+  return 'diagnostics'
+}
+
+export function CompletedCaseTimeline({
+  catalog,
+  detail,
+  locale,
+  onSelectReference,
+  showDomainFilters = false,
+}: {
   catalog: ClinicalCatalog | undefined
   detail: DoctorCompletedCaseDetail
   locale: WorkspaceLocale
+  onSelectReference?: ((reference: string) => void) | undefined
+  showDomainFilters?: boolean | undefined
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
+  const [domainFilter, setDomainFilter] = useState<TimelineDomainFilter>('all')
 
   const { displayItems, draftDeletionEvents, multiDay, lookup } = useMemo(() => {
     const sorted = detail.timeline
@@ -617,18 +643,53 @@ export function CompletedCaseTimeline({ catalog, detail, locale }: {
     }
   }, [detail])
 
+  const visibleDisplayItems = useMemo(() => {
+    if (!showDomainFilters || domainFilter === 'all') return displayItems
+    return displayItems.filter(item => {
+      if (item.kind === 'consultation-group') return domainFilter === 'consultation'
+      return eventDomain(item.event.kind) === domainFilter
+    })
+  }, [displayItems, domainFilter, showDomainFilters])
+
+  const domainOptions: readonly { readonly id: TimelineDomainFilter; readonly label: string }[] = [
+    { id: 'all', label: zh ? `全部 (${displayItems.length})` : `All (${displayItems.length})` },
+    { id: 'consultation', label: zh ? '问诊' : 'Consult' },
+    { id: 'document', label: zh ? '病历' : 'Record' },
+    { id: 'diagnosis', label: zh ? '诊断' : 'Diagnosis' },
+    { id: 'diagnostics', label: zh ? '检验检查' : 'Diagnostics' },
+    { id: 'medication', label: zh ? '用药' : 'Medication' },
+  ]
+
   return (
     <section aria-label={messages.completedCaseTimeline} className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Clock3Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-        <h3 className="text-sm font-semibold">{messages.completedCaseTimeline}</h3>
-        <Badge className="tabular-nums" variant="secondary">
-          {zh ? `${displayItems.length} 个关键节点` : `${displayItems.length} milestones`}
-        </Badge>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Clock3Icon aria-hidden="true" className="size-4 text-muted-foreground" />
+          <h3 className="text-sm font-semibold">{messages.completedCaseTimeline}</h3>
+          <Badge className="tabular-nums" variant="secondary">
+            {zh ? `${visibleDisplayItems.length} 个关键节点` : `${visibleDisplayItems.length} milestones`}
+          </Badge>
+        </div>
+        {showDomainFilters ? (
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={zh ? '时间线临床域筛选' : 'Timeline domain filters'}>
+            {domainOptions.map(option => (
+              <Button
+                className="h-6 px-2 text-[11px]"
+                key={option.id}
+                onClick={() => setDomainFilter(option.id)}
+                size="xs"
+                type="button"
+                variant={domainFilter === option.id ? 'secondary' : 'ghost'}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <ol className="relative flex min-w-0 flex-col gap-4 border-l pl-5">
-        {displayItems.map((item, index) => {
+        {visibleDisplayItems.map((item, index) => {
           if (item.kind === 'consultation-group') {
             const first = item.events[0]!
             const last = item.events.at(-1)!
@@ -726,6 +787,31 @@ export function CompletedCaseTimeline({ catalog, detail, locale }: {
                     {line}
                   </p>
                 ))}
+                {onSelectReference === undefined ? null : (
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    <Button
+                      className="h-5 px-1.5 font-mono text-[10.5px] text-info"
+                      onClick={() => onSelectReference(event.reference)}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      {event.reference}
+                    </Button>
+                    {event.relatedReferences.slice(0, 4).map(ref => (
+                      <Button
+                        className="h-5 px-1.5 font-mono text-[10.5px] text-muted-foreground"
+                        key={`${event.reference}:rel:${ref}`}
+                        onClick={() => onSelectReference(ref)}
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        ↳ {ref}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
             </li>
           )
