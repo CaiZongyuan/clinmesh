@@ -444,3 +444,39 @@ it('原型口述及补充提到现有胸部不适即终止并提醒，否认则�
   expect(await (await request({ action: 'submit', revision: 1, correction: '我现在还在胸痛，已经持续半小时了，一直没有缓解。' })).json())
     .toEqual({ status: 'submitted', urgent: true })
 })
+
+it('核对页保存更正立即筛查，医生抢先接诊仍见原话、未决问题与更正', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'family', conversation: true })
+  expect(await (await answer('昨天胸口发紧，现在胸口不痛')).json()).toMatchObject({ status: 'active' })
+  const edit = { action: 'correct', revision: 2, correction: '是前天开始的' }
+  const saved = await request(edit)
+  expect(saved.status).toBe(200)
+  expect(await (await request()).json()).toMatchObject({ history: [
+    { answer: '昨天胸口发紧，现在胸口不痛' }, { answer: edit.correction },
+  ] })
+  expect((await startVisit()).status).toBe(200)
+  expect(await (await read()).json()).toMatchObject({ sessions: [{ summary: expect.stringContaining(edit.correction),
+    unresolved: expect.arrayContaining([expect.stringContaining('难受')]),
+    sources: [{ quote: '昨天胸口发紧，现在胸口不痛' }, { item: 'correction', quote: edit.correction }] }] })
+  const second = await setup(context)
+  await second.request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await second.request({ ...edit, revision: 1, correction: '我现在还在胸痛' })).json())
+    .toEqual({ status: 'submitted', urgent: true })
+})
+
+it('模型超时降级且不重复已答，无药物过敏按明确否认入账', async context => {
+  let calls = 0
+  const { request, answer, startVisit, facts } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson() { calls++; throw new DOMException('timeout', 'TimeoutError') },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await answer('昨天开始发热')).json()).toMatchObject({ guidance: 'controlled', card: { id: 'associated' } })
+  expect(calls).toBe(1)
+  await answer('没有其他不适')
+  await answer('没有长期吃药')
+  await answer('没有药物过敏')
+  await startVisit()
+  expect((await facts()).find(item => item.itemCode.code === 'allergy')).toMatchObject({ presence: 'absent', value: { rawText: '没有药物过敏' } })
+})

@@ -23,7 +23,7 @@ function affirmedSegments(text: string): string[] {
     let negated = false
     for (const item of clause.split(/、|以及|或者|[和与及或]/)) {
       if (!item) continue
-      if (negationPrefix.test(item)) {
+      if (negationPrefix.test(item) || /^(?:我|患者)?(?:现在|目前)?(?:胸口?|心口)(?:已经|也)?不[痛疼闷紧]/.test(item)) {
         negated = true
       } else if (affirmationPrefix.test(item)) {
         negated = false
@@ -152,7 +152,11 @@ export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answ
   if (!uncertain && ((card.kind === 'number' && typeof value !== 'number') || (card.kind === 'single' && !selected)
     || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !(card.allowText && typeof value === 'string') && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()
   const quote = selected?.label ?? `${value}${typeof value === 'number' ? card.unit ?? '' : ''}`
-  const denied = card.kind === 'text' && /^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
+  const denied = card.kind === 'text' && (/^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
+    || (card.id === 'allergy' && /^(?:否认|没有|无)(?:药物?)?过敏(?:史)?[。.]?$/.test(quote))
+    || (card.id === 'medication' && /^(?:最近)?(?:没有|没)(?:吃药|用药)[。.]?$/.test(quote))
+    || (card.id === 'now' && /^(?:现在|目前)?(?:没有|无)(?:不舒服|不适|症状)[。.]?$/.test(quote))
+    || (card.id === 'associated' && /^(?:没有|无)其他(?:不适|症状)[。.]?$/.test(quote)))
   return [{ code: card.item, label: card.question, presence: uncertain ? 'unknown' : denied ? 'absent' : 'present', quote }]
 }
 

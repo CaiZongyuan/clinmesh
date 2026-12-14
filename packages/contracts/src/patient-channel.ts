@@ -256,7 +256,8 @@ export const answerSchema = z.strictObject({
 })
 export const intakeInputSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start'), revision: z.literal(0), respondent: respondentSchema, conversation: z.optional(z.literal(true)) }),
-  answerSchema, z.strictObject({ action: z.literal('submit'), revision: version, correction: z.optional(text) }),
+  answerSchema, z.strictObject({ action: z.literal('correct'), revision: version, correction: text }),
+  z.strictObject({ action: z.literal('submit'), revision: version, correction: z.optional(text) }),
 ])
 export type IntakeInput = z.infer<typeof intakeInputSchema>
 export const intakeViewSchema = z.discriminatedUnion('status', [

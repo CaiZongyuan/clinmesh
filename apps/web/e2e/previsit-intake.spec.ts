@@ -60,7 +60,7 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
     return server.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath
   }
   try {
-    for (const width of [375, 390, 768]) {
+    for (const width of [360, 390, 768]) {
       const context = await browser.newContext({ viewport: { width, height: 840 }, hasTouch: true,
         ...(width === 390 && { userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' }) })
       const page = await context.newPage()
@@ -102,6 +102,7 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
         await click('修改内容')
         await page.getByLabel('更正内容').fill('是四周，之前记错了')
         await click('保存更正')
+        await expect(page.getByText('是四周，之前记错了', { exact: false })).toBeVisible()
         await click('确认交给医生')
       }
       await expect(page.getByText('已收到', { exact: true })).toBeVisible()

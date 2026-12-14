@@ -21,7 +21,7 @@ type SpeechConstructor = new () => Speech
 
 const labels: Record<string, string> = {
   complaint: '这次来医院的原因', onset: '开始时间', now: '现在的情况', duration: '每次持续多久',
-  severity: '难受程度', medication: '最近吃的药', allergy: '药物过敏', associated: '其他不舒服', review: '补充说明',
+  severity: '难受程度', medication: '最近吃的药', allergy: '药物过敏', associated: '其他不舒服', review: '补充说明', correction: '更正与补充',
 }
 
 export function Conversation({ view, busy, reply, send, upload }: {
@@ -30,8 +30,8 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const { revision, history = [], card } = view
   const [text, setText] = useState(reply.text ?? '')
   const [correction, setCorrection] = useState(reply.correction ?? '')
-  const [review, setReview] = useState(reply.review ?? card.id === 'review')
-  const [editing, setEditing] = useState(false)
+  const [review, setReview] = useState(reply.review ?? (card.id === 'review' || history.at(-1)?.item === 'correction'))
+  const [editing, setEditing] = useState(!!reply.correction)
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
   const thread = useRef<HTMLDivElement>(null)
@@ -101,12 +101,12 @@ export function Conversation({ view, busy, reply, send, upload }: {
         {editing ? <>
           <label>更正内容<textarea value={correction} maxLength={500} placeholder="请写下需要改正或补充的地方，原话会留给医生核对。"
             onInput={event => { reply.correction = event.currentTarget.value; setCorrection(reply.correction) }} /></label>
-          <button onClick={() => setEditing(false)}>保存更正</button>
+          <button disabled={busy || !correction.trim()} onClick={() => deliver({ action: history.length >= 7 ? 'submit' : 'correct',
+            revision, correction: correction.replace(/\s+/g, ' ').trim() })}>{history.length >= 7 ? '确认更正并交给医生' : '保存更正'}</button>
+          <button disabled={busy} class="secondary" onClick={() => { setCorrection(''); reply.correction = ''; setEditing(false) }}>取消</button>
         </> : <>
-          {correction && <p><strong>更正与补充</strong><br />{correction}</p>}
           <button disabled={busy} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
-          <button disabled={busy} onClick={() => deliver({ action: 'submit', revision,
-            ...(correction.trim() && { correction: correction.replace(/\s+/g, ' ').trim() }) })}>确认交给医生</button>
+          <button disabled={busy} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
           {history.length < 7 && <button disabled={busy} class="secondary" onClick={() => verify(false)}>再补充几句</button>}
         </>}
       </article> : <>

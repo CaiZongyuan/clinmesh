@@ -8,7 +8,7 @@ const now = /(?:现在|目前|此刻|这会儿).{0,8}(?:痛|疼|好|闷|紧|缓�
 const exertional = /(?:上楼|活动|快走|走快|爬楼|上坡|跑步|运动)[^，。；]{0,12}(?:胸口?|心口)(?:发)?(?:闷|紧)/
 const labels: Record<string, string> = {
   complaint: '主诉', now: '目前症状', onset: '起病时间', duration: '持续时间',
-  severity: '程度', medication: '近期用药', allergy: '过敏史', associated: '伴随症状', correction: '患者更正',
+  severity: '程度', medication: '近期用药', allergy: '过敏史', associated: '伴随症状', correction: '患者更正', review: '补充说明',
 }
 
 function prompt(id: string, question: string, kind: Card['kind'] = 'text', hints: string[] = []): Card {
@@ -51,7 +51,7 @@ export function medicalSummary(turns: Turn[]) {
     ? '劳力性胸闷' : complaint.split(/[，。；]/)[0]
   const history = answers.filter(entry => entry.item !== 'correction').map(entry =>
     entry.item === 'complaint' ? entry.answer : labels[entry.item] + ' ' + entry.answer)
-  const correction = answers.find(entry => entry.item === 'correction')
+  const correction = answers.findLast(entry => entry.item === 'correction')
   return [correction && '患者更正（优先核对） ' + correction.answer, topic && '主诉 ' + topic,
     history.length && '现病史（自述待核） ' + history.join('；')].filter(Boolean).join('\n')
 }

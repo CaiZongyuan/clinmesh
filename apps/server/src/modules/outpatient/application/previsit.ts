@@ -152,12 +152,12 @@ export class IntakeService implements PrevisitIntakePort {
         if (!row?.pending_card_json || row.revision !== input.revision) throw new IntakeConflict()
         const turns = row.turns_json
         const chat = row.packs_json.includes('conversation')
-        if (input.action === 'submit' && input.correction && !chat) throw new InvalidAnswer()
-        const card = input.action === 'submit' ? correctionCard : row.pending_card_json
+        if (input.action !== 'answer' && input.correction && !chat) throw new InvalidAnswer()
+        const card = input.action === 'answer' ? row.pending_card_json : correctionCard
         const answer = input.action === 'answer' ? input : input.correction ? {
           action: 'answer' as const, cardId: card.id, version: card.version, revision: input.revision, value: input.correction,
         } : undefined
-        if (card.id === 'review' && turns.length >= 7) throw new InvalidAnswer()
+        if (chat && input.action !== 'submit' && turns.length >= 7) throw new InvalidAnswer()
         const flags = answer ? screen(answer, card, turns) : []
         const turn: Turn | undefined = answer ? { card, answer,
           answerId: `${sessionId}-${input.revision}`, extracted: extract(card, answer), at: now } : undefined
@@ -189,12 +189,14 @@ export class IntakeService implements PrevisitIntakePort {
         return { data: this.read(session, false), effects: [{ kind: 'updated' as const, reference: `PrevisitIntake/${sessionId}`, versionId: String(input.revision + 1) }] }
       }
       if (row) throw new IntakeConflict()
-      const patient = this.unit.fhir.forModule('outpatient').read(recorder, 'Patient', patientId)
-      const demographics = z.object({ gender: z.string().optional(), birthDate: z.iso.date().optional() }).parse(patient)
       const packs = [input.conversation ? 'conversation' : 'general']
-      const departmentCode = this.departmentCode(session, visit.departmentId)
-      if (demographics.gender === 'female' && resolveClinicalHistoryRequirements({ ...demographics, departmentCode, visitDate: visit.visitDate, visitKind: 'unknown' }).showByDefault) packs.push('reproductive')
-      if (/^(?:CARD|SURG|ORTH|PAIN)/i.test(departmentCode ?? '') || /cardio|surgery|orthop/.test(visit.departmentId)) packs.push('detailed')
+      if (!input.conversation) {
+        const patient = this.unit.fhir.forModule('outpatient').read(recorder, 'Patient', patientId)
+        const demographics = z.object({ gender: z.string().optional(), birthDate: z.iso.date().optional() }).parse(patient)
+        const departmentCode = this.departmentCode(session, visit.departmentId)
+        if (demographics.gender === 'female' && resolveClinicalHistoryRequirements({ ...demographics, departmentCode, visitDate: visit.visitDate, visitKind: 'unknown' }).showByDefault) packs.push('reproductive')
+        if (/^(?:CARD|SURG|ORTH|PAIN)/i.test(departmentCode ?? '') || /cardio|surgery|orthop/.test(visit.departmentId)) packs.push('detailed')
+      }
       const plan = remainingQuestions(input.respondent, packs, [])
       this.repository.create(session, { ...visit, packs, respondent: input.respondent, card: plan[0]!, now,
         unresolved: plan.flatMap(unasked).map(item => item.label) })
