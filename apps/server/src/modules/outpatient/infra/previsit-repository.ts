@@ -236,4 +236,107 @@ export class PrevisitRepository {
       `).all(context.workspaceId, context.epoch, caseId, patientId),
     )
   }
+
+  appendAttachment(
+    session: PatientChannelSession,
+    attachment: PrevisitAttachmentRef,
+    now: string,
+    maxAttachments: number,
+  ): PrevisitIntakeRow | 'limit-exceeded' | undefined {
+    const existing = this.findBySessionId(session, session.sessionId)
+    if (existing === undefined) {
+      this.#database.driver.prepare(`
+        INSERT INTO previsit_intake_session (
+          workspace_id, epoch, session_id, patient_id, registration_id, case_id,
+          department_id, visit_date, status, respondent, content_json, summary,
+          opening_prompt, red_flags_json, pending_follow_ups_json, clinical_draft_json,
+          attachments_json, revision, submitted_at, bound_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'active', 'self', ?, '', '', '[]', '[]', '{}', ?, 1, NULL, NULL, ?)
+      `).run(
+        session.workspaceId,
+        session.epoch,
+        session.sessionId,
+        session.patientId,
+        session.scopeId,
+        session.departmentId,
+        session.visitDate,
+        JSON.stringify({ kind: 'visual-v1' }),
+        JSON.stringify([attachment]),
+        now,
+      )
+      return this.findBySessionId(session, session.sessionId)
+    }
+
+    if (
+      existing.patient_id !== session.patientId
+      || existing.registration_id !== session.scopeId
+      || (existing.status !== 'active' && existing.status !== 'submitted')
+    ) {
+      return undefined
+    }
+
+    const current = parsePrevisitAttachmentsJson(existing.attachments_json)
+    if (current.length >= maxAttachments) {
+      return 'limit-exceeded'
+    }
+    const next = [...current, attachment]
+    const updated = this.#database.driver.prepare(`
+      UPDATE previsit_intake_session
+      SET attachments_json = ?, revision = revision + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND session_id = ?
+        AND patient_id = ? AND registration_id = ?
+        AND revision = ? AND status IN ('active', 'submitted')
+    `).run(
+      JSON.stringify(next),
+      now,
+      session.workspaceId,
+      session.epoch,
+      session.sessionId,
+      session.patientId,
+      session.scopeId,
+      existing.revision,
+    )
+    if (updated.changes !== 1) return undefined
+    return this.findBySessionId(session, session.sessionId)
+  }
+
+  removeAttachment(
+    session: PatientChannelSession,
+    attachmentId: string,
+    now: string,
+  ): { readonly row: PrevisitIntakeRow; readonly removed: PrevisitAttachmentRef } | undefined {
+    const existing = this.findBySessionId(session, session.sessionId)
+    if (
+      existing === undefined
+      || existing.patient_id !== session.patientId
+      || existing.registration_id !== session.scopeId
+      || (existing.status !== 'active' && existing.status !== 'submitted')
+    ) {
+      return undefined
+    }
+    const current = parsePrevisitAttachmentsJson(existing.attachments_json)
+    const removed = current.find(item => item.attachmentId === attachmentId)
+    if (removed === undefined) return undefined
+    const next = current.filter(item => item.attachmentId !== attachmentId)
+    const updated = this.#database.driver.prepare(`
+      UPDATE previsit_intake_session
+      SET attachments_json = ?, revision = revision + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND session_id = ?
+        AND patient_id = ? AND registration_id = ?
+        AND revision = ? AND status IN ('active', 'submitted')
+    `).run(
+      JSON.stringify(next),
+      now,
+      session.workspaceId,
+      session.epoch,
+      session.sessionId,
+      session.patientId,
+      session.scopeId,
+      existing.revision,
+    )
+    if (updated.changes !== 1) return undefined
+    const refreshed = this.findBySessionId(session, session.sessionId)
+    if (refreshed === undefined) return undefined
+    return { row: refreshed, removed }
+  }
 }

@@ -31,6 +31,7 @@ import type { OutpatientEventPublisher } from './outpatient-events.ts'
 import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
 import type { OutpatientTriageService } from './outpatient-triage-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+import { PrevisitAttachmentError } from '../domain/previsit.ts'
 import type { PrevisitService } from './previsit-service.ts'
 
 export interface OutpatientServiceOptions {
@@ -218,6 +219,13 @@ export class OutpatientService implements OutpatientPort {
       return { sessions: [] }
     }
     return this.previsit.doctorSummary(this.context, context, caseId)
+  }
+
+  previsitAttachment(context: ActorContext, caseId: string, attachmentId: string) {
+    if (this.previsit === undefined) {
+      throw new PrevisitAttachmentError('NOT_FOUND', '未找到对应预问诊附件')
+    }
+    return this.previsit.doctorAttachment(this.context, context, caseId, attachmentId)
   }
 
   startFirstVisit(input: Parameters<OutpatientConsultationService['startFirstVisit']>[0]) {

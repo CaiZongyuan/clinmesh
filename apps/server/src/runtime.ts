@@ -16,6 +16,7 @@ import {
 import { createDiagnosticsExternalResolversAdapter } from './composition/diagnostics-context-adapter.ts'
 import { InpatientInsuranceSource } from './composition/inpatient-insurance-source.ts'
 import { InpatientService } from './composition/inpatient-service.ts'
+import { createPrevisitClinicalContextAdapter } from './composition/previsit-clinical-context-adapter.ts'
 import { WorkflowService } from './composition/workflow-service.ts'
 import { ClinMeshProviderRegistry, type CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
@@ -154,7 +155,11 @@ import {
   type BetterAuthPasswordHasher,
 } from './modules/identity/index.ts'
 import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
-import { createOutpatientModule, OutpatientCaseRepository } from './modules/outpatient/index.ts'
+import {
+  createOutpatientModule,
+  DiskPrevisitAttachmentStore,
+  OutpatientCaseRepository,
+} from './modules/outpatient/index.ts'
 import {
   PharmacyService,
   createPharmacyModule,
@@ -867,6 +872,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return { pathology: workflow.pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures) }
     })
     workflow.outpatientService.attachConsultationDialogue(consultationDialogue)
+    workflow.outpatientService.previsit?.attachAttachmentStore(
+      new DiskPrevisitAttachmentStore(join(resolvedRuntimeDataDir, 'previsit-attachments')),
+    )
+    workflow.outpatientService.previsit?.attachClinicalContext(
+      createPrevisitClinicalContextAdapter({
+        database,
+        diseasePackRegistry: workflow.diseasePacks.registry,
+      }),
+    )
     if (recoverableChatCompletions !== undefined) {
       const previsitAssistModel = recommendationModel ?? 'default'
       workflow.outpatientService.previsit?.attachAi({

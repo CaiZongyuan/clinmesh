@@ -34,6 +34,21 @@ export class PrevisitConflictError extends Error {
   }
 }
 
+export class PrevisitAttachmentError extends Error {
+  readonly code: 'INVALID_INPUT' | 'NOT_FOUND' | 'PAYLOAD_TOO_LARGE'
+  readonly status: 400 | 404 | 413
+
+  constructor(
+    code: 'INVALID_INPUT' | 'NOT_FOUND' | 'PAYLOAD_TOO_LARGE',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'PrevisitAttachmentError'
+    this.code = code
+    this.status = code === 'NOT_FOUND' ? 404 : code === 'PAYLOAD_TOO_LARGE' ? 413 : 400
+  }
+}
+
 export const FORBIDDEN_SCOPE_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'workspaceId',
   'epoch',
@@ -81,6 +96,14 @@ export function screenVisualRedFlags(content: PrevisitVisualContent): string[] {
       found.add(dynamicAnswer.label)
     }
     for (const keywordLabel of screenPrevisitFreeTextRedFlags(dynamicAnswer.label)) {
+      found.add(keywordLabel)
+    }
+  }
+  for (const finding of content.agentFindings ?? []) {
+    if (finding.redFlag === true) {
+      found.add(`${finding.label}：${finding.value}`.slice(0, 80))
+    }
+    for (const keywordLabel of screenPrevisitFreeTextRedFlags(`${finding.label} ${finding.value}`)) {
       found.add(keywordLabel)
     }
   }
@@ -333,15 +356,23 @@ function buildVisualPrevisitArtifacts(
       ? freeNote.slice(0, 120)
       : ''
 
+  const agentFindingClauses = (content.agentFindings ?? []).map(item => `${item.label}：${item.value}`)
+
   const summarySegments: string[] = [`${rolePrefix} · ${context.departmentNameZh}`]
   if (chiefComplaintText.length > 0) {
     summarySegments.push(`主诉线索：${chiefComplaintText}`)
+  } else if (agentFindingClauses.length > 0) {
+    summarySegments.push(`诊前线索：${agentFindingClauses[0]}`)
   } else {
     summarySegments.push('患者选择进诊室当面说明')
   }
   if (content.severityScore !== undefined) summarySegments.push(`自评程度 ${content.severityScore}/10 分`)
   if (qualityLabels.length > 0) summarySegments.push(`性质：${qualityLabels.join('、')}`)
   if (content.timing) summarySegments.push(`规律：${content.timing}`)
+  if (agentFindingClauses.length > 0) summarySegments.push(`专项记录：${agentFindingClauses.join('；')}`)
+  if ((content.matchedDiseasePacks ?? []).length > 0) {
+    summarySegments.push(`协同专病包：${(content.matchedDiseasePacks ?? []).map(p => p.titleZh).join('、')}`)
+  }
   if (hpiFollowUpLabels.length > 0) summarySegments.push(`伴随/诱因：${hpiFollowUpLabels.join('、')}`)
   if (deniedSummaries.length > 0) summarySegments.push(`明确否认：${deniedSummaries.join('、')}`)
   if (content.menstrualNote) summarySegments.push(`月经史：${content.menstrualNote}`)
@@ -377,6 +408,10 @@ function buildVisualPrevisitArtifacts(
       .every(group => deniedGroupSet.has(group.id) || group.options.some(opt => selectedFollowUpSet.has(opt.id)))
   const hasAnyDynamicResponse = content.dynamicFollowUpAnswers.length > 0
     || content.dynamicDeniedSummaries.length > 0
+    || (content.agentFindings ?? []).length > 0
+  const hasLocalizedSymptomHint = /(?:痛|疼|发紧|压迫|闷|皮疹|肿|麻)/u.test(
+    `${complaintLabels.join(' ')} ${freeNote}`,
+  )
   const unansweredFollowUpGroup = !redFlagScreeningAddressed || (
     !hasAnyDynamicResponse
     && followUpGroups.some(group => (
@@ -393,7 +428,7 @@ function buildVisualPrevisitArtifacts(
       reason: 'not-asked',
     })
   }
-  if (complaintLabels.length === 0 && freeNote.length === 0) {
+  if (complaintLabels.length === 0 && freeNote.length === 0 && agentFindingClauses.length === 0) {
     pendingFollowUps.push({
       id: 'chief-complaint',
       question: '本次就诊最主要的不适与起因',
@@ -406,7 +441,7 @@ function buildVisualPrevisitArtifacts(
       question: '具体不适部位需当面查体确认（患者自报位置不固定）',
       reason: 'uncertain',
     })
-  } else if (partLabels.length === 0) {
+  } else if (partLabels.length === 0 && (hasLocalizedSymptomHint || agentFindingClauses.length === 0)) {
     pendingFollowUps.push({
       id: 'body-part',
       question: '具体不适部位与放射范围',
@@ -471,6 +506,7 @@ function buildVisualPrevisitArtifacts(
   if (content.duration) hpiClauses.push(`持续时间：${content.duration}`)
   if (content.timing) hpiClauses.push(`诱发/加重规律：${content.timing}`)
   if (qualityLabels.length > 0) hpiClauses.push(`不适性质：${qualityLabels.join('、')}`)
+  if (agentFindingClauses.length > 0) hpiClauses.push(`专项记录：${agentFindingClauses.join('；')}`)
   if (hpiFollowUpLabels.length > 0) hpiClauses.push(`伴随与诱因：${hpiFollowUpLabels.join('、')}`)
   if (deniedSummaries.length > 0) hpiClauses.push(`明确否认：${deniedSummaries.join('、')}`)
   if (freeNote.length > 0) hpiClauses.push(`补充说明：${freeNote}`)

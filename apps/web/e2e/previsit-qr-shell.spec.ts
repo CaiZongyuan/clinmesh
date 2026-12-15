@@ -78,49 +78,62 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   })
   await mobilePage.goto(entryUrl)
 
-  // 确认 URL 令牌已立即擦除、展示脱敏科室标签，且零回显患者姓名
+  // 确认 URL 令牌已立即擦除、展示脱敏科室标签与实时候诊排队卡片，且零回显患者姓名；顶部不包含冗余「零档案回显」
   await expect(mobilePage.getByText('心血管内科', { exact: true })).toBeVisible({ timeout: 10_000 })
+  const queueCard = mobilePage.getByLabel('实时候诊排队卡片')
+  await expect(queueCard).toContainText(/候诊中|待分诊/)
+  await expect(queueCard).toContainText('我的候诊号')
+  await expect(queueCard).toContainText(/\d+ 人/)
   expect(mobilePage.url()).not.toContain('#')
   await expect(mobilePage.locator('body')).not.toContainText('周明远')
+  await expect(mobilePage.getByText('零档案回显')).toHaveCount(0)
 
-  // 第 1 步：切换家属代填、点选心内科高频主诉卡片并填写补充说明
+  // 第 0 轮：上传 1 张合成 PNG 药盒照片 + 切换家属代填 + 轻点主诉胶囊 + 底部补充发给后端 Agent
+  await mobilePage.getByRole('button', { name: /拍报告 \/ 药盒/ }).click()
+  const [fileChooser] = await Promise.all([
+    mobilePage.waitForEvent('filechooser'),
+    mobilePage.getByRole('button', { name: /药盒 \/ 处方照片/ }).click(),
+  ])
+  const syntheticPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await fileChooser.setFiles({
+    name: 'atorvastatin-box.png',
+    mimeType: 'image/png',
+    buffer: syntheticPng,
+  })
+  await expect(mobilePage.getByLabel('已上传外院资料与照片')).toContainText('atorvastatin-box')
+
   await mobilePage.getByRole('button', { name: '家属代填' }).click()
-  await expect(mobilePage.getByText('患者今天最主要的不适？（可多选）')).toBeVisible()
   await mobilePage.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }).click()
-  await mobilePage.getByLabel('补充说明（选填）').fill('外院多年血脂升高，近期活动后发紧加重')
-  await mobilePage.getByRole('button', { name: /下一步：点选不适部位/ }).click()
+  await mobilePage.getByLabel('向 AI 医助补充病情或提问').fill('外院多年血脂升高，近期活动后发紧加重')
+  await mobilePage.getByRole('button', { name: '发送' }).click()
 
-  // 第 2 步：精致人体部位图谱（验证左右对称「右臂 / 右手」与「左臂 / 左手」，并验证融合版腹部九分法切换）
-  await expect(mobilePage.getByRole('button', { name: '右臂 / 右手', exact: true })).toBeVisible()
+  // 第 1 轮：克制单组件原则 -> 后端 Agent 仅下发 1 个「人体部位图谱（正面）」（验证左右对称手臂与腹部九分法切换）
+  await expect(mobilePage.getByRole('button', { name: '右臂 / 右手', exact: true })).toBeVisible({ timeout: 10_000 })
   await expect(mobilePage.getByRole('button', { name: '左臂 / 左手', exact: true })).toBeVisible()
   await mobilePage.getByRole('button', { name: '胸骨后', exact: true }).click()
   await mobilePage.getByRole('button', { name: '左臂 / 左手', exact: true }).click()
   await mobilePage.getByRole('tab', { name: '腹部九分法' }).click()
   await expect(mobilePage.getByRole('button', { name: '右上腹（肝胆区）', exact: true })).toBeVisible()
   await mobilePage.getByRole('tab', { name: '全身正面' }).click()
-  await mobilePage.getByRole('button', { name: /确定部位，下一步/ }).click()
+  await mobilePage.getByRole('button', { name: /选好了，发给 AI 医助/ }).click()
 
-  // 第 3 步：痛感程度、时长与性质
-  await mobilePage.getByLabel('不适严重程度评分（0到10分）').fill('7')
-  await mobilePage.getByRole('button', { name: '1 周以上' }).click()
-  await mobilePage.getByRole('button', { name: '活动/走路后加重' }).click()
-  await mobilePage.getByRole('button', { name: /压榨 \/ 发紧/ }).click()
-  await mobilePage.getByRole('button', { name: /下一步：关键鉴别追问/ }).click()
-
-  // 第 4 步：动态鉴别追问 + 红旗即时熔断 + 非线性插话解释
+  // 第 2 轮：后端 Agent 仅下发 1 个「胸痛关键线索与专病包核对卡」；验证中途插话保留卡片与实时红旗熔断
+  await expect(mobilePage.getByRole('button', { name: /快走、上坡或劳累时诱发/ })).toBeVisible({ timeout: 10_000 })
   await mobilePage.getByRole('button', { name: /快走、上坡或劳累时诱发/ }).click()
-  await mobilePage.getByRole('button', { name: /伴大汗淋漓、恶心或濒死感/ }).click()
-  await expect(mobilePage.getByRole('alert')).toContainText('急危红旗熔断')
-  await mobilePage.getByLabel('提问医学词汇或补充病情').fill('什么是压榨感？')
+  await mobilePage.getByLabel('向 AI 医助补充病情或提问').fill('什么是压榨感？')
   await mobilePage.getByRole('button', { name: '发送' }).click()
   await expect(mobilePage.getByText(/胸口像被攥紧或压着大石头/)).toBeVisible()
-  await mobilePage.getByRole('button', { name: /最后一步：安全底线/ }).click()
 
-  // 第 5 步：安全底线确认并提交
-  await mobilePage.getByRole('button', { name: '无已知药物过敏' }).click()
-  await mobilePage.getByRole('button', { name: '高血脂' }).click()
-  await mobilePage.getByRole('button', { name: '已按时服降压/降脂药' }).click()
-  await mobilePage.getByRole('button', { name: '确认提交给医生' }).click()
+  await mobilePage.getByRole('button', { name: /伴大汗淋漓、恶心或濒死感/ }).click()
+  await expect(mobilePage.getByRole('alert')).toContainText('急危红旗熔断')
+  await mobilePage.getByRole('button', { name: /选好了，发给 AI 医助/ }).click()
+
+  // 第 3 轮：命中大汗淋漓高危红旗 -> Agent 即刻熔断（red_flag_stop），点击同步预警给分诊与医生
+  await expect(mobilePage.getByText(/急危预警线索/)).toBeVisible({ timeout: 10_000 })
+  await mobilePage.getByRole('button', { name: '立即同步红旗预警给分诊与医生' }).click()
 
   await expect(mobilePage.getByRole('heading', { name: '已提交给接诊医生' })).toBeVisible()
   await expect(mobilePage.getByRole('alert')).toContainText('请立即前往分诊台或急诊就医')
@@ -133,20 +146,26 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await page.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
   await page.getByRole('button', { name: '开始首诊' }).click()
 
-  // 5. 接诊后顶部自动展示完整诊前预问诊小结（含红旗预警、推荐开场白、待补问清单及结构化视觉分栏）
+  // 5. 接诊后顶部自动展示完整诊前预问诊小结（含红旗预警、推荐开场白、协同专病包、上传附件与结构化分栏）
   const previsitCard = page.getByRole('region', { name: '诊前预问诊小结（待核实）' })
   await expect(previsitCard).toBeVisible()
   await expect(previsitCard).toContainText('候诊自述警示线索')
   await expect(previsitCard).toContainText('推荐接诊开场白')
+  await expect(previsitCard).toContainText('已协同专病包')
+  await expect(previsitCard).toContainText('冠心病与冠脉介入专病包')
+  await expect(previsitCard).toContainText('患者上传外院资料（1 份）')
+  await expect(previsitCard).toContainText('药盒照片')
   await expect(previsitCard).toContainText('定位部位')
   await expect(previsitCard).toContainText('胸骨后 / 心前区、左肩 / 左臂 / 左手')
+  await previsitCard.getByRole('button', { name: '预览' }).click()
+  await expect(previsitCard.getByRole('img', { name: /atorvastatin-box/ })).toBeVisible()
 
   // 6. 接诊后手机端刷新旧会话已失效（只读保护与锁死）
   await mobilePage.reload()
   await expect(mobilePage.getByText('链接已失效或已过期')).toBeVisible()
   await mobileContext.close()
 
-  // 7. 医生点击「一键导入病历草稿」-> 验证白名单字段写入且带“患者诊前自述：”，体格检查等临床 5 项不被覆写；再点击「撤回导入」无损恢复
+  // 7. 医生点击「一键导入病历草稿」-> 验证白名单字段写入且带“患者诊前自述：”，未问过敏史绝不脑补写入；再点击「撤回导入」无损恢复
   const chiefComplaintField = page.getByLabel('主诉')
   const beforeChiefComplaint = await chiefComplaintField.inputValue()
   const hpiField = page.getByLabel('现病史')
@@ -156,9 +175,10 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
 
   await previsitCard.getByRole('button', { name: '一键导入病历草稿' }).click()
   await expect(previsitCard.getByRole('status')).toContainText('已导入病历草稿')
-  await expect(chiefComplaintField).toHaveValue('患者诊前自述：胸骨后 / 心前区、左肩 / 左臂 / 左手 胸痛 / 胸口发紧（1 周以上）')
+  await expect(chiefComplaintField).toHaveValue('患者诊前自述：胸骨后 / 心前区、左肩 / 左臂 / 左手 胸痛 / 胸口发紧')
   expect(await hpiField.inputValue()).toContain('患者诊前自述：部位：胸骨后 / 心前区、左肩 / 左臂 / 左手')
-  await expect(allergyField).toHaveValue('患者诊前自述：无已知药物过敏')
+  // 红旗熔断提前终止未问过敏史 -> 严禁 AI 脑补“无过敏”
+  await expect(allergyField).toHaveValue(beforeAllergy)
 
   await previsitCard.getByRole('button', { name: '撤回导入' }).click()
   await expect(chiefComplaintField).toHaveValue(beforeChiefComplaint)

@@ -15,19 +15,19 @@ Status: implemented
 
 在 `packages/contracts`、`apps/server`、`apps/patient-h5` 与 `apps/web` 四层以判别联合体 `kind: 'visual-v1'` 演进预问诊内容，无需新增数据库迁移且完全兼容历史 `placeholder-v1` 会话：
 
-1. **科室配置驱动的单套可视化引擎（`@clinmesh/contracts/previsit-visual-catalog` + `apps/patient-h5`）**：`@clinmesh/contracts/previsit-visual-catalog` 仅集中维护跨前后端共享的业务词表与科室配置（心内、消化、内分泌及全科兜底的前置主诉、痛感性质、动态追问分组、红旗规则与解剖部位标识），SVG 矢量轮廓与图谱坐标私有收口于 `apps/patient-h5/src/body-atlas-geometry.ts`；前端依据 `context.visitKind` 自动切换初诊 5 步向导或 20 秒慢病复诊单屏，全部进度条、引脚纵坐标与适老大字（125%）样式通过 CSS `data-*` 选择器实现，零内联 `style`。
-2. **显式三态与零脑补编排（`outpatient/domain/previsit.ts`）**：`allergyStatus`（`unanswered | none-known | reported`）、`chronicStatus`（`unanswered | none | reported`）与显式 `deniedFollowUpGroups` / `dynamicDeniedSummaries` 将「未问／提前提交」与「患者点选以上都没有」结构化隔离；提前交卷时过敏与既往史留空并进入 `pendingFollowUps`（标注 `submitted-early`），严禁写入默认阴性。
-3. **复用院内模型通道的受控 AI 注入（`outpatient/domain/previsit-ai.ts` + `POST /api/patient-channel/previsit/assist`）**：在 `runtime.ts` 将已有 `recoverableChatCompletions.completeJson`（计入用量账本特性 `previsit_intake_assist`）经 `PrevisitAiPort` 注入 `PrevisitService`。患者端不接触密钥与院内档案，请求仅发送脱敏科室／年龄段／性别与已选症状；服务端施加默认 2.5 秒超时、`validate` Schema 质量门与「禁止诊断与用药建议」正则安全护栏，且强制保留规则红旗排查组；未配模型、超时或输出不合规时静默回退至确定性规则引擎并诚实返回 `source: 'rules'`。
-4. **医生端结构化小结（`apps/web/src/features/outpatient/previsit-summary.tsx`）**：针对 `visual-v1` 将部位、程度与时程、肯定追问、明确否认项、过敏／慢病／院前用药与补充说明渲染为临床分栏卡片，杜绝原始 JSON 暴露，并保持 7 项白名单导入与撤回不覆写医生手改。
+1. **Agent 驱动的轻量化对话与 6 类按需组件注册表（`@clinmesh/contracts/patient-channel` + `apps/patient-h5`）**：手机端由固定 5 步向导升级为轻量对话流 + 独立「实时候诊排队卡片」（展示候诊号、前方人数、预计等待与红旗优先置顶，支持收起／展开与 30 秒静默刷新）；`apps/patient-h5/src/previsit-widgets.tsx` 实现 6 类可复用通用交互组件（`body_atlas` 融合解剖图谱、`scale_slider`、`swatch_select`、`choice_cards`、`timeline_pills`、`safety_confirm`），SVG 轮廓与坐标私有收口于 `body-atlas-geometry.ts`，全部交互与适老大字（125%）样式零内联 `style`，严格满足 `style-src 'self'`。
+2. **克制出题、专病包与既往史静默联动（`outpatient/domain/previsit-agent.ts` + `composition/previsit-clinical-context-adapter.ts`）**：`POST /api/patient-channel/previsit/assist` 的 `mode: 'turn'` 允许 Agent 遵循「对话为主、每轮最多 0～1 个组件、支持纯自然对话追问」动态推进；服务端适配器纯数据驱动地读取已启用专病包注册表（零硬编码专病包 ID）与患者可见既往记录（严格不读 `synthetic_case_truth`），仅在服务端辅助选题并在医生端展示 `matchedDiseasePacks` 与 `agentFindings`，向未核验手机端响应剥离所有院内历史与专病包名称以守住零 PHI 回显红线。
+3. **显式三态与受控 AI 安全护栏（`outpatient/domain/previsit.ts` + `previsit-service.ts`）**：`allergyStatus` / `chronicStatus` 与显式否认数组严格隔离「未问／提前提交」与「患者明确否认」，严禁脑补阴性症状；`PrevisitAiPort` 复用 `recoverableChatCompletions.completeJson`（计入 `previsit_intake_assist` 账本）并施加扁平 strict-mode JSON Schema、禁止诊断／用药建议过滤、确定性急危红旗熔断与 5 轮控时上限，模型不可用或超时时静默回退至确定性规则引擎并诚实返回 `source: 'rules'`。
+4. **外院报告与药盒附件 Zone 2 安全链路（`outpatient/infra/previsit-attachment-store.ts` + `apps/web/src/features/outpatient/previsit-summary.tsx`）**：仅开放外院报告／化验单／PDF 与药盒／处方照片上传（服务端以 `previsitUploadableAttachmentKindSchema` 拒绝 `symptom-photo` 患处／皮疹照片）；浏览器侧经 Canvas 压图去 EXIF，服务端按魔数校验后落盘至运行时目录 `previsit-attachments/`（像素与原件绝不入 SQLite、Git、日志或 LLM），下载端强制 `nosniff` 与 `CSP: sandbox`，医生接诊后可在诊前小结中按分类预览原图或新窗口查阅 PDF，并保持 7 项白名单导入与撤回不覆写医生手改。
 
 ## Alternatives considered
 
 - **在 `apps/patient-h5` 中直接使用内联 `style={{ top }}` 对齐人体引线或进度条**：会违反 `/p/*` 的 `style-src 'self'` 严格 CSP，导致生产构建触发浏览器策略拦截，故改用静态 CSS `data-pin-id` 与 `data-progress` 选择器。
-- **让大模型直接主导全部 5 步自由聊天并生成整份病历草稿**：易超时、拉长候诊耗时且存在脑补阴性或越权给诊断的风险；将模型限定在「第 4 步结构化追问卡片生成 + 通俗术语插话解答」两个受控环节，并用确定性代码把守红旗与 7 项病历白名单，兼顾速度、体验与临床安全。
-- **为 `visual-v1` 新增多张 SQLite 拆分表**：现有 `previsit_intake_session.content_json` 与判别联合体已支持平滑演进，避免不必要的迁移与回归面。
+- **让患者自由上传患处／皮疹照片或将图片 Base64 存入 SQLite**：既增加敏感身体图像隐私暴露风险，也违背「像素与源文件不入 SQLite／日志／模型输入」的数据合规红线，因此仅开放外院报告／PDF 与药盒／处方照片，且原件统一落盘于受控 Zone 2 附件目录。
+- **在每轮固定堆叠多个重型结构化卡片**：会让预问诊退化为千篇一律的表单、压低对话感；因此通过 `maxItems: 1` 与放行 `widgets: []` 纯对话轮次保持交互克制，仅在图谱／色卡／点选确能省去打字时按需下发单个组件。
 
 ## Consequences
 
-- 新增或调整科室预问诊题库只需扩展 `@clinmesh/contracts/previsit-visual-catalog` 配置，无需改动 `apps/patient-h5` 页面骨架或医生端导入组件。
-- 后续（二期 B）补齐手机端拍照／PDF 上传（服务端去隐私剥离 EXIF、原件走受控 Blob 存储而非入库 SQLite）与百炼实时语音代理时，可直接复用既有 `attachments` 槽位与 `visual-v1` 契约。
+- 新增专病包只需按既定格式注册到医院专病包目录即可自动被预问诊服务端上下文适配器感知，无需改动前端页面骨架或硬编码专病包 ID。
+- 预问诊附件文件存放于运行时目录 `previsit-attachments/`，随测试临时目录隔离清理，且绝不污染主 SQLite 库或模型上下文。
 - `PrevisitAiPort` 复用 `recoverableChatCompletions` 与 `model_usage_attempt` 账本，管理员可在设置中心统一监控与限制预问诊模型消耗。

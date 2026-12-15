@@ -627,6 +627,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         selectedChronic: [],
         dynamicFollowUpAnswers: [],
         dynamicDeniedSummaries: [],
+        agentFindings: [],
+        matchedDiseasePacks: [],
         revisitNeeds: [],
         revisitRedFlags: [],
         lastCompletedStep: 2,
@@ -660,6 +662,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         preVisitMedication: '已按时服降压/降脂药',
         dynamicFollowUpAnswers: [],
         dynamicDeniedSummaries: [],
+        agentFindings: [],
+        matchedDiseasePacks: [],
         revisitNeeds: [],
         revisitRedFlags: [],
         lastCompletedStep: 5,
@@ -690,6 +694,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         selectedChronic: [],
         dynamicFollowUpAnswers: [],
         dynamicDeniedSummaries: [],
+        agentFindings: [],
+        matchedDiseasePacks: [],
         revisitChange: '总体平稳，无明显不适',
         revisitAdherence: '每天按时规律服药',
         revisitNeeds: ['继续开原处方药'],
@@ -952,5 +958,514 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       patientId: 'forged-patient',
     })
     expect(overrideRes.status).toBe(403)
+  })
+
+  it('Agent 动态轮次 mode="turn" 遵循对话为主克制出组件（每轮最多 0～1 个，支持纯对话追问、不同患者下发不同组件与安全兜底）', async () => {
+    const patientOrigin = 'http://192.168.1.92:51888'
+    let llmMode: 'off' | 'ok-sputum' | 'pure-chat' | 'unsafe' = 'off'
+
+    const syntheticProvider: JsonChatCompletionsProvider = {
+      completeJson: async (input) => {
+        if (llmMode === 'off') throw new Error('fallback to smart rules')
+        if (llmMode === 'unsafe') {
+          const unsafePayload = {
+            action: 'ask',
+            assistantMessage: '高度怀疑为急性心肌梗死，建议立刻服用阿司匹林。',
+            clinicalFocus: '诊断建议',
+            keepCurrentWidgets: false,
+            capturedNote: '',
+            positiveFindings: [],
+            deniedFindings: [],
+            inferredDuration: '',
+            redFlags: [],
+            widgets: [],
+          }
+          expect(input.validate?.(unsafePayload)).toBe(false)
+          throw new Error('blocked by quality gate')
+        }
+        if (llmMode === 'pure-chat') {
+          const chatPayload = {
+            action: 'ask',
+            assistantMessage: '收到，平时走快一点或爬楼时胸口发紧会更明显吗？直接回复我就行。',
+            clinicalFocus: '自然对话追问',
+            keepCurrentWidgets: false,
+            capturedNote: '偶发胸口发紧',
+            positiveFindings: [],
+            deniedFindings: [],
+            inferredDuration: '',
+            redFlags: [],
+            widgets: [],
+          }
+          expect(input.validate?.(chatPayload)).toBe(true)
+          return { content: JSON.stringify(chatPayload), model: 'synthetic-chat' }
+        }
+        const okPayload = {
+          action: 'ask',
+          assistantMessage: '收到发烧和咳嗽。如果有咳痰，帮我点一下最接近的颜色：',
+          clinicalFocus: '痰液性状色卡',
+          keepCurrentWidgets: false,
+          capturedNote: '咳嗽伴发烧两天',
+          positiveFindings: ['发热伴咳嗽'],
+          deniedFindings: [],
+          inferredDuration: '2 ~ 3 天',
+          redFlags: [],
+          widgets: [
+            {
+              kind: 'swatch_select',
+              id: 'ai_sputum',
+              title: '痰液颜色最接近哪种？',
+              hint: '',
+              defaultView: '',
+              scaleType: '',
+              min: 0,
+              max: 0,
+              step: 0,
+              unit: '',
+              defaultValue: 0,
+              redFlagAtOrAbove: -1,
+              redFlagLabel: '',
+              multi: false,
+              layout: 'cards',
+              denyLabel: '干咳无痰',
+              deniedSummary: '黄脓痰及咯血',
+              durationOptions: [],
+              timingOptions: [],
+              options: [
+                { id: 'clear', title: '清稀白痰', desc: '常见病毒或气道刺激', swatch: 'clear', redFlag: false, redFlagLabel: '', familyHistory: false },
+                { id: 'blood', title: '痰中带血或咯血', desc: '需立即优先评估', swatch: 'red', redFlag: true, redFlagLabel: '痰中带血或咯血', familyHistory: false },
+              ],
+            },
+          ],
+        }
+        expect(input.validate?.(okPayload)).toBe(true)
+        return { content: JSON.stringify(okPayload), model: 'synthetic-agent' }
+      },
+    }
+
+    const { runtime, password } = await createPrevisitRuntime({
+      patientPublicOrigin: patientOrigin,
+      chatCompletionsProvider: syntheticProvider,
+    })
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const triaged = await createTriagedCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+    )
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+    const patientCookie = extractPatientCookie(exchanged)
+    const pageId = exchanged.headers.get('x-patient-page')!
+
+    const postTurn = (body: Record<string, unknown>) => runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: patientCookie,
+        origin: patientOrigin,
+        'x-patient-page': pageId,
+      },
+      body: JSON.stringify({
+        mode: 'turn',
+        respondent: 'self',
+        turnNumber: 1,
+        transcript: [],
+        askedWidgetKinds: [],
+        agentFindings: [],
+        allergyStatus: 'unanswered',
+        chronicStatus: 'unanswered',
+        ...body,
+      }),
+    })
+
+    // 1. 血压偏高患者（无局部痛）-> 每轮克制仅下发 1 个 choice_cards，绝不下发 body_atlas 或疼痛滑块
+    const bpRes = await postTurn({
+      selectedComplaints: ['bp_high'],
+      latestUserMessage: '体检发现血压 156/98，不痛不晕',
+    })
+    expect(bpRes.status, await bpRes.clone().text()).toBe(200)
+    const bpTurn = previsitAssistResponseSchema.parse(await bpRes.json())
+    expect(bpTurn.action).toBe('ask')
+    expect(bpTurn.widgets?.map(w => w.kind)).toEqual(['choice_cards'])
+    expect(bpTurn.widgets?.some(w => w.kind === 'body_atlas' || w.kind === 'scale_slider')).toBe(false)
+
+    // 2. 胸痛患者（未说具体部位）-> 每轮克制仅下发 1 个正面 body_atlas
+    const chestRes = await postTurn({
+      selectedComplaints: ['chest_pain'],
+      latestUserMessage: '爬楼胸口发紧 2 周',
+    })
+    const chestTurn = previsitAssistResponseSchema.parse(await chestRes.json())
+    expect(chestTurn.widgets?.map(w => w.kind)).toEqual(['body_atlas'])
+    expect(chestTurn.widgets?.[0]?.kind === 'body_atlas' && chestTurn.widgets[0].defaultView).toBe('front')
+
+    // 3. 已明确说“右上腹”+拉肚子 -> 跳过重复腹部图，直接下发 1 个大便色卡 swatch_select；笼统“肚子痛”才弹腹部图
+    const giRes = await postTurn({
+      selectedComplaints: [],
+      latestUserMessage: '拉肚子两天，右上腹隐隐作痛',
+    })
+    const giTurn = previsitAssistResponseSchema.parse(await giRes.json())
+    expect(giTurn.widgets?.map(w => w.kind)).toEqual(['swatch_select'])
+
+    const vagueAbdRes = await postTurn({
+      selectedComplaints: [],
+      latestUserMessage: '肚子痛了一上午',
+    })
+    const vagueAbdTurn = previsitAssistResponseSchema.parse(await vagueAbdRes.json())
+    expect(vagueAbdTurn.widgets?.map(w => w.kind)).toEqual(['body_atlas'])
+    expect(vagueAbdTurn.widgets?.[0]?.kind === 'body_atlas' && vagueAbdTurn.widgets[0].defaultView).toBe('abdomen')
+
+    // 4. LLM 自主下发单个痰液色卡 OR 纯自然对话追问（widgets=[] 不再强塞降级表单）
+    llmMode = 'ok-sputum'
+    const llmTurnRes = await postTurn({
+      selectedComplaints: [],
+      latestUserMessage: '咳嗽发烧两天了',
+    })
+    expect(llmTurnRes.status).toBe(200)
+    const llmTurn = previsitAssistResponseSchema.parse(await llmTurnRes.json())
+    expect(llmTurn.source).toBe('llm')
+    expect(llmTurn.widgets?.map(w => w.kind)).toEqual(['swatch_select'])
+    expect(llmTurn.factPatch?.capturedNote).toBe('咳嗽伴发烧两天')
+
+    llmMode = 'pure-chat'
+    const pureChatRes = await postTurn({
+      selectedComplaints: [],
+      latestUserMessage: '最近胸口偶尔发紧',
+    })
+    expect(pureChatRes.status).toBe(200)
+    const pureChatTurn = previsitAssistResponseSchema.parse(await pureChatRes.json())
+    expect(pureChatTurn.source).toBe('llm')
+    expect(pureChatTurn.action).toBe('ask')
+    expect(pureChatTurn.widgets).toEqual([])
+
+    // 5. LLM 给出诊断/开药建议 -> 被拦截并安全降级
+    llmMode = 'unsafe'
+    const unsafeTurnRes = await postTurn({
+      selectedComplaints: ['chest_pain'],
+      latestUserMessage: '胸痛是不是心梗？',
+    })
+    const unsafeTurn = previsitAssistResponseSchema.parse(await unsafeTurnRes.json())
+    expect(unsafeTurn.source).toBe('rules')
+    expect(unsafeTurn.assistantMessage).not.toContain('阿司匹林')
+
+    // 6. 达到 5 轮控时上限 -> 服务端强制收尾 complete，绝不无限对话
+    llmMode = 'ok-sputum'
+    const ceilingRes = await postTurn({
+      turnNumber: 5,
+      latestUserMessage: '都说完了',
+    })
+    const ceilingTurn = previsitAssistResponseSchema.parse(await ceilingRes.json())
+    expect(ceilingTurn.action).toBe('complete')
+    expect(ceilingTurn.widgets).toEqual([])
+  })
+
+  it('实时候诊排队进度（前方人数/预计等待/红旗置顶）与专病包+既往史联动（手机零泄露、医生端展示协同专病包）', async () => {
+    const patientOrigin = 'http://192.168.1.93:51888'
+    const { runtime, password } = await createPrevisitRuntime({ patientPublicOrigin: patientOrigin })
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+
+    // 注册两位同科患者 A 和 B 并完成分诊进入候诊队列
+    const caseA = await createRegisteredCase(runtime, password)
+    const caseB = await createRegisteredCase(runtime, password)
+    for (const c of [caseA, caseB]) {
+      const triageRes = await runtime.app.request(`/api/his/v1/encounters/${c.registration.encounterId}/actions/record-triage`, {
+        method: 'POST',
+        headers: commandHeaders(triageCookie),
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${c.registration.encounterId}`]: '1',
+            [`Task/${c.registration.queueTaskId}`]: '1',
+          },
+          input: {
+            acuityCode: 'level-3',
+            bloodPressure: { diastolicMmHg: 80, systolicMmHg: 128 },
+            chiefComplaint: '活动后胸闷伴多年血脂升高',
+            oxygenSaturationPct: 98,
+            pulseBpm: 80,
+            respirationBpm: 18,
+            temperatureC: 36.7,
+          },
+        }),
+      })
+      expect(triageRes.status).toBe(200)
+    }
+
+    // 患者 B 扫码进入：应看到实时候诊排队进度（前方 1 人、约等 8 分钟、候诊号、零 PHI）
+    const issuedB = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, caseB.registration.registrationId)).json(),
+    )
+    const exB = await exchangeEntry(runtime, issuedB.entryToken!, patientOrigin)
+    const cookieB = extractPatientCookie(exB)
+    const pageB = exB.headers.get('x-patient-page')!
+
+    const viewBRes = await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: cookieB, 'x-patient-page': pageB },
+    })
+    expect(viewBRes.status).toBe(200)
+    const viewB = previsitIntakeViewSchema.parse(await viewBRes.json())
+    expect(viewB.queue?.stage).toBe('awaiting-doctor')
+    expect(viewB.queue?.aheadCount).toBe(1)
+    expect(viewB.queue?.estimatedWaitMinutes).toBe(8)
+    expect(viewB.queue?.priorityElevated).toBe(false)
+    expect(viewB.queue?.queueNumber).toMatch(/^\d{3} 号$/)
+
+    // 患者 B 走胸痛第 2 轮 -> 服务端接入冠心病专病包（coronary-cad），自动把阿司匹林/出血史/家族史带入卡片
+    const turn2Res = await runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieB,
+        origin: patientOrigin,
+        'x-patient-page': pageB,
+      },
+      body: JSON.stringify({
+        mode: 'turn',
+        respondent: 'self',
+        selectedComplaints: ['chest_pain'],
+        selectedBodyParts: ['chest_center'],
+        turnNumber: 2,
+        transcript: [{ role: 'user', text: '爬楼胸口发紧，多年高血脂' }],
+        askedWidgetKinds: ['body_atlas', 'timeline_pills'],
+        agentFindings: [],
+        allergyStatus: 'unanswered',
+        chronicStatus: 'unanswered',
+        latestUserMessage: '部位：胸骨后 / 心前区；持续 1 周以上',
+      }),
+    })
+    expect(turn2Res.status).toBe(200)
+    const turn2 = previsitAssistResponseSchema.parse(await turn2Res.json())
+    const choiceWidget = turn2.widgets?.find(w => w.kind === 'choice_cards')
+    expect(choiceWidget?.kind).toBe('choice_cards')
+    if (choiceWidget?.kind === 'choice_cards') {
+      expect(choiceWidget.options.some(opt => opt.packCode === 'aspirin-used-last-7-days' || opt.packCode === 'family-history-premature-cad')).toBe(true)
+    }
+
+    // 患者 B 提交带红旗的预问诊 -> 排队进度立刻变为高危置顶（aheadCount=0, priorityElevated=true），且手机端不泄露 matchedDiseasePacks
+    const submitBRes = await runtime.app.request('/api/patient-channel/previsit', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieB,
+        origin: patientOrigin,
+        'x-patient-page': pageB,
+      },
+      body: JSON.stringify({
+        action: 'submit',
+        expectedRevision: 0,
+        respondent: 'self',
+        content: {
+          kind: 'visual-v1',
+          selectedComplaints: ['chest_pain'],
+          selectedBodyParts: ['chest_center'],
+          freeNote: '活动后胸痛伴大汗淋漓，外院血脂升高多年',
+          allergyStatus: 'unanswered',
+          chronicStatus: 'unanswered',
+        },
+      }),
+    })
+    expect(submitBRes.status).toBe(200)
+    const submittedViewB = previsitIntakeViewSchema.parse(await submitBRes.json())
+    expect(submittedViewB.queue?.priorityElevated).toBe(true)
+    expect(submittedViewB.queue?.aheadCount).toBe(0)
+    expect(submittedViewB.queue?.estimatedWaitMinutes).toBe(0)
+    expect(submittedViewB.content?.kind === 'visual-v1' ? submittedViewB.content.matchedDiseasePacks : []).toEqual([])
+
+    // 医生开始首诊 -> 医生端读到的诊前小结包含服务端匹配的「冠心病与冠脉介入专病包」与「FH 识别专病包」
+    const waitingQueue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&page=1&pageSize=20', {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    const caseBWaiting = waitingQueue.items[0]!
+    expect(caseBWaiting.encounterId).toBe(caseB.registration.encounterId)
+    const startRes = await runtime.app.request(`/api/his/v1/encounters/${caseBWaiting.encounterId}/actions/start-first-visit`, {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${caseBWaiting.encounterId}`]: caseBWaiting.encounterVersion,
+          [`Task/${caseBWaiting.taskId}`]: caseBWaiting.taskVersion,
+        },
+        input: {},
+      }),
+    })
+    expect(startRes.status).toBe(200)
+
+    const doctorSummary = previsitSummarySchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseBWaiting.caseId}/previsit`, {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    const doctorContent = doctorSummary.sessions[0]?.content
+    expect(doctorSummary.sessions[0]?.summary).toContain('协同专病包')
+    expect(doctorContent && typeof doctorContent === 'object' && 'matchedDiseasePacks' in doctorContent).toBe(true)
+  })
+
+  it('预问诊附件上传、魔数校验防伪造、患者删除与接诊后医生端鉴权预览（零像素入 SQLite）', async () => {
+    const patientOrigin = 'http://192.168.1.94:51888'
+    const { runtime, password } = await createPrevisitRuntime({ patientPublicOrigin: patientOrigin })
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password)
+
+    const triaged = await createTriagedCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+    )
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+    const patientCookie = extractPatientCookie(exchanged)
+    const pageId = exchanged.headers.get('x-patient-page')!
+
+    // 1. 拒绝伪装成图片的 HTML/文本文件（魔数校验）与不支持的患处照片分类
+    const fakeForm = new FormData()
+    fakeForm.append('file', new File(['<html><script>alert(1)</script></html>'], 'evil.jpg', { type: 'image/jpeg' }))
+    fakeForm.append('kind', 'lab-report')
+    const fakeRes = await runtime.app.request('/api/patient-channel/previsit/attachments', {
+      method: 'POST',
+      headers: { cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+      body: fakeForm,
+    })
+    expect(fakeRes.status).toBe(400)
+
+    const validPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ])
+    const disallowedKindForm = new FormData()
+    disallowedKindForm.append('file', new File([validPng], 'rash.png', { type: 'image/png' }))
+    disallowedKindForm.append('kind', 'symptom-photo')
+    const disallowedKindRes = await runtime.app.request('/api/patient-channel/previsit/attachments', {
+      method: 'POST',
+      headers: { cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+      body: disallowedKindForm,
+    })
+    expect(disallowedKindRes.status).toBe(400)
+
+    // 2. 上传合法 PNG（药盒照片）与合法 PDF（外院报告）
+    const pngForm = new FormData()
+    pngForm.append('file', new File([validPng], 'statin-box.png', { type: 'image/png' }))
+    pngForm.append('kind', 'medication-box')
+    pngForm.append('label', '药盒 · 阿托伐他汀')
+    const uploadPngRes = await runtime.app.request('/api/patient-channel/previsit/attachments', {
+      method: 'POST',
+      headers: { cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+      body: pngForm,
+    })
+    expect(uploadPngRes.status, await uploadPngRes.clone().text()).toBe(200)
+    const viewAfterPng = previsitIntakeViewSchema.parse(await uploadPngRes.json())
+    expect(viewAfterPng.revision).toBe(1)
+    expect(viewAfterPng.attachments).toHaveLength(1)
+    const pngAttachment = viewAfterPng.attachments[0]!
+    expect(pngAttachment.kind).toBe('medication-box')
+    expect(pngAttachment.mimeType).toBe('image/png')
+    expect(pngAttachment.sizeBytes).toBe(validPng.byteLength)
+
+    const validPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a])
+    const pdfForm = new FormData()
+    pdfForm.append('file', new File([validPdf], 'lab.pdf', { type: 'application/pdf' }))
+    pdfForm.append('kind', 'lab-report')
+    const uploadPdfRes = await runtime.app.request('/api/patient-channel/previsit/attachments', {
+      method: 'POST',
+      headers: { cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+      body: pdfForm,
+    })
+    expect(uploadPdfRes.status).toBe(200)
+    const viewAfterPdf = previsitIntakeViewSchema.parse(await uploadPdfRes.json())
+    expect(viewAfterPdf.revision).toBe(2)
+    expect(viewAfterPdf.attachments).toHaveLength(2)
+    const pdfAttachment = viewAfterPdf.attachments[1]!
+
+    // 3. 患者本人读取附件（带严格安全头）并删除 PDF 附件
+    const patientGetRes = await runtime.app.request(`/api/patient-channel/previsit/attachments/${pngAttachment.attachmentId}`, {
+      headers: { cookie: patientCookie, 'x-patient-page': pageId },
+    })
+    expect(patientGetRes.status).toBe(200)
+    expect(patientGetRes.headers.get('content-type')).toBe('image/png')
+    expect(patientGetRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(patientGetRes.headers.get('content-security-policy')).toContain('sandbox')
+    expect(new Uint8Array(await patientGetRes.arrayBuffer())).toEqual(validPng)
+
+    const delPdfRes = await runtime.app.request(`/api/patient-channel/previsit/attachments/${pdfAttachment.attachmentId}`, {
+      method: 'DELETE',
+      headers: { cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+    })
+    expect(delPdfRes.status).toBe(200)
+    const viewAfterDel = previsitIntakeViewSchema.parse(await delPdfRes.json())
+    expect(viewAfterDel.revision).toBe(3)
+    expect(viewAfterDel.attachments.map(a => a.attachmentId)).toEqual([pngAttachment.attachmentId])
+
+    // 4. 患者使用最新 revision 提交预问诊 -> 保留已上传附件
+    const submitRes = await runtime.app.request('/api/patient-channel/previsit', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: patientCookie,
+        origin: patientOrigin,
+        'x-patient-page': pageId,
+      },
+      body: JSON.stringify({
+        action: 'submit',
+        expectedRevision: viewAfterDel.revision,
+        respondent: 'self',
+        content: {
+          kind: 'visual-v1',
+          selectedComplaints: ['chest_pain'],
+          freeNote: '附药盒照片',
+          allergyStatus: 'none-known',
+          chronicStatus: 'unanswered',
+        },
+      }),
+    })
+    expect(submitRes.status).toBe(200)
+    const submittedView = previsitIntakeViewSchema.parse(await submitRes.json())
+    expect(submittedView.attachments.map(a => a.attachmentId)).toEqual([pngAttachment.attachmentId])
+
+    // 5. 未接诊前医生不能读附件（409），收费员永远 403；开始首诊后医生可安全读取原图
+    const waitingQueue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&page=1&pageSize=20', {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    const waiting = waitingQueue.items.find(item => item.encounterId === triaged.registration.encounterId)!
+
+    const beforeConsultRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${waiting.caseId}/previsit/attachments/${pngAttachment.attachmentId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(beforeConsultRes.status).toBe(409)
+
+    const cashierRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${waiting.caseId}/previsit/attachments/${pngAttachment.attachmentId}`,
+      { headers: { cookie: cashierCookie } },
+    )
+    expect(cashierRes.status).toBe(403)
+
+    const startRes = await runtime.app.request(`/api/his/v1/encounters/${waiting.encounterId}/actions/start-first-visit`, {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${waiting.encounterId}`]: waiting.encounterVersion,
+          [`Task/${waiting.taskId}`]: waiting.taskVersion,
+        },
+        input: {},
+      }),
+    })
+    expect(startRes.status).toBe(200)
+
+    const doctorSummary = previsitSummarySchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${waiting.caseId}/previsit`, {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    expect(doctorSummary.sessions[0]?.attachments).toHaveLength(1)
+
+    const doctorFileRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${waiting.caseId}/previsit/attachments/${pngAttachment.attachmentId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(doctorFileRes.status).toBe(200)
+    expect(doctorFileRes.headers.get('content-type')).toBe('image/png')
+    expect(doctorFileRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(new Uint8Array(await doctorFileRes.arrayBuffer())).toEqual(validPng)
   })
 })

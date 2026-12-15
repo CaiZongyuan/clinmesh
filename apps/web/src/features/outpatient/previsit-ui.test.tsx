@@ -253,7 +253,24 @@ describe('预问诊院内端 UI 组件', () => {
           chiefComplaint: '患者诊前自述：胸骨后 / 心前区 胸痛 / 胸口发紧（2 ~ 3 天）',
           allergyHistory: '患者诊前自述：无已知药物过敏',
         },
-        attachments: [],
+        attachments: [
+          {
+            attachmentId: '01950000-0000-7000-8000-0000000000a1',
+            kind: 'lab-report',
+            label: '报告 · 血脂化验单.png',
+            mimeType: 'image/png',
+            sizeBytes: 128_000,
+            uploadedAt: '2026-08-24T09:12:00.000Z',
+          },
+          {
+            attachmentId: '01950000-0000-7000-8000-0000000000a2',
+            kind: 'medication-box',
+            label: '药盒 · 处方单.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 256_000,
+            uploadedAt: '2026-08-24T09:13:00.000Z',
+          },
+        ],
         content: {
           kind: 'visual-v1',
           selectedComplaints: ['chest_pain'],
@@ -300,6 +317,13 @@ describe('预问诊院内端 UI 组件', () => {
     expect(screen.getByText(/平躺胸闷加重/)).toBeTruthy()
     expect(screen.getByText(/过敏：无已知药物过敏/)).toBeTruthy()
     expect(screen.getByText('月经规律，末次 8 月 10 日')).toBeTruthy()
+    expect(screen.getByText('患者上传外院资料（2 份）')).toBeTruthy()
+    expect(screen.getByText('外院报告')).toBeTruthy()
+    expect(screen.getByText('药盒照片')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '预览' }))
+    expect(screen.getByRole('img', { name: '报告 · 血脂化验单.png' }).getAttribute('src')).toBe(
+      '/api/his/v1/doctor/cases/case-visual/previsit/attachments/01950000-0000-7000-8000-0000000000a1',
+    )
     expect(screen.queryByText(/"kind":\s*"visual-v1"/)).toBeNull()
   })
 })

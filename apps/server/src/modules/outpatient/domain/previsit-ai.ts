@@ -147,7 +147,7 @@ export function buildDesensitizedAssistPayload(
 
 export function buildRuleAssistResponse(
   context: PrevisitIntakeContext,
-  input: PrevisitAssistInput,
+  input: Exclude<PrevisitAssistInput, { readonly mode: 'turn' }>,
 ): PrevisitAssistResponse {
   const blueprint = resolvePrevisitDepartmentBlueprint(context.departmentId, context.departmentNameZh)
   const pronoun = input.respondent === 'family' ? '患者' : '您'

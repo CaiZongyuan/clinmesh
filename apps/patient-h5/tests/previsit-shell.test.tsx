@@ -68,17 +68,17 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     await waitFor(() => {
       expect(screen.getByText('心血管内科')).toBeTruthy()
     })
-    expect(screen.getByText(/花 1 分钟点选病情/)).toBeTruthy()
+    expect(screen.getByText(/心血管内科 AI 医助/)).toBeTruthy()
 
     // 切换为家属代填，称呼切换为“患者”
     fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
-    expect(screen.getByText('患者今天最主要的不适？（可多选）')).toBeTruthy()
+    expect(screen.getByText('患者今天最主要哪里不舒服？')).toBeTruthy()
 
-    // 点选主诉卡片并填写补充说明
+    // 点选主诉卡片并在底部对话栏输入文字
     fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    const noteInput = screen.getByLabelText('补充说明（选填）') as HTMLTextAreaElement
-    fireEvent.change(noteInput, { target: { value: '快走时胸口发紧 3 周' } })
-    expect(noteInput.value).toBe('快走时胸口发紧 3 周')
+    const composerInput = screen.getByLabelText('向 AI 医助补充病情或提问') as HTMLInputElement
+    fireEvent.change(composerInput, { target: { value: '快走时胸口发紧 3 周' } })
+    expect(composerInput.value).toBe('快走时胸口发紧 3 周')
 
     // 模拟切后台：展示隐私保护遮罩
     setDocumentHidden(true)
@@ -89,11 +89,11 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     setDocumentHidden(false)
     fireEvent(document, new Event('visibilitychange'))
     expect(screen.queryByLabelText('隐私保护遮罩')).toBeNull()
-    expect((screen.getByLabelText('补充说明（选填）') as HTMLTextAreaElement).value).toBe('快走时胸口发紧 3 周')
+    expect((screen.getByLabelText('向 AI 医助补充病情或提问') as HTMLInputElement).value).toBe('快走时胸口发紧 3 周')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('支持随时点击「先提交，进诊室当面说」并以 visual-v1 提交，命中红旗时弹出红色线下就医提醒', async () => {
+  it('支持随时点击右上角「先提交」并以 visual-v1 提交，命中红旗时弹出红色线下就医提醒', async () => {
     let submittedPayload: Record<string, unknown> | undefined
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
@@ -122,6 +122,17 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
           redFlags: [],
           attachments: [],
           submittedAt: null,
+        })
+      }
+      if (url === '/api/patient-channel/previsit/assist' && method === 'POST') {
+        return Response.json({
+          mode: 'turn',
+          source: 'rules',
+          action: 'ask',
+          assistantMessage: '已收到您的胸痛描述，先确认一下具体位置。',
+          widgets: [{ kind: 'body_atlas', id: 'w_atlas', title: '点选部位', defaultView: 'front' }],
+          factPatch: { capturedNote: '持续胸痛 1 小时', positiveFindings: [], deniedFindings: [] },
+          redFlags: ['胸痛'],
         })
       }
       if (url === '/api/patient-channel/previsit' && method === 'POST') {
@@ -160,12 +171,16 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
 
     render(<PrevisitApp />)
     await waitFor(() => {
-      expect(screen.getByLabelText('补充说明（选填）')).toBeTruthy()
+      expect(screen.getByLabelText('向 AI 医助补充病情或提问')).toBeTruthy()
     })
 
     fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    fireEvent.change(screen.getByLabelText('补充说明（选填）'), {
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
       target: { value: '持续胸痛 1 小时' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(screen.getByText('已顺手记入病情摘要')).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: '先提交，进诊室当面说' }))
 

@@ -1,4 +1,4 @@
-import type { PrevisitIntakeView } from '@clinmesh/contracts/patient-channel'
+import type { PrevisitAssistInput, PrevisitAssistResponse, PrevisitIntakeView } from '@clinmesh/contracts/patient-channel'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PrevisitContent } from '../src/previsit-content.tsx'
@@ -11,6 +11,17 @@ const INITIAL_CARDIO_VIEW: PrevisitIntakeView = {
     visitKind: 'initial',
     ageBand: 'adult',
     sex: 'male',
+  },
+  queue: {
+    stage: 'awaiting-doctor',
+    queueNumber: '006 号',
+    clinicRoomZh: '门诊 3 诊室',
+    aheadCount: 2,
+    inConsultationCount: 1,
+    totalWaitingCount: 3,
+    estimatedWaitMinutes: 21,
+    priorityElevated: false,
+    updatedAt: '2026-08-24T09:00:00+08:00',
   },
   status: 'active',
   revision: 0,
@@ -35,52 +46,96 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('PrevisitContent 可视化 5 步预问诊与复诊极速路径', () => {
-  it('初诊支持 5 步可视化点选（含左右对称人体部位图谱、腹部九分法无缝热区、动态 AI 追问、插话解释与安全底线）', async () => {
+describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
+  it('胸痛患者：Agent 按轮次自主下发人体图+时程 → 疼痛滑块+鉴别卡（支持中途插话不丢卡片与红旗实时预警）→ 安全底线 → 提交', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true)
-    const onAssist = vi.fn().mockImplementation(async (input: { mode: string }) => {
-      if (input.mode === 'followups') {
+    const onAssist = vi.fn().mockImplementation(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse> => {
+      if (input.mode !== 'turn') {
+        return { mode: input.mode, source: 'rules', redFlags: [] }
+      }
+      if (input.isInterjection) {
         return {
-          mode: 'followups',
+          mode: 'turn',
           source: 'llm',
-          groups: [
+          action: 'ask',
+          assistantMessage: '「压榨感」指胸口像压着大石头一样的发紧感，已帮您记下昨晚出冷汗。',
+          keepCurrentWidgets: true,
+          widgets: [],
+          factPatch: { capturedNote: '昨晚爬楼出冷汗', positiveFindings: [], deniedFindings: [] },
+          redFlags: [],
+        }
+      }
+      if (input.turnNumber === 1) {
+        return {
+          mode: 'turn',
+          source: 'llm',
+          action: 'ask',
+          clinicalFocus: '胸痛部位与时程定位',
+          assistantMessage: '明白，先在图上点一下患者最不舒服的部位和持续时长：',
+          widgets: [
+            { kind: 'body_atlas', id: 'w_atlas', title: '点选胸口及放射部位', defaultView: 'front' },
+            { kind: 'timeline_pills', id: 'w_time', title: '持续多久？', durationOptions: ['刚出现', '2 ~ 3 天', '1 周以上'], timingOptions: ['活动/走路后加重'] },
+          ],
+          redFlags: [],
+        }
+      }
+      if (input.turnNumber === 2) {
+        return {
+          mode: 'turn',
+          source: 'llm',
+          action: 'ask',
+          clinicalFocus: '胸痛程度与急危鉴别',
+          assistantMessage: '记下了部位。再拉动滑块并核对下面伴随信号：',
+          widgets: [
             {
-              id: 'ai_cardio_extra',
-              title: 'AI 动态追问：胸闷发作细节',
-              denyLabel: '以上都没有（明确否认）',
-              deniedSummary: '平卧加重或夜间憋醒',
-              options: [
-                {
-                  id: 'ai_orthopnea',
-                  title: '平躺时胸闷加重，垫高枕头好一些',
-                  desc: '帮助医生判断是否需要排查心功能线索',
-                },
-              ],
+              kind: 'scale_slider',
+              id: 'w_pain',
+              title: '胸痛程度',
+              scaleType: 'pain',
+              min: 0,
+              max: 10,
+              step: 1,
+              unit: '分',
+              defaultValue: 5,
+              ticks: [{ value: 0, label: '0 无痛' }, { value: 10, label: '10 剧痛' }],
+              redFlagAtOrAbove: 9,
+              redFlagLabel: '极剧烈疼痛（≥9/10分）',
             },
             {
-              id: 'cardio_assoc',
-              title: '急危伴随症状排查',
-              denyLabel: '以上都没有（明确否认）',
-              deniedSummary: '大汗淋漓、晕厥及呼吸困难',
+              kind: 'choice_cards',
+              id: 'w_diff',
+              title: '伴随症状排查',
+              multi: true,
+              layout: 'cards',
               options: [
-                {
-                  id: 'sweat',
-                  title: '伴大汗淋漓、恶心或濒死感',
-                  desc: '需立即心电图优先评估',
-                  redFlag: true,
-                  redFlagLabel: '伴大汗淋漓/恶心或濒死感',
-                },
+                { id: 'ai_orthopnea', title: '平躺时胸闷加重', desc: '心功能线索' },
+                { id: 'ai_sweat', title: '伴大汗淋漓、恶心或濒死感', desc: '高危信号', redFlag: true, redFlagLabel: '伴大汗淋漓/恶心或濒死感' },
               ],
+              denyLabel: '以上都没有（明确否认）',
+              deniedSummary: '大汗淋漓与平躺加重',
             },
           ],
           redFlags: [],
         }
       }
+      if (input.turnNumber === 3) {
+        return {
+          mode: 'turn',
+          source: 'llm',
+          action: 'ask',
+          clinicalFocus: '用药安全底线核对',
+          assistantMessage: '最后核对一下过敏史和既往慢病：',
+          widgets: [{ kind: 'safety_confirm', id: 'w_safe', title: '用药安全核对' }],
+          redFlags: [],
+        }
+      }
       return {
-        mode: 'interject',
+        mode: 'turn',
         source: 'llm',
-        explanation: '「压榨感」是指胸口像压着大石头一样的发紧感，已帮您记下昨晚出冷汗。',
-        capturedNote: '昨晚爬楼出冷汗',
+        action: 'complete',
+        clinicalFocus: '诊前摘要已就绪',
+        assistantMessage: '关键信息已整理好，点击下方提交给接诊医生即可。',
+        widgets: [],
         redFlags: [],
       }
     })
@@ -95,51 +150,67 @@ describe('PrevisitContent 可视化 5 步预问诊与复诊极速路径', () => 
       />,
     )
 
-    // 第 1 步：身份切换 + 心内科前置主诉卡片
+    // 精简顶栏不含红圈噪音项，且独立排队卡片清晰展示候诊号、前方人数与预计时长并支持收起/展开
     expect(screen.getByText('心血管内科')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
-    expect(screen.getByText('患者今天最主要的不适？（可多选）')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    fireEvent.click(screen.getByRole('button', { name: /下一步：点选不适部位/ }))
+    const queueCard = screen.getByLabelText('实时候诊排队卡片')
+    expect(queueCard.textContent).toContain('006 号')
+    expect(queueCard.textContent).toContain('2 人')
+    expect(queueCard.textContent).toContain('约 21 分钟')
+    fireEvent.click(screen.getByRole('button', { name: '收起排队卡片' }))
+    expect(screen.getByRole('button', { name: '展开排队卡片' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '展开排队卡片' }))
+    expect(screen.queryByText('零档案回显')).toBeNull()
+    expect(screen.queryByText(/约还需/)).toBeNull()
 
-    // 第 2 步：全身正面包含对称的「右臂 / 右手」与「左臂 / 左手」，并可切到融合版腹部九分法
-    expect(screen.getByRole('button', { name: '右臂 / 右手' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '左臂 / 左手' })).toBeTruthy()
+    // 第 0 轮：选家属代填 + 胸痛，发给 Agent
+    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
+    fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
+    fireEvent.click(screen.getByRole('button', { name: /告诉 AI 医助/ }))
+
+    // 第 1 轮：Agent 下发 body_atlas（含对称左右手与融合腹部九分法）+ timeline_pills
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '右臂 / 右手' })).toBeTruthy()
+    })
     fireEvent.click(screen.getByRole('button', { name: '胸骨后' }))
     fireEvent.click(screen.getByRole('button', { name: '右臂 / 右手' }))
     fireEvent.click(screen.getByRole('button', { name: '上腹部' }))
     fireEvent.click(screen.getByRole('button', { name: /细分腹部九分法/ }))
     fireEvent.click(screen.getByRole('button', { name: '右上腹（肝胆区）' }))
-    fireEvent.click(screen.getByRole('button', { name: /确定部位，下一步/ }))
-
-    // 第 3 步：0-10 滑块、时程与性质
-    fireEvent.change(screen.getByLabelText('不适严重程度评分（0到10分）'), { target: { value: '7' } })
     fireEvent.click(screen.getByRole('button', { name: '2 ~ 3 天' }))
-    fireEvent.click(screen.getByRole('button', { name: /压榨 \/ 发紧/ }))
-    fireEvent.click(screen.getByRole('button', { name: /下一步：关键鉴别追问/ }))
+    fireEvent.click(screen.getByRole('button', { name: /选好了，发给 AI 医助/ }))
 
-    // 第 4 步：AI 动态出题生效 + 插话解释 + 红旗即时熔断提示
+    // 第 2 轮：Agent 下发 scale_slider + choice_cards
     await waitFor(() => {
-      expect(screen.getByText('AI 动态出题')).toBeTruthy()
+      expect(screen.getByLabelText('不适严重程度评分（0到10分）')).toBeTruthy()
     })
+    fireEvent.change(screen.getByLabelText('不适严重程度评分（0到10分）'), { target: { value: '7' } })
     fireEvent.click(screen.getByRole('button', { name: /平躺时胸闷加重/ }))
     fireEvent.click(screen.getByRole('button', { name: /伴大汗淋漓/ }))
     expect(screen.getByRole('alert').textContent).toContain('急危红旗熔断')
 
-    fireEvent.change(screen.getByLabelText('提问医学词汇或补充病情'), {
+    // 中途底部对话栏插话 -> 解答并记入病情，且当前卡片不丢失
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
       target: { value: '什么是压榨感？昨晚出冷汗' },
     })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() => {
       expect(screen.getByText(/胸口像压着大石头/)).toBeTruthy()
     })
+    fireEvent.click(screen.getByRole('button', { name: /选好了，发给 AI 医助/ }))
 
-    fireEvent.click(screen.getByRole('button', { name: /最后一步：安全底线/ }))
-
-    // 第 5 步：安全底线确认与提交
+    // 第 3 轮：Agent 下发 safety_confirm
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '无已知药物过敏' })).toBeTruthy()
+    })
     fireEvent.click(screen.getByRole('button', { name: '无已知药物过敏' }))
     fireEvent.click(screen.getByRole('button', { name: '高血压' }))
     fireEvent.click(screen.getByRole('button', { name: '已按时服降压/降脂药' }))
+    fireEvent.click(screen.getByRole('button', { name: /确认并生成诊前摘要/ }))
+
+    // 第 4 轮：Agent 收尾 complete -> 点击提交
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '确认提交给医生' })).toBeTruthy()
+    })
     fireEvent.click(screen.getByRole('button', { name: '确认提交给医生' }))
 
     await waitFor(() => {
@@ -147,95 +218,47 @@ describe('PrevisitContent 可视化 5 步预问诊与复诊极速路径', () => 
     })
     const payload = onSubmit.mock.calls[0]?.[0]
     expect(payload.respondent).toBe('family')
-    expect(payload.content.kind).toBe('visual-v1')
     expect(payload.content.selectedBodyParts).toEqual(expect.arrayContaining(['chest_center', 'right_arm', 'ruq']))
     expect(payload.content.severityScore).toBe(7)
-    expect(payload.content.dynamicFollowUpAnswers).toEqual([
-      { id: 'ai_orthopnea', label: '平躺时胸闷加重，垫高枕头好一些' },
-    ])
     expect(payload.content.allergyStatus).toBe('none-known')
-    expect(payload.content.chronicStatus).toBe('reported')
     expect(payload.content.selectedChronic).toEqual(['高血压'])
     expect(payload.content.freeNote).toContain('昨晚爬楼出冷汗')
   })
 
-  it('慢病复诊自动进入 20 秒极速单屏并支持空填提前提交', async () => {
+  it('血压偏高患者直接打字起手：Agent 仅下发血压选项卡，全程绝不弹出人体图和疼痛滑块，且未问过敏绝不脑补', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true)
-    render(
-      <PrevisitContent
-        busy={false}
-        error=""
-        onSubmit={onSubmit}
-        view={REVISIT_CARDIO_VIEW}
-      />,
-    )
-
-    expect(screen.getByText('复诊极速')).toBeTruthy()
-    expect(screen.getByText('复诊快速核对')).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: '先提交，进诊室当面说' }))
-    await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalledTimes(1)
-    })
-    expect(onSubmit.mock.calls[0]?.[0].content.submittedEarly).toBe(true)
-    expect(onSubmit.mock.calls[0]?.[0].content.allergyStatus).toBe('unanswered')
-  })
-
-  it('已提交并命中红旗时展示紧急就医警示与完成回执，支持点击修改后重新提交', () => {
-    render(
-      <PrevisitContent
-        busy={false}
-        error=""
-        onSubmit={vi.fn().mockResolvedValue(true)}
-        view={{
-          ...INITIAL_CARDIO_VIEW,
-          status: 'submitted',
-          revision: 1,
-          respondent: 'self',
-          content: {
-            kind: 'visual-v1',
-            selectedComplaints: ['chest_pain'],
-            selectedBodyParts: ['chest_center'],
-            selectedQualities: [],
-            selectedFollowUps: ['sweat'],
-            deniedFollowUpGroups: [],
-            dynamicFollowUpAnswers: [],
-            dynamicDeniedSummaries: [],
-            allergyStatus: 'none-known',
-            selectedAllergies: [],
-            chronicStatus: 'unanswered',
-            selectedChronic: [],
-            revisitNeeds: [],
-            revisitRedFlags: [],
-            freeNote: '持续胸痛 2 小时',
-          },
-          summary: '本人填写 · 心血管内科；主诉线索：胸骨后 / 心前区 胸痛 / 胸口发紧',
-          redFlags: ['伴大汗淋漓/恶心或濒死感'],
-          submittedAt: '2026-08-24T09:00:00.000Z',
-        }}
-      />,
-    )
-
-    expect(screen.getByRole('alert').textContent).toContain('请立即前往分诊台或急诊就医')
-    expect(screen.getByText('已提交给接诊医生', { selector: 'h1' })).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: '修改后重新提交' }))
-    expect((screen.getByLabelText('补充说明（选填）') as HTMLTextAreaElement).value).toBe('持续胸痛 2 小时')
-  })
-
-  it('第 3 步剧痛触发实时红旗、纯术语提问不污染补充说明，且第 5 步未点选过敏史绝不脑补为无过敏', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(true)
-    const onAssist = vi.fn().mockImplementation(async (input: { mode: string }) => {
-      if (input.mode === 'interject') {
+    const onAssist = vi.fn().mockImplementation(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse> => {
+      if (input.mode === 'turn' && input.turnNumber === 1) {
         return {
-          mode: 'interject',
+          mode: 'turn',
           source: 'llm',
-          explanation: '「压榨感」就是胸口像压着石头一样发紧，可继续点选卡片。',
-          capturedNote: '',
+          action: 'ask',
+          clinicalFocus: '血压水平与靶器官预警',
+          assistantMessage: '收到，血压偏高不需要做疼痛部位图。选一下最近最高收缩压：',
+          widgets: [
+            {
+              kind: 'choice_cards',
+              id: 'bp_range',
+              title: '近期最高收缩压大概在？',
+              multi: false,
+              layout: 'capsules',
+              options: [
+                { id: 'bp_140', title: '140～159 mmHg' },
+                { id: 'bp_160', title: '160～179 mmHg' },
+              ],
+            },
+          ],
           redFlags: [],
         }
       }
-      return { mode: 'followups', source: 'rules', groups: [], redFlags: [] }
+      return {
+        mode: 'turn',
+        source: 'llm',
+        action: 'complete',
+        assistantMessage: '明白，已整理血压摘要。',
+        widgets: [],
+        redFlags: [],
+      }
     })
 
     render(
@@ -248,31 +271,259 @@ describe('PrevisitContent 可视化 5 步预问诊与复诊极速路径', () => 
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    fireEvent.click(screen.getByRole('button', { name: /下一步：点选不适部位/ }))
-    fireEvent.click(screen.getByRole('button', { name: /确定部位，下一步/ }))
-
-    // 第 3 步拖至 9 分即刻触发红旗熔断横幅
-    fireEvent.change(screen.getByLabelText('不适严重程度评分（0到10分）'), { target: { value: '9' } })
-    expect(screen.getByRole('alert').textContent).toContain('极剧烈疼痛')
-
-    fireEvent.click(screen.getByRole('button', { name: /下一步：关键鉴别追问/ }))
-
-    // 第 4 步纯名词提问返回空 capturedNote -> 不污染 freeNote
-    fireEvent.change(screen.getByLabelText('提问医学词汇或补充病情'), { target: { value: '什么是压榨感？' } })
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
-    await waitFor(() => {
-      expect(screen.getByText(/胸口像压着石头一样发紧/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '体检发现血压 156/98，不痛不晕' },
     })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
-    fireEvent.click(screen.getByRole('button', { name: /最后一步：安全底线/ }))
-    // 第 5 步不点任何过敏选项直接提交 -> allergyStatus 必须保持 unanswered，绝不脑补 none-known
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '160～179 mmHg' })).toBeTruthy()
+    })
+    expect(screen.queryByRole('tab', { name: '全身正面' })).toBeNull()
+    expect(screen.queryByLabelText('不适严重程度评分（0到10分）')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '160～179 mmHg' }))
+    fireEvent.click(screen.getByRole('button', { name: /选好了，发给 AI 医助/ }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '确认提交给医生' })).toBeTruthy()
+    })
     fireEvent.click(screen.getByRole('button', { name: '确认提交给医生' }))
+
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(1)
     })
     const payload = onSubmit.mock.calls[0]?.[0]
+    expect(payload.content.selectedBodyParts).toEqual([])
+    expect(payload.content.severityScore).toBeUndefined()
     expect(payload.content.allergyStatus).toBe('unanswered')
-    expect(payload.content.freeNote).toBeUndefined()
+    expect(payload.content.agentFindings).toEqual([{ label: '近期最高收缩压', value: '160～179 mmHg' }])
+  })
+
+  it('发烧腹泻患者：Agent 动态下发体温滑块与大便色卡，点选黑便即刻触发红旗预警并写入专项记录', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockResolvedValue({
+      mode: 'turn',
+      source: 'llm',
+      action: 'ask',
+      clinicalFocus: '体温与大便性状色卡',
+      assistantMessage: '请滑动最高体温，并选出大便颜色：',
+      widgets: [
+        {
+          kind: 'scale_slider',
+          id: 'w_temp',
+          title: '最高体温是多少？',
+          scaleType: 'temperature',
+          min: 36,
+          max: 41,
+          step: 0.5,
+          unit: '℃',
+          defaultValue: 38,
+          ticks: [{ value: 36, label: '36℃' }, { value: 40, label: '40℃' }],
+          redFlagAtOrAbove: 40,
+          redFlagLabel: '超高热（≥40℃）',
+        },
+        {
+          kind: 'swatch_select',
+          id: 'w_stool',
+          title: '大便颜色最接近哪种？',
+          multi: false,
+          options: [
+            { id: 'sw_brown', title: '黄褐色稀便', swatch: 'brown' },
+            { id: 'sw_black', title: '柏油样黑便', desc: '警惕出血', swatch: 'black', redFlag: true, redFlagLabel: '柏油样黑便' },
+          ],
+        },
+      ],
+      redFlags: [],
+    } satisfies PrevisitAssistResponse)
+
+    render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onSubmit={onSubmit}
+        view={INITIAL_CARDIO_VIEW}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '拉肚子发烧两天' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /柏油样黑便/ })).toBeTruthy()
+    })
+    fireEvent.change(screen.getByLabelText('最高体温是多少？'), { target: { value: '39' } })
+    fireEvent.click(screen.getByRole('button', { name: /柏油样黑便/ }))
+    expect(screen.getByRole('alert').textContent).toContain('柏油样黑便')
+  })
+
+  it('慢病复诊支持随时提前提交，且已提交回执可点修改后重新提交并保留已记录说明', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const { rerender } = render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onSubmit={onSubmit}
+        view={REVISIT_CARDIO_VIEW}
+      />,
+    )
+
+    expect(screen.getByText('复诊极速')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '先提交，进诊室当面说' }))
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    expect(onSubmit.mock.calls[0]?.[0].content.submittedEarly).toBe(true)
+
+    rerender(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onSubmit={onSubmit}
+        view={{
+          ...INITIAL_CARDIO_VIEW,
+          status: 'submitted',
+          revision: 1,
+          respondent: 'self',
+          content: {
+            kind: 'visual-v1',
+            selectedComplaints: ['chest_pain'],
+            selectedBodyParts: ['chest_center'],
+            selectedQualities: [],
+            selectedFollowUps: [],
+            deniedFollowUpGroups: [],
+            dynamicFollowUpAnswers: [],
+            dynamicDeniedSummaries: [],
+            agentFindings: [],
+            matchedDiseasePacks: [],
+            allergyStatus: 'none-known',
+            selectedAllergies: [],
+            chronicStatus: 'unanswered',
+            selectedChronic: [],
+            revisitNeeds: [],
+            revisitRedFlags: [],
+            freeNote: '持续胸痛 2 小时',
+          },
+          summary: '本人填写 · 心血管内科',
+          redFlags: ['伴大汗淋漓/恶心或濒死感'],
+          submittedAt: '2026-08-24T09:00:00.000Z',
+        }}
+      />,
+    )
+
+    expect(screen.getByRole('alert').textContent).toContain('请立即前往分诊台或急诊就医')
+    fireEvent.click(screen.getByRole('button', { name: '修改后重新提交' }))
+    expect(screen.getByText('持续胸痛 2 小时')).toBeTruthy()
+  })
+
+  it('支持纯自然对话追问（0 个可视化组件不强制弹卡片）以及拍照/PDF 附件上传与移除', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onUploadAttachment = vi.fn().mockResolvedValue(true)
+    const onDeleteAttachment = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockImplementation(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse> => {
+      if (input.mode === 'turn' && input.turnNumber === 1) {
+        return {
+          mode: 'turn',
+          source: 'llm',
+          action: 'ask',
+          assistantMessage: '收到，这种情况平时走路或上楼会加重吗？直接跟我说就行。',
+          widgets: [],
+          redFlags: [],
+        }
+      }
+      return {
+        mode: 'turn',
+        source: 'llm',
+        action: 'complete',
+        assistantMessage: '明白，已整理完毕，点下方提交给医生。',
+        widgets: [],
+        redFlags: [],
+      }
+    })
+
+    const viewWithAttachment: PrevisitIntakeView = {
+      ...INITIAL_CARDIO_VIEW,
+      attachments: [{
+        attachmentId: '01950000-0000-7000-8000-0000000000aa',
+        kind: 'medication-box',
+        label: '药盒 · med.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 42_000,
+        uploadedAt: '2026-08-24T09:01:00+08:00',
+      }],
+    }
+
+    const { rerender } = render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onDeleteAttachment={onDeleteAttachment}
+        onSubmit={onSubmit}
+        onUploadAttachment={onUploadAttachment}
+        view={INITIAL_CARDIO_VIEW}
+      />,
+    )
+
+    // 打开附件上传面板并选择 PDF 报告（不提供患处/皮疹照片上传入口）
+    fireEvent.click(screen.getByRole('button', { name: '拍照或上传附件' }))
+    expect(screen.getByText('外院报告 / 化验单 / PDF')).toBeTruthy()
+    expect(screen.queryByText(/患处|皮疹照片/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /外院报告 \/ 化验单 \/ PDF/ }))
+    const fileInput = screen.getByLabelText('选择要上传的外院报告、化验单或药盒文件') as HTMLInputElement
+    const pdfFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], 'lipid-report.pdf', { type: 'application/pdf' })
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } })
+
+    await waitFor(() => {
+      expect(onUploadAttachment).toHaveBeenCalledTimes(1)
+    })
+    expect(onUploadAttachment.mock.calls[0]?.[0].kind).toBe('lab-report')
+
+    // 回显已上传附件并支持删除
+    rerender(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onDeleteAttachment={onDeleteAttachment}
+        onSubmit={onSubmit}
+        onUploadAttachment={onUploadAttachment}
+        view={viewWithAttachment}
+      />,
+    )
+    expect(screen.getByText('药盒 · med.jpg')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '移除附件 药盒 · med.jpg' }))
+    await waitFor(() => {
+      expect(onDeleteAttachment).toHaveBeenCalledWith('01950000-0000-7000-8000-0000000000aa')
+    })
+
+    // 纯自然对话轮次：AI 返回 action='ask' 且 widgets=[] -> 不跳去提交页，不弹多余结构化卡片，直接底部回复推进下一轮
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '最近偶发胸闷' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/平时走路或上楼会加重吗/)).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: '确认提交给医生' })).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '快走两百米就会发紧' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '确认提交给医生' })).toBeTruthy()
+    })
+    expect(onAssist).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: 'turn',
+      turnNumber: 2,
+      latestUserMessage: '快走两百米就会发紧',
+    }))
+    expect(onAssist.mock.calls.at(-1)?.[0]?.isInterjection).toBeUndefined()
   })
 })

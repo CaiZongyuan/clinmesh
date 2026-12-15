@@ -1,6 +1,8 @@
 import {
+  PREVISIT_MAX_ATTACHMENT_BYTES,
   previsitAssistInputSchema,
   previsitIntakeSubmitInputSchema,
+  previsitUploadableAttachmentKindSchema,
 } from '@clinmesh/contracts/patient-channel'
 import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
@@ -12,8 +14,13 @@ import {
   type PatientChannelPort,
   type PatientChannelSession,
 } from '../../identity/ports.ts'
-import { PrevisitConflictError, containsForbiddenScopeOverride } from '../domain/previsit.ts'
+import {
+  PrevisitAttachmentError,
+  PrevisitConflictError,
+  containsForbiddenScopeOverride,
+} from '../domain/previsit.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
+import { extensionForPrevisitAttachmentMime } from '../infra/previsit-attachment-store.ts'
 import type { OutpatientPrevisitChannelPort } from '../ports.ts'
 
 function assertNoScopeOverride(value: unknown): void {
@@ -27,6 +34,9 @@ function previsitHttpErrorResponse(context: Context, error: unknown) {
     return invalidInputResponse(context, undefined, error)
   }
   if (error instanceof IdentityError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof PrevisitAttachmentError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof PrevisitConflictError || error instanceof WorkflowError) {
@@ -101,6 +111,79 @@ export function createPrevisitRouter(deps: {
       previsit.assist(session, input)
     ))
   ))
+
+  router.post('/api/patient-channel/previsit/attachments', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
+      assertNoScopeOverride(context.req.query())
+      const session = authenticatePrevisitSession(context, channel, 'write')
+      const body = await context.req.parseBody()
+      assertNoScopeOverride(body)
+      const fileField = body.file
+      if (!(fileField instanceof File)) {
+        return invalidInputResponse(context, '请选择要上传的图片或 PDF 文件')
+      }
+      if (fileField.size === 0) {
+        return invalidInputResponse(context, '上传文件不能为空')
+      }
+      if (fileField.size > PREVISIT_MAX_ATTACHMENT_BYTES) {
+        return context.json(apiErrorBody(context, 'PAYLOAD_TOO_LARGE', '单个附件不能超过 5 MB，请压缩后重试'), 413)
+      }
+      const rawKind = typeof body.kind === 'string' && body.kind.trim().length > 0 ? body.kind.trim() : 'other'
+      const kindParsed = previsitUploadableAttachmentKindSchema.safeParse(rawKind)
+      if (!kindParsed.success) {
+        return invalidInputResponse(context, '仅支持上传外院报告、化验单或药盒/处方资料', kindParsed.error)
+      }
+      const rawLabel = typeof body.label === 'string' && body.label.trim().length > 0
+        ? body.label.trim()
+        : fileField.name
+      const bytes = new Uint8Array(await fileField.arrayBuffer())
+      return context.json(previsit.uploadAttachment(session, {
+        kind: kindParsed.data,
+        label: rawLabel,
+        bytes,
+      }))
+    } catch (error) {
+      return previsitHttpErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/patient-channel/previsit/attachments/:attachmentId', (context) => {
+    context.header('Cache-Control', 'private, no-store')
+    try {
+      assertNoScopeOverride(context.req.query())
+      const session = authenticatePrevisitSession(context, channel)
+      const attachmentId = z.uuid().parse(context.req.param('attachmentId'))
+      const binary = previsit.readAttachment(session, attachmentId)
+      const ext = extensionForPrevisitAttachmentMime(binary.mimeType)
+      return new Response(new Uint8Array(binary.bytes), {
+        status: 200,
+        headers: {
+          'Cache-Control': 'private, no-store',
+          'Content-Disposition': `inline; filename="previsit-${attachmentId}.${ext}"`,
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Content-Type': binary.mimeType,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    } catch (error) {
+      return previsitHttpErrorResponse(context, error)
+    }
+  })
+
+  router.delete('/api/patient-channel/previsit/attachments/:attachmentId', (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
+      assertNoScopeOverride(context.req.query())
+      const session = authenticatePrevisitSession(context, channel, 'write')
+      const attachmentId = z.uuid().parse(context.req.param('attachmentId'))
+      return context.json(previsit.deleteAttachment(session, attachmentId))
+    } catch (error) {
+      return previsitHttpErrorResponse(context, error)
+    }
+  })
 
   return router
 }

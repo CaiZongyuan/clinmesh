@@ -38,6 +38,7 @@ import {
 } from '../../../kernel/index.ts'
 import { ClinicalQualityError } from '../../cds/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import { extensionForPrevisitAttachmentMime } from '../infra/previsit-attachment-store.ts'
 import { WorkflowError, type OutpatientPort } from '../ports.ts'
 
 export interface OutpatientRouterDeps {
@@ -460,6 +461,33 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
         await actor(context),
         context.req.param('caseId'),
       ))
+    } catch (error) {
+      return outpatientErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/doctor/cases/:caseId/previsit/attachments/:attachmentId', async (context) => {
+    try {
+      const attachmentId = z.uuid().parse(context.req.param('attachmentId'))
+      if (outpatient.previsitAttachment === undefined) {
+        return context.json(apiErrorBody(context, 'NOT_FOUND', '未找到对应预问诊附件'), 404)
+      }
+      const binary = outpatient.previsitAttachment(
+        await actor(context),
+        context.req.param('caseId'),
+        attachmentId,
+      )
+      const ext = extensionForPrevisitAttachmentMime(binary.mimeType)
+      return new Response(new Uint8Array(binary.bytes), {
+        status: 200,
+        headers: {
+          'Cache-Control': 'private, no-store',
+          'Content-Disposition': `inline; filename="previsit-${attachmentId}.${ext}"`,
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Content-Type': binary.mimeType,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
     } catch (error) {
       return outpatientErrorResponse(context, error)
     }

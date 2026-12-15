@@ -8,6 +8,7 @@ import {
   previsitIntakeViewSchema,
   type PrevisitAssistInput,
   type PrevisitAssistResponse,
+  type PrevisitAttachmentKind,
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
 } from '@clinmesh/contracts/patient-channel'
@@ -266,7 +267,7 @@ export function PrevisitApp() {
     assistRequestRef.current?.abort()
     const controller = new AbortController()
     assistRequestRef.current = controller
-    const timeout = setTimeout(() => controller.abort(), 5_000)
+    const timeout = setTimeout(() => controller.abort(), 10_000)
     try {
       const validated = previsitAssistInputSchema.parse(input)
       const response = await fetch('/api/patient-channel/previsit/assist', {
@@ -298,6 +299,158 @@ export function PrevisitApp() {
       }
     }
   }, [updateView])
+
+  const refreshQueueOnly = useCallback(async () => {
+    const page = pageRef.current
+    if (!page || document.hidden || viewRef.current === undefined) return
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 5_000)
+    try {
+      const response = await fetch('/api/patient-channel/previsit', {
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'X-Patient-Page': page },
+      })
+      if (!mountedRef.current) return
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return
+      }
+      if (!response.ok) return
+      const latest = previsitIntakeViewSchema.parse(await response.json())
+      if (!mountedRef.current) return
+      if (viewRef.current !== undefined) {
+        updateView({
+          ...viewRef.current,
+          ...(latest.queue === undefined ? {} : { queue: latest.queue }),
+        })
+      }
+    } catch {
+      // Silent background queue refresh failure should never interrupt the patient.
+    } finally {
+      clearTimeout(timeout)
+    }
+  }, [updateView])
+
+  const uploadAttachment = useCallback(async (input: {
+    readonly file: File
+    readonly kind: PrevisitAttachmentKind
+    readonly label?: string
+  }): Promise<boolean> => {
+    const page = pageRef.current
+    if (!page || document.hidden) return false
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15_000)
+    setContentError('')
+    try {
+      const form = new FormData()
+      form.append('file', input.file)
+      form.append('kind', input.kind)
+      if (input.label && input.label.trim().length > 0) {
+        form.append('label', input.label.trim())
+      }
+      const response = await fetch('/api/patient-channel/previsit/attachments', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'X-Patient-Page': page },
+        body: form,
+      })
+      if (!mountedRef.current) return false
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return false
+      }
+      if (response.status === 413) {
+        setContentError('单个附件不能超过 5 MB，请压缩后重试。')
+        return false
+      }
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => null) as { error?: { message?: string } } | null
+        setContentError(errBody?.error?.message ?? '附件上传失败，请稍后重试。')
+        return false
+      }
+      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      if (!mountedRef.current) return false
+      updateView(nextView)
+      setContentError('')
+      return true
+    } catch {
+      if (!mountedRef.current) return false
+      setContentError('附件上传未成功，请检查网络后重试。')
+      return false
+    } finally {
+      clearTimeout(timeout)
+    }
+  }, [updateView])
+
+  const deleteAttachment = useCallback(async (attachmentId: string): Promise<boolean> => {
+    const page = pageRef.current
+    if (!page || document.hidden) return false
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 8_000)
+    setContentError('')
+    try {
+      const response = await fetch(`/api/patient-channel/previsit/attachments/${encodeURIComponent(attachmentId)}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'X-Patient-Page': page },
+      })
+      if (!mountedRef.current) return false
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return false
+      }
+      if (!response.ok) {
+        setContentError('未能删除附件，请重试。')
+        return false
+      }
+      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      if (!mountedRef.current) return false
+      updateView(nextView)
+      return true
+    } catch {
+      if (!mountedRef.current) return false
+      setContentError('删除附件未成功，请检查网络后重试。')
+      return false
+    } finally {
+      clearTimeout(timeout)
+    }
+  }, [updateView])
+
+  const loadAttachmentPreview = useCallback(async (attachmentId: string): Promise<string | undefined> => {
+    const page = pageRef.current
+    if (!page || document.hidden) return undefined
+    try {
+      const response = await fetch(`/api/patient-channel/previsit/attachments/${encodeURIComponent(attachmentId)}`, {
+        cache: 'no-store',
+        headers: { 'X-Patient-Page': page },
+      })
+      if (!response.ok) return undefined
+      const blob = await response.blob()
+      return URL.createObjectURL(blob)
+    } catch {
+      return undefined
+    }
+  }, [])
+
+  useEffect(() => {
+    if (view === undefined || privacyHidden) return
+    const interval = setInterval(() => {
+      void refreshQueueOnly()
+    }, 30_000)
+    return () => clearInterval(interval)
+  }, [view === undefined, privacyHidden, refreshQueueOnly])
 
   useEffect(() => {
     mountedRef.current = true
@@ -367,6 +520,10 @@ export function PrevisitApp() {
             error={contentError}
             onSubmit={submitPrevisit}
             onAssist={assistPrevisit}
+            onRefreshQueue={refreshQueueOnly}
+            onUploadAttachment={uploadAttachment}
+            onDeleteAttachment={deleteAttachment}
+            onLoadAttachmentPreview={loadAttachmentPreview}
           />
         ) : (
           <section className="cm-shell-card cm-loading-card" aria-label="诊前预问诊">

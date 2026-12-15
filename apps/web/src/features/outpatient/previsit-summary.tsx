@@ -1,5 +1,6 @@
 import {
   previsitVisualContentSchema,
+  type PrevisitAttachmentKind,
   type PrevisitFollowUpItem,
   type PrevisitImportableDocumentField,
 } from '@clinmesh/contracts/patient-channel'
@@ -24,14 +25,18 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ChevronDownIcon,
   ClipboardListIcon,
+  ExternalLinkIcon,
+  EyeIcon,
   FilePlus2Icon,
+  FileTextIcon,
   HelpCircleIcon,
+  ImageIcon,
   MessageSquareQuoteIcon,
   PaperclipIcon,
   ShieldAlertIcon,
   Undo2Icon,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { getDoctorCasePrevisit } from '../../shell/api-client.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -68,6 +73,22 @@ function followUpReasonLabel(reason: PrevisitFollowUpItem['reason'], locale: Wor
     case 'uncertain': return locale === 'zh-CN' ? '患者不清楚' : 'Uncertain'
     case 'not-asked': return locale === 'zh-CN' ? '尚未询问' : 'Not yet asked'
   }
+}
+
+function attachmentKindLabel(kind: PrevisitAttachmentKind, locale: WorkspaceLocale): string {
+  switch (kind) {
+    case 'lab-report': return locale === 'zh-CN' ? '外院报告' : 'Lab report'
+    case 'medication-box': return locale === 'zh-CN' ? '药盒照片' : 'Medication'
+    case 'symptom-photo': return locale === 'zh-CN' ? '患处照片' : 'Symptom'
+    case 'other': return locale === 'zh-CN' ? '补充资料' : 'Record'
+  }
+}
+
+function formatAttachmentBytes(sizeBytes: number | undefined): string {
+  if (sizeBytes === undefined || sizeBytes <= 0) return ''
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  if (sizeBytes < 1024 * 1024) return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function renderContentFields(content: PrevisitSummarySession['content'], locale: WorkspaceLocale): ReactNode {
@@ -149,6 +170,27 @@ function renderContentFields(content: PrevisitSummarySession['content'], locale:
       if (courseParts.length > 0) {
         cells.push({ key: 'course', label: text('程度、时程与性质', 'Severity, duration & quality'), value: courseParts.join(' · ') })
       }
+      if (v.agentFindings.length > 0) {
+        cells.push({
+          key: 'agentFindings',
+          label: text('AI 专项核对记录', 'AI-guided intake findings'),
+          value: v.agentFindings.map(item => `${item.label}：${item.value}`).join('；'),
+        })
+      }
+      if (v.matchedDiseasePacks.length > 0) {
+        const sourceTag = (src: 'prior-history' | 'chief-complaint' | 'department') => (
+          src === 'prior-history'
+            ? text('既往史协同', 'Prior history')
+            : src === 'chief-complaint'
+              ? text('主诉触发', 'Chief complaint')
+              : text('科室默认', 'Department')
+        )
+        cells.push({
+          key: 'matchedDiseasePacks',
+          label: text('已协同专病包', 'Coordinated disease packs'),
+          value: v.matchedDiseasePacks.map(p => `${p.titleZh}（${sourceTag(p.matchSource)}）`).join('、'),
+        })
+      }
       if (followUps.length > 0) {
         cells.push({ key: 'followUps', label: text('鉴别追问肯定项', 'Affirmative follow-ups'), value: followUps.join('、') })
       }
@@ -215,6 +257,7 @@ export function PrevisitSummary({
 }): React.JSX.Element | null {
   const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
   const fieldLabels = locale === 'zh-CN' ? PREVISIT_FIELD_LABELS_ZH : PREVISIT_FIELD_LABELS_EN
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null)
   const previsitQuery = useQuery({
     queryFn: ({ signal }) => getDoctorCasePrevisit(caseId, signal),
     queryKey: ['doctor-previsit', ...scope, caseId],
@@ -381,13 +424,70 @@ export function PrevisitSummary({
                 <div className="rounded-md border bg-muted/20 p-2.5 text-sm">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <PaperclipIcon aria-hidden="true" className="size-3.5" />
-                    <span>{text('患者上传外院资料', 'Patient uploaded records')}</span>
+                    <span>
+                      {text(
+                        `患者上传外院资料（${latest.attachments.length} 份）`,
+                        `Patient uploaded records (${latest.attachments.length})`,
+                      )}
+                    </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {latest.attachments.map(item => (
-                      <Badge key={item.attachmentId} variant="outline">{item.label}</Badge>
-                    ))}
-                  </div>
+                  <ul className="mt-2 flex flex-col gap-2">
+                    {latest.attachments.map((item) => {
+                      const attachmentUrl = `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/previsit/attachments/${encodeURIComponent(item.attachmentId)}`
+                      const isImage = item.mimeType !== undefined && item.mimeType.startsWith('image/')
+                      const isExpanded = previewAttachmentId === item.attachmentId
+                      const sizeLabel = formatAttachmentBytes(item.sizeBytes)
+                      return (
+                        <li key={item.attachmentId} className="rounded-md border bg-background p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {isImage
+                                ? <ImageIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                                : <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                              <Badge className="h-4.5 px-1.5 py-0 text-[10px]" variant="secondary">
+                                {attachmentKindLabel(item.kind, locale)}
+                              </Badge>
+                              <span className="truncate text-xs font-medium text-foreground">{item.label}</span>
+                              {sizeLabel !== '' ? (
+                                <span className="text-[11px] text-muted-foreground tabular-nums">{sizeLabel}</span>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {isImage ? (
+                                <Button
+                                  onClick={() => setPreviewAttachmentId(prev => (prev === item.attachmentId ? null : item.attachmentId))}
+                                  size="sm"
+                                  type="button"
+                                  variant="outline"
+                                >
+                                  <EyeIcon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+                                  {isExpanded ? text('收起', 'Hide') : text('预览', 'Preview')}
+                                </Button>
+                              ) : null}
+                              <a
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                                href={attachmentUrl}
+                                rel="noopener noreferrer"
+                                target="_blank"
+                              >
+                                <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                                <span>{text('新窗口打开', 'Open')}</span>
+                              </a>
+                            </div>
+                          </div>
+                          {isImage && isExpanded ? (
+                            <div className="mt-2 overflow-hidden rounded-md border bg-muted/30 p-2">
+                              <img
+                                alt={item.label}
+                                className="max-h-72 max-w-full rounded object-contain"
+                                src={attachmentUrl}
+                              />
+                            </div>
+                          ) : null}
+                        </li>
+                      )
+                    })}
+                  </ul>
                 </div>
               ) : null}
 
