@@ -1117,6 +1117,8 @@ describe('Consultation free dialogue HTTP contract', () => {
     })
     expect(next.status).toBe(200)
     expect(dialogueInputs.at(-1)?.userPayload).toMatchObject({ specimenExperiences: [{ type: 'Synthetic blood specimen', collectedAt: expect.any(String) }] })
+    expect(dialogueInputs.at(-1)?.userPayload).toMatchObject({ heldReports: [] })
+    expect(JSON.stringify(dialogueInputs.at(-1)?.userPayload)).not.toContain(report!.diagnosticReportId)
     expect(JSON.stringify(dialogueInputs.at(-1)?.userPayload)).not.toMatch(/index-condition|privateEpisodeEvidence|2 型糖尿病/)
 
   })

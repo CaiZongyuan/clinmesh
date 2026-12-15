@@ -657,33 +657,17 @@ export class ConsultationDialogueService {
     persona: PatientPersonaContent,
   ) {
     const detail = this.#workflow.doctorCaseDetail(context, caseId)
-    const turns = (detail.consultation?.turns ?? []).slice(-dialogueContextTurnLimit)
+    // 报告卡是医护工作台自动插入的事件。患者只听到实际说出口的内容。
+    const turns = (detail.consultation?.turns ?? []).filter(turn => turn.kind === 'text').slice(-dialogueContextTurnLimit)
     const payload = {
       allergies: detail.allergies,
-      dialogue: turns.map(turn => ({
-        speaker: turn.speaker,
-        text: turn.messageText,
-        ...(turn.kind === 'report-card' ? { reportCard: turn.reportReference } : {}),
-      })),
+      dialogue: turns.map(turn => ({ speaker: turn.speaker, text: turn.messageText })),
       // 放射检查只告知“做过哪项检查、何时做的”；所见、印象和报告正文不进入患者模型。
       examinationExperiences: (detail.imagingRequests?.requests ?? []).flatMap(request => (
         request.report === undefined ? [] : [{ examinedAt: request.report.examinedAt, name: request.service.name }]
       )),
-      heldReports: (detail.laboratoryRequests?.requests ?? [])
-        .filter(request => request.status === 'reported' || request.status === 'acknowledged')
-        .map(request => ({
-          conclusion: request.report?.conclusion,
-          name: request.laboratoryService?.nameZh
-            ?? request.referenceConcept?.display
-            ?? request.catalogItemId,
-          values: request.report?.results.map(result => ({
-            display: result.display,
-            interpretation: result.interpretation,
-            referenceRange: result.referenceRange,
-            ...('unit' in result ? { unit: result.unit } : {}),
-            value: typeof result.value === 'object' ? result.value.display : result.value,
-          })) ?? [],
-        })),
+      // 签发和医生已阅都不能证明患者已知晓。已告知的内容通过对话进入上下文。
+      heldReports: [],
       identity: {
         ...(detail.patient.address === undefined ? {} : { address: detail.patient.address }),
         birthDate: detail.patient.birthDate,

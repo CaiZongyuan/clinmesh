@@ -12,6 +12,8 @@ Status: implemented
 
 [诊中整理](../../../../apps/web/src/features/outpatient/consultation-record.tsx)只处理医生问题后的完整患者回答，保留来源和原答。医生可暂停、撤销和核对。医生编辑的病史不允许自动改写。诊断、检验和功能检查仍须由医生将建议加入草稿再核对签署，临床责任和报告复核见[同次门诊决策](2026-12-14-same-visit-review.md)。
 
+[患者代理](../../../../apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts)只从文本轮次读取对话。检验卡由系统自动插入，即使标注患者一侧也无法证明本人已读。向模型提供整份报告会让患者在医生告知前复述数值，还会把报告修订误当成患者更正。保留采血经历，已告知结果沿用实际对话。
+
 ## Alternatives considered
 
 逐项问卷容易重复追问。自由生成整份病历难以区分已问、未问和否认，也可能覆盖医生修订。复用职工助手会话会扩大患者通道权限。单独保存第二份长期模型对话会引入回放与撤回的一致性问题。
