@@ -25,9 +25,15 @@ describe('PackRowDismissForm', () => {
     return { onSubmit, submit: screen.getByRole('button', { name: '确认不采纳' }) as HTMLButtonElement }
   }
 
-  it('requires a reason and a note of at least 4 characters', () => {
+  it('prefills a default reason and note so clinicians can confirm directly, while still rejecting notes shorter than 4 characters', () => {
     const { onSubmit, submit } = setup()
-    expect(submit.disabled).toBe(true)
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(submit)
+    expect(onSubmit).toHaveBeenCalledWith({
+      note: '结合当前临床评估，暂不需执行该项',
+      reasonCode: 'clinical-judgement',
+    })
+    onSubmit.mockClear()
     fireEvent.change(screen.getByLabelText(/医学说明/), { target: { value: '太短' } })
     expect(submit.disabled).toBe(true)
     expect(onSubmit).not.toHaveBeenCalled()

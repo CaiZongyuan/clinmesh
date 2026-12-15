@@ -13,34 +13,50 @@ const reviewed = (id: string) => ({ id, outpatientBilling: null, version: 2 })
 const ruleOut = (id: string, status: string, extra: object = {}) => ({ id, itemCodes: ['11-1'], labelZh: `项目${id}`, purposeZh: '排查心梗', status, ...extra })
 
 describe('packSuggestionRows', () => {
-  it('排雷项按状态分为可勾选、不可勾选与已开/结果，可勾选行带目录项和检查目的', () => {
-    const rows = packSuggestionRows('laboratory', parse([card({ ruleOutItems: [
+  it('排雷项按目录类别分流到检验页与功能检查页，并按状态分为可勾选、不可勾选与已开/结果', () => {
+    const cards = parse([card({ ruleOutItems: [
       ruleOut('a', 'not-ordered', { allowedIndicationCodes: ['routine-screening', 'clinical-evaluation'], catalogItemId: 'lab-a', catalogItemKind: 'laboratory', reviewedService: reviewed('lab-a') }),
-      ruleOut('b', 'not-ordered', { catalogItemId: 'exam-b', catalogItemKind: 'examination' }),
+      ruleOut('b', 'not-ordered', { catalogItemId: 'exam-b', catalogItemKind: 'examination', reviewedService: reviewed('exam-b') }),
       ruleOut('c', 'not-ordered', { catalogUnavailableReasonZh: '目录中没有对应项目' }),
       ruleOut('d', 'ordered', { catalogItemId: 'lab-d', catalogItemKind: 'laboratory' }),
       ruleOut('e', 'resulted', { resultText: '窦性心律', catalogItemKind: 'examination' }),
-    ] })]))
-    expect(rows.map(row => [row.label, row.state])).toEqual([['项目a', 'pending'], ['项目b', 'pending'], ['项目c', 'pending'], ['项目d', 'ordered'], ['项目e', 'resulted']])
-    expect(rows[0]).toMatchObject({ purposeZh: '排查心梗', tipOnly: false, value: { kind: 'laboratory', catalogItemId: 'lab-a', indicationCode: 'clinical-evaluation', reviewedService: reviewed('lab-a'), source: 'manual' } })
-    expect(rows[0]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'a' })
-    expect(rows[1]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'b' })
-    expect(rows[3]!.dismiss).toBeUndefined()
-    expect(rows[1]).toMatchObject({ blockedReasonZh: '功能检查项目，请在“功能检查”页开具' })
-    expect(rows[1]!.value).toBeUndefined()
-    expect(rows[2]).toMatchObject({ blockedReasonZh: '目录中没有对应项目' })
-    expect(rows[3]!.settledText).toBe('已开')
-    expect(rows[4]!.settledText).toBe('窦性心律')
+    ] })])
+    const labRows = packSuggestionRows('laboratory', cards)
+    expect(labRows.map(row => [row.label, row.state])).toEqual([['项目a', 'pending'], ['项目c', 'pending'], ['项目d', 'ordered']])
+    expect(labRows[0]).toMatchObject({ purposeZh: '排查心梗', tipOnly: false, value: { kind: 'laboratory', catalogItemId: 'lab-a', indicationCode: 'clinical-evaluation', reviewedService: reviewed('lab-a'), source: 'manual' } })
+    expect(labRows[0]!.dismiss).toEqual({ cardId: 'c1', packId: 'p-1', ruleOutItemId: 'a' })
+    expect(labRows[1]).toMatchObject({ blockedReasonZh: '目录中没有对应项目' })
+    expect(labRows[1]!.value).toBeUndefined()
+    expect(labRows[2]!.dismiss).toBeUndefined()
+    expect(labRows[2]!.settledText).toBe('已开')
+
+    const examRows = packSuggestionRows('examination', cards)
+    expect(examRows.map(row => [row.label, row.state])).toEqual([['项目b', 'pending'], ['项目e', 'resulted']])
+    expect(examRows[0]).toMatchObject({
+      dismiss: { cardId: 'c1', packId: 'p-1', ruleOutItemId: 'b' },
+      examinationOrder: { indication: '排查心梗', reviewedService: reviewed('exam-b'), serviceId: 'exam-b' },
+      kind: 'examination',
+      purposeZh: '排查心梗',
+      tipOnly: false,
+    })
+    expect(examRows[0]!.blockedReasonZh).toBeUndefined()
+    expect(examRows[1]!.settledText).toBe('窦性心律')
   })
 
   it('排雷项没有可开立引用时不可勾选；允许的适应症不含默认值时取第一个', () => {
-    const rows = packSuggestionRows('laboratory', parse([card({ ruleOutItems: [
+    const cards = parse([card({ ruleOutItems: [
       ruleOut('a', 'not-ordered', { catalogItemId: 'lab-a', catalogItemKind: 'laboratory' }),
       ruleOut('b', 'not-ordered', { allowedIndicationCodes: ['routine-screening'], catalogItemId: 'lab-b', catalogItemKind: 'laboratory', reviewedService: reviewed('lab-b') }),
-    ] })]))
+      ruleOut('c', 'not-ordered', { catalogItemId: 'exam-c', catalogItemKind: 'examination' }),
+    ] })])
+    const rows = packSuggestionRows('laboratory', cards)
     expect(rows[0]).toMatchObject({ blockedReasonZh: '医院目录中没有可开立的对应项目' })
     expect(rows[0]!.value).toBeUndefined()
     expect(rows[1]!.value).toMatchObject({ indicationCode: 'routine-screening' })
+
+    const examRows = packSuggestionRows('examination', cards)
+    expect(examRows[0]).toMatchObject({ blockedReasonZh: '医院目录中没有可开立的对应项目' })
+    expect(examRows[0]!.examinationOrder).toBeUndefined()
   })
 
   it('已逐项不采纳的排雷项不再出待开行，留痕为已不采纳及理由', () => {

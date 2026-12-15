@@ -893,7 +893,7 @@ function formatRuleOutLatestResult(
   evalOptions: TriggerEvaluationOptions,
   factsById: ReadonlyMap<string, ClinicalFact>,
   requiredCount: number | undefined,
-): ClinicalPromptRuleOutLatestResult | undefined {
+): { facts: ClinicalFact[]; latestResult: ClinicalPromptRuleOutLatestResult } | undefined {
   if (probeNode === undefined) return undefined
   const partialRes = evaluatePackTrigger(probeNode, resultedLedger, evalOptions)
   const partialFacts = partialRes.matchedFactIds
@@ -920,13 +920,16 @@ function formatRuleOutLatestResult(
     ? candidateObservedAt
     : null
   return {
-    abnormal,
-    count,
-    factId: latestFact.factId,
-    observedAt,
-    ...(requiredCount === undefined ? {} : { requiredCount }),
-    summaryZh,
-    valueText,
+    facts: partialFacts,
+    latestResult: {
+      abnormal,
+      count,
+      factId: latestFact.factId,
+      observedAt,
+      ...(requiredCount === undefined ? {} : { requiredCount }),
+      summaryZh,
+      valueText,
+    },
   }
 }
 
@@ -968,15 +971,40 @@ function evaluateRuleOutItems(
     const matchedFacts = res.matched
       ? res.matchedFactIds.map(id => factsById.get(id)).filter((fact): fact is ClinicalFact => fact !== undefined)
       : []
-    const resultText = matchedFacts.slice(-3).map(fact => `${fact.itemCode.display}：${fact.value.rawText}`).join('；')
     const requiredCount = spec.minCount ?? (spec.node.kind === 'fact' ? spec.node.minCount : undefined)
-    const latestResult = formatRuleOutLatestResult(
+    const partialProbe = formatRuleOutLatestResult(
       buildPartialResultProbeNode(spec.node, spec.itemCodes),
       resultedLedger,
       evalOptions,
       factsById,
       requiredCount,
     )
+    const latestResult = partialProbe?.latestResult
+    // When a rule-out item expects a normal result (abnormal: false) but the completed test returned
+    // an abnormal finding — or all required repeats already returned — it must still be marked resulted
+    // instead of reverting to not-ordered once the ServiceRequest finishes.
+    const completedWithNonNormalResult = !res.matched && latestResult !== undefined && (
+      latestResult.abnormal === true
+      || latestResult.count >= (requiredCount ?? 1)
+    )
+    const isResulted = res.matched || completedWithNonNormalResult
+    const settledFacts = res.matched
+      ? matchedFacts
+      : completedWithNonNormalResult ? (partialProbe?.facts ?? []) : []
+    const resultText = res.matched
+      ? settledFacts.slice(-3).map(fact => `${fact.itemCode.display}：${fact.value.rawText}`).join('；')
+      : completedWithNonNormalResult
+        ? (
+            settledFacts
+              .slice(-3)
+              .map((fact) => {
+                const text = fact.value.rawText.trim() || fact.itemCode.display
+                const abnormalSuffix = fact.abnormal === true && !text.includes('异常') ? '（异常）' : ''
+                return `${fact.itemCode.display}：${text}${abnormalSuffix}`
+              })
+              .join('；') || latestResult.summaryZh
+          )
+        : ''
     const noteParts: string[] = []
     if (spec.noteZh !== undefined && spec.noteZh.trim().length > 0) {
       noteParts.push(spec.noteZh.trim())
@@ -1008,7 +1036,9 @@ function evaluateRuleOutItems(
     const itemTargetCodes = collectApprovedExactTargets(spec.itemCodes, evalOptions.vocabulary, asOfDate)
     const isOrdered = [...itemTargetCodes].some(code => orderedCodes.has(code))
     return {
-      basedOnFactVersions: res.matched ? toFactVersionRefs(res.matchedFactIds, factsById).slice(0, 16) : [],
+      basedOnFactVersions: isResulted
+        ? toFactVersionRefs(settledFacts.map(fact => fact.factId), factsById).slice(0, 16)
+        : [],
       ...catalogFields,
       id: spec.id,
       itemCodes: [...spec.itemCodes],
@@ -1017,7 +1047,7 @@ function evaluateRuleOutItems(
       ...(noteZh === undefined ? {} : { noteZh }),
       purposeZh: spec.purposeZh,
       ...(resultText === '' ? {} : { resultText }),
-      status: res.matched
+      status: isResulted
         ? 'resulted'
         : isOrdered ? 'ordered' : 'not-ordered',
     }

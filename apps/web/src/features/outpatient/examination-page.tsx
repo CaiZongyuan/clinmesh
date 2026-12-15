@@ -27,6 +27,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import {
   Dialog,
   DialogClose,
@@ -42,8 +43,8 @@ import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Spinner } from '@clinmesh/ui/components/spinner'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { PlusIcon, Trash2 } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDownIcon, PlusIcon, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   deleteExaminationRequestDraft,
@@ -60,7 +61,16 @@ import {
   missingInvestigationPrice,
   reviewedInvestigationService,
 } from '../billing-drg/index.ts'
-import { ClinicalQualityBanner, extractClinicalQualityError, PendingIndicationLine } from '../cds/index.ts'
+import {
+  ClinicalQualityBanner,
+  extractClinicalQualityError,
+  invalidateDiseasePackQueries,
+  PackDismissedLine,
+  PackDismissForm,
+  PackSourceTag,
+  PendingIndicationLine,
+  useDismissClinicalPrompt,
+} from '../cds/index.ts'
 import {
   ExaminationReportText,
   goldenCaseUnprepopulatedErrorMessage,
@@ -73,6 +83,7 @@ import { OrderSetSelectorBar } from '../pharmacy/index.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, DoctorDraftItem, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import {
+  OUTPATIENT_INVESTIGATION_DRAFT_LIMIT,
   applyOrderSetLabDrafts,
   useInvestigationPreferences,
   useManualExaminationDrafts,
@@ -81,6 +92,9 @@ import {
   type ManualExaminationDraftRow,
 } from './investigation-draft-storage.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
+import { PackExternalVerify, PackPendingRow, PackSettledRows } from './pack-panel-parts.tsx'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
+import { packDismissLabel, type PackSuggestionRow } from './pack-suggestion-model.ts'
 import {
   OutpatientOrderGateGuidance,
   resolveOutpatientOrderPrerequisiteGate,
@@ -147,8 +161,8 @@ function ExaminationComposerDialog({
           <DialogTitle>{zh ? '选择功能检查' : 'Select functional examination'}</DialogTitle>
           <DialogDescription>
             {zh
-              ? '连续选择功能检查并分别填写指征，加入后可继续添加；在待开清单集中开立，最多 8 项。'
-              : 'Add functional examinations with their own indications, then issue them together from the pending list. Keep up to eight.'}
+              ? '连续选择功能检查并分别填写指征，加入后可继续添加；在待开清单集中开立。'
+              : 'Add functional examinations with their own indications, then issue them together from the pending list.'}
           </DialogDescription>
         </DialogHeader>
         <OrderComposerLayout
@@ -272,6 +286,7 @@ export function ExaminationPage({
   elementId,
   actionContext,
   orderGate,
+  recommendationRevision,
   recommendationScope,
   selectedRequestId,
   onSelectRequest,
@@ -283,6 +298,7 @@ export function ExaminationPage({
   elementId: string
   actionContext: OutpatientInvestigationActionContext | undefined
   orderGate?: OutpatientOrderPrerequisiteGate | undefined
+  recommendationRevision?: string | undefined
   recommendationScope?: string | undefined
   selectedRequestId?: string | undefined
   onSelectRequest: (id: string) => void
@@ -292,11 +308,20 @@ export function ExaminationPage({
   const state = detail.examinationRequests
   const draftVersion = state?.draftVersion ?? 0
   const messages = getWorkspaceMessages(locale)
+  const queryClient = useQueryClient()
   const dismissDraftItem = useDoctorDraftItemEdit()
   const recordRef = useRef<HTMLDivElement>(null)
 
   const examDraftScope = JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'examination'])
   const manualDrafts = useManualExaminationDrafts(examDraftScope)
+  const pack = usePackPanelSupport({
+    caseId: detail.caseId,
+    enabled: active && !readOnly,
+    kind: 'examination',
+    revision: recommendationRevision,
+    scope: recommendationScope,
+  })
+  const packDismiss = useDismissClinicalPrompt({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope)
   const unsavedExam = useOrderSetExamDraft(detail.caseId, detail.encounter.id)
   const labDraftScope = JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'laboratory'])
   const labDrafts = useManualInvestigationDrafts(labDraftScope)
@@ -305,6 +330,7 @@ export function ExaminationPage({
   const [composerOpen, setComposerOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [notice, setNotice] = useState('')
+  const [dismissingKey, setDismissingKey] = useState<string | undefined>(undefined)
   const [unselectedIds, setUnselectedIds] = useState<readonly string[]>([])
   const [editingRow, setEditingRow] = useState<{ serviceId: string; label: string; indication: string } | null>(null)
   const [editError, setEditError] = useState(false)
@@ -328,6 +354,7 @@ export function ExaminationPage({
     setUnselectedIds([])
     setIssueSummary(null)
     setNotice('')
+    setDismissingKey(undefined)
     setEditingRow(null)
     setDeleteReview(null)
   }, [detail.caseId])
@@ -364,7 +391,7 @@ export function ExaminationPage({
     const reviewed = reviewedInvestigationService(matched)
     const saved = manualDrafts.save((previous) => {
       const others = previous.filter(row => row.value.serviceId !== incoming.serviceId)
-      if (others.length >= 8) return previous
+      if (others.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return previous
       return [
         ...others,
         {
@@ -419,6 +446,7 @@ export function ExaminationPage({
     ))
     if (saved) {
       setUnselectedIds(prev => (target === 'all' ? [] : prev.filter(id => id !== target)))
+      setNotice('')
     }
     return saved
   }
@@ -520,7 +548,10 @@ export function ExaminationPage({
       setIssueSummary({ succeeded: succeededIds.length, failed: 0 })
       if (lastIssuedId !== undefined) onSelectRequest(lastIssuedId)
     },
-    onSettled: () => actionContext?.onChanged(),
+    onSettled: () => {
+      void invalidateDiseasePackQueries(queryClient, recommendationScope, { caseId: detail.caseId, kind: 'outpatient' })
+      return actionContext?.onChanged()
+    },
   })
 
   const operationPending = deleteDraftMutation.isPending || issueSelectedMutation.isPending
@@ -541,9 +572,70 @@ export function ExaminationPage({
   }
 
   const rows = manualDrafts.rows
-  const eligibleRows = rows.filter(row => rowUnavailableReason(row) === undefined)
+  const packSettledRows = pack.rows.filter(row => row.state === 'ordered' || row.state === 'resulted')
+  const packDismissedRows = pack.rows.filter(row => row.state === 'dismissed')
+  const packPendingRows = pack.rows.filter(row => row.state === 'pending')
+  const packAdvisoryRows = packPendingRows.filter(row => row.tipOnly)
+  const packChecklistRows = packPendingRows.filter(row => !row.tipOnly)
+  const packOrderableRows = packChecklistRows.filter(row => row.examinationOrder !== undefined)
+  const packReadOnlyRows = packChecklistRows.filter(row => row.examinationOrder === undefined)
+  const packByServiceId = new Map(packOrderableRows.map(row => [row.examinationOrder!.serviceId, row]))
+  const manualServiceIds = new Set(rows.map(row => row.value.serviceId))
+  const displayRows: Array<ManualExaminationDraftRow & { pack?: PackSuggestionRow | undefined; isPackOnly?: boolean }> = [
+    ...rows.map(row => ({ ...row, pack: packByServiceId.get(row.value.serviceId), isPackOnly: false })),
+    ...packOrderableRows
+      .filter(row => !manualServiceIds.has(row.examinationOrder!.serviceId))
+      .map(row => ({
+        label: row.label,
+        value: {
+          serviceId: row.examinationOrder!.serviceId,
+          indication: row.examinationOrder!.indication,
+          ...(row.examinationOrder!.reviewedService !== undefined
+            ? { reviewedService: row.examinationOrder!.reviewedService }
+            : {}),
+        },
+        pack: row,
+        isPackOnly: true,
+      })),
+  ]
+  const eligibleRows = displayRows.filter(row => rowUnavailableReason(row) === undefined)
   const selectedRows = eligibleRows.filter(row => !unselectedIds.includes(row.value.serviceId))
   const unselectedSet = new Set(unselectedIds)
+
+  const dismissPackRow = (key: string, row: PackSuggestionRow) => {
+    if (row.dismiss === undefined) return
+    packDismiss.reset()
+    setDismissingKey(key)
+    if (row.tipOnly) {
+      packDismiss.mutate({
+        cardId: row.dismiss.cardId,
+        note: zh ? '医生点击忽略专病提示' : 'Clinician dismissed the disease pack prompt.',
+        ...(row.dismiss.packId === null ? {} : { packId: row.dismiss.packId }),
+        reasonCode: 'recognition-ignored',
+        timing: 'encounter-open',
+      }, { onSuccess: () => setDismissingKey(undefined) })
+    }
+  }
+  const dismissFeedback = (key: string, row: PackSuggestionRow | undefined) => {
+    if (dismissingKey !== key || row?.dismiss === undefined) return null
+    if (row.tipOnly) {
+      return packDismiss.isError
+        ? <p className="basis-full text-xs text-destructive" role="alert">{getWorkspaceErrorMessage(packDismiss.error, messages)}</p>
+        : null
+    }
+    return (
+      <div className="basis-full">
+        <PackDismissForm
+          dismiss={packDismiss}
+          locale={locale}
+          onCancel={() => setDismissingKey(undefined)}
+          onDone={() => setDismissingKey(undefined)}
+          target={row.dismiss}
+          timing="encounter-open"
+        />
+      </div>
+    )
+  }
 
   const discardAll = () => {
     if (state?.draft !== undefined) {
@@ -637,7 +729,7 @@ export function ExaminationPage({
               for (const item of examItems) {
                 const candidate = item.candidate
                 if (candidate?.kind !== 'examination') continue
-                if (next.some(row => row.value.serviceId === candidate.serviceId) || next.length >= 8) continue
+                if (next.some(row => row.value.serviceId === candidate.serviceId) || next.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
                 const matchedSvc = serviceById.get(candidate.serviceId)?.service
                 const reviewed = reviewedInvestigationService(matchedSvc)
                 next.push({
@@ -666,9 +758,13 @@ export function ExaminationPage({
         target={{ caseId: detail.caseId, scope: 'outpatient' }}
       />
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-muted-foreground">
-          {zh ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight examinations after closing, switching patients or reloading.'}
-        </p>
+        {rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT ? (
+          <p className="text-xs text-muted-foreground">
+            {zh
+              ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。`
+              : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} examinations; issue or remove one first.`}
+          </p>
+        ) : null}
         <AlertDialog onOpenChange={setDiscardOpen} open={discardOpen} pending={deleteDraftMutation.isPending}>
           <AlertDialogTrigger render={<Button disabled={operationPending} size="sm" type="button" variant="outline" />}>
             {zh ? '清空待开清单' : 'Discard pending examinations'}
@@ -719,8 +815,10 @@ export function ExaminationPage({
                 : notice
             }
             onConfirm={({ indication, serviceId }) => {
-              if (rows.length >= 8 && !rows.some(row => row.value.serviceId === serviceId)) {
-                setNotice(zh ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight examinations; issue or remove one first.')
+              if (rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT && !rows.some(row => row.value.serviceId === serviceId)) {
+                setNotice(zh
+                  ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。`
+                  : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} examinations; issue or remove one first.`)
                 return false
               }
               const entry = serviceById.get(serviceId)
@@ -763,174 +861,280 @@ export function ExaminationPage({
     || catalog.isFetching
     || selectedRows.length === 0
 
+  const renderPackReadOnlyRow = (row: PackSuggestionRow) => {
+    const addableOrder = row.tipOnly ? row.examinationOrder : undefined
+    return (
+      <PackPendingRow
+        action={addableOrder === undefined ? null : (
+          <Button
+            disabled={operationPending || packDismiss.isPending || manualDrafts.failed}
+            onClick={() => {
+              if (rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT && !manualServiceIds.has(addableOrder.serviceId)) {
+                setNotice(zh
+                  ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。`
+                  : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} examinations; issue or remove one first.`)
+                return
+              }
+              const matched = serviceById.get(addableOrder.serviceId)?.service
+              const reviewed = addableOrder.reviewedService ?? reviewedInvestigationService(matched)
+              const saved = manualDrafts.save(previous => [
+                ...previous.filter(item => item.value.serviceId !== addableOrder.serviceId),
+                {
+                  label: matched?.name ?? row.label,
+                  value: {
+                    serviceId: addableOrder.serviceId,
+                    indication: addableOrder.indication,
+                    ...(reviewed !== undefined ? { reviewedService: reviewed } : {}),
+                  },
+                },
+              ])
+              if (saved) {
+                setUnselectedIds(prev => prev.filter(id => id !== addableOrder.serviceId))
+                setNotice('')
+              }
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {zh ? '加入待开具' : 'Add to pending orders'}
+          </Button>
+        )}
+        dismissDisabled={packDismiss.isPending}
+        key={row.key}
+        locale={locale}
+        onDismiss={row.dismiss === undefined ? undefined : () => dismissPackRow(row.key, row)}
+        pack={pack}
+        row={row}
+      >
+        {dismissFeedback(row.key, row)}
+      </PackPendingRow>
+    )
+  }
+
+  const packAdvisories = readOnly || packAdvisoryRows.length === 0 ? null : (
+    <section aria-label={zh ? '专病提示' : 'Disease pack guidance'} className="min-w-0 rounded-lg border">
+      <Collapsible defaultOpen key={detail.caseId}>
+        <h4>
+          <CollapsibleTrigger className="group flex w-full justify-between rounded-lg px-3 py-2.5 text-sm font-semibold hover:bg-muted">
+            {zh ? '专病提示' : 'Disease pack guidance'}
+            <ChevronDownIcon aria-hidden="true" className="size-4 text-muted-foreground group-aria-expanded:rotate-180" />
+          </CollapsibleTrigger>
+        </h4>
+        <CollapsiblePanel className="flex flex-col gap-2 px-3 pb-3">
+          {packAdvisoryRows.map(row => renderPackReadOnlyRow(row))}
+        </CollapsiblePanel>
+      </Collapsible>
+    </section>
+  )
+
   const pending = readOnly ? null : (
-    <Card
-      aria-label={zh ? '待开具功能检查' : 'Pending functional examinations'}
-      className={issueSelectedMutation.isError ? 'min-w-0 border-dashed border-warning/60 bg-warning/10' : 'min-w-0 border-info/40 bg-info/10'}
-      data-agent-phase="ready"
-      role="region"
-      size="sm"
-    >
-      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <CardTitle>{zh ? '待开具功能检查' : 'Pending functional examinations'}</CardTitle>
-        </div>
-        <CardAction className="m-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {catalog.isPending || catalog.isError ? null : addButton}
+    <>
+      <Card
+        aria-label={zh ? '待开具功能检查' : 'Pending functional examinations'}
+        className={issueSelectedMutation.isError ? 'min-w-0 border-dashed border-warning/60 bg-warning/10' : 'min-w-0 border-info/40 bg-info/10'}
+        data-agent-phase="ready"
+        role="region"
+        size="sm"
+      >
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <CardTitle>{zh ? '待开具功能检查' : 'Pending functional examinations'}</CardTitle>
           </div>
-        </CardAction>
-      </CardHeader>
-      <CardContent className="flex min-w-0 flex-col gap-3">
-        {issueSummary !== null ? (
-          <p className="text-sm font-medium" role="status">
-            {zh
-              ? `已完成开具（成功 ${issueSummary.succeeded} 项），记录已更新。`
-              : `Issued ${issueSummary.succeeded} item(s); records are up to date.`}
-          </p>
-        ) : null}
-        {extractClinicalQualityError(issueSelectedMutation.error) ? (
-          <ClinicalQualityBanner
-            error={issueSelectedMutation.error}
-            locale={locale}
-            onSubmitOverride={clinicalOverride => issueSelectedMutation.mutate({ rowsToIssue: selectedRows, clinicalOverride })}
-            pending={operationPending}
-          />
-        ) : issueSelectedMutation.isError ? (
-          <Alert variant="destructive">
-            <AlertDescription>{getWorkspaceErrorMessage(issueSelectedMutation.error, messages)}</AlertDescription>
-          </Alert>
-        ) : null}
-        {rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {zh ? '暂无可直接确认或开具的项目。' : 'No items are ready to confirm or issue.'}
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-2">
-              <Button
-                disabled={operationPending}
-                onClick={() => setUnselectedIds([])}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                {zh ? '全选可办理项目' : 'Select all eligible items'}
-              </Button>
-              <Button
-                disabled={operationPending}
-                onClick={() => setUnselectedIds(rows.map(row => row.value.serviceId))}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                {zh ? '清空选择' : 'Clear selection'}
-              </Button>
+          <CardAction className="m-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {catalog.isPending || catalog.isError ? null : addButton}
             </div>
-            {rows.map((row) => {
-              const unavail = rowUnavailableReason(row)
-              const validIndication = imagingIndicationSchema.safeParse(row.value.indication).success
-              const checked = unavail === undefined && validIndication && !unselectedSet.has(row.value.serviceId)
-              const matchedService = serviceById.get(row.value.serviceId)?.service
-              const price = row.value.reviewedService?.outpatientBilling ?? matchedService?.outpatientBilling ?? undefined
-              return (
-                <DoctorDraftItem enabled id={row.value.serviceId} key={row.value.serviceId}>
-                  <div
-                    aria-label={row.label}
-                    className={
-                      unavail !== undefined
-                        ? 'flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2.5 opacity-60 in-data-[agent-draft-source=assistant]:pr-14'
-                        : 'flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2.5 in-data-[agent-draft-source=assistant]:pr-14'
-                    }
-                    role="group"
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                      <Checkbox
-                        aria-label={`${zh ? '选择' : 'Select '}${row.label}`}
-                        checked={checked}
-                        className="mt-0.5 shrink-0"
-                        disabled={unavail !== undefined || !validIndication || operationPending}
-                        onCheckedChange={(nextChecked) => {
-                          setUnselectedIds(prev => (
-                            nextChecked
-                              ? prev.filter(id => id !== row.value.serviceId)
-                              : [...prev.filter(id => id !== row.value.serviceId), row.value.serviceId]
-                          ))
-                        }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="break-words font-medium">{row.label}</p>
-                        <p className="break-words text-xs text-muted-foreground">{row.value.indication}</p>
-                        <InvestigationPrice locale={locale} presentation="inline" price={price} />
-                        <PendingIndicationLine
-                          catalogItemId={row.value.serviceId}
-                          revision={detail.encounter.versionId}
-                          scope={recommendationScope}
-                          target={{ caseId: detail.caseId, kind: 'outpatient' }}
+          </CardAction>
+        </CardHeader>
+        <CardContent className="flex min-w-0 flex-col gap-3">
+          {issueSummary !== null ? (
+            <p className="text-sm font-medium" role="status">
+              {zh
+                ? `已完成开具（成功 ${issueSummary.succeeded} 项），记录已更新。`
+                : `Issued ${issueSummary.succeeded} item(s); records are up to date.`}
+            </p>
+          ) : null}
+          {extractClinicalQualityError(issueSelectedMutation.error) ? (
+            <ClinicalQualityBanner
+              error={issueSelectedMutation.error}
+              locale={locale}
+              onSubmitOverride={clinicalOverride => issueSelectedMutation.mutate({ rowsToIssue: selectedRows, clinicalOverride })}
+              pending={operationPending}
+            />
+          ) : issueSelectedMutation.isError ? (
+            <Alert variant="destructive">
+              <AlertDescription>{getWorkspaceErrorMessage(issueSelectedMutation.error, messages)}</AlertDescription>
+            </Alert>
+          ) : null}
+          {displayRows.length === 0 ? (
+            packReadOnlyRows.length > 0 || packSettledRows.length > 0 ? null : (
+              <p className="text-xs text-muted-foreground">
+                {zh ? '暂无可直接确认或开具的项目。' : 'No items are ready to confirm or issue.'}
+              </p>
+            )
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={operationPending}
+                  onClick={() => setUnselectedIds([])}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '全选可办理项目' : 'Select all eligible items'}
+                </Button>
+                <Button
+                  disabled={operationPending}
+                  onClick={() => setUnselectedIds(displayRows.map(row => row.value.serviceId))}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '清空选择' : 'Clear selection'}
+                </Button>
+              </div>
+              {displayRows.map((row) => {
+                const unavail = rowUnavailableReason(row)
+                const validIndication = imagingIndicationSchema.safeParse(row.value.indication).success
+                const checked = unavail === undefined && validIndication && !unselectedSet.has(row.value.serviceId)
+                const matchedService = serviceById.get(row.value.serviceId)?.service
+                const price = row.value.reviewedService?.outpatientBilling ?? matchedService?.outpatientBilling ?? undefined
+                const packRow = row.pack
+                const removeLabel = (packRow === undefined || !row.isPackOnly ? undefined : packDismissLabel(packRow, zh)) ?? (zh ? '移除' : 'Remove')
+                return (
+                  <DoctorDraftItem enabled={!row.isPackOnly} id={row.value.serviceId} key={row.value.serviceId}>
+                    <div
+                      aria-label={row.label}
+                      className={
+                        unavail !== undefined
+                          ? 'flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2.5 opacity-60 in-data-[agent-draft-source=assistant]:pr-14'
+                          : 'flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2.5 in-data-[agent-draft-source=assistant]:pr-14'
+                      }
+                      role="group"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <Checkbox
+                          aria-label={`${zh ? '选择' : 'Select '}${row.label}`}
+                          checked={checked}
+                          className="mt-0.5 shrink-0"
+                          disabled={unavail !== undefined || !validIndication || operationPending}
+                          onCheckedChange={(nextChecked) => {
+                            setUnselectedIds(prev => (
+                              nextChecked
+                                ? prev.filter(id => id !== row.value.serviceId)
+                                : [...prev.filter(id => id !== row.value.serviceId), row.value.serviceId]
+                            ))
+                          }}
                         />
-                        {unavail === undefined ? null : (
-                          <p className="mt-0.5 break-words text-xs text-destructive">{unavail}</p>
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words font-medium">{row.label}</p>
+                          <p className="break-words text-xs text-muted-foreground">
+                            {row.isPackOnly && packRow?.subtitle ? packRow.subtitle : row.value.indication}
+                          </p>
+                          <InvestigationPrice locale={locale} presentation="inline" price={price} />
+                          <PendingIndicationLine
+                            catalogItemId={row.value.serviceId}
+                            revision={detail.encounter.versionId}
+                            scope={recommendationScope}
+                            target={{ caseId: detail.caseId, kind: 'outpatient' }}
+                          />
+                          {packRow === undefined ? null : <PackExternalVerify codes={packRow.itemCodes} locale={locale} pack={pack} />}
+                          {unavail === undefined ? null : (
+                            <p className="mt-0.5 break-words text-xs text-destructive">{unavail}</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
+                        {packRow === undefined ? null : (
+                          <PackSourceTag
+                            purposeZh={packRow.purposeZh}
+                            titleZh={pack.packTitle(packRow.packId) ?? (zh ? '专病包' : 'Disease pack')}
+                          />
+                        )}
+                        {row.isPackOnly ? null : (
+                          <Badge variant="secondary">
+                            {validIndication && unavail === undefined
+                              ? (zh ? '已填写' : 'Entered')
+                              : (zh ? '待补充' : 'Incomplete')}
+                          </Badge>
+                        )}
+                        <Button
+                          disabled={operationPending}
+                          onClick={() => {
+                            setEditError(false)
+                            setEditingRow({
+                              serviceId: row.value.serviceId,
+                              label: row.label,
+                              indication: row.value.indication,
+                            })
+                          }}
+                          size="sm"
+                          type="button"
+                          variant="ghost"
+                        >
+                          {zh ? '调整' : 'Adjust'}
+                        </Button>
+                        {row.isPackOnly && packRow?.dismiss === undefined ? null : (
+                          <Button
+                            aria-label={row.isPackOnly ? `${removeLabel}${zh ? '' : ' '}${row.label}` : undefined}
+                            disabled={operationPending || packDismiss.isPending}
+                            onClick={() => {
+                              if (row.isPackOnly && packRow !== undefined) {
+                                dismissPackRow(packRow.key, packRow)
+                                return
+                              }
+                              removeSingleRow(row)
+                            }}
+                            size="sm"
+                            type="button"
+                            variant="ghost"
+                          >
+                            {removeLabel}
+                          </Button>
                         )}
                       </div>
+                      {packRow === undefined ? null : dismissFeedback(packRow.key, packRow)}
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      <Badge variant="secondary">
-                        {validIndication && unavail === undefined
-                          ? (zh ? '已填写' : 'Entered')
-                          : (zh ? '待补充' : 'Incomplete')}
-                      </Badge>
-                      <Button
-                        disabled={operationPending}
-                        onClick={() => {
-                          setEditError(false)
-                          setEditingRow({
-                            serviceId: row.value.serviceId,
-                            label: row.label,
-                            indication: row.value.indication,
-                          })
-                        }}
-                        size="sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        {zh ? '调整' : 'Adjust'}
-                      </Button>
-                      <Button
-                        disabled={operationPending}
-                        onClick={() => removeSingleRow(row)}
-                        size="sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        {zh ? '移除' : 'Remove'}
-                      </Button>
-                    </div>
-                  </div>
-                </DoctorDraftItem>
-              )
-            })}
+                  </DoctorDraftItem>
+                )
+              })}
+            </div>
+          )}
+          {packReadOnlyRows.map(row => renderPackReadOnlyRow(row))}
+          <PackSettledRows locale={locale} pack={pack} rows={packSettledRows} />
+          {packDismissedRows.map(row => (
+            <PackDismissedLine
+              data-pack-dismissed=""
+              key={row.key}
+              label={row.label}
+              locale={locale}
+              note={row.dismissedNoteZh ?? ''}
+            />
+          ))}
+        </CardContent>
+        <CardFooter className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <OutpatientOrderGateGuidance gate={effectiveOrderGate.blocked ? effectiveOrderGate : undefined} locale={locale} />
+            <p className="text-xs text-muted-foreground">
+              {zh ? `已选 ${selectedRows.length} 项` : `${selectedRows.length} selected`}
+            </p>
           </div>
-        )}
-      </CardContent>
-      <CardFooter className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <OutpatientOrderGateGuidance gate={effectiveOrderGate.blocked ? effectiveOrderGate : undefined} locale={locale} />
-          <p className="text-xs text-muted-foreground">
-            {zh ? `已选 ${selectedRows.length} 项` : `${selectedRows.length} selected`}
-          </p>
-        </div>
-        <Button
-          data-agent-confirm={zh ? '开具选中项目' : 'Issue selected orders'}
-          data-unavailable={confirmDisabled ? '' : undefined}
-          disabled={confirmDisabled}
-          onClick={() => issueSelectedMutation.mutate({ rowsToIssue: selectedRows })}
-          type="button"
-        >
-          {issueSelectedMutation.isPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
-          {zh ? `开具选中项目（${selectedRows.length}）` : `Issue selected orders (${selectedRows.length})`}
-        </Button>
-      </CardFooter>
-    </Card>
+          <Button
+            data-agent-confirm={zh ? '开具选中项目' : 'Issue selected orders'}
+            data-unavailable={confirmDisabled ? '' : undefined}
+            disabled={confirmDisabled}
+            onClick={() => issueSelectedMutation.mutate({ rowsToIssue: selectedRows })}
+            type="button"
+          >
+            {issueSelectedMutation.isPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
+            {zh ? `开具选中项目（${selectedRows.length}）` : `Issue selected orders (${selectedRows.length})`}
+          </Button>
+        </CardFooter>
+      </Card>
+      {packAdvisories}
+    </>
   )
 
   return (
@@ -1053,11 +1257,32 @@ export function ExaminationPage({
                   setEditError(true)
                   return
                 }
-                const saved = manualDrafts.save(previous => previous.map(row => (
-                  row.value.serviceId === editingRow.serviceId
-                    ? { ...row, value: { ...row.value, indication: editingRow.indication.trim() } }
-                    : row
-                )))
+                const trimmedIndication = editingRow.indication.trim()
+                const matchedService = serviceById.get(editingRow.serviceId)?.service
+                const packReviewed = packByServiceId.get(editingRow.serviceId)?.examinationOrder?.reviewedService
+                const reviewed = packReviewed ?? reviewedInvestigationService(matchedService)
+                const saved = manualDrafts.save((previous) => {
+                  const exists = previous.some(row => row.value.serviceId === editingRow.serviceId)
+                  if (exists) {
+                    return previous.map(row => (
+                      row.value.serviceId === editingRow.serviceId
+                        ? { ...row, value: { ...row.value, indication: trimmedIndication } }
+                        : row
+                    ))
+                  }
+                  if (previous.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return previous
+                  return [
+                    ...previous,
+                    {
+                      label: matchedService?.name ?? editingRow.label,
+                      value: {
+                        serviceId: editingRow.serviceId,
+                        indication: trimmedIndication,
+                        ...(reviewed !== undefined ? { reviewedService: reviewed } : {}),
+                      },
+                    },
+                  ]
+                })
                 if (saved) {
                   dismissDraftItem(editingRow.serviceId)
                   setEditingRow(null)

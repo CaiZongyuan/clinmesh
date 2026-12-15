@@ -14,6 +14,7 @@ import type { ManualPreparedItem } from './doctor-recommendations.tsx'
 import type { DraftPreferences } from './doctor-preparation-state.tsx'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
+export const OUTPATIENT_INVESTIGATION_DRAFT_LIMIT = 20
 export const investigationDraftPrefix = 'clinmesh.outpatient-investigation.'
 const confirmationIntentPrefix = `${investigationDraftPrefix}confirmation:`
 const storageChanged = 'clinmesh-investigation-draft-changed'
@@ -21,7 +22,7 @@ const discard = createDraftDiscard(investigationDraftPrefix, () => window.dispat
   (key, raw) => key.startsWith(confirmationIntentPrefix) ? raw : null)
 const manualItemsSchema = z.object({ rows: z.array(z.object({ label: z.string().min(1).max(500),
   value: doctorManualInvestigationDraftSchema,
-}).strict()).max(8), legacyVersion: z.string().max(256).optional() }).strict()
+}).strict()).max(OUTPATIENT_INVESTIGATION_DRAFT_LIMIT), legacyVersion: z.string().max(256).optional() }).strict()
 
 export function clearInvestigationDrafts() {
   discard.clear()
@@ -88,7 +89,7 @@ const manualExaminationDraftSchema = z.object({
       indication: z.string().max(500),
       reviewedService: reviewedInvestigationServiceSchema.optional(),
     }).strict(),
-  }).strict()).max(8),
+  }).strict()).max(OUTPATIENT_INVESTIGATION_DRAFT_LIMIT),
   legacyVersion: z.string().max(256).optional(),
 }).strict()
 
@@ -163,7 +164,7 @@ export function applyOrderSetLabDrafts(
       const c = i.candidate
       if (c?.kind !== 'laboratory') continue
       if (!next.some(r => r.value.kind === 'laboratory' && r.value.catalogItemId === c.catalogItemId)) {
-        if (next.length >= 8) continue
+        if (next.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
         next.push({ label: c.display, value: { catalogItemId: c.catalogItemId, indicationCode: c.indicationCode, kind: 'laboratory', reviewedService: { id: c.catalogItemId, outpatientBilling: c.outpatientBilling, version: c.catalogVersion }, source: 'manual' } })
         added += 1
       }
@@ -214,10 +215,10 @@ const confirmationIntentSchema = z.object({
     encounterId: z.string().min(1), encounterVersion: z.string().regex(/^\d+$/),
     generation: z.number().int().positive().optional(), inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict(),
-  selections: z.array(doctorPreparationSelectionSchema).min(1).max(8), draftVersion: z.number().int().nonnegative(),
+  selections: z.array(doctorPreparationSelectionSchema).min(1).max(OUTPATIENT_INVESTIGATION_DRAFT_LIMIT), draftVersion: z.number().int().nonnegative(),
   resolveExistingDraft: z.boolean(), key: z.string().min(8).max(128),
   clinicalOverride: clinicalOverrideInputSchema.optional(),
-  rows: z.array(z.object({ label: z.string().min(1).max(500), key: z.string(), signature: z.string() }).strict()).min(1).max(8),
+  rows: z.array(z.object({ label: z.string().min(1).max(500), key: z.string(), signature: z.string() }).strict()).min(1).max(OUTPATIENT_INVESTIGATION_DRAFT_LIMIT),
   result: confirmDoctorPreparationResponseSchema.shape.data.optional(),
 }).strict().refine(intent => intent.selections.length === intent.rows.length && intent.selections.every(item => item.kind === intent.state.kind)
   && (intent.clinicalOverride === undefined || intent.state.kind !== 'diagnosis')

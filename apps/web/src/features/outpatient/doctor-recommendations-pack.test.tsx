@@ -114,9 +114,11 @@ describe('专病包注入的清单行', () => {
     expect(screen.queryByRole('group', { name: '动态肌钙蛋白' })).toBeNull()
     expect(screen.getByText('已不采纳动态肌钙蛋白 · 已有高敏结果')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '移除血清肌酐' }))
+    expect((screen.getByRole('button', { name: '确认不采纳' }) as HTMLButtonElement).disabled).toBe(false)
     await user.click(screen.getByRole('combobox', { name: /不采纳原因/ }))
     await user.click(await screen.findByRole('option', { name: /个体化诊疗方案/ }))
     const note = screen.getByLabelText(/医学说明/)
+    await user.clear(note)
     await user.type(note, '已排除')
     expect((screen.getByRole('button', { name: '确认不采纳' }) as HTMLButtonElement).disabled).toBe(true)
     await user.type(note, '继发因素')
@@ -147,7 +149,7 @@ describe('专病包注入的清单行', () => {
 
   it('在对应专病提示行显示检验草稿条数上限', async () => {
     stub(labState)
-    const message = '最多保留 8 项，请先开立或移除项目。'
+    const message = '最多保留 20 项，请先开立或移除项目。'
     mount(labProps([
       labRow('甲状腺功能（TSH）', { tipOnly: true, value: { catalogItemId: 'lab-tsh', indicationCode: 'clinical-evaluation', kind: 'laboratory', source: 'manual' } }),
     ], { onManualChange: () => message }))

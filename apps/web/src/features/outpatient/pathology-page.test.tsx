@@ -2,7 +2,7 @@
 import type { SessionContext, ImagingRequest, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
 import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useImagingViewState } from './imaging-page.tsx'
@@ -299,7 +299,7 @@ describe('doctor pathology consultation page', () => {
     await user.click(await screen.findByRole('button', { name: 'Add pathology consultation' }))
     expect(screen.getByRole('dialog', { name: 'Select a pathology consultation' })).toBeTruthy()
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('Add consultations with individual source procedures and purposes; issue up to eight together from the pending list.')).toBeTruthy()
+    expect(dialog.getByText('Add consultations with individual source procedures and purposes; issue them together from the pending list.')).toBeTruthy()
     await user.type(dialog.getByRole('textbox', { name: 'Search pathology catalog' }), '复核')
     await user.click(dialog.getByRole('button', { name: /乳腺切片复核/ }))
     expect(dialog.getByRole('combobox', { name: 'Source procedure' }).textContent).toContain('乳腺病灶切除术 · 2023-01-05')
@@ -328,24 +328,25 @@ describe('doctor pathology consultation page', () => {
     expect(screen.getAllByRole('checkbox')).toHaveLength(2)
   })
 
-  it('keeps the ninth pathology input in the dialog and upserts an existing service at the limit', async () => {
-    const items = Array.from({ length: 9 }, (_, index) => ({ available: true, service: { ...service, id: `pathology-${index}`, name: `合成会诊${index}` }, sourceProcedures: [lumpectomy] }))
+  it('keeps the twenty-first pathology input in the dialog and upserts an existing service at the limit', async () => {
+    const items = Array.from({ length: 21 }, (_, index) => ({ available: true, service: { ...service, id: `pathology-${index}`, name: `合成会诊${index}` }, sourceProcedures: [lumpectomy] }))
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? { items } : recommendations({ items: [] })))
     renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
+    expect(screen.queryByText(/最多保留 20 项/)).toBeNull()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: '添加病理会诊' }))
     const dialog = within(screen.getByRole('dialog'))
-    for (let index = 0; index < 9; index++) {
-      await user.click(dialog.getByRole('button', { name: new RegExp(`^合成会诊${index}`) }))
-      await user.type(dialog.getByLabelText('会诊目的'), `独立目的${index}`)
+    for (let index = 0; index < 21; index++) {
+      await user.click(dialog.getByRole('button', { name: new RegExp(`^合成会诊${index}(?!\\d)`) }))
+      fireEvent.change(dialog.getByLabelText('会诊目的'), { target: { value: `独立目的${index}` } })
       await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
     }
-    expect(dialog.getByRole('alert').textContent).toContain('最多保留 8 项')
-    expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('独立目的8')
-    await user.click(dialog.getByRole('button', { name: /^合成会诊0/ }))
-    await user.type(dialog.getByLabelText('会诊目的'), '更新原服务的目的')
+    expect(dialog.getByRole('alert').textContent).toContain('最多保留 20 项')
+    expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('独立目的20')
+    await user.click(dialog.getByRole('button', { name: /^合成会诊0(?!\d)/ }))
+    fireEvent.change(dialog.getByLabelText('会诊目的'), { target: { value: '更新原服务的目的' } })
     await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
-    expect(dialog.getByText(/^已加入 /).textContent).toContain('已加入 8 项')
+    expect(dialog.getByText(/^已加入 /).textContent).toContain('已加入 20 项')
     expect(calls.every(call => call.method === 'GET')).toBe(true)
   })
 

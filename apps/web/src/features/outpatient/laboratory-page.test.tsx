@@ -198,10 +198,11 @@ describe('laboratory investigation workspace', () => {
     expect(screen.queryByRole('checkbox', { name: '选择合成检验项目' })).toBeNull()
   })
 
-  it('retains eight manual rows and explicitly blocks a ninth without truncating inputs', async () => {
-    const services = Array.from({ length: 9 }, (_, index) => ({ ...service, id: `lab-${index}`, nameZh: `合成检验${index}` }))
-    const page = props({ referenceSearch: { ...props().referenceSearch, data: { items: services, page: 1, pageSize: 20, total: 9 } } })
+  it('retains twenty manual rows and explicitly blocks a twenty-first without truncating inputs', async () => {
+    const services = Array.from({ length: 21 }, (_, index) => ({ ...service, id: `lab-${index}`, nameZh: `合成检验${index}` }))
+    const page = props({ referenceSearch: { ...props().referenceSearch, data: { items: services, page: 1, pageSize: 30, total: 21 } } })
     render(<LaboratoryPage {...page} />)
+    expect(screen.queryByText(/最多保留 20 项/)).toBeNull()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '添加检验' }))
     const composer = within(screen.getByRole('dialog'))
@@ -210,12 +211,13 @@ describe('laboratory investigation workspace', () => {
       await user.click(composer.getByRole('button', { name: '加入检验' }))
     }
     await user.click(composer.getByRole('button', { name: '关闭' }))
-    expect(screen.getByText('最多保留 8 项，请先开立或移除项目。')).toBeTruthy()
-    expect(screen.getAllByRole('checkbox')).toHaveLength(8)
-    expect(screen.queryByRole('checkbox', { name: '选择合成检验8' })).toBeNull()
+    expect(screen.getAllByText('最多保留 20 项，请先开立或移除项目。').length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(20)
+    expect(screen.queryByRole('checkbox', { name: '选择合成检验20' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '清空待开清单' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
     await waitFor(() => expect(screen.queryAllByRole('checkbox')).toHaveLength(0))
+    expect(screen.queryByText(/最多保留 20 项/)).toBeNull()
   })
 
   it('continuously adds two manual tests into one pending list and restores them after remount without overwriting the single server draft', async () => {

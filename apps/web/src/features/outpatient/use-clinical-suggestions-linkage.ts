@@ -28,6 +28,7 @@ import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
 import type { InvestigationCategory } from './doctor-case-support.tsx'
 import {
+  OUTPATIENT_INVESTIGATION_DRAFT_LIMIT,
   useManualExaminationDrafts,
   useManualInvestigationDrafts,
   useOrderSetExamDraft,
@@ -452,7 +453,7 @@ export function useClinicalSuggestionsLinkage({
         if (labDrafts.rows.some(r => r.value.kind === 'laboratory' && r.value.catalogItemId === sug.catalogItemId)) {
           return
         }
-        if (labDrafts.rows.length >= 8) return
+        if (labDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return
         const catalogLab = catalog?.laboratory.find(item => item.id === sug.catalogItemId)
         const resolvedReviewed: ReviewedInvestigationService | undefined =
           sug.reviewedService?.outpatientBilling != null
@@ -484,7 +485,7 @@ export function useClinicalSuggestionsLinkage({
         if (imagingDrafts.rows.some(r => r.value.kind === 'imaging' && r.value.serviceId === sug.catalogItemId)) {
           return
         }
-        if (imagingDrafts.rows.length >= 8) return
+        if (imagingDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return
         const saved = imagingDrafts.save(prev => [
           ...prev,
           {
@@ -511,7 +512,7 @@ export function useClinicalSuggestionsLinkage({
         if (pathologyDrafts.rows.some(r => r.value.kind === 'pathology' && r.value.serviceId === sug.catalogItemId)) {
           return
         }
-        if (pathologyDrafts.rows.length >= 8) return
+        if (pathologyDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return
         const saved = pathologyDrafts.save(prev => [
           ...prev,
           {
@@ -539,7 +540,7 @@ export function useClinicalSuggestionsLinkage({
       if (examinationDrafts.rows.some(row => row.value.serviceId === sug.catalogItemId)) {
         return
       }
-      if (examinationDrafts.rows.length >= 8) return
+      if (examinationDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) return
       const saved = examinationDrafts.save(prev => [
         ...prev,
         {

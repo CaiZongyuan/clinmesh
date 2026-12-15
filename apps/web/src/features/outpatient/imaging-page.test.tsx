@@ -2,7 +2,7 @@
 import type { SessionContext, PathologyRequest, ImagingRequest, ImagingServiceSnapshot } from '@clinmesh/contracts/his'
 import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -186,23 +186,24 @@ describe('doctor imaging page', () => {
     expect(calls.every(call => call.method === 'GET')).toBe(true)
   })
 
-  it('keeps eight rows and shows an in-dialog limit error without losing the ninth indication', async () => {
-    const directory = Array.from({ length: 9 }, (_, index) => ({ available: true, service: { ...ctService, id: `imaging-${index}`, name: `合成检查${index}` } }))
+  it('keeps twenty rows and shows an in-dialog limit error without losing the twenty-first indication', async () => {
+    const directory = Array.from({ length: 21 }, (_, index) => ({ available: true, service: { ...ctService, id: `imaging-${index}`, name: `合成检查${index}` } }))
     stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: directory } : recommendations({ items: [] })))
     renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
+    expect(screen.queryByText(/最多保留 20 项/)).toBeNull()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
     const composer = within(screen.getByRole('dialog'))
     for (const item of directory) {
-      await user.click(composer.getByRole('button', { name: new RegExp(`^${item.service.name}`) }))
-      await user.type(composer.getByLabelText('检查指征'), '该项目独立指征')
+      await user.click(composer.getByRole('button', { name: new RegExp(`^${item.service.name}(?!\\d)`) }))
+      fireEvent.change(composer.getByLabelText('检查指征'), { target: { value: '该项目独立指征' } })
       await user.click(composer.getByRole('button', { name: '加入放射检查' }))
     }
-    expect(composer.getByRole('alert').textContent).toContain('最多保留 8 项')
+    expect(composer.getByRole('alert').textContent).toContain('最多保留 20 项')
     expect(composer.getByLabelText('检查指征')).toHaveProperty('value', '该项目独立指征')
     await user.click(composer.getByRole('button', { name: '关闭' }))
-    expect(screen.getAllByRole('checkbox')).toHaveLength(8)
-    expect(screen.queryByRole('checkbox', { name: '选择合成检查8' })).toBeNull()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(20)
+    expect(screen.queryByRole('checkbox', { name: '选择合成检查20' })).toBeNull()
   })
 
   it('preserves an unpriced draft and blocks its formal issuance', async () => {

@@ -66,6 +66,7 @@ import {
 } from '../diagnostics/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import {
+  OUTPATIENT_INVESTIGATION_DRAFT_LIMIT,
   applyOrderSetLabDrafts,
   syncOrderSetExamDraft,
   useInvestigationPreferences,
@@ -170,8 +171,8 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
         <DialogHeader>
           <DialogTitle>{zh ? '选择检验项目' : 'Select laboratory item'}</DialogTitle>
           <DialogDescription>{zh
-            ? '连续选择检验项目并分别核对适应证，加入后可继续添加；在待开清单集中开立，最多 8 项。'
-            : 'Add tests continuously and review each indication. Issue from the pending list, up to eight items.'}</DialogDescription>
+            ? '连续选择检验项目并分别核对适应证，加入后可继续添加；在待开清单集中开立。'
+            : 'Add tests continuously and review each indication. Issue them together from the pending list.'}</DialogDescription>
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {open ? <LaboratoryCatalogPicker active={open} locale={locale} onSelect={select} search={search}
@@ -644,20 +645,28 @@ function LaboratoryRequestEditor({
     </Button>
   )
   const [notice, setNotice] = useState('')
-  const draftLimitMessage = locale === 'zh-CN' ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight tests; issue or remove a test first.'
+  const draftLimitMessage = locale === 'zh-CN'
+    ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。`
+    : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} tests; issue or remove a test first.`
   const [discardOpen, setDiscardOpen] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<string>()
   useEffect(() => {
     if (discardTarget === undefined) return
     if (actions.deleteDraft.error !== null) { setDiscardTarget(undefined); return }
     if (state?.draft !== undefined || actions.deleteDraft.success?.caseId !== caseId) return
-    if (manualDrafts.save(rows => discardTarget === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== discardTarget))) setDiscardOpen(false)
+    if (manualDrafts.save(rows => discardTarget === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== discardTarget))) {
+      setDiscardOpen(false)
+      setNotice('')
+    }
     setDiscardTarget(undefined)
   })
   const discard = (target: string) => {
     if (state?.draft !== undefined && (target === 'all' || state.draft.catalogItemId === target)) {
       setDiscardTarget(target); actions.deleteDraft.onSubmit()
-    } else if (manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== target))) setDiscardOpen(false)
+    } else if (manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== target))) {
+      setDiscardOpen(false)
+      setNotice('')
+    }
   }
   const editor = <section aria-labelledby={requestHeadingId} className="flex min-w-0 flex-col gap-2">
     <h3 className="sr-only" id={requestHeadingId}>{messages.laboratoryOrder}</h3>
@@ -682,7 +691,9 @@ function LaboratoryRequestEditor({
     />
     {manualDrafts.rows.length === 0 ? <p className="text-xs text-muted-foreground">{messages.laboratoryItemEmpty}</p> : null}
     <div className="flex flex-wrap items-center gap-2">
-      <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight tests after closing, switching patients or reloading.'}</p>
+      {manualDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT ? (
+        <p className="text-xs text-muted-foreground">{draftLimitMessage}</p>
+      ) : null}
       <AlertDialog pending={actions.deleteDraft.pending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={submitting || actions.deleteDraft.pending} />}>
         {locale === 'zh-CN' ? '清空待开清单' : 'Discard pending tests'}
       </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
@@ -699,7 +710,7 @@ function LaboratoryRequestEditor({
       blocked={manualDrafts.failed || submitting}
       addedItems={manualDrafts.rows.map(row => row.label)}
       onConfirm={(selection, indication) => {
-        if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === selection.catalogItemId)) {
+        if (manualDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === selection.catalogItemId)) {
           setNotice(draftLimitMessage)
           return false
         }
@@ -734,7 +745,7 @@ function LaboratoryRequestEditor({
         let limitExceeded = false
         const saved = manualDrafts.save(previous => {
           const existingIds = previous.flatMap(row => row.value.kind === 'laboratory' ? [row.value.catalogItemId] : [])
-          if (existingIds.length >= 8 && !existingIds.includes(id)) {
+          if (existingIds.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT && !existingIds.includes(id)) {
             limitExceeded = true
             return previous
           }

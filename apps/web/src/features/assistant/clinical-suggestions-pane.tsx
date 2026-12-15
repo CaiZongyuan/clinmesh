@@ -150,7 +150,8 @@ function projectCdsPromptSuggestions(
     if (card.category === 'rule-out-checklist') {
       for (const ruleItem of card.ruleOutItems) {
         if (ruleItem.dismissal !== null || ruleItem.status !== 'not-ordered') continue
-        if (ruleItem.catalogItemKind !== 'laboratory' || !ruleItem.catalogItemId) continue
+        if ((ruleItem.catalogItemKind !== 'laboratory' && ruleItem.catalogItemKind !== 'examination') || !ruleItem.catalogItemId) continue
+        const isExamination = ruleItem.catalogItemKind === 'examination'
         const allowed = ruleItem.allowedIndicationCodes ?? []
         const indicationCode = allowed.length === 0 || allowed.includes('clinical-evaluation')
           ? 'clinical-evaluation'
@@ -159,15 +160,15 @@ function projectCdsPromptSuggestions(
         items.push({
           id: `cds:${card.cardId}#${ruleItem.id}`,
           domain: 'investigation',
-          subKind: 'laboratory',
+          subKind: isExamination ? 'examination' : 'laboratory',
           source: 'cds',
           sourceLabel: zh ? '专病规则' : 'CDS Rule',
           title: ruleItem.labelZh,
           status: 'pending',
           catalogItemId: ruleItem.catalogItemId,
           display: ruleItem.labelZh,
-          indicationCode,
-          ...(ruleItem.purposeZh ? { indication: ruleItem.purposeZh } : {}),
+          ...(isExamination ? {} : { indicationCode }),
+          ...(ruleItem.purposeZh ? { indication: ruleItem.purposeZh } : isExamination ? { indication: ruleItem.labelZh } : {}),
           ...(priceText !== undefined ? { priceText } : {}),
           ...(ruleItem.reviewedService !== null && ruleItem.reviewedService !== undefined
             ? { reviewedService: ruleItem.reviewedService }

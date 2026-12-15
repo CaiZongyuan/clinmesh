@@ -2062,4 +2062,123 @@ describe('ClinicalPromptCard core engine', () => {
     expect(structuredSkipCard.summary).toContain('低危可免检')
     expect(structuredSkipCard.skippableItemCodes).toEqual(['48065-7'])
   })
+
+  it('marks require-normal rule-out items as resulted when an abnormal report returns instead of reverting to not-ordered', () => {
+    const pack = makeEffectivePack('abnormal-ruleout-pack', {
+      ruleOutChecklist: [
+        {
+          actionHintZh: '排查心梗与心肌损伤',
+          checkItems: [
+            {
+              condition: {
+                abnormal: false,
+                category: 'examination',
+                itemCodes: ['11524-6', 'examination-ecg-12-lead'],
+                kind: 'fact',
+                presence: 'present',
+                requireEligible: true,
+              },
+              id: 'ecg-12-lead',
+              labelZh: '12 导联心电图',
+              minCount: 1,
+              purposeZh: '排查心梗',
+              requireNormal: true,
+              requiredItemCodes: ['11524-6', 'examination-ecg-12-lead'],
+            },
+            {
+              condition: {
+                abnormal: false,
+                category: 'laboratory',
+                itemCodes: ['89579-7'],
+                kind: 'fact',
+                minCount: 2,
+                presence: 'present',
+                requireEligible: true,
+              },
+              id: 'serial-hs-ctni',
+              labelZh: '动态高敏肌钙蛋白 I',
+              minCount: 2,
+              purposeZh: '排查心肌损伤',
+              requireNormal: true,
+              requiredItemCodes: ['89579-7'],
+            },
+          ],
+          id: 'acute-chest-pain',
+          requiredTestCodes: ['11524-6', '89579-7'],
+          targetConditionCodes: ['I21.4'],
+          titleZh: '急性胸痛高危排查',
+          trigger: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+      triggers: [
+        {
+          condition: { category: 'diagnosis', itemCodes: ['R07.4'], kind: 'fact', presence: 'present', requireEligible: true },
+          descriptionZh: 'Chest pain',
+          id: 'trigger-r07',
+        },
+      ],
+    })
+    const chestPainDx = makeFact({
+      itemCode: { code: 'R07.4', display: '胸痛', system: 'http://hl7.org/fhir/sid/icd-10' },
+      value: { normalizedValue: 'R07.4', rawText: '胸痛' },
+    })
+    const abnormalEcg = makeFact({
+      abnormal: true,
+      category: 'examination',
+      factId: 'fact:local:DiagnosticReport:ecg-abn-1:1',
+      itemCode: { code: '11524-6', display: '常规十二导联心电图', system: 'http://loinc.org' },
+      provenance: { recordId: 'ecg-abn-1', recordType: 'DiagnosticReport', recordVersion: '1', sourceSystemId: 'clinmesh-his-fhir' },
+      value: { normalizedValue: 'ST段压低 0.2mV', rawText: '窦性心律，V2-V5导联ST段压低 0.2mV' },
+    })
+    const abnormalTni = makeFact({
+      abnormal: true,
+      category: 'laboratory',
+      factId: 'fact:local:Observation:tni-abn-1:1',
+      itemCode: { code: '89579-7', display: '高敏心肌肌钙蛋白 I', system: 'http://loinc.org' },
+      provenance: { recordId: 'tni-abn-1', recordType: 'Observation', recordVersion: '1', sourceSystemId: 'clinmesh-his-fhir' },
+      value: { normalizedValue: { unit: 'ng/L', value: 420 }, rawText: '420 ng/L' },
+    })
+    const activeEntry = {
+      activationReason: 'trigger-matched' as const,
+      activationStatus: 'active' as const,
+      allowedTools: [],
+      currentStageId: 'acute-stage',
+      forbiddenActions: [],
+      localizations: {},
+      manualOverride: null,
+      manualOverrideVersion: 0,
+      matchedInapplicableIds: [],
+      matchedInapplicables: [],
+      matchedTriggers: [],
+      matchedTriggerIds: ['trigger-r07'],
+      packId: 'abnormal-ruleout-pack',
+      packType: 'full' as const,
+      readinessTasks: [],
+      recognitionCard: null,
+      specialty: 'cardiology',
+      stages: [],
+      status: 'active' as const,
+      titleEn: 'Abnormal Ruleout Pack',
+      titleZh: '异常结果排查包',
+      version: '1.0.0',
+    }
+
+    const built = buildTimingPromptCards({
+      asOf: '2026-08-24T11:00:00Z',
+      evaluatedPacks: [{ effective: pack, entry: activeEntry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
+      ledger: makeLedger([chestPainDx, abnormalEcg, abnormalTni]),
+      subjectKind: 'outpatient',
+      timing: 'encounter-open',
+    })
+    const card = built.cards.find(c => c.category === 'rule-out-checklist')!
+    const ecgItem = card.ruleOutItems.find(item => item.id === 'ecg-12-lead')!
+    const tniItem = card.ruleOutItems.find(item => item.id === 'serial-hs-ctni')!
+    expect(ecgItem.status).toBe('resulted')
+    expect(ecgItem.resultText).toContain('V2-V5导联ST段压低 0.2mV（异常）')
+    expect(ecgItem.basedOnFactVersions.map(ref => ref.recordId)).toEqual(['ecg-abn-1'])
+    expect(tniItem.status).toBe('resulted')
+    expect(tniItem.resultText).toContain('420 ng/L（异常）')
+    expect(tniItem.basedOnFactVersions.map(ref => ref.recordId)).toEqual(['tni-abn-1'])
+    expect(card.detail).not.toContain('尚缺排查项：12 导联心电图')
+  })
 })

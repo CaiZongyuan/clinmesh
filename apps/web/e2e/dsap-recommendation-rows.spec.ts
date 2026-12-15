@@ -53,9 +53,8 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   await expect(troponin).toContainText(troponinItem.noteZh!)
   if (troponinItem.latestResult) await expect(troponin).toContainText(troponinItem.latestResult.summaryZh)
   await expect(creatinine).toContainText(`${renalTitle} · ${renalItem.purposeZh}`)
-  // 已出结果的心电图在“已开具”里显示结果文字，不列为待开行。
+  // 功能检查排雷项（心电图）归属「功能检查」页，不在「待开具检验」里出现。
   await expect(panel.getByRole('group', { name: byId('ecg-12-lead').labelZh })).toHaveCount(0)
-  await expect(panel.getByRole('region', { name: '专病包排查已开具' })).toContainText(byId('ecg-12-lead').resultText!)
   await expect(troponin.getByRole('button', { name: `移除${byId('serial-hs-ctni').labelZh}` })).toBeVisible()
   // 外院肌酐：行内核实链接。
   await expect(creatinine.getByRole('button', { name: '核实外院结果' })).toBeVisible()
@@ -90,10 +89,10 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   const reported = await readDsapPacksAndPrompts(page, dsapApp, epigastricDiabetesRuleOut, 'timing=report-arrived')
   expect(reported.prompts.cards.filter(card => card.suggestions.some(suggestion => suggestion.actionKind === 'verify-external-fact') && card.summary.includes('血清肌酐'))).toHaveLength(0)
 
-  // 逐项移除排雷行：要填原因和说明，经接口按排雷项不采纳，行消失并显示已不采纳；整张清单卡不受影响。
+  // 逐项移除排雷行：默认预填原因与说明，也可按需修改并经接口按排雷项不采纳，行消失并显示已不采纳；整张清单卡不受影响。
   await troponin.getByRole('button', { name: `移除${byId('serial-hs-ctni').labelZh}` }).click()
   const submit = troponin.getByRole('button', { name: '确认不采纳' })
-  await expect(submit).toBeDisabled()
+  await expect(submit).toBeEnabled()
   await troponin.getByLabel('不采纳原因').click()
   await page.getByRole('option', { name: '经专科综合评估符合个体化诊疗方案' }).click()
   await troponin.getByLabel('医学说明（至少 4 字）').fill('已有院内高敏结果')

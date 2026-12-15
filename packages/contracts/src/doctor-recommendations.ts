@@ -245,12 +245,16 @@ export const confirmDoctorPreparationRequestSchema = z.object({
     inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     expectedDraftVersion: z.number().int().nonnegative(),
     resolveExistingDraft: z.boolean().optional(),
-    selections: z.array(doctorPreparationSelectionSchema).min(1).max(8),
+    selections: z.array(doctorPreparationSelectionSchema).min(1).max(20),
   }).strict().superRefine((input, context) => {
+    const firstKind = input.selections[0]?.kind
     if (new Set(input.selections.map(selection => selection.kind)).size !== 1) {
       context.addIssue({ code: 'custom', path: ['selections'], message: 'Confirm one recommendation kind at a time' })
     }
-    if (input.clinicalOverride !== undefined && input.selections[0]?.kind === 'diagnosis') {
+    if ((firstKind === 'diagnosis' || firstKind === 'prescription') && input.selections.length > 8) {
+      context.addIssue({ code: 'custom', path: ['selections'], message: 'Confirm at most eight diagnosis or prescription selections at a time' })
+    }
+    if (input.clinicalOverride !== undefined && firstKind === 'diagnosis') {
       context.addIssue({ code: 'custom', path: ['clinicalOverride'], message: 'Clinical override is not supported for diagnosis confirmation' })
     }
     if (input.selections.some(selection => selection.source === 'agent')
@@ -262,8 +266,8 @@ export const confirmDoctorPreparationRequestSchema = z.object({
 export type ConfirmDoctorPreparationRequest = z.infer<typeof confirmDoctorPreparationRequestSchema>
 
 export const doctorPreparationItemResultSchema = z.discriminatedUnion('status', [
-  z.object({ selectionIndex: z.number().int().min(0).max(7), status: z.literal('succeeded'), recordId: identity }).strict(),
-  z.object({ selectionIndex: z.number().int().min(0).max(7), status: z.literal('failed'),
+  z.object({ selectionIndex: z.number().int().min(0).max(19), status: z.literal('succeeded'), recordId: identity }).strict(),
+  z.object({ selectionIndex: z.number().int().min(0).max(19), status: z.literal('failed'),
     code: z.string().min(1).max(64), message: z.string().min(1).max(2_000), reason: z.string().min(1).max(128).optional() }).strict(),
 ])
 export type DoctorPreparationItemResult = z.infer<typeof doctorPreparationItemResultSchema>
@@ -273,9 +277,9 @@ export const confirmDoctorPreparationResponseSchema = commandResponseSchema(z.ob
   kind: doctorRecommendationKindSchema,
   draftVersion: z.number().int().nonnegative(),
   encounterVersion: z.string().regex(/^\d+$/),
-  recordIds: z.array(identity).max(8),
+  recordIds: z.array(identity).max(20),
   // 旧回执、诊断组及整张处方仍用完整 recordIds；三类独立检查按冻结请求的顺序逐项回报。
-  results: z.array(doctorPreparationItemResultSchema).min(1).max(8).optional(),
+  results: z.array(doctorPreparationItemResultSchema).min(1).max(20).optional(),
 }).strict().superRefine((data, context) => {
   if (data.results === undefined) {
     if (data.recordIds.length === 0 || data.draftVersion === 0) context.addIssue({ code: 'custom', message: 'An atomic confirmation must contain a saved record' })

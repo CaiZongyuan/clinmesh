@@ -189,3 +189,34 @@ it('accepts optional clinicalOverride for investigation preparation confirmation
     },
   }).success).toBe(false)
 })
+
+it('allows up to 20 investigation selections while keeping diagnosis selections bounded to 8', () => {
+  const baseVersions = { 'Encounter/synthetic-encounter': '1' }
+  const labSelection = (index: number) => ({
+    catalogItemId: `lab-${index}`,
+    indicationCode: 'clinical-evaluation',
+    kind: 'laboratory' as const,
+    reviewedService: { id: `lab-${index}`, outpatientBilling: null, version: 1 },
+    source: 'manual' as const,
+  })
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: { expectedDraftVersion: 0, selections: Array.from({ length: 20 }, (_, index) => labSelection(index)) },
+  }).success).toBe(true)
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: { expectedDraftVersion: 0, selections: Array.from({ length: 21 }, (_, index) => labSelection(index)) },
+  }).success).toBe(false)
+
+  const dxSelection = (index: number) => ({
+    catalogItemId: `dx-${index}`,
+    kind: 'diagnosis' as const,
+    role: index === 0 ? 'primary' as const : 'secondary' as const,
+    verificationStatus: 'confirmed' as const,
+    source: 'manual' as const,
+  })
+  expect(confirmDoctorPreparationRequestSchema.safeParse({
+    expectedVersions: baseVersions,
+    input: { expectedDraftVersion: 0, selections: Array.from({ length: 9 }, (_, index) => dxSelection(index)) },
+  }).success).toBe(false)
+})

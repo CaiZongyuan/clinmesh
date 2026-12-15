@@ -265,7 +265,8 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     )
 
     const examSection = document.getElementById('examination-tab')!
-    expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe('既有超声草稿指征')
+    const pendingExamRegion = within(examSection).getByRole('region', { name: '待开具功能检查' })
+    expect(within(pendingExamRegion).getByRole('group', { name: '经胸超声心动图' }).textContent).toContain('既有超声草稿指征')
 
     const labSection = document.getElementById('laboratory-tab')!
     await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
@@ -276,14 +277,17 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     })
     expect(within(labSection).getByText(/已同步预填功能检查「常规十二导联心电图」/)).toBeTruthy()
     await waitFor(() => {
-      expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe(ecgIndication)
+      expect(within(pendingExamRegion).getByRole('group', { name: '常规十二导联心电图' }).textContent).toContain(ecgIndication)
     })
 
-    // Also verify applying directly from ExaminationPage while state.draft exists keeps the ECG pre-fill
-    await user.clear(within(examSection).getByLabelText('检查指征'))
+    // Also verify applying directly from ExaminationPage while state.draft exists adds/keeps the ECG pending row
+    await user.click(within(within(pendingExamRegion).getByRole('group', { name: '常规十二导联心电图' })).getByRole('button', { name: '移除' }))
+    await waitFor(() => {
+      expect(within(pendingExamRegion).queryByRole('group', { name: '常规十二导联心电图' })).toBeNull()
+    })
     await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
     await waitFor(() => {
-      expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe(ecgIndication)
+      expect(within(pendingExamRegion).getByRole('group', { name: '常规十二导联心电图' }).textContent).toContain(ecgIndication)
     })
     expect(writeMethods).toEqual([])
     client.clear()

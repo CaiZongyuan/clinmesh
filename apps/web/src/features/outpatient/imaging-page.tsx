@@ -33,7 +33,7 @@ import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
+import { OUTPATIENT_INVESTIGATION_DRAFT_LIMIT, useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
 import {
   OutpatientInvestigationActions,
   useAutoAcknowledgeOutpatientReport,
@@ -341,8 +341,8 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
         <DialogHeader>
           <DialogTitle>{zh ? '选择放射检查' : 'Select an examination'}</DialogTitle>
           <DialogDescription>{zh
-            ? '连续选择检查并分别填写指征，加入后可继续添加；在待开清单集中开立，最多 8 项。'
-            : 'Add examinations with their own indications, then issue them together from the pending list. Keep up to eight.'}</DialogDescription>
+            ? '连续选择检查并分别填写指征，加入后可继续添加；在待开清单集中开立。'
+            : 'Add examinations with their own indications, then issue them together from the pending list.'}</DialogDescription>
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           <OrderComposerSearch><Input aria-label={zh ? '搜索放射目录' : 'Search imaging catalog'} maxLength={128}
@@ -474,7 +474,11 @@ export function ImagingPage({
     }))
   }, [manualDrafts.failed, manualDrafts.rows, readOnly, services.data])
 
-  const removeLocal = (target: string) => manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'imaging' || row.value.serviceId !== target))
+  const removeLocal = (target: string) => {
+    const saved = manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'imaging' || row.value.serviceId !== target))
+    if (saved) setNotice('')
+    return saved
+  }
   const draftAction = useMutation({
     mutationFn: async (target: string): Promise<void> => {
       await deleteImagingRequestDraft({ encounterId: encounter.id, encounterVersion: encounter.versionId, expectedDraftVersion: draftVersion }, newIdempotencyKey())
@@ -507,7 +511,9 @@ export function ImagingPage({
   ) : (
     <section aria-label={zh ? '开具放射申请' : 'Prepare imaging request'} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-muted-foreground">{zh ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight examinations after closing, switching patients or reloading.'}</p>
+        {manualDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT ? (
+          <p className="text-xs text-muted-foreground">{zh ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。` : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} examinations; issue or remove one first.`}</p>
+        ) : null}
         <AlertDialog pending={draftAction.isPending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={draftAction.isPending} />}>
           {zh ? '清空待开清单' : 'Discard pending examinations'}
         </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
@@ -525,8 +531,8 @@ export function ImagingPage({
         locale={locale}
         notice={manualDrafts.failed ? (zh ? '待开清单无法保存，请保留输入并恢复浏览器存储后再试。' : 'Pending inputs could not be saved. Keep the input and restore browser storage.') : notice}
         onConfirm={({ indication, serviceId }) => {
-          if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'imaging' && row.value.serviceId === serviceId)) {
-            setNotice(zh ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight examinations; issue or remove one first.'); return false
+          if (manualDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT && !manualDrafts.rows.some(row => row.value.kind === 'imaging' && row.value.serviceId === serviceId)) {
+            setNotice(zh ? `最多保留 ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} 项，请先开立或移除项目。` : `Keep at most ${OUTPATIENT_INVESTIGATION_DRAFT_LIMIT} examinations; issue or remove one first.`); return false
           }
           const service = services.data?.items.find(item => item.available && item.service.id === serviceId)?.service
           if (service === undefined) return false

@@ -25,10 +25,10 @@ test('套用含双抗的组套：药品行下出出血风险提示，不采纳�
 
   await note.getByRole('button', { name: '不采纳', exact: true }).click()
   const confirm = note.getByRole('button', { name: '确认不采纳', exact: true })
-  await expect(confirm).toBeDisabled()
+  await expect(confirm).toBeEnabled()
   await note.getByLabel('不采纳原因').click()
   await page.getByRole('option').first().click()
-  await expect(confirm).toBeDisabled()
+  await expect(confirm).toBeEnabled()
   await note.getByLabel(/医学说明/).fill('已核对既往无出血史并合用质子泵抑制剂')
   const dismissed = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/dismiss'))
   await confirm.click()
