@@ -15,6 +15,8 @@ const negationPrefix = /^(?:(?:患者|本人|我|目前|现在|暂时?|一直|�
 const affirmationPrefix = /^(?:有|出现|存在|发生)/
 const chestSite = /胸|心前区|心口/
 const immediate = /现在|目前|正在|此刻|这会儿?|眼下|当下|仍然?|还在|依然|此时/
+const presentMoment = /现在|目前|正在|此刻|这会儿?|眼下|当下|此时/
+const habitualTrigger = /平时|平常|一般|发作时|活动时|快步走|快走|走快|爬(?:[一二两三四五六七八九十\d]+层)?楼梯?|爬楼|上楼|上坡|运动时?|劳累时?|情绪紧张|紧张时/
 const discomfort = /痛|疼|闷|紧|难受|不舒服|不适|压迫|压榨|没缓解|未缓解|不缓解/
 const otherSite = /头|胃|肚|腹|腿|膝|脚|手|牙|肩|腰|背|嗓子|咽喉/
 const settled = /(?:不再|不|没|没有|无|否认)(?:感觉|觉得|明显|出现|任何|再|那么|很|太|一点)?(?:胸部?|胸口|心口|心前区)?(?:发|很|非常)?(?:痛|疼|闷|紧|不舒服|不适|难受)|(?:已(?:经)?|完全|都|全)?(?:好了|没事|正常|缓解了|已缓解|已经缓解)/
@@ -42,6 +44,9 @@ export function chestStatus(text: string, context = false, prompted = false) {
     }
     if (state === 'unrelated') state = 'unclear'
     if (/(?:说不清|不确定|不知道|记不清)/.test(part)) continue
+    // Habitual exertional or situational symptom descriptions ("平时快步走或爬楼梯时会出现前胸闷胀")
+    // still establish chest relevance ('unclear') on turn 1, but never indicate active resting discomfort.
+    if (habitualTrigger.test(part) && !presentMoment.test(part)) continue
     if ((immediate.test(part) || prompted) && (discomfort.test(part) || /^(?:有|是|还在|仍有)$/.test(part))) return 'present'
   }
   return state

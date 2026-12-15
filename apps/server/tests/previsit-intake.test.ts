@@ -896,3 +896,15 @@ it('多轮预问诊中患者复述劳力诱因或说明静息时无胸闷不误�
   const { sessions: [session] } = await (await read()).json()
   expect(session.summary).toContain('主诉 劳力性胸闷近两周')
 })
+
+it('回答当前有无胸部不适时说明“现在没有，平时快步走或爬楼梯时还会闷”不误报当前胸部不适急症', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('医生您好，我今年四十六岁，最近两个星期快步走或爬楼梯时胸口发闷，休息几分钟就好了。')
+  const second = await (await answer('现在没有持续胸部不适，平时快步走或爬楼梯时还是会出现前胸轻微闷胀，大约三四分钟，停下来休息几分钟就能缓解。')).json()
+  expect(second.status).toBe('active')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.flags).toEqual([])
+  expect(session.summary).toContain('主诉 劳力性胸闷近两周')
+})
