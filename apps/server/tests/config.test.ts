@@ -127,6 +127,18 @@ describe('development startup configuration', () => {
 })
 
 describe('Node.js server configuration', () => {
+  it('reads bailian_api_key from the workspace without overriding an explicit voice token', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-voice-'))
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      await writeFile(join(workspace, '.env'), 'bailian_api_key=synthetic-voice-key\n')
+      expect(readServerStartupConfig({}, workspace).config.voice?.bailianToken).toBe('synthetic-voice-key')
+      expect(readServerStartupConfig({ BAILIAN_TOKEN: 'explicit' }, workspace).config.voice?.bailianToken).toBe('explicit')
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
   it('requires an explicit review file alongside a DRG rules package and leaves offline downloads disabled', () => {
     const environment = {
       CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters',

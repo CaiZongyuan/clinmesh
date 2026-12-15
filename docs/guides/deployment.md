@@ -8,7 +8,7 @@
 | --- | --- |
 | 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；配置完整参考库后的初次同步需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
 | 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包无需外部模型即可跑通完整门诊与住院闭环） |
-| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`；未配置时自动降级为浏览器 Web Speech API） |
+| 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY` 和 `bailian_api_key`，未配置时自动降级为浏览器 Web Speech API） |
 
 ## 1. 获取代码与安装依赖
 
@@ -121,7 +121,7 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 
 ### 语音识别与合成（阿里云百炼）
 
-门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（服务端也兼容阿里云常用变量名 `DASHSCOPE_API_KEY`）：
+门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（也可使用 `DASHSCOPE_API_KEY` 或 `bailian_api_key`，同一来源内优先使用 `BAILIAN_TOKEN`）：
 
 ```dotenv
 BAILIAN_TOKEN=replace-with-bailian-api-key

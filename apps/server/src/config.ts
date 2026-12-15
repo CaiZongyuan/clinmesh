@@ -228,6 +228,7 @@ const serverEnvironmentSchema = z.object({
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
+  bailian_api_key: z.string().trim().min(1).optional(),
   BAILIAN_WORKSPACE: z.string().trim().min(1).optional(),
   BAILIAN_VOICE_WS_URL: z.url().optional(),
   BAILIAN_TTS_VOICE: sambertVoiceIdSchema.optional(),
@@ -552,9 +553,11 @@ export function readServerConfig(
   const bailianToken = parsed.BAILIAN_TOKEN
     ?? parsed['BAILIAN-TOKEN']
     ?? parsed.DASHSCOPE_API_KEY
+    ?? parsed.bailian_api_key
     ?? voiceEnvOverrides.BAILIAN_TOKEN?.trim()
     ?? voiceEnvOverrides['BAILIAN-TOKEN']?.trim()
     ?? voiceEnvOverrides.DASHSCOPE_API_KEY?.trim()
+    ?? voiceEnvOverrides.bailian_api_key?.trim()
   const bailianWorkspace = parsed.BAILIAN_WORKSPACE ?? voiceEnvOverrides.BAILIAN_WORKSPACE?.trim()
   const bailianWsUrl = parsed.BAILIAN_VOICE_WS_URL ?? voiceEnvOverrides.BAILIAN_VOICE_WS_URL?.trim()
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
