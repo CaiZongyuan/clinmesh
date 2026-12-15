@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEventHandler, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import { CheckIcon, ChevronDownIcon, CircleDotIcon, CircleIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleDotIcon, CircleIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } from 'lucide-react'
 import { Button } from '@clinmesh/ui/components/button'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@clinmesh/ui/components/dropdown-menu'
@@ -9,6 +9,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Spinner } from '@clinmesh/ui/components/spinner'
 import { toast } from '@clinmesh/ui/components/toast'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import { cn } from '@clinmesh/ui/lib/utils'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -359,17 +360,96 @@ export function AgentDraftField({ assisted, onUserEdit, locale = 'zh-CN', childr
   </div>
 }
 
+export interface WorkspaceTabPendingDetail {
+  label: string
+  detail?: string | undefined
+}
+
+export interface WorkspaceTabPendingTooltip {
+  title: string
+  items: readonly WorkspaceTabPendingDetail[]
+  hint?: string | undefined
+}
+
 export interface WorkspaceTabItem {
   value: string
   label: string
   status?: 'completed' | 'current' | 'pending' | 'blocked'
   count?: number
+  /** 该页签内待完成项的悬浮说明；提供后悬停页签或数字标识即可查看未完成明细。 */
+  pendingTooltip?: WorkspaceTabPendingTooltip | undefined
   /** 该页签内助手准备、待人确认的条数，蓝色标记，和待办数分开。 */
   assistant?: number
   group?: string
   more?: boolean
   /** 收进「更多」时显示的一句摘要；没有时按待办数说明。 */
   summary?: string
+}
+
+function WorkspaceTabTooltip({
+  locale,
+  pendingCount,
+  renderTrigger,
+  tabId,
+  tooltip,
+}: {
+  locale: WorkspaceLocale
+  pendingCount?: number | undefined
+  renderTrigger: (props: Record<string, unknown>) => React.JSX.Element
+  tabId: string
+  tooltip: WorkspaceTabPendingTooltip
+}) {
+  const [open, setOpen] = useState(false)
+  const zh = locale === 'zh-CN'
+  const count = pendingCount ?? tooltip.items.length
+  return (
+    <Tooltip closeDelay={80} delay={150} onOpenChange={setOpen}>
+      <TooltipTrigger render={triggerProps => renderTrigger(triggerProps as Record<string, unknown>)} />
+      <TooltipContent
+        align="start"
+        className="w-72 max-w-[min(20rem,calc(100vw-2rem))]"
+        data-testid={`${tabId}-pending-tooltip`}
+        side="bottom"
+        sideOffset={6}
+        variant="card"
+      >
+        {open ? (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+              <span className="truncate font-semibold text-foreground">{tooltip.title}</span>
+              <Badge
+                className="h-4.5 shrink-0 border-warning/30 bg-warning/10 px-1.5 text-[11px] font-semibold tabular-nums text-warning"
+                variant="outline"
+              >
+                {zh ? `${count} 项` : `${count}`}
+              </Badge>
+            </div>
+            <ul className="flex min-w-0 flex-col gap-1.5">
+              {tooltip.items.map((entry, index) => (
+                <li className="flex min-w-0 items-start gap-2" key={`${entry.label}:${index}`}>
+                  <CircleAlertIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-3.5 shrink-0 text-warning"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium leading-snug text-foreground">{entry.label}</div>
+                    {entry.detail ? (
+                      <p className="mt-0.5 leading-relaxed text-muted-foreground">{entry.detail}</p>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {tooltip.hint ? (
+              <p className="border-t border-border/60 pt-1.5 text-[11px] leading-snug text-muted-foreground">
+                {tooltip.hint}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </TooltipContent>
+    </Tooltip>
+  )
 }
 
 export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN', trailing, children }: {
@@ -424,25 +504,95 @@ export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN
   const shownPrimary = shown.filter(item => !item.more)
   const shownTemp = shown.filter(item => item.more)
   const groups = [...new Set(shownPrimary.map(item => items.length > 3 ? item.group ?? '' : ''))]
-  const content = (item: WorkspaceTabItem, withClose = false) => <>
-    {item.status === 'completed' ? <CheckIcon aria-hidden="true" /> : item.status === 'current' ? <CircleDotIcon aria-hidden="true" /> : item.status ? <CircleIcon aria-hidden="true" /> : null}
-    <span>{item.label}</span>{item.count ? <Badge aria-hidden="true" variant="outline" className="border-transparent bg-warning/10 font-semibold text-warning">{item.count}</Badge> : null}
-    {item.assistant ? <Badge aria-hidden="true" variant="outline" className="border-info/40 text-info">{locale === 'zh-CN' ? '助手' : 'Assistant'} {item.assistant}</Badge> : null}
-    {withClose && item.more && item.value === value && fallbackPrimary !== undefined ? <span role="button" tabIndex={-1} aria-label={zh ? `关闭${item.label}页签` : `Close ${item.label} tab`}
-      className="clinmesh-workspace-tab-temp-close" onClick={event => { event.stopPropagation(); select(fallbackPrimary) }}><XIcon aria-hidden="true" /></span> : null}
-  </>
-  const renderTab = (item: WorkspaceTabItem) => <TabsTrigger key={item.value} id={`${id}-${item.value}`} value={item.value}
-    aria-label={item.label} aria-describedby={item.status || item.count !== undefined || item.assistant ? `${id}-${item.value}-status` : undefined}
-    className={cn('flex-none', item.more && item.value === value ? 'clinmesh-workspace-tab-temp' : undefined)}>
-    {content(item, true)}
-    <span id={`${id}-${item.value}-status`} className="sr-only">
-      {item.status ? locale === 'zh-CN'
-        ? { completed: '已完成', current: '正在办理', pending: '待办理', blocked: '受阻' }[item.status]
-        : { completed: 'Completed', current: 'In progress', pending: 'Pending', blocked: 'Blocked' }[item.status] : ''}
-      {item.count !== undefined ? locale === 'zh-CN' ? `，待办 ${item.count} 项` : `, ${item.count} pending` : ''}
-      {item.assistant ? locale === 'zh-CN' ? `，助手建议 ${item.assistant} 条` : `, ${item.assistant} assistant suggestions` : ''}
-    </span>
-  </TabsTrigger>
+  const content = (item: WorkspaceTabItem, withClose = false) => {
+    const hasPendingTooltip = (item.pendingTooltip?.items.length ?? 0) > 0
+    return <>
+      {item.status === 'completed' ? <CheckIcon aria-hidden="true" /> : item.status === 'current' ? <CircleDotIcon aria-hidden="true" /> : item.status ? <CircleIcon aria-hidden="true" /> : null}
+      <span>{item.label}</span>{item.count ? (
+        <Badge
+          aria-hidden="true"
+          variant="outline"
+          className={cn(
+            'border-transparent bg-warning/10 font-semibold tabular-nums text-warning',
+            hasPendingTooltip
+              ? 'border-warning/25 transition-colors group-hover/tab:border-warning/45 group-hover/tab:bg-warning/15'
+              : undefined,
+          )}
+        >
+          {item.count}
+        </Badge>
+      ) : null}
+      {item.assistant ? <Badge aria-hidden="true" variant="outline" className="border-info/40 text-info">{locale === 'zh-CN' ? '助手' : 'Assistant'} {item.assistant}</Badge> : null}
+      {withClose && item.more && item.value === value && fallbackPrimary !== undefined ? <span role="button" tabIndex={-1} aria-label={zh ? `关闭${item.label}页签` : `Close ${item.label} tab`}
+        className="clinmesh-workspace-tab-temp-close" onClick={event => { event.stopPropagation(); select(fallbackPrimary) }}><XIcon aria-hidden="true" /></span> : null}
+    </>
+  }
+  const renderTab = (item: WorkspaceTabItem, enableTooltip = true) => {
+    const tabId = `${id}-${item.value}`
+    const statusId = `${tabId}-status`
+    const pendingItems = item.pendingTooltip?.items ?? []
+    const hasStatusDesc = Boolean(item.status || item.count !== undefined || item.assistant || pendingItems.length > 0)
+    const triggerClassName = cn(
+      'group/tab flex-none',
+      item.more && item.value === value ? 'clinmesh-workspace-tab-temp' : undefined,
+    )
+    const triggerContent = (
+      <>
+        {content(item, true)}
+        <span id={statusId} className="sr-only">
+          {item.status ? locale === 'zh-CN'
+            ? { completed: '已完成', current: '正在办理', pending: '待办理', blocked: '受阻' }[item.status]
+            : { completed: 'Completed', current: 'In progress', pending: 'Pending', blocked: 'Blocked' }[item.status] : ''}
+          {item.count !== undefined ? locale === 'zh-CN' ? `，待办 ${item.count} 项` : `, ${item.count} pending` : ''}
+          {pendingItems.length > 0
+            ? locale === 'zh-CN'
+              ? `（${pendingItems.map(entry => entry.label).join('、')}）`
+              : ` (${pendingItems.map(entry => entry.label).join(', ')})`
+            : ''}
+          {item.assistant ? locale === 'zh-CN' ? `，助手建议 ${item.assistant} 条` : `, ${item.assistant} assistant suggestions` : ''}
+        </span>
+      </>
+    )
+    if (enableTooltip && item.pendingTooltip !== undefined && pendingItems.length > 0) {
+      return (
+        <WorkspaceTabTooltip
+          key={item.value}
+          locale={locale}
+          pendingCount={item.count}
+          tabId={tabId}
+          tooltip={item.pendingTooltip}
+          renderTrigger={triggerProps => {
+            const { className: triggerPropClassName, 'aria-describedby': _tooltipDescribedBy, ...restTriggerProps } = triggerProps
+            return (
+              <TabsTrigger
+                {...restTriggerProps}
+                id={tabId}
+                value={item.value}
+                aria-label={item.label}
+                aria-describedby={hasStatusDesc ? statusId : undefined}
+                data-slot="tabs-tab"
+                className={cn(typeof triggerPropClassName === 'string' ? triggerPropClassName : undefined, triggerClassName)}
+              >
+                {triggerContent}
+              </TabsTrigger>
+            )
+          }}
+        />
+      )
+    }
+    return (
+      <TabsTrigger
+        key={item.value}
+        id={tabId}
+        value={item.value}
+        aria-label={item.label}
+        aria-describedby={hasStatusDesc ? statusId : undefined}
+        className={triggerClassName}
+      >
+        {triggerContent}
+      </TabsTrigger>
+    )
+  }
   return <div ref={host} className="clinmesh-workspace-tabs" data-has-panels={Boolean(children) || undefined}>
     <Tabs value={value} onValueChange={next => { if (typeof next === 'string') select(next) }}>
       <div className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-1">
@@ -450,20 +600,34 @@ export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN
           <TabsList variant="line" className="clinmesh-workspace-tabs-list" aria-label={locale === 'zh-CN' ? '工作分区' : 'Work sections'}>
             {groups.map(group => <div key={group} className="clinmesh-workspace-tab-group" role={group ? 'group' : undefined} aria-label={group || undefined}>
               {group ? <span className="text-xs text-muted-foreground">{group}</span> : null}
-              <div className="flex min-w-0 items-center gap-1">{shownPrimary.filter(item => (items.length > 3 ? item.group ?? '' : '') === group).map(renderTab)}</div>
+              <div className="flex min-w-0 items-center gap-1">{shownPrimary.filter(item => (items.length > 3 ? item.group ?? '' : '') === group).map(item => renderTab(item, true))}</div>
             </div>)}
-            {shownTemp.length > 0 ? <div className="flex min-w-0 items-center gap-1 self-end">{shownTemp.map(renderTab)}</div> : null}
-            <div hidden aria-hidden="true">{hidden.map(renderTab)}</div>
+            {shownTemp.length > 0 ? <div className="flex min-w-0 items-center gap-1 self-end">{shownTemp.map(item => renderTab(item, true))}</div> : null}
+            <div hidden aria-hidden="true">{hidden.map(item => renderTab(item, false))}</div>
           </TabsList>
           {hidden.length > 0 ? <DropdownMenu>
             <DropdownMenuTrigger render={<Button className="shrink-0" size="sm" variant="ghost" />}>{zh ? '更多' : 'More'}<ChevronDownIcon aria-hidden="true" data-icon="inline-end" /></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">{hidden.map(item => <DropdownMenuItem key={item.value} onClick={() => select(item.value)}>
-              <span>{item.label}</span>
-              <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                {item.assistant ? <Badge aria-hidden="true" variant="outline" className="border-info/40 text-info">{zh ? '助手' : 'Assistant'} {item.assistant}</Badge> : null}
-                <span>{item.count ? zh ? `待办 ${item.count} 项` : `${item.count} pending` : item.summary ?? (item.count === 0 && !item.assistant ? zh ? '暂无待办' : 'No pending work' : '')}</span>
-              </span>
-            </DropdownMenuItem>)}</DropdownMenuContent>
+            <DropdownMenuContent align="end" className="w-56">{hidden.map(item => {
+              const hiddenPending = item.pendingTooltip?.items ?? []
+              return <DropdownMenuItem
+                key={item.value}
+                className={hiddenPending.length > 0 ? 'flex-col items-stretch gap-0.5 py-1.5' : undefined}
+                onClick={() => select(item.value)}
+              >
+                <div className="flex w-full items-center gap-2">
+                  <span>{item.label}</span>
+                  <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    {item.assistant ? <Badge aria-hidden="true" variant="outline" className="border-info/40 text-info">{zh ? '助手' : 'Assistant'} {item.assistant}</Badge> : null}
+                    <span>{item.count ? zh ? `待办 ${item.count} 项` : `${item.count} pending` : item.summary ?? (item.count === 0 && !item.assistant ? zh ? '暂无待办' : 'No pending work' : '')}</span>
+                  </span>
+                </div>
+                {hiddenPending.length > 0 ? (
+                  <span className="truncate text-[11px] text-warning">
+                    {hiddenPending.map(entry => entry.label).join(zh ? '、' : ', ')}
+                  </span>
+                ) : null}
+              </DropdownMenuItem>
+            })}</DropdownMenuContent>
           </DropdownMenu> : null}
         </div>
         {trailing ? <div ref={trailingRef} className="ml-auto flex shrink-0 items-center gap-2 pb-1">{trailing}</div> : null}

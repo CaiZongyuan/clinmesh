@@ -71,6 +71,7 @@ import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, OutpatientClinicalScoresDisclosure } from '../cds/index.ts'
 import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
+import { buildOutpatientTabPendingTooltip } from './outpatient-tab-pending.ts'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
@@ -622,8 +623,9 @@ export function CaseDetail({
             { value: 'laboratory', label: messages.laboratoryAndExamination },
             { value: 'prescription', label: messages.prescription },
           ].map(item => {
-            const pending = completion.data?.items.filter(check => check.status === 'incomplete'
-              && caseDetailSectionByCompletionTarget[check.target] === item.value).length ?? 0
+            const pendingItems = completion.data?.items.filter(check => check.status === 'incomplete'
+              && caseDetailSectionByCompletionTarget[check.target] === item.value) ?? []
+            const pending = pendingItems.length
             const hasInvestigationActivity = (detail.laboratoryRequests?.requests.some(r => r.status !== 'cancelled') ?? detail.report !== undefined)
               || (detail.examinationRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
               || (detail.imagingRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
@@ -631,9 +633,21 @@ export function CaseDetail({
             const known = item.value === 'laboratory'
               ? completion.data !== undefined && hasInvestigationActivity
               : completion.data !== undefined
-            return { value: item.value, label: item.label,
+            const pendingTooltip = buildOutpatientTabPendingTooltip({
+              detail,
+              incompleteItems: pendingItems,
+              isActive: item.value === activeSection,
+              locale,
+              sectionLabel: item.label,
+              workingClinicalDocument,
+            })
+            return {
+              value: item.value,
+              label: item.label,
               ...(completion.data !== undefined ? { count: pending } : {}),
-              status: item.value === activeSection ? 'current' : !known || pending > 0 ? 'pending' : 'completed' }
+              ...(pendingTooltip === undefined ? {} : { pendingTooltip }),
+              status: item.value === activeSection ? 'current' : !known || pending > 0 ? 'pending' : 'completed',
+            }
           })}>
 
           <span id="clinical-document-update-notice" className="sr-only" role="status">

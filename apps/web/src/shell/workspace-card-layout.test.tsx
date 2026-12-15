@@ -173,3 +173,64 @@ it('「更多」弹出带摘要的页签菜单，选中后切换并关闭，Esca
     vi.unstubAllGlobals()
   }
 })
+
+it('带待办明细的页签悬浮显示未完成项，未悬浮不污染正文且点击后正常切签', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 960 })
+  try {
+    const change = vi.fn()
+    render(
+      <WorkspaceTabs
+        id="doctor-case-section"
+        value="record"
+        onValueChange={change}
+        items={[
+          {
+            value: 'record',
+            label: '病历记录',
+            count: 2,
+            status: 'current',
+            pendingTooltip: {
+              title: '病历记录 · 待完成',
+              items: [
+                { label: '门诊病历签署', detail: '待签署结构化病历' },
+                { label: '处置方案', detail: '待完善处置' },
+              ],
+              hint: '在当前页签完成以上事项后，数字提示会自动消除',
+            },
+          },
+          {
+            value: 'diagnosis',
+            label: '诊断',
+            count: 1,
+            status: 'pending',
+            pendingTooltip: {
+              title: '诊断 · 待完成',
+              items: [{ label: '主诊断确诊', detail: '待确认主诊断' }],
+              hint: '点击页签前往处理，完成后数字提示会自动消除',
+            },
+          },
+        ]}
+      />,
+    )
+    const user = userEvent.setup()
+    const recordTab = screen.getByRole('tab', { name: '病历记录' })
+    const diagnosisTab = screen.getByRole('tab', { name: '诊断' })
+    expect(recordTab.getAttribute('data-slot')).toBe('tabs-tab')
+    expect(recordTab.textContent).toContain('门诊病历签署、处置方案')
+    expect(screen.queryByText('待签署结构化病历')).toBeNull()
+
+    await user.hover(diagnosisTab)
+    const tooltip = screen.getByTestId('doctor-case-section-diagnosis-pending-tooltip')
+    expect(await within(tooltip).findByText('诊断 · 待完成')).toBeTruthy()
+    expect(within(tooltip).getByText('主诊断确诊')).toBeTruthy()
+    expect(within(tooltip).getByText('待确认主诊断')).toBeTruthy()
+
+    await user.click(diagnosisTab)
+    expect(change).toHaveBeenCalledWith('diagnosis')
+  } finally {
+    Object.defineProperty(Element.prototype, 'clientWidth', clientWidth)
+    vi.unstubAllGlobals()
+  }
+})

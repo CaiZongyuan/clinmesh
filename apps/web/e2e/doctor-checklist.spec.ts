@@ -190,3 +190,160 @@ test('queue tabs retain complete English labels within the queue card', async ({
     await expect(tab).toHaveAccessibleDescription(/\d+ cases?/)
   }
 })
+
+test('门诊医生四项主业务页签悬浮显示未完成项明细且点击切签自动收起', async ({ page, browserApp }) => {
+  const detail = doctorCaseDetailSchema.parse({
+    registrationNumber: 'CM-OP-20261215-088',
+    allergies: [],
+    caseId: 'tab-hover-case-1',
+    consultation: { turns: [], version: 1 },
+    encounter: { id: 'tab-hover-enc-1', status: 'in-progress', versionId: '1' },
+    laboratoryRequests: {
+      draftVersion: 0,
+      reportingSupported: true,
+      requests: [
+        {
+          catalogItemId: 'lab-cbc',
+          id: 'hover-lab-req-1',
+          indicationCode: 'clinical-evaluation',
+          previousReports: [],
+          report: {
+            conclusion: '白细胞轻度升高',
+            diagnosticReportId: 'hover-dr-1',
+            diagnosticReportVersion: '1',
+            issuedAt: '2026-12-15T10:10:00+08:00',
+            results: [
+              {
+                code: 'WBC',
+                display: '白细胞计数',
+                interpretation: 'high',
+                observationId: 'hover-obs-1',
+                referenceRange: { high: 9.5, low: 3.5, text: '3.5-9.5' },
+                unit: { code: '10*9/L', display: '10^9/L', system: 'http://unitsofmeasure.org' },
+                value: 11.2,
+              },
+            ],
+            revisionNumber: 1,
+            specimenId: 'hover-spec-1',
+            status: 'final',
+          },
+          serviceRequestId: 'hover-sr-1',
+          serviceRequestVersion: '1',
+          status: 'reported',
+          taskId: 'hover-t-1',
+          taskVersion: '1',
+          version: 1,
+        },
+      ],
+    },
+    patient: {
+      id: 'tab-hover-patient-1',
+      identifier: 'SYNTHETIC-HOVER-1',
+      name: '页签提示测试患者',
+      gender: 'female',
+      synthetic: true,
+      versionId: '1',
+    },
+    presentation: {
+      chiefComplaint: '咳嗽伴低热两天',
+      summary: '咳嗽伴低热两天',
+      vitalSigns: {
+        temperatureC: 37.8,
+        pulseBpm: 92,
+        respirationBpm: 19,
+        bloodPressure: { systolicMmHg: 116, diastolicMmHg: 74 },
+        oxygenSaturationPct: 98,
+      },
+    },
+    priorFacts: [],
+    status: 'first-visit',
+    taskId: 'tab-hover-task-1',
+    taskVersion: '1',
+  })
+  const completion = encounterCompletionPreviewSchema.parse({
+    canComplete: false,
+    encounterId: detail.encounter.id,
+    encounterVersion: '1',
+    items: [
+      { code: 'primary-diagnosis-confirmed', status: 'incomplete', statusText: '待确认主诊断', target: 'diagnosis' },
+      { code: 'clinical-document-signed', status: 'incomplete', statusText: '待签署结构化病历', target: 'clinical-document' },
+      { code: 'required-reports-acknowledged', status: 'incomplete', statusText: '待确认必要报告已阅', target: 'laboratory' },
+      { code: 'medication-conclusion-recorded', status: 'incomplete', statusText: '待记录用药结论', target: 'medication-conclusion' },
+      { code: 'no-pending-drafts', status: 'complete', statusText: '无未处理临床草稿', target: 'clinical-document' },
+      { code: 'disposition-complete', status: 'incomplete', statusText: '待完善处置', target: 'clinical-document' },
+      { code: 'follow-up-complete', status: 'incomplete', statusText: '待完善随访安排', target: 'clinical-document' },
+    ],
+  })
+
+  await page.route('**/api/his/v1/doctor/queue?*', route => route.fulfill({
+    json: doctorQueueSchema.parse({
+      items: [{ ...detail, encounterId: detail.encounter.id, encounterVersion: '1' }],
+      page: 1,
+      pageSize: 20,
+      total: 1,
+      hasNextPage: false,
+    }),
+  }))
+  await page.route('**/api/his/v1/doctor/cases/tab-hover-case-1', route => route.fulfill({ json: detail }))
+  await page.route('**/api/his/v1/encounters/tab-hover-enc-1/completion', route => route.fulfill({ json: completion }))
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+
+  const recordTab = page.getByRole('tab', { name: '病历记录', exact: true })
+  const diagnosisTab = page.getByRole('tab', { name: '诊断', exact: true })
+  const laboratoryTab = page.getByRole('tab', { name: '检验检查', exact: true })
+  const prescriptionTab = page.getByRole('tab', { name: '处方', exact: true })
+
+  await expect(recordTab).toBeVisible()
+  await expect(recordTab).toContainText('3')
+  await expect(diagnosisTab).toContainText('1')
+  await expect(laboratoryTab).toContainText('1')
+  await expect(prescriptionTab).toContainText('1')
+
+  // 1. 悬浮「病历记录」页签：显示全部 3 项病历未完成原因
+  await recordTab.hover()
+  const recordTooltip = page.getByTestId('doctor-case-section-record-pending-tooltip')
+  await expect(recordTooltip).toBeVisible()
+  await expect(recordTooltip).toContainText('病历记录 · 待完成')
+  await expect(recordTooltip).toContainText('3 项')
+  await expect(recordTooltip).toContainText('门诊病历签署')
+  await expect(recordTooltip).toContainText('处置方案')
+  await expect(recordTooltip).toContainText('随访安排')
+  await page.screenshot({ path: '.data/tab-pending-tooltip/record-light.png', animations: 'disabled' })
+
+  // 2. 切换深色模式复核卡片表面对比度与箭头贴合
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect.poll(() => page.locator('.clinmesh-web-root').evaluate(el => el.classList.contains('dark'))).toBe(true)
+  await recordTab.hover()
+  await expect(recordTooltip).toBeVisible()
+  await page.screenshot({ path: '.data/tab-pending-tooltip/record-dark.png', animations: 'disabled' })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect.poll(() => page.locator('.clinmesh-web-root').evaluate(el => !el.classList.contains('dark'))).toBe(true)
+
+  // 3. 悬浮「检验检查」页签：显示具体已出待阅报告分类摘要
+  await laboratoryTab.hover()
+  const labTooltip = page.getByTestId('doctor-case-section-laboratory-pending-tooltip')
+  await expect(labTooltip).toBeVisible()
+  await expect(labTooltip).toContainText('必需报告查阅')
+  await expect(labTooltip).toContainText('1 份报告已出待查阅（检验）')
+
+  // 4. 悬浮「处方」页签：明确说明尚未开具处方也未确认无需用药
+  await prescriptionTab.hover()
+  const rxTooltip = page.getByTestId('doctor-case-section-prescription-pending-tooltip')
+  await expect(rxTooltip).toBeVisible()
+  await expect(rxTooltip).toContainText('用药结论记录')
+  await expect(rxTooltip).toContainText('尚未开具正式处方，也未确认「无需用药」')
+
+  // 5. 悬浮并点击「诊断」页签：悬浮可见主诊断待确认，点击后切签且提示自动关闭
+  await diagnosisTab.hover()
+  const dxTooltip = page.getByTestId('doctor-case-section-diagnosis-pending-tooltip')
+  await expect(dxTooltip).toBeVisible()
+  await expect(dxTooltip).toContainText('主诊断确诊')
+  await diagnosisTab.click()
+  await expect(diagnosisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(dxTooltip).toBeHidden()
+})
