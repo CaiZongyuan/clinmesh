@@ -45,7 +45,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     const user = userEvent.setup()
     await renderScenarioWorkspace()
     await openRoleWorkspaceTab(user, '演示准备')
-    expect(await screen.findByRole('heading', { name: '演示准备' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '仿真管理' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: '工作台总览' })).toBeNull()
     expect(screen.queryByRole('button', { name: '载入标准数据' })).toBeNull()
     expect(screen.queryByRole('heading', { name: '检验服务配置' })).toBeNull()
