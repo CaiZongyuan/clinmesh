@@ -6,9 +6,9 @@ const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周
 function onsetQuote(answer: string) {
   return absolute.safeParse(answer).success ? answer : answer.match(period)?.[0]
 }
-const exertion = /上楼|活动|快步走|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
-export const relief = /^(停下来?|休息|歇一会儿?)(?:一下|后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
-const tightness = /(?:胸口?|心口|胸部|心前区)(?:老发|发|有点)?(?:闷|紧)/
+const exertion = /上楼|活动|快步走|快走|走快了?|爬(?:[一二两三四五六七八九十\d]+层)?楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
+export const relief = /^(停下来?|休息|歇一会儿?)(?:一下|后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就|能|可|可以|就能|即可)?(?:好|好转|缓解)了?$/
+const tightness = /(?:胸骨后|胸骨中上段|胸口?|心口|胸部|心前区)(?:老发|发|有点|压迫|紧缩)?(?:闷|紧|压迫感?|紧缩感?)/
 const symptomPhrase = /胸口?痛|头痛|头疼|膝痛|腿痛|腹痛|肚子疼|胃痛|腰痛|背痛|嗓子干痒|咳嗽|干咳|气短|心慌|发热|发烧|头晕|咽痛/
 const ambiguous = /不|未|没|否认|无|疑|吗|可能|[?？]|好像|也许/
 const relative = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|哥哥|姐姐|兄弟|朋友|别人|他人|她人|家族/
@@ -108,7 +108,10 @@ export function intakeFacts(turns: Turn[]) {
         covered.add(part)
       }
       if (symptom && !competing.test(part)) {
-        add('complaint', symptom)
+        const existingComplaint = facts.get('complaint')
+        if (!existingComplaint || item === 'correction' || !tightness.test(existingComplaint.quote)) {
+          add('complaint', symptom)
+        }
         covered.add(part)
       }
       if (activity.length && related && (symptom || /时|就|会这样|引起|诱发|以后|之后/.test(part))) {
@@ -138,7 +141,7 @@ export function intakeFacts(turns: Turn[]) {
   const activity = trigger?.quote.match(exertion)?.map(value => value.replace(/快步走|走快了?|走得快/, '快走')).join('或')
   const exertional = symptom && tightness.test(symptom.quote) && trigger && activity ? {
     chief: '劳力性胸闷' + when,
-    clinical: activity + '时胸口发' + symptom.quote.slice(-1),
+    clinical: activity + '时' + (/(?:闷|紧)$/.test(symptom.quote) ? '胸口发' + symptom.quote.slice(-1) : symptom.quote),
     plain: trigger.quote + '时' + symptom.quote + (improvement ? '，' + improvement.quote : '')
       + (exact || (onset ? '。这样大约有' + onset.quote + '了' : '')),
     covered, improvement, symptom, facts: [...facts.values()],

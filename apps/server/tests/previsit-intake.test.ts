@@ -706,6 +706,7 @@ for (const complaint of [
   '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。',
   '胸口发紧三个星期了，走快了或者上坡时会这样，停下来两三分钟就好了。',
   '最近三个星期，走快了就胸闷，休息一下就好了。',
+  '最近三周快走和爬两层楼时胸骨后发紧，休息五分钟能缓解。',
 ]) it('同义首述提取症状、诱因和时间 ' + complaint, async context => {
   const { request, answer, startVisit, read } = await setup(context)
   await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
