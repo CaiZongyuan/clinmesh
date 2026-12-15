@@ -750,3 +750,81 @@ it('automatically exits revision editing mode when a newly signed revision arriv
   expect(screen.queryByRole('form', { name: '修订病历版本' })).toBeNull()
   expect(screen.getByText('已签署 · 第 2 版')).toBeTruthy()
 })
+
+it('supports multi-level zoom controls (70%–150%) and isolates printable paper target with print-value mirrors', async () => {
+  const user = userEvent.setup()
+  const printSpy = vi.fn()
+  vi.stubGlobal('print', printSpy)
+  const { actions, props } = setup()
+  const unsignedDetail: DoctorCaseDetail = { ...detail, clinicalDocument: { signed: [] } }
+
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={unsignedDetail}
+      workingDocument={content}
+    />,
+  )
+
+  const primaryPaper = document.querySelector<HTMLElement>('[data-clinical-document-paper="printable"]')!
+  expect(primaryPaper).not.toBeNull()
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('100')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('1')
+  expect(primaryPaper.querySelector('[data-clinical-document-field="chiefComplaint"] .cm-emr-island')?.getAttribute('data-print-value')).toBe(content.chiefComplaint)
+  expect(primaryPaper.querySelector('[data-clinical-document-field="historyOfPresentIllness"] .cm-emr-island')?.getAttribute('data-print-value')).toBe(content.historyOfPresentIllness)
+
+  const zoomGroup = screen.getByRole('group', { name: '病历缩放比例' })
+  const zoomOut = within(zoomGroup).getByRole('button', { name: '缩小病历' }) as HTMLButtonElement
+  const zoomIn = within(zoomGroup).getByRole('button', { name: '放大病历' }) as HTMLButtonElement
+
+  // Step down through multiple levels below 90%: 100% -> 90% -> 80% -> 70% (min disabled)
+  await user.click(zoomOut)
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('90')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('0.9')
+
+  await user.click(zoomOut)
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('80')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('0.8')
+
+  await user.click(zoomOut)
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('70')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('0.7')
+  expect(zoomOut.disabled).toBe(true)
+
+  // Pick 125% directly from the zoom preset menu, then step to max 150%
+  await user.click(within(zoomGroup).getByRole('button', { name: '病历缩放比例 70%' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: '125%' }))
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('125')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('1.25')
+  expect(zoomOut.disabled).toBe(false)
+  expect(zoomIn.disabled).toBe(false)
+
+  await user.click(zoomIn)
+  expect(primaryPaper.getAttribute('data-emr-paper-zoom')).toBe('150')
+  expect(primaryPaper.style.getPropertyValue('--emr-paper-scale')).toBe('1.5')
+  expect(zoomIn.disabled).toBe(true)
+
+  // Print button triggers window.print()
+  await user.click(screen.getByRole('button', { name: '打印' }))
+  expect(printSpy).toHaveBeenCalledTimes(1)
+
+  // Dialog previews and signed history copies must NOT be marked printable (avoid duplicate print targets)
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={{
+        ...actions,
+        prepareSign: {
+          ...actions.prepareSign,
+          data: { commitToken: 'tok-print', document: { content }, previewId: 'prev-print' },
+        },
+      }}
+      detail={unsignedDetail}
+      workingDocument={content}
+    />,
+  )
+  expect(document.querySelectorAll('[data-clinical-document-paper="printable"]')).toHaveLength(1)
+  expect(document.querySelectorAll('[data-clinical-document-paper="preview"]')).toHaveLength(1)
+  const previewPaper = document.querySelector<HTMLElement>('[data-clinical-document-paper="preview"]')!
+  expect(previewPaper.getAttribute('data-emr-paper-zoom')).toBe('100')
+})

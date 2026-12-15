@@ -42,8 +42,6 @@ import {
   RefreshCwIcon,
   SparklesIcon,
   Undo2Icon,
-  ZoomInIcon,
-  ZoomOutIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
@@ -58,12 +56,15 @@ import {
   ClinicalDocumentPaperDiagnosisSection,
   ClinicalDocumentPaperFrame,
   ClinicalDocumentPaperVitalsStrip,
+  ClinicalDocumentZoomControl,
+  DEFAULT_EMR_PAPER_ZOOM,
   extractPaperDiagnoses,
   formatPaperDiagnosisLine,
   hasLeadingVitalsText,
   InsertDiagnosisDialog,
   resolvePaperPhysicalExamDisplay,
   type ClinicalDocumentPaperMeta,
+  type EmrPaperZoomPercent,
   type PaperDiagnosisEntry,
 } from './clinical-document-paper.tsx'
 import { ClinicalDocumentUpdateControl, type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
@@ -211,7 +212,7 @@ export function ClinicalDocumentPage({
   const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput & { previewedAt: string }>()
   const [revisionOpen, setRevisionOpen] = useState(defaultRevisionOpen || hasPendingRevisionDraft || openRevisionRequest > 0)
   const [paperMode, setPaperMode] = useState<'edit' | 'clean'>('edit')
-  const [zoom90, setZoom90] = useState(false)
+  const [zoomPercent, setZoomPercent] = useState<EmrPaperZoomPercent>(DEFAULT_EMR_PAPER_ZOOM)
   const [insertDiagnosisOpen, setInsertDiagnosisOpen] = useState(false)
   const revisionInsertHandlerRef = useRef<((selected: PaperDiagnosisEntry[]) => void) | null>(null)
   const [signPreviewTimestamp, setSignPreviewTimestamp] = useState<string>()
@@ -367,16 +368,11 @@ export function ClinicalDocumentPage({
                 : (zh ? '修改病历' : 'Edit clinical document')}
             </Button>
           ) : null}
-          <Button
-            aria-pressed={zoom90}
-            onClick={() => setZoom90(current => !current)}
-            size="xs"
-            type="button"
-            variant="outline"
-          >
-            {zoom90 ? <ZoomInIcon aria-hidden="true" data-icon="inline-start" /> : <ZoomOutIcon aria-hidden="true" data-icon="inline-start" />}
-            {zoom90 ? '100%' : '90%'}
-          </Button>
+          <ClinicalDocumentZoomControl
+            locale={locale}
+            onChange={setZoomPercent}
+            value={zoomPercent}
+          />
           <Button
             onClick={() => {
               if (typeof window !== 'undefined' && typeof window.print === 'function') window.print()
@@ -453,7 +449,7 @@ export function ClinicalDocumentPage({
                   revisionReason={latestSignedDocument.revisionReason}
                   signed
                   signedAt={latestSignedDocument.signedAt}
-                  zoom90={zoom90}
+                  zoomPercent={zoomPercent}
                 />
               </div>
             )
@@ -472,7 +468,7 @@ export function ClinicalDocumentPage({
                     revisionReason={latestSignedDocument.revisionReason}
                     signed
                     signedAt={latestSignedDocument.signedAt}
-                    zoom90={zoom90}
+                    zoomPercent={zoomPercent}
                   />
                 </div>
               ) : (
@@ -525,7 +521,7 @@ export function ClinicalDocumentPage({
                   pendingLabel={messages.revisingClinicalDocument}
                   submitLabel={messages.submitClinicalDocumentRevision}
                   updates={updates}
-                  zoom90={zoom90}
+                  zoomPercent={zoomPercent}
                 />
               )}
               <AlertDialog
@@ -664,7 +660,7 @@ export function ClinicalDocumentPage({
                 paperMeta={paperMeta}
                 stampLabel={zh ? '草稿' : 'Draft'}
                 stampTone="draft"
-                zoom90={zoom90}
+                zoomPercent={zoomPercent}
               >
                 <ClinicalRecordEditor
                   caseId={detail.caseId}
@@ -793,7 +789,7 @@ export function ClinicalDocumentPage({
 }
 
 const paperStackClassName = 'flex flex-col gap-2'
-const reproductiveGridClassName = 'grid grid-cols-1 gap-2 @min-[540px]/emr-paper:grid-cols-2'
+const reproductiveGridClassName = 'cm-emr-repro-grid grid grid-cols-1 gap-2 @min-[540px]/emr-paper:grid-cols-2'
 
 function hasReproductiveHistoryContent(content: Pick<ClinicalDocumentContent, 'menstrualHistory' | 'obstetricHistory'>): boolean {
   return Boolean(content.menstrualHistory?.trim() || content.obstetricHistory?.trim())
@@ -1003,7 +999,7 @@ function ClinicalRecordEditor({
           isFlashing && 'bg-info/10 ring-2 ring-info/70',
         )}
       >
-        <div className={cn('flex flex-col gap-1', !isReproductive && '@min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5')}>
+        <div className={cn('flex flex-col gap-1', !isReproductive && 'cm-emr-row-layout @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5')}>
           {isReproductive ? (
             <div className="flex min-h-6 items-center justify-between gap-2">
               <ClinicalFieldLabel
@@ -1091,7 +1087,7 @@ function ClinicalRecordEditor({
               <ClinicalDocumentPaperVitalsStrip detail={detail} locale={locale} />
             ) : null}
             <ClinicalDocumentUpdateControl field={field} updates={updates}>
-              <div className="cm-emr-island">
+              <div className="cm-emr-island" data-print-value={value}>
                 <span aria-hidden="true" className="cm-emr-island-bracket">[</span>
                 {multiline ? (
                   <Textarea
@@ -1227,7 +1223,7 @@ function ClinicalDocumentForm({
   saveDraftPending = false,
   submitLabel,
   updates,
-  zoom90 = false,
+  zoomPercent = DEFAULT_EMR_PAPER_ZOOM,
 }: {
   baselineContent?: ClinicalDocumentContent | undefined
   clean?: boolean | undefined
@@ -1256,7 +1252,7 @@ function ClinicalDocumentForm({
   saveDraftPending?: boolean | undefined
   submitLabel: string
   updates?: ClinicalDocumentUpdates | undefined
-  zoom90?: boolean | undefined
+  zoomPercent?: EmrPaperZoomPercent | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const revisionReasonPresets = zh ? REVISION_REASON_PRESETS_ZH : REVISION_REASON_PRESETS_EN
@@ -1343,7 +1339,7 @@ function ClinicalDocumentForm({
         data-clinical-document-field={spec.field}
         data-clinical-document-revised={revised ? 'true' : undefined}
       >
-        <div className={cn('flex flex-col gap-1', !isReproductive && '@min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5')}>
+        <div className={cn('flex flex-col gap-1', !isReproductive && 'cm-emr-row-layout @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5')}>
           {isReproductive ? (
             <div className="flex min-h-6 items-center justify-between gap-2">
               <ClinicalFieldLabel
@@ -1387,7 +1383,7 @@ function ClinicalDocumentForm({
               <ClinicalDocumentPaperVitalsStrip detail={detail} locale={locale} />
             ) : null}
             <ClinicalDocumentUpdateControl field={spec.field} updates={updates}>
-              <div className="cm-emr-island">
+              <div className="cm-emr-island" data-print-value={value}>
                 <span aria-hidden="true" className="cm-emr-island-bracket">[</span>
                 <Textarea
                   className="cm-emr-island-control min-h-9 flex-1 resize-y"
@@ -1434,7 +1430,7 @@ function ClinicalDocumentForm({
           paperMeta={paperMeta}
           stampLabel={zh ? '修订草稿' : 'Revision draft'}
           stampTone="revising"
-          zoom90={zoom90}
+          zoomPercent={zoomPercent}
         >
           <FieldGroup className={paperStackClassName}>
             {leadingFields.map(spec => renderRevisionField(spec))}
@@ -1575,7 +1571,7 @@ export function ClinicalDocumentContentView({
   revisionReason,
   signed = false,
   signedAt,
-  zoom90 = false,
+  zoomPercent = DEFAULT_EMR_PAPER_ZOOM,
 }: {
   content: ClinicalDocumentContent
   detail?: DoctorCaseDetail | undefined
@@ -1589,7 +1585,7 @@ export function ClinicalDocumentContentView({
   revisionReason?: string | undefined
   signed?: boolean | undefined
   signedAt?: string | undefined
-  zoom90?: boolean | undefined
+  zoomPercent?: EmrPaperZoomPercent | undefined
 }): React.JSX.Element {
   const leadingFields = ['chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory'] as const
   const reproductiveFields = ['menstrualHistory', 'obstetricHistory'] as const
@@ -1612,7 +1608,7 @@ export function ClinicalDocumentContentView({
         data-clinical-document-revised={revised ? 'true' : undefined}
         key={field}
       >
-        <div className="flex flex-col gap-0.5 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
+        <div className="cm-emr-row-layout flex flex-col gap-0.5 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
           <span className="cm-emr-label-col">
             {messages[field]}{locale === 'zh-CN' ? '：' : ': '}
           </span>
@@ -1644,11 +1640,11 @@ export function ClinicalDocumentContentView({
       revisionReason={revisionReason}
       signed={signed}
       signedAt={signedAt}
-      zoom90={zoom90}
+      zoomPercent={zoomPercent}
     >
       {leadingFields.map(renderReadOnlyField)}
       {showReproductive ? (
-        <div className="grid grid-cols-1 gap-2 @min-[540px]/emr-paper:grid-cols-2">
+        <div className="cm-emr-repro-grid grid grid-cols-1 gap-2 @min-[540px]/emr-paper:grid-cols-2">
           {reproductiveFields.map(renderReadOnlyField)}
         </div>
       ) : null}

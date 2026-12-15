@@ -10,10 +10,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@clinmesh/ui/components/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@clinmesh/ui/components/dropdown-menu'
 import { Input } from '@clinmesh/ui/components/input'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { CheckCircleIcon, ListPlusIcon, ArrowRightIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowRightIcon, CheckCircleIcon, ChevronDownIcon, ListPlusIcon, ZoomInIcon, ZoomOutIcon } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { getWorkspaceMessages, WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
@@ -21,6 +28,121 @@ import { diagnosisVerificationLabel, type DiagnosisVerificationStatus } from './
 import { patientAge } from './patient-summary.tsx'
 
 export { sortDiagnosesPrimaryFirst }
+
+export const EMR_PAPER_ZOOM_LEVELS = [70, 80, 90, 100, 110, 125, 150] as const
+export type EmrPaperZoomPercent = (typeof EMR_PAPER_ZOOM_LEVELS)[number]
+export const DEFAULT_EMR_PAPER_ZOOM: EmrPaperZoomPercent = 100
+
+export function isEmrPaperZoomPercent(value: number): value is EmrPaperZoomPercent {
+  return (EMR_PAPER_ZOOM_LEVELS as readonly number[]).includes(value)
+}
+
+export function getEmrPaperZoomStyle(zoomPercent: EmrPaperZoomPercent): CSSProperties {
+  return { '--emr-paper-scale': zoomPercent / 100 } as CSSProperties
+}
+
+export function ClinicalDocumentZoomControl({
+  locale,
+  onChange,
+  value,
+}: {
+  locale: WorkspaceLocale
+  onChange: (next: EmrPaperZoomPercent) => void
+  value: EmrPaperZoomPercent
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const currentIndex = EMR_PAPER_ZOOM_LEVELS.indexOf(value)
+  const canZoomOut = currentIndex > 0
+  const canZoomIn = currentIndex >= 0 && currentIndex < EMR_PAPER_ZOOM_LEVELS.length - 1
+
+  const handleZoomOut = () => {
+    if (!canZoomOut) return
+    const next = EMR_PAPER_ZOOM_LEVELS[currentIndex - 1]
+    if (next !== undefined) onChange(next)
+  }
+
+  const handleZoomIn = () => {
+    if (!canZoomIn) return
+    const next = EMR_PAPER_ZOOM_LEVELS[currentIndex + 1]
+    if (next !== undefined) onChange(next)
+  }
+
+  return (
+    <div
+      aria-label={zh ? '病历缩放比例' : 'Document zoom'}
+      className="inline-flex items-center"
+      data-emr-zoom-control=""
+      role="group"
+    >
+      <Button
+        aria-label={zh ? '缩小病历' : 'Zoom out'}
+        className="h-6 rounded-r-none border-r-0 px-1.5"
+        disabled={!canZoomOut}
+        onClick={handleZoomOut}
+        size="xs"
+        title={zh ? '缩小病历' : 'Zoom out'}
+        type="button"
+        variant="outline"
+      >
+        <ZoomOutIcon aria-hidden="true" className="size-3.5" />
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={(
+            <Button
+              aria-label={zh ? `病历缩放比例 ${value}%` : `Document zoom ${value}%`}
+              className="h-6 min-w-14 justify-between gap-1 rounded-none px-2 font-mono text-xs tabular-nums"
+              size="xs"
+              title={zh ? '选择病历显示比例' : 'Select document zoom'}
+              type="button"
+              variant="outline"
+            />
+          )}
+        >
+          <span>{value}%</span>
+          <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-28">
+          <DropdownMenuRadioGroup
+            onValueChange={next => {
+              const parsed = Number(next)
+              if (isEmrPaperZoomPercent(parsed)) onChange(parsed)
+            }}
+            value={String(value)}
+          >
+            {EMR_PAPER_ZOOM_LEVELS.map(level => (
+              <DropdownMenuRadioItem
+                className="font-mono text-xs tabular-nums"
+                closeOnSelect
+                key={level}
+                value={String(level)}
+              >
+                <span>{level}%</span>
+                {level === DEFAULT_EMR_PAPER_ZOOM ? (
+                  <span className="ml-auto font-sans text-[11px] text-muted-foreground">
+                    {zh ? '默认' : 'Default'}
+                  </span>
+                ) : null}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button
+        aria-label={zh ? '放大病历' : 'Zoom in'}
+        className="h-6 rounded-l-none border-l-0 px-1.5"
+        disabled={!canZoomIn}
+        onClick={handleZoomIn}
+        size="xs"
+        title={zh ? '放大病历' : 'Zoom in'}
+        type="button"
+        variant="outline"
+      >
+        <ZoomInIcon aria-hidden="true" className="size-3.5" />
+      </Button>
+    </div>
+  )
+}
 
 export interface ClinicalDocumentPaperMeta {
   departmentName?: string | undefined
@@ -183,7 +305,7 @@ export function ClinicalDocumentPaperFrame({
   signedAt,
   stampLabel,
   stampTone = 'draft',
-  zoom90 = false,
+  zoomPercent = DEFAULT_EMR_PAPER_ZOOM,
 }: {
   children: ReactNode
   clean?: boolean | undefined
@@ -198,7 +320,7 @@ export function ClinicalDocumentPaperFrame({
   signedAt?: string | undefined
   stampLabel?: string | undefined
   stampTone?: 'draft' | 'revising' | 'signed' | undefined
-  zoom90?: boolean | undefined
+  zoomPercent?: EmrPaperZoomPercent | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const hospitalTitle = paperMeta?.hospitalName?.trim()
@@ -228,16 +350,19 @@ export function ClinicalDocumentPaperFrame({
       ? 'warning'
       : 'secondary'
 
+  const effectiveZoom = inDialog ? DEFAULT_EMR_PAPER_ZOOM : zoomPercent
+
   return (
     <article
       className={cn(
         'cm-emr-paper',
         clean && 'cm-emr-paper--clean',
-        zoom90 && !inDialog && 'cm-emr-paper--zoom-90',
         inDialog && 'cm-emr-paper--dialog',
       )}
-      data-clinical-document-paper=""
+      data-clinical-document-paper={inDialog ? 'preview' : 'printable'}
       data-emr-paper-mode={clean ? 'clean' : 'edit'}
+      data-emr-paper-zoom={String(effectiveZoom)}
+      style={getEmrPaperZoomStyle(effectiveZoom)}
     >
       <span aria-hidden="true" className="cm-emr-crop cm-emr-crop--tl" />
       <span aria-hidden="true" className="cm-emr-crop cm-emr-crop--tr" />
@@ -422,7 +547,7 @@ export function ClinicalDocumentPaperDiagnosisSection({
   const zh = locale === 'zh-CN'
   return (
     <div className="cm-emr-row" data-clinical-document-section="impression-diagnosis">
-      <div className="flex flex-col gap-1 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
+      <div className="cm-emr-row-layout flex flex-col gap-1 @min-[540px]/emr-paper:flex-row @min-[540px]/emr-paper:items-start @min-[540px]/emr-paper:gap-1.5">
         <span className="cm-emr-label-col">
           {zh ? '印象诊断：' : 'Impression: '}
         </span>

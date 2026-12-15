@@ -508,10 +508,21 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(screen.getByText(/clinmesh-clinical-observations-v1/)).toBeTruthy()
     expect(screen.getByText('obs-tl-1')).toBeTruthy()
 
-    // Document tab shows A4 record with priorMedicalHistory & auxiliaryExamination, supports field matrix & v1->v2 diff
+    // Document tab shows A4 record with priorMedicalHistory & auxiliaryExamination, supports zoom levels, printable marker, field matrix & v1->v2 diff
     await user.click(screen.getByRole('tab', { name: /正式病历/ }))
     expect(screen.getByText('高血压 8 年。')).toBeTruthy()
     expect(screen.getByText('待完善检查。')).toBeTruthy()
+    const completedPaper = document.querySelector<HTMLElement>('[data-clinical-document-paper="printable"]')!
+    expect(completedPaper).not.toBeNull()
+    expect(completedPaper.getAttribute('data-emr-paper-zoom')).toBe('100')
+    const completedZoomGroup = screen.getByRole('group', { name: '病历缩放比例' })
+    await user.click(within(completedZoomGroup).getByRole('button', { name: '放大病历' }))
+    expect(completedPaper.getAttribute('data-emr-paper-zoom')).toBe('110')
+    expect(completedPaper.style.getPropertyValue('--emr-paper-scale')).toBe('1.1')
+    await user.click(within(completedZoomGroup).getByRole('button', { name: '病历缩放比例 110%' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '80%' }))
+    expect(completedPaper.getAttribute('data-emr-paper-zoom')).toBe('80')
+    expect(completedPaper.style.getPropertyValue('--emr-paper-scale')).toBe('0.8')
     await user.click(screen.getByRole('button', { name: /对比修订差异/ }))
     expect(screen.getByText(/修订留痕比对：v1/)).toBeTruthy()
     await user.click(screen.getByRole('radio', { name: '结构化字段矩阵' }))

@@ -8,7 +8,14 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import { CheckCircleIcon, GitCompareArrowsIcon, PrinterIcon } from 'lucide-react'
 import { useState } from 'react'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { formatPaperDiagnosisLine, sortDiagnosesPrimaryFirst } from './clinical-document-paper.tsx'
+import {
+  ClinicalDocumentZoomControl,
+  DEFAULT_EMR_PAPER_ZOOM,
+  formatPaperDiagnosisLine,
+  getEmrPaperZoomStyle,
+  sortDiagnosesPrimaryFirst,
+  type EmrPaperZoomPercent,
+} from './clinical-document-paper.tsx'
 import { patientAge } from './patient-summary.tsx'
 import {
   COMPLETED_DOCUMENT_FIELDS,
@@ -40,6 +47,7 @@ export function CompletedCaseDocumentTab({
   const [internalMode, setInternalMode] = useState<CompletedDocumentViewMode>(defaultMode)
   const [selectedDocId, setSelectedDocId] = useState<string | undefined>(sortedDocs[0]?.compositionId)
   const [diffEnabled, setDiffEnabled] = useState(false)
+  const [zoomPercent, setZoomPercent] = useState<EmrPaperZoomPercent>(DEFAULT_EMR_PAPER_ZOOM)
 
   const mode = controlledMode ?? internalMode
   const setMode = (next: CompletedDocumentViewMode) => {
@@ -94,7 +102,7 @@ export function CompletedCaseDocumentTab({
   return (
     <div className="flex min-w-0 flex-col gap-3" data-composition-id={activeDoc.compositionId}>
       {/* Compact Document Governance Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
+      <div className="cm-emr-print-hide flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label={zh ? '病历版本选择' : 'Document versions'}>
             {sortedDocs.map((doc, index) => {
@@ -143,17 +151,31 @@ export function CompletedCaseDocumentTab({
           </SegmentedControl>
 
           {mode === 'paper' ? (
-            <Button onClick={() => window.print()} size="xs" type="button" variant="outline">
-              <PrinterIcon aria-hidden="true" className="size-3.5" />
-              {zh ? '打印' : 'Print'}
-            </Button>
+            <>
+              <ClinicalDocumentZoomControl
+                locale={locale}
+                onChange={setZoomPercent}
+                value={zoomPercent}
+              />
+              <Button
+                onClick={() => {
+                  if (typeof window !== 'undefined' && typeof window.print === 'function') window.print()
+                }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <PrinterIcon aria-hidden="true" className="size-3.5" />
+                {zh ? '打印' : 'Print'}
+              </Button>
+            </>
           ) : null}
         </div>
       </div>
 
       {/* Revision Reason & Provenance Banner */}
       {activeDoc.revisionReason === undefined && !showDiff ? null : (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs">
+        <div className="cm-emr-print-hide flex flex-wrap items-center justify-between gap-2 rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs">
           <div className="flex min-w-0 flex-col gap-0.5">
             {showDiff && previousDoc !== undefined ? (
               <span className="font-semibold text-info">
@@ -183,11 +205,17 @@ export function CompletedCaseDocumentTab({
         />
       ) : (
         <div className="cm-emr-stage">
-          <article aria-label={zh ? '门急诊病历 A4 公文单' : 'Outpatient medical record A4 sheet'} className="cm-emr-paper cm-emr-paper--clean">
+          <article
+            aria-label={zh ? '门急诊病历 A4 公文单' : 'Outpatient medical record A4 sheet'}
+            className="cm-emr-paper cm-emr-paper--clean"
+            data-clinical-document-paper="printable"
+            data-emr-paper-zoom={String(zoomPercent)}
+            style={getEmrPaperZoomStyle(zoomPercent)}
+          >
             <header className="cm-emr-header">
               <div className="cm-emr-hospital">{zh ? 'ClinMesh 医疗中心' : 'ClinMesh Medical Center'}</div>
               <div className="cm-emr-subtitle">{zh ? '门诊病历' : 'Outpatient Medical Record'}</div>
-              <div className="absolute top-0 right-0">
+              <div className="cm-emr-print-hide absolute top-0 right-0">
                 <Badge variant="success">
                   {zh ? `第 ${activeDoc.revisionNumber} 版已归档` : `v${activeDoc.revisionNumber} archived`}
                 </Badge>
@@ -256,14 +284,16 @@ export function CompletedCaseDocumentTab({
                   })}
 
                   {activeDiagnoses.length === 0 ? null : (
-                    <div className="flex items-start gap-1 py-0.5">
-                      <span className="min-w-20 shrink-0 font-bold text-foreground">
-                        {zh ? '印象诊断：' : 'Impression: '}
-                      </span>
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        {activeDiagnoses.map((entry, idx) => (
-                          <div key={`${entry.code}:${idx}`}>{formatPaperDiagnosisLine(entry, idx, locale)}</div>
-                        ))}
+                    <div className="cm-emr-row">
+                      <div className="cm-emr-row-layout flex items-start gap-1.5">
+                        <span className="cm-emr-label-col">
+                          {zh ? '印象诊断：' : 'Impression: '}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          {activeDiagnoses.map((entry, idx) => (
+                            <div key={`${entry.code}:${idx}`}>{formatPaperDiagnosisLine(entry, idx, locale)}</div>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -348,12 +378,13 @@ function PaperFieldRow({
   return (
     <div
       className={cn(
-        'flex items-start gap-1 rounded px-1.5 py-0.5 -mx-1.5',
-        changed && 'border-l-[3px] border-l-info bg-info/10 pl-2',
+        'cm-emr-row',
+        changed && 'cm-emr-row--revised',
       )}
     >
-      <span className="min-w-20 shrink-0 font-bold text-foreground">{label}：</span>
-      <div className="min-w-0 flex-1">
+      <div className="cm-emr-row-layout flex items-start gap-1.5">
+        <span className="cm-emr-label-col">{label}：</span>
+        <div className="min-w-0 flex-1">
         {changed ? (
           <div className="flex flex-col gap-1">
             <span className="inline-block whitespace-pre-wrap break-words rounded bg-destructive/15 px-1.5 py-0.5 text-destructive line-through">
@@ -368,6 +399,7 @@ function PaperFieldRow({
         ) : (
           <span className="text-muted-foreground">{notRecordedLabel}</span>
         )}
+        </div>
       </div>
     </div>
   )
