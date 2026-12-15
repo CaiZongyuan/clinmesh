@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 
 export type VoiceMicrophoneDestination =
   | 'consultation'
@@ -57,6 +58,16 @@ export const useMicrophoneStatusStore = create<MicrophoneStatusState>(set => ({
       onResumeClinical: null,
     }),
 }))
+
+registerSignOutCleanup(() => {
+  useMicrophoneStatusStore.setState({
+    activeDestination: null,
+    activeProvider: null,
+    pausedByWhisper: false,
+    resumeNotice: null,
+    onResumeClinical: null,
+  })
+})
 
 export function voiceDestinationLabel(destination: VoiceMicrophoneDestination, zh: boolean): string {
   switch (destination) {

@@ -26,6 +26,9 @@ type MaterialReport = z.infer<typeof originalMaterialSchema>
 
 function deriveDiagnosticImpression(report: MaterialReport): string {
   if (report.finding === null) return '原件缺少检查所见内容，无法形成诊断印象。'
+  if (report.stenosis === 'severe') {
+    return '冠状动脉局部管腔重度狭窄（详见上述检查所见，请结合临床症状与心肌缺血功能评估）。'
+  }
   if (report.stenosis === 'moderate') {
     return '冠状动脉局部管腔中度狭窄（详见上述检查所见，请结合临床症状与心肌缺血功能评估）。'
   }

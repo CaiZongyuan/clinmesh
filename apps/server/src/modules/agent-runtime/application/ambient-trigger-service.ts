@@ -153,7 +153,7 @@ export interface AmbientTriggerServiceOptions {
   readonly resolveCds: () => CdsPort | undefined
   readonly resolveVoice: () => AmbientVoiceReaderPort | undefined
   readonly resolveResponsibleDoctor?: ((scope: { workspaceId: string; epoch: string; scenarioRunId: string }, caseId: string) => ActorContext | undefined) | undefined
-  readonly readAssistantWorkLog?: ((actor: ActorContext, encounterId: string, caseId: string) => AmbientTriggerRun[]) | undefined
+  readonly readAssistantWorkLog?: ((actor: ActorContext, encounterId: string, caseId: string) => Promise<AmbientTriggerRun[]> | AmbientTriggerRun[]) | undefined
 }
 
 function caseKey(scope: { workspaceId: string; epoch: string }, caseId: string): string {
@@ -531,7 +531,13 @@ export class AmbientTriggerService {
       )
 
       const adoptedExternalFacts = (factLedger?.facts ?? [])
-        .filter(fact => fact.institutionScope === 'external' && fact.recordStatus !== 'entered-in-error')
+        .filter(fact =>
+          fact.institutionScope === 'external'
+          && fact.recordStatus !== 'entered-in-error'
+          && fact.eligibleForScoringAndRedLine
+          && !fact.isExpiredAtAsOf
+          && !fact.requiresRecheckPrompt,
+        )
         .slice(0, 12)
         .map(fact => ({
           factId: fact.factId,
@@ -545,7 +551,7 @@ export class AmbientTriggerService {
           seg.finalized
           && seg.examLane
           && seg.timing.status === 'known'
-          && seg.timing.endMs > seg.timing.startMs,
+          && seg.timing.endMs >= seg.timing.startMs,
         )
         .map(seg => ({
           sessionId: seg.sessionId,
@@ -925,7 +931,13 @@ export class AmbientTriggerService {
       })
     }
 
-    for (const fact of (factLedger?.facts ?? []).filter(item => item.institutionScope === 'external' && item.recordStatus !== 'entered-in-error')) {
+    for (const fact of (factLedger?.facts ?? []).filter(item =>
+      item.institutionScope === 'external'
+      && item.recordStatus !== 'entered-in-error'
+      && item.eligibleForScoringAndRedLine
+      && !item.isExpiredAtAsOf
+      && !item.requiresRecheckPrompt,
+    )) {
       timeline.push({
         id: `ext-fact:${fact.factId}`,
         at: fact.reportedAt ?? fallbackAt,
@@ -1079,7 +1091,7 @@ export class AmbientTriggerService {
       })
     }
 
-    timeline.sort((left, right) => right.at.localeCompare(left.at))
+    timeline.sort((left, right) => left.at.localeCompare(right.at))
 
     const recordChanges: EncounterReviewFieldChange[] = []
     const currentFields = readCurrentFieldValues(detail, changeset)
@@ -1152,7 +1164,7 @@ export class AmbientTriggerService {
     }
 
     const ambientRuns = this.#runsByCase.get(key) ?? []
-    const assistantRuns = this.#options.readAssistantWorkLog?.(actor, detail.encounter.id, caseId) ?? []
+    const assistantRuns = (await this.#options.readAssistantWorkLog?.(actor, detail.encounter.id, caseId)) ?? []
     const agentWorkLog = [...ambientRuns, ...assistantRuns]
       .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
 

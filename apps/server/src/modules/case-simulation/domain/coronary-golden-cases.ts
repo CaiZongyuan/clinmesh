@@ -338,7 +338,7 @@ export interface CoronaryOutsideMaterialDefinition {
   readonly title: string
   readonly page: number
   readonly finding: string
-  readonly stenosis: 'moderate' | 'none-significant'
+  readonly stenosis: 'severe' | 'moderate' | 'none-significant'
 }
 
 export interface CoronaryGoldenCaseDefinition {
@@ -486,7 +486,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
       title: '冠脉 CTA 文字报告',
       page: 2,
       finding: '左前降支近中段钙化伴非钙化混合斑块，局部管腔重度狭窄（约 75%–80%）。左主干、回旋支及右冠状动脉管壁轻度不规则，未见明显狭窄。建议结合临床症状进一步评估心肌缺血及冠脉干预指征。',
-      stenosis: 'moderate',
+      stenosis: 'severe',
     },
   },
   'chest-b': {

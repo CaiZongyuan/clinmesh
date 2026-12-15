@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-[原答与待采信事实](2026-12-13-previsit-intake.md)继续按同次会话逐轮持久化。[受限诊前助手](../../../../apps/server/src/modules/outpatient/infra/previsit-agent.ts)按当前轮次在独立的 pi-durable 内存会话中重建上下文，工具和扩展为空。模型调用复用受计量的 Provider，禁重试，设置 4.5 秒截止。当前危险信号先处理，模型输出须有逐字原话，追问与交互控件由受控合同限制。患者通道不读取专病包或职工工具。
+[原答与待采信事实](2026-12-13-previsit-intake.md)继续按同次会话逐轮持久化。[受限诊前助手](../../../../apps/server/src/modules/outpatient/application/previsit-question.ts)按当前轮次直接通过受计量的 `completeJson` Provider 生成结构化追问，无职工工具或人设上下文，禁重试并设置请求截止时间。当前危险信号先处理，模型输出须有逐字原话，追问与交互控件由受控合同限制。患者通道不读取专病包或职工工具。
 
 [诊中整理](../../../../apps/web/src/features/outpatient/consultation-record.tsx)只处理医生问题后的完整患者回答，保留来源和原答。医生可暂停、撤销和核对。医生编辑的病史不允许自动改写。诊断、检验和功能检查仍须由医生将建议加入草稿再核对签署，临床责任和报告复核见[同次门诊决策](2026-12-14-same-visit-review.md)。
 

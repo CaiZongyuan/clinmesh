@@ -220,7 +220,7 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
     expect(patients.has(current.patientId)).toBe(false)
     patients.add(current.patientId)
     expect(material(current.registrationId)?.finding).toEqual(expect.stringContaining(finding))
-    expect(material(current.registrationId)?.stenosis).toBe(draftId === 'chest-b' ? 'none-significant' : 'moderate')
+    expect(material(current.registrationId)?.stenosis).toBe(draftId === 'chest-b' ? 'none-significant' : 'severe')
     expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   }
   const ai = { ...selection, participation: 'ai', runId: randomUUID() }

@@ -100,7 +100,7 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
       context.header('Cache-Control', 'no-store')
       try {
         identity.assertTrustedMutation(context.req.raw.headers)
-        const actor = await identity.resolveActorContext(context.req.raw.headers, 'voice.ambient-scribe.speaker', { requirePractitionerRoleHeader: true })
+        const actor = await identity.resolveActorContext(context.req.raw.headers, 'voice.ambient-scribe.manual-segment', { requirePractitionerRoleHeader: true })
         const { input } = z.strictObject({ input: ambientManualSegmentInputSchema }).parse(await context.req.json())
         return context.json(ambient.recordManualSegment(actor, input, requestIdempotencyKey(context)))
       } catch (error) { return voiceErrorResponse(context, error) }

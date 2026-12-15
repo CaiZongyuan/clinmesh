@@ -24,4 +24,5 @@ export { type AssistantMessageEnter, type AssistantOngoingIndicator, type Assist
 export const loadClinicianAssistantSidebar = () => import('./clinician-assistant-sidebar.tsx').then(mod => ({ default: mod.ClinicianAssistantSidebar }))
 export { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 export { GenerativeWidgetCard } from './generative-widget.tsx'
+export { formatToolDisplayName } from './tool-display-labels.ts'
 export { composeOutgoingAgentMessage, useClinicianChatController, type ClinicianChatController, type ClinicianChatNewSessionScope, type FocusedArtifactContext, type PendingBranchEdit, type ReadyArtifactBlock, type UseClinicianChatControllerOptions } from './use-clinician-chat-controller.ts'

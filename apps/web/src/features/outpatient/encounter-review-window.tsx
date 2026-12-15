@@ -27,7 +27,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { askAdvice } from '../assistant/index.ts'
+import { askAdvice, formatToolDisplayName } from '../assistant/index.ts'
 import {
   CLINICAL_DOCUMENT_TO_NOTE_FIELD,
   clinicalDocumentFieldToChangesetPath,
@@ -74,6 +74,45 @@ function categoryLabel(category: EncounterReviewTimelineEntry['category'], zh: b
     'agent-work': ['助手整理', 'Assistant work'],
   }
   return zh ? map[category][0] : map[category][1]
+}
+
+const CLINICAL_FIELD_LABELS: Readonly<Record<string, [string, string]>> = {
+  chiefComplaint: ['主诉', 'Chief complaint'],
+  presentIllness: ['现病史', 'History of present illness'],
+  historyOfPresentIllness: ['现病史', 'History of present illness'],
+  pastHistory: ['既往史', 'Past history'],
+  priorMedicalHistory: ['既往史', 'Past history'],
+  familyHistory: ['家族史', 'Family history'],
+  allergyHistory: ['过敏史', 'Allergy history'],
+  physicalExamination: ['体格检查', 'Physical exam'],
+  auxiliaryExamination: ['辅助检查', 'Auxiliary exam'],
+  assessment: ['评估', 'Assessment'],
+  disposition: ['处置', 'Disposition'],
+  followUp: ['随访', 'Follow-up'],
+}
+
+function formatClinicalFieldLabel(fieldPath: string, zh: boolean): string {
+  const key = fieldPath.startsWith('clinicalNote.') ? fieldPath.slice('clinicalNote.'.length) : fieldPath
+  const pair = CLINICAL_FIELD_LABELS[key]
+  return pair ? (zh ? pair[0] : pair[1]) : (zh ? '病历字段' : 'Record field')
+}
+
+function formatSourceRefLabel(ref: string, zh: boolean): string {
+  if (ref.startsWith('ConsultationTurn/')) return zh ? '诊室问诊原话' : 'Consultation transcript'
+  if (ref.startsWith('AmbientScribeSegment/')) return zh ? '面对面听写原话' : 'Face-to-face scribe'
+  if (ref.startsWith('DocumentReference/')) return zh ? '外院核验原件' : 'Verified outside record'
+  if (ref.startsWith('ClinicalReportedFact/')) return zh ? '已采信临床事实' : 'Adopted clinical fact'
+  if (ref.startsWith('DiagnosticReport/')) return zh ? '本院已阅检查报告' : 'Reviewed hospital report'
+  if (ref.startsWith('Encounter/')) return zh ? '本次门诊就诊记录' : 'Current encounter record'
+  if (ref.startsWith('Previsit')) return zh ? '诊前预问诊记录' : 'Pre-visit intake'
+  return zh ? '本次就诊关联依据' : 'Linked visit evidence'
+}
+
+function formatAdvicePackLabel(packId: string, zh: boolean): string {
+  if (packId.includes('coronary') || packId.includes('chest')) {
+    return zh ? '心血管内科循证建议' : 'Cardiology clinical guidance'
+  }
+  return zh ? '专病循证建议' : 'Clinical guidance'
 }
 
 function changeStatusMeta(status: EncounterReviewFieldChange['status'], zh: boolean): {
@@ -616,8 +655,8 @@ export function EncounterReviewWindow({
                     {activeTimeline.body || (zh ? '（无正文）' : '(No text)')}
                   </div>
                   {activeTimeline.sourceRef ? (
-                    <p className="font-mono text-xs text-muted-foreground">
-                      {zh ? '溯源标识：' : 'Source ref: '}{activeTimeline.sourceRef}
+                    <p className="text-xs text-muted-foreground">
+                      {zh ? '依据来源：' : 'Evidence source: '}{formatSourceRefLabel(activeTimeline.sourceRef, zh)}
                     </p>
                   ) : null}
                 </article>
@@ -678,8 +717,8 @@ export function EncounterReviewWindow({
                   {activeChange.sourceReferences && activeChange.sourceReferences.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <span>{zh ? '关联来源：' : 'References:'}</span>
-                      {activeChange.sourceReferences.map(ref => (
-                        <Badge key={ref} variant="outline" className="font-mono text-[11px]">{ref}</Badge>
+                      {Array.from(new Set(activeChange.sourceReferences.map(ref => formatSourceRefLabel(ref, zh)))).map(label => (
+                        <Badge key={label} variant="outline" className="text-[11px]">{label}</Badge>
                       ))}
                     </div>
                   ) : null}
@@ -741,7 +780,7 @@ export function EncounterReviewWindow({
                       <h4 className="text-xs font-medium text-muted-foreground">{zh ? '涉及病历字段' : 'Affected fields'}</h4>
                       <div className="flex flex-wrap gap-1.5">
                         {activeRun.affectedFields.map(field => (
-                          <Badge key={field} variant="secondary">{field}</Badge>
+                          <Badge key={field} variant="secondary">{formatClinicalFieldLabel(field, zh)}</Badge>
                         ))}
                       </div>
                     </div>
@@ -756,7 +795,7 @@ export function EncounterReviewWindow({
                         {activeRun.toolCalls.map((call, idx) => (
                           <li key={`${call.name}-${idx}`} className="rounded-md border border-border/80 bg-muted/20 px-3 py-2 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono font-medium text-foreground">{call.name}</span>
+                              <span className="font-medium text-foreground">{formatToolDisplayName(call.name, zh)}</span>
                               <Badge variant={call.status === 'done' ? 'success' : call.status === 'error' ? 'destructive' : 'info'}>
                                 {call.status === 'done' ? (zh ? '完成' : 'Done') : call.status === 'error' ? (zh ? '失败' : 'Error') : (zh ? '执行中' : 'Running')}
                               </Badge>
@@ -792,7 +831,7 @@ export function EncounterReviewWindow({
                     <Badge variant="info">{zh ? `第 ${activeAdvice.revision} 版` : `v${activeAdvice.revision}`}</Badge>
                     <span>{formatClinicalDateTime(activeAdvice.recordedAt, locale)}</span>
                     <span>·</span>
-                    <span>{activeAdvice.packId} {activeAdvice.packVersion}</span>
+                    <span>{formatAdvicePackLabel(activeAdvice.packId, zh)}</span>
                     {activeAdvice.guidance.generationMode === 'degraded' ? (
                       <Badge variant="warning">{zh ? '降级模式' : 'Degraded'}</Badge>
                     ) : null}

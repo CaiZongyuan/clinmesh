@@ -125,15 +125,52 @@ const closureActionMetadata = (['edit', 'preview', 'apply'] as const).map((actio
   requirements: { expectedVersions: true, idempotency: 'required' },
   summary: { edit: '编辑闭环随访动作组', preview: '预演当前版本随访动作组', apply: '医生本人原子签批预演过的随访动作组' }[action],
 }))
-const ambientMetadata = (['read', ...ambientActions] as const).map((action): HisOperationCliMetadata => ({
+const ambientMetadata = (['read', ...ambientActions, 'manual-segment'] as const).map((action): HisOperationCliMetadata => ({
   id: `voice.ambient-scribe.${action}`, cliPath: ['voice', 'ambient-scribe', action],
   identities: ['human'], roles: ['outpatient-doctor'], version: 1,
-  summary: `门诊医生本人操作：环境听写 ${action}`,
+  summary: action === 'manual-segment'
+    ? '门诊医生本人操作：面对面双说话人连续原话与口述查体录入'
+    : `门诊医生本人操作：环境听写 ${action}`,
   mode: action === 'read' ? 'query' : 'command', risk: action === 'read' ? 'read' : 'write',
   requirements: { expectedVersions: false, idempotency: action === 'read' ? 'none' : 'required' },
 }))
+const encounterReviewMetadata: HisOperationCliMetadata[] = [
+  {
+    id: 'doctor.case.encounter-review.read',
+    cliPath: ['doctor', 'case', 'encounter-review', 'get'],
+    roles: ['outpatient-doctor'],
+    mode: 'query',
+    risk: 'read',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '读取当前门诊病例的四视图诊疗回顾（诊疗时间线、病历变化、Agent 工作记录、循证建议历史与依据）',
+    version: 1,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.retry',
+    cliPath: ['doctor', 'case', 'ambient-trigger', 'retry'],
+    identities: ['human'],
+    roles: ['outpatient-doctor'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '手动重试当前门诊病例的后台病历整理任务',
+    version: 1,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.pause',
+    cliPath: ['doctor', 'case', 'ambient-trigger', 'pause'],
+    identities: ['human'],
+    roles: ['outpatient-doctor'],
+    mode: 'command',
+    risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    summary: '暂停或恢复当前门诊病例的后台自动病历整理',
+    version: 1,
+  },
+]
 const operationCliMetadataList = [
   ...ambientMetadata,
+  ...encounterReviewMetadata,
   ...closureActionMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
@@ -4037,6 +4074,7 @@ const commandOperationAliases: Readonly<Record<string, string>> = {
 
 const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillSchema>>> = {
   ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
+  ...Object.fromEntries(encounterReviewMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
   'admin.laboratory-services.candidates.search': 'clinmesh-administrator',
   'admin.laboratory-services.job.get': 'clinmesh-administrator',
   'admin.laboratory-services.publish': 'clinmesh-administrator',
@@ -4712,6 +4750,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.authored-case-pack.prepare': 'case-simulation',
   'registration.synthetic-case.start-inpatient': 'case-simulation',
   // agent-runtime
+  ...Object.fromEntries(encounterReviewMetadata.map(({ id }) => [id, 'agent-runtime' as const])),
   'admin.model-usage.feature-quotas.read': 'agent-runtime',
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal

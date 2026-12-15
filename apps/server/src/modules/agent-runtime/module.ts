@@ -603,6 +603,60 @@ export function createAgentRuntimeModule(
         resolveClinicalEvidence: () => clinicalEvidencePortRef,
         resolveCds: () => cdsPortRef,
         resolveVoice: () => undefined,
+        resolveResponsibleDoctor: (scope, caseId) => {
+          const roleId = outpatientPortRef?.resolveResponsibleDoctorRoleId?.(scope, caseId)
+          if (!roleId) return undefined
+          return identity.responsibleDoctor(scope, roleId, null)
+        },
+        readAssistantWorkLog: async (actor, encounterId, caseId) => {
+          try {
+            const sessions = await agentSessions.listClinicianSessions(actor, { encounterId })
+            const runs = []
+            for (const summary of sessions.slice(0, 5)) {
+              const sessionDetail = await agentSessions.getClinicianSession(actor, summary.sessionId)
+              const assistantMessages = sessionDetail.messages.filter(m => m.role === 'assistant').slice(-6)
+              for (const message of assistantMessages) {
+                const toolCalls = message.blocks
+                  .filter(block => block.type === 'tool-call')
+                  .map(block => ({
+                    name: block.name,
+                    status: block.status === 'done'
+                      ? ('done' as const)
+                      : (block.status === 'error' || block.isError ? ('error' as const) : ('running' as const)),
+                    summary: (block.output ?? '').slice(0, 140) || (block.isError ? '工具执行失败' : '已调用工具'),
+                  }))
+                const textSummary = message.blocks
+                  .filter(block => block.type === 'text')
+                  .map(block => block.text.trim())
+                  .filter(Boolean)
+                  .join(' ')
+                  .slice(0, 160)
+                runs.push({
+                  runId: `assistant:${summary.sessionId}:${message.id}`.slice(0, 128),
+                  caseId,
+                  source: 'assistant-chat' as const,
+                  triggerKind: 'consultation-answer' as const,
+                  triggerLabel: '临床助手对话',
+                  status: message.streaming
+                    ? ('running' as const)
+                    : message.errorMessage
+                      ? ('failed' as const)
+                      : ('completed' as const),
+                  startedAt: message.createdAt,
+                  ...(!message.streaming ? { finishedAt: message.createdAt } : {}),
+                  summary: textSummary || (toolCalls.length > 0 ? `临床助手调用 ${toolCalls.length} 项工具` : '临床助手对话回复'),
+                  affectedFields: [],
+                  toolCalls,
+                  ...(message.errorMessage ? { errorMessage: message.errorMessage.slice(0, 500) } : {}),
+                  canRetry: false,
+                })
+              }
+            }
+            return runs
+          } catch {
+            return []
+          }
+        },
       })
 
       const agentRuntime = new AgentRuntimeService({

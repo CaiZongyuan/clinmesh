@@ -62,31 +62,24 @@ export async function patientReply(
   try {
     const model = await runtime.bindModel(workspaceId, taskId, runtime.consultationModel, signal)
     if (signal.aborted) return undefined
-    const { runIntakeTurn } = await import('../infra/previsit-agent.ts')
-    const content = await runIntakeTurn({
+    const { content } = await provider.completeJson({
+      model,
       signal,
-      requestId: taskId,
-      instructions,
-      transcript: JSON.stringify(userPayload),
-      invoke: async () => (await provider.completeJson({
-        model,
-        signal,
-        maxAttempts: 1,
-        schemaName: 'previsit_patient',
-        usageContext: {
-          workspaceId,
-          epoch,
-          actorId: 'system:patient-channel',
-          taskId,
-          stage: 'previsit',
-          trigger: 'automatic',
-          sources: [{ kind: 'turn', id: `${sessionId}-${Math.max(1, turnNumber - 1)}`, relationship: 'trigger' }],
-        },
-        jsonSchema: z.toJSONSchema(patientTurnSchema),
-        validate: value => patientTurnSchema.safeParse(value).success,
-        systemPrompt: instructions,
-        userPayload,
-      })).content,
+      maxAttempts: 1,
+      schemaName: 'previsit_patient',
+      usageContext: {
+        workspaceId,
+        epoch,
+        actorId: 'system:patient-channel',
+        taskId,
+        stage: 'previsit',
+        trigger: 'automatic',
+        sources: [{ kind: 'turn', id: `${sessionId}-${Math.max(1, turnNumber - 1)}`, relationship: 'trigger' }],
+      },
+      jsonSchema: z.toJSONSchema(patientTurnSchema),
+      validate: value => patientTurnSchema.safeParse(value).success,
+      systemPrompt: instructions,
+      userPayload,
     })
     if (!content || signal.aborted) return undefined
     const parsed = patientTurnSchema.safeParse(JSON.parse(content))

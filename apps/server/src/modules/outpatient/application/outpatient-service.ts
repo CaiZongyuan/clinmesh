@@ -138,6 +138,13 @@ export class OutpatientService implements OutpatientPort {
     }
   }
 
+  resolveResponsibleDoctorRoleId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined {
+    return this.context.cases.findCaseResponsibility(context, caseId)?.practitioner_role_id
+  }
+
   readSameVisitNoteBaseline(context: ActorContext, caseId: string) {
     const latest = this.clinicalDocuments.structuredClinicalDocuments(context, caseId).at(-1)
     if (!latest) return undefined

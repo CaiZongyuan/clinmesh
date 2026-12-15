@@ -6,7 +6,7 @@ export const documentOriginSchema = z.strictObject({
   date: z.iso.date().optional(),
 })
 export const patientMaterialSchema = documentOriginSchema.required().extend({
-  stenosis: z.enum(['moderate', 'none-significant']).optional(),
+  stenosis: z.enum(['severe', 'moderate', 'none-significant']).optional(),
   title: z.string().trim().min(1).max(120), page: z.int().positive().max(9999), finding: z.string().trim().min(1).max(4000).nullable(),
 })
 export const originalMaterialSchema = patientMaterialSchema.extend({ patientId: z.string().min(1) })

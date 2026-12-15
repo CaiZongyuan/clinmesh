@@ -1344,7 +1344,14 @@ export interface HisOperationRuntimeDefinition {
   output: z.ZodType
 }
 
-import { ambientActions, ambientControls, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
+import { ambientActions, ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
+import { ambientTriggerActionResponseSchema, ambientTriggerPauseRequestSchema, encounterReviewResponseSchema } from './encounter-review.ts'
+
+const encounterReviewCaseIdInputSchema = z.object({ caseId: z.string().min(1).max(128) }).strict()
+const ambientTriggerPauseOperationInputSchema = z.object({
+  caseId: z.string().min(1).max(128),
+  paused: ambientTriggerPauseRequestSchema.shape.paused,
+}).strict()
 
 const rawOperationRuntimeDefinitions = [
   { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
@@ -1353,6 +1360,34 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST' as const, path: `/api/his/v1/voice/ambient-scribe/${action}`, encodeBody: (raw: unknown) => ({ input: ambientControls[action].parse(raw) }) },
     input: ambientControls[action], output: commandResponseSchema(ambientSessionSchema),
   })),
+  {
+    id: 'voice.ambient-scribe.manual-segment',
+    http: { method: 'POST' as const, path: '/api/his/v1/voice/ambient-scribe/manual-segment', encodeBody: (raw: unknown) => ({ input: ambientManualSegmentInputSchema.parse(raw) }) },
+    input: ambientManualSegmentInputSchema,
+    output: commandResponseSchema(ambientViewSchema),
+  },
+  {
+    id: 'doctor.case.encounter-review.read',
+    http: { method: 'GET' as const, path: '/api/his/v1/doctor/cases/:caseId/encounter-review' },
+    input: encounterReviewCaseIdInputSchema,
+    output: encounterReviewResponseSchema,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.retry',
+    http: { method: 'POST' as const, path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', encodeBody: () => ({}) },
+    input: encounterReviewCaseIdInputSchema,
+    output: ambientTriggerActionResponseSchema,
+  },
+  {
+    id: 'doctor.case.ambient-trigger.pause',
+    http: {
+      method: 'POST' as const,
+      path: '/api/his/v1/doctor/cases/:caseId/ambient-trigger/pause',
+      encodeBody: (raw: unknown) => ({ paused: ambientTriggerPauseOperationInputSchema.parse(raw).paused }),
+    },
+    input: ambientTriggerPauseOperationInputSchema,
+    output: ambientTriggerActionResponseSchema,
+  },
   {
     id: 'payment.multi-charge.confirm',
     http: { method: 'POST', path: '/api/his/v1/payments/:previewId/actions/confirm-multi-charge' },

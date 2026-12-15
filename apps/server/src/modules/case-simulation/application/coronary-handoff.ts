@@ -50,6 +50,9 @@ export class CoronaryHandoff {
         visitDate: choices.virtualDate, visitTypeId: 'visit-specialist-cad',
       },
     }).data
+    const triageChiefComplaint = selection.draftId === 'chest-b'
+      ? '间断活动后胸闷两周（仿真分诊，体征为合成测量值）'
+      : '快走或上坡时胸闷三周（仿真分诊，体征为合成测量值）'
     this.outpatient.recordTriage({
       context: this.identity.resolveSystemActor({
         ...scope, actorId: 'system:simulation-triage', operation: 'encounter.record-triage',
@@ -59,7 +62,7 @@ export class CoronaryHandoff {
       expectedVersions: { [`Encounter/${visit.encounterId}`]: '1', [`Task/${visit.queueTaskId}`]: '1' },
       triage: {
         acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 80, systolicMmHg: 122 },
-        chiefComplaint: '快走或上坡时胸闷三周（仿真分诊，体征为合成测量值）',
+        chiefComplaint: triageChiefComplaint,
         oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7,
       },
     })

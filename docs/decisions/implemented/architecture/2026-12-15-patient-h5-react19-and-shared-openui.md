@@ -13,6 +13,7 @@ Status: implemented
 1. [患者端 H5](../../../../apps/patient-h5/package.json) 迁移至 React 19（`useSyncExternalStore` + `createRoot`）与 `@clinmesh/ui` 语义设计系统，保持独立 Vite 构建、页面绑定、隐藏清空、`1 MB` gzip 预算与 `/p/*` 严格 CSP。
 2. 患者端[边界校验](../../../../scripts/verify/verify-package-boundaries.ts)与[入口模块清单门禁](../../../../scripts/verify/patient-entry.ts)放行 React 19、`@clinmesh/ui`、`lucide-react` 与 `@clinmesh/openui/patient`，继续禁止引入 `apps/web`、职工 HIS 契约、`@clinmesh/core`、`chart.js` 与 `@clinmesh/openui/clinical`。
 3. 声明式 OpenUI（`cm-openui-v2`）独立为共享包 `packages/openui`，按三子路径物理隔离：`@clinmesh/openui/validator`（纯 Node/运行时无 React/DOM，供服务端 L2 `outpatient` 与 L4 `agent-runtime` 共同校验）、`@clinmesh/openui/clinical`（医生助手与 `chart.js` 懒加载）与 `@clinmesh/openui/patient`（患者预问诊白名单与纯 JSX `<svg>` 交互控件，零 `chart.js` 且锁定原生 `onAction` 为空操作）。
+4. 同期精简历史过度耦合的脆弱启发式校验（如[包依赖边界](../../../../scripts/verify/verify-package-boundaries.ts)中容易误报的动态 SQL 字符串扫描、[UI 一致性检查](../../../../scripts/verify/lint-ui-consistency.ts)中文案黑名单、[生产产物门禁](../../../../scripts/verify/verify-production-artifacts.ts)中的重复子进程调用及默认 `pnpm check` 中的 `perf:ci` 耗时压测），同时严格保留包边界方向、`apps/patient-h5` 零职工隔离、生产产物零开发工具污染、文档与本体硬门禁以及 `hisOperationCatalog` 路由全覆盖测试。
 
 ## Alternatives considered
 

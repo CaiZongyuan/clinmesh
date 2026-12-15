@@ -161,32 +161,24 @@ export async function chooseQuestion(
   }
   try {
     const model = await runtime.bindModel(workspaceId, taskId, runtime.consultationModel, signal)
-    // 离线专病考卷也会装配门诊端口。只有实际启用模型的预问诊才加载助手运行时。
-    const { runIntakeTurn } = await import('../infra/previsit-agent.ts')
-    const content = await runIntakeTurn({
+    const { content } = await provider.completeJson({
+      model,
       signal,
-      requestId: taskId,
-      instructions,
-      transcript: JSON.stringify(userPayload),
-      invoke: async () => (await provider.completeJson({
-        model,
-        signal,
-        maxAttempts: 1,
-        schemaName: 'previsit_intake',
-        usageContext: {
-          workspaceId,
-          epoch,
-          actorId: 'actor-previsit-intake-system',
-          taskId,
-          stage: 'previsit',
-          trigger: 'automatic',
-          sources: [{ kind: 'turn', id: turns.at(-1)!.answerId, relationship: 'trigger' }],
-        },
-        jsonSchema: z.toJSONSchema(planSchema),
-        validate: value => schema.safeParse(value).success,
-        systemPrompt: instructions,
-        userPayload,
-      })).content,
+      maxAttempts: 1,
+      schemaName: 'previsit_intake',
+      usageContext: {
+        workspaceId,
+        epoch,
+        actorId: 'actor-previsit-intake-system',
+        taskId,
+        stage: 'previsit',
+        trigger: 'automatic',
+        sources: [{ kind: 'turn', id: turns.at(-1)!.answerId, relationship: 'trigger' }],
+      },
+      jsonSchema: z.toJSONSchema(planSchema),
+      validate: value => schema.safeParse(value).success,
+      systemPrompt: instructions,
+      userPayload,
     })
     if (!content || signal.aborted) return
     const response: unknown = JSON.parse(content)

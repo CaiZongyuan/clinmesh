@@ -304,7 +304,7 @@ export function FaceToFaceScribePanel({
         {!readOnly && !voiceModuleDisabled ? (
           <div className="flex flex-wrap items-center gap-1">
             {status === 'declined' ? (
-              <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => { void control('withdraw-decline') }}>
+              <Button agentResponsibility type="button" size="xs" variant="outline" disabled={busy} onClick={() => { void control('withdraw-decline') }}>
                 {zh ? '撤回拒绝' : 'Withdraw decline'}
               </Button>
             ) : (
@@ -312,6 +312,7 @@ export function FaceToFaceScribePanel({
                 {recording ? (
                   <>
                     <Button
+                      agentResponsibility
                       type="button"
                       size="xs"
                       variant="outline"
@@ -325,6 +326,7 @@ export function FaceToFaceScribePanel({
                     </Button>
                     {capture.activeProvider === 'server' ? (
                       <Button
+                        agentResponsibility
                         type="button"
                         size="xs"
                         variant={session?.examActive ? 'secondary' : 'outline'}
@@ -337,24 +339,24 @@ export function FaceToFaceScribePanel({
                     ) : null}
                   </>
                 ) : status === 'paused' ? (
-                  <Button type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('resume') }}>
+                  <Button agentResponsibility type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('resume') }}>
                     <PlayIcon aria-hidden="true" className="size-3" />
                     <span>{zh ? '恢复录音' : 'Resume'}</span>
                   </Button>
                 ) : (
-                  <Button type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('start') }}>
+                  <Button agentResponsibility type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('start') }}>
                     <MicIcon aria-hidden="true" className="size-3" />
                     <span>{zh ? '患者同意开启录音' : 'Start with consent'}</span>
                   </Button>
                 )}
                 {status !== 'ended' && session ? (
-                  <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('end') }}>
+                  <Button agentResponsibility type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('end') }}>
                     <SquareIcon aria-hidden="true" className="size-3" />
                     <span>{zh ? '结束' : 'End'}</span>
                   </Button>
                 ) : null}
                 {status === 'pending' ? (
-                  <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('decline') }}>
+                  <Button agentResponsibility type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('decline') }}>
                     {zh ? '拒绝录音' : 'Decline'}
                   </Button>
                 ) : null}
@@ -411,6 +413,7 @@ export function FaceToFaceScribePanel({
                       {(['doctor', 'patient', 'other'] as const).map(sp => (
                         <Button
                           key={sp}
+                          agentResponsibility
                           type="button"
                           size="xs"
                           className="h-5 px-1.5 text-[11px]"

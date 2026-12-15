@@ -483,6 +483,10 @@ export interface OutpatientPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): OutpatientSubjectSummary | undefined
+  resolveResponsibleDoctorRoleId?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
   readSameVisitNoteBaseline?(context: ActorContext, caseId: string): { auxiliaryExamination: string; assessment: string; disposition: string; pendingDraft: boolean } | undefined
   readUncommittedLegacyDrafts?(
     context: ActorContext,

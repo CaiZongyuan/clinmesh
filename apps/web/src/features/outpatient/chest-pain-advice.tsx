@@ -207,7 +207,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       <h3 className={heading}><Stethoscope size={16} />医生已确诊 · {confirmed.display}</h3>
       <p className="text-xs text-muted-foreground">本次门诊 · 诊断第 {detail.diagnosis?.confirmation?.revisionNumber} 版</p>
     </article>}
-    {!ordered && !confirmed && !refuted && <article className={card}>
+    {!hasVersionedAdvice && !ordered && !confirmed && !refuted && <article className={card}>
       <h3 className={heading}><Stethoscope size={16} />病史原话与待排草稿</h3>
       {lipidCorrection && <p role="status" className="border-l-2 border-warning pl-2 text-xs">
         血脂自述有更正 · 第 {lipidCorrection.sequence} 条，请核对原话
@@ -222,7 +222,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
         </SourceLink>}
       </div>
     </article>}
-    {tests.length > 0 && <article className={card}>
+    {!hasVersionedAdvice && tests.length > 0 && <article className={card}>
       <h3 className={heading}><FlaskConical size={16} />可选检查草稿<span className="ml-auto text-xs font-normal text-muted-foreground">可多选</span></h3>
       {tests.map(test => <div key={test.id} className="space-y-1">
         {row(test)}
