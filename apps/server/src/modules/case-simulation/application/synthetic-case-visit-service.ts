@@ -78,6 +78,8 @@ export class SyntheticCaseVisitService {
     })
   }
 
+  readonly previsitTasks = new Map<string, Promise<void>>()
+
   start(input: {
     caseId: string
     context: ActorContext
@@ -135,8 +137,14 @@ export class SyntheticCaseVisitService {
         if (!('simulatePrevisit' in this.#outpatient) || typeof this.#outpatient.simulatePrevisit !== 'function') {
           throw new SyntheticCaseVisitError('ROLE_NOT_ALLOWED', 'AI 患者未启用，请管理员核对仿真模式')
         }
-        this.#outpatient.simulatePrevisit(input.context, {
+        const followup = this.#outpatient.simulatePrevisit(input.context, {
           registrationId: result.data.registrationId, runId: syntheticCase.caseId,
+        })
+        if (followup) transaction.onCommit(() => {
+          // Registration and opening are durable. A racing encounter may already
+          // have bound the intake, in which case its original answers win.
+          const task = followup().catch(() => undefined).finally(() => this.previsitTasks.delete(input.caseId))
+          this.previsitTasks.set(input.caseId, task)
         })
       }
       return result

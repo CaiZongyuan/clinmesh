@@ -134,6 +134,8 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey)
   }
 
+  waitForPrevisit(caseId: string) { return this.caseVisits.previsitTasks.get(caseId) }
+
   prepareGoldenCasePack(
     context: ActorContext,
     input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],

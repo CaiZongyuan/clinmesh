@@ -464,7 +464,7 @@ export interface PrevisitIntakePort {
 }
 
 export interface OutpatientPort {
-  simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void
+  simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void | (() => Promise<void>)
   previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void

@@ -1,4 +1,5 @@
 import { intakeFacts } from '../domain/previsit-facts.ts'
+import { patientSupplement } from './previsit-patient.ts'
 import { chooseQuestion } from './previsit-question.ts'
 import { correctionCard, medicalSummary, remainingQuestions, reviewCard } from '../domain/previsit-plan.ts'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
@@ -151,11 +152,25 @@ export class IntakeService implements PrevisitIntakePort {
     if (this.repository.hasVisit(session)) throw new IntakeConflict()
     const first = this.write(raw, recorder, session, { action: 'start', respondent: 'self', conversation: true, revision: 0 }, undefined, true)
     if (first.status !== 'active') throw new IntakeConflict()
-    // Replay the approved patient utterance verbatim. Leave unanswered items open.
+    const runtime = this.model()
     const answer = intakeInputSchema.parse({ action: 'answer', cardId: first.card.id, version: first.card.version,
       value: role.openingStatement.replace(/\s+/g, ' ').trim(), revision: first.revision })
-    const next = this.write(raw, recorder, session, answer, undefined, true)
-    if (next.status === 'active') this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
+    const next = this.write(raw, recorder, session, answer, { observations: [], card: reviewCard }, true)
+    if (next.status !== 'active') return
+    if (!runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) {
+      this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
+      return
+    }
+    return async () => {
+      const value = await patientSupplement(runtime, session, role)
+      const result = intakeInputSchema.safeParse({ action: 'answer', revision: next.revision, value,
+        cardId: next.card.id, version: next.card.version })
+      return (patient: ActorContext, system: ActorContext, current: PatientChannelSession) => {
+        if (current.sessionId !== session.sessionId || this.load(current).row?.roleplay_mode !== 'simulated-agent') throw new IntakeConflict()
+        const view = result.success ? this.write(patient, system, current, result.data, undefined, true) : next
+        if (view.status === 'active') this.write(patient, system, current, { action: 'submit', revision: view.revision }, undefined, true)
+      }
+    }
   }
 
   write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion, simulated = false) {

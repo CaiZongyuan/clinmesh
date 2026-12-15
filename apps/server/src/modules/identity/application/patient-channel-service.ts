@@ -176,7 +176,7 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   withSimulatedPrevisit(actor: ActorContext, binding: PatientChannelBinding,
-    execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void) {
+    execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void, resumeSessionId?: string) {
     this.unit.runInTransaction(() => {
       const { workspaceId, epoch, patientId } = binding
       if (actor.workspaceId !== workspaceId || actor.epoch !== epoch || (actor.roleCode !== 'registrar' && !(actor.actorKind === 'system' && actor.actorId === 'system:simulation-registrar'))
@@ -186,7 +186,7 @@ export class PatientChannelService implements PatientChannelPort {
       const subject = this.#subject(binding) ?? denied()
       if (subject.patientId !== patientId) denied()
       // No exchangeable credential or persisted browser session is created.
-      const sessionId = randomUUID()
+      const sessionId = resumeSessionId ?? randomUUID()
       const session = { ...binding, sessionId, verified: false, expiresAt: subject.expiresAt }
       const context = { workspaceId, epoch, scenarioRunId: actor.scenarioRunId }
       const operation = 'clinical.document.upload'

@@ -13,10 +13,24 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
+for (const mode of ['offline', 'model', 'invalid', 'correction']) {
+const changeSubject = mode === 'correction'
+it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开场' : mode === 'model' ? 'AI 患者只根据自知内容补答，模型不可读取报告或隐藏事实' : changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
   : '管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
+  const calls: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
+    ...((mode === 'model' || mode === 'invalid') && {
+      consultationModel: 'controlled-intake',
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          if (input.schemaName !== 'previsit_patient') throw new Error('仅测试模拟患者')
+          calls.push(input.userPayload)
+          return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { answers: ['symptomExperience', 'medicationMemory'] }) }
+        },
+      },
+    }),
     authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
     cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
@@ -202,9 +216,17 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
   expect(consult.status).toBe(200)
   const prompts = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/clinical-prompts?timing=encounter-open', doctor)
   expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走胸口老发闷')
-  expect(await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)).toMatchObject({
+  const intake = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)
+  expect(calls).toHaveLength(mode === 'offline' ? 0 : 1)
+  if (mode === 'model') {
+    expect(JSON.stringify(calls)).not.toMatch(/混合斑块|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId/i)
+    expect(intake.sessions[0].sources[1].quote).toContain('胸骨后压迫发紧约五分钟')
+    expect(intake.sessions[0].sources[1].quote).toContain('阿托伐他汀')
+    expect(intake.sessions[0].summary).not.toContain('不可用')
+  } else expect(intake).toMatchObject({
     sessions: [{ roleplayMode: 'simulated-agent', rounds: 1, summary: expect.stringContaining('AI 预问诊不可用，仅展示合成人设开场原话') }],
   })
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')
 }, 60_000)
+}

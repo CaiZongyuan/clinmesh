@@ -603,12 +603,21 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           if (!source || !visit || source.case_id !== runId || !cases.findCaseInScenarioRun(actor, visit.caseId)) {
             throw new WorkflowError('WORKFLOW_CONFLICT', '当前挂号不属于本次仿真')
           }
-          patientChannel.withSimulatedPrevisit(actor, { ...target, patientId: visit.patientId }, (raw, recorder, uploader, session) => {
+          const binding = { ...target, patientId: visit.patientId }
+          let followup: (() => Promise<void>) | undefined
+          patientChannel.withSimulatedPrevisit(actor, binding, (raw, recorder, uploader, session) => {
             const card = roleCard(session)
             if (!card) throw new WorkflowError('WORKFLOW_CONFLICT', '当前患者角色卡不可用')
-            intake.simulate(raw, recorder, session, card)
+            const supplement = intake.simulate(raw, recorder, session, card)
             evidence.submitMaterial?.(uploader, session)
+            if (supplement) followup = async () => {
+              const finish = await supplement()
+              patientChannel.withSimulatedPrevisit(actor, binding, (patient, system, _uploader, current) => {
+                finish(patient, system, current)
+              }, session.sessionId)
+            }
           })
+          return followup
         }
       }
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })

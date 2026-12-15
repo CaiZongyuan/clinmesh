@@ -244,7 +244,10 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const actor = await resolveActor(context)
       const body = goldenCasePackPrepareRequestSchema.parse(await context.req.json())
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
-      return context.json(caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey))
+      const result = caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
+      const caseId = result.data.cases[0]?.case?.caseId
+      if (caseId && body.input.selection?.participation === 'ai') await caseSimulation.waitForPrevisit?.(caseId)
+      return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }
@@ -541,12 +544,14 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const idempotencyKey = z.string().min(8).max(128).parse(
         context.req.header('idempotency-key'),
       )
-      return context.json(caseSimulation.startOutpatientVisit({
+      const result = caseSimulation.startOutpatientVisit({
         caseId: context.req.param('caseId'),
         context: actor,
         idempotencyKey,
         request,
-      }))
+      })
+      await caseSimulation.waitForPrevisit?.(context.req.param('caseId'))
+      return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error, 'The Synthetic Case visit request is invalid')
     }
