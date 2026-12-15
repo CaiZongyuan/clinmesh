@@ -159,6 +159,16 @@ export class ScenarioDataService {
     return summary
   }
 
+  unfinishedGoldenCases(context: ActorContext) {
+    if (!this.#allowCoronaryJourney || !this.handoff || (context.actorKind ?? 'human') !== 'human'
+      || !['administrator', 'outpatient-doctor'].includes(context.roleCode)) {
+      throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '无权查看演练', 403)
+    }
+    // Rebuild the original role-scoped selection before returning any recovery handle.
+    return this.handoff.repository.unfinished(context).flatMap(({ caseId, selection }) =>
+      this.readGoldenCasePack(context, selection).cases[0]?.case?.caseId === caseId ? [selection] : [])
+  }
+
   endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
     return this.#commands.execute({
       context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch },
@@ -174,8 +184,10 @@ export class ScenarioDataService {
       const selected = data.cases[0]?.case
       if (!selected || !this.handoff || !data.handoff) throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '找不到本人的演练', 403)
       if (data.handoff.stage === 'ended') return { data, effects: [] }
-      if (!data.handoff.outpatientCaseId || !this.handoff.canEnd(context, data.handoff.outpatientCaseId)
-        || !this.handoff.repository.setStage(context, selected.caseId, 'ended')) {
+      const canEnd = data.handoff.outpatientCaseId
+        ? this.handoff.canEnd(context, data.handoff.outpatientCaseId)
+        : data.handoff.stage === 'registration' && selected.status === 'brief-ready'
+      if (!canEnd || !this.handoff.repository.setStage(context, selected.caseId, 'ended')) {
         throw new AuthoredCasePackError('HANDOFF_PENDING', '请先核对挂号、在途支付、医技任务和风险提示', 409)
       }
       data.handoff.stage = 'ended'

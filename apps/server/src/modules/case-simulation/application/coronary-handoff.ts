@@ -55,10 +55,27 @@ export class CoronaryHandoff {
 
   canEnd(actor: ActorContext, caseId: string) {
     const visit = this.outpatient.resolveOutpatientSubjectSummary?.(actor, caseId)
-    if (!visit || visit.status === 'completed' || !this.diagnostics) return false
-    if (this.outpatient.hasPendingPrevisitRisk?.(actor, caseId)) return false
-    return this.diagnostics.queueRequests(actor, [caseId])
-      .every(r => ['reported', 'acknowledged', 'cancelled'].includes(r.status))
+    return !!visit && visit.status !== 'completed' && !this.#pending(actor, caseId)
+  }
+
+  hasPendingTasks(actor: ActorContext) {
+    return this.repository.terminalVisits(actor).some(caseId => this.#pending(actor, caseId))
+  }
+
+  #pending(actor: ActorContext, caseId: string) {
+    if (!this.diagnostics || !this.billing || this.outpatient.hasPendingPrevisitRisk?.(actor, caseId)) return true
+    if (this.diagnostics.queueRequests(actor, [caseId])
+      .some(r => !['reported', 'acknowledged', 'cancelled'].includes(r.status))) return true
+    const context = this.#cashier(actor, caseId)
+    const bill = this.billing.billingCase({ context, caseId, page: 1, pageSize: 1 })
+    return bill.charges.some(charge => ['ambiguous', 'pending', 'processing'].includes(charge.status))
+  }
+
+  #cashier({ workspaceId, epoch, scenarioRunId }: Pick<Handoff, 'workspaceId' | 'epoch' | 'scenarioRunId'>, caseId: string) {
+    return this.identity.resolveSystemActor({
+      workspaceId, epoch, scenarioRunId, actorId: 'system:simulation-cashier', operation: 'payment.preview',
+      resource: 'charge', systemScope: { subjectKind: 'outpatient', subjectId: caseId },
+    })
   }
 
   advance() {
@@ -83,11 +100,7 @@ export class CoronaryHandoff {
     if (visit.status === 'awaiting-triage') return 'triage'
     if (visit.status === 'awaiting-doctor') return 'doctor'
     if (!this.billing || !this.diagnostics) return 'blocked'
-    const context = this.identity.resolveSystemActor({
-      workspaceId: run.workspaceId, epoch: run.epoch, scenarioRunId: run.scenarioRunId,
-      actorId: 'system:simulation-cashier', operation: 'payment.preview', resource: 'charge',
-      systemScope: { subjectKind: 'outpatient', subjectId: caseId },
-    })
+    const context = this.#cashier(run, caseId)
     const requests = this.diagnostics.queueRequests(context, [caseId])
     if (requests.some(r => r.status === 'generation-failed')) return 'blocked'
     if (!requests.some(r => r.status === 'issued')) {

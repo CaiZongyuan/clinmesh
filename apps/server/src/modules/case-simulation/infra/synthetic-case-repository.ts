@@ -104,6 +104,8 @@ const registrationCaseSource = `
    AND active_brief.revision = synthetic_case.active_brief_revision
   WHERE synthetic_case.workspace_id = ?
     AND synthetic_case.status = 'brief-ready'
+    AND NOT EXISTS (SELECT 1 FROM coronary_handoff h WHERE h.workspace_id = synthetic_case.workspace_id
+      AND h.case_id = synthetic_case.case_id AND h.stage = 'ended')
 `
 
 const historyRowSchema = z.object({
@@ -394,6 +396,12 @@ export class SyntheticCaseRepository {
     const restored = this.get(workspaceId, caseIdValue)
     if (restored === undefined) throw new SyntheticCaseRepositoryError('CASE_SOURCE_INVALID', 'The archived Synthetic Case could not be restored')
     return restored
+  }
+
+  registrationCancelled(workspaceId: string, caseId: string) {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM coronary_handoff WHERE workspace_id=? AND case_id=? AND stage='ended'
+    `).get(workspaceId, caseId) !== undefined
   }
 
   hasMaterialization(workspaceId: string, epoch: string, caseIdValue: string): boolean {

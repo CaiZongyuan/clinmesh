@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const payment of ['success', 'ambiguous', 'decline']) it('重复选例只挂号一次，合成收款按原单交接 · ' + payment, async context => {
+for (const payment of ['success', 'ambiguous', 'decline', 'manual', 'ended']) it('重复选例只挂号一次，合成收款按原单交接 · ' + payment, async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const runtime = await createTestClinMeshRuntime({
     autoDispatchIntervalMs: 100, authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
@@ -29,10 +29,31 @@ for (const payment of ['success', 'ambiguous', 'decline']) it('重复选例只�
     headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
-  const selection = { draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'ai', handoff: 'automatic', ...(payment === 'success' ? {} : { payment }) }
+  const selection = { draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: payment === 'ended' ? 'human' : 'ai', handoff: 'automatic', ...(['success','ended','manual'].includes(payment) ? {} : { payment }) }
   const prepare = (cookie: string, choice = selection) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
     input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice },
   })
+  if (payment === 'manual') {
+    const base = '/api/sim/v1/synthetic-cases/golden-pack'
+    const manual = { ...selection, handoff: 'manual', participation: 'human' }
+    const other = { ...manual, draftId: 'chest-c', runId: randomUUID() }
+    expect((await prepare(doctor, manual)).status).toBe(200)
+    expect((await prepare(doctor, other)).status).toBe(200)
+    expect(await get(base + '/unfinished', admin)).toEqual([])
+    expect(await get(base + '/unfinished', doctor)).toEqual([other, manual])
+    const end = (cookie: string, choice: typeof manual) => post(base + '/end', cookie, {
+      input: { expectedEpoch: scenario.epoch, selection: choice },
+    })
+    expect((await end(admin, manual)).status).toBe(403)
+    expect((await end(doctor, manual)).status).toBe(200)
+    expect(await get(base + '/unfinished', doctor)).toEqual([other])
+    expect((await get('/api/his/v1/registration/synthetic-cases')).items).toHaveLength(1)
+    const reset = () => post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})
+    expect((await reset()).status).toBe(409)
+    expect((await end(doctor, other)).status).toBe(200)
+    expect((await reset()).status).toBe(200)
+    return
+  }
   const response = await prepare(doctor)
   expect(response.status, await response.clone().text()).toBe(200)
   const base = '/api/sim/v1/synthetic-cases/golden-pack?'
@@ -47,6 +68,12 @@ for (const payment of ['success', 'ambiguous', 'decline']) it('重复选例只�
   expect(waiting.items).toContainEqual(expect.objectContaining({ caseId: result.handoff.outpatientCaseId }))
   expect(waiting.items.filter((item: { caseId: string }) => item.caseId === result.handoff.outpatientCaseId)).toHaveLength(1)
   const visit = doctorQueueSchema.parse(waiting).items.find(item => item.caseId === result.handoff.outpatientCaseId)!
+  if (payment === 'ended') {
+    const input = { scopeKind: 'previsit', scopeId: result.handoff.registrationId }
+    const route = '/api/his/v1/identity/patient-channel/entries'
+    expect((await post(route, admin, { input })).ok).toBe(false)
+    expect((await post(route, doctor, { input })).status).toBe(200)
+  }
   const first = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/start-first-visit', doctor, {
     expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.taskId}`]: visit.taskVersion }, input: {},
   })
@@ -58,8 +85,18 @@ for (const payment of ['success', 'ambiguous', 'decline']) it('重复选例只�
     expectedDraftVersion: 0, indication: '胸闷排查心肌缺血', serviceId: 'examination-ecg-12-lead',
   } }, 'PUT')
   expect(draft.status, await draft.clone().text()).toBe(200)
+  if (payment === 'ended') {
+    expect((await post('/api/sim/v1/synthetic-cases/golden-pack/end', doctor, {
+      input: { expectedEpoch: scenario.epoch, selection },
+    })).status).toBe(200)
+  }
   const issue = await post(path + '/actions/issue', doctor, { expectedVersions, input: { expectedDraftVersion: (await draft.json()).data.draftVersion } })
   expect(issue.status, await issue.clone().text()).toBe(200)
+  if (payment === 'ended') {
+    const reset = await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})
+    expect(reset.status).toBe(409)
+    return
+  }
   const issued = (await issue.json()).data
   const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local')
   const bill = async () => billingCaseSchema.parse(await get('/api/his/v1/billing/cases/' + visit.caseId, cashier))

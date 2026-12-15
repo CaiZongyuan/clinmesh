@@ -188,6 +188,7 @@ export interface CaseSimulationPort {
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
+  unfinishedGoldenCases?(context: ActorContext): CoronarySelection[]
   endGoldenCase?(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   prepareGoldenCasePack(
     context: ActorContext,

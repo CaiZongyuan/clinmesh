@@ -928,6 +928,7 @@ export interface PatientPersonaResponderPort {
 }
 
 export interface OutpatientSimulationPort {
+  ownsHumanRegistration?(actor: ActorContext, registrationId: string): boolean
   readCasePersonaBinding(
     context: RepositoryContext,
     sourceCaseId: string,

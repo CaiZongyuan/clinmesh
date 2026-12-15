@@ -1,4 +1,5 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
+import { PrevisitEntry } from './previsit-entry.tsx'
 import { GoldenCaseEntry } from '../simulation/index.ts'
 import { useSignItemName } from './use-sign-item-name.ts'
 import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
@@ -198,9 +199,11 @@ function DoctorWorkspaceScope({
       <DialogTrigger render={<Button type="button" size="sm" variant="outline" className="mt-1 w-full" />}>
         {locale === 'zh-CN' ? '选择黄金案例' : 'Choose a golden case'}
       </DialogTrigger>
-      <DialogContent data-agent-hidden="">
+      <DialogContent data-agent-hidden="" className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader><DialogTitle>{locale === 'zh-CN' ? '沙盒演练' : 'Sandbox exercise'}</DialogTitle></DialogHeader>
-        <GoldenCaseEntry session={session} locale={locale} onContinue={caseId => {
+        <GoldenCaseEntry session={session} locale={locale} renderPrevisit={registrationId =>
+          session.actor.practitionerRoleId && <PrevisitEntry key={registrationId} registrationId={registrationId}
+            role={session.actor.practitionerRoleId} zh={locale === 'zh-CN'} />} onContinue={caseId => {
           setChoosing(false)
           setActiveTab(waitingQueue.data?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
           handleSelectedCaseIdChange(caseId)

@@ -126,6 +126,10 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.readGoldenCasePack(context, selection)
   }
 
+  unfinishedGoldenCases(context: ActorContext) {
+    return this.scenarioData.unfinishedGoldenCases(context)
+  }
+
   endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
     return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey)
   }

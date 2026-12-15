@@ -296,6 +296,7 @@ export interface ScenarioServiceOptions {
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
   referenceReleaseId?: string
+  hasPendingHandoffTasks?: (actor: ActorContext) => boolean
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
   seedEpochInventoryLots?: (
@@ -340,6 +341,7 @@ export class ScenarioService {
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
   readonly #referenceReleaseId: string | undefined
+  readonly #hasPendingHandoffTasks: ScenarioServiceOptions['hasPendingHandoffTasks']
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
 
   constructor(
@@ -382,6 +384,7 @@ export class ScenarioService {
             { investigationLoincCoding, resolveUcumUnit },
           ),
         }
+    this.#hasPendingHandoffTasks = options.hasPendingHandoffTasks
     this.#replaySyntheticCases = options.replaySyntheticCases
   }
 
@@ -538,7 +541,8 @@ export class ScenarioService {
         throw new ScenarioError('SCENARIO_GENERATION_RUNNING', '患者或梗概正在生成，请等待完成后再清空患者库。')
       }
       const currentState = this.current(input.context)
-      if (currentState.handoffs?.some(item => item.stage !== 'finished' && item.stage !== 'ended')) {
+      if (currentState.handoffs?.some(item => item.stage !== 'finished' && item.stage !== 'ended')
+        || this.#hasPendingHandoffTasks?.(input.context)) {
         throw new ScenarioError('SCENARIO_RUN_CONFLICT', '本工作区仍有门诊演练或未办结的交接，请先处理原任务。')
       }
       const blueprint = knownScenarioBlueprints.find(

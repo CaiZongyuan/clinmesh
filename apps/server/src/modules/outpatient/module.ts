@@ -306,6 +306,12 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         const canIssue = issuer?.roleCode === 'registrar'
           || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
             && issuer.organizationId === visit.departmentId)
+          || (issuer?.roleCode === 'outpatient-doctor' && context.worldMode === 'sandbox'
+            && context.capabilityScope === 'full-hospital'
+            && simulationPort?.ownsHumanRegistration?.(issuer, target.scopeId) === true
+            && context.ports.tryResolve(ACCESS_JUDGMENT_PORT)?.evaluateSubjectAccess(issuer, {
+              subjectKind: 'outpatient', subjectId: visit.caseId, patientId: visit.patientId,
+            }).canClaim === true)
         return { ...visit, canIssue }
       })
       const consultations = new OutpatientConsultationRepository(database)

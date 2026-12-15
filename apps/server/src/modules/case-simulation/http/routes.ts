@@ -212,6 +212,17 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     }
   })
 
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/unfinished', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.unfinishedGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.unfinishedGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
   router.post('/api/sim/v1/synthetic-cases/golden-pack/end', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)

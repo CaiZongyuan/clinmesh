@@ -471,6 +471,7 @@ export function createCaseSimulationModule(
           },
           workspaceRepository: workspaceRepo,
           ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
+          hasPendingHandoffTasks: actor => scenarioData.handoff?.hasPendingTasks(actor) ?? false,
           replaySyntheticCases: input => {
             coronary.replay(input.fromContext, input.toContext)
             if (outpatientEnabled) {
@@ -657,6 +658,9 @@ export function createCaseSimulationModule(
       })
 
       const outpatientSimulation: OutpatientSimulationPort = {
+        ownsHumanRegistration: (actor, registrationId) => scenarioData.unfinishedGoldenCases(actor)
+          .some(selection => selection.participation === 'human'
+            && scenarioData.readGoldenCasePack(actor, selection).handoff?.registrationId === registrationId),
         readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
         resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
         readUniquePatientCaseSource: (scope, patientId) => syntheticCases.readUniquePatientCaseSource(scope, patientId),

@@ -259,7 +259,7 @@ export class SyntheticCaseVisitService {
 
   #assets(input: { caseId: string; context: ActorContext; request: { activeBriefRevision: number } }) {
     const syntheticCase = this.#cases.get(input.context.workspaceId, input.caseId)
-    if (syntheticCase === undefined) {
+    if (syntheticCase === undefined || this.#cases.registrationCancelled(input.context.workspaceId, input.caseId)) {
       throw new SyntheticCaseVisitError('CASE_NOT_FOUND', 'The Synthetic Case was not found')
     }
     const profile = this.#profiles.getRevision(

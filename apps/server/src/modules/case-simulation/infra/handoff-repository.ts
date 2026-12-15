@@ -1,4 +1,4 @@
-import { coronaryHandoffSchema, type CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
+import { coronaryHandoffSchema, coronarySelectionSchema, type CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import { z } from 'zod'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
 
@@ -20,6 +20,25 @@ export class HandoffRepository {
     return row === undefined ? undefined : coronaryHandoffSchema.parse(row)
   }
 
+  unfinished(actor: ActorContext) {
+    const rows = this.db.driver.prepare(`
+      SELECT h.case_id AS caseId, h.run_id AS runId, h.participation, h.mode AS handoff,
+             NULLIF(h.payment, 'success') AS payment, json_extract(p.authoring_json, '$.draftId') AS draftId,
+             json_extract(p.authoring_json, '$.packageVersion') AS version
+      FROM coronary_handoff h JOIN synthetic_case_instance c USING(workspace_id,case_id)
+      JOIN synthetic_patient_profile p ON p.workspace_id=c.workspace_id AND p.profile_id=c.profile_id
+      WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
+        AND h.stage NOT IN ('finished','ended') ORDER BY h.rowid DESC
+    `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId)
+    return rows.map(row => {
+      const { caseId, payment, ...choice } = z.object({
+        caseId: z.string(), payment: z.string().nullable(),
+      }).passthrough().parse(row)
+      const selection = coronarySelectionSchema.parse(payment ? { ...choice, payment } : choice)
+      return { caseId, selection }
+    })
+  }
+
   insert(actor: ActorContext, caseId: string, selection: CoronarySelection) {
     const { workspaceId, epoch, scenarioRunId } = actor
     const inserted = this.db.driver.prepare(`
@@ -33,6 +52,14 @@ export class HandoffRepository {
     return this.db.driver.prepare(`UPDATE coronary_handoff SET stage=? WHERE workspace_id=? AND epoch=?
       AND case_id=? AND actor_id=? AND scenario_run_id=? AND stage NOT IN ('ended','finished')`)
       .run(stage, actor.workspaceId, actor.epoch, caseId, actor.actorId, actor.scenarioRunId).changes
+  }
+
+  terminalVisits(actor: ActorContext) {
+    return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
+      SELECT outpatient_case_id AS caseId FROM coronary_handoff
+      JOIN synthetic_case_materialization USING(workspace_id,epoch,case_id)
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND stage IN ('ended','finished')
+    `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId)).map(row => row.caseId)
   }
 
   pending() {
