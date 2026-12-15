@@ -108,6 +108,22 @@ export class OutpatientCaseRepository {
     return row && { ...row, revisit: row.prior === 1 }
   }
 
+  /** 既有已兑换诊前会话在当次就诊未完诊、未退号期间仍可按原权限补传替换外院原件（预问诊问答仍由 previsitRegistration 在接诊后关闭）。 */
+  activePrevisitSessionRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
+    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
+      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
+        c.department_id AS departmentId, r.visit_date AS visitDate,
+        EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
+          AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
+      FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+        AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged','in-progress')
+        AND c.status NOT IN ('completed','cancelled')
+    `).get(target.workspaceId, target.epoch, target.scopeId))
+    return row && { ...row, revisit: row.prior === 1 }
+  }
+
   bindPrevisit(context: RepositoryContext, caseId: string, now: string) {
     const scopePredicate = `workspace_id=? AND epoch=? AND visit_kind='registration' AND EXISTS (
         SELECT 1 FROM outpatient_case c JOIN registration r USING(workspace_id,epoch,registration_id,patient_id,case_id)

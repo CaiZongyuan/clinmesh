@@ -423,10 +423,15 @@ async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt') {
   await doctor.getByRole('button', { name: '外院资料', exact: true }).click()
   const panel = doctor.getByRole('dialog', { name: '外院资料' })
   await panel.locator('section').filter({ hasText: '文字报告' }).getByRole('button', { name: '查看原件' }).click()
+  await expect(panel.getByRole('article', { name: '外院检查报告单' })).toBeVisible()
   await expect(panel.getByText(/报告所见 · 第/)).toBeVisible()
-  await panel.getByRole('button', { name: '核实身份和原件' }).click()
   if (decision === 'adopt') {
-    await panel.getByRole('button', { name: '采信报告所见' }).click()
+    const checkboxes = panel.getByRole('checkbox')
+    const count = await checkboxes.count()
+    for (let index = 0; index < count; index++) {
+      await checkboxes.nth(index).click()
+    }
+    await panel.getByRole('button', { name: '核实并采信所见' }).click()
     await expect(panel.getByText(/已采信 · /)).toBeVisible()
   } else {
     await panel.getByRole('button', { name: '忽略所见' }).click()

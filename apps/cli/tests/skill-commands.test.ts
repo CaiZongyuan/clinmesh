@@ -306,7 +306,7 @@ it('责任医生外院资料示例绑定人类专属目录，归档必须提供�
   expect(finding).toBeDefined()
   const review = getHisOperation('evidence.document.review')
   const action = JSON.parse(finding!)
-  for (const decision of ['verify', 'adopt', 'ignore', 'request-supplement']) {
+  for (const decision of ['verify', 'adopt', 'verify-and-adopt', 'ignore', 'request-supplement']) {
     expect(review.input.parse({ ...action, decision })).toMatchObject({ metric: 'external-report-finding', decision })
   }
   expect(review.input.safeParse({ ...action, finding: '不能自报原件所见' }).success).toBe(false)

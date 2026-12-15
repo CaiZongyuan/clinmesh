@@ -69,6 +69,16 @@ export class AuditQuery {
     `).get(context.workspaceId, context.epoch, auditId, operation, hashJson(input)))
   }
 
+  hasSuccessfulAudit(context: RepositoryContext, operation: string, actorId: string, input: unknown): boolean {
+    const row = this.#database.driver.prepare(`
+      SELECT 1 FROM audit_log
+      WHERE workspace_id = ? AND epoch = ? AND actor_id = ? AND operation = ?
+        AND outcome = 'success' AND request_hash = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, actorId, operation, hashJson(input))
+    return row !== undefined
+  }
+
   completedReceiptsForEffect(context: RepositoryContext, operation: string, reference: string) {
     return this.#database.driver.prepare(`
       SELECT receipt.actor_id, receipt.response_json, audit.audit_id, audit.sequence, trace.virtual_timestamp, trace.effect_json FROM command_receipt receipt

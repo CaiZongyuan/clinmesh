@@ -91,3 +91,26 @@ it('手机拍照与原文件共用上传确认，切换补件不会带入上一�
   expect(document.querySelector('form')?.textContent).not.toContain('camera.jpg')
   expect(picker().required).toBe(true)
 })
+
+it('角色卡随身外院报告快捷交付独立呈现并提交，已核对状态展示原件替换提示', async () => {
+  const requests: Array<{ url: string; method?: string }> = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    requests.push({ url, ...(init?.method ? { method: init.method } : {}) })
+    return Response.json({ documentId: crypto.randomUUID(), version: 1 })
+  })
+  const refresh = vi.fn(async () => {})
+  render(createElement(Upload, {
+    page,
+    data: { ...data, materialTitle: '冠脉 CTA 文字报告' },
+    draft: {},
+    refresh,
+  }))
+  expect(document.body.textContent).toContain('角色卡随身外院报告')
+  expect(document.body.textContent).toContain('原件替换后旧采信依据立即失效')
+  const quickSubmit = Array.from(document.querySelectorAll('button')).find(btn => btn.textContent?.includes('提交随身报告 · 冠脉 CTA 文字报告'))
+  expect(quickSubmit).toBeTruthy()
+  await act(async () => { fireEvent.click(quickSubmit!) })
+  await vi.waitFor(() => expect(requests).toEqual([{ url: '/api/patient-channel/documents/material', method: 'POST' }]))
+  expect(refresh).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[role=status]')?.textContent).toContain('随身报告已提交')
+})

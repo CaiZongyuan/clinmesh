@@ -90,6 +90,7 @@ import {
   CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
+  CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
   SUBJECT_PACK_TRANSACTION_PORT,
@@ -107,6 +108,8 @@ import {
   type ClinicalEvidencePort,
   type DiseasePackDeclarationReadPort,
   type DiseasePackGoldenBaselineProvider,
+  type ExternalDocumentEvidenceChangedHookPayload,
+  type ExternalDocumentEvidenceChangeListener,
   type ExternalEvidenceSourcePort,
   type InpatientSubjectResolverPort,
   type OutpatientSubjectResolverPort,
@@ -264,7 +267,10 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   ownedTables: getTablesByOwner('clinical-evidence'),
   providesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
-  publishesHooks: [CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK],
+  publishesHooks: [
+    CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+    CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
+  ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 export function createClinicalEvidenceModule(
@@ -298,6 +304,12 @@ export function createClinicalEvidenceModule(
       let outpatientContextRef: ClinicalEvidenceOutpatientContext | undefined
       let materials: ReturnType<typeof patientMaterials> | undefined
       let documentStore: PatientDocumentStore | undefined
+      const externalDocumentChangeListeners = new Set<ExternalDocumentEvidenceChangeListener>()
+      const notifyExternalDocumentChanged = (payload: ExternalDocumentEvidenceChangedHookPayload) => {
+        for (const listener of externalDocumentChangeListeners) {
+          listener(payload)
+        }
+      }
 
       if (isInjectedClinicalEvidenceOptions(options)) {
         clinicalEvidence = options.clinicalEvidence
@@ -314,10 +326,10 @@ export function createClinicalEvidenceModule(
             outpatientContextRef.assertCaseResponsibility(actor, caseId)
             const visit = outpatientResolverRef?.resolveOutpatientSubject(actor, caseId)
             return visit?.writable ? visit : undefined
-          }))
+          }, notifyExternalDocumentChanged))
           const policy = () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy
           materials = patientMaterials(context.unitOfWork, documentStore, policy)
-          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore, policy, materials))
+          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore, policy, materials, notifyExternalDocumentChanged))
         }
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
@@ -711,6 +723,10 @@ export function createClinicalEvidenceModule(
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
         }
+        selfAssembledService.onExternalDocumentChanged = (listener) => {
+          externalDocumentChangeListeners.add(listener)
+          return () => { externalDocumentChangeListeners.delete(listener) }
+        }
         clinicalEvidence = selfAssembledService
       }
 
@@ -802,6 +818,7 @@ export function createClinicalEvidenceModule(
           review?.start()
         },
         shutdown() {
+          externalDocumentChangeListeners.clear()
           unregisterFeed?.()
           review?.close()
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)

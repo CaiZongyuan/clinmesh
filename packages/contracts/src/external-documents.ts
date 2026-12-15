@@ -17,7 +17,7 @@ export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: 
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
   ...documentOriginSchema.shape,
-  supplementOwner: z.string().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
+  supplementOwner: z.string().optional(), viewedByMe: z.boolean().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
   source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf', 'application/json']),
   uploadedAt: z.iso.datetime(), supplements: z.uuid().nullable(), size: z.int().positive(), available: z.boolean(),
@@ -39,7 +39,7 @@ export const metricReviewInputSchema = archiveDocumentInputSchema.extend({
 }).refine(input => (input.decision === 'ignore' || !!input.date) && documentMetrics[input.metric].units.includes(input.unit))
 export const findingReviewInputSchema = archiveDocumentInputSchema.extend({
   patientId: z.string().min(1).max(128), metric: z.literal('external-report-finding'),
-  page: z.int().positive().max(9999), decision: z.enum(['verify', 'adopt', 'ignore', 'request-supplement']),
+  page: z.int().positive().max(9999), decision: z.enum(['verify', 'adopt', 'verify-and-adopt', 'ignore', 'request-supplement']),
 })
 export const documentReviewInputSchema = z.union([metricReviewInputSchema, findingReviewInputSchema])
 export type DocumentReview = z.infer<typeof documentReviewInputSchema>

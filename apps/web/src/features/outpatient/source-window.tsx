@@ -2,8 +2,62 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@clinmesh/ui/components/button'
 
-/** 核对资料时保留原工作面与助手上下文，关闭时回到触发控件。 */
-export function SourceWindow({ title, heading, children, close, back, zh = true, wide = false }: {
+export interface FocusRestoreSnapshot {
+  readonly element: HTMLElement
+  readonly selectionStart: number | null
+  readonly selectionEnd: number | null
+  readonly selectionDirection: 'forward' | 'backward' | 'none' | null
+  readonly scrollTop: number
+}
+
+/** 捕获触发浮窗前的中栏可编辑控件焦点与选区位置，关闭浮窗时无损恢复。 */
+export function captureEditableFocusSnapshot(target: Element | null = document.activeElement): FocusRestoreSnapshot | undefined {
+  if (!(target instanceof HTMLElement) || !target.isConnected) return undefined
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    let selectionStart: number | null = null
+    let selectionEnd: number | null = null
+    let selectionDirection: 'forward' | 'backward' | 'none' | null = null
+    try {
+      selectionStart = target.selectionStart
+      selectionEnd = target.selectionEnd
+      selectionDirection = target.selectionDirection
+    } catch {
+      // 某些 input 类型不支持选区读取，忽略并仅恢复元素焦点。
+    }
+    return { element: target, selectionStart, selectionEnd, selectionDirection, scrollTop: target.scrollTop }
+  }
+  if (target.isContentEditable) {
+    return { element: target, selectionStart: null, selectionEnd: null, selectionDirection: null, scrollTop: target.scrollTop }
+  }
+  return undefined
+}
+
+function restoreFocusSnapshot(snapshot: FocusRestoreSnapshot | undefined, fallback: Element | null) {
+  const target = snapshot?.element.isConnected ? snapshot.element : fallback
+  if (!(target instanceof HTMLElement) || !target.isConnected) return
+  target.focus({ preventScroll: true })
+  if (snapshot && target === snapshot.element) {
+    target.scrollTop = snapshot.scrollTop
+    if (
+      (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement)
+      && snapshot.selectionStart !== null
+      && snapshot.selectionEnd !== null
+    ) {
+      try {
+        target.setSelectionRange(
+          snapshot.selectionStart,
+          snapshot.selectionEnd,
+          snapshot.selectionDirection ?? undefined,
+        )
+      } catch {
+        // 某些 input 类型不支持 setSelectionRange，保持已恢复焦点。
+      }
+    }
+  }
+}
+
+/** 核对资料时保留原工作面与助手上下文，关闭时回到触发控件或先前病历编辑光标位置。 */
+export function SourceWindow({ title, heading, children, close, back, zh = true, wide = false, restoreTarget }: {
   title: string
   heading?: string
   children: ReactNode
@@ -11,9 +65,12 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
   back?: (() => void) | undefined
   zh?: boolean
   wide?: boolean
+  restoreTarget?: FocusRestoreSnapshot | undefined
 }) {
   const panel = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number } | undefined>(undefined)
+  const restoreTargetRef = useRef(restoreTarget)
+  restoreTargetRef.current = restoreTarget
   useEffect(() => {
     const previous = document.activeElement
     const node = panel.current
@@ -33,8 +90,8 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
     window.addEventListener('resize', reset)
     return () => {
       window.removeEventListener('resize', reset)
-      if (previous instanceof HTMLElement && previous.isConnected && (node.contains(document.activeElement) || document.activeElement === document.body)) {
-        previous.focus({ preventScroll: true })
+      if (node.contains(document.activeElement) || document.activeElement === document.body) {
+        restoreFocusSnapshot(restoreTargetRef.current, previous)
       }
     }
   }, [])
@@ -42,8 +99,8 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
     ref={panel} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); (back ?? close)() }
     }}
-    className={`bg-background text-foreground fixed z-50 max-h-[min(75vh,calc(100dvh-5rem))] overflow-y-auto rounded-xl border shadow-xl outline-none ${wide ? 'w-[min(94vw,56rem)]' : 'w-[min(94vw,37rem)]'}`}>
-    <div className="bg-background sticky top-0 z-10 flex items-center gap-2 border-b px-4 py-2">
+    className={`bg-background text-foreground fixed z-50 max-h-[min(78vh,calc(100dvh-5rem))] overflow-y-auto rounded-xl border border-border shadow-xl outline-none ${wide ? 'w-[min(94vw,58rem)]' : 'w-[min(94vw,37rem)]'}`}>
+    <div className="bg-background sticky top-0 z-10 flex items-center gap-2 border-b border-border px-4 py-2.5">
       <h2 className="flex-1 cursor-move touch-none select-none font-semibold"
         onPointerDown={event => {
           if (!panel.current) return
@@ -66,10 +123,14 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
 
 export function SourceLink({ label, title, zh, children }: { label: ReactNode; title: string; zh: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<FocusRestoreSnapshot | undefined>(undefined)
   return <>
     <Button variant="link" className="h-auto max-w-full justify-start rounded-md bg-info/5 px-1.5 py-0.5 text-left text-xs text-info whitespace-normal hover:bg-info/10" size="xs"
-      aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>{label}</Button>
-    {open && <SourceWindow title={title} zh={zh} close={() => setOpen(false)}>
+      aria-haspopup="dialog" aria-expanded={open}
+      onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+      onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+      onClick={() => setOpen(true)}>{label}</Button>
+    {open && <SourceWindow title={title} zh={zh} restoreTarget={restoreTarget} close={() => setOpen(false)}>
       <div className="space-y-3 p-4 text-sm wrap-anywhere">{children}</div>
     </SourceWindow>}
   </>
