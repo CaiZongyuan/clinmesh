@@ -310,6 +310,9 @@ export type ClinicalPromptHistoricalReplay = z.infer<typeof clinicalPromptHistor
 const chestPainAssessmentSchema = z.strictObject({
   patientId: nonEmptyId, encounterId: nonEmptyId, packId: nonEmptyId, packVersion: nonEmptyId,
   sessionId: z.uuid(), respondent: z.enum(['self', 'family']),
+  interview: z.array(z.strictObject({
+    turnId: nonEmptyId, sequence: z.int().positive(), speaker: z.enum(['doctor', 'patient']), text: z.string(),
+  })).optional(),
   complaint: z.strictObject({
     facts: z.array(z.strictObject({
       item: z.enum(['complaint', 'trigger', 'onset', 'relief', 'report']),
@@ -320,7 +323,21 @@ const chestPainAssessmentSchema = z.strictObject({
 })
 export type ChestPainAssessment = z.infer<typeof chestPainAssessmentSchema>
 
+export const outpatientAdviceSchema = chestPainAssessmentSchema.extend({
+  guidance: z.strictObject({ title: nonEmptyId, explanation: nonEmptyId, clause: nonEmptyId, limitation: nonEmptyId }),
+  evidence: z.array(z.strictObject({
+    factId: nonEmptyId, recordId: nonEmptyId, version: nonEmptyId,
+    external: z.boolean(), label: z.string(), value: z.string(),
+  })),
+})
+export const outpatientAdviceRevisionSchema = outpatientAdviceSchema.extend({
+  revision: z.int().positive(), recordedAt: dt,
+})
+export type OutpatientAdvice = z.infer<typeof outpatientAdviceSchema>
+export type OutpatientAdviceRevision = z.infer<typeof outpatientAdviceRevisionSchema>
+
 export const clinicalPromptBundleSchema = z.object({
+  adviceHistory: z.array(outpatientAdviceRevisionSchema).max(30).optional(),
   chestPainAssessment: chestPainAssessmentSchema.optional(),
   blockedAuditCount: z.number().int().nonnegative(),
   cards: z.array(clinicalPromptCardSchema),

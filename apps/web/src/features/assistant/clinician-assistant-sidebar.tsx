@@ -518,14 +518,19 @@ export function ClinicianAssistantSidebar({
   const loadingQuoteTarget = open && (controller.sessionsQuery.isPending
     || (selectedSessionId === null && sessions.length > 0 && !controller.composingNewSession)
     || (selectedSessionId !== null && controller.detailQuery.isPending))
-  useEffect(() => loadingQuoteTarget ? undefined : receiveAmbientQuote((caseId, prompt) => {
+  useEffect(() => loadingQuoteTarget ? undefined : receiveAmbientQuote((caseId, prompt, direct) => {
     if (activeEncounter.caseId !== caseId || isSessionReadOnly || sendMutation.isPending
       || (selectedSessionId !== null && (activeDetail?.session.scope.caseId !== caseId
         || activeDetail.session.scope.encounterId !== activeEncounter.encounterId))) return false
+    if (direct) {
+      if (!quoteReady || isRunning) return false
+      sendDirect(prompt, 'reject')
+      return true
+    }
     setComposerText(previous => previous ? `${previous}\n${prompt}` : prompt)
     onExpand()
     return true
-  }, quoteReady), [loadingQuoteTarget, quoteReady, activeEncounter.caseId, activeEncounter.encounterId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
+  }, quoteReady), [loadingQuoteTarget, quoteReady, isRunning, sendDirect, activeEncounter.caseId, activeEncounter.encounterId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
   useEffect(() => {
     if (selectedSessionId === null || pendingUiRequests.length === 0) return
     for (const request of pendingUiRequests) {

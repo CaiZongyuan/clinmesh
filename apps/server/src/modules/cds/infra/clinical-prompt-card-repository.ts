@@ -1,3 +1,4 @@
+import { outpatientAdviceRevisionSchema, type OutpatientAdvice } from '@clinmesh/contracts/clinical-prompt-cards'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -50,6 +51,35 @@ export class ClinicalPromptCardRepository {
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+  }
+
+  recordAdvice(context: Scope, caseId: string, at: string, digest: string, snapshot: OutpatientAdvice) {
+    const key = [context.workspaceId, context.epoch, caseId, snapshot.encounterId, snapshot.patientId]
+    // Append only on a transition. Returning to earlier evidence is a new revision.
+    this.#database.driver.prepare(`
+      WITH last AS (
+        SELECT revision, content_hash FROM outpatient_advice_revision
+        WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+        ORDER BY revision DESC LIMIT 1
+      )
+      INSERT INTO outpatient_advice_revision
+        (workspace_id, epoch, case_id, encounter_id, patient_id, revision, content_hash, recorded_at, snapshot_json)
+      SELECT ?,?,?,?, ?, COALESCE((SELECT revision FROM last),0)+1, ?,?,?
+      WHERE NOT EXISTS(SELECT 1 FROM last WHERE content_hash=?)
+    `).run(...key, ...key, digest, at, JSON.stringify(snapshot), digest)
+    const rows = this.#database.driver.prepare(`
+      SELECT revision, recorded_at, snapshot_json FROM outpatient_advice_revision
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+      ORDER BY revision DESC LIMIT 30
+    `).all(...key)
+    return rows.map(row => {
+      const { revision, recorded_at, snapshot_json } = z.strictObject({
+        revision: z.int().positive(), recorded_at: z.string(), snapshot_json: z.string(),
+      }).parse(row)
+      const value = outpatientAdviceRevisionSchema.parse({ ...JSON.parse(snapshot_json), revision, recordedAt: recorded_at })
+      if (value.encounterId !== snapshot.encounterId || value.patientId !== snapshot.patientId) throw new Error('Invalid advice scope')
+      return value
+    })
   }
 
   listPromptCardSnapshotsBySubject(

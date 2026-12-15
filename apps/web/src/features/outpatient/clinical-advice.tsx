@@ -1,3 +1,4 @@
+import { AdviceReview } from './advice-review.tsx'
 import { ChestPainAdvice } from './chest-pain-advice.tsx'
 import { SourceLink } from './source-window.tsx'
 import { useQuery } from '@tanstack/react-query'
@@ -124,6 +125,10 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
     ? <ChestPainAdvice key={selectionScope} refreshing={open.isFetching || open.isPlaceholderData}
         onReviewAssessment={onReviewAssessment} basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
+    {specialist && basis && open.data?.adviceHistory && !open.isPlaceholderData &&
+      <AdviceReview key={selectionScope} caseId={caseId} revisions={open.data.adviceHistory.filter(item =>
+        item.patientId === patientId && item.encounterId === basis.encounterId && item.sessionId === basis.sessionId
+        && item.packId === basis.packId)} />}
     {specialist}
     {!specialist && <section className="space-y-2">
       <div className="flex items-center justify-between">

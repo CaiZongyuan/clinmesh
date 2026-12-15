@@ -673,6 +673,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             return {
               sessionId: intake.session_id, respondent: intake.respondent,
               complaint: { answerId, turn, version, quote, facts: exertional.facts },
+              interview: consultations.listConsultationTurns(actor, caseId)
+                .filter(row => row.kind === 'text' && row.source !== 'persona-opening')
+                .slice(-40).map(row => ({
+                  turnId: row.turn_id, sequence: row.sequence, speaker: row.speaker, text: row.message_text,
+                })),
             }
           },
           findOutpatientCaseById: (scope, caseId) => {

@@ -246,10 +246,10 @@ const chestPainAssessment = {
   encounterId: 'encounter', patientId: 'patient-1', packId: 'specialist', packVersion: 'v1',
   sessionId: '12345678-1234-4234-8234-123456789012', respondent: 'self', complaint: { answerId: 'a', turn: 1, version: 1, quote },
 }
-function stubChestPain(assessment = chestPainAssessment) {
+function stubChestPain(assessment = chestPainAssessment, adviceHistory?: unknown[]) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost')
-    if (url.pathname.endsWith('/clinical-prompts')) return Response.json({ ...bundle([]), chestPainAssessment: assessment })
+    if (url.pathname.endsWith('/clinical-prompts')) return Response.json({ ...bundle([]), chestPainAssessment: assessment, adviceHistory })
     if (url.pathname.endsWith('/examination-services')) return Response.json({ items: [{ available: true, service: examinationFixture().service }] })
     return Response.json({ items: [] })
   }))
@@ -450,4 +450,19 @@ it('更正血脂自述只撤下相关候选，心电图和核对来源仍在原�
   await screen.findByText('血脂自述有更正 · 第 1 条，请核对原话')
   expect(screen.getByRole('button', { name: '诊间补问' })).toBeTruthy()
   expect(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).toBeTruthy()
+})
+
+it('回看旧建议只显示当时的证据，不带入后来核实的外院所见', async () => {
+  const first = { ...chestPainAssessment, revision: 1, recordedAt: '2026-11-20T08:30:00Z', evidence: [],
+    guidance: { title: '核对症状', clause: '1.3.3.1', explanation: '先核对活动诱因', limitation: '暂无外院原件' } }
+  stubChestPain(chestPainAssessment, [{ ...first, revision: 2,
+    evidence: [{ external: true, factId: 'fact', recordId: 'doc', version: '1', label: 'CTA', value: '后续核实所见' }] }, first])
+  const user = userEvent.setup()
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" turns={[]} detail={visit} />)
+  await user.click(await screen.findByRole('button', { name: '诊疗回顾' }))
+  const panel = screen.getByRole('dialog', { name: '诊疗回顾' })
+  expect(panel.textContent).toContain('后续核实所见')
+  await user.click(screen.getByRole('button', { name: /第 1 版/ }))
+  expect(panel.textContent).not.toContain('后续核实所见')
+  expect(panel.textContent).toContain(quote)
 })

@@ -117,6 +117,13 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     const bundle = clinicalPromptBundleSchema.parse(await prompts.json())
     expect(bundle.cards.some(card => card.packId === 'coronary-cad' && card.source.citation)).toBe(false)
     if (query.startsWith('timing=encounter-open')) {
+      const history = bundle.adviceHistory
+      expect(history).toMatchObject([{
+        encounterId: visit.encounterId, packId: 'coronary-cad', revision: 1,
+        guidance: { clause: '1.3.3.1', title: expect.any(String) },
+      }])
+      const again = clinicalPromptBundleSchema.parse(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?' + query, doctor))
+      expect(again.adviceHistory).toEqual(history)
       expect(bundle.chestPainAssessment).toMatchObject({
         encounterId: visit.encounterId, packId: 'coronary-cad', packVersion: '2026-12-11.r1',
         complaint: { quote: complaint, turn: 1, facts: expect.arrayContaining([

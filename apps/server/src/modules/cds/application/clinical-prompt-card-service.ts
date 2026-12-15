@@ -23,6 +23,7 @@ import {
   type ClinicalPromptSafetyBlock,
   type ClinicalPromptTiming,
   clinicalPromptBundleSchema,
+  outpatientAdviceSchema,
   clinicalPromptCardSchema,
   clinicalPromptReadQuerySchema,
   inpatientClinicalPromptDismissInputSchema,
@@ -2212,8 +2213,34 @@ export class ClinicalPromptCardService {
       && !isHistoricalReadOnly && !systemBackgroundRefresh && persistSnapshot
       ? this.#chestPainAssessment(context, subject, activeEvaluatedPacks, effectiveAsOf)
       : undefined
+    let adviceHistory
+    if (chestPainAssessment && query.asOf === undefined) {
+      const evidence = baseline.ledger.facts.flatMap(fact => {
+        const external = fact.itemCode.code === 'external-report-finding'
+          && fact.provenance.sourceSystemId === 'clinmesh-external-manual-entry'
+          && fact.provenance.reportedFact?.subjectKind === 'outpatient'
+          && fact.provenance.reportedFact.subjectId === subject.id
+        if (!external && (fact.sourceContext?.encounterId !== subject.encounterId
+          || !['laboratory', 'examination', 'diagnosis'].includes(fact.category)
+          || fact.provenance.sourceSystemId !== 'clinmesh-his-fhir')) return []
+        if (!fact.eligibleForScoringAndRedLine || fact.relation.supersededByFactId
+          || fact.isExpiredAtAsOf || fact.requiresRecheckPrompt) return []
+        return [{ factId: fact.factId, recordId: fact.provenance.recordId, version: fact.provenance.recordVersion,
+          label: fact.itemCode.display, value: fact.value.rawText, external }]
+      }).sort((a, b) => a.factId.localeCompare(b.factId))
+      const guidance = evidence.some(item => item.external)
+        ? { clause: '1.3.4.3', title: '结合已核实的外院所见复核胸闷原因',
+            explanation: '将外院所见与发作诱因、缓解方式和本次检查逐项对照，核对是否还需评估心肌缺血。',
+            limitation: '核验来源不等于确诊。解剖所见不能单独决定治疗。' }
+        : { clause: '1.3.3.1', title: '核实胸部不适的诱因与缓解方式',
+            explanation: '结合活动、休息与发作的时间关系评估症状。先核实近期加重或静息发作。',
+            limitation: '尚无已核实的外院报告所见。不能单凭血脂或静息心电图确定胸闷病因。' }
+      const snapshot = outpatientAdviceSchema.parse({ ...chestPainAssessment, guidance, evidence })
+      adviceHistory = this.#promptCards.recordAdvice(context, subject.id, effectiveAsOf, canonicalJsonHash(snapshot), snapshot)
+    }
     return clinicalPromptBundleSchema.parse({
       ...(chestPainAssessment && { chestPainAssessment }),
+      ...(adviceHistory && { adviceHistory }),
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
       cards: finalizedGroups.cards.map(card => card.sideBySideGroupKey && omittedKeys.has(card.sideBySideGroupKey)
         ? { ...card, sideBySideGroupKey: null }
