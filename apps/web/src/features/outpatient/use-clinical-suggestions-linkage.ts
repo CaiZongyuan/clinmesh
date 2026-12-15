@@ -21,6 +21,7 @@ import {
 } from '../../shell/clinical-suggestions-bridge.ts'
 import { useConsultationAmbientStore } from '../../shell/consultation-ambient-store.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
+import { emptyAuxiliaryExamination } from './imaging-report-summary.ts'
 import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
 import type { InvestigationCategory } from './doctor-case-support.tsx'
@@ -249,15 +250,20 @@ export function useClinicalSuggestionsLinkage({
 
     const sug = next.suggestion
 
-    // Domain 1: Structured 12-field EMR Record
+    // Domain 1: Structured 12-field EMR Record (supports both pre-sign draft AND post-sign revision draft!)
     if (sug.domain === 'record') {
-      if ((detail.clinicalDocument?.signed.length ?? 0) > 0) return
       const baseDoc = currentClinicalDocument ?? createWorkingClinicalDocument(detail)
       const previousValue = baseDoc[sug.field] ?? ''
-      const mode = next.conflictResolution ?? sug.mode ?? 'replace'
-      const appliedValue = mode === 'append' && previousValue.trim().length > 0
-        ? `${previousValue.trim()}\n${sug.proposedValue.trim()}`
-        : sug.proposedValue.trim()
+      const previousTrim = previousValue.trim()
+      const proposedTrim = sug.proposedValue.trim()
+      const isEmptyOrPlaceholder = previousTrim.length === 0
+        || (sug.field === 'auxiliaryExamination' && previousTrim === emptyAuxiliaryExamination)
+      const effectiveMode = next.conflictResolution
+        ?? sug.mode
+        ?? (sug.field === 'auxiliaryExamination' && !isEmptyOrPlaceholder ? 'append' : 'replace')
+      const appliedValue = effectiveMode === 'append' && !isEmptyOrPlaceholder
+        ? (previousTrim.includes(proposedTrim) ? previousTrim : `${previousTrim}\n${proposedTrim}`)
+        : proposedTrim
       const nextDoc: ClinicalDocumentContent = {
         ...baseDoc,
         [sug.field]: appliedValue,
@@ -544,11 +550,16 @@ export function useClinicalSuggestionsLinkage({
     const snapshot = bridge.undoSnapshotsByCaseId[caseId]?.[sug.id]
 
     if (sug.domain === 'record') {
-      if ((detail.clinicalDocument?.signed.length ?? 0) > 0) return
+      const latestSigned = (detail.clinicalDocument?.signed ?? []).reduce<
+        NonNullable<DoctorCaseDetail['clinicalDocument']>['signed'][number] | undefined
+      >(
+        (latest, doc) => (latest === undefined || doc.revisionNumber > latest.revisionNumber ? doc : latest),
+        undefined,
+      )
       const baseDoc = currentClinicalDocument ?? createWorkingClinicalDocument(detail)
       const restoreValue = snapshot?.kind === 'record'
         ? snapshot.previousValue
-        : (sug.previousValue ?? '')
+        : (sug.previousValue ?? latestSigned?.content[sug.field] ?? '')
       const nextDoc: ClinicalDocumentContent = {
         ...baseDoc,
         [sug.field]: restoreValue,

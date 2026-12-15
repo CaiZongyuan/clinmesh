@@ -428,7 +428,7 @@ function clinicianAssistantSystemPrompt(
         '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
         '2. **多项检验/检查/签署/确诊/处方一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立检查/处方时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，并先自主保存对应草稿（病历用 `macro_clinical_document_patch_draft` 补齐 `chiefComplaint`、`historyOfPresentIllness`、`assessment`、`disposition`、`followUp` 且严禁编造 `physicalExamination`；诊断用 `tool_search` 加载 `encounter_diagnosis_draft_set`，**当检验/检查/影像回报后临床诊断从初诊升级或明确（如从“胸痛/ACS 待查”确诊为“急性非 ST 段抬高型心肌梗死 NSTEMI”）时，须重新调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断编码（如 `I21.401`），严禁复用初诊阶段较宽泛的旧搜索结果**，保存新诊断草稿后在 `batch_confirm_clinical_orders` 中设 `confirmDiagnosis: true` 即可一并重确认。若本批还要签发处方，保存草稿时须按临床依据将主诊断的 `verificationStatus` 设为 `confirmed`；处方前先查 `macro_safety_completion_audit` 核对肾功能 eGFR 与专病安全红线——例如已证实 `eGFR < 30` 时主动拒绝二甲双胍/达格列净并推荐肾功能安全替代药如甘精胰岛素，再用 `encounter_prescription_draft_set` 保存草稿），然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！',
         '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
-        '4. **高频门诊快捷宏与结构化智能建议**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；当医生希望先审阅并一键采纳/撤销病历、诊断、检验检查或处方提案时，调用 `propose_clinical_suggestions` 将结构化卡片推送到右侧「智能建议」面板；输出可点击下一步推荐动作调 `emit_clinical_suggestions`；不确定流程调 `read_clinical_playbook`。',
+        '4. **高频门诊快捷宏与结构化智能建议**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；当医生希望先审阅并一键采纳/撤销病历、诊断、检验检查或处方提案时，调用 `propose_clinical_suggestions` 将结构化卡片推送到右侧「智能建议」面板（首版病历已签署后，采纳病历建议会自动写入**病历修订草稿**待医生核对签署修订；当检验/影像/病理/功能检查报告已回报时，应主动结合回报结果推送更新病历的 `auxiliaryExamination`/`assessment`/`disposition`/`followUp`、更新/确证诊断与处方提案，并用 `emit_clinical_suggestions` 给出「更新修订病历」「更新诊断」「开具处方」下一步操作芯片）；不确定流程调 `read_clinical_playbook`。',
         '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
         '6. **候选专病预加载**：问诊出现本院包支持的症状线索时，用 `record_consultation_clues` 提交带原话引用的线索并在同轮读取返回的追问、排雷与指南；候选仅代表待核实，不替代确诊、不补造客观评分输入。概念码从当前专病运行态 `preloadConceptCodes` 读取；医生提问、亲属病史与否认必须如实区分。',
         '7. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
@@ -2842,9 +2842,10 @@ export class AgentSessionService {
     }
 
     let revertedValue: string | undefined
-    if (input.action === 'revert') {
+    let restoredValue: string | undefined
+    if (input.action === 'revert' || input.action === 'restore') {
       if (!meta.caseId || !meta.encounterId) {
-        throw new AgentSessionError('AGENT_SESSION_INVALID', '当前会话未绑定门诊病例，无法撤回病历字段。', 400)
+        throw new AgentSessionError('AGENT_SESSION_INVALID', '当前会话未绑定门诊病例，无法更新病历草稿字段。', 400)
       }
       this.#bindEphemeralHisAuth(conversation.id, { ...meta, actorId: actor.actorId }, headers)
       const rawCasePayload = await this.#hisBundle.executeHisOperation(
@@ -2854,15 +2855,20 @@ export class AgentSessionService {
       )
       const parsedCase = ambientCaseProjectionSchema.safeParse(rawCasePayload)
       if (!parsedCase.success) {
-        throw new AgentSessionError('AGENT_SESSION_INVALID', '无法读取当前病例快照，无法撤回草稿字段。', 400)
+        throw new AgentSessionError('AGENT_SESSION_INVALID', '无法读取当前病例快照，无法更新病历草稿字段。', 400)
       }
       const rawCase = parsedCase.data
-      if (rawCase.encounter?.status !== 'in-progress' || (rawCase.clinicalDocument?.signed?.length ?? 0) > 0) {
-        throw new AgentSessionError('AGENT_SESSION_BUSY', '病历已签署或就诊已结束，无法撤回草稿字段。', 409)
+      if (rawCase.encounter?.status !== 'in-progress') {
+        throw new AgentSessionError('AGENT_SESSION_BUSY', '就诊已结束，无法修改病历草稿字段。', 409)
       }
       const nextDocument = buildBaselineClinicalDocumentFromCase(rawCase)
-      revertedValue = entry.previousValue
-      nextDocument[input.field] = entry.previousValue
+      if (input.action === 'revert') {
+        revertedValue = entry.previousValue
+        nextDocument[input.field] = entry.previousValue
+      } else {
+        restoredValue = entry.appliedValue
+        nextDocument[input.field] = entry.appliedValue
+      }
       await this.#hisBundle.executeHisOperation(
         conversation.id,
         'encounter.clinical-document.draft.set',
@@ -2872,7 +2878,7 @@ export class AgentSessionService {
           expectedDraftVersion: rawCase.clinicalDocument?.draft?.version ?? 0,
           document: nextDocument,
         },
-        { idempotencyKey: `cm-amb-revert-${conversation.id}-${input.field}-${randomUUID().slice(0, 8)}` },
+        { idempotencyKey: `cm-amb-${input.action}-${conversation.id}-${input.field}-${randomUUID().slice(0, 8)}` },
       )
     }
 
@@ -2884,7 +2890,11 @@ export class AgentSessionService {
           ...doc.fieldProvenance,
           [input.field]: {
             ...current,
-            status: input.action === 'accept' ? 'accepted' : 'reverted',
+            status: input.action === 'accept'
+              ? 'accepted'
+              : input.action === 'restore'
+                ? 'active'
+                : 'reverted',
           },
         }
       }
@@ -2895,6 +2905,7 @@ export class AgentSessionService {
       field: input.field,
       action: input.action,
       ...(revertedValue === undefined ? {} : { revertedValue }),
+      ...(restoredValue === undefined ? {} : { restoredValue }),
       detail,
     }
   }

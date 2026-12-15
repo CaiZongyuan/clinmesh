@@ -297,6 +297,7 @@ beforeEach(() => {
     centerDraftByCaseId: {},
     undoSnapshotsByCaseId: {},
     optimisticStatusByCaseId: {},
+    revertedIdsByCaseId: {},
     flashingCenterTarget: null,
     pendingApplyQueue: [],
     pendingUndoQueue: [],
@@ -1601,9 +1602,10 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     }
   })
 
-  it('renders outpatient dual-tab right sidebar (智能建议 | AI 助手), syncs header badge counts, and routes cross-tab approval banner', async () => {
+  it('renders outpatient dual-tab right sidebar (智能建议 | AI 助手), syncs header badge counts, and approves high-risk cards directly in Smart Suggestions', async () => {
     const user = userEvent.setup()
     const nowIso = new Date().toISOString()
+    const resolvedApprovals: Array<{ approvalId: string; approved: boolean }> = []
 
     const sessionWithSuggestions: AgentSessionDetail = {
       session: {
@@ -1700,6 +1702,14 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       if (url.pathname.includes('/guideline-topics')) {
         return Response.json({ items: [] })
       }
+      if (url.pathname === '/api/agents/sessions/asess-sug-1/approvals/appr-sug-1' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { approved: boolean }
+        resolvedApprovals.push({ approvalId: 'appr-sug-1', approved: body.approved })
+        return Response.json({
+          ...sessionWithSuggestions,
+          pendingApprovals: [],
+        })
+      }
       if (url.pathname === '/api/agents/sessions/asess-sug-1/suggestions/sug-dx-cap/resolve' && method === 'POST') {
         return Response.json({
           suggestion: { ...sessionWithSuggestions.clinicalSuggestions![0]!, status: 'accepted' },
@@ -1736,17 +1746,21 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       })
     })
 
-    // Cross-tab amber approval banner is visible on Suggestions tab and jumps to AI 助手 tab
-    const banner = screen.getByTestId('assistant-cross-tab-approval-banner')
-    expect(banner.textContent).toContain('1 项高危操作待医生审批')
-    await user.click(screen.getByRole('button', { name: '去审批 ›' }))
+    // High-risk approval card renders directly inside Smart Suggestions tab and can be approved without leaving the tab
+    const suggestionsPane = screen.getByTestId('clinical-suggestions-pane')
+    const approvalsStack = screen.getByTestId('suggestions-approvals-stack')
+    expect(approvalsStack.textContent).toContain('正式签署门急诊结构化病历')
+    await user.click(screen.getAllByTestId('assistant-approval-approve')[0]!)
+    await waitFor(() => {
+      expect(resolvedApprovals).toEqual([{ approvalId: 'appr-sug-1', approved: true }])
+    })
+    expect(suggestionsPane).toBeTruthy()
 
+    // Switching to AI 助手 and back to 智能建议 keeps preference persisted
+    await user.click(screen.getByTestId('assistant-tab-chat'))
     await waitFor(() => {
       expect(screen.queryByTestId('clinical-suggestions-pane')).toBeNull()
     })
-    expect(screen.getByText('正式签署门急诊结构化病历')).toBeTruthy()
-
-    // Switching back to 智能建议 keeps preference persisted
     await user.click(screen.getByTestId('assistant-tab-suggestions'))
     expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
     expect(useSpaceNavigationStore.getState().rightSidebarTab).toBe('suggestions')

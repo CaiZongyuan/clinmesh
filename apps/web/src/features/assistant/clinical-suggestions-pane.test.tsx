@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import type { ClinicalSuggestionItem } from '@clinmesh/contracts/agent-sessions'
+import type { AgentPendingApproval, ClinicalSuggestionItem } from '@clinmesh/contracts/agent-sessions'
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
 import {
+  buildPostReportNextActions,
+  buildPostReportSuggestions,
   ClinicalSuggestionsPane,
   type UnifiedSuggestionRow,
 } from './clinical-suggestions-pane.tsx'
@@ -36,6 +39,7 @@ function resetBridgeStore() {
     centerDraftByCaseId: {},
     undoSnapshotsByCaseId: {},
     optimisticStatusByCaseId: {},
+    revertedIdsByCaseId: {},
     flashingCenterTarget: null,
     pendingApplyQueue: [],
     pendingUndoQueue: [],
@@ -271,5 +275,150 @@ describe('ClinicalSuggestionsPane', () => {
     fireEvent.click(within(dismissedCard).getByTestId('suggestion-restore-lab-old'))
     expect(onServerResolve).toHaveBeenCalledWith('lab-old', 'restore')
     expect(useClinicalSuggestionsBridgeStore.getState().optimisticStatusByCaseId['case-1']?.['lab-old']).toBe('pending')
+  })
+
+  it('renders reverted cards with a Restore (复原) button and renders inline high-risk approval cards directly inside Smart Suggestions', () => {
+    const onServerResolve = vi.fn()
+    const onResolveApproval = vi.fn()
+    const onRestoreAmbientField = vi.fn()
+
+    const revertedAmbient: UnifiedSuggestionRow = {
+      item: {
+        id: 'ambient-prov:historyOfPresentIllness',
+        domain: 'record',
+        source: 'ambient',
+        sourceLabel: '随问诊 · 第2轮',
+        title: '补充「现病史」',
+        status: 'pending',
+        autoApplied: false,
+        field: 'historyOfPresentIllness',
+        proposedValue: '发热咳嗽3天，伴黄痰。',
+        previousValue: '头晕1周',
+        mode: 'replace',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'reverted', humanEditConflict: false },
+    }
+    const approval: AgentPendingApproval = {
+      approvalId: 'appr-inline-1',
+      taskId: 7,
+      callId: 'tc-7',
+      operationId: 'encounter.prescription.issue',
+      toolName: 'encounter_prescription_issue',
+      title: '正式开立门诊处方',
+      summary: '开立阿奇霉素片等 1 项处方',
+      risk: 'high-risk-write',
+      details: [{ label: '阿奇霉素片', value: '0.5 g qd PO × 3天' }],
+      argumentsPreview: '{}',
+      createdAt: NOW,
+      expiresAt: '2026-12-15T10:00:00.000Z',
+    }
+
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-1"
+        ambientSuggestedActions={[]}
+        approvalPending={false}
+        isRunning={false}
+        onAmbientAction={vi.fn()}
+        onAskAssistantForSuggestions={vi.fn()}
+        onOpenGuidelineDrawer={vi.fn()}
+        onResolveApproval={onResolveApproval}
+        onRestoreAmbientField={onRestoreAmbientField}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={onServerResolve}
+        pendingApprovals={[approval]}
+        rows={[revertedAmbient]}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        zh
+      />,
+    )
+
+    // Inline high-risk approval card is directly actionable inside Smart Suggestions
+    const approvalsStack = screen.getByTestId('suggestions-approvals-stack')
+    expect(within(approvalsStack).getByText('正式开立门诊处方')).toBeTruthy()
+    fireEvent.click(within(approvalsStack).getByTestId('assistant-approval-approve'))
+    expect(onResolveApproval).toHaveBeenCalledWith('appr-inline-1', true)
+
+    // Reverted card stays visible with "已撤销" badge and "复原" button
+    const revertedCard = screen.getByTestId('clinical-suggestion-card-ambient-prov:historyOfPresentIllness')
+    expect(revertedCard.getAttribute('data-suggestion-status')).toBe('reverted')
+    expect(within(revertedCard).getByText('已撤销')).toBeTruthy()
+    fireEvent.click(within(revertedCard).getByTestId('suggestion-restore-ambient-prov:historyOfPresentIllness'))
+    expect(onRestoreAmbientField).toHaveBeenCalledWith(
+      'historyOfPresentIllness',
+      '发热咳嗽3天，伴黄痰。',
+      NOW,
+    )
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue[0]?.suggestion.id).toBe(
+      'ambient-prov:historyOfPresentIllness',
+    )
+  })
+
+  it('builds deterministic post-report auxiliaryExamination backfill card and next-step actions (revise EMR, update diagnosis, prescribe)', () => {
+    const caseWithReports = {
+      caseId: 'case-rep-1',
+      encounter: { id: 'enc-rep-1', status: 'in-progress', versionId: '3' },
+      clinicalDocument: {
+        signed: [{ revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } }],
+      },
+      diagnosis: {
+        confirmation: {
+          entries: [{ catalogItemId: 'dx-1', role: 'primary', verificationStatus: 'provisional' }],
+        },
+      },
+      laboratoryRequests: {
+        requests: [{
+          id: 'lab-req-1',
+          status: 'reported',
+          catalogItemId: 'lab-cbc',
+          laboratoryService: { nameZh: '血常规 + CRP' },
+          report: {
+            revisionNumber: 1,
+            conclusion: '白细胞及CRP明显升高，提示细菌感染',
+            results: [{
+              code: 'WBC',
+              display: '白细胞计数',
+              value: 14.2,
+              unit: { display: '10^9/L' },
+              interpretation: 'high',
+            }],
+          },
+        }],
+      },
+      imagingRequests: {
+        requests: [{
+          id: 'img-req-1',
+          status: 'reported',
+          service: { id: 'img-ct', name: '胸部CT平扫' },
+          report: {
+            revisionNumber: 1,
+            impression: '右下肺斑片状渗出影，考虑感染性病变',
+          },
+        }],
+      },
+      medicationConclusion: {},
+    } as unknown as DoctorCaseDetail
+
+    const backfill = buildPostReportSuggestions(caseWithReports, true)
+    expect(backfill).toHaveLength(1)
+    expect(backfill[0]?.domain).toBe('record')
+    if (backfill[0]?.domain === 'record') {
+      expect(backfill[0].field).toBe('auxiliaryExamination')
+      expect(backfill[0].title).toContain('修订草稿')
+      expect(backfill[0].proposedValue).toContain('血常规 + CRP')
+      expect(backfill[0].proposedValue).toContain('胸部CT平扫')
+    }
+
+    const nextActions = buildPostReportNextActions(caseWithReports, true)
+    expect(nextActions.map(a => a.id)).toEqual([
+      'post-report-revise-emr',
+      'post-report-update-diagnosis',
+      'post-report-prescribe',
+    ])
+    expect(nextActions[0]?.label).toContain('修订病历')
+    expect(nextActions[1]?.label).toContain('更新并确证诊断')
+    expect(nextActions[2]?.label).toContain('开具处方')
   })
 })

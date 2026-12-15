@@ -97,6 +97,20 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
         updatedAt: nowIso,
       },
       {
+        id: 'e2e-sug-aux',
+        domain: 'record' as const,
+        source: 'agent' as const,
+        sourceLabel: 'AI 助手',
+        title: '回填「辅助检查」结果',
+        status: 'pending' as const,
+        field: 'auxiliaryExamination' as const,
+        proposedValue: '血常规：WBC 12.6×10^9/L，CRP 28 mg/L。',
+        mode: 'append' as const,
+        rationale: '检验回报后回填病历辅助检查（已签病历写入修订草稿）',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
         id: 'e2e-sug-dx',
         domain: 'diagnosis' as const,
         source: 'agent' as const,
@@ -152,6 +166,23 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
     const statusById = new Map<string, 'pending' | 'accepted' | 'dismissed'>(
       mockedSuggestions.map(s => [s.id, 'pending']),
     )
+    let pendingApprovals = [
+      {
+        approvalId: 'e2e-appr-1',
+        taskId: 901,
+        callId: 'tc-e2e-appr-1',
+        operationId: 'encounter.diagnosis.confirm',
+        toolName: 'encounter_diagnosis_confirm',
+        title: '正式确认门诊诊断',
+        summary: '待医生确认正式门诊诊断',
+        risk: 'high-risk-write' as const,
+        details: [{ label: '主诊断', value: catalog.diagnosis!.nameZh }],
+        argumentsPreview: '{}',
+        createdAt: nowIso,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    ]
+    const approvedIds: string[] = []
 
     // Inject structured suggestions into session responses while keeping all HIS endpoints 100% real
     await page.route(/\/api\/agents\/sessions(?:\/|$|\?)/, async (route) => {
@@ -230,10 +261,51 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
             messages: [],
             canRetryLatest: false,
             latestContextCall: null,
-            pendingApprovals: [],
+            pendingApprovals,
             pendingUiRequests: [],
             clinicalSuggestions: items,
             mutationVersion: 1,
+          }),
+        })
+        return
+      }
+      if (method === 'POST' && url.pathname.includes('/approvals/')) {
+        const approvalId = url.pathname.split('/').pop()!
+        const body = route.request().postDataJSON() as { approved: boolean }
+        if (body.approved) approvedIds.push(approvalId)
+        pendingApprovals = pendingApprovals.filter(a => a.approvalId !== approvalId)
+        const items = mockedSuggestions.map(s => ({ ...s, status: statusById.get(s.id) ?? 'pending' }))
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            session: {
+              sessionId: 'e2e-copilot-session',
+              conversationId: 901,
+              kind: 'clinician-assistant',
+              title: '张琴 · 临床建议',
+              scope: {
+                workspaceId: 'workspace-demo',
+                epoch: '1',
+                roleCode: 'outpatient-doctor',
+                encounterId: 'enc-e2e',
+                caseId: 'case-e2e',
+                patientId: 'pat-e2e',
+              },
+              forkedFromSessionId: null,
+              status: 'idle',
+              lastError: null,
+              messageCount: 0,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            messages: [],
+            canRetryLatest: false,
+            latestContextCall: null,
+            pendingApprovals,
+            pendingUiRequests: [],
+            clinicalSuggestions: items,
+            mutationVersion: 2,
           }),
         })
         return
@@ -279,7 +351,7 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
               messages: [],
               canRetryLatest: false,
               latestContextCall: null,
-              pendingApprovals: [],
+              pendingApprovals,
               pendingUiRequests: [],
               clinicalSuggestions: items,
               mutationVersion: 2,
@@ -291,14 +363,23 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
       await route.continue()
     })
 
-    // 4. Open right sidebar -> auto-lands on 智能建议 with live header badge "4" and dual tabs
+    // 4. Open right sidebar -> auto-lands on 智能建议 with live header badge "5", dual tabs, and inline approval card
     await headerTrigger.click()
     await expect(headerTrigger).toHaveAttribute('aria-expanded', 'true')
     const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
     await expect(sidebar).toBeVisible()
     await expect(sidebar.getByTestId('assistant-right-tabs')).toBeVisible()
     await expect(sidebar.getByTestId('clinical-suggestions-pane')).toBeVisible()
-    await expect(page.getByTestId('header-assistant-suggestion-count')).toHaveText('4')
+    await expect(page.getByTestId('header-assistant-suggestion-count')).toHaveText('5')
+
+    // 4b. High-risk approval card is actionable directly inside 智能建议 without switching to AI 助手 tab
+    const suggestionsApprovals = sidebar.getByTestId('suggestions-approvals-stack')
+    await expect(suggestionsApprovals).toBeVisible()
+    await expect(suggestionsApprovals).toContainText('正式确认门诊诊断')
+    await suggestionsApprovals.getByTestId('assistant-approval-approve').click()
+    await expect(suggestionsApprovals).toHaveCount(0)
+    expect(approvedIds).toEqual(['e2e-appr-1'])
+    await expect(sidebar.getByTestId('clinical-suggestions-pane')).toBeVisible()
 
     // Verify tabs don't wrap awkwardly even when resized narrower
     const sugTabBox = await sidebar.getByTestId('assistant-tab-suggestions').boundingBox()
@@ -320,7 +401,7 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
     await expect(chatComposer).toHaveValue('保留对话输入草稿测试')
     await sidebar.getByTestId('assistant-tab-suggestions').click()
 
-    // 5. Domain 1 (EMR): Accept -> populates middle assessment textarea -> Undo -> restores previous text
+    // 5. Domain 1 (EMR): Accept -> Undo (reverted + 复原 button) -> Restore (re-populates middle textarea) -> Undo
     const assessmentTextarea = page.locator('[data-clinical-document-field="assessment"] textarea')
     await expect(assessmentTextarea).toBeVisible()
     const baselineAssessment = await assessmentTextarea.inputValue()
@@ -329,29 +410,63 @@ test('redesigned top-header assistant trigger, dual-tab right sidebar, and 4-dom
     await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rec')).toHaveAttribute('data-suggestion-status', 'accepted')
     await sidebar.getByTestId('suggestion-undo-e2e-sug-rec').click()
     await expect(assessmentTextarea).toHaveValue(baselineAssessment)
-    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rec')).toHaveAttribute('data-suggestion-status', 'pending')
+    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rec')).toHaveAttribute('data-suggestion-status', 'reverted')
+    await expect(sidebar.getByTestId('suggestion-restore-e2e-sug-rec')).toBeVisible()
+    await sidebar.getByTestId('suggestion-restore-e2e-sug-rec').click()
+    await expect(assessmentTextarea).toHaveValue('初步评估：急性上呼吸道感染待排除肺部感染。')
+    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rec')).toHaveAttribute('data-suggestion-status', 'accepted')
 
-    // 6. Domain 2 (Diagnosis): Accept -> appears in middle 诊断 draft -> Undo -> removed cleanly
+    // 6. Domain 2 (Diagnosis): Accept -> appears in middle 诊断 draft -> Undo -> reverted with 复原 button
     await sidebar.getByTestId('suggestion-accept-e2e-sug-dx').click()
     await page.getByRole('tab', { name: /诊断/ }).click()
     await expect(page.getByText(catalog.diagnosis!.nameZh).first()).toBeVisible()
     await sidebar.getByTestId('suggestion-undo-e2e-sug-dx').click()
-    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-dx')).toHaveAttribute('data-suggestion-status', 'pending')
+    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-dx')).toHaveAttribute('data-suggestion-status', 'reverted')
+    await expect(sidebar.getByTestId('suggestion-restore-e2e-sug-dx')).toBeVisible()
 
-    // 7. Domain 3 (Investigation - Lab): Accept -> appears in middle 检验检查 draft -> Undo -> removed cleanly
+    // 7. Domain 3 (Investigation - Lab): Accept -> Undo -> reverted
     await sidebar.getByTestId('suggestion-accept-e2e-sug-lab').click()
     await page.getByRole('tab', { name: /检验检查/ }).click()
     await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-lab')).toHaveAttribute('data-suggestion-status', 'accepted')
     await sidebar.getByTestId('suggestion-undo-e2e-sug-lab').click()
-    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-lab')).toHaveAttribute('data-suggestion-status', 'pending')
+    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-lab')).toHaveAttribute('data-suggestion-status', 'reverted')
 
-    // 8. Domain 4 (Prescription): Accept -> appears in middle 处方 draft -> Undo -> removed cleanly
+    // 8. Domain 4 (Prescription): Accept -> appears in middle 处方 draft -> Undo -> reverted
     await sidebar.getByTestId('suggestion-accept-e2e-sug-rx').click()
     await page.getByRole('tab', { name: /处方/ }).click()
     await expect(page.getByText(catalog.med!.nameZh).first()).toBeVisible()
     await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rx')).toHaveAttribute('data-suggestion-status', 'accepted')
     await sidebar.getByTestId('suggestion-undo-e2e-sug-rx').click()
-    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rx')).toHaveAttribute('data-suggestion-status', 'pending')
+    await expect(sidebar.getByTestId('clinical-suggestion-card-e2e-sug-rx')).toHaveAttribute('data-suggestion-status', 'reverted')
+
+    // 9. Post-sign EMR auxiliaryExamination backfill: sign v1 EMR first, then accept auxiliaryExamination suggestion
+    //    -> MUST write into post-sign revision draft & auto-open revision form (NOT silently drop or falsely mark committed!)
+    await page.getByRole('tab', { name: /病历记录/ }).click()
+    await page.locator('[data-clinical-document-field="disposition"] textarea').fill('完善血常规与胸片检查，对症支持治疗。')
+    await page.locator('[data-clinical-document-field="followUp"] textarea').fill('3天后复诊，若高热不退或呼吸困难立即急诊。')
+    await page.getByRole('button', { name: '签署病历', exact: true }).click()
+    const signDialog = page.getByRole('alertdialog')
+    await expect(signDialog).toBeVisible()
+    await signDialog.getByRole('button', { name: /确认签署/ }).click()
+    await expect(page.getByText('已签署 · 第 1 版')).toBeVisible({ timeout: 10_000 })
+
+    // Now accept e2e-sug-aux AFTER first signature -> revision form auto-opens & auxiliaryExamination receives the exact text
+    await sidebar.getByTestId('suggestion-accept-e2e-sug-aux').click()
+    await expect(page.getByText('存在待签署的病历修订草稿')).toBeVisible({ timeout: 10_000 })
+    const auxTextarea = page.locator('[data-clinical-document-field="auxiliaryExamination"] textarea')
+    await expect(auxTextarea).toBeVisible()
+    await expect(auxTextarea).toHaveValue(/血常规：WBC 12\.6×10\^9\/L，CRP 28 mg\/L。/)
+    const auxCard = sidebar.getByTestId('clinical-suggestion-card-e2e-sug-aux')
+    await expect(auxCard).toHaveAttribute('data-suggestion-status', 'accepted')
+    await expect(auxCard).toContainText('已入修订草稿 · 待签修订')
+
+    // Undo and Restore on post-sign revision draft work cleanly too
+    await sidebar.getByTestId('suggestion-undo-e2e-sug-aux').click()
+    await expect(auxCard).toHaveAttribute('data-suggestion-status', 'reverted')
+    await expect(auxTextarea).not.toHaveValue(/WBC 12\.6/)
+    await sidebar.getByTestId('suggestion-restore-e2e-sug-aux').click()
+    await expect(auxCard).toHaveAttribute('data-suggestion-status', 'accepted')
+    await expect(auxTextarea).toHaveValue(/血常规：WBC 12\.6×10\^9\/L，CRP 28 mg\/L。/)
 
     // Final overflow & zero pageerror assertions
     const finalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)

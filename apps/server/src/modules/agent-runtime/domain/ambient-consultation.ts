@@ -381,8 +381,8 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
     : input.recordLockedAfterSign
     ? [
         '【伴随模式 · 首版病历已签署】',
-        '1. 首版病历已正式电子签名，**禁止修改病历草稿**，请仅结合最新问诊轮次与确定性专病/评分信息给出精炼临床提醒。',
-        '2. 请调用 `emit_clinical_suggestions` 输出 2–3 条高价值下一步推荐（推荐追问 / 推荐临床操作 / 核对指南或病历）。',
+        '1. 首版病历已正式电子签名，**禁止直接自动覆写已签病历草稿**，请结合最新问诊轮次、已回报的检验/检查结果与专病信息给出精炼临床提醒。',
+        '2. 如已有新检查结果或病情更新，请调用 `propose_clinical_suggestions` 推送可由医生审阅采纳入**病历修订草稿**的建议（如 `auxiliaryExamination`/`assessment`/`disposition`/`followUp`）、更新诊断与处方提案，并调用 `emit_clinical_suggestions` 输出 2–4 条下一步操作芯片（如更新修订病历、更新/确证诊断、开具处方或追问）。',
         '3. 严禁自动发起高危写入审批或代发患者提问。',
       ]
     : [

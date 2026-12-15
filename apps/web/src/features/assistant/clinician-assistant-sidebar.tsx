@@ -32,7 +32,6 @@ import {
   PanelRightCloseIcon,
   RadioIcon,
   SettingsIcon,
-  ShieldCheckIcon,
   SparklesIcon,
   Undo2Icon,
   XIcon,
@@ -767,6 +766,7 @@ export function ClinicianAssistantSidebar({
     rows: unifiedSuggestionRows,
     pendingCount: pendingSuggestionCount,
     serverPendingCount,
+    postReportNextActions,
   } = useUnifiedClinicalSuggestions({
     activeCaseId: activeOutpatientCaseId,
     session,
@@ -897,20 +897,28 @@ export function ClinicianAssistantSidebar({
       .then((res) => {
         applySessionDetailSnapshot(res.detail, { insertIfMissing: true, mergeNewer: true })
         useConsultationAmbientStore.getState().clearOptimisticProvenanceOverride(action.caseId, action.field)
-        if (action.action === 'revert') {
+        if (action.action === 'revert' || action.action === 'restore') {
           void queryClient.invalidateQueries({
             predicate: query => !isAgentSessionQueryKey(query.queryKey),
           })
-          flashNotice(zh ? '已撤回该字段自动病历写入' : 'Reverted auto-recorded clinical field')
+          flashNotice(
+            action.action === 'restore'
+              ? (zh ? '已复原该字段自动病历写入' : 'Restored auto-recorded clinical field')
+              : (zh ? '已撤回该字段自动病历写入' : 'Reverted auto-recorded clinical field'),
+          )
         }
       })
       .catch(() => {
         useConsultationAmbientStore.getState().clearOptimisticProvenanceOverride(action.caseId, action.field)
-        if (action.action === 'revert') {
+        if (action.action === 'revert' || action.action === 'restore') {
           void queryClient.invalidateQueries({
             predicate: query => !isAgentSessionQueryKey(query.queryKey),
           })
-          flashNotice(zh ? '撤回自动病历失败，请检查当前病历状态' : 'Failed to revert auto-recorded field')
+          flashNotice(
+            action.action === 'restore'
+              ? (zh ? '复原自动病历失败，请检查当前病历状态' : 'Failed to restore auto-recorded field')
+              : (zh ? '撤回自动病历失败，请检查当前病历状态' : 'Failed to revert auto-recorded field'),
+          )
         }
       })
   }, [applySessionDetailSnapshot, flashNotice, pendingProvenanceAction, queryClient, selectedSessionId, zh])
@@ -1277,6 +1285,15 @@ export function ClinicianAssistantSidebar({
                       {pendingSuggestionCount}
                     </Badge>
                   ) : null}
+                  {pendingApprovals.length > 0 ? (
+                    <Badge
+                      className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                      data-testid="assistant-tab-suggestions-approval-count"
+                      variant="warning"
+                    >
+                      {pendingApprovals.length}
+                    </Badge>
+                  ) : null}
                 </TabsTrigger>
                 <TabsTrigger
                   className="gap-1.5 px-2 text-xs"
@@ -1467,41 +1484,27 @@ export function ClinicianAssistantSidebar({
           </header>
         )}
 
-        {/* Cross-tab high-risk approval reminder banner when clinician is on Suggestions tab */}
-        {showSuggestionsTab && effectiveRightTab === 'suggestions' && pendingApprovals.length > 0 ? (
-          <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-warning/35 bg-warning/10 px-3 py-1.5 text-xs text-warning"
-            data-testid="assistant-cross-tab-approval-banner"
-          >
-            <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
-              <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="truncate">
-                {zh
-                  ? `有 ${pendingApprovals.length} 项高危操作待医生审批`
-                  : `${pendingApprovals.length} high-risk action(s) awaiting approval`}
-              </span>
-            </span>
-            <Button
-              className="h-6 shrink-0 border-warning/40 bg-background/80 px-2 text-[11px] text-warning hover:bg-background"
-              onClick={() => setRightSidebarTabPref('chat')}
-              size="xs"
-              type="button"
-              variant="outline"
-            >
-              {zh ? '去审批 ›' : 'Review ›'}
-            </Button>
-          </div>
-        ) : null}
-
-        {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub */}
+        {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub (includes inline high-risk approval cards) */}
         {showSuggestionsTab && effectiveRightTab === 'suggestions' ? (
           <ClinicalSuggestionsPane
             activeCaseId={activeOutpatientCaseId}
             ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
+            approvalPending={resolveApprovalMutation.isPending}
             isRunning={isRunning}
             onAmbientAction={handleAmbientAction}
             onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
             onOpenGuidelineDrawer={() => setGuidelineDrawerNonce(current => current + 1)}
+            onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
+            onRestoreAmbientField={(field, appliedValue, updatedAt) => {
+              if (activeOutpatientCaseId === null) return
+              useConsultationAmbientStore.getState().requestResolveProvenance(
+                activeOutpatientCaseId,
+                field,
+                'restore',
+                appliedValue,
+                updatedAt,
+              )
+            }}
             onRevertAmbientField={(field, previousValue, updatedAt) => {
               if (activeOutpatientCaseId === null) return
               useConsultationAmbientStore.getState().requestResolveProvenance(
@@ -1513,6 +1516,8 @@ export function ClinicianAssistantSidebar({
               )
             }}
             onServerResolve={handleServerResolveSuggestion}
+            pendingApprovals={pendingApprovals}
+            postReportNextActions={postReportNextActions}
             rows={unifiedSuggestionRows}
             specialtyContext={specialtyContext}
             zh={zh}

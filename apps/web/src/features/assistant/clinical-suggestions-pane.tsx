@@ -1,4 +1,5 @@
 import type {
+  AgentPendingApproval,
   AmbientClinicalDocumentFieldKey,
   AmbientFieldProvenance,
   AmbientSuggestedAction,
@@ -30,6 +31,7 @@ import {
   ChevronUpIcon,
   CircleAlertIcon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   StethoscopeIcon,
   Undo2Icon,
@@ -48,6 +50,7 @@ import {
 import { useClinicalPrompts } from '../cds/index.ts'
 import { AmbientSuggestionChips } from './ambient-suggestion-chips.tsx'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
+import { ClinicianApprovalCard } from './assistant-turn-components.tsx'
 
 const FIELD_LABELS_ZH: Readonly<Record<AmbientClinicalDocumentFieldKey, string>> = {
   chiefComplaint: '主诉',
@@ -183,24 +186,170 @@ function projectCdsPromptSuggestions(
   return items
 }
 
-/** Projects auto-applied ambient EMR field provenance entries into unified record suggestion cards. */
+/** Extracts concise clinical conclusions from all returned (finalized) outpatient investigation reports. */
+export function extractReturnedInvestigationSummaries(
+  caseDetail: DoctorCaseDetail | undefined,
+  zh: boolean,
+): readonly string[] {
+  if (caseDetail === undefined) return []
+  const lines: string[] = []
+
+  for (const req of caseDetail.laboratoryRequests?.requests ?? []) {
+    if (req.status === 'cancelled' || req.report === undefined) continue
+    const title = req.laboratoryService?.nameZh ?? req.referenceConcept?.display ?? req.catalogItemId ?? (zh ? '检验项目' : 'Lab')
+    const abnormalItems = req.report.results
+      .filter(r => r.interpretation !== 'normal')
+      .slice(0, 3)
+      .map((r) => {
+        const valueText = typeof r.value === 'object' && r.value !== null && 'display' in r.value
+          ? r.value.display
+          : String(r.value)
+        const unitText = 'unit' in r && r.unit?.display ? ` ${r.unit.display}` : ''
+        return `${r.display || r.code} ${valueText}${unitText}`
+      })
+    const abnormalNote = abnormalItems.length > 0 ? `（${abnormalItems.join('，')}）` : ''
+    lines.push(zh
+      ? `${title}（检验第 ${req.report.revisionNumber} 版）：${req.report.conclusion}${abnormalNote}`
+      : `${title} (Lab v${req.report.revisionNumber}): ${req.report.conclusion}${abnormalNote}`)
+  }
+
+  for (const req of caseDetail.imagingRequests?.requests ?? []) {
+    if (req.status === 'cancelled' || req.report === undefined) continue
+    lines.push(zh
+      ? `${req.service.name}（放射报告第 ${req.report.revisionNumber} 版）：${req.report.impression}`
+      : `${req.service.name} (Imaging v${req.report.revisionNumber}): ${req.report.impression}`)
+  }
+
+  for (const req of caseDetail.pathologyRequests?.requests ?? []) {
+    if (req.status === 'cancelled' || req.report === undefined) continue
+    lines.push(zh
+      ? `${req.service.name}（病理会诊第 ${req.report.revisionNumber} 版）：${req.report.diagnosis}`
+      : `${req.service.name} (Pathology v${req.report.revisionNumber}): ${req.report.diagnosis}`)
+  }
+
+  for (const req of caseDetail.examinationRequests?.requests ?? []) {
+    if (req.status === 'cancelled' || req.report === undefined) continue
+    lines.push(zh
+      ? `${req.service.name}（功能检查第 ${req.report.revisionNumber} 版）：${req.report.impression}`
+      : `${req.service.name} (Exam v${req.report.revisionNumber}): ${req.report.impression}`)
+  }
+
+  return lines
+}
+
+/** Projects a deterministic auxiliaryExamination backfill card when investigation reports have returned. */
+export function buildPostReportSuggestions(
+  caseDetail: DoctorCaseDetail | undefined,
+  zh: boolean,
+): ClinicalSuggestionItem[] {
+  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  const summaries = extractReturnedInvestigationSummaries(caseDetail, zh)
+  if (summaries.length === 0) return []
+
+  const hasSignedEmr = (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
+  const combined = summaries.join('\n')
+  const nowIso = new Date().toISOString()
+
+  return [
+    {
+      id: 'post-report:auxiliaryExamination',
+      domain: 'record',
+      source: 'cds',
+      sourceLabel: zh ? `检查回报 · ${summaries.length} 项` : `${summaries.length} Report(s) Ready`,
+      title: zh
+        ? (hasSignedEmr ? '回填检查结果至「辅助检查」（修订草稿）' : '回填检查结果至「辅助检查」')
+        : (hasSignedEmr ? 'Backfill reports into Auxiliary Exam (revision)' : 'Backfill reports into Auxiliary Exam'),
+      status: 'pending',
+      field: 'auxiliaryExamination',
+      proposedValue: combined,
+      mode: 'append',
+      rationale: zh
+        ? (hasSignedEmr
+            ? `已回报 ${summaries.length} 份检验/检查报告。采纳后将写入病历修订草稿并自动展开修订区，供您核对后签署病历修订。`
+            : `已回报 ${summaries.length} 份检验/检查报告，可一键回填至结构化病历「辅助检查」栏。`)
+        : `${summaries.length} investigation report(s) returned and ready to backfill into Auxiliary Examination.`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ]
+}
+
+/** Builds deterministic post-report next-step action cards (revise EMR, update diagnosis, prescribe). */
+export function buildPostReportNextActions(
+  caseDetail: DoctorCaseDetail | undefined,
+  zh: boolean,
+): AmbientSuggestedAction[] {
+  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  const summaries = extractReturnedInvestigationSummaries(caseDetail, zh)
+  if (summaries.length === 0) return []
+
+  const hasSignedEmr = (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
+  const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+  const rx = caseDetail.medicationConclusion?.prescription
+  const hasActiveRx = rx !== undefined && rx.status !== 'withdrawn'
+  const hasNoMedication = caseDetail.medicationConclusion?.noMedication !== undefined
+
+  const actions: AmbientSuggestedAction[] = [
+    {
+      id: 'post-report-revise-emr',
+      kind: 'assistant-action',
+      label: zh
+        ? (hasSignedEmr ? '结合结果修订病历' : '结合结果更新重写病历')
+        : (hasSignedEmr ? 'Revise EMR with results' : 'Update EMR with results'),
+      prompt: hasSignedEmr
+        ? '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 给出「辅助检查、评估、处置与随访」的病历修订建议（首版病历已签署，写入病历修订草稿待我核对签署修订）。'
+        : '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 更新重写病历的「辅助检查、评估、处置与随访」字段草稿待我采纳。',
+      requiresConfirmationHint: hasSignedEmr,
+    },
+    {
+      id: 'post-report-update-diagnosis',
+      kind: 'assistant-action',
+      label: zh
+        ? (hasConfirmedPrimary ? '结合结果复核更新诊断' : '结合结果更新并确证诊断')
+        : (hasConfirmedPrimary ? 'Review & update diagnosis' : 'Update & confirm diagnosis'),
+      prompt: '检查/检验结果已回报，请结合最新检查结论重新检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新/确证诊断建议（若需直接正式确认请发起确认卡片待我审批）。',
+      requiresConfirmationHint: true,
+    },
+  ]
+
+  if (!hasActiveRx && !hasNoMedication) {
+    actions.push({
+      id: 'post-report-prescribe',
+      kind: 'assistant-action',
+      label: zh ? '结合结果开具处方' : 'Propose prescription from results',
+      prompt: '检查/检验结果已回报，请先核对过敏史、肾功能及临床质控红线，再通过 propose_clinical_suggestions 推送结构化处方用药建议（若无需用药请说明原因并给出建议），供我审阅采纳或确认开具。',
+      requiresConfirmationHint: true,
+    })
+  }
+
+  return actions
+}
+
+/** Projects auto-applied ambient EMR field provenance entries (including reverted ones for 1-click restore). */
 function projectAmbientProvenanceSuggestions(
   fieldProvenance: Readonly<Record<string, AmbientFieldProvenance>>,
   zh: boolean,
-): ClinicalSuggestionItem[] {
+): { items: ClinicalSuggestionItem[]; revertedIds: Set<string> } {
   const items: ClinicalSuggestionItem[] = []
+  const revertedIds = new Set<string>()
   for (const entry of Object.values(fieldProvenance)) {
-    if (entry.status === 'reverted') continue
     if (entry.appliedValue.trim().length === 0) continue
     const labelZh = FIELD_LABELS_ZH[entry.field] ?? entry.field
+    const id = `ambient-prov:${entry.field}`
+    const isReverted = entry.status === 'reverted'
+    if (isReverted) {
+      revertedIds.add(id)
+    }
     items.push({
-      id: `ambient-prov:${entry.field}`,
+      id,
       domain: 'record',
       source: 'ambient',
       sourceLabel: zh ? `随问诊 · 第${entry.roundNumber}轮` : `Ambient · R${entry.roundNumber}`,
       title: zh ? `补充「${labelZh}」` : `Draft ${labelZh}`,
-      status: 'accepted',
-      autoApplied: true,
+      status: isReverted ? 'pending' : 'accepted',
+      autoApplied: !isReverted,
       field: entry.field,
       proposedValue: entry.appliedValue,
       previousValue: entry.previousValue,
@@ -212,7 +361,7 @@ function projectAmbientProvenanceSuggestions(
       updatedAt: entry.updatedAt,
     })
   }
-  return items
+  return { items, revertedIds }
 }
 
 export interface UnifiedSuggestionRow {
@@ -235,6 +384,7 @@ export function useUnifiedClinicalSuggestions(input: {
   readonly rows: readonly UnifiedSuggestionRow[]
   readonly pendingCount: number
   readonly serverPendingCount: number
+  readonly postReportNextActions: readonly AmbientSuggestedAction[]
 } {
   const { activeCaseId, session, serverSuggestions, ambientFieldProvenance, specialtyContext, zh } = input
   const promptsQuery = useClinicalPrompts(
@@ -257,13 +407,16 @@ export function useUnifiedClinicalSuggestions(input: {
   const optimisticStatuses = useClinicalSuggestionsBridgeStore(
     state => (activeCaseId !== null ? state.optimisticStatusByCaseId[activeCaseId] : undefined),
   )
+  const revertedIds = useClinicalSuggestionsBridgeStore(
+    state => (activeCaseId !== null ? state.revertedIdsByCaseId[activeCaseId] : undefined),
+  )
   const humanEditedFields = useConsultationAmbientStore(
     state => (activeCaseId !== null
       ? (state.humanEditedFieldsByCaseId[activeCaseId] ?? EMPTY_HUMAN_EDITED_FIELDS)
       : EMPTY_HUMAN_EDITED_FIELDS),
   )
 
-  const mergedItems = useMemo(() => {
+  const { mergedItems, ambientRevertedIds } = useMemo(() => {
     const byKey = new Map<string, ClinicalSuggestionItem>()
     const ordered: ClinicalSuggestionItem[] = []
 
@@ -277,14 +430,23 @@ export function useUnifiedClinicalSuggestions(input: {
     for (const item of serverSuggestions) {
       pushUnique(item)
     }
-    for (const item of projectAmbientProvenanceSuggestions(ambientFieldProvenance, zh)) {
+    const ambientProjection = projectAmbientProvenanceSuggestions(ambientFieldProvenance, zh)
+    for (const item of ambientProjection.items) {
+      pushUnique(item)
+    }
+    for (const item of buildPostReportSuggestions(caseDetail, zh)) {
       pushUnique(item)
     }
     for (const item of projectCdsPromptSuggestions(promptsQuery.data?.cards, zh)) {
       pushUnique(item)
     }
-    return ordered
-  }, [ambientFieldProvenance, promptsQuery.data?.cards, serverSuggestions, zh])
+    return { mergedItems: ordered, ambientRevertedIds: ambientProjection.revertedIds }
+  }, [ambientFieldProvenance, caseDetail, promptsQuery.data?.cards, serverSuggestions, zh])
+
+  const postReportNextActions = useMemo(
+    () => buildPostReportNextActions(caseDetail, zh),
+    [caseDetail, zh],
+  )
 
   return useMemo(() => {
     const rows: UnifiedSuggestionRow[] = mergedItems.map((item) => ({
@@ -295,6 +457,7 @@ export function useUnifiedClinicalSuggestions(input: {
         centerDraft,
         undoSnapshot: undoSnapshots?.[item.id],
         optimisticStatus: optimisticStatuses?.[item.id],
+        reverted: Boolean(revertedIds?.[item.id]) || ambientRevertedIds.has(item.id),
         humanEditedFields,
       }),
     }))
@@ -302,8 +465,18 @@ export function useUnifiedClinicalSuggestions(input: {
     const serverPendingCount = rows.filter(
       r => r.item.source !== 'cds' && r.reconciled.status === 'pending',
     ).length
-    return { rows, pendingCount, serverPendingCount }
-  }, [caseDetail, centerDraft, humanEditedFields, mergedItems, optimisticStatuses, undoSnapshots])
+    return { rows, pendingCount, serverPendingCount, postReportNextActions }
+  }, [
+    ambientRevertedIds,
+    caseDetail,
+    centerDraft,
+    humanEditedFields,
+    mergedItems,
+    optimisticStatuses,
+    postReportNextActions,
+    revertedIds,
+    undoSnapshots,
+  ])
 }
 
 function isSafeToBatchAccept(row: UnifiedSuggestionRow): boolean {
@@ -318,7 +491,11 @@ function isSafeToBatchAccept(row: UnifiedSuggestionRow): boolean {
 export interface ClinicalSuggestionsPaneProps {
   readonly activeCaseId: string | null
   readonly rows: readonly UnifiedSuggestionRow[]
+  readonly pendingApprovals?: readonly AgentPendingApproval[] | undefined
+  readonly approvalPending?: boolean | undefined
+  readonly onResolveApproval?: ((approvalId: string, approved: boolean) => void) | undefined
   readonly ambientSuggestedActions: readonly AmbientSuggestedAction[]
+  readonly postReportNextActions?: readonly AmbientSuggestedAction[] | undefined
   readonly specialtyContext: AssistantSpecialtyContextData
   readonly isRunning: boolean
   readonly zh: boolean
@@ -327,12 +504,17 @@ export interface ClinicalSuggestionsPaneProps {
   readonly onAmbientAction: (action: AmbientSuggestedAction) => void
   readonly onServerResolve: (suggestionId: string, action: 'accept' | 'undo' | 'dismiss' | 'restore') => void
   readonly onRevertAmbientField: (field: AmbientClinicalDocumentFieldKey, previousValue: string, updatedAt?: string) => void
+  readonly onRestoreAmbientField?: ((field: AmbientClinicalDocumentFieldKey, appliedValue: string, updatedAt?: string) => void) | undefined
 }
 
 export function ClinicalSuggestionsPane({
   activeCaseId,
   rows,
+  pendingApprovals = [],
+  approvalPending = false,
+  onResolveApproval,
   ambientSuggestedActions,
+  postReportNextActions = [],
   specialtyContext,
   isRunning,
   zh,
@@ -341,6 +523,7 @@ export function ClinicalSuggestionsPane({
   onAmbientAction,
   onServerResolve,
   onRevertAmbientField,
+  onRestoreAmbientField,
 }: ClinicalSuggestionsPaneProps): React.JSX.Element {
   const [filter, setFilter] = useState<'all' | ClinicalSuggestionDomain>('all')
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({})
@@ -364,7 +547,8 @@ export function ClinicalSuggestionsPane({
     () => filteredRows.filter(
       r => r.reconciled.status === 'pending'
         || r.reconciled.status === 'accepted'
-        || r.reconciled.status === 'modified',
+        || r.reconciled.status === 'modified'
+        || r.reconciled.status === 'reverted',
     ),
     [filteredRows],
   )
@@ -375,13 +559,29 @@ export function ClinicalSuggestionsPane({
     [filteredRows],
   )
 
+  const combinedNextActions = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: AmbientSuggestedAction[] = []
+    for (const action of postReportNextActions) {
+      if (seen.has(action.id)) continue
+      seen.add(action.id)
+      merged.push(action)
+    }
+    for (const action of ambientSuggestedActions) {
+      if (seen.has(action.id)) continue
+      seen.add(action.id)
+      merged.push(action)
+    }
+    return merged
+  }, [ambientSuggestedActions, postReportNextActions])
+
   const safeBatchCandidates = useMemo(
     () => activeRows.filter(isSafeToBatchAccept),
     [activeRows],
   )
 
   const isAmbientProvId = (id: string) => id.startsWith('ambient-prov:')
-  const isCdsId = (id: string) => id.startsWith('cds:')
+  const isClientProjectedId = (id: string) => id.startsWith('cds:') || id.startsWith('post-report:')
 
   const handleAccept = (
     row: UnifiedSuggestionRow,
@@ -417,22 +617,47 @@ export function ClinicalSuggestionsPane({
     }
 
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.setReverted(activeCaseId, item.id, false)
     bridge.setOptimisticStatus(activeCaseId, item.id, 'accepted')
     bridge.requestApplySuggestion(activeCaseId, item, options)
-    if (!isAmbientProvId(item.id) && !isCdsId(item.id)) {
+    if (isAmbientProvId(item.id) && item.domain === 'record') {
+      onRestoreAmbientField?.(item.field, item.proposedValue, item.updatedAt)
+    } else if (!isClientProjectedId(item.id)) {
       onServerResolve(item.id, 'accept')
     }
 
     if (!options?.silentToast) {
       toast.add({
         type: 'success',
-        title: zh ? `已采纳「${item.title}」进入中间草稿区` : `Accepted "${item.title}" into draft`,
+        title: zh
+          ? (reconciled.revisionDraft
+              ? `已写入病历修订草稿「${item.title}」，请在病历区核对并提交修订签名`
+              : `已采纳「${item.title}」进入中间草稿区`)
+          : `Accepted "${item.title}" into draft`,
         action: {
           label: zh ? '撤销' : 'Undo',
           onAction: () => handleUndo(row, true),
         },
       })
     }
+  }
+
+  const handleRestoreReverted = (row: UnifiedSuggestionRow) => {
+    if (activeCaseId === null) return
+    const { item } = row
+    if (isAmbientProvId(item.id) && item.domain === 'record') {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      bridge.setReverted(activeCaseId, item.id, false)
+      bridge.setOptimisticStatus(activeCaseId, item.id, 'accepted')
+      bridge.requestApplySuggestion(activeCaseId, item, { conflictResolution: 'replace' })
+      onRestoreAmbientField?.(item.field, item.proposedValue, item.updatedAt)
+      toast.add({
+        type: 'success',
+        title: zh ? `已复原「${item.title}」至中间草稿区` : `Restored "${item.title}" to draft`,
+      })
+      return
+    }
+    handleAccept(row)
   }
 
   const handleUndo = (row: UnifiedSuggestionRow, force = false) => {
@@ -444,20 +669,23 @@ export function ClinicalSuggestionsPane({
       return
     }
 
-    if (isAmbientProvId(item.id) && item.domain === 'record') {
-      onRevertAmbientField(item.field, item.previousValue ?? '', item.updatedAt)
-      return
-    }
-
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.setReverted(activeCaseId, item.id, true)
     bridge.setOptimisticStatus(activeCaseId, item.id, 'pending')
     bridge.requestUndoSuggestion(activeCaseId, item, { force })
-    if (!isCdsId(item.id)) {
+
+    if (isAmbientProvId(item.id) && item.domain === 'record') {
+      onRevertAmbientField(item.field, item.previousValue ?? '', item.updatedAt)
+    } else if (!isClientProjectedId(item.id)) {
       onServerResolve(item.id, 'undo')
     }
     toast.add({
       type: 'info',
       title: zh ? `已撤销「${item.title}」` : `Reverted "${item.title}"`,
+      action: {
+        label: zh ? '复原' : 'Restore',
+        onAction: () => handleRestoreReverted(row),
+      },
     })
   }
 
@@ -465,8 +693,9 @@ export function ClinicalSuggestionsPane({
     if (activeCaseId === null) return
     const { item } = row
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.setReverted(activeCaseId, item.id, false)
     bridge.setOptimisticStatus(activeCaseId, item.id, 'dismissed')
-    if (!isAmbientProvId(item.id) && !isCdsId(item.id)) {
+    if (!isAmbientProvId(item.id) && !isClientProjectedId(item.id)) {
       onServerResolve(item.id, 'dismiss')
     }
     toast.add({
@@ -483,8 +712,9 @@ export function ClinicalSuggestionsPane({
     if (activeCaseId === null) return
     const { item } = row
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.setReverted(activeCaseId, item.id, false)
     bridge.setOptimisticStatus(activeCaseId, item.id, 'pending')
-    if (!isAmbientProvId(item.id) && !isCdsId(item.id)) {
+    if (!isAmbientProvId(item.id) && !isClientProjectedId(item.id)) {
       onServerResolve(item.id, 'restore')
     }
   }
@@ -535,6 +765,13 @@ export function ClinicalSuggestionsPane({
         return <Badge variant="info">{zh ? '待采纳' : 'Pending'}</Badge>
       }
       if (status === 'accepted') {
+        if (reconciled.revisionDraft) {
+          return (
+            <Badge variant="warning">
+              {zh ? '已入修订草稿 · 待签修订' : 'In revision draft'}
+            </Badge>
+          )
+        }
         return (
           <Badge variant="success">
             {item.autoApplied ? (zh ? '已自动写入草稿' : 'Auto-drafted') : (zh ? '已采纳 · 草稿中' : 'In draft')}
@@ -543,6 +780,9 @@ export function ClinicalSuggestionsPane({
       }
       if (status === 'modified') {
         return <Badge variant="warning">{zh ? '已采纳（已手改）' : 'Edited'}</Badge>
+      }
+      if (status === 'reverted') {
+        return <Badge variant="secondary">{zh ? '已撤销' : 'Reverted'}</Badge>
       }
       if (status === 'committed') {
         return <Badge variant="success">{zh ? '已正式生效 ✓' : 'Committed ✓'}</Badge>
@@ -553,10 +793,12 @@ export function ClinicalSuggestionsPane({
     const cardAccentClass = status === 'pending'
       ? (item.safetyBlocker !== undefined ? 'border-l-[3px] border-l-destructive' : 'border-l-[3px] border-l-info')
       : status === 'accepted'
-        ? 'border-l-[3px] border-l-success bg-success/5'
+        ? (reconciled.revisionDraft ? 'border-l-[3px] border-l-warning bg-warning/5' : 'border-l-[3px] border-l-success bg-success/5')
         : status === 'modified'
           ? 'border-l-[3px] border-l-warning bg-warning/5'
-          : 'bg-muted/40 opacity-80'
+          : status === 'reverted'
+            ? 'border-l-[3px] border-l-muted-foreground/45 bg-muted/40'
+            : 'bg-muted/40 opacity-80'
 
     return (
       <article
@@ -739,6 +981,30 @@ export function ClinicalSuggestionsPane({
                   <ArrowRightIcon aria-hidden="true" className="size-3" />
                 </Button>
               </>
+            ) : status === 'reverted' ? (
+              <>
+                <Button
+                  className="h-6 px-2 text-[11.5px]"
+                  data-testid={`suggestion-dismiss-${item.id}`}
+                  onClick={() => handleDismiss(row)}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '忽略' : 'Dismiss'}
+                </Button>
+                <Button
+                  className="h-6 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
+                  data-testid={`suggestion-restore-${item.id}`}
+                  onClick={() => handleRestoreReverted(row)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <RotateCcwIcon aria-hidden="true" className="size-3" />
+                  {zh ? '复原' : 'Restore'}
+                </Button>
+              </>
             ) : status === 'committed' ? (
               <Button
                 className="h-6 gap-1 px-2 text-[11.5px] text-muted-foreground"
@@ -863,11 +1129,32 @@ export function ClinicalSuggestionsPane({
 
       {/* Main Suggestions Stream */}
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3">
+        {/* High-risk pending clinician approval cards directly actionable inside Smart Suggestions */}
+        {pendingApprovals.length > 0 ? (
+          <section className="flex flex-col gap-2" data-testid="suggestions-approvals-stack">
+            <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-warning">
+              <span className="flex items-center gap-1">
+                <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                {zh ? `待医生确认（高危操作 · ${pendingApprovals.length}）` : `Awaiting approval (${pendingApprovals.length})`}
+              </span>
+            </div>
+            {pendingApprovals.map(approval => (
+              <ClinicianApprovalCard
+                approval={approval}
+                key={approval.approvalId}
+                onDecision={(approvalId, approved) => onResolveApproval?.(approvalId, approved)}
+                pending={approvalPending}
+                zh={zh}
+              />
+            ))}
+          </section>
+        ) : null}
+
         {activeCaseId === null ? (
           <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
             {zh ? '请先在左侧选择一位接诊中患者，智能建议将自动绑定当前病例。' : 'Select an active patient to view clinical suggestions.'}
           </div>
-        ) : activeRows.length === 0 ? (
+        ) : activeRows.length === 0 && pendingApprovals.length === 0 ? (
           <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <SparklesIcon aria-hidden="true" className="size-4 text-info" />
@@ -893,39 +1180,41 @@ export function ClinicalSuggestionsPane({
                 : (zh ? '立即分析病例并生成智能建议' : 'Generate clinical suggestions')}
             </Button>
           </div>
-        ) : filter === 'all' ? (
-          DOMAIN_ORDER.map((domain) => {
-            const group = activeRows.filter(r => r.item.domain === domain)
-            if (group.length === 0) return null
-            const groupSafe = group.filter(isSafeToBatchAccept)
-            return (
-              <section className="flex flex-col gap-2" key={domain}>
-                <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
-                  <span>{domainLabel(domain, zh)}（{group.length}）</span>
-                  {groupSafe.length > 1 ? (
-                    <Button
-                      className="h-5 px-1.5 text-[11px]"
-                      onClick={() => handleBatchAccept(groupSafe)}
-                      size="xs"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {zh ? `采纳本组 (${groupSafe.length})` : `Accept group (${groupSafe.length})`}
-                    </Button>
-                  ) : null}
-                </div>
-                {group.map(renderCard)}
-              </section>
-            )
-          })
-        ) : (
-          <div className="flex flex-col gap-2">{activeRows.map(renderCard)}</div>
-        )}
+        ) : activeRows.length > 0 ? (
+          filter === 'all' ? (
+            DOMAIN_ORDER.map((domain) => {
+              const group = activeRows.filter(r => r.item.domain === domain)
+              if (group.length === 0) return null
+              const groupSafe = group.filter(isSafeToBatchAccept)
+              return (
+                <section className="flex flex-col gap-2" key={domain}>
+                  <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
+                    <span>{domainLabel(domain, zh)}（{group.length}）</span>
+                    {groupSafe.length > 1 ? (
+                      <Button
+                        className="h-5 px-1.5 text-[11px]"
+                        onClick={() => handleBatchAccept(groupSafe)}
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                      >
+                        {zh ? `采纳本组 (${groupSafe.length})` : `Accept group (${groupSafe.length})`}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {group.map(renderCard)}
+                </section>
+              )
+            })
+          ) : (
+            <div className="flex flex-col gap-2">{activeRows.map(renderCard)}</div>
+          )
+        ) : null}
 
-        {/* Follow-up ambient chips (ask-patient / inspect) */}
-        {ambientSuggestedActions.length > 0 ? (
+        {/* Next-step actionable chips (post-report EMR revision / diagnosis / Rx + ambient follow-ups) */}
+        {combinedNextActions.length > 0 ? (
           <AmbientSuggestionChips
-            actions={ambientSuggestedActions}
+            actions={combinedNextActions}
             disabled={isRunning}
             onSelect={onAmbientAction}
             zh={zh}

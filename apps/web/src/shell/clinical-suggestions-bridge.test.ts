@@ -132,18 +132,76 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
     })
     expect(modified).toEqual({ status: 'modified', humanEditConflict: false })
 
-    // Signed EMR transitions accepted suggestion to committed
+    // Signed EMR transitions accepted suggestion to committed ONLY when signed content actually contains proposed value
+    const signedWithoutProposal = reconcileSuggestionVisualState({
+      suggestion: { ...suggestion, status: 'accepted' },
+      caseDetail: {
+        clinicalDocument: {
+          signed: [{
+            revisionNumber: 1,
+            content: { historyOfPresentIllness: '初版签署内容（尚无新内容）' },
+          }],
+        },
+      } as unknown as DoctorCaseDetail,
+      centerDraft: { emrFields: { historyOfPresentIllness: '初版签署内容（尚无新内容）' } },
+      undoSnapshot: undefined,
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(signedWithoutProposal).toEqual({ status: 'pending', humanEditConflict: false, revisionDraft: true })
+
+    // Post-sign revision draft containing proposed value shows accepted + revisionDraft=true (NOT prematurely committed)
+    const inRevisionDraft = reconcileSuggestionVisualState({
+      suggestion: { ...suggestion, status: 'accepted' },
+      caseDetail: {
+        clinicalDocument: {
+          signed: [{
+            revisionNumber: 1,
+            content: { historyOfPresentIllness: '初版签署内容' },
+          }],
+        },
+      } as unknown as DoctorCaseDetail,
+      centerDraft: { emrFields: { historyOfPresentIllness: '咳嗽发热3天，伴黄脓痰。' } },
+      undoSnapshot: {
+        kind: 'record',
+        field: 'historyOfPresentIllness',
+        previousValue: '初版签署内容',
+        appliedValue: '咳嗽发热3天，伴黄脓痰。',
+      },
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(inRevisionDraft).toEqual({ status: 'accepted', humanEditConflict: false, revisionDraft: true })
+
+    // Once signed EMR actually contains the proposed text (e.g. v2 signed), status becomes committed
     const committed = reconcileSuggestionVisualState({
       suggestion: { ...suggestion, status: 'accepted' },
       caseDetail: {
-        clinicalDocument: { signed: [{ id: 'doc-1' }] },
+        clinicalDocument: {
+          signed: [{
+            revisionNumber: 2,
+            content: { historyOfPresentIllness: '咳嗽发热3天，伴黄脓痰。' },
+          }],
+        },
       } as unknown as DoctorCaseDetail,
-      centerDraft: undefined,
+      centerDraft: { emrFields: { historyOfPresentIllness: '咳嗽发热3天，伴黄脓痰。' } },
       undoSnapshot: undefined,
       optimisticStatus: undefined,
       humanEditedFields: [],
     })
     expect(committed).toEqual({ status: 'committed', humanEditConflict: false })
+
+    // Undoing a suggestion moves it to explicit reverted state for 1-click restore
+    const reverted = reconcileSuggestionVisualState({
+      suggestion,
+      caseDetail: undefined,
+      centerDraft: { emrFields: { historyOfPresentIllness: '' } },
+      undoSnapshot: undefined,
+      optimisticStatus: 'pending',
+      reverted: true,
+      humanEditedFields: [],
+    })
+    expect(reverted).toEqual({ status: 'reverted', humanEditConflict: false })
 
     // Dismissed overrides everything
     const dismissed = reconcileSuggestionVisualState({

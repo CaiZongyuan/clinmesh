@@ -107,14 +107,14 @@ export interface LocateTargetRequest {
 export interface PendingAmbientProvenanceAction {
   readonly caseId: string
   readonly field: AmbientClinicalDocumentFieldKey
-  readonly action: 'accept' | 'revert'
+  readonly action: 'accept' | 'revert' | 'restore'
   readonly previousValue?: string | undefined
   readonly updatedAt?: string | undefined
   readonly nonce: number
 }
 
 interface OptimisticProvenanceOverride {
-  readonly status: 'accepted' | 'reverted'
+  readonly status: 'active' | 'accepted' | 'reverted'
   readonly updatedAt: string | null
 }
 
@@ -152,7 +152,7 @@ interface ConsultationAmbientStore {
   requestResolveProvenance: (
     caseId: string,
     field: AmbientClinicalDocumentFieldKey,
-    action: 'accept' | 'revert',
+    action: 'accept' | 'revert' | 'restore',
     previousValue?: string,
     updatedAt?: string,
   ) => void
@@ -284,7 +284,11 @@ export const useConsultationAmbientStore = create<ConsultationAmbientStore>((set
   )),
 
   requestResolveProvenance: (caseId, field, action, previousValue, updatedAt) => set((state) => {
-    const nextStatus = action === 'accept' ? 'accepted' : 'reverted'
+    const nextStatus = action === 'accept'
+      ? 'accepted'
+      : action === 'restore'
+        ? 'active'
+        : 'reverted'
     return {
       pendingProvenanceAction: {
         caseId,

@@ -804,14 +804,15 @@ export type TriggerAmbientConsultationResponse = z.infer<typeof triggerAmbientCo
 
 export const resolveAmbientFieldProvenanceRequestSchema = z.object({
   field: ambientClinicalDocumentFieldKeySchema,
-  action: z.enum(['accept', 'revert']),
+  action: z.enum(['accept', 'revert', 'restore']),
 }).strict()
 export type ResolveAmbientFieldProvenanceRequest = z.infer<typeof resolveAmbientFieldProvenanceRequestSchema>
 
 export const resolveAmbientFieldProvenanceResponseSchema = z.object({
   field: ambientClinicalDocumentFieldKeySchema,
-  action: z.enum(['accept', 'revert']),
+  action: z.enum(['accept', 'revert', 'restore']),
   revertedValue: z.string().optional(),
+  restoredValue: z.string().optional(),
   detail: agentSessionDetailSchema,
 }).strict()
 export type ResolveAmbientFieldProvenanceResponse = z.infer<typeof resolveAmbientFieldProvenanceResponseSchema>

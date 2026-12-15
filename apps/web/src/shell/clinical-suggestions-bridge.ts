@@ -11,6 +11,7 @@ export type SuggestionReconciledStatus =
   | 'pending'
   | 'accepted'
   | 'modified'
+  | 'reverted'
   | 'committed'
   | 'dismissed'
 
@@ -117,6 +118,7 @@ interface ClinicalSuggestionsBridgeStore {
   centerDraftByCaseId: Record<string, CenterDraftSnapshot>
   undoSnapshotsByCaseId: Record<string, Record<string, SuggestionUndoSnapshot>>
   optimisticStatusByCaseId: Record<string, Record<string, 'pending' | 'accepted' | 'dismissed'>>
+  revertedIdsByCaseId: Record<string, Record<string, boolean>>
   flashingCenterTarget: {
     readonly caseId: string
     readonly domain: ClinicalSuggestionDomain
@@ -137,6 +139,7 @@ interface ClinicalSuggestionsBridgeStore {
     suggestionId: string,
     status: 'pending' | 'accepted' | 'dismissed' | null,
   ) => void
+  setReverted: (caseId: string, suggestionId: string, reverted: boolean) => void
   requestApplySuggestion: (
     caseId: string,
     suggestion: ClinicalSuggestionItem,
@@ -179,6 +182,7 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
   centerDraftByCaseId: {},
   undoSnapshotsByCaseId: {},
   optimisticStatusByCaseId: {},
+  revertedIdsByCaseId: {},
   flashingCenterTarget: null,
   pendingApplyQueue: [],
   pendingUndoQueue: [],
@@ -218,10 +222,12 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
     const { [caseId]: _d, ...restDrafts } = state.centerDraftByCaseId
     const { [caseId]: _u, ...restSnapshots } = state.undoSnapshotsByCaseId
     const { [caseId]: _o, ...restOptimistic } = state.optimisticStatusByCaseId
+    const { [caseId]: _r, ...restReverted } = state.revertedIdsByCaseId
     return {
       centerDraftByCaseId: restDrafts,
       undoSnapshotsByCaseId: restSnapshots,
       optimisticStatusByCaseId: restOptimistic,
+      revertedIdsByCaseId: restReverted,
     }
   }),
 
@@ -267,6 +273,30 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
         [caseId]: {
           ...existing,
           [suggestionId]: status,
+        },
+      },
+    }
+  }),
+
+  setReverted: (caseId, suggestionId, reverted) => set((state) => {
+    const existing = state.revertedIdsByCaseId[caseId] ?? {}
+    if (!reverted) {
+      if (!(suggestionId in existing)) return state
+      const { [suggestionId]: _removed, ...rest } = existing
+      return {
+        revertedIdsByCaseId: {
+          ...state.revertedIdsByCaseId,
+          [caseId]: rest,
+        },
+      }
+    }
+    if (existing[suggestionId] === true) return state
+    return {
+      revertedIdsByCaseId: {
+        ...state.revertedIdsByCaseId,
+        [caseId]: {
+          ...existing,
+          [suggestionId]: true,
         },
       },
     }
@@ -337,6 +367,14 @@ export interface ReconciledSuggestionView {
   readonly status: SuggestionReconciledStatus
   readonly humanEditConflict: boolean
   readonly trackConflictReason?: string | undefined
+  readonly revisionDraft?: boolean | undefined
+}
+
+function normalizedTextIncludes(container: string | undefined, snippet: string): boolean {
+  const hay = (container ?? '').trim()
+  const needle = snippet.trim()
+  if (hay.length === 0 || needle.length === 0) return false
+  return hay === needle || hay.includes(needle)
 }
 
 /**
@@ -349,21 +387,53 @@ export function reconcileSuggestionVisualState(input: {
   readonly centerDraft: CenterDraftSnapshot | undefined
   readonly undoSnapshot: SuggestionUndoSnapshot | undefined
   readonly optimisticStatus: 'pending' | 'accepted' | 'dismissed' | undefined
+  readonly reverted?: boolean | undefined
   readonly humanEditedFields: readonly AmbientClinicalDocumentFieldKey[]
 }): ReconciledSuggestionView {
-  const { suggestion, caseDetail, centerDraft, undoSnapshot, optimisticStatus, humanEditedFields } = input
+  const {
+    suggestion,
+    caseDetail,
+    centerDraft,
+    undoSnapshot,
+    optimisticStatus,
+    reverted = false,
+    humanEditedFields,
+  } = input
   const baseStatus = optimisticStatus ?? suggestion.status
 
   if (baseStatus === 'dismissed') {
     return { status: 'dismissed', humanEditConflict: false }
   }
 
-  // 1. Check server-committed status first (signed EMR, confirmed diagnosis, issued investigation/Rx)
+  // 1. Check server-committed status first (verified signed EMR content, confirmed diagnosis, issued investigation/Rx)
+  const latestSignedDoc = (caseDetail?.clinicalDocument?.signed ?? []).reduce<
+    NonNullable<DoctorCaseDetail['clinicalDocument']>['signed'][number] | undefined
+  >(
+    (latest, doc) => (latest === undefined || doc.revisionNumber > latest.revisionNumber ? doc : latest),
+    undefined,
+  )
+  const hasSignedDoc = latestSignedDoc !== undefined
+
   if (caseDetail !== undefined) {
     if (suggestion.domain === 'record') {
-      const signed = (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
-      if (signed && (baseStatus === 'accepted' || suggestion.autoApplied === true)) {
-        return { status: 'committed', humanEditConflict: false }
+      if (latestSignedDoc !== undefined) {
+        const signedFieldVal = latestSignedDoc.content[suggestion.field] ?? ''
+        const targetNeedle = undoSnapshot?.kind === 'record'
+          ? undoSnapshot.appliedValue
+          : suggestion.proposedValue
+        const signedContainsProposal = normalizedTextIncludes(signedFieldVal, suggestion.proposedValue)
+          || (targetNeedle.trim().length > 0 && normalizedTextIncludes(signedFieldVal, targetNeedle))
+        if (signedContainsProposal) {
+          const currentDraftVal = centerDraft?.emrFields?.[suggestion.field]
+            ?? caseDetail.clinicalDocument?.draft?.[suggestion.field]
+          if (
+            currentDraftVal === undefined
+            || normalizedTextIncludes(currentDraftVal, suggestion.proposedValue)
+            || normalizedTextIncludes(currentDraftVal, targetNeedle)
+          ) {
+            return { status: 'committed', humanEditConflict: false }
+          }
+        }
       }
     } else if (suggestion.domain === 'diagnosis') {
       const confirmed = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
@@ -407,19 +477,39 @@ export function reconcileSuggestionVisualState(input: {
     }
   }
 
-  // 2. Reconcile against live center draft (detecting reverse deletes & manual edits)
+  // 2. Reconcile against live center draft (detecting reverse deletes, manual edits & post-sign revision drafts)
   if (suggestion.domain === 'record') {
     const currentFieldVal = centerDraft?.emrFields?.[suggestion.field]
+      ?? caseDetail?.clinicalDocument?.draft?.[suggestion.field]
     const isHumanEdited = humanEditedFields.includes(suggestion.field)
+    const draftContainsProposal = normalizedTextIncludes(currentFieldVal, suggestion.proposedValue)
+
+    if (reverted && !draftContainsProposal) {
+      return { status: 'reverted', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
+    }
+
     if (baseStatus === 'accepted' || suggestion.autoApplied === true) {
       if (undoSnapshot?.kind === 'record' && currentFieldVal !== undefined) {
-        if (currentFieldVal.trim() !== undoSnapshot.appliedValue.trim()) {
-          return { status: 'modified', humanEditConflict: false }
+        if (currentFieldVal.trim() === undoSnapshot.appliedValue.trim()) {
+          return { status: 'accepted', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
         }
+        if (currentFieldVal.trim() === undoSnapshot.previousValue.trim()) {
+          return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
+        }
+        return { status: 'modified', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
       }
-      return { status: 'accepted', humanEditConflict: false }
+      if (currentFieldVal !== undefined && !draftContainsProposal) {
+        // Never falsely claim a record suggestion is applied if center draft doesn't contain it.
+        return { status: reverted ? 'reverted' : 'pending', humanEditConflict: isHumanEdited, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
+      }
+      return { status: 'accepted', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
     }
-    return { status: 'pending', humanEditConflict: isHumanEdited }
+
+    if (draftContainsProposal && !reverted) {
+      return { status: 'accepted', humanEditConflict: false, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
+    }
+
+    return { status: reverted ? 'reverted' : 'pending', humanEditConflict: isHumanEdited, ...(hasSignedDoc ? { revisionDraft: true } : {}) }
   }
 
   if (suggestion.domain === 'diagnosis') {
@@ -444,8 +534,8 @@ export function reconcileSuggestionVisualState(input: {
       }
       return { status: 'accepted', humanEditConflict: false }
     }
-    // Reverse sync: item is no longer in center draft -> revert to pending!
-    return { status: 'pending', humanEditConflict: false }
+    // Reverse sync: item is no longer in center draft -> reverted (if undone) or pending!
+    return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }
   }
 
   if (suggestion.domain === 'investigation') {
@@ -468,7 +558,7 @@ export function reconcileSuggestionVisualState(input: {
     if (presentInDraft) {
       return { status: 'accepted', humanEditConflict: false }
     }
-    return { status: 'pending', humanEditConflict: false }
+    return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }
   }
 
   // Prescription
@@ -512,7 +602,7 @@ export function reconcileSuggestionVisualState(input: {
   }
 
   return {
-    status: 'pending',
+    status: reverted ? 'reverted' : 'pending',
     humanEditConflict: false,
     ...(trackConflictReason !== undefined ? { trackConflictReason } : {}),
   }

@@ -20,10 +20,10 @@ Status: implemented
    - 新增 `apps/server/src/modules/agent-runtime/application/clinical-suggestions-service.ts` 与会话作用域 `pi-durable` 文档 `ClinMeshClinicalSuggestionsDoc`（`clinmesh.clinical_suggestions`，序列化为纯 JSON 对象并在读取边界执行 Zod 校验，零新增业务 SQLite 表），注册窄工具 `propose_clinical_suggestions` 与受 CSRF 保护的 `POST /api/agents/sessions/:sessionId/suggestions/:suggestionId/resolve`。
    - 服务端在入库前强制执行临床安全与目录富化：硬阻断 `physicalExamination`（`PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`），自动匹配医院目录并补齐 `reviewedService` / `priceText` / `allowedIndicationCodes`（缺失项降级 `actionable: false`），检测同接诊防重复检查提醒、缺失确诊主诊断前置门禁提示与过敏交叉反应红线拦截（`safetyBlocker`）。
 3. **右侧双页签与零跨特性耦合的四域双向联动**：
-   - 在 `apps/web/src/shell/space-navigation-store.ts` 持久化 `rightSidebarTab`（`suggestions | chat`）并预留 `assistantPresentationMode`（`tabbed-rail | floating-orb`）；门诊医生右侧抽屉在 `ClinicianAssistantSidebar` 内切换「智能建议」与「AI 助手」分段页签（保持对话面板挂载不丢草稿，停留在建议页签且存在待审批高危写入时置顶提示条），其他岗位保持既有单对话视图。
-   - 新增壳层桥接模块 `apps/web/src/shell/clinical-suggestions-bridge.ts`（Zustand 仅存客户端局部草稿镜像、撤销快照、乐观态与一次性指令队列，不复制服务端状态）与纯函数对账器 `reconcileSuggestionVisualState`，严格遵守 `features/assistant` 与 `features/outpatient` 零互相导入边界。
-   - `apps/web/src/features/assistant/clinical-suggestions-pane.tsx` 聚合服务端 AI 提案、随问诊已自动写入病历的 `fieldProvenance` 卡片及确定性 CDS 排雷项，支持分域筛选、单条/批量安全项采纳、3.5 秒 Toast 撤销、医生手改保护确认弹窗（追加/覆盖）、过敏红线拦截弹窗与手改后撤销确认弹窗。
-   - `apps/web/src/features/outpatient/use-clinical-suggestions-linkage.ts` 消费桥接队列，执行四域中间区草稿写入、定位切页与撤销回滚，并实时镜像本地草稿供右侧对账：医生在中间区删除草稿项时卡片自动退回「待采纳」，手改参数时状态转为「已采纳（已手改）」，正式签署/确诊/签发后自动转为只读「已正式生效 ✓」。采纳动作严格只写入草稿，绝不自动触发 `risk: 'high-risk-write'` 正式提交。
+   - 在 `apps/web/src/shell/space-navigation-store.ts` 持久化 `rightSidebarTab`（`suggestions | chat`）并预留 `assistantPresentationMode`（`tabbed-rail | floating-orb`）；门诊医生右侧抽屉在 `ClinicianAssistantSidebar` 内切换「智能建议」与「AI 助手」分段页签（保持对话面板挂载不丢草稿；高危待审批卡片 `ClinicianApprovalCard` 同时原位渲染于「智能建议」顶部，医生无需切回对话页签即可直接审批或拒绝），其他岗位保持既有单对话视图。
+   - 新增壳层桥接模块 `apps/web/src/shell/clinical-suggestions-bridge.ts`（Zustand 仅存客户端局部草稿镜像、撤销快照、已撤销集合、乐观态与一次性指令队列，不复制服务端状态）与纯函数对账器 `reconcileSuggestionVisualState`，严格遵守 `features/assistant` 与 `features/outpatient` 零互相导入边界。
+   - `apps/web/src/features/assistant/clinical-suggestions-pane.tsx` 聚合服务端 AI 提案、随问诊病历溯源（含已撤回项）、检查结果回报后的确定性辅助检查回填卡与下一步操作卡片（更新/修订病历、更新诊断、开具处方）及确定性 CDS 排雷项，支持分域筛选、单条/批量安全项采纳、3.5 秒 Toast 撤销与复原、撤销后显式「已撤销」状态与一键「复原」按钮（含 `POST /api/agents/sessions/:sessionId/ambient-provenance` 的 `restore` 动作）、医生手改保护确认弹窗（追加/覆盖）、过敏红线拦截弹窗与手改后撤销确认弹窗。
+   - `apps/web/src/features/outpatient/use-clinical-suggestions-linkage.ts` 消费桥接队列，执行四域中间区草稿写入、定位切页与撤销回滚，并实时镜像本地草稿供右侧对账：首版病历已签署且就诊进行中时，采纳病历建议会真实写入**病历修订草稿**（自动触发病历区展开修订表单并提示待签修订，仅当最新已签病历正文确实包含建议内容时才转为「已正式生效 ✓」，绝不假阳性报成功）；医生在中间区删除草稿项时卡片自动退回「待采纳」，手改参数时状态转为「已采纳（已手改）」，正式签署/确诊/签发后自动转为只读「已正式生效 ✓」。采纳动作严格只写入草稿或修订草稿，绝不自动触发 `risk: 'high-risk-write'` 正式提交。
 
 ## Alternatives considered
 
