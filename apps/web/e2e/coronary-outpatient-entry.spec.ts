@@ -41,3 +41,18 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
     await staff.close()
   }
 })
+
+test('门诊医生从沙盒队列选择胸闷病例，刷新继续本次挂号', async ({ page, browserApp }) => {
+  await page.goto(browserApp.origin + '/consultation')
+  await login(page, browserApp.password, 'doctor')
+  const open = page.getByRole('button', { name: '选择黄金案例' })
+  await open.click()
+  const entry = page.getByRole('region', { name: '黄金案例' })
+  await entry.getByRole('button', { name: '对照二' }).click()
+  await entry.getByRole('button', { name: '开始体验' }).click()
+  await expect(entry).toContainText('已就绪')
+  await page.reload()
+  await open.click()
+  await expect(entry.getByRole('button', { name: '对照二' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(entry).toContainText('已就绪')
+})

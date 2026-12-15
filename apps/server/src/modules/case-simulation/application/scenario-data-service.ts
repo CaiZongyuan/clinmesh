@@ -90,10 +90,12 @@ export class ScenarioDataService {
   readonly #provider: ScenarioGenerationProvider | undefined
   readonly #resolveInstalledPack: InstalledCasePackResolver | undefined
   readonly #targets: ScenarioGenerationTargets | undefined
+  readonly #allowCoronaryJourney: boolean
   readonly #prepareCoronaryClinic: ((actor: ActorContext) => CommandEffect[]) | undefined
   #accessJudgment: AccessJudgmentPort | undefined
 
   constructor(input: {
+    allowCoronaryJourney?: boolean
     prepareCoronaryClinic?: (actor: ActorContext) => CommandEffect[]
     accessJudgment?: AccessJudgmentPort | undefined
     cases: SyntheticCaseRepository
@@ -110,6 +112,7 @@ export class ScenarioDataService {
     resolveInstalledPack?: InstalledCasePackResolver | undefined
     targets?: ScenarioGenerationTargets | undefined
   }) {
+    this.#allowCoronaryJourney = input.allowCoronaryJourney === true
     this.#prepareCoronaryClinic = input.prepareCoronaryClinic
     this.#accessJudgment = input.accessJudgment
     this.#cases = input.cases
@@ -145,7 +148,8 @@ export class ScenarioDataService {
       this.#cases,
       this.#personas,
       selection ? coronaryPack(context, selection) : compiledDsapExtraGoldenCasePack,
-      { prepareOperation: 'synthetic-case.golden-pack.prepare', readAuditOperation: 'admin.golden-case-pack.read' },
+      { allowDoctorSelection: !!selection && this.#allowCoronaryJourney,
+        readAuditOperation: selection ? 'coronary-case.selection.read' : 'admin.golden-case-pack.read' },
     ).read(context)
   }
 
@@ -157,7 +161,11 @@ export class ScenarioDataService {
       this.#cases,
       this.#personas,
       pack,
-      { prepareOperation: 'synthetic-case.golden-pack.prepare', prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined },
+      {
+        allowDoctorSelection: !!input.journey && !!input.selection && this.#allowCoronaryJourney,
+        prepareOperation: 'synthetic-case.golden-pack.prepare',
+        prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
+      },
     ).prepare(context, input, idempotencyKey)
   }
 

@@ -524,6 +524,7 @@ export function createCaseSimulationModule(
       })
 
       const scenarioData = new ScenarioDataService({
+        allowCoronaryJourney: context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital',
         prepareCoronaryClinic: coronary.prepare,
         accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         personas: patientPersonas,

@@ -99,6 +99,14 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
   })
   expect(first.status).toBe(200)
   if (changeSubject) {
+    const base = '/api/sim/v1/synthetic-cases/golden-pack'
+    expect((await runtime.app.request(base, { headers: { cookie: doctor } })).status).toBe(403)
+    expect((await post(base + '/prepare', doctor, { input: { expectedEpoch: scenario.epoch } })).status).toBe(403)
+    const clinicianRun = await prepare(doctor)
+    expect(clinicianRun.status, await clinicianRun.clone().text()).toBe(200)
+    const selected = authoredCasePackPrepareResponseSchema.parse(await clinicianRun.json()).data
+    expect(selected.cases[0]!.case!.caseId).not.toBe(patient.caseId)
+    expect((await get(base + '?' + new URLSearchParams(selection), doctor)).cases).toEqual(selected.cases)
     const path = '/api/his/v1/doctor/cases/' + visit.outpatientCaseId
     const { presentation } = await get(path, doctor)
     expect.soft(presentation.chiefComplaint).toContain('待核对')

@@ -45,7 +45,7 @@ function CaseSelection({ locale, session, scope }: Props & { scope: string }) {
   })
   const status = pack.data?.cases[0]?.case?.status
   const catalog = useQuery({
-    queryKey: ['registration-catalog', workspaceId, epoch], retry: false, enabled: status === 'brief-ready',
+    queryKey: ['registration-catalog', workspaceId, epoch], retry: false, enabled: session.actor.roleCode === 'administrator' && status === 'brief-ready',
     queryFn: ({ signal }) => getRegistrationCatalog(signal),
   })
   const prepare = useMutation({
@@ -66,7 +66,7 @@ function CaseSelection({ locale, session, scope }: Props & { scope: string }) {
     setRun(next)
     prepare.mutate(next)
   }
-  const ready = status === 'brief-ready' && catalog.data?.visitTypes.some(item => item.id === 'visit-specialist-cad')
+  const ready = status === 'brief-ready' && (session.actor.roleCode === 'outpatient-doctor' || catalog.data?.visitTypes.some(item => item.id === 'visit-specialist-cad'))
   const started = status === 'started' || status === 'completed'
   const error = prepare.error ?? pack.error ?? catalog.error
   return <WorkspaceCard>
@@ -97,7 +97,7 @@ function CaseSelection({ locale, session, scope }: Props & { scope: string }) {
         ? zh ? '已挂号 · 在本次门诊中继续接诊。' : 'Registered. Continue the current encounter.'
         : ready ? zh ? '已就绪 · 请挂号员确认专病号。' : 'Ready. Confirm registration.'
         : zh ? '门诊挂号 → 预问诊 → 检查与复核 → 完诊' : 'Registration → Intake → Tests and review → Completion'}</p>
-      {session.worldMode === 'sandbox' && <JourneyControl zh={zh} />}
+      {session.worldMode === 'sandbox' && session.actor.roleCode === 'administrator' && <JourneyControl zh={zh} />}
       {error && <p role="alert" className="w-full text-sm text-destructive">{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</p>}
     </section>
   </WorkspaceCard>
