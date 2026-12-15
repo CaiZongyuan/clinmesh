@@ -923,14 +923,19 @@ export function ClinicianAssistantSidebar({
       })
   }, [applySessionDetailSnapshot, flashNotice, pendingProvenanceAction, queryClient, selectedSessionId, zh])
 
-  // Close overlays automatically if sidebar collapses.
+  // Close overlays automatically if sidebar collapses or active patient changes.
   useEffect(() => {
     if (!open) {
       if (contextOpen) setContextOpen(false)
       if (sideChatOpen) setSideChatOpen(false)
       if (activeArtifact !== null) setActiveArtifact(null)
+      if (guidelineDrawerNonce !== 0) setGuidelineDrawerNonce(0)
     }
-  }, [open, contextOpen, sideChatOpen, activeArtifact])
+  }, [open, contextOpen, sideChatOpen, activeArtifact, guidelineDrawerNonce])
+
+  useEffect(() => {
+    setGuidelineDrawerNonce(0)
+  }, [activeEncounter.caseId])
 
   useEffect(() => {
     onRunningChangeRef.current?.(isRunning)

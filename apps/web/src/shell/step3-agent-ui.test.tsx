@@ -13,7 +13,7 @@ import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1764,5 +1764,168 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await user.click(screen.getByTestId('assistant-tab-suggestions'))
     expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
     expect(useSpaceNavigationStore.getState().rightSidebarTab).toBe('suggestions')
+  })
+
+  it('does not auto-reopen the evidence guideline drawer after closing and reopening the right sidebar from Smart Suggestions', async () => {
+    const user = userEvent.setup()
+    const nowIso = new Date().toISOString()
+
+    const sessionDetail: AgentSessionDetail = {
+      session: {
+        sessionId: 'asess-guide-1',
+        conversationId: 22,
+        kind: 'clinician-assistant',
+        title: '指南抽屉生命周期回归',
+        scope: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          roleCode: 'outpatient-doctor',
+          encounterId: 'enc-guide-1',
+          caseId: 'case-guide-1',
+          patientId: 'pat-guide-1',
+        },
+        forkedFromSessionId: null,
+        status: 'idle',
+        lastError: null,
+        messageCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      messages: [],
+      canRetryLatest: false,
+      clinicalSuggestions: [],
+    }
+
+    useActiveEncounterStore.getState().setActiveEncounter({
+      encounterId: 'enc-guide-1',
+      caseId: 'case-guide-1',
+      patientId: 'pat-guide-1',
+      patientName: '张琴',
+      targetKind: 'outpatient',
+    })
+    useSpaceNavigationStore.getState().setRightSidebarTab('suggestions')
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return Response.json({ sessions: [sessionDetail.session] })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-guide-1' && method === 'GET') {
+        return Response.json(sessionDetail)
+      }
+      if (url.pathname.includes('/clinical-entities')) {
+        return Response.json({ encounterId: 'enc-guide-1', caseId: 'case-guide-1', entities: [] })
+      }
+      if (url.pathname === '/api/agents/memory' && method === 'GET') {
+        return Response.json({ items: [] })
+      }
+      if (url.pathname.includes('/disease-packs')) {
+        return Response.json({ packs: [], preloads: [] })
+      }
+      if (url.pathname.includes('/clinical-scores')) {
+        return Response.json({ scores: [] })
+      }
+      if (url.pathname.includes('/clinical-prompts')) {
+        return Response.json({ cards: [] })
+      }
+      if (url.pathname.includes('/guideline-topics')) {
+        return Response.json({
+          encounterId: 'enc-guide-1',
+          evaluatedAt: nowIso,
+          items: [{
+            degradedReason: null,
+            guidelines: [{
+              documentType: 'guideline',
+              id: 'src-1',
+              locator: 'p.14',
+              publisher: '中华医学会心血管病学分会',
+              scope: '成人急性胸痛急诊评估',
+              sourceHash: 'b'.repeat(64),
+              text: '急性胸痛患者应在首诊 10 分钟内完成 12 导联心电图及高敏肌钙蛋白检测。',
+              title: '中国急性胸痛诊治指南（2024）',
+              url: 'https://example.org/guidelines/chest-pain-2024',
+              version: '2024',
+            }],
+            limitations: ['仅供临床参考，最终诊疗决定由执业医师作出。'],
+            missingPatientInputs: [],
+            missingSources: [],
+            navigation: '先评估高危特征再完成必查项目',
+            patientIndicators: [],
+            population: 'adult',
+            status: 'available',
+            topic: {
+              fingerprint: 'a'.repeat(64),
+              id: 'topic-htn',
+              specialty: 'cardiology',
+              titleEn: 'Acute Chest Pain Workup',
+              titleZh: '急性胸痛急查路径',
+              version: '1.0.0',
+            },
+          }],
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    function SidebarToggleHarness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button
+            data-testid="toggle-sidebar-btn"
+            onClick={() => setOpen(v => !v)}
+            type="button"
+          >
+            toggle
+          </button>
+          <ClinicianAssistantSidebar
+            locale="zh-CN"
+            onCollapse={() => setOpen(false)}
+            onExpand={() => setOpen(true)}
+            open={open}
+            session={doctorSession}
+          />
+        </>
+      )
+    }
+
+    renderWithRouter(<SidebarToggleHarness />)
+
+    const suggestionsPane = await screen.findByTestId('clinical-suggestions-pane')
+    const guideBtn = await within(suggestionsPane).findByRole('button', { name: '指南原文' })
+    await user.click(guideBtn)
+    expect(await screen.findByTestId('assistant-guideline-drawer')).toBeTruthy()
+
+    // Dismiss the guideline drawer, then collapse and reopen the right sidebar -> drawer must NOT auto-open
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
+    })
+
+    await user.click(screen.getByRole('button', { name: '收起临床助手' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('clinical-suggestions-pane')).toBeNull()
+      expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
+    })
+
+    await user.click(screen.getByTestId('toggle-sidebar-btn'))
+    const reopenedSuggestionsPane = await screen.findByTestId('clinical-suggestions-pane')
+    expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
+
+    // Clicking "指南原文" again opens the drawer cleanly on demand
+    await user.click(await within(reopenedSuggestionsPane).findByRole('button', { name: '指南原文' }))
+    expect(await screen.findByTestId('assistant-guideline-drawer')).toBeTruthy()
+
+    // Even if the sidebar is collapsed programmatically while the drawer is open, reopening stays clean
+    fireEvent.click(screen.getByTestId('toggle-sidebar-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('clinical-suggestions-pane')).toBeNull()
+      expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
+    })
+    await user.click(screen.getByTestId('toggle-sidebar-btn'))
+    expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
+    expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
   })
 })

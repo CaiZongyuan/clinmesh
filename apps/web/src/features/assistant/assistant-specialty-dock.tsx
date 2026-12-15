@@ -19,7 +19,7 @@ import {
   CircleAlertIcon,
   StethoscopeIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ActiveEncounterContext } from '../../shell/active-encounter-context.tsx'
 import {
   getClinicalScores,
@@ -194,12 +194,22 @@ export function AssistantSpecialtyDock({
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
   const [preloadGuide, setPreloadGuide] = useState<{ subjectId: string; packId: string } | null>(null)
   const preloadSubjectId = context.target.kind === 'outpatient' ? context.target.caseId : context.target.admissionId
+  const lastHandledGuidelineNonceRef = useRef(openGuidelineNonce)
 
   useEffect(() => {
-    if (openGuidelineNonce > 0 && context.enabled) {
+    if (openGuidelineNonce === 0) {
+      lastHandledGuidelineNonceRef.current = 0
+      return
+    }
+    if (openGuidelineNonce !== lastHandledGuidelineNonceRef.current && context.enabled) {
+      lastHandledGuidelineNonceRef.current = openGuidelineNonce
       setDrawerOpen(true)
     }
   }, [context.enabled, openGuidelineNonce])
+
+  useEffect(() => {
+    setDrawerOpen(false)
+  }, [preloadSubjectId])
 
   if (!context.enabled) return null
 
