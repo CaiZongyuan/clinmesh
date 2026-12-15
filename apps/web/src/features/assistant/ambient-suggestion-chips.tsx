@@ -60,10 +60,10 @@ export function AmbientSuggestionChips({
         : 'flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/25 p-2.5'}
       data-testid="assistant-ambient-suggestions"
     >
-      <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-medium text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         <span>{zh ? '推荐下一步操作' : 'Suggested next actions'}</span>
         {variant === 'dock' ? (
-          <span className="text-[10.5px] font-normal text-muted-foreground/80">
+          <span className="text-xs font-normal text-muted-foreground/80">
             {zh ? '常驻停靠 · 随时直达' : 'Always pinned'}
           </span>
         ) : null}
@@ -73,18 +73,18 @@ export function AmbientSuggestionChips({
           if (action.kind === 'ask-patient') {
             return (
               <Button
-                className="h-auto max-w-full justify-start gap-1.5 rounded-lg border-info/35 bg-info/5 px-2.5 py-1.5 text-left text-xs font-normal text-foreground hover:bg-info/15"
+                className="h-auto max-w-full justify-start gap-1.5 rounded-lg border-info/35 bg-info/5 px-3 py-1.5 text-left text-[13px] font-normal text-foreground hover:bg-info/15"
                 data-ambient-action-kind="ask-patient"
                 data-testid={`ambient-action-${action.id}`}
                 disabled={disabled}
                 key={action.id}
                 onClick={() => onSelect(action)}
-                size="xs"
+                size="sm"
                 title={action.reason ? `${action.question}（${action.reason}）` : action.question}
                 type="button"
                 variant="outline"
               >
-                <MessagesSquareIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-info" />
                 <span className="truncate">{action.label}</span>
               </Button>
             )
@@ -92,21 +92,21 @@ export function AmbientSuggestionChips({
           if (action.kind === 'assistant-action') {
             return (
               <Button
-                className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-normal"
+                className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-3 py-1.5 text-left text-[13px] font-normal"
                 data-ambient-action-kind="assistant-action"
                 data-testid={`ambient-action-${action.id}`}
                 disabled={disabled}
                 key={action.id}
                 onClick={() => onSelect(action)}
-                size="xs"
+                size="sm"
                 title={action.prompt}
                 type="button"
                 variant="outline"
               >
-                <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                <SparklesIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
                 <span className="truncate">{action.label}</span>
                 {action.requiresConfirmationHint ? (
-                  <Badge className="ml-0.5 shrink-0 px-1 py-0 text-[0.6rem]" variant="secondary">
+                  <Badge className="ml-0.5 shrink-0 px-1.5 py-0 text-xs" variant="secondary">
                     {zh ? '需确认' : 'Confirm'}
                   </Badge>
                 ) : null}
@@ -116,34 +116,34 @@ export function AmbientSuggestionChips({
           if (action.target === 'guidelines') {
             return (
               <Button
-                className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-normal text-muted-foreground hover:text-foreground"
+                className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-3 py-1.5 text-left text-[13px] font-normal text-muted-foreground hover:text-foreground"
                 data-ambient-action-kind="inspect-record"
                 data-testid={`ambient-action-${action.id}`}
                 key={action.id}
                 onClick={() => onSelect(action)}
-                size="xs"
+                size="sm"
                 type="button"
                 variant="ghost"
               >
-                <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <BookOpenIcon aria-hidden="true" className="size-4 shrink-0" />
                 <span className="truncate">{action.label}</span>
               </Button>
             )
           }
           return (
             <Button
-              className="h-auto max-w-full justify-start gap-1.5 rounded-lg border-info/40 bg-info/10 px-2.5 py-1.5 text-left text-xs font-medium text-info hover:bg-info/15 hover:text-info"
+              className="h-auto max-w-full justify-start gap-1.5 rounded-lg border-info/40 bg-info/10 px-3 py-1.5 text-left text-[13px] font-medium text-info hover:bg-info/15 hover:text-info"
               data-ambient-action-kind="inspect-record"
               data-testid={`ambient-action-${action.id}`}
               key={action.id}
               onClick={() => onSelect(action)}
-              size="xs"
+              size="sm"
               type="button"
               variant="outline"
             >
-              <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              <FileTextIcon aria-hidden="true" className="size-4 shrink-0" />
               <span className="truncate">{action.label}</span>
-              <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+              <ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
             </Button>
           )
         })}

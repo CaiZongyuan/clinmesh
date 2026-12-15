@@ -1405,7 +1405,7 @@ export function ClinicalSuggestionsPane({
     return (
       <article
         className={cn(
-          'flex flex-col gap-2 rounded-lg border border-border bg-card p-2.5 text-xs transition-colors',
+          'flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-[13px] transition-colors',
           cardAccentClass,
         )}
         data-suggestion-domain={item.domain}
@@ -1414,18 +1414,18 @@ export function ClinicalSuggestionsPane({
         key={item.id}
       >
         <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 font-semibold leading-snug text-foreground">
+          <div className="min-w-0 flex-1 text-sm font-semibold leading-snug text-foreground">
             {item.title}
           </div>
           <div className="shrink-0">{statusBadge}</div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
-          <Badge className="px-1.5 py-0 text-[10.5px]" variant="secondary">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge className="px-2 py-0.5 text-xs" variant="secondary">
             {item.domain === 'investigation' ? subKindLabel(item.subKind, zh) : domainLabel(item.domain, zh)}
           </Badge>
           <Badge
-            className="px-1.5 py-0 text-[10.5px]"
+            className="px-2 py-0.5 text-xs"
             variant={item.source === 'cds' ? 'warning' : 'outline'}
           >
             {item.sourceLabel}
@@ -1433,12 +1433,12 @@ export function ClinicalSuggestionsPane({
         </div>
 
         {/* Structured preview */}
-        <div className="rounded-md border border-border/80 bg-muted/40 px-2 py-1.5 text-[12px] leading-relaxed text-foreground/90">
+        <div className="rounded-md border border-border/80 bg-muted/40 px-2.5 py-2 text-[13px] leading-relaxed text-foreground/90">
           {item.domain === 'record' ? (
             <div className="line-clamp-4 whitespace-pre-wrap">{item.proposedValue}</div>
           ) : item.domain === 'diagnosis' ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              {item.code ? <span className="font-mono text-[11px] text-muted-foreground">{item.code}</span> : null}
+              {item.code ? <span className="font-mono text-xs text-muted-foreground">{item.code}</span> : null}
               <span className="font-medium">
                 {item.role === 'primary' ? (zh ? '建议为主诊断' : 'Primary') : (zh ? '建议为次诊断' : 'Secondary')}
               </span>
@@ -1450,7 +1450,7 @@ export function ClinicalSuggestionsPane({
                 <div>{zh ? '指征：' : 'Indication: '}{item.indication ?? item.purpose}</div>
               ) : null}
               {item.priceText ? (
-                <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                <div className="font-mono text-xs text-muted-foreground tabular-nums">
                   {zh ? '参考费用：' : 'Price: '}{item.priceText}
                 </div>
               ) : null}
@@ -1464,7 +1464,7 @@ export function ClinicalSuggestionsPane({
                 </span>
               </div>
               {item.instructions ? (
-                <div className="text-[11px] text-muted-foreground">{zh ? '嘱托：' : 'Note: '}{item.instructions}</div>
+                <div className="text-xs text-muted-foreground">{zh ? '嘱托：' : 'Note: '}{item.instructions}</div>
               ) : null}
             </div>
           )}
@@ -1472,13 +1472,13 @@ export function ClinicalSuggestionsPane({
 
         {/* Safety blockers & conflict alerts */}
         {item.safetyBlocker !== undefined ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-destructive/35 bg-destructive/10 px-2 py-1.5 text-[11.5px] text-destructive">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-destructive/35 bg-destructive/10 px-2.5 py-2 text-[13px] leading-relaxed text-destructive">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{item.safetyBlocker}</span>
           </div>
         ) : reconciled.humanEditConflict ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] leading-relaxed text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>
               {zh
                 ? '中间病历该字段您已有手改，点击「采纳」可选择追加或覆盖（绝不静默覆盖）。'
@@ -1486,18 +1486,18 @@ export function ClinicalSuggestionsPane({
             </span>
           </div>
         ) : reconciled.trackConflictReason !== undefined ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] leading-relaxed text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{reconciled.trackConflictReason}</span>
           </div>
         ) : item.domain === 'investigation' && item.actionable === false && item.unavailableReason ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] leading-relaxed text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{item.unavailableReason}</span>
           </div>
         ) : isUnhydratedReferencePrescription(item) ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] leading-relaxed text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>
               {zh
                 ? '该历史建议缺少国家参考目录校验快照，暂不可直接开具，请忽略并重新生成本院药房处方建议。'
@@ -1505,15 +1505,15 @@ export function ClinicalSuggestionsPane({
             </span>
           </div>
         ) : item.safetyWarning !== undefined ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
-            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] leading-relaxed text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{item.safetyWarning}</span>
           </div>
         ) : null}
 
         {/* Collapsible evidence */}
         {isExpanded && hasEvidence ? (
-          <div className="space-y-1 rounded-r-md border-l-2 border-info/50 bg-muted/30 px-2 py-1.5 text-[11.5px] text-muted-foreground">
+          <div className="space-y-1 rounded-r-md border-l-2 border-info/50 bg-muted/30 px-2.5 py-2 text-[13px] leading-relaxed text-muted-foreground">
             {item.rationale ? <div><strong className="text-foreground">{zh ? '推荐理由：' : 'Rationale: '}</strong>{item.rationale}</div> : null}
             {item.evidence ? <div><strong className="text-foreground">{zh ? '病例依据：' : 'Evidence: '}</strong>{item.evidence}</div> : null}
             {item.guidelineRef ? <div><strong className="text-foreground">{zh ? '指南参考：' : 'Guideline: '}</strong>{item.guidelineRef}</div> : null}
@@ -1525,19 +1525,19 @@ export function ClinicalSuggestionsPane({
           <div className="flex items-center gap-1">
             {hasEvidence ? (
               <Button
-                className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                className="h-7 px-2 text-xs text-muted-foreground"
                 onClick={() => setExpandedEvidence(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
                 size="xs"
                 type="button"
                 variant="ghost"
               >
-                <BookOpenIcon aria-hidden="true" className="size-3" />
+                <BookOpenIcon aria-hidden="true" className="size-3.5" />
                 {isExpanded ? (zh ? '收起依据' : 'Hide') : (zh ? '依据' : 'Why')}
               </Button>
             ) : null}
             {status === 'pending' ? (
               <Button
-                className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                className="h-7 px-2 text-xs text-muted-foreground"
                 onClick={() => handleLocate(item)}
                 size="xs"
                 type="button"
@@ -1552,7 +1552,7 @@ export function ClinicalSuggestionsPane({
             {status === 'pending' ? (
               <>
                 <Button
-                  className="h-6 px-2 text-[11.5px]"
+                  className="h-7 px-2.5 text-xs"
                   data-testid={`suggestion-dismiss-${item.id}`}
                   onClick={() => handleDismiss(row)}
                   size="xs"
@@ -1562,32 +1562,32 @@ export function ClinicalSuggestionsPane({
                   {zh ? '忽略' : 'Dismiss'}
                 </Button>
                 <Button
-                  className="h-6 gap-1 px-2 text-[11.5px]"
+                  className="h-7 gap-1 px-2.5 text-xs"
                   data-testid={`suggestion-accept-${item.id}`}
                   onClick={() => handleAccept(row)}
                   size="xs"
                   type="button"
                   variant={item.safetyBlocker !== undefined ? 'outline' : 'default'}
                 >
-                  <CheckIcon aria-hidden="true" className="size-3" />
+                  <CheckIcon aria-hidden="true" className="size-3.5" />
                   {item.safetyBlocker !== undefined ? (zh ? '查看拦截' : 'Review') : (zh ? '采纳' : 'Accept')}
                 </Button>
               </>
             ) : status === 'accepted' || status === 'modified' ? (
               <>
                 <Button
-                  className="h-6 gap-1 px-2 text-[11.5px]"
+                  className="h-7 gap-1 px-2.5 text-xs"
                   data-testid={`suggestion-undo-${item.id}`}
                   onClick={() => handleUndo(row)}
                   size="xs"
                   type="button"
                   variant="outline"
                 >
-                  <Undo2Icon aria-hidden="true" className="size-3" />
+                  <Undo2Icon aria-hidden="true" className="size-3.5" />
                   {zh ? '撤销' : 'Undo'}
                 </Button>
                 <Button
-                  className="h-6 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
+                  className="h-7 gap-1 border-info/40 bg-info/10 px-2.5 text-xs text-info hover:bg-info/15 hover:text-info"
                   data-testid={`suggestion-locate-${item.id}`}
                   onClick={() => handleLocate(item)}
                   size="xs"
@@ -1595,13 +1595,13 @@ export function ClinicalSuggestionsPane({
                   variant="outline"
                 >
                   {zh ? '去核对' : 'Inspect'}
-                  <ArrowRightIcon aria-hidden="true" className="size-3" />
+                  <ArrowRightIcon aria-hidden="true" className="size-3.5" />
                 </Button>
               </>
             ) : status === 'reverted' ? (
               <>
                 <Button
-                  className="h-6 px-2 text-[11.5px]"
+                  className="h-7 px-2.5 text-xs"
                   data-testid={`suggestion-dismiss-${item.id}`}
                   onClick={() => handleDismiss(row)}
                   size="xs"
@@ -1611,38 +1611,38 @@ export function ClinicalSuggestionsPane({
                   {zh ? '忽略' : 'Dismiss'}
                 </Button>
                 <Button
-                  className="h-6 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
+                  className="h-7 gap-1 border-info/40 bg-info/10 px-2.5 text-xs text-info hover:bg-info/15 hover:text-info"
                   data-testid={`suggestion-restore-${item.id}`}
                   onClick={() => handleRestoreReverted(row)}
                   size="xs"
                   type="button"
                   variant="outline"
                 >
-                  <RotateCcwIcon aria-hidden="true" className="size-3" />
+                  <RotateCcwIcon aria-hidden="true" className="size-3.5" />
                   {zh ? '复原' : 'Restore'}
                 </Button>
               </>
             ) : status === 'committed' ? (
               <Button
-                className="h-6 gap-1 px-2 text-[11.5px] text-muted-foreground"
+                className="h-7 gap-1 px-2.5 text-xs text-muted-foreground"
                 onClick={() => handleLocate(item)}
                 size="xs"
                 type="button"
                 variant="ghost"
               >
                 {zh ? '查看正式记录' : 'View record'}
-                <ArrowRightIcon aria-hidden="true" className="size-3" />
+                <ArrowRightIcon aria-hidden="true" className="size-3.5" />
               </Button>
             ) : (
               <Button
-                className="h-6 gap-1 px-2 text-[11.5px]"
+                className="h-7 gap-1 px-2.5 text-xs"
                 data-testid={`suggestion-restore-${item.id}`}
                 onClick={() => handleRestore(row)}
                 size="xs"
                 type="button"
                 variant="outline"
               >
-                <RotateCcwIcon aria-hidden="true" className="size-3" />
+                <RotateCcwIcon aria-hidden="true" className="size-3.5" />
                 {zh ? '恢复建议' : 'Restore'}
               </Button>
             )}
@@ -1674,11 +1674,11 @@ export function ClinicalSuggestionsPane({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="clinical-suggestions-pane">
       {/* Compact specialty status & guideline shortcut (only minimal top strip) */}
       {specialtyContext.enabled ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-[11.5px]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <StethoscopeIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <StethoscopeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             {primaryPack !== undefined ? (
-              <Badge className="max-w-full truncate text-[10.5px]" variant={primaryPack.phase === 'active' ? 'success' : 'warning'}>
+              <Badge className="max-w-full truncate text-xs" variant={primaryPack.phase === 'active' ? 'success' : 'warning'}>
                 {zh ? primaryPack.titleZh : primaryPack.titleEn}
               </Badge>
             ) : (
@@ -1689,13 +1689,13 @@ export function ClinicalSuggestionsPane({
           </div>
           {(specialtyContext.guidelineTopics.data?.items.length ?? 0) > 0 ? (
             <Button
-              className="h-6 shrink-0 gap-1 px-1.5 text-[11px]"
+              className="h-7 shrink-0 gap-1 px-2 text-xs"
               onClick={onOpenGuidelineDrawer}
               size="xs"
               type="button"
               variant="ghost"
             >
-              <BookOpenIcon aria-hidden="true" className="size-3" />
+              <BookOpenIcon aria-hidden="true" className="size-3.5" />
               {zh ? '指南原文' : 'Guidelines'}
             </Button>
           ) : null}
@@ -1707,9 +1707,9 @@ export function ClinicalSuggestionsPane({
         {/* High-risk pending clinician approval cards directly actionable inside Smart Suggestions */}
         {pendingApprovals.length > 0 ? (
           <section className="flex flex-col gap-2" data-testid="suggestions-approvals-stack">
-            <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-warning">
+            <div className="flex items-center justify-between gap-2 px-0.5 text-[13px] font-semibold text-warning">
               <span className="flex items-center gap-1">
-                <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <ShieldCheckIcon aria-hidden="true" className="size-4 shrink-0" />
                 {zh ? `待医生确认（高危操作 · ${pendingApprovals.length}）` : `Awaiting approval (${pendingApprovals.length})`}
               </span>
             </div>
@@ -1726,7 +1726,7 @@ export function ClinicalSuggestionsPane({
         ) : null}
 
         {activeCaseId === null ? (
-          <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+          <div className="rounded-lg border border-dashed border-border p-4 text-center text-[13px] text-muted-foreground">
             {zh ? '请先在左侧选择一位接诊中患者，智能建议将自动绑定当前病例。' : 'Select an active patient to view clinical suggestions.'}
           </div>
         ) : (
@@ -1734,20 +1734,20 @@ export function ClinicalSuggestionsPane({
             {/* ① Live Patient Clinical Overview (Top · 4 Collapsible Cards) */}
             <section
               aria-label={zh ? '患者总体情况实时总览' : 'Live patient clinical overview'}
-              className="flex flex-col gap-2 rounded-xl border border-border/80 bg-muted/35 p-2"
+              className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/35 p-2.5"
               data-testid="clinical-overview-section"
             >
               <div className="flex items-center justify-between gap-2 px-1">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">
                     {zh ? '患者总体情况' : 'Patient Overview'}
                   </span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="truncate text-xs text-muted-foreground">
                     {liveOverview.liveMeta}
                   </span>
                 </div>
                 <Button
-                  className="h-5 shrink-0 px-1.5 text-[11px] text-info hover:text-info"
+                  className="h-6 shrink-0 px-2 text-xs text-info hover:text-info"
                   data-testid="overview-toggle-all"
                   onClick={toggleAllOverviewCards}
                   size="xs"
@@ -1765,7 +1765,7 @@ export function ClinicalSuggestionsPane({
               >
                 <Button
                   aria-expanded={overviewOpenMap.keyInfo}
-                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3.5 py-2.5 text-left font-semibold text-foreground hover:bg-muted/40"
                   data-testid="overview-toggle-keyInfo"
                   onClick={() => toggleOverviewCard('keyInfo')}
                   size="sm"
@@ -1773,22 +1773,22 @@ export function ClinicalSuggestionsPane({
                   variant="ghost"
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="shrink-0 text-[12.5px]">{zh ? '关键信息分析' : 'Key Clinical Info'}</span>
+                    <span className="shrink-0 text-sm">{zh ? '关键信息分析' : 'Key Clinical Info'}</span>
                     {!overviewOpenMap.keyInfo ? (
-                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                      <span className="truncate text-xs font-normal text-muted-foreground">
                         {liveOverview.keyInfo.collapsedHint}
                       </span>
                     ) : null}
                   </span>
                   {overviewOpenMap.keyInfo
-                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                    ? <ChevronUpIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                 </Button>
                 {overviewOpenMap.keyInfo ? (
-                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                  <div className="flex flex-col gap-2.5 border-t border-border/60 px-3.5 pt-2.5 pb-3 text-[13.5px] leading-relaxed text-foreground/90">
                     <p className="m-0">{liveOverview.keyInfo.summary}</p>
                     {liveOverview.keyInfo.missingInfo ? (
-                      <div className="rounded-md border border-dashed border-border bg-muted/40 px-2 py-1.5 text-[11.5px] text-muted-foreground">
+                      <div className="rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-2 text-[13px] leading-relaxed text-muted-foreground">
                         {liveOverview.keyInfo.missingInfo}
                       </div>
                     ) : null}
@@ -1803,7 +1803,7 @@ export function ClinicalSuggestionsPane({
               >
                 <Button
                   aria-expanded={overviewOpenMap.diagnosis}
-                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3.5 py-2.5 text-left font-semibold text-foreground hover:bg-muted/40"
                   data-testid="overview-toggle-diagnosis"
                   onClick={() => toggleOverviewCard('diagnosis')}
                   size="sm"
@@ -1811,41 +1811,41 @@ export function ClinicalSuggestionsPane({
                   variant="ghost"
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="shrink-0 text-[12.5px]">{zh ? '临床诊断与鉴别' : 'Diagnosis & Differential'}</span>
+                    <span className="shrink-0 text-sm">{zh ? '临床诊断与鉴别' : 'Diagnosis & Differential'}</span>
                     {!overviewOpenMap.diagnosis ? (
-                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                      <span className="truncate text-xs font-normal text-muted-foreground">
                         {liveOverview.diagnosis.collapsedHint}
                       </span>
                     ) : null}
                   </span>
                   {overviewOpenMap.diagnosis
-                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                    ? <ChevronUpIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                 </Button>
                 {overviewOpenMap.diagnosis ? (
-                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                  <div className="flex flex-col gap-2.5 border-t border-border/60 px-3.5 pt-2.5 pb-3 text-[13.5px] leading-relaxed text-foreground/90">
                     <p className="m-0 text-muted-foreground">{liveOverview.diagnosis.intro}</p>
                     {liveOverview.diagnosis.items.map((dx, index) => (
                       <div
-                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5"
                         key={`${dx.name}-${index}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-semibold text-foreground">
+                          <span className="text-[13.5px] font-semibold text-foreground">
                             {dx.name}
                             {dx.code ? (
-                              <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">
+                              <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">
                                 ({dx.code})
                               </span>
                             ) : null}
                           </span>
-                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(dx.tone)}>
+                          <Badge className="px-2 py-0.5 text-xs" variant={overviewToneBadgeVariant(dx.tone)}>
                             {dx.badge}
                           </Badge>
                         </div>
-                        <p className="m-0 text-[11.5px] text-foreground/85">{dx.rationale}</p>
+                        <p className="m-0 text-[13px] leading-relaxed text-foreground/85">{dx.rationale}</p>
                         {dx.missingEvidence ? (
-                          <p className="m-0 text-[11.5px] text-warning">
+                          <p className="m-0 text-[13px] leading-relaxed text-warning">
                             {dx.missingEvidence.startsWith('缺乏') || dx.missingEvidence.startsWith('待')
                               ? dx.missingEvidence
                               : `${zh ? '缺乏关键证据：' : 'Missing evidence: '}${dx.missingEvidence}`}
@@ -1864,7 +1864,7 @@ export function ClinicalSuggestionsPane({
               >
                 <Button
                   aria-expanded={overviewOpenMap.workup}
-                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3.5 py-2.5 text-left font-semibold text-foreground hover:bg-muted/40"
                   data-testid="overview-toggle-workup"
                   onClick={() => toggleOverviewCard('workup')}
                   size="sm"
@@ -1872,33 +1872,33 @@ export function ClinicalSuggestionsPane({
                   variant="ghost"
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="shrink-0 text-[12.5px]">{zh ? '检查建议' : 'Workup Recommendations'}</span>
+                    <span className="shrink-0 text-sm">{zh ? '检查建议' : 'Workup Recommendations'}</span>
                     {!overviewOpenMap.workup ? (
-                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                      <span className="truncate text-xs font-normal text-muted-foreground">
                         {liveOverview.workup.collapsedHint}
                       </span>
                     ) : null}
                   </span>
                   {overviewOpenMap.workup
-                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                    ? <ChevronUpIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                 </Button>
                 {overviewOpenMap.workup ? (
-                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                  <div className="flex flex-col gap-2.5 border-t border-border/60 px-3.5 pt-2.5 pb-3 text-[13.5px] leading-relaxed text-foreground/90">
                     <div className="font-semibold text-foreground">{liveOverview.workup.goal}</div>
-                    <p className="m-0 text-muted-foreground">{liveOverview.workup.strategy}</p>
+                    <p className="m-0 text-[13px] text-muted-foreground">{liveOverview.workup.strategy}</p>
                     {liveOverview.workup.items.map((item, index) => (
                       <div
-                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5"
                         key={`${item.name}-${index}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-semibold text-foreground">{item.name}</span>
-                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(item.tone)}>
+                          <span className="text-[13.5px] font-semibold text-foreground">{item.name}</span>
+                          <Badge className="px-2 py-0.5 text-xs" variant={overviewToneBadgeVariant(item.tone)}>
                             {item.status}
                           </Badge>
                         </div>
-                        <p className="m-0 text-[11.5px] text-foreground/85">{item.description}</p>
+                        <p className="m-0 text-[13px] leading-relaxed text-foreground/85">{item.description}</p>
                       </div>
                     ))}
                   </div>
@@ -1912,7 +1912,7 @@ export function ClinicalSuggestionsPane({
               >
                 <Button
                   aria-expanded={overviewOpenMap.treatment}
-                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3.5 py-2.5 text-left font-semibold text-foreground hover:bg-muted/40"
                   data-testid="overview-toggle-treatment"
                   onClick={() => toggleOverviewCard('treatment')}
                   size="sm"
@@ -1920,33 +1920,33 @@ export function ClinicalSuggestionsPane({
                   variant="ghost"
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="shrink-0 text-[12.5px]">{zh ? '治疗与处方建议' : 'Treatment & Prescription'}</span>
+                    <span className="shrink-0 text-sm">{zh ? '治疗与处方建议' : 'Treatment & Prescription'}</span>
                     {!overviewOpenMap.treatment ? (
-                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                      <span className="truncate text-xs font-normal text-muted-foreground">
                         {liveOverview.treatment.collapsedHint}
                       </span>
                     ) : null}
                   </span>
                   {overviewOpenMap.treatment
-                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                    ? <ChevronUpIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                 </Button>
                 {overviewOpenMap.treatment ? (
-                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                  <div className="flex flex-col gap-2.5 border-t border-border/60 px-3.5 pt-2.5 pb-3 text-[13.5px] leading-relaxed text-foreground/90">
                     <div className="font-semibold text-foreground">{liveOverview.treatment.goal}</div>
-                    <p className="m-0 text-muted-foreground">{liveOverview.treatment.strategy}</p>
+                    <p className="m-0 text-[13px] text-muted-foreground">{liveOverview.treatment.strategy}</p>
                     {liveOverview.treatment.items.map((item, index) => (
                       <div
-                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5"
                         key={`${item.name}-${index}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-semibold text-foreground">{item.name}</span>
-                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(item.tone)}>
+                          <span className="text-[13.5px] font-semibold text-foreground">{item.name}</span>
+                          <Badge className="px-2 py-0.5 text-xs" variant={overviewToneBadgeVariant(item.tone)}>
                             {item.status}
                           </Badge>
                         </div>
-                        <p className="m-0 text-[11.5px] text-foreground/85">{item.description}</p>
+                        <p className="m-0 text-[13px] leading-relaxed text-foreground/85">{item.description}</p>
                       </div>
                     ))}
                   </div>
@@ -1957,15 +1957,15 @@ export function ClinicalSuggestionsPane({
             {/* ② Bottom Drafts & Records Section (Default Collapsed · EMR Pinned Last · Filter Chips Moved Here) */}
             <section
               aria-label={zh ? '已写入草稿与记录明细' : 'Written drafts and suggestion details'}
-              className="flex flex-col gap-2 pt-0.5"
+              className="flex flex-col gap-2.5 pt-1"
               data-testid="clinical-drafts-section"
             >
-              <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[13px] font-semibold text-muted-foreground">
                 <span>
                   {zh ? '已写入草稿 / 记录明细' : 'Written Drafts & Suggestions'}
                   {allActiveRowsCount > 0 ? `（${allActiveRowsCount}）` : ''}
                 </span>
-                <span className="text-[10.5px] font-normal">
+                <span className="text-xs font-normal">
                   {zh ? '默认折叠 · 病历置底' : 'Collapsed · EMR last'}
                 </span>
               </div>
@@ -1973,7 +1973,7 @@ export function ClinicalSuggestionsPane({
               {/* Domain Filter Chips moved down here */}
               <div
                 aria-label={zh ? '按临床域筛选智能建议' : 'Filter suggestions by clinical domain'}
-                className="flex flex-wrap gap-1"
+                className="flex flex-wrap gap-1.5"
                 role="group"
               >
                 {filterChips.map((chip) => {
@@ -1989,7 +1989,7 @@ export function ClinicalSuggestionsPane({
                     <Button
                       aria-pressed={active}
                       className={cn(
-                        'h-6 gap-1 rounded-full px-2.5 text-[11.5px]',
+                        'h-7 gap-1 rounded-full px-3 text-[13px]',
                         active
                           ? 'border-info/50 bg-info/10 text-info hover:bg-info/15 hover:text-info'
                           : 'text-muted-foreground',
@@ -2015,7 +2015,7 @@ export function ClinicalSuggestionsPane({
 
               {/* Accordion groups in order: diagnosis -> investigation -> prescription -> record (bottom) */}
               {activeRows.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-2.5 text-center text-[11.5px] text-muted-foreground">
+                <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-3 text-center text-[13px] text-muted-foreground">
                   {filter === 'all'
                     ? (zh ? '当前暂无写入草稿或待审建议条目，可点击底部操作台生成或推进。' : 'No staged drafts or pending suggestions yet.')
                     : (zh ? `当前「${domainLabel(filter, true)}」分类暂无待核对草稿条目。` : `No active items in ${domainLabel(filter, false)}.`)}
@@ -2044,16 +2044,16 @@ export function ClinicalSuggestionsPane({
                     : (hasAlert || filter === domain)
 
                   const groupBadge = blockerCount > 0
-                    ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="destructive">{zh ? `安全拦截 ${blockerCount}` : `Blocked ${blockerCount}`}</Badge>
+                    ? <Badge className="px-2 py-0.5 text-xs" variant="destructive">{zh ? `安全拦截 ${blockerCount}` : `Blocked ${blockerCount}`}</Badge>
                     : conflictCount > 0
-                      ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="warning">{zh ? `手改冲突 ${conflictCount}` : `Conflict ${conflictCount}`}</Badge>
+                      ? <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? `手改冲突 ${conflictCount}` : `Conflict ${conflictCount}`}</Badge>
                       : unhydratedCount > 0
-                        ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="warning">{zh ? `需核对 ${unhydratedCount}` : `Review ${unhydratedCount}`}</Badge>
+                        ? <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? `需核对 ${unhydratedCount}` : `Review ${unhydratedCount}`}</Badge>
                         : draftCount > 0
-                          ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="success">{zh ? `草稿中 ${draftCount}` : `Draft ${draftCount}`}</Badge>
+                          ? <Badge className="px-2 py-0.5 text-xs" variant="success">{zh ? `草稿中 ${draftCount}` : `Draft ${draftCount}`}</Badge>
                           : pendingInGroup > 0
-                            ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="info">{zh ? `待采纳 ${pendingInGroup}` : `Pending ${pendingInGroup}`}</Badge>
-                            : <Badge className="px-1.5 py-0 text-[10.5px]" variant="secondary">{zh ? `已撤销 ${revertedCount}` : `Reverted ${revertedCount}`}</Badge>
+                            ? <Badge className="px-2 py-0.5 text-xs" variant="info">{zh ? `待采纳 ${pendingInGroup}` : `Pending ${pendingInGroup}`}</Badge>
+                            : <Badge className="px-2 py-0.5 text-xs" variant="secondary">{zh ? `已撤销 ${revertedCount}` : `Reverted ${revertedCount}`}</Badge>
 
                   return (
                     <section
@@ -2071,7 +2071,7 @@ export function ClinicalSuggestionsPane({
                     >
                       <Button
                         aria-expanded={isOpen}
-                        className="h-auto w-full justify-between gap-2 rounded-none px-2.5 py-2 text-left text-xs font-semibold text-foreground hover:bg-muted/40"
+                        className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2.5 text-left text-[13.5px] font-semibold text-foreground hover:bg-muted/40"
                         data-testid={`draft-group-toggle-${domain}`}
                         onClick={() => setGroupOpen(domain, !isOpen)}
                         size="sm"
@@ -2080,14 +2080,14 @@ export function ClinicalSuggestionsPane({
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           {isOpen
-                            ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                            : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                            ? <ChevronUpIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                            : <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                           <span className="truncate">{domainLabel(domain, zh)}（{group.length}）</span>
                         </span>
                         <span className="shrink-0">{groupBadge}</span>
                       </Button>
                       {isOpen ? (
-                        <div className="flex flex-col gap-2 border-t border-border/70 bg-muted/20 p-2">
+                        <div className="flex flex-col gap-2.5 border-t border-border/70 bg-muted/20 p-2.5">
                           {group.map(renderCard)}
                         </div>
                       ) : null}
@@ -2101,7 +2101,7 @@ export function ClinicalSuggestionsPane({
                 <div className="border-t border-border pt-2">
                   <Button
                     aria-expanded={showSettled}
-                    className="h-7 w-full justify-between px-2 text-xs text-muted-foreground"
+                    className="h-8 w-full justify-between px-2.5 text-[13px] text-muted-foreground"
                     data-testid="suggestions-settled-toggle"
                     onClick={() => setShowSettled(prev => !prev)}
                     size="xs"
@@ -2109,7 +2109,7 @@ export function ClinicalSuggestionsPane({
                     variant="ghost"
                   >
                     <span>{zh ? `已生效 / 已忽略（${settledRows.length}）` : `Committed / Dismissed (${settledRows.length})`}</span>
-                    {showSettled ? <ChevronUpIcon aria-hidden="true" className="size-3.5" /> : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
+                    {showSettled ? <ChevronUpIcon aria-hidden="true" className="size-4" /> : <ChevronDownIcon aria-hidden="true" className="size-4" />}
                   </Button>
                   {showSettled ? (
                     <div className="mt-2 flex flex-col gap-2">
@@ -2134,31 +2134,31 @@ export function ClinicalSuggestionsPane({
             <div className="flex items-center gap-1.5">
               {primaryDockAction !== undefined ? (
                 <Button
-                  className="h-7 min-w-0 flex-1 justify-center gap-1.5 border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info"
+                  className="h-8 min-w-0 flex-1 justify-center gap-1.5 border-info/40 bg-info/10 px-3 text-[13px] font-medium text-info hover:bg-info/15 hover:text-info"
                   data-testid={`ambient-action-${primaryDockAction.id}`}
                   disabled={isRunning && primaryDockAction.kind !== 'inspect-record'}
                   onClick={() => onAmbientAction(primaryDockAction)}
-                  size="xs"
+                  size="sm"
                   type="button"
                   variant="outline"
                 >
                   <span className="truncate">{primaryDockAction.label}</span>
                   {primaryDockAction.kind === 'inspect-record' ? (
-                    <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
                   ) : null}
                 </Button>
               ) : (
                 <Button
-                  className="cm-agent-action-btn h-7 min-w-0 flex-1 justify-center gap-1.5 text-xs"
+                  className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-1.5 text-[13px]"
                   data-testid="suggestions-generate-cta"
                   data-working={isRunning ? 'true' : 'false'}
                   disabled={isRunning}
                   onClick={onAskAssistantForSuggestions}
-                  size="xs"
+                  size="sm"
                   type="button"
                   variant="outline"
                 >
-                  <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
+                  <SparklesIcon aria-hidden="true" className="size-4 text-info" />
                   <span className="truncate">
                     {isRunning
                       ? (zh ? '临床助手分析中…' : 'Analyzing…')
@@ -2168,7 +2168,7 @@ export function ClinicalSuggestionsPane({
               )}
               <Button
                 aria-expanded={false}
-                className="h-7 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground"
+                className="h-8 shrink-0 gap-1 px-2.5 text-xs text-muted-foreground"
                 data-testid="suggestions-dock-toggle"
                 onClick={() => setDockCollapsed(false)}
                 size="xs"
@@ -2176,14 +2176,14 @@ export function ClinicalSuggestionsPane({
                 variant="ghost"
               >
                 <span>{zh ? '展开操作台' : 'Expand'}</span>
-                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                <ChevronUpIcon aria-hidden="true" className="size-4" />
               </Button>
             </div>
           ) : (
             <>
               <div className="flex items-center gap-1.5">
                 <Button
-                  className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-2 text-xs"
+                  className="cm-agent-action-btn h-9 min-w-0 flex-1 justify-center gap-2 text-[13px] font-medium"
                   data-testid="suggestions-generate-cta"
                   data-working={isRunning ? 'true' : 'false'}
                   disabled={isRunning}
@@ -2203,14 +2203,14 @@ export function ClinicalSuggestionsPane({
                     </>
                   ) : (
                     <>
-                      <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                      <SparklesIcon aria-hidden="true" className="size-4 shrink-0 text-info" />
                       <span className="truncate">{zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions'}</span>
                     </>
                   )}
                 </Button>
                 <Button
                   aria-expanded={true}
-                  className="h-8 shrink-0 gap-0.5 px-2 text-[11px] text-muted-foreground"
+                  className="h-9 shrink-0 gap-0.5 px-2.5 text-xs text-muted-foreground"
                   data-testid="suggestions-dock-toggle"
                   onClick={() => setDockCollapsed(true)}
                   size="xs"
@@ -2219,7 +2219,7 @@ export function ClinicalSuggestionsPane({
                   variant="ghost"
                 >
                   <span>{zh ? '收起' : 'Hide'}</span>
-                  <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                  <ChevronDownIcon aria-hidden="true" className="size-4" />
                 </Button>
               </div>
               {combinedNextActions.length > 0 ? (
