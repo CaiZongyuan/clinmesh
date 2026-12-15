@@ -165,3 +165,25 @@ it('shows the Preview green-channel admission handoff and refreshes session & in
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inpatient'] })
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionQueryKey })
 })
+
+it('opens the admission referral dialog when openRequestNonce increments from right-rail workspace jumps', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    wards: [{ id: 'ward-cardio', name: '心内一病区', organizationId: 'org-inpatient' }],
+    beds: [],
+  })))
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <InpatientReferral {...context} encounterId="synthetic-encounter" encounterVersion="3" locale="zh-CN" openRequestNonce={0} session={session} />
+    </QueryClientProvider>,
+  )
+  expect(screen.queryByRole('dialog', { name: '开具住院证' })).toBeNull()
+
+  view.rerender(
+    <QueryClientProvider client={queryClient}>
+      <InpatientReferral {...context} encounterId="synthetic-encounter" encounterVersion="3" locale="zh-CN" openRequestNonce={1} session={session} />
+    </QueryClientProvider>,
+  )
+  const dialog = within(await screen.findByRole('dialog', { name: '开具住院证' }))
+  expect(await dialog.findByText('心内一病区')).toBeTruthy()
+})

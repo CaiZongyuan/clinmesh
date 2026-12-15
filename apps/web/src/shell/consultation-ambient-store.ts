@@ -99,7 +99,14 @@ export interface LocateTurnRequest {
 
 export interface LocateTargetRequest {
   readonly caseId: string
-  readonly target: 'record' | 'diagnosis' | 'laboratory' | 'prescription' | 'guidelines'
+  readonly target:
+    | 'record'
+    | 'diagnosis'
+    | 'laboratory'
+    | 'prescription'
+    | 'inpatient-referral'
+    | 'complete-encounter'
+    | 'guidelines'
   readonly field?: AmbientClinicalDocumentFieldKey | undefined
   readonly nonce: number
 }

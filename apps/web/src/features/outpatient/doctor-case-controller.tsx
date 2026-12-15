@@ -265,6 +265,26 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     practitionerName: activeRole?.practitionerName,
   }
   const completionSignature = stableViewKey(completion.data ?? {})
+  const [openReferralNonce, setOpenReferralNonce] = useState(0)
+  const locateTargetRequest = useConsultationAmbientStore(state => state.locateTargetRequest)
+  useEffect(() => {
+    if (locateTargetRequest === null || activeCaseId === undefined || locateTargetRequest.caseId !== activeCaseId) return
+    if (locateTargetRequest.target === 'inpatient-referral') {
+      useConsultationAmbientStore.getState().clearLocateTargetRequest(locateTargetRequest.nonce)
+      setOpenReferralNonce(current => current + 1)
+      return
+    }
+    if (locateTargetRequest.target === 'complete-encounter') {
+      useConsultationAmbientStore.getState().clearLocateTargetRequest(locateTargetRequest.nonce)
+      if (completion.data !== undefined) {
+        setCompletionReview({ caseId: activeCaseId, signature: completionSignature })
+      } else {
+        const trigger = document.querySelector<HTMLButtonElement>('[data-completion-trigger]')
+        trigger?.focus()
+        trigger?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      }
+    }
+  }, [activeCaseId, completion.data, completionSignature, locateTargetRequest, setCompletionReview])
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
@@ -485,7 +505,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
-              patientActions={<InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
+              patientActions={<InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} openRequestNonce={openReferralNonce} session={session}
                 patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}

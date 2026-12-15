@@ -47,7 +47,7 @@ export type StoredAmbientSuggestedAction =
       id: string
       kind: 'inspect-record'
       label: string
-      target: 'record' | 'diagnosis' | 'laboratory' | 'prescription' | 'guidelines'
+      target: Extract<AmbientSuggestedAction, { kind: 'inspect-record' }>['target']
       field: AmbientClinicalDocumentFieldKey | null
     }
 

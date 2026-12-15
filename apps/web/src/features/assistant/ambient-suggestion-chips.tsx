@@ -5,6 +5,7 @@ import type {
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import {
+  ArrowRightIcon,
   BookOpenIcon,
   FileTextIcon,
   MessagesSquareIcon,
@@ -103,23 +104,37 @@ export function AmbientSuggestionChips({
               </Button>
             )
           }
+          if (action.target === 'guidelines') {
+            return (
+              <Button
+                className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-normal text-muted-foreground hover:text-foreground"
+                data-ambient-action-kind="inspect-record"
+                data-testid={`ambient-action-${action.id}`}
+                key={action.id}
+                onClick={() => onSelect(action)}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">{action.label}</span>
+              </Button>
+            )
+          }
           return (
             <Button
-              className="h-auto max-w-full justify-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-normal text-muted-foreground hover:text-foreground"
+              className="h-auto max-w-full justify-start gap-1.5 rounded-lg border-info/40 bg-info/10 px-2.5 py-1.5 text-left text-xs font-medium text-info hover:bg-info/15 hover:text-info"
               data-ambient-action-kind="inspect-record"
               data-testid={`ambient-action-${action.id}`}
               key={action.id}
               onClick={() => onSelect(action)}
               size="xs"
               type="button"
-              variant="ghost"
+              variant="outline"
             >
-              {action.target === 'guidelines' ? (
-                <BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              ) : (
-                <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              )}
+              <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" />
               <span className="truncate">{action.label}</span>
+              <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
             </Button>
           )
         })}

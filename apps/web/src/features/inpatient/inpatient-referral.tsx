@@ -5,7 +5,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, Di
 import { Field, FieldGroup, FieldLabel, FieldSet } from '@clinmesh/ui/components/field'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiGet, sessionQueryKey } from '../../shell/api-client.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -16,14 +16,21 @@ import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx
 import { OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { patientAge } from '../../shell/workspace-format.ts'
 
-export function InpatientReferral({ diagnosisConfirmation, encounterId, encounterVersion, locale, patient, registrationNumber, session }: {
+export function InpatientReferral({ diagnosisConfirmation, encounterId, encounterVersion, locale, openRequestNonce = 0, patient, registrationNumber, session }: {
   diagnosisConfirmation?: DiagnosisConfirmation | undefined
-  encounterId: string; encounterVersion: string; locale: WorkspaceLocale; session: SessionContext
+  encounterId: string; encounterVersion: string; locale: WorkspaceLocale; openRequestNonce?: number | undefined; session: SessionContext
   patient: DoctorCaseDetail['patient']; registrationNumber: DoctorCaseDetail['registrationNumber']
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
+  const lastOpenNonceRef = useRef(openRequestNonce)
+  useEffect(() => {
+    if (openRequestNonce !== lastOpenNonceRef.current) {
+      lastOpenNonceRef.current = openRequestNonce
+      if (openRequestNonce > 0) setOpen(true)
+    }
+  }, [openRequestNonce])
   const [wardId, setWardId] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const catalog = useQuery({ queryKey: ['inpatient', 'referral-catalog', encounterId], enabled: open,

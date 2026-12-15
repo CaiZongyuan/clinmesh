@@ -3979,7 +3979,7 @@ export function createProductionHisToolsBundle(
                 requiresConfirmationHint: { type: 'boolean', description: '仅用于 kind="assistant-action"：是否提示后续需医生确认' },
                 target: {
                   type: 'string',
-                  enum: ['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines'],
+                  enum: ['record', 'diagnosis', 'laboratory', 'prescription', 'inpatient-referral', 'complete-encounter', 'guidelines'],
                   description: '仅用于 kind="inspect-record"：定位的临床面板',
                 },
                 field: { type: 'string', description: '仅用于 kind="inspect-record" 且 target="record"：可选 12 项病历字段键名' },

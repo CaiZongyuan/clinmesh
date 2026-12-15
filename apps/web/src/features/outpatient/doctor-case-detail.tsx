@@ -272,11 +272,17 @@ export function CaseDetail({
   const locateTargetRequest = useConsultationAmbientStore(state => state.locateTargetRequest)
   useEffect(() => {
     if (locateTargetRequest === null || locateTargetRequest.caseId !== detail.caseId) return
+    if (locateTargetRequest.target === 'inpatient-referral' || locateTargetRequest.target === 'complete-encounter') {
+      return
+    }
     useConsultationAmbientStore.getState().clearLocateTargetRequest(locateTargetRequest.nonce)
     const targetSection: DoctorCaseSection = locateTargetRequest.target === 'guidelines'
       ? 'record'
       : locateTargetRequest.target
     setActiveSection(targetSection)
+    if (targetSection === 'record' && !clinicalReadOnly && (detail.clinicalDocument?.signed.length ?? 0) > 0) {
+      setOpenRecordRevisionNonce(current => current + 1)
+    }
     const targetField = locateTargetRequest.field
     if (targetField !== undefined) {
       scheduleTransientDomHighlight({
@@ -288,7 +294,7 @@ export function CaseDetail({
         ),
       })
     }
-  }, [detail.caseId, locateTargetRequest, setActiveSection])
+  }, [clinicalReadOnly, detail.caseId, detail.clinicalDocument?.signed.length, locateTargetRequest, setActiveSection])
   useEffect(() => () => {
     if (flashFieldTimerRef.current !== null) {
       window.clearTimeout(flashFieldTimerRef.current)

@@ -391,8 +391,8 @@ export function buildPostReportSuggestions(
       proposedValue: combined,
       mode: 'append',
       rationale: zh
-        ? `已回报 ${summaries.length} 份检验/检查报告。采纳后先回填「辅助检查」至第二版修订草稿，随后点击「完善评估/处置并签署」即可结合报告同步更新评估、处置与随访并签署第二版病历。`
-        : `${summaries.length} investigation report(s) returned. Accept to stage Auxiliary Exam, then update assessment/disposition/follow-up to sign the 2nd EMR revision.`,
+        ? `已回报 ${summaries.length} 份检验/检查报告，结果已自动回填至「辅助检查」修订草稿。请在中间病历页结合最新结果补充评估、处置与随访后提交修订签名。`
+        : `${summaries.length} investigation report(s) returned and staged in Auxiliary Exam revision draft. Review assessment/disposition/follow-up and sign in the EMR workspace.`,
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -442,9 +442,9 @@ export function buildDiagnosisLifecycleSuggestions(
       ...(recordedPrimary.referenceConcept !== undefined ? { referenceConcept: recordedPrimary.referenceConcept } : {}),
       rationale: zh
         ? (returnedReportCount > 0
-            ? `已回报 ${returnedReportCount} 份检查报告，当前主诊断「${recordedPrimary.display}」仍为初步状态。点击「采纳」可将其更新为「确诊」写入诊断草稿，随后点击「去诊断页确认」即可解除处方门禁（如需更换更精确 ICD-10 诊断编码，可点下方「结合结果更新并确证主诊断」）。`
-            : `当前主诊断「${recordedPrimary.display}」尚未设为「确诊」，系统已阻断正式开具处方。点击「采纳」可将主诊断更新为「确诊」并前往诊断页确认。`)
-        : `Primary diagnosis "${recordedPrimary.display}" is not yet confirmed. Accept to stage as Confirmed and unlock prescribing.`,
+            ? `已回报 ${returnedReportCount} 份检查报告，已自动将主诊断「${recordedPrimary.display}」以「确诊」状态录入诊断草稿，请前往中间诊断页核对并点击确认（如需更换更精确 ICD-10 诊断编码，可先让 AI 结合结果重新推荐诊断草稿）。`
+            : `当前主诊断「${recordedPrimary.display}」尚未设为「确诊」，已自动以「确诊」状态录入诊断草稿，请前往中间诊断页核对确认以解除处方门禁。`)
+        : `Primary diagnosis "${recordedPrimary.display}" is staged as Confirmed in the diagnosis draft. Inspect and confirm in the Diagnosis workspace.`,
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -530,11 +530,16 @@ export function buildOutpatientStageNextActions(
   if (stage === 'sign-first-emr') {
     return [
       {
-        id: 'stage-sign-first-emr',
+        id: 'stage-draft-first-emr',
         kind: 'assistant-action',
-        label: zh ? '整理并签署首版病历' : 'Polish & sign first EMR',
-        prompt: '请结合当前问诊对话，核对并补全首版门诊病历草稿的主诉（chiefComplaint）、现病史（historyOfPresentIllness）、初步评估（assessment）及已获知的既往/过敏史（保护医生手改字段、严禁编造体格检查 physicalExamination；检查结果未回或最终方案未定时，处置 disposition 与随访 followUp 可先留空，留待后续终版病历补齐），调用 macro_clinical_document_patch_draft 保存后，在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
-        requiresConfirmationHint: true,
+        label: zh ? 'AI 整理首版病历草稿' : 'AI polish 1st EMR draft',
+        prompt: '请结合当前问诊对话，核对并补全首版门诊病历草稿的主诉（chiefComplaint）、现病史（historyOfPresentIllness）、初步评估（assessment）及已获知的既往/过敏史（保护医生手改字段、严禁编造体格检查 physicalExamination；检查结果未回或最终方案未定时，处置 disposition 与随访 followUp 可先留空，留待后续终版病历补齐），仅调用 macro_clinical_document_patch_draft 保存草稿后简明汇报整理要点；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并签署。',
+      },
+      {
+        id: 'stage-jump-sign-first-emr',
+        kind: 'inspect-record',
+        label: zh ? '去病历页核对签署' : 'Sign in EMR',
+        target: 'record',
       },
     ]
   }
@@ -542,19 +547,24 @@ export function buildOutpatientStageNextActions(
   if (stage === 'preliminary-diagnosis') {
     const hasStagedDxDraft = (caseDetail.diagnosis?.draft?.entries.length ?? 0) > 0
       || (centerDraft?.diagnosisEntries?.length ?? 0) > 0
-    return [
-      {
+    const actions: AmbientSuggestedAction[] = []
+    if (!hasStagedDxDraft) {
+      actions.push({
         id: 'stage-preliminary-diagnosis',
         kind: 'assistant-action',
-        label: hasStagedDxDraft
-          ? (zh ? '确认初步诊断' : 'Confirm preliminary diagnosis')
-          : (zh ? '录入初步诊断' : 'Record preliminary diagnosis'),
-        prompt: hasStagedDxDraft
-          ? '初步诊断草稿已保存就绪。请核对当前诊断草稿含唯一未排除主诊断后，直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我审批生效（无需重复搜索目录）。'
-          : '首版病历已签署。请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 encounter_diagnosis_draft_set 保存初步主诊断草稿（role: "primary", verificationStatus: "provisional"），并在同一轮立即调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起确认卡片供我一键确认录入（切勿只停留在推送卡片而不发起确认）。',
-        requiresConfirmationHint: true,
-      },
-    ]
+        label: zh ? 'AI 推荐并录入初步诊断' : 'AI draft preliminary Dx',
+        prompt: '首版病历已签署。请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 encounter_diagnosis_draft_set 保存初步主诊断草稿（role: "primary", verificationStatus: "provisional"）并通过 propose_clinical_suggestions 推送结构化诊断建议；严禁调用 batch_confirm_clinical_orders 或 encounter_diagnosis_confirm，由医生前往诊断页自行核对确认。',
+      })
+    }
+    actions.push({
+      id: 'stage-jump-preliminary-diagnosis',
+      kind: 'inspect-record',
+      label: hasStagedDxDraft
+        ? (zh ? '去诊断页核对确认' : 'Confirm in Diagnosis')
+        : (zh ? '去诊断页录入确认' : 'Record & confirm in Dx'),
+      target: 'diagnosis',
+    })
+    return actions
   }
 
   if (stage === 'order-investigations') {
@@ -562,9 +572,14 @@ export function buildOutpatientStageNextActions(
       {
         id: 'stage-order-investigations',
         kind: 'assistant-action',
-        label: zh ? '开具检验检查' : 'Order investigations',
-        prompt: '首版病历已签署且初步诊断已录入。请结合当前初步诊断与专病路径，先调用 macro_search_clinical_catalog 检索本院可开立的检验、功能检查（如心电图/心脏超声）及影像目录，通过 propose_clinical_suggestions 推送本次所需的检验检查建议卡片（附真实目录 ID 与价格），供我采纳并开具。',
-        requiresConfirmationHint: true,
+        label: zh ? 'AI 推荐检验检查清单' : 'AI suggest investigations',
+        prompt: '首版病历已签署且初步诊断已录入。请结合当前初步诊断与专病路径，先调用 macro_search_clinical_catalog 检索本院可开立的检验、功能检查（如心电图/心脏超声）及影像目录，仅通过 propose_clinical_suggestions 推送本次所需的检验检查建议（附真实目录 ID 与价格，系统将自动填入待开清单）；严禁调用 batch_confirm_clinical_orders 或任何正式开立工具，由医生前往检验检查页自行勾选开具。',
+      },
+      {
+        id: 'stage-jump-order-investigations',
+        kind: 'inspect-record',
+        label: zh ? '去检验检查页开具' : 'Order in Investigations',
+        target: 'laboratory',
       },
     ]
   }
@@ -582,33 +597,39 @@ export function buildOutpatientStageNextActions(
     )
     const actions: AmbientSuggestedAction[] = []
     if (!hasSecondSignedEmr) {
+      if (!hasCompletePostReportRevision) {
+        actions.push({
+          id: 'post-report-revise-emr',
+          kind: 'assistant-action',
+          label: hasAnyDraftDiff
+            ? (zh ? 'AI 完善评估/处置草稿' : 'AI update assessment & plan')
+            : (zh ? 'AI 结合报告起草第二版病历' : 'AI draft 2nd EMR revision'),
+          prompt: hasAnyDraftDiff
+            ? '检查/检验结果已回填至草稿，但评估、处置或随访尚未结合最新报告更新。请保留已回填的辅助检查内容，仅调用 macro_clinical_document_patch_draft 结合最新检查报告与诊断同步更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可仅停留在辅助检查）；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。'
+            : '检查/检验结果已回报，请综合最新报告结论，仅调用 macro_clinical_document_patch_draft 同步更新「辅助检查（auxiliaryExamination）、评估（assessment）、处置（disposition）与随访（followUp）」形成第二版病历修订草稿；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。',
+        })
+      }
       actions.push({
-        id: 'post-report-revise-emr',
-        kind: 'assistant-action',
-        label: hasCompletePostReportRevision
-          ? (zh ? '签署第二版病历修订' : 'Sign 2nd EMR revision')
-          : hasAnyDraftDiff
-            ? (zh ? '完善评估/处置并签署第二版病历' : 'Update assessment/plan & sign 2nd EMR')
-            : (zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR'),
-        prompt: hasCompletePostReportRevision
-          ? '第二版病历修订草稿（含更新后的辅助检查、评估、处置与随访）已保存就绪。请核对无误后，直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历修订签署确认卡片供我一键签署。'
-          : hasAnyDraftDiff
-            ? '检查/检验结果已回填至草稿，但评估、处置或随访尚未结合最新报告更新。请保留已回填的辅助检查内容，调用 macro_clinical_document_patch_draft 结合最新检查报告与诊断同步更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可仅停留在辅助检查），并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署。'
-            : '检查/检验结果已回报，请综合最新报告结论，调用 macro_clinical_document_patch_draft 同步更新「辅助检查（auxiliaryExamination）、评估（assessment）、处置（disposition）与随访（followUp）」形成第二版病历修订草稿，并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署（切勿只停留在起草而不发起签署确认）。',
-        requiresConfirmationHint: true,
+        id: 'stage-jump-revise-emr',
+        kind: 'inspect-record',
+        label: zh ? '去病历页签署修订' : 'Sign revision in EMR',
+        target: 'record',
       })
     }
     if (!hasConfirmedPrimary) {
+      if (!hasStagedConfirmedPrimaryDx) {
+        actions.push({
+          id: 'post-report-update-diagnosis',
+          kind: 'assistant-action',
+          label: zh ? 'AI 结合结果推荐确诊诊断' : 'AI suggest confirmed Dx',
+          prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，调用 encounter_diagnosis_draft_set 保存更新后的确诊诊断草稿（role: "primary", verificationStatus: "confirmed"）并通过 propose_clinical_suggestions 推送结构化诊断建议；严禁调用 batch_confirm_clinical_orders 或 encounter_diagnosis_confirm，由医生前往诊断页自行核对确认。',
+        })
+      }
       actions.push({
-        id: 'post-report-update-diagnosis',
-        kind: 'assistant-action',
-        label: hasStagedConfirmedPrimaryDx
-          ? (zh ? '确认修订诊断（主诊断确诊）' : 'Confirm revised primary diagnosis')
-          : (zh ? '结合结果更新并确证主诊断' : 'Update & confirm primary diagnosis'),
-        prompt: hasStagedConfirmedPrimaryDx
-          ? '修订后的确诊主诊断草稿已保存就绪。请核对诊断草稿无误后，直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认修订诊断卡片供我审批生效（无需重复搜索目录或要求我手动点确认）。'
-          : '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，调用 encounter_diagnosis_draft_set 保存更新后的确诊诊断草稿（role: "primary", verificationStatus: "confirmed"），并在同一轮立即调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认修订诊断卡片供我直接审批生效（切勿仅推送建议卡片而跳过确认）。',
-        requiresConfirmationHint: true,
+        id: 'stage-jump-confirm-diagnosis',
+        kind: 'inspect-record',
+        label: zh ? '去诊断页确证主诊断' : 'Confirm primary Dx',
+        target: 'diagnosis',
       })
     }
     return actions
@@ -619,26 +640,27 @@ export function buildOutpatientStageNextActions(
   if (stage === 'treatment-or-referral') {
     const hasStagedRxDraft = (caseDetail.medicationConclusion?.draft?.items.length ?? 0) > 0
       || (centerDraft?.prescriptionItems?.length ?? 0) > 0
-    const actions: AmbientSuggestedAction[] = [
-      {
+    const actions: AmbientSuggestedAction[] = []
+    if (!hasStagedRxDraft) {
+      actions.push({
         id: 'post-report-prescribe',
         kind: 'assistant-action',
-        label: hasStagedRxDraft
-          ? (zh ? '签发门诊处方' : 'Issue prescription')
-          : (zh ? '开具处方' : 'Propose prescription'),
-        prompt: hasStagedRxDraft
-          ? '门诊处方草稿已保存就绪，当前病历与主诊断已完成。请直接核对用药安全后调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起处方签发确认卡片供我一键签发（切勿修改病历或要求更新病历）。'
-          : '当前病历与主诊断均已完成，无需再次修改或更新病历。请先核对过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议并保存处方草稿（encounter_prescription_draft_set）后，在同一轮调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起一键签发确认卡片（若临床无需用药请说明原因并发起确认无需用药；切勿修改或要求更新病历）。',
-        requiresConfirmationHint: true,
-      },
-    ]
+        label: zh ? 'AI 推荐本院处方草稿' : 'AI draft prescription',
+        prompt: '当前病历与主诊断均已完成，无需再次修改或更新病历。请先调用 macro_safety_completion_audit 核对过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议并保存处方草稿（encounter_prescription_draft_set）；严禁调用 batch_confirm_clinical_orders、encounter_prescription_issue 或修改病历，由医生前往处方页自行核对并签发处方。',
+      })
+    }
+    actions.push({
+      id: 'stage-jump-prescribe',
+      kind: 'inspect-record',
+      label: zh ? '去处方页签发' : 'Issue in Prescription',
+      target: 'prescription',
+    })
     if (severe) {
       actions.push({
-        id: 'stage-inpatient-referral',
-        kind: 'assistant-action',
-        label: zh ? '病情危重 · 评估收治住院' : 'Evaluate admission / referral',
-        prompt: '当前患者病情危重或存在高危收治指征。请综合当前确诊诊断、检查结果与风险分级评估是否需收治住院/转院，先查询本院可用住院病区目录，再通过 batch_confirm_clinical_orders({ inpatientReferral: { wardId, wardName, reason } }) 发起开具住院证确认卡片供我审阅决策。',
-        requiresConfirmationHint: true,
+        id: 'stage-jump-inpatient-referral',
+        kind: 'inspect-record',
+        label: zh ? '去开具住院证 / 转院' : 'Open admission referral',
+        target: 'inpatient-referral',
       })
     }
     return actions
@@ -656,25 +678,28 @@ export function buildOutpatientStageNextActions(
     actions.push({
       id: 'stage-complete-emr-plan',
       kind: 'assistant-action',
-      label: zh ? '补齐病历处置与随访并签署终版' : 'Complete disposition/follow-up & sign final EMR',
-      prompt: '当前已签病历尚缺完诊必需的「处置（disposition）」或「随访（followUp）」。请结合已确认主诊断、检查结论与处方/处置方案，调用 macro_clinical_document_patch_draft 补齐并更新「评估、处置与随访」，并在同一轮调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "完诊前补齐最终处置方案与随访安排" }) 发起终版病历签署确认卡片供我一键签署。',
-      requiresConfirmationHint: true,
+      label: zh ? 'AI 补齐病历处置与随访草稿' : 'AI draft disposition & follow-up',
+      prompt: '当前已签病历尚缺完诊必需的「处置（disposition）」或「随访（followUp）」。请结合已确认主诊断、检查结论与处方/处置方案，仅调用 macro_clinical_document_patch_draft 补齐并更新「评估、处置与随访」修订草稿；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并签署终版。',
+    })
+    actions.push({
+      id: 'stage-jump-complete-emr-plan',
+      kind: 'inspect-record',
+      label: zh ? '去病历页签署终版' : 'Sign final EMR',
+      target: 'record',
     })
   }
   actions.push({
-    id: 'stage-complete-encounter',
-    kind: 'assistant-action',
-    label: zh ? '核对完诊清单并完诊' : 'Audit & complete encounter',
-    prompt: '当前病历、确诊主诊断与用药/处置结论均已完成。请先调用 macro_safety_completion_audit 检查全部完诊门禁，如全部满足请调用 batch_confirm_clinical_orders({ completeEncounter: true }) 发起完诊确认卡片供我一键完诊；如有未满足项请明确指出。',
-    requiresConfirmationHint: true,
+    id: 'stage-jump-complete-encounter',
+    kind: 'inspect-record',
+    label: zh ? '去核对完诊清单并完诊' : 'Review & complete visit',
+    target: 'complete-encounter',
   })
   if (severe) {
     actions.push({
-      id: 'stage-inpatient-referral',
-      kind: 'assistant-action',
-      label: zh ? '评估收治住院 / 开具住院证' : 'Issue admission referral',
-      prompt: '当前患者病情较重，如需收治住院/转院，请先查询本院可用住院病区目录，再通过 batch_confirm_clinical_orders({ inpatientReferral: { wardId, wardName, reason } }) 发起开具住院证确认卡片供我审阅确认。',
-      requiresConfirmationHint: true,
+      id: 'stage-jump-inpatient-referral',
+      kind: 'inspect-record',
+      label: zh ? '去开具住院证 / 转院' : 'Open admission referral',
+      target: 'inpatient-referral',
     })
   }
   return actions
@@ -995,7 +1020,7 @@ export function ClinicalSuggestionsPane({
   const combinedNextActions = useMemo(() => {
     const seenIds = new Set<string>()
     const seenLabels = new Set<string>()
-    const hasStageAssistantActions = postReportNextActions.some(action => action.kind === 'assistant-action')
+    const hasStageActions = postReportNextActions.length > 0
     const merged: AmbientSuggestedAction[] = []
     for (const action of postReportNextActions) {
       const labelKey = normalizeActionLabel(action.label)
@@ -1005,9 +1030,9 @@ export function ClinicalSuggestionsPane({
       merged.push(action)
     }
     for (const action of ambientSuggestedActions) {
-      // Deterministic 8-stage workflow engine owns stage-progression `assistant-action` buttons;
+      // Deterministic 8-stage workflow engine owns stage-progression buttons;
       // prevent ambient AI from emitting duplicate or out-of-stage `assistant-action` chips.
-      if (hasStageAssistantActions && action.kind === 'assistant-action') continue
+      if (hasStageActions && action.kind === 'assistant-action') continue
       const labelKey = normalizeActionLabel(action.label)
       if (seenIds.has(action.id) || (labelKey.length > 0 && seenLabels.has(labelKey))) continue
       seenIds.add(action.id)
@@ -1429,84 +1454,23 @@ export function ClinicalSuggestionsPane({
                   <Undo2Icon aria-hidden="true" className="size-3" />
                   {zh ? '撤销' : 'Undo'}
                 </Button>
-                {item.domain === 'record' && reconciled.revisionDraft ? (
-                  <Button
-                    className="h-6 gap-1 px-2 text-[11.5px]"
-                    data-testid={`suggestion-commit-${item.id}`}
-                    disabled={isRunning}
-                    onClick={() => {
-                      const needsFullPostReportUpdate = item.id === 'post-report:auxiliaryExamination'
-                        || item.field === 'auxiliaryExamination'
-                      onAmbientAction({
-                        id: `commit-record-revision:${item.id}`,
-                        kind: 'assistant-action',
-                        label: needsFullPostReportUpdate
-                          ? (zh ? '完善评估/处置并签署' : 'Update plan & sign')
-                          : (zh ? '提交病历修订签署' : 'Sign EMR revision'),
-                        prompt: needsFullPostReportUpdate
-                          ? '辅助检查结果已回填至病历修订草稿，但评估、处置与随访仍需结合最新报告同步更新。请保留已回填的辅助检查内容，调用 macro_clinical_document_patch_draft 结合最新检查结果与诊断更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可只改辅助检查），并在同一轮调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起正式第二版病历修订签署确认卡片供我一键签署。'
-                          : '当前病历修订草稿已保存就绪。请核对评估、处置与随访是否已结合最新情况更新（如未更新请先调用 macro_clinical_document_patch_draft 补齐），再调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新问诊及检查检验结果更新病历" }) 发起正式病历修订签署确认卡片供我一键签署。',
-                        requiresConfirmationHint: true,
-                      })
-                    }}
-                    size="xs"
-                    type="button"
-                    variant="default"
-                  >
-                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
-                    {item.id === 'post-report:auxiliaryExamination' || item.field === 'auxiliaryExamination'
-                      ? (zh ? '完善评估/处置并签署' : 'Update & sign')
-                      : (zh ? '签署修订' : 'Sign revision')}
-                  </Button>
-                ) : item.domain === 'diagnosis' ? (
-                  <Button
-                    className="h-6 gap-1 px-2 text-[11.5px]"
-                    data-testid={`suggestion-commit-${item.id}`}
-                    disabled={isRunning}
-                    onClick={() => onAmbientAction({
-                      id: `commit-diagnosis:${item.id}`,
-                      kind: 'assistant-action',
-                      label: zh ? '发起诊断确认' : 'Confirm diagnosis',
-                      prompt: '当前诊断草稿已保存就绪。请直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起正式确认诊断审批卡片供我一键确认生效（无需重新检索目录或修改草稿）。',
-                      requiresConfirmationHint: true,
-                    })}
-                    size="xs"
-                    type="button"
-                    variant="default"
-                  >
-                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
-                    {zh ? '发起确认' : 'Confirm'}
-                  </Button>
-                ) : item.domain === 'prescription' ? (
-                  <Button
-                    className="h-6 gap-1 px-2 text-[11.5px]"
-                    data-testid={`suggestion-commit-${item.id}`}
-                    disabled={isRunning}
-                    onClick={() => onAmbientAction({
-                      id: `commit-prescription:${item.id}`,
-                      kind: 'assistant-action',
-                      label: zh ? '签发门诊处方' : 'Issue Rx',
-                      prompt: '当前门诊处方草稿已保存就绪。请直接核对用药安全后调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起正式签发处方确认卡片供我一键签发（切勿修改病历或要求更新病历）。',
-                      requiresConfirmationHint: true,
-                    })}
-                    size="xs"
-                    type="button"
-                    variant="default"
-                  >
-                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
-                    {zh ? '签发处方' : 'Issue Rx'}
-                  </Button>
-                ) : null}
                 <Button
                   className="h-6 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
+                  data-testid={`suggestion-locate-${item.id}`}
                   onClick={() => handleLocate(item)}
                   size="xs"
                   type="button"
                   variant="outline"
                 >
-                  {item.domain === 'diagnosis'
-                    ? (zh ? '去诊断页确认' : 'Confirm in Dx')
-                    : (zh ? '去核对' : 'Inspect')}
+                  {item.domain === 'record'
+                    ? (reconciled.revisionDraft
+                        ? (zh ? '去病历页签署修订' : 'Sign revision in EMR')
+                        : (zh ? '去病历页核对签署' : 'Sign in EMR'))
+                    : item.domain === 'diagnosis'
+                      ? (zh ? '去诊断页核对确认' : 'Confirm in Diagnosis')
+                      : item.domain === 'investigation'
+                        ? (zh ? '去检验检查页开具' : 'Order in Investigations')
+                        : (zh ? '去处方页签发' : 'Issue in Prescription')}
                   <ArrowRightIcon aria-hidden="true" className="size-3" />
                 </Button>
               </>

@@ -390,27 +390,46 @@ describe('ClinicalSuggestionsPane', () => {
     expect(deriveOutpatientWorkflowStage(askedNoEmr)).toBe('awaiting-consultation')
     expect(buildOutpatientStageNextActions(askedNoEmr, undefined, undefined, true)).toEqual([])
 
-    // Stage 1: Consultation started + EMR draft recorded -> Polish & sign 1st EMR
+    // Stage 1: Consultation started + EMR draft recorded -> Draft-only AI polish + direct jump to EMR sign
     const withEmrDraft = {
       ...askedNoEmr,
       clinicalDocument: { draft: { chiefComplaint: '间断胸闷 5 小时' }, signed: [] },
     } as unknown as DoctorCaseDetail
     expect(deriveOutpatientWorkflowStage(withEmrDraft)).toBe('sign-first-emr')
-    expect(buildOutpatientStageNextActions(withEmrDraft, undefined, undefined, true).map(a => a.id)).toEqual([
-      'stage-sign-first-emr',
+    const stage1Actions = buildOutpatientStageNextActions(withEmrDraft, undefined, undefined, true)
+    expect(stage1Actions.map(a => a.id)).toEqual([
+      'stage-draft-first-emr',
+      'stage-jump-sign-first-emr',
     ])
+    expect(stage1Actions.every(a => a.kind !== 'assistant-action' || (!a.requiresConfirmationHint && !a.prompt.includes('signClinicalDocument: true')))).toBe(true)
+    expect(stage1Actions[1]).toMatchObject({ kind: 'inspect-record', target: 'record' })
 
-    // Stage 2: 1st EMR signed, no diagnosis -> Record preliminary diagnosis
+    // Stage 2: 1st EMR signed, no diagnosis -> Draft-only AI recommend + direct jump to Diagnosis
     const firstEmrSigned = {
       ...withEmrDraft,
       clinicalDocument: { signed: [{ revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } }] },
     } as unknown as DoctorCaseDetail
     expect(deriveOutpatientWorkflowStage(firstEmrSigned)).toBe('preliminary-diagnosis')
-    expect(buildOutpatientStageNextActions(firstEmrSigned, undefined, undefined, true).map(a => a.id)).toEqual([
+    const stage2Actions = buildOutpatientStageNextActions(firstEmrSigned, undefined, undefined, true)
+    expect(stage2Actions.map(a => a.id)).toEqual([
       'stage-preliminary-diagnosis',
+      'stage-jump-preliminary-diagnosis',
+    ])
+    expect(stage2Actions[0]?.kind === 'assistant-action' && stage2Actions[0].prompt).not.toContain('confirmDiagnosis')
+    expect(stage2Actions[1]).toMatchObject({ kind: 'inspect-record', target: 'diagnosis' })
+
+    // Once diagnosis draft is already staged -> direct jump only (no agent approval call!)
+    const stage2WithDraft = buildOutpatientStageNextActions(
+      firstEmrSigned,
+      { diagnosisEntries: [{ catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'provisional', note: '' }] },
+      undefined,
+      true,
+    )
+    expect(stage2WithDraft).toEqual([
+      expect.objectContaining({ id: 'stage-jump-preliminary-diagnosis', kind: 'inspect-record', target: 'diagnosis' }),
     ])
 
-    // Stage 3: Preliminary diagnosis recorded, 0 investigations -> Order investigations
+    // Stage 3: Preliminary diagnosis recorded, 0 investigations -> Draft-only AI suggest + direct jump to Investigations
     const withProvisionalDx = {
       ...firstEmrSigned,
       diagnosis: {
@@ -429,6 +448,7 @@ describe('ClinicalSuggestionsPane', () => {
     expect(deriveOutpatientWorkflowStage(withProvisionalDx)).toBe('order-investigations')
     expect(buildOutpatientStageNextActions(withProvisionalDx, undefined, undefined, true).map(a => a.id)).toEqual([
       'stage-order-investigations',
+      'stage-jump-order-investigations',
     ])
 
     // Stage 4: Investigation ordered, awaiting reports -> stay calm (no premature next-stage chips)
@@ -491,10 +511,12 @@ describe('ClinicalSuggestionsPane', () => {
     expect(deriveOutpatientWorkflowStage(withReports)).toBe('revise-emr-and-confirm-diagnosis')
     expect(buildPostReportNextActions(withReports, true).map(a => a.id)).toEqual([
       'post-report-revise-emr',
+      'stage-jump-revise-emr',
       'post-report-update-diagnosis',
+      'stage-jump-confirm-diagnosis',
     ])
 
-    // Accepting only auxiliaryExamination must NOT bypass AI updating assessment/disposition/followUp
+    // Accepting only auxiliaryExamination keeps draft-only AI update action + jump to EMR revision
     const auxOnlyRevisionDraft = {
       ...withReports,
       clinicalDocument: {
@@ -515,12 +537,14 @@ describe('ClinicalSuggestionsPane', () => {
         },
       },
     } as unknown as DoctorCaseDetail
-    const auxOnlyAction = buildOutpatientStageNextActions(auxOnlyRevisionDraft, undefined, undefined, true)
-      .find(a => a.id === 'post-report-revise-emr')
-    expect(auxOnlyAction?.label).toBe('完善评估/处置并签署第二版病历')
+    const auxOnlyActions = buildOutpatientStageNextActions(auxOnlyRevisionDraft, undefined, undefined, true)
+    const auxOnlyAction = auxOnlyActions.find(a => a.id === 'post-report-revise-emr')
+    expect(auxOnlyAction?.label).toBe('AI 完善评估/处置草稿')
     expect(auxOnlyAction?.kind === 'assistant-action' && auxOnlyAction.prompt).toContain('macro_clinical_document_patch_draft')
+    expect(auxOnlyAction?.kind === 'assistant-action' && auxOnlyAction.prompt).not.toContain('signClinicalDocument: true')
+    expect(auxOnlyActions.find(a => a.id === 'stage-jump-revise-emr')).toMatchObject({ kind: 'inspect-record', target: 'record' })
 
-    // Once assessment, disposition, and followUp are all updated in the revision draft, switch to direct sign
+    // Once assessment, disposition, and followUp are all updated in the revision draft, only the direct EMR jump remains (no agent signing)
     const completeRevisionDraft = {
       ...auxOnlyRevisionDraft,
       clinicalDocument: {
@@ -533,12 +557,15 @@ describe('ClinicalSuggestionsPane', () => {
         },
       },
     } as unknown as DoctorCaseDetail
-    const readySignAction = buildOutpatientStageNextActions(completeRevisionDraft, undefined, undefined, true)
-      .find(a => a.id === 'post-report-revise-emr')
-    expect(readySignAction?.label).toBe('签署第二版病历修订')
-    expect(readySignAction?.kind === 'assistant-action' && readySignAction.prompt).not.toContain('macro_clinical_document_patch_draft')
+    const completeRevisionActions = buildOutpatientStageNextActions(completeRevisionDraft, undefined, undefined, true)
+    expect(completeRevisionActions.find(a => a.id === 'post-report-revise-emr')).toBeUndefined()
+    expect(completeRevisionActions.find(a => a.id === 'stage-jump-revise-emr')).toMatchObject({
+      kind: 'inspect-record',
+      label: '去病历页签署修订',
+      target: 'record',
+    })
 
-    // Stage 6: 2nd EMR signed + primary confirmed -> Prescribe (and severe level-2/ACS case also shows Admission/Referral!)
+    // Stage 6: 2nd EMR signed + primary confirmed -> Draft Rx helper + direct jumps to Prescription & Inpatient Referral
     const readyForTreatment = {
       ...withReports,
       clinicalDocument: {
@@ -562,12 +589,16 @@ describe('ClinicalSuggestionsPane', () => {
     } as unknown as DoctorCaseDetail
     expect(buildPostReportSuggestions(readyForTreatment, true)).toEqual([])
     expect(deriveOutpatientWorkflowStage(readyForTreatment)).toBe('treatment-or-referral')
-    expect(buildOutpatientStageNextActions(readyForTreatment, undefined, undefined, true).map(a => a.id)).toEqual([
+    const stage6Actions = buildOutpatientStageNextActions(readyForTreatment, undefined, undefined, true)
+    expect(stage6Actions.map(a => a.id)).toEqual([
       'post-report-prescribe',
-      'stage-inpatient-referral',
+      'stage-jump-prescribe',
+      'stage-jump-inpatient-referral',
     ])
+    expect(stage6Actions[1]).toMatchObject({ kind: 'inspect-record', target: 'prescription' })
+    expect(stage6Actions[2]).toMatchObject({ kind: 'inspect-record', target: 'inpatient-referral' })
 
-    // Stage 7: Prescription issued -> Complete encounter (+ referral option kept for severe case)
+    // Stage 7: Prescription issued -> Direct jumps to Complete Encounter & Inpatient Referral (no agent completion approval!)
     const readyToComplete = {
       ...readyForTreatment,
       medicationConclusion: {
@@ -575,12 +606,15 @@ describe('ClinicalSuggestionsPane', () => {
       },
     } as unknown as DoctorCaseDetail
     expect(deriveOutpatientWorkflowStage(readyToComplete)).toBe('complete-encounter')
-    expect(buildOutpatientStageNextActions(readyToComplete, undefined, undefined, true).map(a => a.id)).toEqual([
-      'stage-complete-encounter',
-      'stage-inpatient-referral',
+    const stage7Actions = buildOutpatientStageNextActions(readyToComplete, undefined, undefined, true)
+    expect(stage7Actions.map(a => a.id)).toEqual([
+      'stage-jump-complete-encounter',
+      'stage-jump-inpatient-referral',
     ])
+    expect(stage7Actions[0]).toMatchObject({ kind: 'inspect-record', target: 'complete-encounter' })
+    expect(stage7Actions[1]).toMatchObject({ kind: 'inspect-record', target: 'inpatient-referral' })
 
-    // If latest signed EMR still has blank disposition/followUp at complete-encounter stage (e.g. no investigations ordered), surface plan-completion chip first
+    // If latest signed EMR still has blank disposition/followUp at complete-encounter stage, surface draft helper + EMR jump + complete jump
     const missingPlanToComplete = {
       ...readyToComplete,
       laboratoryRequests: undefined,
@@ -601,8 +635,9 @@ describe('ClinicalSuggestionsPane', () => {
     } as unknown as DoctorCaseDetail
     expect(buildOutpatientStageNextActions(missingPlanToComplete, undefined, undefined, true).map(a => a.id)).toEqual([
       'stage-complete-emr-plan',
-      'stage-complete-encounter',
-      'stage-inpatient-referral',
+      'stage-jump-complete-emr-plan',
+      'stage-jump-complete-encounter',
+      'stage-jump-inpatient-referral',
     ])
   })
 
@@ -653,7 +688,7 @@ describe('ClinicalSuggestionsPane', () => {
     expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
   })
 
-  it('deduplicates stage vs ambient next-step chips and exposes 1-click commit actions on accepted EMR revision, diagnosis, and prescription cards', () => {
+  it('deduplicates stage vs ambient next-step chips and routes all high-risk card actions via direct workspace jumps instead of agent commits', () => {
     const onAmbientAction = vi.fn()
     const acceptedRows: UnifiedSuggestionRow[] = [
       {
@@ -684,6 +719,23 @@ describe('ClinicalSuggestionsPane', () => {
           display: '急性非ST段抬高型心肌梗死',
           role: 'primary',
           verificationStatus: 'confirmed',
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        reconciled: { status: 'accepted', humanEditConflict: false },
+      },
+      {
+        item: {
+          id: 'lab-trop',
+          domain: 'investigation',
+          subKind: 'laboratory',
+          source: 'agent',
+          sourceLabel: 'AI 助手',
+          title: '高敏肌钙蛋白 I',
+          status: 'accepted',
+          catalogItemId: 'lab-trop-1',
+          display: '高敏肌钙蛋白 I',
+          actionable: true,
           createdAt: NOW,
           updatedAt: NOW,
         },
@@ -738,11 +790,10 @@ describe('ClinicalSuggestionsPane', () => {
         onServerResolve={vi.fn()}
         postReportNextActions={[
           {
-            id: 'stage-sign-first-emr',
-            kind: 'assistant-action',
-            label: '整理并签署首版病历',
-            prompt: 'stage machine action',
-            requiresConfirmationHint: true,
+            id: 'stage-jump-sign-first-emr',
+            kind: 'inspect-record',
+            label: '去病历页核对签署',
+            target: 'record',
           },
         ]}
         rows={acceptedRows}
@@ -751,30 +802,46 @@ describe('ClinicalSuggestionsPane', () => {
       />,
     )
 
-    // Duplicate "整理并签署首版病历" chip is rendered ONLY ONCE while ambient ask-patient chip is preserved
-    expect(screen.getAllByRole('button', { name: /整理并签署首版病历/ })).toHaveLength(1)
+    // Stage jump suppresses duplicate ambient assistant-action while keeping ask-patient chip
+    expect(screen.queryByRole('button', { name: /整理并签署首版病历/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /去病历页核对签署/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /追问胸痛放射部位/ })).toBeTruthy()
 
-    // 1-click commit buttons exist directly on accepted EMR revision, diagnosis, and prescription cards
-    fireEvent.click(screen.getByTestId('suggestion-commit-post-report:auxiliaryExamination'))
-    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
-      kind: 'assistant-action',
-      prompt: expect.stringContaining('macro_clinical_document_patch_draft'),
-    }))
-    expect(onAmbientAction.mock.calls.at(-1)?.[0]?.prompt).toContain('signClinicalDocument: true')
+    // Zero high-risk agent commit buttons on accepted cards
+    expect(screen.queryByTestId('suggestion-commit-post-report:auxiliaryExamination')).toBeNull()
+    expect(screen.queryByTestId('suggestion-commit-dx-confirm-1')).toBeNull()
+    expect(screen.queryByTestId('suggestion-commit-rx-aspirin')).toBeNull()
 
-    fireEvent.click(screen.getByTestId('suggestion-commit-dx-confirm-1'))
-    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
-      kind: 'assistant-action',
-      prompt: expect.stringContaining('confirmDiagnosis: true'),
-    }))
+    // Direct workspace jump buttons navigate cleanly to EMR revision, Diagnosis, Investigation, and Prescription
+    fireEvent.click(screen.getByTestId('suggestion-locate-post-report:auxiliaryExamination'))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
+      caseId: 'case-1',
+      domain: 'record',
+      field: 'auxiliaryExamination',
+    })
 
-    fireEvent.click(screen.getByTestId('suggestion-commit-rx-aspirin'))
-    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
-      kind: 'assistant-action',
-      prompt: expect.stringContaining('issuePrescription: true'),
-    }))
-    expect(onAmbientAction.mock.calls.at(-1)?.[0]?.prompt).toContain('切勿修改病历')
+    fireEvent.click(screen.getByTestId('suggestion-locate-dx-confirm-1'))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
+      caseId: 'case-1',
+      domain: 'diagnosis',
+      targetId: 'dx-nstemi',
+    })
+
+    fireEvent.click(screen.getByTestId('suggestion-locate-lab-trop'))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
+      caseId: 'case-1',
+      domain: 'investigation',
+      subKind: 'laboratory',
+      targetId: 'lab-trop-1',
+    })
+
+    fireEvent.click(screen.getByTestId('suggestion-locate-rx-aspirin'))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
+      caseId: 'case-1',
+      domain: 'prescription',
+      targetId: 'med-aspirin',
+    })
+    expect(onAmbientAction).not.toHaveBeenCalled()
   })
 
   it('selectAutoAcceptableSuggestions selects safe new suggestions across domains while gating blocked, conflicted, undone, already-auto-accepted, CDS/ambient, and mixed-track Rx items', () => {

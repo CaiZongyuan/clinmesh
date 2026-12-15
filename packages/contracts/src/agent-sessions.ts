@@ -392,7 +392,15 @@ export const ambientSuggestedActionSchema = z.discriminatedUnion('kind', [
     id: z.string().min(1).max(120),
     kind: z.literal('inspect-record'),
     label: z.string().min(1).max(80),
-    target: z.enum(['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines']),
+    target: z.enum([
+      'record',
+      'diagnosis',
+      'laboratory',
+      'prescription',
+      'inpatient-referral',
+      'complete-encounter',
+      'guidelines',
+    ]),
     field: ambientClinicalDocumentFieldKeySchema.optional(),
   }).strict(),
 ])
