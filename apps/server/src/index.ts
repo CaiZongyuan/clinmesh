@@ -9,6 +9,8 @@ const moduleDirectory = dirname(fileURLToPath(import.meta.url))
 const config = readServerConfig(readServerEnvironment(process.env))
 const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
 const webRoot = resolve(config.webRoot ?? defaultWebRoot)
+const defaultPatientRoot = resolve(moduleDirectory, '../../patient-h5/dist')
+const patientRoot = resolve(config.patientRoot ?? defaultPatientRoot)
 const databasePath = resolve(config.databasePath)
 await mkdir(dirname(databasePath), { recursive: true })
 const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
@@ -58,8 +60,10 @@ const runtime = await createClinMeshRuntime({
         referenceDatabaseVerifyMode: config.referenceVerifyMode,
       }),
   trustedOrigins: config.trustedOrigins,
+  ...(config.patientPublicOrigin === undefined ? {} : { patientPublicOrigin: config.patientPublicOrigin }),
   ...(config.voice === undefined ? {} : { voice: config.voice }),
   voiceLimits: config.voiceLimits,
+  patientRoot,
   webRoot,
 })
 const server = startServer({

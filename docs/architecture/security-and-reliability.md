@@ -16,6 +16,8 @@
 
 当前不发布 OAuth/OIDC Provider、JWKS、SMART configuration 或 backend services。Web 工作台内置的临床助手（`/api/agents/*`）与语音接口（`/api/voice/*`）复用当前人类 Better Auth 会话与 `assertTrustedMutation` Origin 校验；任务 Agent 使用 ClinMesh 私有的短期 Capability Grant token，不将其声明为 OAuth、SMART 或可跨系统互操作的凭据。浏览器会话与 Grant 使用不同协议表面，但都解析为同一种 Actor context。
 
+面向患者的独立预问诊 H5 入口位于 `/p/*`（由 `CLINMESH_PATIENT_ROOT` 提供构建产物，绝不回落至院内工作台 SPA），静态响应强制下发严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`）、`Referrer-Policy: no-referrer` 与 `Cache-Control: no-store`。二维码携带的一次性 `entryToken` 仅在浏览器 URL fragment 中传递，首屏加载立即经 `POST /api/patient-channel/exchange` 兑换为 `HttpOnly; SameSite=Strict; Path=/api/patient-channel` 会话 cookie 与 `X-Patient-Page` 头并清除地址栏 fragment；`CLINMESH_PATIENT_PUBLIC_ORIGIN` 自动并入服务端 `trustedOrigins` 白名单以通过 `assertTrustedMutation` 校验。患者通道接口仅返回脱敏就诊上下文（不回显完整姓名、出生日期或既往史），仅由人类挂号、分诊或同科门诊医生签发（拒绝 Agent Grant），在重签、医生开始首诊、当日夜过期或 `db:restore` 时立即失效，并在交换与患者写入时经 `system:patient-channel` 写入 `audit_log`。
+
 ### 授权模型
 
 当前权限是以下条件的交集：

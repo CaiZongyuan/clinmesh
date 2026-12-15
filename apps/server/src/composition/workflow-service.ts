@@ -64,6 +64,8 @@ import {
   OutpatientRegistrationService,
   OutpatientService,
   OutpatientTriageService,
+  PrevisitRepository,
+  PrevisitService,
   OutpatientWorkflowContext,
   WorkflowError,
 } from '../modules/outpatient/index.ts'
@@ -545,6 +547,14 @@ export class WorkflowService {
       pharmacy: createStandaloneOutpatientPharmacyPort(this.#prescriptions),
     })
 
+    const previsit = new PrevisitService({
+      database,
+      cases: this.#context.cases,
+      fhir,
+      catalog: this.#context.catalog,
+      commands,
+      repository: new PrevisitRepository(database),
+    })
     const caseSources = new OutpatientCaseSourceService(this.#context)
     const clinicalDocuments = new OutpatientClinicalDocumentService({
       context: this.#context,
@@ -556,15 +566,17 @@ export class WorkflowService {
       caseSources,
       clinicalDocuments,
       diagnoses,
+      previsit,
     })
     const registration = new OutpatientRegistrationService({
       context: this.#context,
       caseSources,
+      previsit,
       onPersonaOpeningTurn: (context, caseId, persona) => {
         consultation.appendPersonaOpeningTurn(context, caseId, persona)
       },
     })
-    const triage = new OutpatientTriageService(this.#context)
+    const triage = new OutpatientTriageService(this.#context, previsit)
     const recommendations = new DoctorRecommendationsService({
       context: this.#context,
       consultation,
@@ -580,6 +592,7 @@ export class WorkflowService {
       diagnoses,
       clinicalDocuments,
       recommendations,
+      previsit,
     })
     this.diseasePackExam.restorePersistedActivations()
     if (!options.skipStartupExamVerification) {

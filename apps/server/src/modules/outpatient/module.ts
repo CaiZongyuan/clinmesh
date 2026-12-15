@@ -6,8 +6,10 @@ import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
 import { DIAGNOSTICS_PORT } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
+import { resolveClinicalDepartmentScope } from './application/outpatient-workflow-context.ts'
+import { createPrevisitRouter } from './http/previsit-routes.ts'
 import { createOutpatientRouter } from './http/routes.ts'
 import {
   OUTPATIENT_CONSULTATION_STARTED_EVENT,
@@ -85,6 +87,27 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
 
       registerOutpatientDomainEvents(context, options.outpatient)
 
+      const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      let registeredPrevisitResolver = false
+      if (channel !== undefined && options.outpatient.previsit !== undefined && options.outpatient.findPrevisitRegistration !== undefined) {
+        const findPrevisitRegistration = options.outpatient.findPrevisitRegistration.bind(options.outpatient)
+        channel.registerResolver('previsit', (target, issuer) => {
+          const visit = findPrevisitRegistration(target)
+          if (visit === undefined) return undefined
+          const departmentScope = resolveClinicalDepartmentScope(issuer?.organizationId)
+          const canIssue = issuer?.roleCode === 'registrar'
+            || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
+              && (departmentScope === undefined || departmentScope === visit.departmentId))
+          return { ...visit, canIssue }
+        })
+        registeredPrevisitResolver = true
+        context.mountRoutes('/', createPrevisitRouter({
+          identity,
+          channel,
+          previsit: options.outpatient.previsit,
+        }))
+      }
+
       context.mountRoutes('/', createOutpatientRouter({
         identity,
         outpatient: options.outpatient,
@@ -100,6 +123,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
           },
         }),
         shutdown: () => {
+          if (registeredPrevisitResolver) {
+            channel?.unregisterResolver('previsit')
+            registeredPrevisitResolver = false
+          }
           options.outpatient.detachEventBus()
         },
       }

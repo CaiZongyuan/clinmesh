@@ -4,6 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
+import { mountPatientAssets } from './http/patient-shell-routes.ts'
 import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
@@ -17,6 +18,7 @@ export interface CreateAppOptions {
   readonly identity?: IdentityPort | undefined
   readonly moduleHost?: ModuleHost | undefined
   readonly voice?: VoicePort | undefined
+  readonly patientRoot?: string | undefined
   readonly webRoot?: string | undefined
 }
 
@@ -28,7 +30,7 @@ const commandReceiptQuerySchema = z.object({
 const requestCorrelationIds = new WeakMap<Request, string>()
 
 function isServicePath(path: string): boolean {
-  return path === '/api' || path.startsWith('/api/') || path === '/fhir' || path.startsWith('/fhir/')
+  return /^\/(?:api|fhir|p)(?:\/|$)/.test(path)
 }
 
 function disabledModuleResponse(context: Context, moduleId: string) {
@@ -127,6 +129,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       }
     })
   }
+
+  mountPatientAssets(app, options.patientRoot)
 
   if (options.webRoot !== undefined) {
     app.use('/assets/*', async (context, next) => {

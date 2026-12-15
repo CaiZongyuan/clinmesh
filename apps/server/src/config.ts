@@ -80,6 +80,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_REFERENCE_RELEASE_ID: z.string().trim().min(1).max(256).optional(),
   CLINMESH_REFERENCE_VERIFY_MODE: referenceVerifyModeSchema,
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
+  CLINMESH_PATIENT_PUBLIC_ORIGIN: z.url().optional(),
+  CLINMESH_PATIENT_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
@@ -218,6 +220,8 @@ export interface ServerConfig {
     defaultVoice?: SambertVoiceId
   }
   voiceLimits: VoiceRateLimitConfig
+  patientPublicOrigin?: string
+  patientRoot?: string
   webRoot?: string
 }
 
@@ -288,6 +292,7 @@ export function readServerEnvironment(
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
     'CLINMESH_VOICE_ENV_FILE',
+    'CLINMESH_PATIENT_ROOT',
     'CLINMESH_WEB_ROOT',
   ] as const) {
     const value = fromFile[name]
@@ -312,9 +317,13 @@ export function readServerConfig(
   if (parsed.CLINMESH_PUBLIC_ORIGIN === undefined && parsed.CLINMESH_HOST === '127.0.0.1') {
     defaultTrustedOrigins.push('http://127.0.0.1:51888')
   }
-  const trustedOrigins = parsed.CLINMESH_TRUSTED_ORIGINS === undefined
+  const baseTrustedOrigins = parsed.CLINMESH_TRUSTED_ORIGINS === undefined
     ? defaultTrustedOrigins
     : parsed.CLINMESH_TRUSTED_ORIGINS.split(',').map(origin => z.url().parse(origin.trim()))
+  const patientPublicOrigin = parsed.CLINMESH_PATIENT_PUBLIC_ORIGIN ?? parsed.CLINMESH_PUBLIC_ORIGIN
+  const trustedOrigins = patientPublicOrigin === undefined
+    ? baseTrustedOrigins
+    : [...new Set([...baseTrustedOrigins, new URL(patientPublicOrigin).origin])]
 
   // Optional external env file for local voice credentials (e.g., CLINMESH_VOICE_ENV_FILE).
   let voiceEnvOverrides: Record<string, string | undefined> = {}
@@ -412,6 +421,12 @@ export function readServerConfig(
       ttsMaxRequestsPerMinPerUser: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_PER_USER,
       ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
     },
+    ...(parsed.CLINMESH_PATIENT_PUBLIC_ORIGIN !== undefined
+      ? { patientPublicOrigin: parsed.CLINMESH_PATIENT_PUBLIC_ORIGIN }
+      : parsed.CLINMESH_PUBLIC_ORIGIN !== undefined
+        ? { patientPublicOrigin: parsed.CLINMESH_PUBLIC_ORIGIN }
+        : {}),
+    ...(parsed.CLINMESH_PATIENT_ROOT === undefined ? {} : { patientRoot: parsed.CLINMESH_PATIENT_ROOT }),
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
   }
 }

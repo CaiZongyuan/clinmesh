@@ -31,6 +31,7 @@ import type { OutpatientEventPublisher } from './outpatient-events.ts'
 import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
 import type { OutpatientTriageService } from './outpatient-triage-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+import type { PrevisitService } from './previsit-service.ts'
 
 export interface OutpatientServiceOptions {
   readonly context: OutpatientWorkflowContext
@@ -42,6 +43,7 @@ export interface OutpatientServiceOptions {
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
   readonly recommendations: DoctorRecommendationsService
+  readonly previsit?: PrevisitService | undefined
   readonly consultationDialogue?: OutpatientConsultationDialoguePort | undefined
 }
 
@@ -60,6 +62,7 @@ export class OutpatientService implements OutpatientPort {
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
   readonly recommendations: DoctorRecommendationsService
+  readonly previsit: PrevisitService | undefined
   #consultationDialogue: OutpatientConsultationDialoguePort | undefined
 
   constructor(options: OutpatientServiceOptions) {
@@ -72,6 +75,7 @@ export class OutpatientService implements OutpatientPort {
     this.diagnoses = options.diagnoses
     this.clinicalDocuments = options.clinicalDocuments
     this.recommendations = options.recommendations
+    this.previsit = options.previsit
     this.#consultationDialogue = options.consultationDialogue
   }
 
@@ -207,6 +211,13 @@ export class OutpatientService implements OutpatientPort {
 
   doctorRecommendationHistory(context: ActorContext, currentCaseId: string) {
     return this.consultation.doctorRecommendationHistory(context, currentCaseId)
+  }
+
+  previsitSummary(context: ActorContext, caseId: string) {
+    if (this.previsit === undefined) {
+      return { sessions: [] }
+    }
+    return this.previsit.doctorSummary(this.context, context, caseId)
   }
 
   startFirstVisit(input: Parameters<OutpatientConsultationService['startFirstVisit']>[0]) {
@@ -395,5 +406,13 @@ export class OutpatientService implements OutpatientPort {
     encounterId: string,
   ): string | undefined {
     return this.context.cases.findEncounterDepartmentId(context, encounterId)
+  }
+
+  findPrevisitRegistration(target: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scopeId: string
+  }) {
+    return this.context.cases.findPrevisitRegistration(target)
   }
 }

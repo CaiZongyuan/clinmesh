@@ -130,7 +130,7 @@ export function resolveServerEnvironmentPaths(
   const paths: Record<string, string> = {}
   for (const name of ['CLINMESH_DATABASE_PATH', 'CLINMESH_REFERENCE_DATABASE_PATH',
     'CLINMESH_GUIDELINE_DATABASE_PATH', 'CLINMESH_DRG_RULES_DIRECTORY',
-    'CLINMESH_DRG_RULES_REVIEW_PATH', 'CLINMESH_WEB_ROOT'] as const) {
+    'CLINMESH_DRG_RULES_REVIEW_PATH', 'CLINMESH_PATIENT_ROOT', 'CLINMESH_WEB_ROOT'] as const) {
     const value = environment[name]
     if (value !== undefined) paths[name] = isAbsolute(value) ? value : resolve(repositoryRoot, value)
   }

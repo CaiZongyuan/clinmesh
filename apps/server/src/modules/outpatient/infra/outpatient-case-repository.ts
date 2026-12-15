@@ -63,6 +63,7 @@ const doctorCaseJoinRowSchema = z.object({
   doctor_task_id: z.string().nullable(),
   encounter_id: z.string(),
   patient_id: z.string(),
+  registration_id: z.string(),
   registration_number: z.string().nullable(),
   status: z.string(),
   vital_json: z.string().nullable(),
@@ -595,7 +596,20 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
-        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY
+          ${status === 'pending'
+            ? `CASE WHEN COALESCE((
+              SELECT json_array_length(previsit.red_flags_json)
+              FROM previsit_intake_session AS previsit
+              WHERE previsit.workspace_id = outpatient_case.workspace_id
+                AND previsit.epoch = outpatient_case.epoch
+                AND previsit.registration_id = outpatient_case.registration_id
+                AND previsit.status <> 'expired'
+              ORDER BY previsit.updated_at DESC, previsit.rowid DESC
+              LIMIT 1
+            ), 0) > 0 THEN 0 ELSE 1 END,`
+            : ''}
+          outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(context.workspaceId, context.epoch, pageSize, (page - 1) * pageSize),
     )
@@ -620,7 +634,7 @@ export class OutpatientCaseRepository {
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
-          outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+          outpatient_case.doctor_task_id, outpatient_case.arrived_at, outpatient_case.registration_id,
           registration.registration_number,
           triage.acuity_code, triage.chief_complaint, triage.vital_json
         FROM outpatient_case
@@ -646,7 +660,7 @@ export class OutpatientCaseRepository {
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
-          outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+          outpatient_case.doctor_task_id, outpatient_case.arrived_at, outpatient_case.registration_id,
           registration.registration_number,
           triage.acuity_code, triage.chief_complaint, triage.vital_json
         FROM outpatient_case
@@ -820,5 +834,78 @@ export class OutpatientCaseRepository {
       WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id IS NULL
     `).run(prescriptionId, updatedAt, context.workspaceId, context.epoch, caseId)
     return result.changes === 1
+  }
+
+  findPrevisitRegistration(target: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scopeId: string
+  }): {
+    readonly caseId: string
+    readonly patientId: string
+    readonly departmentId: string
+    readonly visitDate: string
+    readonly registrationId: string
+  } | undefined {
+    return z.object({
+      caseId: z.string(),
+      patientId: z.string(),
+      departmentId: z.string(),
+      visitDate: z.iso.date(),
+      registrationId: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT r.case_id AS caseId, r.patient_id AS patientId,
+          c.department_id AS departmentId, r.visit_date AS visitDate,
+          r.registration_id AS registrationId
+        FROM registration AS r
+        JOIN outpatient_case AS c
+          ON c.workspace_id = r.workspace_id
+         AND c.epoch = r.epoch
+         AND c.registration_id = r.registration_id
+         AND c.patient_id = r.patient_id
+         AND c.case_id = r.case_id
+        WHERE r.workspace_id = ?
+          AND r.epoch = ?
+          AND r.registration_id = ?
+          AND r.status IN ('registered', 'triaged')
+          AND c.status IN ('awaiting-triage', 'awaiting-doctor')
+      `).get(target.workspaceId, target.epoch, target.scopeId),
+    )
+  }
+
+  hasPrevisitRevisitSignal(
+    context: RepositoryContext,
+    patientId: string,
+    currentCaseId: string,
+  ): boolean {
+    const row = this.#database.driver.prepare(`
+      SELECT 1 AS found
+      FROM outpatient_case
+      WHERE workspace_id = ? AND epoch = ? AND patient_id = ? AND case_id <> ? AND status = 'completed'
+      LIMIT 1
+    `).get(
+      context.workspaceId,
+      context.epoch,
+      patientId,
+      currentCaseId,
+    )
+    return row !== undefined
+  }
+
+  findRegistrationIdForCase(
+    context: RepositoryContext,
+    caseId: string,
+  ): { readonly registrationId: string; readonly patientId: string } | undefined {
+    return z.object({
+      registrationId: z.string(),
+      patientId: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT registration_id AS registrationId, patient_id AS patientId
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
   }
 }

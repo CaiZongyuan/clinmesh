@@ -8,6 +8,7 @@ import type {
   doctorVisibleHistoryDetailSchema,
 } from '@clinmesh/contracts/agent'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
+import type { PrevisitSummary } from '@clinmesh/contracts/previsit-summary'
 import type {
   ConfirmDoctorPreparationRequest,
   confirmDoctorPreparationResponseSchema,
@@ -72,6 +73,15 @@ import {
   type DomainEventBus,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type {
+  PrevisitIntakeSubmitInput,
+  PrevisitIntakeView,
+} from '@clinmesh/contracts/patient-channel'
+import type {
+  PatientChannelResolvedSubject,
+  PatientChannelSession,
+  PatientChannelTarget,
+} from '../identity/ports.ts'
 import type { DoctorRecommendationMedicationCatalogItem } from '../pharmacy/ports.ts'
 import { WorkflowError, type WorkflowErrorCode } from './domain/workflow-error.ts'
 import type { ConsultationTurnDto } from './domain/outpatient-rules.ts'
@@ -653,6 +663,7 @@ export interface OutpatientPort {
     input: DoctorCaseHistoryDetailInput,
   ): z.infer<typeof doctorCompletedHistoryDetailSchema> | z.infer<typeof doctorVisibleHistoryDetailSchema>
   doctorRecommendationHistory(context: ActorContext, currentCaseId: string): DoctorCaseHistoryDetail[]
+  previsitSummary(context: ActorContext, caseId: string): PrevisitSummary
   startFirstVisit(input: {
     context: ActorContext
     encounterId: string
@@ -872,6 +883,15 @@ export interface OutpatientPort {
     context: RepositoryContext,
     encounterId: string,
   ): string | undefined
+  readonly previsit?: OutpatientPrevisitChannelPort | undefined
+  findPrevisitRegistration?(
+    target: PatientChannelTarget,
+  ): Omit<PatientChannelResolvedSubject, 'canIssue'> | undefined
+}
+
+export interface OutpatientPrevisitChannelPort {
+  read(session: PatientChannelSession): PrevisitIntakeView
+  write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
 }
 
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {

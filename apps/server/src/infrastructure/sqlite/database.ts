@@ -225,6 +225,7 @@ const NON_AUTHORITATIVE_STATE_TABLES = new Set([
   'fhir_history',
   'fhir_resource',
   'fhir_sp_string',
+  'patient_channel_session',
   'runtime_metadata',
   'schema_migration',
 ])
@@ -656,6 +657,14 @@ export async function restoreDatabase(
     for (const counter of merged) save.run(counter.visitDate, counter.highWater)
     candidate.driver.prepare("UPDATE registration_number_authority SET status = 'active', counters_hash = ? WHERE singleton = 1")
       .run(registrationCountersHash(merged))
+    const hasPatientChannelSession = candidate.driver.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'patient_channel_session'",
+    ).get() !== undefined
+    if (hasPatientChannelSession) {
+      candidate.driver.prepare(
+        'UPDATE patient_channel_session SET revoked_at = COALESCE(revoked_at, ?) WHERE revoked_at IS NULL',
+      ).run(new Date().toISOString())
+    }
     candidate.driver.exec('COMMIT')
     const restoredVerification = verifySnapshot(candidate)
     candidate.close()

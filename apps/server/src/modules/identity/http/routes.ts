@@ -2,7 +2,11 @@ import {
   createAgentCapabilityGrantInputSchema,
   createAgentClientInputSchema,
 } from '@clinmesh/contracts/agent'
+import { exchangeEntrySchema } from '@clinmesh/contracts/patient-channel'
+import { issueEntryRequestSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
+import { setCookie } from 'hono/cookie'
 import { z } from 'zod'
 import {
   CommandConflictError,
@@ -16,7 +20,7 @@ import {
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
-import { IdentityError, type IdentityPort } from '../ports.ts'
+import { IdentityError, type IdentityPort, type PatientChannelPort } from '../ports.ts'
 
 function identityErrorResponse(context: Context, error: unknown) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
@@ -36,9 +40,59 @@ function identityErrorResponse(context: Context, error: unknown) {
   throw error
 }
 
-export function createIdentityRouter(deps: { readonly identity: IdentityPort }): Hono {
+function safeRemoteAddress(context: Context): string {
+  try {
+    return context.env ? (getConnInfo(context).remote.address ?? 'unknown') : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+export function createIdentityRouter(deps: {
+  readonly identity: IdentityPort
+  readonly channel?: PatientChannelPort
+}): Hono {
   const { identity } = deps
   const router = new Hono()
+  const channel = (): PatientChannelPort => {
+    if (deps.channel === undefined) {
+      throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '患者通道不可用')
+    }
+    return deps.channel
+  }
+
+  router.post('/api/his/v1/identity/patient-channel/entries', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'identity.patient-channel.entry.issue')
+      const { input } = issueEntryRequestSchema.parse(await context.req.json())
+      return context.json(channel().issue(actor, input, requestIdempotencyKey(context)))
+    } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/patient-channel/exchange', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const origin = context.req.header('origin') ?? ''
+      identity.assertTrustedMutation(new Headers({ origin }))
+      const parsed = exchangeEntrySchema.safeParse(await context.req.json())
+      if (!parsed.success) return invalidInputResponse(context, undefined, parsed.error)
+      const { cookie, pageId, data } = channel().exchange(parsed.data.entryToken, safeRemoteAddress(context))
+      context.header('X-Patient-Page', pageId)
+      setCookie(context, 'cm_patient', cookie, {
+        path: '/api/patient-channel',
+        httpOnly: true,
+        sameSite: 'Strict',
+        secure: origin.startsWith('https://'),
+      })
+      return context.json(data)
+    } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
 
   router.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
     context,

@@ -162,6 +162,8 @@ import {
   referenceMedicationCatalogSearchSchema,
 } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
+import { issueEntryResponseSchema, type IssueEntryInput } from '@clinmesh/contracts/patient-channel-issue'
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { buildLlmRequestHeaders } from './llm-settings-storage.ts'
 import { runSignOutCleanups } from './sign-out-cleanup.ts'
 import {
@@ -1048,6 +1050,19 @@ export function getRegistrationCatalog(signal?: AbortSignal) {
 export function getRegistrationQueue(signal?: AbortSignal, page = 1) {
   const search = new URLSearchParams({ page: String(page), pageSize: '20' })
   return apiGet(`/api/his/v1/registrations?${search.toString()}`, registrationQueueSchema, signal)
+}
+
+export function issuePatientChannelEntry(input: IssueEntryInput, idempotencyKey: string) {
+  return apiMutation(
+    '/api/his/v1/identity/patient-channel/entries',
+    issueEntryResponseSchema,
+    { input },
+    { idempotencyKey },
+  )
+}
+
+export function getDoctorCasePrevisit(caseId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/previsit`, previsitSummarySchema, signal)
 }
 
 export function getSyntheticCasesAwaitingRegistration(

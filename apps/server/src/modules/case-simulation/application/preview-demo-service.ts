@@ -406,6 +406,7 @@ export class PreviewDemoService {
     const seedOutpatientSpec = (
       spec: typeof PREVIEW_CASE_SPECS[0] | typeof PREVIEW_CASE_SPECS[1] | typeof PREVIEW_CASE_SPECS[2],
       doctor: ActorContext,
+      options: { readonly skipStartFirstVisit?: boolean } = {},
     ) => {
       const started = this.#startAndTriageOutpatient({
         admin,
@@ -413,6 +414,7 @@ export class PreviewDemoService {
         draftId: spec.draftId,
         departmentId: spec.departmentId,
         locationId: spec.locationId,
+        ...(options.skipStartFirstVisit === true ? { skipStartFirstVisit: true } : {}),
         syntheticCaseId: syntheticCaseIdByDraft.get(spec.draftId)!,
         triage,
         triageVitals: spec.triage,
@@ -445,8 +447,8 @@ export class PreviewDemoService {
       encounterId: wangStarted.encounterId,
     })
 
-    // 4. 剧本③ 周明远（心血管内科门诊：携多年度外院 LDL-C 与家族史可见记录，就绪展示 FH 早筛线索与外院事实核实）
-    seedOutpatientSpec(PREVIEW_CASE_SPECS[2], cardioOpd)
+    // 4. 剧本③ 周明远（心血管内科门诊：默认停在待首诊候诊态，便于开箱演示二维码预问诊与红旗置顶；接诊后自动衔接 FH 早筛与多年度外院血脂核实）
+    seedOutpatientSpec(PREVIEW_CASE_SPECS[2], cardioOpd, { skipStartFirstVisit: true })
 
     // 5. 剧本④ 周秀兰（心内一病区：入科分床、确诊冠心病、心动过缓体征与在用他汀、完成造影待同台决策且 FFR=0.86 已回报）
     const zhouXiulanSpec = PREVIEW_CASE_SPECS[3]
@@ -479,6 +481,7 @@ export class PreviewDemoService {
     readonly doctor: ActorContext
     readonly draftId: string
     readonly locationId: string
+    readonly skipStartFirstVisit?: boolean
     readonly syntheticCaseId: string
     readonly triage: ActorContext
     readonly triageVitals: {
@@ -526,15 +529,17 @@ export class PreviewDemoService {
       },
     }).data
 
-    this.#deps.outpatient.startFirstVisit({
-      context: input.doctor,
-      encounterId: started.encounterId,
-      expectedVersions: {
-        [`Encounter/${started.encounterId}`]: triaged.encounterVersion,
-        [`Task/${triaged.doctorTaskId}`]: '1',
-      },
-      idempotencyKey: `preview-visit-${input.draftId}-${randomUUID()}`,
-    })
+    if (input.skipStartFirstVisit !== true) {
+      this.#deps.outpatient.startFirstVisit({
+        context: input.doctor,
+        encounterId: started.encounterId,
+        expectedVersions: {
+          [`Encounter/${started.encounterId}`]: triaged.encounterVersion,
+          [`Task/${triaged.doctorTaskId}`]: '1',
+        },
+        idempotencyKey: `preview-visit-${input.draftId}-${randomUUID()}`,
+      })
+    }
 
     const detail = this.#deps.outpatient.doctorCaseDetail(input.doctor, started.outpatientCaseId)
     return {

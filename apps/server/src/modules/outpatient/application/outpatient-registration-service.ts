@@ -28,6 +28,7 @@ import {
 } from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+import type { PrevisitService } from './previsit-service.ts'
 
 const startSyntheticCaseResultSchema = z.object({
   encounterId: z.string().min(1),
@@ -42,6 +43,7 @@ const startSyntheticCaseResultSchema = z.object({
 export interface OutpatientRegistrationServiceOptions {
   readonly context: OutpatientWorkflowContext
   readonly caseSources: OutpatientCaseSourceService
+  readonly previsit?: PrevisitService | undefined
   readonly onPersonaOpeningTurn?: (
     context: ActorContext,
     caseId: string,
@@ -56,11 +58,13 @@ export interface OutpatientRegistrationServiceOptions {
 export class OutpatientRegistrationService {
   readonly #context: OutpatientWorkflowContext
   readonly #caseSources: OutpatientCaseSourceService
+  readonly #previsit: PrevisitService | undefined
   readonly #onPersonaOpeningTurn: OutpatientRegistrationServiceOptions['onPersonaOpeningTurn']
 
   constructor(options: OutpatientRegistrationServiceOptions) {
     this.#context = options.context
     this.#caseSources = options.caseSources
+    this.#previsit = options.previsit
     this.#onPersonaOpeningTurn = options.onPersonaOpeningTurn
   }
 
@@ -105,18 +109,24 @@ export class OutpatientRegistrationService {
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', rows.map(row => row.initial_task_id))
+    const previsitBadges = this.#previsit?.queueBadgesByRegistrationIds(
+      context,
+      rows.map(row => row.registration_id),
+    )
     return {
       items: rows.flatMap(row => {
         const patient = patients.get(row.patient_id)
         const encounterVersion = encounterVersions.get(row.encounter_id)
         const taskVersion = taskVersions.get(row.initial_task_id)
         if (patient === undefined || encounterVersion === undefined || taskVersion === undefined) return []
+        const previsit = previsitBadges?.get(row.registration_id)
         return [{
           arrivedAt: row.arrived_at,
           caseId: row.case_id,
           encounterId: row.encounter_id,
           encounterVersion,
           patient: patientSummary(patient),
+          ...(previsit === undefined ? {} : { previsit }),
           registrationId: row.registration_id,
           registrationNumber: row.registration_number,
           registrationStatus: registrationStatusSchema.parse(row.registration_status),

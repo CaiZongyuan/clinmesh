@@ -16,15 +16,18 @@ import {
   type OutpatientTriageRecordedPayload,
 } from '../ports.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
+import type { PrevisitService } from './previsit-service.ts'
 
 /**
  * Outpatient triage queue & vital signs recording use-cases.
  */
 export class OutpatientTriageService {
   readonly #context: OutpatientWorkflowContext
+  readonly #previsit: PrevisitService | undefined
 
-  constructor(context: OutpatientWorkflowContext) {
+  constructor(context: OutpatientWorkflowContext, previsit?: PrevisitService) {
     this.#context = context
+    this.#previsit = previsit
   }
 
   triageQueue(
@@ -49,6 +52,10 @@ export class OutpatientTriageService {
       context,
       'visit-type',
       rows.map(row => row.visit_type_id),
+    )
+    const previsitBadges = this.#previsit?.queueBadgesByRegistrationIds(
+      context,
+      rows.map(row => row.registration_id),
     )
     return {
       items: rows.flatMap(row => {
@@ -95,6 +102,8 @@ export class OutpatientTriageService {
             nameZh: locationNameZh,
           },
           patient,
+          ...(previsitBadges?.get(row.registration_id) === undefined ? {} : { previsit: previsitBadges.get(row.registration_id)! }),
+          registrationId: row.registration_id,
           registrationNumber: row.registration_number,
           riskFlags: this.#context.patientAllergyWarnings(context, patient.id),
           status: row.status,

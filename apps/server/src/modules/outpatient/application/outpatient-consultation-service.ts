@@ -57,6 +57,7 @@ import {
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
+import type { PrevisitService } from './previsit-service.ts'
 import {
   resolveClinicalDepartmentScope,
   type OutpatientWorkflowContext,
@@ -89,6 +90,7 @@ export interface OutpatientConsultationServiceOptions {
   readonly caseSources: OutpatientCaseSourceService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
   readonly diagnoses: OutpatientDiagnosisService
+  readonly previsit?: PrevisitService | undefined
 }
 
 /**
@@ -101,12 +103,14 @@ export class OutpatientConsultationService {
   readonly #caseSources: OutpatientCaseSourceService
   readonly #clinicalDocuments: OutpatientClinicalDocumentService
   readonly #diagnoses: OutpatientDiagnosisService
+  readonly #previsit: PrevisitService | undefined
 
   constructor(options: OutpatientConsultationServiceOptions) {
     this.#context = options.context
     this.#caseSources = options.caseSources
     this.#clinicalDocuments = options.clinicalDocuments
     this.#diagnoses = options.diagnoses
+    this.#previsit = options.previsit
   }
 
   // ── Catalogs & General Hospital Services ───────────────────────────────────
@@ -379,8 +383,17 @@ export class OutpatientConsultationService {
         && row.doctor_task_id !== null
         && taskVersions.has(row.doctor_task_id)
     })
-    const total = matched.length
-    const paged = matched.slice((page - 1) * pageSize, page * pageSize)
+    const previsitBadges = this.#previsit?.queueBadgesByRegistrationIds(
+      context,
+      matched.map(row => row.registration_id),
+    )
+    const prioritized = matched.toSorted((left, right) => {
+      const leftUrgent = left.status === 'awaiting-doctor' && previsitBadges?.get(left.registration_id)?.hasRedFlags === true ? 0 : 1
+      const rightUrgent = right.status === 'awaiting-doctor' && previsitBadges?.get(right.registration_id)?.hasRedFlags === true ? 0 : 1
+      return leftUrgent - rightUrgent
+    })
+    const total = prioritized.length
+    const paged = prioritized.slice((page - 1) * pageSize, page * pageSize)
     const pagedPatientIds = paged.map(row => row.patient_id)
     const insuredPatientIds = this.#context.billing.listInsuredPatientIds(context, pagedPatientIds)
     const missingExtensionPatientIds = pagedPatientIds.filter(patientId => (
@@ -402,6 +415,7 @@ export class OutpatientConsultationService {
           ? 'social-insurance' as const
           : (readPatientPayerTypeExtension(patient)
             ?? classifyPayerTypeFromInsuranceDisplay(profileInsuranceDisplays.get(row.patient_id)))
+        const previsit = previsitBadges?.get(row.registration_id)
         return {
           arrivedAt: row.arrived_at,
           caseId: row.case_id,
@@ -410,6 +424,8 @@ export class OutpatientConsultationService {
           encounterVersion: encounter.meta?.versionId ?? '1',
           patient: patientSummary(patient),
           payerType,
+          ...(previsit === undefined ? {} : { previsit }),
+          registrationId: row.registration_id,
           registrationNumber: doctorQueueItemSchema.shape.registrationNumber.parse(row.registration_number),
           presentation: casePresentation(triage),
           status: row.status,
@@ -733,6 +749,7 @@ export class OutpatientConsultationService {
       : storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json))
     const diagnosisConfirmation = this.#context.confirmedDiagnoses(context, row.case_id)
     const medicationConclusion = this.#context.pharmacy.medicationConclusionState(context, row.case_id)
+    const previsitBadge = this.#previsit?.queueBadgesByRegistrationIds(context, [row.registration_id]).get(row.registration_id)
     return {
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
       caseId: row.case_id,
@@ -743,6 +760,8 @@ export class OutpatientConsultationService {
           && encounter.status === 'in-progress'
           && this.#context.hasCaseResponsibility(context, row.case_id),
       },
+      ...(previsitBadge === undefined ? {} : { previsit: previsitBadge }),
+      registrationId: row.registration_id,
       registrationNumber: doctorCaseDetailSchema.shape.registrationNumber.parse(row.registration_number),
       ...(clinicalDocument === undefined ? {} : { clinicalDocument }),
       ...(consultation === undefined ? {} : { consultation }),
@@ -1209,6 +1228,7 @@ export class OutpatientConsultationService {
     }
     this.#context.assignCaseResponsibility(context, input.caseId, now)
     this.#context.cases.markRegistrationInProgress(context, input.caseId)
+    this.#previsit?.bindForCase(context, input.caseId, now)
     return {
       effects: [updatedEncounter, updatedTask].map(resource => ({
         kind: 'updated' as const,

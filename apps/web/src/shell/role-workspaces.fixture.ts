@@ -348,7 +348,27 @@ export const prerequisiteSatisfiedOutpatientSlice = {
 }
 
 export function documentQualityFetch(implementation: typeof fetch) {
-  return vi.fn(implementation)
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.pathname
+        : input.url
+    const method = (init?.method ?? 'GET').toUpperCase()
+    try {
+      const response = await implementation(input, init)
+      if (response !== undefined) return response
+    } catch (error) {
+      if (method === 'GET' && /\/api\/his\/v1\/doctor\/cases\/[^/]+\/previsit(?:\?|$)/.test(url)) {
+        return Response.json({ sessions: [] })
+      }
+      throw error
+    }
+    if (method === 'GET' && /\/api\/his\/v1\/doctor\/cases\/[^/]+\/previsit(?:\?|$)/.test(url)) {
+      return Response.json({ sessions: [] })
+    }
+    return new Response(null, { status: 404 })
+  })
 }
 
 export function createMediaQueryList(media: string): MediaQueryList {

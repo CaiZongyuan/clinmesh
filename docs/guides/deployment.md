@@ -225,7 +225,7 @@ pnpm --filter @clinmesh/server db:migrate
 pnpm --filter @clinmesh/server start
 ```
 
-Server `start` 只校验 schema 版本而不隐式执行迁移，可用 `CLINMESH_HOST`、`CLINMESH_PORT`、`CLINMESH_WEB_ROOT` 覆盖监听与静态资源目录。升级前须使用在线备份 API 保存快照，恢复旧备份时必须停止旧库进程并传入最新权威库合并按日门诊号高水位（细则见[数据库运维](../architecture/storage.md#database-operations)）：
+Server `start` 只校验 schema 版本而不隐式执行迁移，可用 `CLINMESH_HOST`、`CLINMESH_PORT`、`CLINMESH_WEB_ROOT` 与 `CLINMESH_PATIENT_ROOT`（默认指向 `apps/patient-h5/dist`，挂载于 `/p/*`）覆盖监听与静态资源目录；若需让二维码预问诊生成可供手机真机直扫的局域网或公网域名地址，可配置 `CLINMESH_PATIENT_PUBLIC_ORIGIN`（或 `CLINMESH_PUBLIC_ORIGIN`，在 `pnpm dev:lan` 下会自动优先复用可信局域网 Origin）。升级前须使用在线备份 API 保存快照，恢复旧备份时必须停止旧库进程并传入最新权威库合并按日门诊号高水位（恢复同时吊销旧库活跃的患者通道会话，细则见[数据库运维](../architecture/storage.md#database-operations)）：
 
 ```sh
 pnpm --filter @clinmesh/server db:verify
