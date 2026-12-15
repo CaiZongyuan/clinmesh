@@ -335,6 +335,127 @@ function baselineLabs(overrides: Partial<Record<LabKey, number>> & { female?: bo
   return (Object.keys(labCatalog) as LabKey[]).map(key => lab(key, merged[key]))
 }
 
+export const exertionalChestSymptoms: AuthoredCasePackDefinitionInput['cases'][number] = {
+  id: 'fh-premature-cad-clue-v1',
+  title: '黄金病例⑦ 早发冠心病伴家族性高胆固醇血症线索',
+  titleEn: 'Golden Case 7: Premature CAD with familial hypercholesterolemia clues',
+  recommendedEntry: 'outpatient',
+  plannedStentCount: 0,
+  patient: {
+    id: 'authored-dsap-fh-07',
+    name: '周明远',
+    birthDate: '1988-03-18',
+    gender: 'male',
+  },
+  indexDateTime,
+  chiefComplaint: '快走及上坡时胸骨后紧缩感 3 周，多年外院血脂显著升高。',
+  indexConditions: [
+    {
+      id: 'premature-cad',
+      system: nhsaDiagnosis,
+      version: '2022',
+      code: 'I25.103',
+      display: '冠状动脉粥样硬化性心脏病',
+      note: '38 岁男性早发冠心病，多年度 LDL-C 持续显著升高并伴一级亲属早发心肌梗死家族史。',
+    },
+    {
+      id: 'fh-hyperchol',
+      system: icd10,
+      code: 'E78.01',
+      display: '家族性高胆固醇血症',
+      note: '2023 年 LDL-C 5.50 mmol/L、2025 年 LDL-C 5.80 mmol/L、本次 LDL-C 6.10 mmol/L，伴父亲 46 岁早发冠心病家族史。',
+    },
+  ],
+  visibleHistory: [
+    {
+      id: 'lipid-check-2023',
+      encounterDateTime: '2023-09-12T09:00:00+08:00',
+      reasonText: '外院年度体检血脂异常评估',
+      conditions: [
+        { id: 'dyslipidemia-2023', system: icd10, code: 'E78.5', display: '血脂异常', note: '未经降脂药物干预时 LDL-C 显著升高至 5.50 mmol/L。' },
+      ],
+      observations: [
+        lab('ldl', 5.5, { idSuffix: 'hist-2023', interpretation: 'H' }),
+        lab('tc', 7.65, { idSuffix: 'hist-2023', interpretation: 'H' }),
+        lab('apob', 1.58, { idSuffix: 'hist-2023', interpretation: 'H' }),
+        lab('creatinine', 76, { idSuffix: 'hist-2023', interpretation: 'N' }),
+      ],
+      medications: [],
+    },
+    {
+      id: 'lipid-followup-2025',
+      encounterDateTime: '2025-07-18T09:30:00+08:00',
+      reasonText: '外院复查血脂及家族早发心血管病史登记',
+      conditions: [
+        { id: 'dyslipidemia-2025', system: icd10, code: 'E78.5', display: '血脂异常', note: '复查 LDL-C 仍达 5.80 mmol/L，嘱进一步评估遗传性高胆固醇。' },
+        { id: 'fhx-cad-2025', system: icd10, code: 'Z82.4', display: '缺血性心脏病及其他循环系统疾病家族史', note: '父亲 46 岁发生急性心肌梗死并接受支架植入。' },
+      ],
+      observations: [
+        lab('ldl', 5.8, { idSuffix: 'hist-2025', interpretation: 'H' }),
+        lab('tc', 7.98, { idSuffix: 'hist-2025', interpretation: 'H' }),
+        lab('apob', 1.66, { idSuffix: 'hist-2025', interpretation: 'H' }),
+        lab('hdl', 1.06, { idSuffix: 'hist-2025', interpretation: 'N' }),
+        lab('tg', 1.52, { idSuffix: 'hist-2025', interpretation: 'N' }),
+        lab('creatinine', 78, { idSuffix: 'hist-2025', interpretation: 'N' }),
+      ],
+      medications: [
+        { id: 'atorvastatin', code: 'CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET', display: '阿托伐他汀钙片', dosageText: '20 mg 每晚一次 口服（间断停药半年）' },
+      ],
+    },
+  ],
+  laboratories: [
+    ...baselineLabs({
+      apob: 1.78,
+      creatinine: 80,
+      ctnt: 0.006,
+      dDimer: 0.21,
+      hdl: 1.08,
+      hsCtni: 0.009,
+      ldl: 6.1,
+      tc: 8.32,
+      tg: 1.62,
+    }).filter(item => !['hsCtni', 'ldl'].includes(item.id)),
+    lab('hsCtni', 0.009, { interpretation: 'N', stage: 'initial' }),
+    lab('ldl', 6.1, { interpretation: 'H', stage: 'initial' }),
+    lab('ldl', 2.4, { interpretation: 'H', stage: 'follow-up' }),
+  ],
+  ecgs: [
+    {
+      stage: 'initial',
+      rhythm: '窦性心律',
+      ventricularRateBpm: 78,
+      prIntervalMs: 158,
+      qrsDurationMs: 90,
+      qtcIntervalMs: 416,
+      stTAnterior: '未见明显 ST 段偏移',
+      stTInferior: '下壁导联 T 波略低平',
+      stTLateral: '未见明显异常',
+      conclusion: '窦性心律，下壁导联 T 波轻度低平，未见急性 ST 段抬高或典型压低。',
+    },
+  ],
+  ttes: [
+    {
+      lvefPercent: 60,
+      lveddMm: 48,
+      regionalWallMotion: '静息状态下左室各壁运动正常',
+      valves: '各瓣膜启闭正常，未见明显反流',
+      diastolicFunction: '左室舒张功能正常',
+      conclusion: '心脏结构及静息收缩功能正常（LVEF 60%）。',
+    },
+  ],
+  persona: {
+    version: 'dsap-fh-premature-cad-persona-v1',
+    content: {
+      chiefComplaint: '最近三周走快一点或者上坡时胸口中间会发紧发闷，停下来几分钟能缓过来。',
+      openingStatement: '医生您好，我今年才三十八岁，近三周快步走胸口老发闷，而且体检好几年都说低密度脂蛋白特别高。',
+      knownHistorySummary: '三四年前开始每年体检低密度脂蛋白都到 5 点几以上，2023 年 5.5、去年外院测到 5.8，平时不抽烟；我父亲 46 岁那年突发心梗放过支架。',
+      symptomExperience: '发作时胸骨后压迫发紧约五分钟，休息可以缓解，静息时不痛，没有大汗或晕厥。',
+      medicationMemory: '去年外院开过阿托伐他汀，自己觉得没症状加上担心伤肝，断断续续吃了两个月就停了半年多。',
+      persona: { character: '认真配合但对长期用药有顾虑', speechStyle: '主动提供多年体检数值与家族史', healthLiteracy: '较高', attitude: '希望系统评估原因并调整治疗' },
+    },
+  },
+}
+
 export const dsapExtraGoldenCasePackDefinition: AuthoredCasePackDefinitionInput = {
   id: 'clinmesh-dsap-golden-extra-case-pack',
   name: 'DSAP 专病评估补充黄金病例包',
@@ -412,126 +533,7 @@ export const dsapExtraGoldenCasePackDefinition: AuthoredCasePackDefinitionInput 
         },
       },
     },
-    {
-      id: 'fh-premature-cad-clue-v1',
-      title: '黄金病例⑦ 早发冠心病伴家族性高胆固醇血症线索',
-      titleEn: 'Golden Case 7: Premature CAD with familial hypercholesterolemia clues',
-      recommendedEntry: 'outpatient',
-      plannedStentCount: 0,
-      patient: {
-        id: 'authored-dsap-fh-07',
-        name: '周明远',
-        birthDate: '1988-03-18',
-        gender: 'male',
-      },
-      indexDateTime,
-      chiefComplaint: '快走及上坡时胸骨后紧缩感 3 周，多年外院血脂显著升高。',
-      indexConditions: [
-        {
-          id: 'premature-cad',
-          system: nhsaDiagnosis,
-          version: '2022',
-          code: 'I25.103',
-          display: '冠状动脉粥样硬化性心脏病',
-          note: '38 岁男性早发冠心病，多年度 LDL-C 持续显著升高并伴一级亲属早发心肌梗死家族史。',
-        },
-        {
-          id: 'fh-hyperchol',
-          system: icd10,
-          code: 'E78.01',
-          display: '家族性高胆固醇血症',
-          note: '2023 年 LDL-C 5.50 mmol/L、2025 年 LDL-C 5.80 mmol/L、本次 LDL-C 6.10 mmol/L，伴父亲 46 岁早发冠心病家族史。',
-        },
-      ],
-      visibleHistory: [
-        {
-          id: 'lipid-check-2023',
-          encounterDateTime: '2023-09-12T09:00:00+08:00',
-          reasonText: '外院年度体检血脂异常评估',
-          conditions: [
-            { id: 'dyslipidemia-2023', system: icd10, code: 'E78.5', display: '血脂异常', note: '未经降脂药物干预时 LDL-C 显著升高至 5.50 mmol/L。' },
-          ],
-          observations: [
-            lab('ldl', 5.5, { idSuffix: 'hist-2023', interpretation: 'H' }),
-            lab('tc', 7.65, { idSuffix: 'hist-2023', interpretation: 'H' }),
-            lab('apob', 1.58, { idSuffix: 'hist-2023', interpretation: 'H' }),
-            lab('creatinine', 76, { idSuffix: 'hist-2023', interpretation: 'N' }),
-          ],
-          medications: [],
-        },
-        {
-          id: 'lipid-followup-2025',
-          encounterDateTime: '2025-07-18T09:30:00+08:00',
-          reasonText: '外院复查血脂及家族早发心血管病史登记',
-          conditions: [
-            { id: 'dyslipidemia-2025', system: icd10, code: 'E78.5', display: '血脂异常', note: '复查 LDL-C 仍达 5.80 mmol/L，嘱进一步评估遗传性高胆固醇。' },
-            { id: 'fhx-cad-2025', system: icd10, code: 'Z82.4', display: '缺血性心脏病及其他循环系统疾病家族史', note: '父亲 46 岁发生急性心肌梗死并接受支架植入。' },
-          ],
-          observations: [
-            lab('ldl', 5.8, { idSuffix: 'hist-2025', interpretation: 'H' }),
-            lab('tc', 7.98, { idSuffix: 'hist-2025', interpretation: 'H' }),
-            lab('apob', 1.66, { idSuffix: 'hist-2025', interpretation: 'H' }),
-            lab('hdl', 1.06, { idSuffix: 'hist-2025', interpretation: 'N' }),
-            lab('tg', 1.52, { idSuffix: 'hist-2025', interpretation: 'N' }),
-            lab('creatinine', 78, { idSuffix: 'hist-2025', interpretation: 'N' }),
-          ],
-          medications: [
-            { id: 'atorvastatin', code: 'CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET', display: '阿托伐他汀钙片', dosageText: '20 mg 每晚一次 口服（间断停药半年）' },
-          ],
-        },
-      ],
-      laboratories: [
-        ...baselineLabs({
-          apob: 1.78,
-          creatinine: 80,
-          ctnt: 0.006,
-          dDimer: 0.21,
-          hdl: 1.08,
-          hsCtni: 0.009,
-          ldl: 6.1,
-          tc: 8.32,
-          tg: 1.62,
-        }).filter(item => !['hsCtni', 'ldl'].includes(item.id)),
-        lab('hsCtni', 0.009, { interpretation: 'N', stage: 'initial' }),
-        lab('ldl', 6.1, { interpretation: 'H', stage: 'initial' }),
-        lab('ldl', 2.4, { interpretation: 'H', stage: 'follow-up' }),
-      ],
-      ecgs: [
-        {
-          stage: 'initial',
-          rhythm: '窦性心律',
-          ventricularRateBpm: 78,
-          prIntervalMs: 158,
-          qrsDurationMs: 90,
-          qtcIntervalMs: 416,
-          stTAnterior: '未见明显 ST 段偏移',
-          stTInferior: '下壁导联 T 波略低平',
-          stTLateral: '未见明显异常',
-          conclusion: '窦性心律，下壁导联 T 波轻度低平，未见急性 ST 段抬高或典型压低。',
-        },
-      ],
-      ttes: [
-        {
-          lvefPercent: 60,
-          lveddMm: 48,
-          regionalWallMotion: '静息状态下左室各壁运动正常',
-          valves: '各瓣膜启闭正常，未见明显反流',
-          diastolicFunction: '左室舒张功能正常',
-          conclusion: '心脏结构及静息收缩功能正常（LVEF 60%）。',
-        },
-      ],
-      persona: {
-        version: 'dsap-fh-premature-cad-persona-v1',
-        content: {
-          chiefComplaint: '最近三周走快一点或者上坡时胸口中间会发紧发闷，停下来几分钟能缓过来。',
-          openingStatement: '医生您好，我今年才三十八岁，近三周快步走胸口老发闷，而且体检好几年都说低密度脂蛋白特别高。',
-          knownHistorySummary: '三四年前开始每年体检低密度脂蛋白都到 5 点几以上，2023 年 5.5、去年外院测到 5.8，平时不抽烟；我父亲 46 岁那年突发心梗放过支架。',
-          symptomExperience: '发作时胸骨后压迫发紧约五分钟，休息可以缓解，静息时不痛，没有大汗或晕厥。',
-          medicationMemory: '去年外院开过阿托伐他汀，自己觉得没症状加上担心伤肝，断断续续吃了两个月就停了半年多。',
-          persona: { character: '认真配合但对长期用药有顾虑', speechStyle: '主动提供多年体检数值与家族史', healthLiteracy: '较高', attitude: '希望系统评估原因并调整治疗' },
-        },
-      },
-    },
+    exertionalChestSymptoms,
     {
       id: 'trap-epigastric-t2dm-ruleout-v1',
       title: '黄金病例⑧ 高龄 2 型糖尿病上腹痛非典型胸痛排查',

@@ -68,7 +68,7 @@ const caseRowSchema = z.object({
 const countRowSchema = z.object({ count: z.number().int().nonnegative() }).strict()
 
 const registrationCaseRowSchema = z.object({
-  source_hash: z.string(),
+  package_id: z.string().nullable(),
   active_brief_revision: z.number().int().positive(),
   case_id: z.string().min(1),
   case_type: z.enum(['new-problem', 'follow-up', 'preventive']),
@@ -83,7 +83,8 @@ const registrationCaseRevisionRowSchema = z.object({
 }).strict()
 
 const registrationCaseColumns = `
-  synthetic_case.source_hash, synthetic_case.case_id, synthetic_case.revision,
+  json_extract(profile.authoring_json, '$.packageId') AS package_id,
+  synthetic_case.case_id, synthetic_case.revision,
   synthetic_case.case_type, synthetic_case.profile_revision,
   synthetic_case.active_brief_revision,
   profile_revision.identity_json, profile_revision.demographics_json
@@ -91,6 +92,8 @@ const registrationCaseColumns = `
 
 const registrationCaseSource = `
   FROM synthetic_case_instance AS synthetic_case
+  JOIN synthetic_patient_profile AS profile
+    ON profile.workspace_id = synthetic_case.workspace_id AND profile.profile_id = synthetic_case.profile_id
   JOIN synthetic_patient_profile_revision AS profile_revision
     ON profile_revision.workspace_id = synthetic_case.workspace_id
    AND profile_revision.profile_id = synthetic_case.profile_id
@@ -434,6 +437,17 @@ export class SyntheticCaseRepository {
     }
   }
 
+  registrationAuthoring(input: { workspaceId: string; epoch: string; registrationId: string }) {
+    const row = this.#database.driver.prepare(`
+      SELECT p.authoring_json FROM synthetic_case_materialization m
+      JOIN synthetic_patient_profile p ON p.workspace_id = m.workspace_id AND p.profile_id = m.profile_id
+      WHERE m.workspace_id = ? AND m.epoch = ? AND m.registration_id = ? AND p.provider_id = 'clinmesh-authored'
+    `).get(input.workspaceId, input.epoch, input.registrationId)
+    if (!row) return undefined
+    const { authoring_json } = z.object({ authoring_json: z.string() }).parse(row)
+    return z.object({ packageId: z.string(), packageVersion: z.string(), draftId: z.string() }).parse(JSON.parse(authoring_json))
+  }
+
   findMaterializationForOutpatientCase(
     workspaceId: string,
     epoch: string,
@@ -648,7 +662,7 @@ export class SyntheticCaseRepository {
   }
 
   listForRegistration(input: {
-    preferred?: { sourceHash: string; visitTypeId: string } | undefined
+    preferred?: { packageIds: string[]; visitTypeId: string } | undefined
     page: number
     pageSize: number
     search?: string
@@ -671,16 +685,16 @@ export class SyntheticCaseRepository {
     const rows = z.array(registrationCaseRowSchema).parse(this.#database.driver.prepare(`
       SELECT ${registrationCaseColumns}
       ${fromAndFilter}
-      ORDER BY (synthetic_case.source_hash = ?) DESC, synthetic_case.updated_at DESC, synthetic_case.case_id
+      ORDER BY (package_id IN (SELECT value FROM json_each(?))) DESC, synthetic_case.updated_at DESC, synthetic_case.case_id
       LIMIT ? OFFSET ?
     `).all(
       ...filterBindings,
-      input.preferred?.sourceHash ?? null,
+      JSON.stringify(input.preferred?.packageIds ?? []),
       input.pageSize,
       (input.page - 1) * input.pageSize,
     ))
     return syntheticCaseRegistrationListSchema.parse({
-      items: rows.map(row => row.source_hash === input.preferred?.sourceHash
+      items: rows.map(row => row.package_id && input.preferred?.packageIds.includes(row.package_id)
         ? { ...registrationCaseSummary(row), suggestedVisitTypeId: input.preferred.visitTypeId }
         : registrationCaseSummary(row)),
       page: input.page,

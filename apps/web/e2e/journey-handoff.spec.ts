@@ -40,7 +40,7 @@ for (const ambiguous of [false, true]) test(ambiguous
       await admin.reload()
       await expect(manual).toHaveAttribute('aria-pressed', 'true')
     }
-    await entry.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    await entry.getByRole('button', { name: '开始体验', exact: true }).click()
     if (!ambiguous) {
       await expect(entry).toContainText('等待挂号员')
       await expect(auto).toBeDisabled()

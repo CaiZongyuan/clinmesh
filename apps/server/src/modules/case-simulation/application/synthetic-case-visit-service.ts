@@ -22,6 +22,8 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 
+import { coronaryMaterial } from './coronary-journey.ts'
+
 export { SyntheticCaseVisitError }
 
 export class SyntheticCaseVisitService {
@@ -31,10 +33,10 @@ export class SyntheticCaseVisitService {
   readonly #inpatient: InpatientPort
   readonly #outpatient: OutpatientPort
   readonly #profiles: SyntheticPatientProfileRepository
-  readonly #preferredRegistration: ((context: ActorContext) => { sourceHash: string; visitTypeId: string } | undefined) | undefined
+  readonly #preferredRegistration: ((context: ActorContext) => { packageIds: string[]; visitTypeId: string } | undefined) | undefined
 
   constructor(input: {
-    preferredRegistration?: (context: ActorContext) => { sourceHash: string; visitTypeId: string } | undefined
+    preferredRegistration?: (context: ActorContext) => { packageIds: string[]; visitTypeId: string } | undefined
     briefs: PatientPersonaRepository
     cases: SyntheticCaseRepository
     commands: CommandExecutor
@@ -49,6 +51,10 @@ export class SyntheticCaseVisitService {
     this.#inpatient = input.inpatient
     this.#outpatient = input.outpatient
     this.#profiles = input.profiles
+  }
+
+  getPatientMaterial(input: { workspaceId: string; epoch: string; registrationId: string }) {
+    return coronaryMaterial(this.#cases.registrationAuthoring(input))
   }
 
   listReadyForRegistration(input: {

@@ -35,14 +35,16 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
-  const prepare = (cookie: string) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
-    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient' },
+  const selection = { draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'human' }
+  const prepare = (cookie: string, choice = selection) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice },
   })
+  expect((await prepare(admin, { ...selection, version: 'obsolete' })).ok).toBe(false)
   expect((await prepare(registrar)).status).toBe(403)
   const response = await prepare(admin)
   expect(response.status, await response.clone().text()).toBe(200)
   const prepared = authoredCasePackPrepareResponseSchema.parse(await response.json()).data
-  expect(prepared.cases).toMatchObject([{ draftId: 'fh-premature-cad-clue-v1', case: { status: 'brief-ready' } }])
+  expect(prepared.cases).toMatchObject([{ draftId: 'chest-a', case: { status: 'brief-ready' } }])
   expect((await prepare(admin)).status).toBe(200)
   const queue = async () => syntheticCaseRegistrationListSchema.parse(await get('/api/his/v1/registration/synthetic-cases'))
   const items = (await queue()).items
@@ -51,11 +53,12 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
   const catalog = async () => registrationCatalogSchema.parse(await get('/api/his/v1/catalogs/registration'))
   const choices = await catalog()
   expect(choices.visitTypes.map(item => item.id)).toEqual(['visit-general', 'visit-specialist-cad'])
-  const start = await post('/api/his/v1/synthetic-cases/' + patient.caseId + '/actions/start-outpatient-visit', registrar, {
+  const register = (patient: typeof items[number]) => post('/api/his/v1/synthetic-cases/' + patient.caseId + '/actions/start-outpatient-visit', registrar, {
     activeBriefRevision: patient.activeBriefRevision, departmentId: choices.departments[0]!.id,
     expectedCaseRevision: patient.caseRevision, locationId: choices.locations[0]!.id,
     visitDate: choices.virtualDate, visitTypeId: patient.suggestedVisitTypeId,
   })
+  const start = await register(patient)
   expect(start.status, await start.clone().text()).toBe(200)
   const receipt = commandResponseSchema(startSyntheticCaseResultSchema).parse(await start.json())
   const visit = receipt.data
@@ -151,6 +154,25 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
   })
   expect((await prepare(admin)).status).toBe(200)
   expect((await queue()).total).toBe(0)
+  const material = (registrationId: string) => runtime.caseVisits.getPatientMaterial({
+    workspaceId: scenario.workspaceId, epoch: scenario.epoch, registrationId,
+  })
+  expect(material(visit.registrationId)?.finding).toContain('混合斑块')
+  expect(material(randomUUID())).toBeUndefined()
+  const patients = new Set([visit.patientId])
+  for (const [draftId, finding] of [['chest-b', '未见明显狭窄'], ['chest-c', null], ['chest-a', '混合斑块']] as const) {
+    const next = { ...selection, draftId, runId: randomUUID() }
+    const prepared = authoredCasePackPrepareResponseSchema.parse(await (await prepare(admin, next)).json()).data
+    const resumed = await get('/api/sim/v1/synthetic-cases/golden-pack?' + new URLSearchParams(next), admin)
+    expect(resumed.cases).toEqual(prepared.cases)
+    const [candidate] = (await queue()).items
+    expect(candidate?.caseId).toBe(prepared.cases[0]!.case!.caseId)
+    const current = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await register(candidate!)).json()).data
+    expect(patients.has(current.patientId)).toBe(false)
+    patients.add(current.patientId)
+    expect(material(current.registrationId)?.finding).toEqual(finding === null ? null : expect.stringContaining(finding))
+    expect(material(visit.registrationId)?.finding).toContain('混合斑块')
+  }
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')
 }, 60_000)

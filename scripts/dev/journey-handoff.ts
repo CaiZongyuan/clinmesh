@@ -7,7 +7,7 @@ import {
   PRACTITIONER_ROLE_HEADER, triageQueueSchema, triageResponseSchema, type SessionContext,
 } from '../../packages/contracts/src/his.ts'
 import { signClinicalChangesetResponseSchema } from '../../packages/contracts/src/clinical-proposal.ts'
-import { authoredCasePackPrepareResponseSchema } from '../../packages/contracts/src/inpatient-pci-data.ts'
+import { authoredCasePackPrepareResponseSchema, goldenCasePackPrepareRequestSchema } from '../../packages/contracts/src/inpatient-pci-data.ts'
 import { intakeViewSchema, patientSessionSchema } from '../../packages/contracts/src/patient-channel.ts'
 import { issueEntryRequestSchema, issueEntryResponseSchema } from '../../packages/contracts/src/patient-channel-issue.ts'
 import { startSyntheticCaseRequestSchema, startSyntheticCaseResultSchema } from '../../packages/contracts/src/scenario.ts'
@@ -76,7 +76,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
   let manual = initialManual
   let locked = false
   let doctorReady = false
-  let message = '请选择冠心病门诊。办理中锁定模式，下一岗位交接前可切换。'
+  let message = '请选择胸闷案例。办理中锁定模式，下一岗位交接前可切换。'
   let target: { label: string; page: Page } | undefined
   const history: string[] = []
   const notify = () => admin.page.evaluate(() => window.dispatchEvent(new Event('journey-change'))).catch(() => false)
@@ -154,8 +154,10 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
 
   async function register(response: Response) {
     await verify()
-    const draft = authoredCasePackPrepareResponseSchema.parse(await response.json()).data.cases
-      .find(entry => entry.draftId === 'fh-premature-cad-clue-v1')?.case
+    const { selection } = goldenCasePackPrepareRequestSchema.parse(response.request().postDataJSON()).input
+    const pack = authoredCasePackPrepareResponseSchema.parse(await response.json()).data
+    ensure(selection && pack.packageVersion === selection.version && pack.cases.length === 1)
+    const draft = pack.cases.find(entry => entry.draftId === selection.draftId)?.case
     ensure(draft?.status === 'brief-ready' && draft.workspaceId === admin.actor.workspaceId)
     await registrar.page.goto(origin + '/registration')
     if (manual) await focus(registrar.page)
@@ -171,6 +173,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const visit = commandResponseSchema(startSyntheticCaseResultSchema).parse(started).data
     ensure(visit.syntheticCaseId === draft.caseId)
     await admin.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    if (selection.participation === 'ai') return triage(visit, false)
     const issued = await clickRegistrar('签发诊前入口', 'identity/patient-channel/entries', body => {
       const { input } = issueEntryRequestSchema.parse(body)
       return input.scopeKind === 'previsit' && input.scopeId === visit.registrationId
@@ -342,7 +345,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     update(label + '合成支付成功 · 等待医生复核报告', false)
   }
 
-  console.info('请管理员在黄金案例中选择冠心病门诊。')
+  console.info('请管理员在黄金案例中选择胸闷案例。')
   const prepare = origin + '/api/sim/v1/synthetic-cases/golden-pack/prepare'
   const chosen = (response: Response) => {
     if (!active || response.url() !== prepare || response.request().method() !== 'POST') return

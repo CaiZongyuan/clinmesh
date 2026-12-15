@@ -19,7 +19,8 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
     await login(staff, browserApp.password, 'registrar')
     await expect(staff.getByRole('region', { name: '患者选择' })).toBeVisible()
     await page.bringToFront()
-    await entry.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    await entry.getByRole('button', { name: '对照一', exact: true }).click()
+    await entry.getByRole('button', { name: '开始体验', exact: true }).click()
     await expect(entry).toContainText('已就绪')
     await page.reload()
     await expect(entry).toContainText('已就绪')
@@ -33,7 +34,9 @@ test('选择冠心病黄金案例后登记员直接确认专病号，签发本�
     await expect(staff.getByLabel('一次性患者链接')).toHaveValue(/\/p\/previsit#.+/)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(entry).toContainText('已挂号')
-    await expect(entry.getByRole('button', { name: '冠心病门诊', exact: true })).toBeDisabled()
+    await expect(entry.getByRole('button', { name: '对照一' })).toHaveAttribute('aria-pressed', 'true')
+    await entry.getByRole('button', { name: '重新体验', exact: true }).click()
+    await expect(entry).toContainText('已就绪')
   } finally {
     await staff.close()
   }

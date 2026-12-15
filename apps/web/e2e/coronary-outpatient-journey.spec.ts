@@ -161,7 +161,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
   try {
     const admin = await open('admin', '/scenario-data')
     const entry = admin.getByRole('region', { name: '黄金案例' })
-    await entry.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    await entry.getByRole('button', { name: '开始体验', exact: true }).click()
     await expect(entry).toContainText('已就绪')
     const desk = await open('registrar', '/registration')
     await expect(desk.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
@@ -321,7 +321,7 @@ test('患者局部更正后自动交接，心电图和检验均已阅才整理�
     const handoff = startHandoff(browser, team, origin, page => { pages.push(page); ready(page) })
     await handoff.ready
     const receipt = registrar.waitForResponse(r => r.url().endsWith('/actions/start-outpatient-visit'))
-    await admin.getByRole('button', { name: '冠心病门诊', exact: true }).click()
+    await admin.getByRole('button', { name: '开始体验', exact: true }).click()
     const { outpatientCaseId: caseId, patientId, encounterId } = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await receipt).json()).data
     await submitPrevisit(await phone, true)
     await doctor.locator(`[data-agent-selection="${caseId}"]`).click()

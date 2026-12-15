@@ -5,6 +5,7 @@ import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
 import {
   authoredCasePackPrepareRequestSchema,
   goldenCasePackPrepareRequestSchema,
+  coronarySelectionSchema,
   pciCaseSourcePrepareRequestSchema,
   startSyntheticInpatientCaseRequestSchema,
 } from '@clinmesh/contracts/inpatient-pci-data'
@@ -204,7 +205,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     try {
       const actor = await resolveActor(context)
       context.header('cache-control', 'private, no-store')
-      return context.json(caseSimulation.readGoldenCasePack(actor))
+      const query = context.req.query()
+      return context.json(caseSimulation.readGoldenCasePack(actor, Object.keys(query).length ? coronarySelectionSchema.parse(query) : undefined))
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }

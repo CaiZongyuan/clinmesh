@@ -1,3 +1,4 @@
+import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
   authoredCasePackPrepareRequestSchema,
   goldenCasePackPrepareRequestSchema,
@@ -121,8 +122,8 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.prepareAuthoredCasePack(context, input, idempotencyKey)
   }
 
-  readGoldenCasePack(context: ActorContext) {
-    return this.scenarioData.readGoldenCasePack(context)
+  readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {
+    return this.scenarioData.readGoldenCasePack(context, selection)
   }
 
   prepareGoldenCasePack(

@@ -110,10 +110,19 @@ export const pciCaseSourceSchema = z.object({
 }).strict()
 export const pciCaseSourceResponseSchema = commandResponseSchema(pciCaseSourceSchema)
 export const authoredCasePackPrepareRequestSchema = inpatientPciDataPrepareRequestSchema
+export const coronaryVersion = '2026-12-15.r1'
+export const coronarySelectionSchema = z.object({
+  draftId: z.enum(['chest-a', 'chest-b', 'chest-c']),
+  version: z.literal(coronaryVersion),
+  runId: z.uuid(),
+  participation: z.enum(['human', 'ai']),
+}).strict()
+export type CoronarySelection = z.infer<typeof coronarySelectionSchema>
 export const goldenCasePackPrepareRequestSchema = z.object({
   input: authoredCasePackPrepareRequestSchema.shape.input.extend({
     journey: z.literal('coronary-outpatient').optional(),
-  }),
+    selection: coronarySelectionSchema.optional(),
+  }).refine(value => !value.selection || value.journey),
 }).strict()
 export const authoredCasePackEntrySchema = z.object({
   draftId: id, title: text, titleEn: text,

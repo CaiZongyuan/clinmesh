@@ -1,3 +1,4 @@
+import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type { goldenCasePackPrepareRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { randomUUID } from 'node:crypto'
 import {
@@ -35,7 +36,7 @@ import type { ScenarioGenerationJobRepository } from '../infra/scenario-generati
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 import { compiledDsapExtraGoldenCasePack } from '../domain/dsap-golden-case-pack.ts'
-import { coronaryGoldenCase } from './coronary-journey.ts'
+import { coronaryPack } from './coronary-journey.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
 import {
   CasePackMaterializerService,
@@ -137,19 +138,19 @@ export class ScenarioDataService {
     return new AuthoredCasePackService(this.#commands, this.#profiles, this.#cases, this.#personas).prepare(...args)
   }
 
-  readGoldenCasePack(...args: Parameters<AuthoredCasePackService['read']>) {
+  readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {
     return new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
       this.#personas,
-      compiledDsapExtraGoldenCasePack,
+      selection ? coronaryPack(context, selection) : compiledDsapExtraGoldenCasePack,
       { prepareOperation: 'synthetic-case.golden-pack.prepare', readAuditOperation: 'admin.golden-case-pack.read' },
-    ).read(...args)
+    ).read(context)
   }
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
-    const pack = input.journey ? { ...compiledDsapExtraGoldenCasePack, cases: [coronaryGoldenCase()] } : compiledDsapExtraGoldenCasePack
+    const pack = input.journey ? coronaryPack(context, input.selection) : compiledDsapExtraGoldenCasePack
     return new AuthoredCasePackService(
       this.#commands,
       this.#profiles,

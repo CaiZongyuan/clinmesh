@@ -1,3 +1,4 @@
+import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type {
   InvestigationGenerationCapability,
 } from '@clinmesh/contracts/his'
@@ -197,7 +198,7 @@ export interface CaseSimulationPort {
     input: z.infer<typeof authoredCasePackPrepareRequestSchema>['input'],
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
-  readGoldenCasePack(context: ActorContext): z.infer<typeof authoredCasePackSummarySchema>
+  readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
   prepareGoldenCasePack(
     context: ActorContext,
     input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
