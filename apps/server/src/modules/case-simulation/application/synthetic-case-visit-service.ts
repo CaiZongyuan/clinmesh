@@ -22,7 +22,7 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 
-import { coronaryMaterial } from './coronary-journey.ts'
+import { coronaryMaterial, simulatedPatientPackage } from './coronary-journey.ts'
 
 export { SyntheticCaseVisitError }
 
@@ -111,7 +111,7 @@ export class SyntheticCaseVisitService {
       },
     }, (transaction) => {
       const { brief, profile, syntheticCase } = this.#assets(input)
-      return this.#outpatient.applyStartSyntheticCase(transaction, {
+      const result = this.#outpatient.applyStartSyntheticCase(transaction, {
         brief,
         context: input.context,
         expectedCaseRevision: input.request.expectedCaseRevision,
@@ -128,6 +128,15 @@ export class SyntheticCaseVisitService {
         visitDate: input.request.visitDate,
         visitTypeId: input.request.visitTypeId,
       }))
+      if (profile.source.authoring?.packageId === simulatedPatientPackage) {
+        if (!('simulatePrevisit' in this.#outpatient) || typeof this.#outpatient.simulatePrevisit !== 'function') {
+          throw new SyntheticCaseVisitError('ROLE_NOT_ALLOWED', 'AI 患者未启用，请管理员核对仿真模式')
+        }
+        this.#outpatient.simulatePrevisit(input.context, {
+          registrationId: result.data.registrationId, runId: syntheticCase.caseId,
+        })
+      }
+      return result
     })
   }
 

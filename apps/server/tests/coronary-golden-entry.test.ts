@@ -173,6 +173,25 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     expect(material(current.registrationId)?.finding).toEqual(finding === null ? null : expect.stringContaining(finding))
     expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   }
+  const ai = { ...selection, participation: 'ai', runId: randomUUID() }
+  expect((await prepare(admin, ai)).status).toBe(200)
+  const aiReceipt = await register((await queue()).items[0]!)
+  expect(aiReceipt.status, await aiReceipt.clone().text()).toBe(200)
+  const simulated = commandResponseSchema(startSyntheticCaseResultSchema).parse(await aiReceipt.json()).data
+  const assigned = await post('/api/his/v1/encounters/' + simulated.encounterId + '/actions/record-triage',
+    await signIn(runtime, 'triage@demo.clinmesh.local'), {
+      expectedVersions: { [`Encounter/${simulated.encounterId}`]: '1', [`Task/${simulated.queueTaskId}`]: '1' },
+      input: { acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 80, systolicMmHg: 122 },
+        chiefComplaint: complaint, oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7 },
+    })
+  const task = triageResponseSchema.parse(await assigned.json()).data.doctorTaskId
+  const consult = await post('/api/his/v1/encounters/' + simulated.encounterId + '/actions/start-first-visit', doctor, {
+    expectedVersions: { [`Encounter/${simulated.encounterId}`]: '2', [`Task/${task}`]: '1' }, input: {},
+  })
+  expect(consult.status).toBe(200)
+  expect(await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)).toMatchObject({
+    sessions: [{ roleplayMode: 'simulated-agent' }],
+  })
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')
 }, 60_000)
