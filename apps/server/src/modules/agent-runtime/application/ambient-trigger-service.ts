@@ -727,6 +727,41 @@ export class AmbientTriggerService {
         return
       }
 
+      const latestChangeset = clinicalProposal.readChangeset(doctorActor, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+      }).changeset
+
+      const shouldDeferProposal = (changeset: ClinicalChangesetView | null): 'preview' | 'order-draft' | null => {
+        if (changeset === null) return null
+        if (changeset.lastPreviewRev === changeset.rev && changeset.lastPreviewAt !== null) {
+          return 'preview'
+        }
+        if (
+          triggerKind !== 'manual-retry'
+          && changeset.groups.some(group => group.status === 'draft' && group.groupKind !== 'clinical-note')
+        ) {
+          return 'order-draft'
+        }
+        return null
+      }
+
+      const initialDefer = shouldDeferProposal(latestChangeset)
+      if (initialDefer !== null) {
+        this.#updateRun(key, runId, run => ({
+          ...run,
+          status: 'completed',
+          finishedAt: this.#nowIso(),
+          toolCalls,
+          affectedFields: [],
+          summary: initialDefer === 'preview'
+            ? '医生正在核对签批，已暂缓写入后台病历草稿以免打断签批（可随时在诊疗回顾重试）'
+            : '医生正在编辑诊断或医嘱草稿，已暂缓后台病历写入以免干扰签批（可随时在诊疗回顾重试）',
+          canRetry: true,
+        }))
+        return
+      }
+
       const agentContext: ActorContext = {
         ...doctorActor,
         actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
@@ -750,7 +785,7 @@ export class AmbientTriggerService {
       })
 
       try {
-        submitProposal(changesetResponse.changeset?.rev ?? 0)
+        submitProposal(latestChangeset?.rev ?? 0)
       } catch (error) {
         if (error instanceof ClinicalProposalError && error.code === 'CHANGESET_REV_CONFLICT') {
           if (this.#isSuperseded(key, generation, signal)) return
@@ -758,6 +793,21 @@ export class AmbientTriggerService {
             subjectKind: 'outpatient',
             subjectId: caseId,
           })
+          const retryDefer = shouldDeferProposal(refreshed.changeset)
+          if (retryDefer !== null) {
+            this.#updateRun(key, runId, run => ({
+              ...run,
+              status: 'completed',
+              finishedAt: this.#nowIso(),
+              toolCalls,
+              affectedFields: [],
+              summary: retryDefer === 'preview'
+                ? '医生正在核对签批，已暂缓写入后台病历草稿以免打断签批（可随时在诊疗回顾重试）'
+                : '医生正在编辑诊断或医嘱草稿，已暂缓后台病历写入以免干扰签批（可随时在诊疗回顾重试）',
+              canRetry: true,
+            }))
+            return
+          }
           submitProposal(refreshed.changeset?.rev ?? 0)
         } else {
           throw error

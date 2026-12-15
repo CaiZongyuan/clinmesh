@@ -504,5 +504,64 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(failedReview.activeTriggerStatus).toBe('failed')
     expect(failedReview.agentWorkLog[0]!.canRetry).toBe(true)
+
+    // Verify automatic ambient trigger yields when clinician has active non-note draft (diagnosis/orders)
+    // so background LLM completions never bump changeset rev or disrupt active signing/editing.
+    failNextAmbient = false
+    const beforeDeferChangeset = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`,
+        { headers: { cookie: doctor } },
+      )).json(),
+    ).changeset!
+    const dxEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: beforeDeferChangeset.rev,
+        edits: [{
+          groupKind: 'diagnosis-set',
+          operations: [{
+            kind: 'upsert-row',
+            fieldPath: 'diagnosis.items',
+            rowId: 'dx-defer-check',
+            value: {
+              rowId: 'dx-defer-check',
+              catalogItemId: 'dx-coronary-heart-disease',
+              role: 'primary',
+              verificationStatus: 'provisional',
+            },
+          }],
+        }],
+      },
+    }))
+    expect(dxEditRes.status, await dxEditRes.clone().text()).toBe(200)
+    const revWithDxDraft = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`,
+        { headers: { cookie: doctor } },
+      )).json(),
+    ).changeset!.rev
+
+    // Emit another finalized ambient segment to trigger automatic ambient run while diagnosis draft is open
+    const deferSegRes = await runtime.app.request(
+      '/api/his/v1/voice/ambient-scribe/manual-segment',
+      post(doctor, { input: { caseId: visit.caseId, speaker: 'patient', text: '最近爬三层楼也会闷。' } }),
+    )
+    expect(deferSegRes.status, await deferSegRes.clone().text()).toBe(200)
+    await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
+
+    const revAfterDefer = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`,
+        { headers: { cookie: doctor } },
+      )).json(),
+    ).changeset!.rev
+    expect(revAfterDefer).toBe(revWithDxDraft)
+    const deferredReview = encounterReviewResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
+    )
+    expect(deferredReview.agentWorkLog[0]!.status).toBe('completed')
+    expect(deferredReview.agentWorkLog[0]!.summary).toContain('暂缓')
   }, 60_000)
 })
