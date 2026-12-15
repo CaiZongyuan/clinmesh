@@ -126,6 +126,10 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.readGoldenCasePack(context, selection)
   }
 
+  endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
+    return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey)
+  }
+
   prepareGoldenCasePack(
     context: ActorContext,
     input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
@@ -229,6 +233,8 @@ export class CaseSimulationService implements CaseSimulationPort {
   }) {
     return this.patientPersona.createRevisionFromEdit(input)
   }
+
+  advanceHandoffs() { this.scenarioData.handoff?.advance() }
 
   processNextPersonaJob(signal?: AbortSignal) {
     return this.patientPersona.processNext(signal)

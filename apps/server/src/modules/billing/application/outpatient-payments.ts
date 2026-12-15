@@ -141,6 +141,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
   }
 
   #assertCashier(context: ActorContext): void {
+    if (context.actorKind === 'system' && context.actorId === 'system:simulation-cashier' && context.systemScope?.subjectKind === 'outpatient' && context.systemScope.subjectId) return
     if (context.roleCode !== 'cashier') {
       throw new BillingError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action', 403)
     }

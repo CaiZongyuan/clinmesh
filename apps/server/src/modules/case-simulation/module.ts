@@ -8,7 +8,8 @@ import {
   WorkspaceRepository,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
-import { BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
+import { CoronaryHandoff } from './application/coronary-handoff.ts'
+import { BILLING_PORT, BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
@@ -721,6 +722,12 @@ export function createCaseSimulationModule(
 
       return {
         link(linkContext) {
+          if (context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital') {
+            scenarioData.handoff = new CoronaryHandoff(database, identity, caseVisits, attachableOutpatient.port,
+              linkContext.ports.tryResolve(BILLING_PORT), linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
+              scope => workspaceRepo.getWorkspaceState(scope.workspaceId)?.worldMode === 'sandbox'
+                && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId)
+          }
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')
           pharmacyRef = linkContext.isModuleEnabled('pharmacy')

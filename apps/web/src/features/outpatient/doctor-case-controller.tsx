@@ -129,6 +129,7 @@ function DoctorWorkspaceScope({
     if (target.isConnected && navigationHost.isConnected && 'moveBefore' in target && typeof target.moveBefore === 'function') target.moveBefore(navigationHost, null)
     else target.append(navigationHost)
   }, [navigationHost])
+  const [choosing, setChoosing] = useState(false)
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
   const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
@@ -193,13 +194,17 @@ function DoctorWorkspaceScope({
       <TabsTrigger aria-describedby={(waitingQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-waiting' : undefined} aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span>{(waitingQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(completedQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-completed' : undefined} aria-label={messages.doctorCompletedQueue} className={queueTabClassName} value="completed"><span className={queueLabelClassName}>{messages.doctorCompletedQueue}</span>{(completedQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(completedQueue.data?.total ?? '—'))} id="doctor-queue-count-completed" className="px-1 tabular-nums" variant="secondary">{completedQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
     </TabsList>
-    {simulation && session.worldMode === 'sandbox' && session.actor.roleCode === 'outpatient-doctor' && <Dialog>
+    {simulation && session.worldMode === 'sandbox' && session.actor.roleCode === 'outpatient-doctor' && <Dialog open={choosing} onOpenChange={setChoosing}>
       <DialogTrigger render={<Button type="button" size="sm" variant="outline" className="mt-1 w-full" />}>
         {locale === 'zh-CN' ? '选择黄金案例' : 'Choose a golden case'}
       </DialogTrigger>
       <DialogContent data-agent-hidden="">
         <DialogHeader><DialogTitle>{locale === 'zh-CN' ? '沙盒演练' : 'Sandbox exercise'}</DialogTitle></DialogHeader>
-        <GoldenCaseEntry session={session} locale={locale} />
+        <GoldenCaseEntry session={session} locale={locale} onContinue={caseId => {
+          setChoosing(false)
+          setActiveTab(waitingQueue.data?.items.some(item => item.caseId === caseId) ? 'waiting' : 'active')
+          handleSelectedCaseIdChange(caseId)
+        }} />
       </DialogContent>
     </Dialog>}
     <PersonalItems session={session} locale={locale} queueTab={activeTab} selectedCaseId={selectedCaseId} onOpen={target => {

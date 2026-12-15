@@ -115,6 +115,8 @@ export const coronarySelectionSchema = z.object({
   draftId: z.enum(['chest-a', 'chest-b', 'chest-c']),
   version: z.literal(coronaryVersion),
   runId: z.uuid(),
+  handoff: z.enum(['automatic','manual']).optional(),
+  payment: z.enum(['ambiguous','decline']).optional(),
   participation: z.enum(['human', 'ai']),
 }).strict()
 export type CoronarySelection = z.infer<typeof coronarySelectionSchema>
@@ -129,7 +131,12 @@ export const authoredCasePackEntrySchema = z.object({
   recommendedEntry: z.enum(['outpatient', 'inpatient']), profileId: id,
   sourceHash: hash, case: syntheticCaseInstanceSchema.nullable(),
 }).strict()
+export const coronaryHandoffSchema = z.object({
+  stage: z.enum(['registration','triage','doctor','payment','unknown','declined','diagnostics','blocked','finished','ended']),
+  outpatientCaseId: id.nullish(), registrationId: id.nullish(), encounterId: id.nullish(),
+}).strict()
 export const authoredCasePackSummarySchema = z.object({
+  handoff: coronaryHandoffSchema.optional(),
   packageId: id, packageVersion: id, name: text, nameEn: text,
   readyCount: z.number().int().nonnegative(), totalCount: z.number().int().positive(),
   cases: z.array(authoredCasePackEntrySchema).min(1),

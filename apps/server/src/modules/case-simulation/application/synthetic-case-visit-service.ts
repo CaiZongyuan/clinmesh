@@ -102,7 +102,9 @@ export class SyntheticCaseVisitService {
       },
       operation: 'synthetic-case.start-outpatient-visit',
       authorize: () => {
-        if (!['administrator', 'registrar'].includes(input.context.roleCode)) {
+        if (!['administrator', 'registrar'].includes(input.context.roleCode)
+          && !(input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-registrar'
+            && input.context.systemScope?.requestId === input.caseId)) {
           throw new SyntheticCaseVisitError(
             'ROLE_NOT_ALLOWED',
             'Only an administrator or registrar can start a Synthetic Case',

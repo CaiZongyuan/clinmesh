@@ -118,6 +118,20 @@ export type OutpatientIntakeSystemActorId = (typeof OUTPATIENT_INTAKE_SYSTEM_PRI
 
 export const WORKSPACE_SYSTEM_PRINCIPALS = [
   ...DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  {
+    actorId: 'system:simulation-registrar', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: { 'synthetic-case.start-outpatient-visit': ['synthetic-case'] },
+  },
+  {
+    actorId: 'system:simulation-triage', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: { 'encounter.record-triage': ['encounter'] },
+  },
+  {
+    actorId: 'system:simulation-cashier', roleCode: 'system-background', organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'payment.preview': ['charge'], 'payment.confirm': ['charge'], 'payment.recover': ['charge'],
+    },
+  },
   ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   {
     actorId: 'system:followup',

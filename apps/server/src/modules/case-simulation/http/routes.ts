@@ -212,6 +212,21 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     }
   })
 
+  router.post('/api/sim/v1/synthetic-cases/golden-pack/end', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveActor(context)
+      const { input } = z.object({ input: z.object({
+        expectedEpoch: z.string().min(1), selection: coronarySelectionSchema,
+      }).strict() }).strict().parse(await context.req.json())
+      const key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
+      if (!caseSimulation.endGoldenCase) return invalidInputResponse(context)
+      return context.json(caseSimulation.endGoldenCase(actor, input.selection, input.expectedEpoch, key))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
   router.post('/api/sim/v1/synthetic-cases/golden-pack/prepare', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)

@@ -281,6 +281,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   scenario_hidden_fact: { owner: 'case-simulation' },
   scenario_reveal_policy: { owner: 'case-simulation' },
   scenario_simulator_rule: { owner: 'case-simulation' },
+  coronary_handoff: { owner: 'case-simulation' },
   synthetic_case_instance: { owner: 'case-simulation' },
   synthetic_case_materialization: { owner: 'case-simulation' },
   synthetic_case_truth: { owner: 'case-simulation' },

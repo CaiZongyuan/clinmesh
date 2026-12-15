@@ -29,6 +29,7 @@ export class AuthoredCasePackService {
     readonly personas: PatientPersonaRepository,
     readonly pack: CompiledAuthoredCasePack = compiledCardiorenalAuthoredCasePack,
     readonly options: {
+      selected?: ((syntheticCase: import('@clinmesh/contracts/scenario').SyntheticCaseInstance) => void) | undefined
       allowDoctorSelection?: boolean
       prepareOperation?: string
       readAuditOperation?: string
@@ -214,6 +215,7 @@ export class AuthoredCasePackService {
             versionId: String(syntheticCase.revision),
           })
         }
+        this.options.selected?.(syntheticCase)
         return {
           case: syntheticCase,
           draftId: compiledCase.definition.id,

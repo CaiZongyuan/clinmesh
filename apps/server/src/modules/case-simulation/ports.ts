@@ -199,6 +199,7 @@ export interface CaseSimulationPort {
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
+  endGoldenCase?(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   prepareGoldenCasePack(
     context: ActorContext,
     input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'],
@@ -271,6 +272,7 @@ export interface CaseSimulationPort {
     forceDiagnosisLeakOverride: boolean
     idempotencyKey: string
   }): CommandResponse<PatientPersonaRevision>
+  advanceHandoffs?(): void
   processNextPersonaJob(signal?: AbortSignal): Promise<PatientPersonaJob | undefined>
   listActivePersonaJobIds(workspaceId: string): readonly string[]
 

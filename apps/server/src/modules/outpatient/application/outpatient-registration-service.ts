@@ -93,7 +93,7 @@ export class OutpatientRegistrationService {
   }
 
   registrationCatalog(context: ActorContext) {
-    this.#context.assertRole(context, ['administrator', 'registrar'])
+    if (!(context.actorKind === 'system' && context.actorId === 'system:simulation-registrar')) this.#context.assertRole(context, ['administrator', 'registrar'])
     const rows = this.#context.catalog.listActiveRegistrationItems(context)
     const virtualTime = this.#context.virtualTime(context)
     const locations = this.#context.fhir.search(
@@ -682,7 +682,7 @@ export class OutpatientRegistrationService {
     },
     materialize: (transaction: CommandTransaction) => { data: Data; effects: CommandEffect[] },
   ): { data: Data; effects: CommandEffect[] } {
-    this.#context.assertRole(input.context, ['administrator', 'registrar'])
+    if (!(input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-registrar' && input.context.systemScope?.requestId === input.syntheticCase.caseId)) this.#context.assertRole(input.context, ['administrator', 'registrar'])
     const current = this.#context.externalContext.findSyntheticCaseInstance(
       input.context.workspaceId,
       input.syntheticCase.caseId,

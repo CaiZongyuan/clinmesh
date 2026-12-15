@@ -165,6 +165,8 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
   try {
     const admin = await open('admin', '/scenario-data')
     const entry = admin.getByRole('region', { name: '黄金案例' })
+    await entry.getByRole('button', { name: '真人患者' }).click()
+    await entry.getByRole('button', { name: '逐岗核对' }).click()
     await entry.getByRole('button', { name: '开始体验', exact: true }).click()
     await expect(entry).toContainText('已就绪')
     const desk = await open('registrar', '/registration')

@@ -1,3 +1,5 @@
+import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
+import { AuthoredCasePackError } from '../domain/errors.ts'
 import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type { goldenCasePackPrepareRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { randomUUID } from 'node:crypto'
@@ -82,6 +84,7 @@ const sourceBundleSchema = z.object({
 }).passthrough()
 
 export class ScenarioDataService {
+  handoff?: import('./coronary-handoff.ts').CoronaryHandoff
   readonly #cases: SyntheticCaseRepository
   readonly #commands: CommandExecutor
   readonly #jobs: ScenarioGenerationJobRepository
@@ -142,7 +145,7 @@ export class ScenarioDataService {
   }
 
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {
-    return new AuthoredCasePackService(
+    const summary = new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
@@ -151,6 +154,33 @@ export class ScenarioDataService {
       { allowDoctorSelection: !!selection && this.#allowCoronaryJourney,
         readAuditOperation: selection ? 'coronary-case.selection.read' : 'admin.golden-case-pack.read' },
     ).read(context)
+    const selected = summary.cases[0]?.case
+    if (selection?.handoff && selected) summary.handoff = this.handoff?.repository.read(context, selected.caseId)
+    return summary
+  }
+
+  endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
+    return this.#commands.execute({
+      context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch },
+      expectedVersions: {}, dataSchema: authoredCasePackSummarySchema,
+      authorize: () => {
+        if (!this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human'
+          || !['administrator', 'outpatient-doctor'].includes(context.roleCode) || context.epoch !== expectedEpoch) {
+          throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '无权结束此次演练', 403)
+        }
+      },
+    }, () => {
+      const data = this.readGoldenCasePack(context, selection)
+      const selected = data.cases[0]?.case
+      if (!selected || !this.handoff || !data.handoff) throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '找不到本人的演练', 403)
+      if (data.handoff.stage === 'ended') return { data, effects: [] }
+      if (!data.handoff.outpatientCaseId || !this.handoff.canEnd(context, data.handoff.outpatientCaseId)
+        || !this.handoff.repository.setStage(context, selected.caseId, 'ended')) {
+        throw new AuthoredCasePackError('HANDOFF_PENDING', '请先核对挂号、在途支付、医技任务和风险提示', 409)
+      }
+      data.handoff.stage = 'ended'
+      return { data, effects: [{ kind: 'updated' as const, reference: 'CoronaryHandoff/' + selected.caseId, versionId: 'ended' }] }
+    })
   }
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
@@ -163,6 +193,14 @@ export class ScenarioDataService {
       pack,
       {
         allowDoctorSelection: !!input.journey && !!input.selection && this.#allowCoronaryJourney,
+        selected: current => {
+          if (input.selection?.handoff && input.journey) {
+            if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
+              throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')
+            }
+            this.handoff.select(context, current, input.selection)
+          }
+        },
         prepareOperation: 'synthetic-case.golden-pack.prepare',
         prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
       },

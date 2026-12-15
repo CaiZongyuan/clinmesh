@@ -179,7 +179,7 @@ export class PatientChannelService implements PatientChannelPort {
     execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void) {
     this.unit.runInTransaction(() => {
       const { workspaceId, epoch, patientId } = binding
-      if (actor.workspaceId !== workspaceId || actor.epoch !== epoch || actor.roleCode !== 'registrar'
+      if (actor.workspaceId !== workspaceId || actor.epoch !== epoch || (actor.roleCode !== 'registrar' && !(actor.actorKind === 'system' && actor.actorId === 'system:simulation-registrar'))
         || binding.scopeKind !== 'previsit' || this.unit.workspaces.getWorkspaceState(workspaceId)?.worldMode !== 'sandbox'
         || actor.scenarioRunId !== this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
         || this.activeEntrySessionId(binding)) denied()

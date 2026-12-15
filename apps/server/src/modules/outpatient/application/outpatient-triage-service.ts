@@ -151,7 +151,9 @@ export class OutpatientTriageService {
       input: { encounterId: input.encounterId, ...input.triage },
       operation: 'encounter.record-triage',
     }, transaction => {
-      this.#context.assertRole(input.context, ['triage-nurse'])
+      const simulated = input.context.actorKind === 'system' && input.context.actorId === 'system:simulation-triage'
+        && input.context.systemScope?.requestId === input.encounterId
+      if (!simulated) this.#context.assertRole(input.context, ['triage-nurse'])
       const outpatientCase = this.#context.cases.findCaseForTriageByEncounter(input.context, input.encounterId)
       if (outpatientCase === undefined || outpatientCase.status !== 'awaiting-triage') {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not awaiting triage')
@@ -181,7 +183,7 @@ export class OutpatientTriageService {
         subject: { reference: `Patient/${outpatientCase.patient_id}` },
         encounter: { reference: `Encounter/${outpatientCase.encounter_id}` },
         effectiveDateTime: now,
-        performer: [{ reference: `Practitioner/${input.context.practitionerId}` }],
+        performer: simulated ? [{ display: '仿真分诊岗位（合成体征）' }] : [{ reference: `Practitioner/${input.context.practitionerId}` }],
         component: buildVitalObservationComponents(input.triage),
         note: [{ text: input.triage.chiefComplaint }],
       })

@@ -1881,6 +1881,7 @@ async function bootClinMeshRuntime(
               if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
                 billing?.refreshPendingMaterialEstimates()
               }
+              caseSimulation?.advanceHandoffs?.()
               identity.purgeExpiredLaunchTickets?.()
             } catch (error) {
               reportRuntimeError({ error, scope: 'outbox-dispatch' })

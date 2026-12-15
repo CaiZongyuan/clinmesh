@@ -27,8 +27,8 @@ for (const ambiguous of [false, true]) test(ambiguous
     const entry = admin.getByRole('region', { name: '黄金案例' })
     const manual = entry.getByRole('button', { name: '逐岗核对' })
     const auto = entry.getByRole('button', { name: '自动交接' })
-    await expect(entry).toContainText('pnpm dev:journey')
-    await expect(manual).toHaveCount(0)
+    await expect(entry).toContainText('自动交接')
+    await expect(manual).toHaveCount(1)
     let resolvePhone!: (page: Page) => void
     const phone = new Promise<Page>(resolve => { resolvePhone = resolve })
     const handoff = startHandoff(browser, team, origin, page => { pages.push(page); resolvePhone(page) }, ambiguous ? 'ambiguous' : 'success')

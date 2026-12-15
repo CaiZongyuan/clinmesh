@@ -469,6 +469,7 @@ export interface OutpatientPort {
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
+  hasPendingPrevisitRisk?(actor: RepositoryContext, caseId: string): boolean
   resolveOutpatientSubjectSummary?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

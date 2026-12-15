@@ -116,6 +116,10 @@ export class OutpatientService implements OutpatientPort {
     }
   }
 
+  hasPendingPrevisitRisk(actor: RepositoryContext, caseId: string) {
+    return this.context.cases.hasPendingPrevisitRisk(actor, caseId)
+  }
+
   resolveOutpatientSubjectSummary(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
