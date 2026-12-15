@@ -1,6 +1,11 @@
+import { z } from 'zod'
 import { conversation, type Turn } from './previsit.ts'
 
+const absolute = z.union([z.iso.date(), z.iso.datetime({ local: true, precision: -1 })])
 const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周|星期|月|年)/
+function onsetQuote(answer: string) {
+  return absolute.safeParse(answer).success ? answer : answer.match(period)?.[0]
+}
 const exertion = /上楼|活动|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
 export const relief = /^(停下来?|休息|歇一会儿?)(?:一下|后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
 const tightness = /(?:胸口?|心口|胸部|心前区)(?:发|有点)?(?:闷|紧)/
@@ -36,7 +41,7 @@ export function intakeFacts(turns: Turn[]) {
         const options = {
           duration: answer.match(duration)?.[0],
           severity: answer.match(severity)?.[0],
-          onset: answer.match(period)?.[0] ?? answer.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)?.[0],
+          onset: onsetQuote(answer),
           complaint: answer.match(tightness)?.[0] ?? answer.match(symptomPhrase)?.[0],
           trigger: answer.match(exertion) ? answer : undefined,
           relief: relief.test(answer) ? answer : undefined,
@@ -66,7 +71,7 @@ export function intakeFacts(turns: Turn[]) {
       const symptom = part.match(tightness)?.[0]
       const general = part.match(symptomPhrase)?.[0]
       const activity = [...part.matchAll(exertion)]
-      const time = part.match(period)?.[0]
+      const time = onsetQuote(part)
       const next = clauses[position + 1] ?? ''
       const related = symptom || general || (!competing.test(part) && (facts.has('complaint')
         || tightness.test(next) || symptomPhrase.test(next)))
@@ -113,19 +118,20 @@ export function intakeFacts(turns: Turn[]) {
   const trigger = facts.get('trigger')
   const onset = facts.get('onset')
   const improvement = facts.get('relief')
-  const when = onset ? (onset.turn === 1 ? '近' : '') + onset.quote.replace(/个?星期/, '周') : ''
+  const exact = onset && absolute.safeParse(onset.quote).success ? '，起于' + onset.quote : ''
+  const when = exact || (onset ? (onset.turn === 1 ? '近' : '') + onset.quote.replace(/个?星期/, '周') : '')
   const activity = trigger?.quote.match(exertion)?.map(value => value.replace(/走快了?|走得快/, '快走')).join('或')
   const exertional = symptom && tightness.test(symptom.quote) && trigger && activity ? {
     chief: '劳力性胸闷' + when,
     clinical: activity + '时胸口发' + symptom.quote.slice(-1),
     plain: trigger.quote + '时' + symptom.quote + (improvement ? '，' + improvement.quote : '')
-      + (onset ? '。这样大约有' + onset.quote + '了' : ''),
+      + (exact || (onset ? '。这样大约有' + onset.quote + '了' : '')),
     covered, improvement, symptom, facts: [...facts.values()],
   } : undefined
   const presentation = exertional ?? (symptom ? {
     chief: symptom.quote + when,
     clinical: symptom.quote,
-    plain: symptom.quote + (onset ? '大约有' + onset.quote + '了' : '') + (improvement ? '，' + improvement.quote : ''),
+    plain: symptom.quote + (exact || (onset ? '大约有' + onset.quote + '了' : '')) + (improvement ? '，' + improvement.quote : ''),
     covered, improvement,
   } : undefined)
   return { presentation, exertional, conflicts, facts, active }
