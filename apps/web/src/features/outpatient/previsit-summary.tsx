@@ -1,4 +1,15 @@
-import type { PrevisitFollowUpItem, PrevisitImportableDocumentField } from '@clinmesh/contracts/patient-channel'
+import {
+  previsitVisualContentSchema,
+  type PrevisitFollowUpItem,
+  type PrevisitImportableDocumentField,
+} from '@clinmesh/contracts/patient-channel'
+import {
+  findPrevisitFollowUpGroup,
+  resolvePrevisitBodyPartLabels,
+  resolvePrevisitComplaintLabels,
+  resolvePrevisitFollowUpLabels,
+  resolvePrevisitQualityLabels,
+} from '@clinmesh/contracts/previsit-visual-catalog'
 import type { PrevisitSummarySession } from '@clinmesh/contracts/previsit-summary'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -82,6 +93,96 @@ function renderContentFields(content: PrevisitSummarySession['content'], locale:
             {supplementalNotes.length > 0 ? supplementalNotes : text('未填写', 'None provided')}
           </dd>
         </div>
+      </dl>
+    )
+  }
+
+  const visualParsed = previsitVisualContentSchema.safeParse(content)
+  if (visualParsed.success) {
+    const v = visualParsed.data
+    const complaints = resolvePrevisitComplaintLabels(v.selectedComplaints)
+    const parts = resolvePrevisitBodyPartLabels(v.selectedBodyParts)
+    const qualities = resolvePrevisitQualityLabels(v.selectedQualities)
+    const followUps = [
+      ...resolvePrevisitFollowUpLabels(v.selectedFollowUps),
+      ...v.dynamicFollowUpAnswers.map(item => item.label),
+    ]
+    const denied = [
+      ...v.deniedFollowUpGroups
+        .map(id => findPrevisitFollowUpGroup(id)?.deniedSummary)
+        .filter((entry): entry is string => entry !== undefined && entry.length > 0),
+      ...v.dynamicDeniedSummaries,
+    ]
+    const revisitRedFlags = resolvePrevisitFollowUpLabels(v.revisitRedFlags)
+    const safetyLines: string[] = []
+    if (v.allergyStatus === 'none-known') safetyLines.push(text('过敏：无已知药物过敏', 'Allergies: None known'))
+    else if (v.allergyStatus === 'reported' && v.selectedAllergies.length > 0) {
+      safetyLines.push(text(`过敏：${v.selectedAllergies.join('、')}`, `Allergies: ${v.selectedAllergies.join(', ')}`))
+    }
+    if (v.chronicStatus === 'none') safetyLines.push(text('慢病：否认常见慢病史', 'Chronic: None reported'))
+    else if (v.chronicStatus === 'reported' && v.selectedChronic.length > 0) {
+      safetyLines.push(text(`慢病：${v.selectedChronic.join('、')}`, `Chronic: ${v.selectedChronic.join(', ')}`))
+    }
+    if (v.preVisitMedication) safetyLines.push(text(`院前用药：${v.preVisitMedication}`, `Pre-visit meds: ${v.preVisitMedication}`))
+
+    const cells: Array<{ readonly key: string; readonly label: string; readonly value: string }> = []
+    if (v.revisitChange || v.revisitAdherence || v.revisitNeeds.length > 0 || revisitRedFlags.length > 0) {
+      if (v.revisitChange) cells.push({ key: 'revisitChange', label: text('复诊症状变化', 'Revisit status'), value: v.revisitChange })
+      if (v.revisitAdherence) cells.push({ key: 'revisitAdherence', label: text('服药依从性', 'Adherence'), value: v.revisitAdherence })
+      if (v.revisitNeeds.length > 0) cells.push({ key: 'revisitNeeds', label: text('本次诉求', 'Visit needs'), value: v.revisitNeeds.join('、') })
+      if (revisitRedFlags.length > 0) cells.push({ key: 'revisitRedFlags', label: text('新发警示', 'New warning signs'), value: revisitRedFlags.join('、') })
+    } else {
+      if (complaints.length > 0) cells.push({ key: 'complaints', label: text('自选主诉', 'Selected complaints'), value: complaints.join('、') })
+      if (parts.length > 0 || v.bodyPartUnsure) {
+        cells.push({
+          key: 'parts',
+          label: text('定位部位', 'Anatomical sites'),
+          value: v.bodyPartUnsure ? text('患者自报位置不固定', 'Uncertain site') : parts.join('、'),
+        })
+      }
+      const courseParts = [
+        v.severityScore !== undefined ? `${v.severityScore}/10 分` : '',
+        v.duration ?? '',
+        v.timing ?? '',
+        qualities.join('、'),
+      ].filter(item => item.length > 0)
+      if (courseParts.length > 0) {
+        cells.push({ key: 'course', label: text('程度、时程与性质', 'Severity, duration & quality'), value: courseParts.join(' · ') })
+      }
+      if (followUps.length > 0) {
+        cells.push({ key: 'followUps', label: text('鉴别追问肯定项', 'Affirmative follow-ups'), value: followUps.join('、') })
+      }
+      if (denied.length > 0) {
+        cells.push({ key: 'denied', label: text('患者明确否认', 'Explicitly denied'), value: denied.join('、') })
+      }
+      if (safetyLines.length > 0) {
+        cells.push({ key: 'safety', label: text('过敏、慢病与院前用药', 'Allergies, chronic & meds'), value: safetyLines.join('；') })
+      }
+      if (v.menstrualNote) {
+        cells.push({ key: 'menstrual', label: text('月经史', 'Menstrual history'), value: v.menstrualNote })
+      }
+      if (v.obstetricNote) {
+        cells.push({ key: 'obstetric', label: text('孕产史', 'Obstetric history'), value: v.obstetricNote })
+      }
+    }
+    if (v.freeNote) {
+      cells.push({ key: 'freeNote', label: text('补充说明原文', 'Supplemental notes'), value: v.freeNote })
+    }
+    if (cells.length === 0) {
+      cells.push({
+        key: 'empty',
+        label: text('填报说明', 'Intake note'),
+        value: text('患者选择进诊室当面说明', 'Patient chose to discuss in person'),
+      })
+    }
+    return (
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        {cells.map(cell => (
+          <div key={cell.key} className="rounded-md border bg-muted/30 p-2.5">
+            <dt className="text-xs text-muted-foreground">{cell.label}</dt>
+            <dd className="mt-1 whitespace-pre-wrap text-foreground">{cell.value}</dd>
+          </div>
+        ))}
       </dl>
     )
   }

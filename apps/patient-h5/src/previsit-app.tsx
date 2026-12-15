@@ -2,11 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import {
   patientSessionSchema,
+  previsitAssistInputSchema,
+  previsitAssistResponseSchema,
   previsitIntakeSubmitInputSchema,
   previsitIntakeViewSchema,
+  type PrevisitAssistInput,
+  type PrevisitAssistResponse,
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
 } from '@clinmesh/contracts/patient-channel'
+import { EyeOffIcon } from './icons.tsx'
 import { PrevisitContent } from './previsit-content.tsx'
 
 const RESTORE_KEY = 'clinmesh-previsit-page'
@@ -106,6 +111,7 @@ export function PrevisitApp() {
   const pageRef = useRef<string>('')
   const viewRef = useRef<PrevisitIntakeView | undefined>(undefined)
   const requestRef = useRef<AbortController | undefined>(undefined)
+  const assistRequestRef = useRef<AbortController | undefined>(undefined)
 
   const [view, setView] = useState<PrevisitIntakeView | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -123,6 +129,8 @@ export function PrevisitApp() {
   const abortInFlight = useCallback(() => {
     requestRef.current?.abort()
     requestRef.current = undefined
+    assistRequestRef.current?.abort()
+    assistRequestRef.current = undefined
   }, [])
 
   const loadView = useCallback(async () => {
@@ -252,6 +260,45 @@ export function PrevisitApp() {
     }
   }, [abortInFlight, loadView, updateView])
 
+  const assistPrevisit = useCallback(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse | undefined> => {
+    const page = pageRef.current
+    if (!page || document.hidden) return undefined
+    assistRequestRef.current?.abort()
+    const controller = new AbortController()
+    assistRequestRef.current = controller
+    const timeout = setTimeout(() => controller.abort(), 5_000)
+    try {
+      const validated = previsitAssistInputSchema.parse(input)
+      const response = await fetch('/api/patient-channel/previsit/assist', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Patient-Page': page,
+        },
+        body: JSON.stringify(validated),
+      })
+      if (!mountedRef.current || controller !== assistRequestRef.current) return undefined
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return undefined
+      }
+      if (!response.ok) return undefined
+      return previsitAssistResponseSchema.parse(await response.json())
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timeout)
+      if (controller === assistRequestRef.current) {
+        assistRequestRef.current = undefined
+      }
+    }
+  }, [updateView])
+
   useEffect(() => {
     mountedRef.current = true
     const token = consumeFragmentToken()
@@ -304,9 +351,12 @@ export function PrevisitApp() {
   return (
     <>
       {privacyHidden && (
-        <section className="card privacy-shield" aria-label="隐私保护遮罩">
+        <section className="cm-shell-card cm-privacy-shield" aria-label="隐私保护遮罩">
+          <div className="cm-shield-icon">
+            <EyeOffIcon />
+          </div>
           <h1>隐私保护中</h1>
-          <p className="hint">页面处于后台时已自动隐藏内容，返回后可继续填写，不会丢失已输入信息。</p>
+          <p className="cm-hint">页面处于后台时已自动隐藏内容，返回后可继续填写，不会丢失已输入信息。</p>
         </section>
       )}
       <div hidden={privacyHidden}>
@@ -316,17 +366,20 @@ export function PrevisitApp() {
             busy={busy}
             error={contentError}
             onSubmit={submitPrevisit}
+            onAssist={assistPrevisit}
           />
         ) : (
-          <section className="card" aria-label="诊前预问诊">
+          <section className="cm-shell-card cm-loading-card" aria-label="诊前预问诊">
+            <div className="cm-loading-bar" aria-hidden="true" />
             <h1>诊前预问诊</h1>
-            <p className="hint" role={statusMessage ? 'alert' : 'status'}>
+            <p className="cm-hint" role={statusMessage ? 'alert' : 'status'}>
               {busy ? '正在核验安全入口…' : statusMessage || '正在准备诊前预问诊…'}
             </p>
             {(canRetryExchange || canRetryLoad) && !busy && (
-              <div className="actions">
+              <div className="cm-actions">
                 <button
                   type="button"
+                  className="cm-btn cm-btn-primary"
                   onClick={() => {
                     if (canRetryExchange) {
                       void exchangeToken()

@@ -867,6 +867,22 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return { pathology: workflow.pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures) }
     })
     workflow.outpatientService.attachConsultationDialogue(consultationDialogue)
+    if (recoverableChatCompletions !== undefined) {
+      const previsitAssistModel = recommendationModel ?? 'default'
+      workflow.outpatientService.previsit?.attachAi({
+        completeJson: input => recoverableChatCompletions.completeJson({
+          jsonSchema: input.jsonSchema,
+          maxAttempts: 1,
+          model: previsitAssistModel,
+          schemaName: input.schemaName,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          systemPrompt: input.systemPrompt,
+          usageContext: input.usageContext,
+          userPayload: input.userPayload,
+          validate: input.validate,
+        }),
+      })
+    }
 
     const generationAbort = new AbortController()
     generationAbortRef = generationAbort

@@ -74,9 +74,12 @@ import {
   type RepositoryContext,
 } from '../../kernel/index.ts'
 import type {
+  PrevisitAssistInput,
+  PrevisitAssistResponse,
   PrevisitIntakeSubmitInput,
   PrevisitIntakeView,
 } from '@clinmesh/contracts/patient-channel'
+import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
 import type {
   PatientChannelResolvedSubject,
   PatientChannelSession,
@@ -889,9 +892,22 @@ export interface OutpatientPort {
   ): Omit<PatientChannelResolvedSubject, 'canIssue'> | undefined
 }
 
+export interface PrevisitAiPort {
+  completeJson(input: {
+    readonly jsonSchema: Record<string, unknown>
+    readonly schemaName: 'previsit_intake_assist'
+    readonly systemPrompt: string
+    readonly userPayload: unknown
+    readonly signal?: AbortSignal
+    readonly validate: (value: unknown) => boolean
+    readonly usageContext: ModelUsageContext
+  }): Promise<{ readonly content: string; readonly model: string }>
+}
+
 export interface OutpatientPrevisitChannelPort {
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
+  assist(session: PatientChannelSession, input: PrevisitAssistInput): Promise<PrevisitAssistResponse>
 }
 
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {

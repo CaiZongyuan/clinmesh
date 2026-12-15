@@ -14,13 +14,18 @@ import {
 } from '@clinmesh/contracts/his'
 import {
   patientSessionSchema,
+  previsitAssistResponseSchema,
   previsitIntakeViewSchema,
 } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { backupDatabase, expectedSchemaVersion, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { screenPlaceholderRedFlags } from '../src/modules/outpatient/domain/previsit.ts'
+import {
+  buildPrevisitArtifacts,
+  screenPlaceholderRedFlags,
+} from '../src/modules/outpatient/domain/previsit.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   commandHeaders,
@@ -48,6 +53,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     patientRoot?: string
     patientPublicOrigin?: string
     trustedOrigins?: string[]
+    chatCompletionsProvider?: JsonChatCompletionsProvider
   } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-previsit-qr-'))
     tempDirs.push(dir)
@@ -66,6 +72,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       trustedOrigins: options.trustedOrigins ?? ['http://localhost'],
       ...(options.patientPublicOrigin !== undefined ? { patientPublicOrigin: options.patientPublicOrigin } : {}),
       ...(options.patientRoot !== undefined ? { patientRoot: options.patientRoot } : {}),
+      ...(options.chatCompletionsProvider !== undefined ? { chatCompletionsProvider: options.chatCompletionsProvider } : {}),
     })
     runtimes.push(runtime)
     return { databasePath, dir, password, runtime }
@@ -592,5 +599,358 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       headers: { cookie: cookie2, 'x-patient-page': page2 },
     })
     expect(afterRestoreRes.status).toBe(401)
+  })
+
+  it('visual-v1 临床编排：严禁脑补未作答阴性项、区分明确否认与提前提交，并支持红旗熔断与复诊极速路径', () => {
+    const cardioContext = {
+      departmentId: 'department-cardiology',
+      departmentNameZh: '心血管内科',
+      departmentNameEn: 'Cardiology',
+      visitKind: 'initial' as const,
+      ageBand: 'adult' as const,
+      sex: 'male' as const,
+    }
+
+    // 1. 提前交卷时未填过敏与慢病 -> 严禁脑补阴性，写入待补问
+    const earlyArtifacts = buildPrevisitArtifacts(
+      'self',
+      {
+        kind: 'visual-v1',
+        selectedComplaints: ['chest_pain'],
+        selectedBodyParts: ['chest_center', 'right_arm'],
+        selectedQualities: [],
+        selectedFollowUps: [],
+        deniedFollowUpGroups: [],
+        allergyStatus: 'unanswered',
+        selectedAllergies: [],
+        chronicStatus: 'unanswered',
+        selectedChronic: [],
+        dynamicFollowUpAnswers: [],
+        dynamicDeniedSummaries: [],
+        revisitNeeds: [],
+        revisitRedFlags: [],
+        lastCompletedStep: 2,
+        submittedEarly: true,
+      },
+      cardioContext,
+    )
+    expect(earlyArtifacts.redFlags).toEqual([])
+    expect(earlyArtifacts.clinicalDraft.chiefComplaint).toContain('胸骨后 / 心前区、右肩 / 右臂 / 右手')
+    expect(earlyArtifacts.clinicalDraft.allergyHistory).toBeUndefined()
+    expect(earlyArtifacts.clinicalDraft.priorMedicalHistory).toBeUndefined()
+    expect(earlyArtifacts.pendingFollowUps.some(item => item.id === 'allergy-history' && item.reason === 'submitted-early')).toBe(true)
+
+    // 2. 完整作答含明确否认分组、家族史、过敏与红旗 -> 仅写入明确否认项与 7 项白名单字段
+    const fullArtifacts = buildPrevisitArtifacts(
+      'family',
+      {
+        kind: 'visual-v1',
+        selectedComplaints: ['chest_pain'],
+        selectedBodyParts: ['chest_center', 'left_arm'],
+        severityScore: 7,
+        duration: '2 ~ 3 天',
+        timing: '活动/走路后加重',
+        selectedQualities: ['squeezing'],
+        selectedFollowUps: ['sweat', 'fam_cad'],
+        deniedFollowUpGroups: ['cardio_trigger'],
+        allergyStatus: 'none-known',
+        selectedAllergies: [],
+        chronicStatus: 'reported',
+        selectedChronic: ['高血压', '高血脂'],
+        preVisitMedication: '已按时服降压/降脂药',
+        dynamicFollowUpAnswers: [],
+        dynamicDeniedSummaries: [],
+        revisitNeeds: [],
+        revisitRedFlags: [],
+        lastCompletedStep: 5,
+      },
+      cardioContext,
+    )
+    expect(fullArtifacts.redFlags).toContain('伴大汗淋漓/恶心或濒死感')
+    expect(fullArtifacts.clinicalDraft.chiefComplaint).toBe('患者诊前自述：胸骨后 / 心前区、左肩 / 左臂 / 左手 胸痛 / 胸口发紧（2 ~ 3 天）')
+    expect(fullArtifacts.clinicalDraft.historyOfPresentIllness).toContain('明确否认：劳累诱发、向左肩臂放射及静息持续剧痛')
+    expect(fullArtifacts.clinicalDraft.allergyHistory).toBe('患者诊前自述：无已知药物过敏')
+    expect(fullArtifacts.clinicalDraft.priorMedicalHistory).toBe('患者诊前自述：既往慢病史：高血压、高血脂；来院前用药：已按时服降压/降脂药')
+    expect(fullArtifacts.clinicalDraft.familyHistory).toBe('患者诊前自述：父母或亲属年轻时得过心梗 / 高血脂')
+    expect(fullArtifacts.openingPrompt).toContain('胸骨后 / 心前区')
+
+    // 3. 慢病复诊极速路径
+    const revisitArtifacts = buildPrevisitArtifacts(
+      'self',
+      {
+        kind: 'visual-v1',
+        selectedComplaints: [],
+        selectedBodyParts: [],
+        selectedQualities: [],
+        selectedFollowUps: [],
+        deniedFollowUpGroups: [],
+        allergyStatus: 'unanswered',
+        selectedAllergies: [],
+        chronicStatus: 'unanswered',
+        selectedChronic: [],
+        dynamicFollowUpAnswers: [],
+        dynamicDeniedSummaries: [],
+        revisitChange: '总体平稳，无明显不适',
+        revisitAdherence: '每天按时规律服药',
+        revisitNeeds: ['继续开原处方药'],
+        revisitRedFlags: [],
+      },
+      { ...cardioContext, visitKind: 'revisit' },
+    )
+    expect(revisitArtifacts.redFlags).toEqual([])
+    expect(revisitArtifacts.clinicalDraft.chiefComplaint).toBe('患者诊前自述：慢病复诊（继续开原处方药）')
+    expect(revisitArtifacts.clinicalDraft.historyOfPresentIllness).toContain('每天按时规律服药')
+  })
+
+  it('HTTP 端到端支持 visual-v1 提交、医生接诊绑定及结构化草稿回流', async () => {
+    const patientOrigin = 'http://patient.local'
+    const { runtime, password } = await createPrevisitRuntime({ patientPublicOrigin: patientOrigin })
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+
+    const triaged = await createTriagedCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+    )
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+    expect(exchanged.status).toBe(200)
+    const patientCookie = extractPatientCookie(exchanged)
+    const pageId = exchanged.headers.get('x-patient-page')!
+
+    // 无模型配置时 /assist 无感走规则兜底
+    const ruleAssistRes = await runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: patientCookie,
+        origin: patientOrigin,
+        'x-patient-page': pageId,
+      },
+      body: JSON.stringify({
+        mode: 'followups',
+        respondent: 'self',
+        selectedComplaints: ['abd_pain'],
+        selectedBodyParts: ['ruq'],
+      }),
+    })
+    expect(ruleAssistRes.status).toBe(200)
+    const ruleAssist = previsitAssistResponseSchema.parse(await ruleAssistRes.json())
+    expect(ruleAssist.source).toBe('rules')
+    expect(ruleAssist.groups?.[0]?.id).toBe('gi_ruq_trigger')
+
+    const postRes = await runtime.app.request('/api/patient-channel/previsit', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: patientCookie,
+        origin: patientOrigin,
+        'x-patient-page': pageId,
+      },
+      body: JSON.stringify({
+        action: 'submit',
+        expectedRevision: 0,
+        respondent: 'self',
+        content: {
+          kind: 'visual-v1',
+          selectedComplaints: ['abd_pain'],
+          selectedBodyParts: ['ruq'],
+          severityScore: 6,
+          duration: '半天 ~ 1 天',
+          timing: '吃油腻/饭后加重',
+          selectedQualities: ['colicky'],
+          selectedFollowUps: ['fatty_food', 'fever_jaundice'],
+          deniedFollowUpGroups: [],
+          dynamicFollowUpAnswers: [{ id: 'ai_posture', label: '右侧卧位时右上腹更胀' }],
+          dynamicDeniedSummaries: [],
+          allergyStatus: 'reported',
+          selectedAllergies: ['青霉素类'],
+          chronicStatus: 'none',
+          selectedChronic: [],
+          preVisitMedication: '未自行服药',
+          revisitNeeds: [],
+          revisitRedFlags: [],
+          lastCompletedStep: 5,
+        },
+      }),
+    })
+    expect(postRes.status).toBe(200)
+    const view = previsitIntakeViewSchema.parse(await postRes.json())
+    expect(view.content?.kind).toBe('visual-v1')
+    expect(view.redFlags).toContain('右上腹痛伴发热寒战或黄疸')
+
+    const waitingQueue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&page=1&pageSize=20', {
+        headers: { cookie: doctorCookie },
+      })).json(),
+    )
+    const waitingItem = waitingQueue.items[0]!
+    const startRes = await runtime.app.request(`/api/his/v1/encounters/${waitingItem.encounterId}/actions/start-first-visit`, {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${waitingItem.encounterId}`]: waitingItem.encounterVersion,
+          [`Task/${waitingItem.taskId}`]: waitingItem.taskVersion,
+        },
+        input: {},
+      }),
+    })
+    expect(startRes.status).toBe(200)
+
+    const summaryRes = await runtime.app.request(`/api/his/v1/doctor/cases/${waitingItem.caseId}/previsit`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(summaryRes.status).toBe(200)
+    const summary = previsitSummarySchema.parse(await summaryRes.json())
+    expect(summary.sessions[0]?.clinicalDraft.chiefComplaint).toContain('右上腹')
+    expect(summary.sessions[0]?.clinicalDraft.historyOfPresentIllness).toContain('右侧卧位时右上腹更胀')
+    expect(summary.sessions[0]?.clinicalDraft.allergyHistory).toBe('患者诊前自述：对青霉素类过敏')
+    expect(summary.sessions[0]?.clinicalDraft.priorMedicalHistory).toContain('否认常见慢性病史')
+  })
+
+  it('/api/patient-channel/previsit/assist 复用 ClinMesh 模型通道、脱敏入参、拦截违规诊断建议并在异常时自动降级规则引擎', async () => {
+    const patientOrigin = 'http://patient.local'
+    let llmBehavior: 'ok-followups' | 'ok-interject' | 'unsafe-diagnosis' | 'throw' = 'ok-followups'
+    const capturedPayloads: unknown[] = []
+
+    const syntheticProvider: JsonChatCompletionsProvider = {
+      completeJson: async (input) => {
+        capturedPayloads.push(input.userPayload)
+        if (llmBehavior === 'throw') {
+          throw new Error('upstream provider unavailable')
+        }
+        let payload: unknown
+        if (llmBehavior === 'ok-followups') {
+          payload = {
+            groups: [
+              {
+                id: 'effort_relief',
+                title: 'AI 动态追问：发作与缓解规律',
+                denyLabel: '以上都没有（明确否认）',
+                deniedSummary: '体位变化及深呼吸诱发',
+                options: [
+                  {
+                    id: 'deep_breath',
+                    title: '深吸气或按压胸口时更痛',
+                    desc: '帮医生区分胸壁肌肉与内脏来源',
+                    redFlag: false,
+                    redFlagLabel: '',
+                    familyHistory: false,
+                  },
+                ],
+              },
+            ],
+          }
+          expect(input.validate?.(payload)).toBe(true)
+        } else if (llmBehavior === 'ok-interject') {
+          payload = {
+            explanation: '「压榨感」就像胸口压着石头一样发闷发紧，已帮您记下昨晚伴出冷汗。',
+            capturedNote: '昨晚爬楼梯后出冷汗',
+          }
+          expect(input.validate?.(payload)).toBe(true)
+        } else {
+          // 违规输出：给患者下诊断与用药建议 -> 必须在 validate 质量门即刻被拒并降级规则兜底
+          payload = {
+            explanation: '高度怀疑为急性心肌梗死，建议服用阿司匹林和硝酸甘油。',
+            capturedNote: '胸痛',
+          }
+          expect(input.validate?.(payload)).toBe(false)
+          throw new Error('Quality gate rejected unsafe clinical advice')
+        }
+        return { content: JSON.stringify(payload), model: 'synthetic-test' }
+      },
+    }
+
+    const { runtime, password } = await createPrevisitRuntime({
+      patientPublicOrigin: patientOrigin,
+      chatCompletionsProvider: syntheticProvider,
+    })
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const triaged = await createTriagedCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+    )
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+    const patientCookie = extractPatientCookie(exchanged)
+    const pageId = exchanged.headers.get('x-patient-page')!
+
+    const postAssist = (body: Record<string, unknown>) => runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: patientCookie,
+        origin: patientOrigin,
+        'x-patient-page': pageId,
+      },
+      body: JSON.stringify(body),
+    })
+
+    // 1. 合法 LLM 动态追问 -> 返回 source='llm'，控制在 2 组以内且完整保留全部规则红旗排查项，入参不含姓名或患者 ID
+    const llmFollowRes = await postAssist({
+      mode: 'followups',
+      respondent: 'self',
+      selectedComplaints: ['chest_pain'],
+      selectedBodyParts: ['chest_center'],
+      severityScore: 6,
+    })
+    expect(llmFollowRes.status, await llmFollowRes.clone().text()).toBe(200)
+    const llmFollow = previsitAssistResponseSchema.parse(await llmFollowRes.json())
+    expect(llmFollow.source).toBe('llm')
+    expect(llmFollow.groups?.length).toBeLessThanOrEqual(2)
+    expect(llmFollow.groups?.[0]?.id).toBe('ai_effort_relief')
+    expect(llmFollow.groups?.[1]?.id).toBe('rule_redflag_guard')
+    expect(llmFollow.groups?.[1]?.options.map(option => option.id)).toEqual(
+      expect.arrayContaining(['radiate_arm', 'rest_15min', 'sweat', 'syncope_dyspnea']),
+    )
+    expect(JSON.stringify(capturedPayloads[0])).not.toContain('patientId')
+
+    // 2. 合法 LLM 非线性插话解释 -> 返回 source='llm' 并抽取客观补充
+    llmBehavior = 'ok-interject'
+    const llmInterjectRes = await postAssist({
+      mode: 'interject',
+      respondent: 'self',
+      selectedComplaints: ['chest_pain'],
+      selectedBodyParts: ['chest_center'],
+      message: '什么是压榨感？我昨晚爬楼梯还出了冷汗',
+    })
+    expect(llmInterjectRes.status).toBe(200)
+    const llmInterject = previsitAssistResponseSchema.parse(await llmInterjectRes.json())
+    expect(llmInterject.source).toBe('llm')
+    expect(llmInterject.capturedNote).toBe('昨晚爬楼梯后出冷汗')
+
+    // 3. LLM 违规给出诊断/用药建议 -> 被安全护栏拦截并无缝回退规则引擎
+    llmBehavior = 'unsafe-diagnosis'
+    const unsafeRes = await postAssist({
+      mode: 'interject',
+      respondent: 'self',
+      selectedComplaints: ['chest_pain'],
+      selectedBodyParts: ['chest_center'],
+      message: '我是不是得心梗了，要不要先吃药？',
+    })
+    expect(unsafeRes.status).toBe(200)
+    const unsafeFallback = previsitAssistResponseSchema.parse(await unsafeRes.json())
+    expect(unsafeFallback.source).toBe('rules')
+    expect(unsafeFallback.explanation).not.toContain('阿司匹林')
+
+    // 4. LLM 故障/超时 -> 不报错、不卡壳，自动退回规则引擎
+    llmBehavior = 'throw'
+    const faultRes = await postAssist({
+      mode: 'followups',
+      respondent: 'self',
+      selectedComplaints: ['chest_pain'],
+      selectedBodyParts: ['chest_center'],
+    })
+    expect(faultRes.status).toBe(200)
+    const faultFallback = previsitAssistResponseSchema.parse(await faultRes.json())
+    expect(faultFallback.source).toBe('rules')
+    expect((faultFallback.groups?.length ?? 0) > 0).toBe(true)
+
+    // 5. 拒绝作用域覆盖注入
+    const overrideRes = await postAssist({
+      mode: 'followups',
+      respondent: 'self',
+      patientId: 'forged-patient',
+    })
+    expect(overrideRes.status).toBe(403)
   })
 })

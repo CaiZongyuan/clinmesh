@@ -128,12 +128,124 @@ export const previsitPlaceholderContentSchema = z.strictObject({
 })
 export type PrevisitPlaceholderContent = z.infer<typeof previsitPlaceholderContentSchema>
 
-// Extension point: future visual/AI multi-turn intake formats can join a discriminated union
-// on `kind` here without changing patient-channel issuance, exchange, or doctor binding contracts.
+export const previsitAllergyStatusSchema = z.enum(['unanswered', 'none-known', 'reported'])
+export type PrevisitAllergyStatus = z.infer<typeof previsitAllergyStatusSchema>
+
+export const previsitChronicStatusSchema = z.enum(['unanswered', 'none', 'reported'])
+export type PrevisitChronicStatus = z.infer<typeof previsitChronicStatusSchema>
+
+export const previsitDynamicFollowUpAnswerSchema = z.strictObject({
+  id: safeText(1, 64),
+  label: safeText(1, 100),
+  redFlag: z.boolean().optional(),
+  familyHistory: z.boolean().optional(),
+})
+export type PrevisitDynamicFollowUpAnswer = z.infer<typeof previsitDynamicFollowUpAnswerSchema>
+
+export const previsitVisualContentSchema = z.strictObject({
+  kind: z.literal('visual-v1'),
+  selectedComplaints: z.array(safeText(1, 64)).max(12).default([]),
+  freeNote: safeText(1, 1000).optional(),
+  selectedBodyParts: z.array(safeText(1, 64)).max(16).default([]),
+  bodyPartUnsure: z.boolean().optional(),
+  severityScore: z.int().min(0).max(10).optional(),
+  duration: safeText(1, 64).optional(),
+  timing: safeText(1, 64).optional(),
+  selectedQualities: z.array(safeText(1, 64)).max(8).default([]),
+  selectedFollowUps: z.array(safeText(1, 64)).max(24).default([]),
+  deniedFollowUpGroups: z.array(safeText(1, 64)).max(12).default([]),
+  dynamicFollowUpAnswers: z.array(previsitDynamicFollowUpAnswerSchema).max(12).default([]),
+  dynamicDeniedSummaries: z.array(safeText(1, 160)).max(6).default([]),
+  allergyStatus: previsitAllergyStatusSchema.default('unanswered'),
+  selectedAllergies: z.array(safeText(1, 64)).max(16).default([]),
+  chronicStatus: previsitChronicStatusSchema.default('unanswered'),
+  selectedChronic: z.array(safeText(1, 64)).max(16).default([]),
+  preVisitMedication: safeText(1, 128).optional(),
+  menstrualNote: safeText(1, 300).optional(),
+  obstetricNote: safeText(1, 300).optional(),
+  revisitChange: safeText(1, 64).optional(),
+  revisitAdherence: safeText(1, 64).optional(),
+  revisitNeeds: z.array(safeText(1, 64)).max(8).default([]),
+  revisitRedFlags: z.array(safeText(1, 64)).max(8).default([]),
+  lastCompletedStep: z.int().min(1).max(5).optional(),
+  submittedEarly: z.boolean().optional(),
+})
+export type PrevisitVisualContent = z.infer<typeof previsitVisualContentSchema>
+
+// ── Previsit AI Assist Schemas (Dynamic Follow-Up Cards & Term Interjection) ─
+
+export const previsitAssistOptionSchema = z.strictObject({
+  id: safeText(1, 64),
+  title: safeText(1, 80),
+  desc: safeText(1, 160),
+  redFlag: z.boolean().optional(),
+  redFlagLabel: safeText(1, 80).optional(),
+  familyHistory: z.boolean().optional(),
+})
+export type PrevisitAssistOption = z.infer<typeof previsitAssistOptionSchema>
+
+export const previsitAssistFollowUpGroupSchema = z.strictObject({
+  id: safeText(1, 64),
+  title: safeText(1, 100),
+  denyLabel: safeText(1, 48),
+  deniedSummary: safeText(1, 160),
+  options: z.array(previsitAssistOptionSchema).min(1).max(4),
+})
+export type PrevisitAssistFollowUpGroup = z.infer<typeof previsitAssistFollowUpGroupSchema>
+
+const previsitAssistBaseInputFields = {
+  respondent: previsitRespondentSchema,
+  selectedComplaints: z.array(safeText(1, 64)).max(12).default([]),
+  selectedBodyParts: z.array(safeText(1, 64)).max(16).default([]),
+  severityScore: z.int().min(0).max(10).optional(),
+  duration: safeText(1, 64).optional(),
+  timing: safeText(1, 64).optional(),
+  selectedQualities: z.array(safeText(1, 64)).max(8).default([]),
+  freeNote: safeText(1, 1000).optional(),
+} as const
+
+export const previsitAssistInputSchema = z.discriminatedUnion('mode', [
+  z.strictObject({
+    mode: z.literal('followups'),
+    ...previsitAssistBaseInputFields,
+  }),
+  z.strictObject({
+    mode: z.literal('interject'),
+    ...previsitAssistBaseInputFields,
+    message: safeText(1, 300),
+  }),
+])
+export type PrevisitAssistInput = z.infer<typeof previsitAssistInputSchema>
+
+export const previsitAssistResponseSchema = z.strictObject({
+  mode: z.enum(['followups', 'interject']),
+  source: z.enum(['llm', 'rules']),
+  groups: z.array(previsitAssistFollowUpGroupSchema).max(3).optional(),
+  explanation: z.string().max(400).optional(),
+  capturedNote: z.string().max(200).optional(),
+  redFlags: z.array(z.string()).default([]),
+})
+export type PrevisitAssistResponse = z.infer<typeof previsitAssistResponseSchema>
+
+// Discriminated union on `kind`: keeps Phase 1 `placeholder-v1` sessions readable alongside
+// Phase 2A `visual-v1` structured visual intake without changing channel issuance or binding contracts.
 export const previsitContentSchema = z.discriminatedUnion('kind', [
   previsitPlaceholderContentSchema,
+  previsitVisualContentSchema,
 ])
 export type PrevisitContent = z.infer<typeof previsitContentSchema>
+
+function hasVisualSubmissionSignal(content: PrevisitVisualContent): boolean {
+  return (
+    content.selectedComplaints.length > 0
+    || (content.freeNote !== undefined && content.freeNote.trim().length > 0)
+    || content.selectedBodyParts.length > 0
+    || (content.revisitChange !== undefined && content.revisitChange.trim().length > 0)
+    || (content.revisitAdherence !== undefined && content.revisitAdherence.trim().length > 0)
+    || content.revisitNeeds.length > 0
+    || content.revisitRedFlags.length > 0
+  )
+}
 
 export const previsitIntakeSubmitInputSchema = z.strictObject({
   action: z.enum(['save', 'submit']).default('submit'),
@@ -141,15 +253,24 @@ export const previsitIntakeSubmitInputSchema = z.strictObject({
   respondent: previsitRespondentSchema,
   content: previsitContentSchema,
 }).superRefine((value, ctx) => {
-  if (
-    value.action === 'submit'
-    && value.content.submittedEarly !== true
-    && value.content.chiefComplaint.trim().length === 0
-  ) {
+  if (value.action !== 'submit' || value.content.submittedEarly === true) {
+    return
+  }
+  if (value.content.kind === 'placeholder-v1') {
+    if (value.content.chiefComplaint.trim().length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['content', 'chiefComplaint'],
+        message: '请先填写本次最主要的不适，或选择「先提交，进诊室当面说」',
+      })
+    }
+    return
+  }
+  if (!hasVisualSubmissionSignal(value.content)) {
     ctx.addIssue({
       code: 'custom',
-      path: ['content', 'chiefComplaint'],
-      message: '请先填写本次最主要的不适，或选择「先提交，进诊室当面说」',
+      path: ['content', 'selectedComplaints'],
+      message: '请至少点选一项不适或填写一句说明，或选择「先提交，进诊室当面说」',
     })
   }
 })

@@ -3,6 +3,8 @@ import {
   previsitIntakeContextSchema,
   previsitIntakeViewSchema,
   previsitQueueBadgeSchema,
+  type PrevisitAssistInput,
+  type PrevisitAssistResponse,
   type PrevisitIntakeContext,
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
@@ -17,12 +19,24 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import type { OutpatientCatalogPort } from '../ports.ts'
+import type { OutpatientCatalogPort, PrevisitAiPort } from '../ports.ts'
 import {
   IdentityError,
   createPatientChannelAuditActor,
   type PatientChannelSession,
 } from '../../identity/ports.ts'
+import {
+  PREVISIT_FOLLOWUPS_SYSTEM_PROMPT,
+  PREVISIT_INTERJECT_SYSTEM_PROMPT,
+  PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA,
+  PREVISIT_LLM_INTERJECT_JSON_SCHEMA,
+  buildDesensitizedAssistPayload,
+  buildRuleAssistResponse,
+  buildSafeLlmFollowUpsResponse,
+  buildSafeLlmInterjectResponse,
+  isValidSafeLlmFollowUpOutput,
+  isValidSafeLlmInterjectOutput,
+} from '../domain/previsit-ai.ts'
 import {
   PrevisitConflictError,
   buildPrevisitArtifacts,
@@ -49,6 +63,8 @@ export interface PrevisitServiceOptions {
   readonly catalog: OutpatientCatalogPort
   readonly commands?: CommandExecutor | undefined
   readonly repository?: PrevisitRepository
+  readonly ai?: PrevisitAiPort | undefined
+  readonly aiTimeoutMs?: number | undefined
 }
 
 function toQueueBadge(row: PrevisitIntakeRow): PrevisitQueueBadge {
@@ -71,6 +87,8 @@ export class PrevisitService {
   readonly #catalog: OutpatientCatalogPort
   readonly #commands: CommandExecutor | undefined
   readonly #repository: PrevisitRepository
+  readonly #aiTimeoutMs: number
+  #ai: PrevisitAiPort | undefined
 
   constructor(options: PrevisitServiceOptions) {
     this.#unit = new SqliteUnitOfWork({ database: options.database })
@@ -79,6 +97,12 @@ export class PrevisitService {
     this.#catalog = options.catalog
     this.#commands = options.commands
     this.#repository = options.repository ?? new PrevisitRepository(options.database)
+    this.#ai = options.ai
+    this.#aiTimeoutMs = options.aiTimeoutMs ?? 2_500
+  }
+
+  attachAi(ai: PrevisitAiPort | undefined): void {
+    this.#ai = ai
   }
 
   #assertOpenRegistration(session: PatientChannelSession) {
@@ -196,6 +220,74 @@ export class PrevisitService {
       )
       return this.#toIntakeView(saved, context)
     })
+  }
+
+  async assist(
+    session: PatientChannelSession,
+    input: PrevisitAssistInput,
+  ): Promise<PrevisitAssistResponse> {
+    const visit = this.#assertOpenRegistration(session)
+    const context = this.#buildDesensitizedContext(session, visit)
+    const ruleBaseline = buildRuleAssistResponse(context, input)
+    let result: PrevisitAssistResponse = ruleBaseline
+
+    if (this.#ai !== undefined) {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), this.#aiTimeoutMs)
+      try {
+        const isFollowUps = input.mode === 'followups'
+        const completion = await this.#ai.completeJson({
+          jsonSchema: isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA,
+          schemaName: 'previsit_intake_assist',
+          systemPrompt: isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT,
+          userPayload: buildDesensitizedAssistPayload(context, input),
+          signal: controller.signal,
+          validate: value => (
+            isFollowUps
+              ? isValidSafeLlmFollowUpOutput(value)
+              : isValidSafeLlmInterjectOutput(value)
+          ),
+          usageContext: {
+            workspaceId: session.workspaceId,
+            epoch: session.epoch,
+            taskId: `previsit-assist:${session.sessionId}:${input.mode}`,
+            caseId: visit.caseId,
+            stage: 'previsit',
+            trigger: 'manual',
+            sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
+          },
+        })
+        const safeLlm = isFollowUps
+          ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
+          : buildSafeLlmInterjectResponse(completion.content, ruleBaseline)
+        if (safeLlm !== undefined) {
+          result = safeLlm
+        }
+      } catch {
+        // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
+
+    this.#commands?.recordAuditEvent(
+      createPatientChannelAuditActor(session),
+      'outpatient.previsit.assist',
+      {
+        sessionId: session.sessionId,
+        registrationId: session.scopeId,
+        mode: input.mode,
+        source: result.source,
+        redFlagCount: result.redFlags.length,
+      },
+      'success',
+      {
+        action: 'R',
+        entityReference: `PrevisitIntakeSession/${session.sessionId}`,
+        entityRole: 'previsit-intake',
+      },
+    )
+    return result
   }
 
   bindForCase(context: RepositoryContext, caseId: string, now: string): number {
