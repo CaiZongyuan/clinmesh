@@ -62,11 +62,6 @@ export function AmbientSuggestionChips({
     >
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         <span>{zh ? '推荐下一步操作' : 'Suggested next actions'}</span>
-        {variant === 'dock' ? (
-          <span className="text-xs font-normal text-muted-foreground/80">
-            {zh ? '常驻停靠 · 随时直达' : 'Always pinned'}
-          </span>
-        ) : null}
       </div>
       <div className="flex flex-wrap gap-1.5">
         {actions.map((action) => {

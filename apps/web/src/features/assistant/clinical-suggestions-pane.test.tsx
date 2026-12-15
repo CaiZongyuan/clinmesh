@@ -1391,6 +1391,7 @@ describe('ClinicalSuggestionsPane', () => {
     // 4. Sticky Bottom Action Dock always renders generate CTA + next actions, and supports 1-click collapse to primary jump chip
     const dock = screen.getByTestId('suggestions-action-dock')
     expect(dock.getAttribute('data-dock-collapsed')).toBe('false')
+    expect(within(dock).queryByText('常驻停靠 · 随时直达')).toBeNull()
     const genBtn = within(dock).getByTestId('suggestions-generate-cta')
     expect(genBtn.getAttribute('data-working')).toBe('false')
     fireEvent.click(genBtn)
