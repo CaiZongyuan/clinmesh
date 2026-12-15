@@ -46,7 +46,7 @@ import type { PackPanelSupport } from './pack-panel-support.tsx'
 import { packDismissLabel, type PackSuggestionRow } from './pack-suggestion-model.ts'
 import { doctorPreparationItemIdentity as identity } from './doctor-preparation-identity.ts'
 import { doctorRecommendationsKey, useDoctorPreparation, useDoctorPreparationJob, type DraftPreferences, type PreparationDraft } from './doctor-preparation-state.tsx'
-import { prepareInvestigationConfirmationIntent, useInvestigationConfirmationIntent, useInvestigationPreferences, type InvestigationConfirmationIntent } from './investigation-draft-storage.ts'
+import { OUTPATIENT_INVESTIGATION_DRAFT_LIMIT, prepareInvestigationConfirmationIntent, useInvestigationConfirmationIntent, useInvestigationPreferences, type InvestigationConfirmationIntent } from './investigation-draft-storage.ts'
 import { DiagnosisVerificationBadge, diagnosisVerificationOptions } from './diagnosis-verification.tsx'
 import { DiagnosisRoleControl, sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 
@@ -518,7 +518,9 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     && (!succeeded || submission.data.recordIds.length === 0 || recordsUpdated)
     && (manualOnly || !pending && !job.paused && job.error === null && !state?.stale
       && (state?.status === 'ready' || state?.status === 'missing-evidence' && available.every(row => row.value.source === 'manual')))
-  const block = available.length > 8 ? zh ? '一次最多选择 8 项。' : 'Select at most eight items.'
+  const maxConfirmCount = kind === 'diagnosis' || kind === 'prescription' ? 8 : OUTPATIENT_INVESTIGATION_DRAFT_LIMIT
+  const block = available.length > maxConfirmCount
+    ? zh ? `一次最多选择 ${maxConfirmCount} 项。` : `Select at most ${maxConfirmCount} items.`
     : available.map(row => row.value.source === 'manual' ? manualUnavailableReason?.(row.value, visible) : row.item === undefined ? undefined : unavailableReason?.(row.item, visible)).find(reason => reason !== undefined)
   const submissionError = submission.isError && submission.variables?.view === view ? submission.error : null
   const workspaceMessages = getWorkspaceMessages(locale)

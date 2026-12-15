@@ -989,3 +989,74 @@ it('keeps the refresh button stable when a confirmed doctor-case query refetches
     unsubscribe()
   }
 })
+
+it('allows confirming up to 20 laboratory items at once while keeping diagnosis capped at 8', async () => {
+  const labItems = Array.from({ length: 12 }, (_, index) => ({
+    label: `检验项目 ${index + 1}`,
+    value: {
+      source: 'manual' as const,
+      kind: 'laboratory' as const,
+      catalogItemId: `lab-batch-${index + 1}`,
+      indicationCode: 'clinical-evaluation',
+      reviewedService: {
+        id: `lab-batch-${index + 1}`,
+        version: 1,
+        outpatientBilling: { id: 'synthetic-price', version: 1, priceFen: 1000, currency: 'CNY' as const, unit: '项目', source: 'synthetic-test', effectiveOn: '2026-08-24' },
+      },
+    },
+  }))
+  stubRequests(() => state({ kind: 'laboratory', items: [] }))
+  mount(props({
+    kind: 'laboratory',
+    encounter: { id: 'encounter-fever', versionId: '2' },
+    manualItems: labItems,
+  }), true)
+
+  await screen.findByText('检验项目 12')
+  expect(screen.queryByText(/一次最多选择/)).toBeNull()
+  expect(confirmButton().hasAttribute('disabled')).toBe(false)
+
+  // Over 20 laboratory items triggers the 20-item block message
+  cleanup()
+  const twentyOneLabItems = Array.from({ length: 21 }, (_, index) => ({
+    label: `超限检验 ${index + 1}`,
+    value: {
+      source: 'manual' as const,
+      kind: 'laboratory' as const,
+      catalogItemId: `lab-over-${index + 1}`,
+      indicationCode: 'clinical-evaluation',
+      reviewedService: {
+        id: `lab-over-${index + 1}`,
+        version: 1,
+        outpatientBilling: { id: 'synthetic-price', version: 1, priceFen: 1000, currency: 'CNY' as const, unit: '项目', source: 'synthetic-test', effectiveOn: '2026-08-24' },
+      },
+    },
+  }))
+  mount(props({
+    kind: 'laboratory',
+    encounter: { id: 'encounter-fever', versionId: '2' },
+    manualItems: twentyOneLabItems,
+  }), true)
+  await screen.findByText('一次最多选择 20 项。')
+  expect(confirmButton().hasAttribute('disabled')).toBe(true)
+
+  // Diagnosis still stays capped at 8 items
+  cleanup()
+  const nineDiagnoses = Array.from({ length: 9 }, (_, index) => ({
+    label: `诊断 ${index + 1}`,
+    value: {
+      source: 'manual' as const,
+      kind: 'diagnosis' as const,
+      catalogItemId: `dx-over-${index + 1}`,
+      role: index === 0 ? 'primary' as const : 'secondary' as const,
+      verificationStatus: 'provisional' as const,
+    },
+  }))
+  mount(props({
+    kind: 'diagnosis',
+    encounter: { id: 'encounter-fever', versionId: '2' },
+    manualItems: nineDiagnoses,
+  }), true)
+  await screen.findByText('一次最多选择 8 项。')
+  expect(confirmButton().hasAttribute('disabled')).toBe(true)
+})
