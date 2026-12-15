@@ -10,7 +10,10 @@ import type { HospitalCatalogPort, HospitalCatalogRepository, ReferenceDataServi
 import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
 import type { ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
-import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
+import type {
+  ClinicalReportedFactsPort,
+  ExternalDocumentEvidenceChangedHookPayload,
+} from '../../clinical-evidence/ports.ts'
 import { ambientSegmentReference, isAllowedAmbientField, type AmbientDraftSource, type AmbientSourceLocator } from '@clinmesh/contracts/clinical-proposal'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
@@ -450,6 +453,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       { workspaceId: payload.context.workspaceId, epoch: payload.context.epoch },
       payload.patientId,
       `external-report-ingested:${payload.diagnosticReportId}`,
+      payload.recordedAt,
+    )
+  }
+
+  onExternalDocumentChanged(payload: ExternalDocumentEvidenceChangedHookPayload): void {
+    const targetRef = payload.supersededDocumentId ?? payload.documentId
+    this.#repository.markOpenAgentDraftsStaleForPatient(
+      { workspaceId: payload.context.workspaceId, epoch: payload.context.epoch },
+      payload.patientId,
+      `external-document-${payload.changeKind}:${targetRef}`,
       payload.recordedAt,
     )
   }

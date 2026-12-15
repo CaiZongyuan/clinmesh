@@ -301,7 +301,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         }), () => modelExecution, roleCard)
       if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
       patientChannel?.registerResolver('previsit', (target, issuer) => {
-        const visit = cases.previsitRegistration(target)
+        const visit = issuer ? cases.previsitRegistration(target) : cases.activePrevisitSessionRegistration(target)
         if (!visit) return undefined
         const canIssue = issuer?.roleCode === 'registrar'
           || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')

@@ -11,8 +11,11 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
   const queue = ['doctor-queue', ...scope, 'waiting', 1]
   const detail = ['doctor-case', ...scope, 'case']
   const draft = ['clinical-proposal', 'changeset', 'outpatient', 'case']
+  const pageScope = JSON.stringify(['user', 'ws', 'epoch', 'doctor', 'role', 'case'])
+  const externalDocs = ['external-documents', pageScope, 'case']
+  const factLedger = ['clinical-fact-ledger', pageScope, 'outpatient', 'case']
   const foreign = ['doctor-queue', 'ws', 'epoch', 'doctor', 'other']
-  for (const key of [queue, detail, draft, foreign]) client.setQueryData(key, 'existing')
+  for (const key of [queue, detail, draft, externalDocs, factLedger, foreign]) client.setQueryData(key, 'existing')
   const invalid = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
   const fetches: string[] = []
   const event = (n: number) => JSON.stringify({ type: 'invalidate', cursor: `${n}.token`, event: {
@@ -32,7 +35,7 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
     expect(fetches).toEqual(['/api/his/v1/workspace/events'])
     send(event(4).slice(0, 12))
     send(event(4).slice(12))
-    await vi.waitFor(() => expect([queue, detail, draft, foreign].map(invalid)).toEqual([true, true, true, false]))
+    await vi.waitFor(() => expect([queue, detail, draft, externalDocs, factLedger, foreign].map(invalid)).toEqual([true, true, true, true, true, false]))
     client.setQueryData(detail, 'fresh')
     send(event(4) + event(2) + event(5).replace('5.token', 'bad') + event(6).slice(0, 10))
     feed.close()

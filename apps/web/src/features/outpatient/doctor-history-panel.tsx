@@ -9,14 +9,23 @@ import { getDoctorCaseHistory, getDoctorCaseHistoryDetail } from '../../shell/ap
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
+import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 
 const Documents = lazyWorkspace(() => import('./external-documents.tsx'))
 
 export function DocumentEntry({ caseId, scope, zh, patientId, count, canWrite }: { patientId: string; count: number; canWrite: boolean; caseId: string; scope: string; zh: boolean }) {
   const [open, setOpen] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<FocusRestoreSnapshot | undefined>(undefined)
   return <>
-    {count > 0 && <Button variant="outline" size="sm" aria-label={zh ? '外院资料' : 'External documents'} onClick={() => setOpen(true)}>{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>}
-    {open && <Documents {...{caseId, scope, zh, patientId, canWrite}} close={() => setOpen(false)} />}
+    {count > 0 && <Button
+      variant="outline"
+      size="sm"
+      aria-label={zh ? '外院资料' : 'External documents'}
+      onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+      onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+      onClick={() => setOpen(true)}
+    >{zh ? `外院资料 · ${count} 份` : `External documents · ${count}`}</Button>}
+    {open && <Documents {...{ caseId, scope, zh, patientId, canWrite, restoreTarget }} close={() => { setOpen(false); setRestoreTarget(undefined) }} />}
   </>
 }
 

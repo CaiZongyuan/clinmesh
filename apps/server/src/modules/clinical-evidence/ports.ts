@@ -878,6 +878,7 @@ export type PatientMaterialReader = (input: {workspaceId: string; epoch: string;
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
+  onExternalDocumentChanged?(listener: ExternalDocumentEvidenceChangeListener): () => void
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined
   registerOrphanClaims(reader: OrphanClaims): () => void
   reconcileOrder(actor: ActorContext, patient: string, no: string): void
@@ -931,3 +932,31 @@ export const CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK = createInTransactionHookTok
     description: '外部诊断报告入账创建或修订时在命令事务内同步触发的同事务钩子',
   },
 )
+
+export interface ExternalDocumentEvidenceChangedHookPayload {
+  readonly context: ActorContext
+  readonly patientId: string
+  readonly caseId?: string | undefined
+  readonly registrationId?: string | undefined
+  readonly documentId: string
+  readonly documentVersion: number
+  readonly changeKind: 'adopted' | 'replaced' | 'archived'
+  readonly supersededDocumentId?: string | undefined
+  readonly factId?: string | undefined
+  readonly invalidatedFactIds?: readonly string[] | undefined
+  readonly metric?: string | undefined
+  readonly recordedAt: string
+}
+
+export type ExternalDocumentEvidenceChangeListener = (
+  payload: ExternalDocumentEvidenceChangedHookPayload,
+) => void
+
+export const CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK =
+  createInTransactionHookToken<ExternalDocumentEvidenceChangedHookPayload>(
+    'clinical-evidence.external-document.changed',
+    {
+      publisherModuleId: 'clinical-evidence',
+      description: '患者外院资料采信、原件替换失效或归档提交时在命令事务内同步触发的临床证据变更钩子，供变更集失效与 L4 Ambient Trigger 订阅',
+    },
+  )

@@ -8,11 +8,14 @@ import type { PatientDocumentStore } from '../infra/patient-document-store.ts'
 
 import { documentInstitutionUrl } from '../application/upload-document.ts'
 import { AccessDenied, doctorDocuments } from '../application/doctor-documents.ts'
+import type { ExternalDocumentEvidenceChangedHookPayload } from '../ports.ts'
 
 export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, store: PatientDocumentStore,
-  facts: () => import('../ports.ts').ClinicalReportedFactsPort, resolve: (actor: ActorContext, caseId: string) => { patientId: string; registrationId?: string | undefined } | undefined) {
+  facts: () => import('../ports.ts').ClinicalReportedFactsPort,
+  resolve: (actor: ActorContext, caseId: string) => { patientId: string; registrationId?: string | undefined } | undefined,
+  onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const router = new Hono()
-  const { subject, exact, archive, review, accepted } = doctorDocuments(unit, store, facts, resolve)
+  const { subject, exact, hasViewed, recordViewed, archive, review, accepted } = doctorDocuments(unit, store, facts, resolve, onChanged)
   router.onError((error, context) => {
     if (error instanceof IdentityError) return context.json(apiErrorBody(context, error.code, error.message), error.status)
     if (error instanceof AccessDenied) return context.json(apiErrorBody(context, 'ROLE_NOT_ALLOWED', '无当前接诊责任'), 403)
@@ -47,7 +50,9 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
           date: data.content[0].attachment.creation,
         })
         return {
-          ...origin, supplementOwner: row.supplement_owner ?? undefined, verifiedByMe: row.verified_by === actor.actorId,
+          ...origin, supplementOwner: row.supplement_owner ?? undefined,
+          viewedByMe: hasViewed(actor, caseId, row.document_id, row.version),
+          verifiedByMe: row.verified_by === actor.actorId,
           patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
           documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
           source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
@@ -70,6 +75,7 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
       if (!original) throw new Error('Original unavailable')
       return original
     })
+    recordViewed(actor, caseId, id, revision, false)
     return context.body(Uint8Array.from(bytes), 200, { 'Content-Type': 'application/octet-stream' })
   })
   router.post('/api/his/v1/doctor/cases/:caseId/external-documents/archive', async context => {

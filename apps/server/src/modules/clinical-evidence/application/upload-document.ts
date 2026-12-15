@@ -5,7 +5,12 @@ import { originalMaterialSchema, type documentOriginSchema, type supplementTarge
 import type { patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
 import { CommandConflictError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession, type PatientChannelPort } from '../../identity/ports.ts'
+import { ClinicalReportedFactRepository } from '../infra/clinical-reported-fact-repository.ts'
 import { digest, type mediaTypeSchema, type PatientDocumentStore } from '../infra/patient-document-store.ts'
+import {
+  CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
+  type ExternalDocumentEvidenceChangedHookPayload,
+} from '../ports.ts'
 import { validDocument } from '../../../infrastructure/document-decoder.ts'
 
 export const documentInstitutionUrl = 'https://clinmesh.local/fhir/StructureDefinition/patient-reported-institution'
@@ -22,12 +27,12 @@ export async function uploadDocument(unit: UnitOfWork, channel: PatientChannelPo
     cookie: string; page: string; key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema>
     origin: z.infer<typeof documentOriginSchema>
     target: z.infer<typeof supplementTargetSchema> | null
-  }) {
+  }, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const { cookie, page, key, bytes, mediaType, target, origin } = request
   const valid = await validDocument(bytes, mediaType)
   return channel.withDocumentUpload(cookie, page, (actor, current) =>
     saveDocument(unit, store, policy, actor, current, { key, bytes, mediaType, target, origin, valid },
-      () => channel.authenticate(cookie, current, 'upload')))
+      () => channel.authenticate(cookie, current, 'upload'), onChanged))
 }
 
 export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>) {
@@ -52,9 +57,10 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
   actor: ActorContext, current: PatientChannelSession, request: {
     key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema> | 'application/json'
     origin: z.infer<typeof documentOriginSchema>; target: z.infer<typeof supplementTargetSchema> | null; valid: boolean
-  }, authenticate?: () => void) {
+  }, authenticate?: () => void, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const { key, bytes, mediaType, origin, target, valid } = request
   const fhir = unit.fhir.forModule('clinical-evidence')
+  const reportedFacts = new ClinicalReportedFactRepository(unit.database)
   const hash = digest(bytes)
   let created: string | undefined
   try {
@@ -70,7 +76,7 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
         parent = current.verified ? store.list(current).find(row => row.document_id === target.id) : undefined
         if (!parent) denied()
       },
-    }, () => {
+    }, (transaction) => {
       const limits = policy()
       if (target && (target.version !== '1' || parent?.version !== 1 || parent.expires_at <= Date.now())) {
         throw new CommandConflictError('Document unavailable')
@@ -95,6 +101,30 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
           target: { reference: `DocumentReference/${target.id}/_history/${target.version}` } }] }),
         content: [{ attachment: { contentType: mediaType, ...(origin.date && { creation: origin.date }), size: String(bytes.length), url: `urn:uuid:${created}` } }],
       }))
+      if (target) {
+        const priorFacts = reportedFacts.list(current, patientId).filter(
+          fact => fact.sourceReference === `DocumentReference/${target.id}`
+            && fact.sourceSystemId === 'clinmesh-external-manual-entry',
+        )
+        const supersededFactIds = new Set(priorFacts.map(fact => fact.supersedesReportedFactId))
+        const activePriorFacts = priorFacts.filter(fact => !supersededFactIds.has(fact.reportedFactId))
+        const invalidatedFactIds = activePriorFacts.map(fact => fact.reportedFactId)
+        const affectedCaseId = activePriorFacts.find(fact => fact.subjectKind === 'outpatient')?.subjectId
+        const payload: ExternalDocumentEvidenceChangedHookPayload = {
+          context: actor,
+          patientId,
+          ...(affectedCaseId === undefined ? {} : { caseId: affectedCaseId }),
+          registrationId: scopeId,
+          documentId,
+          documentVersion: 1,
+          changeKind: 'replaced',
+          supersededDocumentId: target.id,
+          ...(invalidatedFactIds.length === 0 ? {} : { invalidatedFactIds }),
+          recordedAt: uploadedAt,
+        }
+        transaction.publishHook(CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK, payload)
+        transaction.onCommit(() => onChanged?.(payload))
+      }
       return { data: { documentId, version: 1 as const }, effects: [{ kind: 'created', reference: `DocumentReference/${documentId}`, versionId: '1' }] }
     }).data
   } catch (error) {

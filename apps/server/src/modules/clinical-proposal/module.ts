@@ -10,7 +10,11 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { CDS_PORT } from '../cds/ports.ts'
-import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
+import {
+  CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
+  CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  CLINICAL_REPORTED_FACTS_PORT,
+} from '../clinical-evidence/ports.ts'
 import {
   DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
   DIAGNOSTICS_PORT,
@@ -75,6 +79,7 @@ const CLINICAL_PROPOSAL_MODULE_METADATA = {
   subscribesHooks: [
     DIAGNOSTICS_REPORT_VIEWED_HOOK,
     CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+    CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK,
     DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -258,6 +263,12 @@ export function createClinicalProposalModule(
                   subscriberModuleId: 'clinical-proposal',
                   handler: (payload) => {
                     service.onExternalReportIngested(payload)
+                  },
+                }),
+                inTransactionHooks.register(CLINICAL_EVIDENCE_EXTERNAL_DOCUMENT_CHANGED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: (payload) => {
+                    service.onExternalDocumentChanged(payload)
                   },
                 }),
               )

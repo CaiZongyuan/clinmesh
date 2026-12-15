@@ -9,6 +9,7 @@ import { apiErrorBody } from '../../../http/http-helpers.ts'
 import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
 import { mediaTypeSchema, type PatientDocumentStore } from '../infra/patient-document-store.ts'
 import { denied, InvalidDocument, TooLarge, uploadDocument } from '../application/upload-document.ts'
+import type { ExternalDocumentEvidenceChangedHookPayload } from '../ports.ts'
 
 async function limitedBody(request: Request, limit: number) {
   if (Number(request.headers.get('content-length')) > limit) throw new TooLarge()
@@ -30,7 +31,8 @@ async function limitedBody(request: Request, limit: number) {
 
 export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, channel: PatientChannelPort,
   store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
-  materials: ReturnType<typeof import('../application/upload-document.ts').patientMaterials>) {
+  materials: ReturnType<typeof import('../application/upload-document.ts').patientMaterials>,
+  onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const router = new Hono()
   const resolve = (context: Context) => {
     context.header('Cache-Control', 'no-store')
@@ -83,7 +85,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     if (!mediaType) throw new InvalidDocument()
     return context.json(await uploadDocument(unit, channel, store, policy, {
       cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
-    }))
+    }, onChanged))
   })
   return router
 }

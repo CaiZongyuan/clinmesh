@@ -1,5 +1,7 @@
+import { Camera, FileText, RefreshCw, ShieldCheck, UploadCloud } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
+import { Badge } from '@clinmesh/ui/components/badge'
 
 async function prepare(file: File): Promise<Blob> {
   if (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))) return file.slice(0, file.size, 'application/pdf')
@@ -46,6 +48,18 @@ function uploadKey() {
   bytes[6] = (bytes[6]! & 15) | 64
   bytes[8] = (bytes[8]! & 63) | 128
   return Array.from(bytes, (byte, index) => ([4, 6, 8, 10].includes(index) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('')
+}
+
+const statusLabel: Record<Target['status'], string> = {
+  pending: '待核对',
+  archived: '已归档',
+  expired: '原件已过期',
+}
+
+const statusBadgeVariant: Record<Target['status'], 'secondary' | 'outline' | 'destructive'> = {
+  pending: 'secondary',
+  archived: 'outline',
+  expired: 'destructive',
 }
 
 export function Upload({ page, data, draft, refresh, camera }: { camera?: boolean; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
@@ -154,12 +168,26 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
     } catch { setNotice('无法处理，请检查网络和文件格式后重试。') }
     finally { setBusy(false) }
   }
+
   return <>
-    {data.materialTitle && !target && <button disabled={busy} type="button" onClick={() => void submitMaterial()}>
-      提交随身报告 · {data.materialTitle}
-    </button>}
+    {data.materialTitle && !target && <section className="banner" aria-label="角色卡随身外院报告">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2"><FileText className="size-5 shrink-0" aria-hidden="true" /><span>角色卡随身外院报告</span></h2>
+        <Badge variant="secondary">快捷交付</Badge>
+      </div>
+      <small>随身携带的外院检查报告可直接提交给接诊医生；报告不会自动写入病历，须医生核验原件后采信。</small>
+      <button disabled={busy} type="button" onClick={() => void submitMaterial()}>
+        提交随身报告 · {data.materialTitle}
+      </button>
+    </section>}
     <form onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
-      <h2>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2">
+          {target ? <RefreshCw className="size-5 shrink-0" aria-hidden="true" /> : <UploadCloud className="size-5 shrink-0" aria-hidden="true" />}
+          <span>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</span>
+        </h2>
+        <Badge variant="outline">{target ? '原件替换' : '图片 / PDF'}</Badge>
+      </div>
       {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
       <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
       <label>报告机构（选填）<input disabled={busy} value={institution} maxLength={120} autoComplete="off"
@@ -168,7 +196,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
         onChange={event => setDate(event.currentTarget.value)} /></label>
       <label>选择图片或 PDF<input ref={picker} required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
         onChange={() => { setPhoto(undefined); setNotice('') }} /></label>
-      <label className="take-photo">拍照<input type="file" disabled={busy} accept="image/*" capture="environment"
+      <label className="take-photo flex items-center gap-1.5"><Camera className="size-4 shrink-0" aria-hidden="true" /><span>拍照</span><input type="file" disabled={busy} accept="image/*" capture="environment"
         onChange={event => {
           const captured = event.currentTarget.files?.[0]
           if (!captured) return
@@ -179,20 +207,29 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
         }} /></label>
       {photo && <small>已拍摄 · {photo.name}</small>}
       <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
-      {target && <button type="button" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
+      {target && <button type="button" className="secondary" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
       <p role="status">{notice}</p>
     </form>
-    {!data.verified ? <details><summary>复诊核对与补件（可选）</summary>
+    {!data.verified ? <details><summary className="flex items-center gap-1.5"><ShieldCheck className="size-4 shrink-0" aria-hidden="true" /><span>复诊核对与补件（可选）</span></summary>
+      <small>核对本人出生日期后，可查看已提交资料状态并按原权限补传替换原件（原件替换后旧采信依据立即失效）。</small>
       <form autoComplete="off" onSubmit={event => {
         event.preventDefault()
         const input = event.currentTarget.querySelector('input')!
         void submit(undefined, input.value)
         input.value = ''
       }}><label>出生日期<input type="date" required /></label><button disabled={busy}>核对本人信息</button></form>
-    </details> : <section><h2>资料核对状态</h2>
+    </details> : <section>
+      <div className="flex items-center justify-between gap-2">
+        <h2>资料核对状态</h2>
+        <Badge variant="secondary">已核对本人</Badge>
+      </div>
+      <small>可在有效诊前会话内补传替换原件；原件替换后旧采信依据立即失效，历史版本保留供医生对照。</small>
       {data.documents.map((item, index) => <article key={item.documentId}>
-        <strong>{targetLabel(item, index)}</strong>
-        <small>{new Date(item.uploadedAt).toLocaleString()} · {{ pending: '待核对', archived: '已归档', expired: '原件已过期' }[item.status]}</small>
+        <div className="row items-center">
+          <strong>{targetLabel(item, index)}</strong>
+          <Badge variant={statusBadgeVariant[item.status]}>{statusLabel[item.status]}</Badge>
+        </div>
+        <small>{new Date(item.uploadedAt).toLocaleString()} · {statusLabel[item.status]}</small>
         {item.status === 'pending' && <button disabled={busy} onClick={() => {
           changeTarget(item)
           picker.current?.focus()

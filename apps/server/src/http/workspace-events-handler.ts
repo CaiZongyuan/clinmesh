@@ -3,6 +3,7 @@ import { workspaceCursorPosition, workspaceCursorSchema, type WorkspaceEventFram
 import type { Context } from 'hono'
 import { z } from 'zod'
 import type { CreateAppOptions } from '../app.ts'
+import { CLINICAL_EVIDENCE_PORT } from '../modules/clinical-evidence/ports.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../modules/clinical-proposal/ports.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT } from '../modules/identity/ports.ts'
 import { LONGITUDINAL_SCOPE_LOOKUP_PORT } from '../modules/longitudinal-care/ports.ts'
@@ -31,6 +32,7 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
   const careTeam = ports?.tryResolve(CARE_TEAM_SERVICE_PORT)
   const outpatient = ports?.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
   const pharmacy = ports?.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT)
+  const clinicalEvidence = ports?.tryResolve(CLINICAL_EVIDENCE_PORT)
   const proposals = ports?.tryResolve(CLINICAL_PROPOSAL_PORT)
   const longitudinal = ports?.tryResolve(LONGITUDINAL_SCOPE_LOOKUP_PORT)
   const key = randomBytes(32)
@@ -89,10 +91,15 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
     if (subject) publish(event, { family: 'queue', subjectId: subject.caseId, revision: ++revision })
   })
 
+  const stopExternalDocuments = clinicalEvidence?.onExternalDocumentChanged?.(event => {
+    if (event.caseId) publish(event.context, { family: 'outpatient', subjectId: event.caseId, revision: ++revision })
+  })
+
   shutdown.addEventListener('abort', () => {
     stopClock()
     stopCommands?.()
     stopOutbox?.()
+    stopExternalDocuments?.()
     for (const close of streams) close()
     history.length = 0
   }, { once: true })
