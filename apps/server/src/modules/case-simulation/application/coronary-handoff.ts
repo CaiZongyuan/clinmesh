@@ -86,7 +86,7 @@ export class CoronaryHandoff {
 
   canEnd(actor: ActorContext, caseId: string) {
     const visit = this.outpatient.resolveOutpatientSubjectSummary?.(actor, caseId)
-    return !!visit && visit.status !== 'completed' && !this.#pending(actor, caseId)
+    return !!visit && visit.status !== 'completed' && visit.encounterStatus !== 'completed' && !this.#pending(actor, caseId)
   }
 
   hasPendingTasks(actor: ActorContext) {
@@ -126,7 +126,7 @@ export class CoronaryHandoff {
     const { caseId, encounterId, patientId } = run
     const visit = this.outpatient.resolveOutpatientSubjectSummary?.(run, caseId)
     if (!visit || visit.encounterId !== encounterId || visit.patientId !== patientId) return 'blocked'
-    if (visit.status === 'completed') return 'finished'
+    if (visit.status === 'completed' || visit.encounterStatus === 'completed') return 'finished'
     if (this.outpatient.hasPendingPrevisitRisk?.(run, caseId)) return 'blocked'
     if (visit.status === 'awaiting-triage') return 'triage'
     if (visit.status === 'awaiting-doctor') return 'doctor'

@@ -130,9 +130,12 @@ export class OutpatientService implements OutpatientPort {
   ): OutpatientSubjectSummary | undefined {
     const row = this.context.cases.findCaseById(context, caseId)
     if (row === undefined) return undefined
+    const encounter = this.context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
+    const encounterStatus = typeof encounter?.status === 'string' ? encounter.status : undefined
     return {
       caseId: row.case_id,
       encounterId: row.encounter_id,
+      ...(encounterStatus === undefined ? {} : { encounterStatus }),
       patientId: row.patient_id,
       status: row.status,
     }

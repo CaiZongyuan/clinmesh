@@ -381,6 +381,7 @@ export interface OutpatientLegacyDraftOwnershipGuard {
 export interface OutpatientSubjectSummary {
   readonly caseId: string
   readonly encounterId: string
+  readonly encounterStatus?: string | undefined
   readonly patientId: string
   readonly status: string
 }

@@ -443,4 +443,20 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
   expect(replayA.status).toBe(200)
   expect(authoredCasePackPrepareResponseSchema.parse(await replayA.json()).data.cases[0]!.case!.caseId)
     .toBe(preparedA.cases[0]!.case!.caseId)
+
+  // 4) Encounter completion with unpaid prescription (`outpatient_case.status = 'awaiting-medication-payment'`, FHIR Encounter.status = 'completed')
+  // must transition coronary_handoff to 'finished' so administrators can reset the scenario cleanly.
+  const actorScope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch }
+  for (const handoff of [preparedA.handoff!, preparedB.handoff!, preparedB2.handoff!]) {
+    const enc = runtime.fhir.read(actorScope, 'Encounter', handoff.encounterId!)
+    runtime.fhir.update(actorScope, { ...enc, status: 'completed' }, enc.meta?.versionId ?? '1')
+    runtime.database.driver.prepare(
+      `UPDATE outpatient_case SET status = 'awaiting-medication-payment' WHERE workspace_id = ? AND epoch = ? AND case_id = ?`,
+    ).run(scenario.workspaceId, scenario.epoch, handoff.outpatientCaseId!)
+  }
+  runtime.caseSimulation.advanceHandoffs?.()
+  const scenarioAfterComplete = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  expect(scenarioAfterComplete.handoffs?.every(item => item.stage === 'finished' || item.stage === 'ended')).toBe(true)
+  const resetAfterComplete = await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})
+  expect(resetAfterComplete.status, await resetAfterComplete.clone().text()).toBe(200)
 }, 60_000)
