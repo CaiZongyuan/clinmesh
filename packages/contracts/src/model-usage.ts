@@ -34,7 +34,7 @@ export const modelUsageFeatureSchema = z.enum(['patient_persona', 'patient_dialo
   'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation',
   'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat',
   'provider_connection_test',
-  'previsit_intake', 'followup_agent', 'clinical_digest', 'background_draft',
+  'previsit_intake', 'previsit_patient', 'followup_agent', 'clinical_digest', 'background_draft',
   'external_document_extraction'])
 export type ModelUsageFeature = z.infer<typeof modelUsageFeatureSchema>
 export const modelUsagePrioritySchema = z.enum(['interactive', 'background'])

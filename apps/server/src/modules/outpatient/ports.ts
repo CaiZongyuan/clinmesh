@@ -298,6 +298,7 @@ export interface OutpatientExternalContextPort {
     record: z.infer<typeof doctorInpatientHistoryRecordSchema>
   }
   listSyntheticCaseReplays(context: ActorContext): SyntheticCaseReplayRecord[]
+  listArchivedDoctorQueueCaseIds?(context: ActorContext): readonly string[]
   findSyntheticCaseInstance(workspaceId: string, caseId: string): SyntheticCaseInstanceRecord | undefined
   hasSyntheticCaseMaterialization(workspaceId: string, caseId: string): boolean
   markSyntheticCaseStarted(input: {
@@ -929,6 +930,7 @@ export interface PatientPersonaResponderPort {
 
 export interface OutpatientSimulationPort {
   ownsHumanRegistration?(actor: ActorContext, registrationId: string): boolean
+  listArchivedDoctorQueueCaseIds?(actor: ActorContext): readonly string[]
   readCasePersonaBinding(
     context: RepositoryContext,
     sourceCaseId: string,
@@ -1111,6 +1113,49 @@ export const OUTPATIENT_CONSULTATION_DIALOGUE_PORT = createPortToken<OutpatientC
   {
     owner: 'outpatient',
     description: 'Consumer-defined patient consultation dialogue port implemented by agent-runtime when enabled',
+  },
+)
+
+// ── Frozen Previsit Clinical Context Port (exclusively implemented by #1011) ─
+
+export interface PrevisitPackQuestionHint {
+  readonly itemId: string
+  readonly promptZh: string
+  readonly category: 'symptom' | 'risk' | 'medication' | 'red-flag' | 'history'
+  readonly priority: 'high' | 'normal'
+}
+
+export interface PrevisitMatchedPackContext {
+  readonly packId: string
+  readonly displayNameZh: string
+  readonly questionHints: readonly PrevisitPackQuestionHint[]
+  readonly ruleOutChecklist: readonly string[]
+}
+
+export interface PrevisitClinicalContextSnapshot {
+  /** Server-only silent guidance; NEVER echo matched pack names or prior diagnoses to unverified mobile clients. */
+  readonly matchedPacks: readonly PrevisitMatchedPackContext[]
+  readonly visiblePriorConditions: readonly string[]
+  readonly visiblePriorMedications: readonly string[]
+  readonly visibleAllergies: readonly string[]
+  readonly priorVisitCount: number
+}
+
+export interface PrevisitClinicalContextPort {
+  resolveContext(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly departmentId: string
+    readonly departmentCode?: string | undefined
+    readonly chiefComplaintText?: string | undefined
+  }): PrevisitClinicalContextSnapshot
+}
+
+export const PREVISIT_CLINICAL_CONTEXT_PORT = createPortToken<PrevisitClinicalContextPort>(
+  'outpatient.previsit-clinical-context',
+  {
+    owner: 'outpatient',
+    description: 'Data-driven silent disease-pack and visible patient history context port for Previsit Assistant (zero hardcoded pack IDs; stripped before reaching unverified mobile clients)',
   },
 )
 

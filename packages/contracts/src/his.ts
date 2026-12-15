@@ -1150,6 +1150,11 @@ export const doctorQueueItemSchema = z.object({
   investigationProgress: z.enum(['awaiting-payment', 'in-progress', 'partial-reports', 'reports-ready']).optional(),
   arrivedAt: z.iso.datetime({ offset: true }).optional(),
   caseId: z.string().min(1),
+  department: z.object({
+    id: z.string().min(1),
+    code: z.string().min(1),
+    name: z.string().min(1),
+  }).optional(),
   registrationNumber: z.string().min(1).nullable(),
   diagnosticReportId: z.string().min(1).optional(),
   encounterId: z.string().min(1),
@@ -2407,6 +2412,11 @@ export const doctorCaseDetailSchema = z.object({
   allergies: z.array(allergyWarningSchema),
   careTeamAccess: careTeamAccessSchema.optional(),
   caseId: z.string().min(1),
+  department: z.object({
+    id: z.string().min(1),
+    code: z.string().min(1),
+    name: z.string().min(1),
+  }).optional(),
   registrationNumber: z.string().min(1).nullable(),
   clinicalDocument: clinicalDocumentStateSchema.optional(),
   clinicalHistory: clinicalHistoryRequirementsSchema.extend({ classificationEditable: z.boolean() }).optional(),

@@ -50,6 +50,10 @@ _Avoid_: Authored Case Pack, Seed script, fixture dump, runtime clinical record
 某项 **Golden Case** 在特定 **Workspace** 与 **Epoch** 中物化执行的一次诊疗运行实例。管理员可在新 **Epoch** 中重放同一不可变版本的 **Golden Case**。
 _Avoid_: Golden Case, Scenario Dataset, Generation Batch
 
+**Exercise Termination**:
+在仿真环境中显式结束某次 **Case Run** 演练并停止后续模拟交接的运行事实。它保留已产生的临床记录与审计，绝不等同于也不伪造临床上的 **Encounter Completion**。
+_Avoid_: Encounter Completion, case deletion, forced diagnosis
+
 **External History**:
 **Golden Case** 中允许临床参与者查阅的既有外部或既往来源病史时间线投影。它源自只读不可变的 **Case Source**，不表示本院实施过这些诊疗活动。
 _Avoid_: Visible Source History, Local FHIR record, Case Truth, imported Encounter

@@ -498,6 +498,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             }]
           })
         },
+        listArchivedDoctorQueueCaseIds(actor) {
+          return simulationPort?.listArchivedDoctorQueueCaseIds?.(actor) ?? []
+        },
         findSyntheticCaseInstance(workspaceId, caseId) {
           return simulationPort?.findSyntheticCaseInstance(workspaceId, caseId)
         },

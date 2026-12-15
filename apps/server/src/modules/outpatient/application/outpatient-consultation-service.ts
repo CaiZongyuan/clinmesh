@@ -429,13 +429,15 @@ export class OutpatientConsultationService {
       patientIdExpr: 'outpatient_case.patient_id',
       statusExpr: 'outpatient_case.status',
     })
+    const excludedCaseIds = this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context) ?? []
     const filtered = view === 'testing' || view === 'reports-ready'
-      ? this.#queueProgress(context, this.#context.cases.authorizedDoctorQueueIds(context, statuses, accessPredicate))
+      ? this.#queueProgress(context, this.#context.cases.authorizedDoctorQueueIds(context, statuses, accessPredicate, excludedCaseIds))
       : undefined
     const caseIds = filtered && Array.from(filtered).flatMap(([id, state]) =>
       (state === 'reports-ready') === (view === 'reports-ready') ? [id] : [])
     const { total, rows: paged } = this.#context.cases.listDoctorQueuePage(context, {
       caseIds,
+      ...(excludedCaseIds.length > 0 ? { excludedCaseIds } : {}),
       statuses,
       ...(accessPredicate === undefined ? {} : { accessPredicate }),
       page,
@@ -475,10 +477,18 @@ export class OutpatientConsultationService {
         const payerType = insuredPatientIds.has(row.patient_id)
           ? 'social-insurance' as const
           : readPatientPayerTypeExtension(patient)
+        const departmentRow = this.#context.catalog.findActiveOutpatientItem(context, row.department_id, 'department')
         return [{
           arrivedAt: row.arrived_at,
           investigationProgress: progress.get(row.case_id),
           caseId: row.case_id,
+          ...(departmentRow === undefined ? {} : {
+            department: {
+              id: departmentRow.item_id,
+              code: departmentRow.code,
+              name: departmentRow.name_zh,
+            },
+          }),
           ...(row.diagnostic_report_id === null ? {} : { diagnosticReportId: row.diagnostic_report_id }),
           encounterId: row.encounter_id,
           encounterVersion: encounter.meta?.versionId ?? '1',
@@ -925,6 +935,7 @@ export class OutpatientConsultationService {
     const payerType = this.#context.hasBilling && this.#context.billing.listInsuredPatientIds(context, [patient.id]).has(patient.id)
       ? 'social-insurance' as const
       : readPatientPayerTypeExtension(patientResource)
+    const departmentRow = this.#context.catalog.findActiveOutpatientItem(context, row.department_id, 'department')
     return {
       ...(payerType === undefined ? {} : { payerType }),
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
@@ -935,6 +946,13 @@ export class OutpatientConsultationService {
         ...(access.readonlyUntil === undefined ? {} : { readonlyUntil: access.readonlyUntil }),
       },
       caseId: row.case_id,
+      ...(departmentRow === undefined ? {} : {
+        department: {
+          id: departmentRow.item_id,
+          code: departmentRow.code,
+          name: departmentRow.name_zh,
+        },
+      }),
       clinicalHistory: {
         ...this.#caseSources.readClinicalHistoryContext(context, row.case_id, patientResource, encounter).requirements,
         classificationEditable: context.agentGrantId === undefined

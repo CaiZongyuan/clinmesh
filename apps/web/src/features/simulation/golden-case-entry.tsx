@@ -42,12 +42,16 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
   const client = useQueryClient()
   const [run, setRun] = useState(() => restore(scope))
   const [draftId, setDraftId] = useState(run?.draftId ?? options[0]!)
+  const [previsitMode, setPrevisitMode] = useState<NonNullable<CoronarySelection['previsitMode']>>(run?.previsitMode ?? 'human')
   const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
   const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
-  const [payment, setPayment] = useState(run?.payment)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
-  const selected = run?.draftId === draftId && run.participation === participation && run.payment === (mode === 'automatic' ? payment : undefined) && mode === (run.handoff ?? 'manual') ? run : undefined
+  const selected = run?.draftId === draftId
+    && (run.previsitMode ?? run.participation) === previsitMode
+    && run.participation === participation
+    && mode === (run.handoff ?? 'manual')
+    ? run : undefined
   const unfinishedKey = ['golden-case-unfinished', scope]
   const unfinished = useQuery({
     queryKey: unfinishedKey, retry: false,
@@ -83,8 +87,12 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
   })
   function start() {
     const next: CoronarySelection = selected && !status ? selected : {
-      ...(!bridge && mode === 'automatic' && payment ? { payment } : {}),
-      draftId, participation: bridge ? 'human' : participation, handoff: bridge ? 'manual' : mode, version: coronaryVersion, runId: newIdempotencyKey(),
+      draftId,
+      previsitMode: bridge ? 'human' : previsitMode,
+      participation: bridge ? 'human' : participation,
+      handoff: bridge ? 'manual' : mode,
+      version: coronaryVersion,
+      runId: newIdempotencyKey(),
     }
     choose(next)
     prepare.mutate(next)
@@ -93,8 +101,8 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
     end.reset()
     prepare.reset()
     setDraftId(next.draftId)
-    setPayment(next.payment)
     try { sessionStorage.setItem(scope, JSON.stringify(next)) } catch { /* The mounted session retains the intent. */ }
+    setPrevisitMode(next.previsitMode ?? next.participation)
     setParticipation(next.participation)
     setMode(next.handoff ?? 'manual')
     setRun(next)
@@ -117,20 +125,26 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
           disabled={prepare.isPending || end.isPending} onClick={() => choose(item)}>
           {zh ? '恢复演练' : 'Resume exercise'} {index + 1} · {item.runId.slice(0, 8)}
         </Button>)}
-      <div className="grid w-full grid-cols-3 gap-2" role="group" aria-label={zh ? '病例' : 'Case'}>
+      <div className="grid w-full grid-cols-2 gap-2" role="group" aria-label={zh ? '病例' : 'Case'}>
         {options.map((id, index) => <Button key={id} agentResponsibility type="button" variant={id === draftId ? 'default' : 'outline'}
-          aria-label={(zh ? ['主例', '对照一', '对照二'] : ['Main case', 'Comparison 1', 'Comparison 2'])[index]}
+          aria-label={(zh ? ['病例一 · 活动后胸闷伴外院资料', '病例二 · 间断胸闷待评估'] : ['Case 1 · Exertional chest tightness', 'Case 2 · Intermittent chest tightness'])[index]}
           className="h-auto flex-col items-start whitespace-normal p-3 text-left"
           aria-pressed={id === draftId} disabled={prepare.isPending} onClick={() => setDraftId(id)}>
-          {(zh ? ['主例', '对照一', '对照二'] : ['Main case', 'Comparison 1', 'Comparison 2'])[index]}
-          <span className="text-xs">{(zh ? ['活动后胸闷', '相似的胸闷', '带着外院资料就诊']
-            : ['Exertional symptoms', 'Similar symptoms', 'Outside records'])[index]}</span>
+          {(zh ? ['活动后胸闷三周', '劳累后胸闷两周'] : ['Exertional chest tightness (3 wk)', 'Chest tightness on exertion (2 wk)'])[index]}
+          <span className="text-xs text-muted-foreground">{(zh ? ['心血管内科 · 伴外院冠脉检查资料', '心血管内科 · 伴近期外院评估资料']
+            : ['Cardiology · With outside CTA record', 'Cardiology · With outside evaluation'])[index]}</span>
         </Button>)}
       </div>
-      {!bridge && <><div className="flex gap-1" role="group" aria-label={zh ? '患者参与方式' : 'Participant'}>
-        {(['ai', 'human'] as const).map(mode => <Button key={mode} agentResponsibility type="button" variant={mode === participation ? 'default' : 'outline'}
-          aria-pressed={mode === participation} disabled={prepare.isPending} onClick={() => setParticipation(mode)}>
-          {mode === 'ai' ? zh ? 'AI 患者' : 'AI patient' : zh ? '真人患者' : 'Human patient'}
+      {!bridge && <><div className="flex gap-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
+        {(['human', 'ai'] as const).map(value => <Button key={value} agentResponsibility type="button" variant={value === previsitMode ? 'default' : 'outline'}
+          aria-pressed={value === previsitMode} disabled={prepare.isPending} onClick={() => setPrevisitMode(value)}>
+          {value === 'human' ? (zh ? '亲自体验预问诊' : 'Experience pre-visit') : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
+        </Button>)}
+      </div>
+      <div className="flex gap-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
+        {(['ai', 'human'] as const).map(value => <Button key={value} agentResponsibility type="button" variant={value === participation ? 'default' : 'outline'}
+          aria-pressed={value === participation} disabled={prepare.isPending} onClick={() => setParticipation(value)}>
+          {value === 'ai' ? zh ? 'AI 患者' : 'AI patient' : zh ? '真人患者' : 'Human patient'}
         </Button>)}
       </div>
       <div className="flex gap-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
@@ -139,18 +153,7 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
           disabled={prepare.isPending} onClick={() => setMode(id)}>
           {id === 'automatic' ? zh ? '自动交接' : 'Automatic' : zh ? '逐岗核对' : 'Manual'}
         </Button>)}
-      </div>
-      {mode === 'automatic' && <details className="w-full text-sm">
-        <summary className="cursor-pointer text-muted-foreground">{zh ? '模拟检查收费' : 'Simulate test payment'} · {payment === 'ambiguous'
-          ? zh ? '结果未知' : 'Unknown' : payment === 'decline' ? zh ? '拒付' : 'Declined' : zh ? '成功' : 'Success'}</summary>
-        <div className="mt-2 flex gap-1">
-          {([undefined,'ambiguous','decline'] as const).map((value, index) => <Button type="button"
-            key={index} agentResponsibility variant={payment === value ? 'default' : 'outline'}
-            aria-pressed={payment === value} disabled={prepare.isPending} onClick={() => setPayment(value)}>
-            {(zh ? ['成功','结果未知','拒付'] : ['Success','Unknown','Declined'])[index]}
-          </Button>)}
-        </div>
-      </details>}</>}
+      </div></>}
       {onContinue && progress?.outpatientCaseId && !['ended','finished','triage','registration'].includes(progress.stage) &&
         <Button type="button" agentResponsibility onClick={() => onContinue(progress.outpatientCaseId!)}>
           {zh ? '继续体验' : 'Continue'}
@@ -168,9 +171,9 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
         ? zh ? '已挂号 · 在本次门诊中继续接诊。' : 'Registered. Continue the current encounter.'
         : ready ? zh ? '已就绪 · 请挂号员确认专病号。' : 'Ready. Confirm registration.'
         : zh ? '门诊挂号 → 预问诊 → 检查与复核 → 完诊' : 'Registration → Intake → Tests and review → Completion'}</p>
-      {participation === 'human' && started && !terminal && progress?.registrationId && renderPrevisit
+      {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
         ? renderPrevisit(progress.registrationId)
-        : participation === 'human' && started && !terminal && <p className="text-sm">{zh ? '请有权职工在原挂号上签发诊前入口，患者可独立填写。' : 'Authorized staff can issue the intake link on this registration.'}</p>}
+        : (previsitMode === 'human' || participation === 'human') && started && !terminal && <p className="text-sm">{zh ? '请有权职工在原挂号上签发诊前入口，患者可独立填写。' : 'Authorized staff can issue the intake link on this registration.'}</p>}
       {progress && <p className="text-sm">{zh ? ({
         registration: '等待挂号员', triage: '等待分诊', payment: '检查待缴费', unknown: '支付结果未知，请收费员查原单', declined: '支付被拒，请收费员核对原单',
         diagnostics: '检查中', doctor: '医生接诊与复核', blocked: '交接暂停，请联系管理员', finished: '已完诊', ended: '已结束演练',

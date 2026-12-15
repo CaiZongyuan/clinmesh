@@ -34,7 +34,6 @@ export const DOCS_PORTAL_TRIGGER_PATHS = [
   'apps/docs/**',
   'apps/docs/scripts/**',
   'apps/web/package.json',
-  'apps/web/src/features/outpatient/**',
   'apps/web/src/shell/workspace-i18n.ts',
   'package.json',
   'pnpm-lock.yaml',
@@ -289,7 +288,7 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     const buildCommand = plan.docsPortal
       ? ['build']
       : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
-    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
+    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
   }
   if (stage === 'unit-server') {

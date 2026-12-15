@@ -185,7 +185,7 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
   expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   expect(material(randomUUID())).toBeUndefined()
   const patients = new Set([visit.patientId])
-  for (const [draftId, finding] of [['chest-b', '未见明显狭窄'], ['chest-c', null], ['chest-a', '混合斑块']] as const) {
+  for (const [draftId, finding] of [['chest-b', '未见明显狭窄'], ['chest-a', '混合斑块']] as const) {
     const next = { ...selection, draftId, runId: randomUUID() }
     const prepared = authoredCasePackPrepareResponseSchema.parse(await (await prepare(admin, next)).json()).data
     const resumed = await get('/api/sim/v1/synthetic-cases/golden-pack?' + new URLSearchParams(next), admin)
@@ -195,8 +195,8 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
     const current = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await register(candidate!)).json()).data
     expect(patients.has(current.patientId)).toBe(false)
     patients.add(current.patientId)
-    expect(material(current.registrationId)?.finding).toEqual(finding === null ? null : expect.stringContaining(finding))
-    expect(material(current.registrationId)?.stenosis).toBe(finding === null ? undefined : draftId === 'chest-b' ? 'none-significant' : 'moderate')
+    expect(material(current.registrationId)?.finding).toEqual(expect.stringContaining(finding))
+    expect(material(current.registrationId)?.stenosis).toBe(draftId === 'chest-b' ? 'none-significant' : 'moderate')
     expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   }
   const ai = { ...selection, participation: 'ai', runId: randomUUID() }

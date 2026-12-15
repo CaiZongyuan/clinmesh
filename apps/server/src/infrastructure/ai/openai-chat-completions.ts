@@ -431,9 +431,13 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
             },
           }],
         })
-        parsed = await parseResponse(response)
-        contentPath = 'required tool request'
-        content = structuredJsonContent(contentPath, parsed)
+        if (response.status === 400) {
+          console.warn(`[ai-chat-completions] model ${input.model} rejected the required tool request with HTTP 400; falling back to prompt JSON`)
+        } else {
+          parsed = await parseResponse(response)
+          contentPath = 'required tool request'
+          content = structuredJsonContent(contentPath, parsed)
+        }
       }
       if (content === undefined) {
         response = await request({

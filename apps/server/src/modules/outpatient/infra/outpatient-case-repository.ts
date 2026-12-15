@@ -816,6 +816,7 @@ export class OutpatientCaseRepository {
     context: RepositoryContext,
     statuses: readonly string[],
     accessPredicate?: SqlPredicate,
+    excludedCaseIds?: readonly string[],
   ): { readonly whereSql: string; readonly params: Array<string | number> } {
     const placeholders = statuses.map(() => '?').join(', ')
     const params: Array<string | number> = [context.workspaceId, context.epoch, ...statuses]
@@ -824,18 +825,28 @@ export class OutpatientCaseRepository {
       accessSql = `\n          AND (${accessPredicate.sql})`
       params.push(...accessPredicate.params)
     }
+    let excludeSql = ''
+    if (excludedCaseIds !== undefined && excludedCaseIds.length > 0) {
+      excludeSql = '\n          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))'
+      params.push(JSON.stringify(excludedCaseIds))
+    }
     return {
       whereSql: `
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
           AND outpatient_case.status IN (${placeholders})
-          AND outpatient_case.doctor_task_id IS NOT NULL${accessSql}
+          AND outpatient_case.doctor_task_id IS NOT NULL${accessSql}${excludeSql}
       `,
       params,
     }
   }
 
-  authorizedDoctorQueueIds(context: RepositoryContext, statuses: readonly string[], accessPredicate?: SqlPredicate) {
-    const { whereSql, params } = this.#buildDoctorQueueWhere(context, statuses, accessPredicate)
+  authorizedDoctorQueueIds(
+    context: RepositoryContext,
+    statuses: readonly string[],
+    accessPredicate?: SqlPredicate,
+    excludedCaseIds?: readonly string[],
+  ) {
+    const { whereSql, params } = this.#buildDoctorQueueWhere(context, statuses, accessPredicate, excludedCaseIds)
     return z.array(z.object({ case_id: z.string() })).parse(this.#database.driver.prepare(
       'SELECT case_id FROM outpatient_case ' + whereSql,
     ).all(...params)).map(row => row.case_id)
@@ -847,12 +858,13 @@ export class OutpatientCaseRepository {
       readonly statuses: readonly string[]
       readonly accessPredicate?: SqlPredicate | undefined
       readonly caseIds?: string[] | undefined
+      readonly excludedCaseIds?: readonly string[] | undefined
       readonly page: number
       readonly pageSize: number
     },
   ) {
     if (input.statuses.length === 0) return { total: 0, rows: [] }
-    let { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
+    let { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate, input.excludedCaseIds)
     if (input.caseIds) {
       whereSql += ' AND outpatient_case.case_id IN (SELECT value FROM json_each(?))'
       params.push(JSON.stringify(input.caseIds))

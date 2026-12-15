@@ -1151,6 +1151,13 @@ export class SyntheticCaseRepository {
         WHERE materialization.workspace_id = ? AND materialization.epoch = ?
           AND materialization.outpatient_case_id IS NOT NULL
           AND materialization.registration_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM coronary_handoff AS handoff
+            WHERE handoff.workspace_id = materialization.workspace_id
+              AND handoff.epoch = materialization.epoch
+              AND handoff.case_id = materialization.case_id
+          )
         ORDER BY materialization.created_at, materialization.case_id
       `).all(context.workspaceId, context.epoch),
     )

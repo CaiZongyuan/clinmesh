@@ -102,9 +102,17 @@ _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 **Correction Recall**:
 更正追回。报告更正撤回已触达的放行后，责任医生须按原放行记录追回处理结果。未受影响的说明继续有效。
 
+**Report View**:
+责任医生主动打开并成功呈现一份已签发诊断报告全文时，按就诊、医生、报告与版本记录的查看事实。页签切换、默认选中、后台预取或智能体读取均不构成 **Report View**，它也不等同于正式的 **Report Acknowledgement**。
+_Avoid_: Report Acknowledgement, page open, auto-read
+
 **Report Acknowledgement**:
-当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
-_Avoid_: Report status, report approval, read receipt
+当前有权执业医生对一份确切版本已签发诊断报告完成正式临床复核的业务事实，权限来自病例或住院记录写权限或另行授予的报告复核授权。它独立于 **Report View**，可随首次依赖报告的正式签署或完诊核对一并确认；每份报告版本仅保留一条复核事实，报告修订升版后新版本须重新查看与复核。详细裁决见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
+_Avoid_: Report View, report status, report approval, passive read receipt
+
+**External Document Verification**:
+责任医生对照患者提交的外院原件，独立记录原件查看、身份与完整性核实及逐项采信或忽略所见的业务事实。它独立于本院的 **Report View** 与 **Report Acknowledgement**，未采信前不参与正式临床评分或决策。
+_Avoid_: Local report acknowledgement, auto-import, patient self-report
 
 **Encounter Completion**:
 负责医生确认一次 **Encounter** 已满足临床收尾条件并结束本次诊疗责任的业务事实。它不等同于收费、发药、外部场景结束或病案归档。

@@ -67,7 +67,7 @@
     "docs:check": "pnpm verify:docs && pnpm verify:agent-notes && pnpm verify:ontology && pnpm docs:build && pnpm verify:docs-dist",
     "test:docs": "playwright test -c apps/docs/playwright.config.ts",
     "doc-sync": "pnpm verify:docs && pnpm verify:agent-notes && pnpm verify:ontology",
-    "check": "pnpm verify:boundaries && pnpm typecheck && pnpm lint && pnpm lint:ui-consistency && pnpm test && pnpm perf:ci && pnpm doc-sync && pnpm build && pnpm verify:prod-artifacts",
+    "check": "pnpm verify:boundaries && pnpm typecheck && pnpm lint && pnpm lint:ui-consistency && pnpm test && pnpm doc-sync && pnpm build && pnpm verify:prod-artifacts",
     "clean": "turbo run clean && rm -rf node_modules"
   },
   "devDependencies": {

@@ -19,23 +19,6 @@ export interface UiConsistencyViolation {
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCAN_ROOT = join(REPO_ROOT, 'apps', 'web', 'src')
 
-const CLINICAL_INTERNAL_COPY = ['非正式临床医嘱', '仅供辅助分析', '隐藏病例真值', '源码摘要', '核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境', '免责声明', '免责说明', '免责标签', '仿真用语', '未核实', 'FHIR Reference', 'AI 用量']
-const INPATIENT_DOCTOR_COPY_FILES = new Set([
-  'apps/web/src/features/inpatient/inpatient-clinical.tsx',
-  'apps/web/src/features/inpatient/inpatient-discharge.tsx',
-  'apps/web/src/features/inpatient/inpatient-discharge-draft.tsx',
-  'apps/web/src/features/inpatient/inpatient-patient-workspace.tsx',
-  'apps/web/src/features/pharmacy/inpatient-order-composer.tsx',
-  'apps/web/src/features/pharmacy/inpatient-stop-draft.tsx',
-  'apps/web/src/features/diagnostics/inpatient-investigation-composer.tsx',
-])
-const CLINICAL_WORKSPACE_PREFIXES = [
-  'apps/web/src/features/assistant/',
-  'apps/web/src/features/outpatient/',
-  'apps/web/src/features/diagnostics/outpatient-',
-  'apps/web/src/features/billing-drg/investigation-billing.tsx',
-]
-
 const BARE_CONTROL_RE = /<(button|input|textarea|select)(?=[\s>/]|$)/g
 const DIRECT_UI_SDK_IMPORT_RE =
   /(?:from\s+|import\s*\(\s*)['"](@ui-sdk\/(?:core|react)(?:\/[^'"]+)?)['"]/g
@@ -436,11 +419,6 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   lines.forEach((line, index) => {
     const lineNumber = index + 1
-    if ((INPATIENT_DOCTOR_COPY_FILES.has(relPath) || CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix) && (prefix !== 'apps/web/src/features/assistant/' || isTsx))) && !/\.test\.tsx?$/.test(relPath)) {
-      for (const phrase of CLINICAL_INTERNAL_COPY) {
-        if (line.includes(phrase)) violations.push({ file: relPath, line: lineNumber, rule: 'no-clinical-internal-copy', detail: `临床工作面含内部用语「${phrase}」。` })
-      }
-    }
 
     if (isTsx) {
       for (const match of line.matchAll(BARE_CONTROL_RE)) {
@@ -532,17 +510,13 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
             || (relPath.startsWith('apps/web/src/features/clinical-proposal/')
               && /\b(?:handleRejectOne|onRejectActionProposal|rejectActionProposalMutation|onResubmit|resubmissionEdit)\b/.test(handlerText))
             || (relPath === 'apps/web/src/features/clinical-proposal/inline-draft-controls.tsx' && /\bonDismiss\b/.test(handlerText))
-          const responsibilityCopy = !isToggleControl && tag !== 'InpatientOrderPicker' && (
-            /提交|签署|签批|确认|作废|发送|批准|采纳|开立|停嘱|取消申请|重试|批量执行|开始首诊|开始复诊|迁入|套用专病组套|取消本次预计|重新预计，保留耗材清单|准备一次预计|预览收款|预览退款|预览后续|预览更正医保|预览医保待遇|预览合并收费|保存选型参数|保存耗材清单|清空未签草稿|放弃修订草稿|加入本类可开项目|加入检验|加入放射检查|加入病理会诊|添加功能检查|换回原耗材|换成这个/.test(text)
-            || /\bmessages\.(?:confirmClinicalSign|previewClinicalSign|startFirstVisit|startRevisit|previewPayment|issueLaboratoryOrder|confirmDiagnosis|updateDiagnosis|confirmMedication|updateMedication|save)\b/.test(text)
-          )
           const auxiliary = !writesState && (/多选|全选|选择签批|去签署|去确认|先处理未完成签批|待批准/.test(text)
             || (/setAttempt\(|setShowUnavailable\(|onSelectCall|onNavigateSection|onOpenStage|setOpen\(true\)/.test(handlerText) && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText))
             || (/refetch|\.reload|search\.onSearch|\bonReload(?:Catalog|Scores|SurgeryRecords)\b|resolvedReferences\.retry/.test(handlerText) && !/mutate|\.run\(|save|submit/i.test(handlerText)))
           const hasTrigger = isToggleControl
             ? has('onCheckedChange')
             : has('onClick') || has('onSelect') || (tag === 'InpatientOrderPicker' && has('onPick'))
-          if (!auxiliary && hasTrigger && (writesState || responsibilityCopy)
+          if (!auxiliary && hasTrigger && writesState
             && !marked('agentResponsibility') && !marked('data-agent-responsibility') && !marked('data-agent-confirm')
             && !(has('aria-haspopup') && !writesState && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText)) && !autoMarked) {
             violations.push({

@@ -903,6 +903,7 @@ export class ScenarioService {
     const context = { epoch: input.epoch, workspaceId: input.workspaceId }
     const locations: Array<readonly [string, string, string]> = [
       ['location-outpatient', '门诊诊疗区', 'Outpatient clinic'] as const,
+      ['location-outpatient-cardiology-302', '门诊楼 3 层 02 诊室', 'Outpatient Building 3F Room 02'] as const,
       ['location-laboratory', '合成检验科', 'Synthetic laboratory'] as const,
       ...syntheticAccounts
         .filter(account => !['inpatient-doctor', 'ward-nurse'].includes(account.roleCode))
@@ -931,7 +932,7 @@ export class ScenarioService {
         name: nameZh,
         alias: [nameEn],
         managingOrganization: { reference: 'Organization/organization-clinmesh' },
-        ...(id === 'location-outpatient'
+        ...(id === 'location-outpatient' || id === 'location-outpatient-cardiology-302'
           ? {
               type: [{
                 coding: [{

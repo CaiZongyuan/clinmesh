@@ -23,29 +23,60 @@ export class HandoffRepository {
   unfinished(actor: ActorContext) {
     const rows = this.db.driver.prepare(`
       SELECT h.case_id AS caseId, h.run_id AS runId, h.participation, h.mode AS handoff,
-             NULLIF(h.payment, 'success') AS payment, json_extract(p.authoring_json, '$.draftId') AS draftId,
+             h.previsit_mode AS previsitMode, json_extract(p.authoring_json, '$.draftId') AS draftId,
              json_extract(p.authoring_json, '$.packageVersion') AS version
       FROM coronary_handoff h JOIN synthetic_case_instance c USING(workspace_id,case_id)
       JOIN synthetic_patient_profile p ON p.workspace_id=c.workspace_id AND p.profile_id=c.profile_id
       WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
         AND h.stage NOT IN ('finished','ended') ORDER BY h.rowid DESC
     `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId)
-    return rows.map(row => {
-      const { caseId, payment, ...choice } = z.object({
-        caseId: z.string(), payment: z.string().nullable(),
+    return rows.flatMap(row => {
+      const { caseId, ...choice } = z.object({
+        caseId: z.string(),
       }).passthrough().parse(row)
-      const selection = coronarySelectionSchema.parse(payment ? { ...choice, payment } : choice)
-      return { caseId, selection }
+      const parsed = coronarySelectionSchema.safeParse(choice)
+      return parsed.success ? [{ caseId, selection: parsed.data }] : []
     })
   }
 
   insert(actor: ActorContext, caseId: string, selection: CoronarySelection) {
     const { workspaceId, epoch, scenarioRunId } = actor
+    const previsitMode = selection.previsitMode ?? selection.participation
     const inserted = this.db.driver.prepare(`
-      INSERT INTO coronary_handoff(workspace_id,epoch,scenario_run_id,case_id,actor_id,run_id,participation,mode,payment,stage)
-      VALUES(?,?,?,?,?,?,?,?,?,'registration') ON CONFLICT DO NOTHING
-    `).run(workspaceId, epoch, scenarioRunId, caseId, actor.actorId, selection.runId, selection.participation, selection.handoff!, selection.payment ?? 'success')
+      INSERT INTO coronary_handoff(workspace_id,epoch,scenario_run_id,case_id,actor_id,run_id,participation,mode,payment,previsit_mode,stage)
+      VALUES(?,?,?,?,?,?,?,?,'success',?,'registration') ON CONFLICT DO NOTHING
+    `).run(workspaceId, epoch, scenarioRunId, caseId, actor.actorId, selection.runId, selection.participation, selection.handoff!, previsitMode)
     return inserted.changes
+  }
+
+  archiveSupersededForActor(actor: ActorContext, keepCaseId: string) {
+    return this.db.driver.prepare(`
+      UPDATE coronary_handoff SET stage='ended'
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND actor_id=?
+        AND case_id!=? AND stage NOT IN ('ended','finished')
+    `).run(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, keepCaseId).changes
+  }
+
+  listSupersededCandidateCases(actor: ActorContext, keepCaseId: string) {
+    return z.array(z.object({ caseId: z.string(), outpatientCaseId: z.string().nullable() })).parse(
+      this.db.driver.prepare(`
+        SELECT h.case_id AS caseId, m.outpatient_case_id AS outpatientCaseId
+        FROM coronary_handoff h
+        LEFT JOIN synthetic_case_materialization m
+          ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
+        WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
+          AND h.case_id!=? AND h.stage NOT IN ('ended','finished')
+      `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, keepCaseId),
+    )
+  }
+
+  archivedOutpatientCaseIds(actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>) {
+    return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
+      SELECT outpatient_case_id AS caseId FROM coronary_handoff
+      JOIN synthetic_case_materialization USING(workspace_id,epoch,case_id)
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND stage='ended'
+        AND outpatient_case_id IS NOT NULL
+    `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId)).map(row => row.caseId)
   }
 
   setStage(actor: ActorContext, caseId: string, stage: Handoff['stage']) {

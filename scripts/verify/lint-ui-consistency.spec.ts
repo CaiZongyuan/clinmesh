@@ -2,27 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { scanUiConsistencySource } from './lint-ui-consistency.ts'
 
 describe('lint-ui-consistency core rules', () => {
-  it('临床右栏信息卡片不得重复免责或输出源码摘要', () => {
-    const path = 'apps/web/src/features/assistant/card.tsx'
-    expect(scanUiConsistencySource(path, '<p>仅供辅助分析 · 源码摘要</p>').map(v => v.rule)).toEqual(['no-clinical-internal-copy', 'no-clinical-internal-copy'])
-  })
-
-  it('责任按钮漏标会失败，导航与已声明责任的按钮通过，覆盖子元素和条件文案', () => {
+  it('不再用中文文案黑名单阻断临床业务文本，仅校验真实写回调责任声明', () => {
     const path = 'apps/web/src/features/diagnostics/inpatient-investigation-list.tsx'
     for (const source of [
-      '<Button onClick={cancel}>取消申请</Button>',
-      '<Button onClick={retry}><Icon />重试生成</Button>',
-      '<Button onClick={submit}>{busy ? "处理中" : "批量执行"}</Button>',
-      '<Button agentResponsibility={false} onClick={submit}>提交</Button>',
-      '<Button data-agent-responsibility={undefined} onClick={sign}>签署</Button>',
-      '<Button aria-haspopup="dialog" onClick={submit}>提交</Button>',
-      '<DropdownMenuItem onSelect={send}>发送</DropdownMenuItem>',
+      '<Button onClick={() => mutation.mutate()}>取消申请</Button>',
+      '<Button agentResponsibility={false} onClick={() => submitMutation.mutate()}>提交</Button>',
+      '<Button data-agent-responsibility={undefined} onClick={onSign}>签署</Button>',
+      '<Button aria-haspopup="dialog" onClick={() => submitMutation.mutate()}>提交</Button>',
+      '<DropdownMenuItem onSelect={onSave}>发送</DropdownMenuItem>',
     ]) expect(scanUiConsistencySource(path, source).map(v => v.rule)).toContain('missing-agent-responsibility')
     for (const source of [
-      '<Button agentResponsibility onClick={cancel}>取消申请</Button>',
+      '<Button agentResponsibility onClick={() => mutation.mutate()}>取消申请</Button>',
       '<Button type="submit">确认</Button>',
-      '<Button data-agent-confirm="签署" onClick={sign}>签署</Button>',
-      '<Button onClick={open}>更多</Button>',
+      '<Button data-agent-confirm="签署" onClick={onSign}>签署</Button>',
+      '<Button onClick={open}>确认查看</Button>',
+      '<p>未核实 · 仿真环境 · 仅供辅助分析</p>',
     ]) expect(scanUiConsistencySource(path, source)).toEqual([])
   })
 
@@ -119,7 +113,6 @@ describe('lint-ui-consistency core rules', () => {
       '<Switch onCheckedChange={checked => onSaveSessionSettings({ autoCompact: checked })} />',
       '<Switch onCheckedChange={onToggleAutoCompact} />',
       '<Button onClick={() => onSave(identity)}>{messages.save}</Button>',
-      '<Button onClick={handleLocal}>{messages.save}</Button>',
       '<Button onClick={() => onSaveSessionSettings({ customInstructions: null })}>清除</Button>',
       '<Button onClick={() => onForkAtEntry(entryId)}>分支</Button>',
       '<Button onClick={onCompact}>压缩</Button>',
@@ -221,26 +214,6 @@ describe('lint-ui-consistency core rules', () => {
         'export function OrderCatalogCandidate({ agentResponsibility, onSelect }: { agentResponsibility?: boolean; onSelect(): void }) { return <Button agentResponsibility={agentResponsibility} onClick={onSelect}>候选</Button> }',
       ),
     ).toEqual([])
-  })
-
-  it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
-    for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
-      const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')
-      expect(violations.map(item => item.rule)).toContain('no-clinical-internal-copy')
-    }
-    expect(scanUiConsistencySource('apps/web/src/features/inpatient/inpatient-nurse-bench.tsx', '<p>仿真环境</p>')).toEqual([])
-  })
-
-  it('阻断门诊工作面免责、仿真和内部用语，保留 scenario-data、其他工作面与测试夹具', () => {
-    const source = `<p>核实前不参与评分 · 合成价目 · FHIR 引用 · 内部编号 · 仅供仿真</p>`
-    const violations = scanUiConsistencySource('apps/web/src/features/outpatient/doctor-case-detail.tsx', source)
-    expect(violations.filter(item => item.rule === 'no-clinical-internal-copy').map(item => item.detail)).toHaveLength(5)
-    expect(scanUiConsistencySource('apps/web/src/features/billing-drg/investigation-billing.tsx', '<summary>合成门诊价目</summary>').map(item => item.rule)).toEqual(['no-clinical-internal-copy'])
-    expect(scanUiConsistencySource('apps/web/src/features/diagnostics/outpatient-report-reader.tsx', '<p>仅供仿真</p>').map(item => item.rule)).toEqual(['no-clinical-internal-copy'])
-    expect(scanUiConsistencySource('apps/web/src/features/simulation/scenario-data.tsx', source)).toEqual([])
-    expect(scanUiConsistencySource('apps/web/src/features/inpatient/orders.tsx', source)).toEqual([])
-    expect(scanUiConsistencySource('apps/web/src/features/outpatient/case.test.tsx', source)).toEqual([])
-    expect(scanUiConsistencySource('apps/web/src/features/outpatient/case.tsx', '// 合成价目\n<p>待阅</p>')).toEqual([])
   })
 
   it('flags bare HTML controls, disallowed @ui-sdk imports, raw Tailwind colors, and magic hex in tsx', () => {

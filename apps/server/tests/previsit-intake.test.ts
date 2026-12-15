@@ -832,3 +832,43 @@ it('起病控件首次提交和更正保留绝对时间，不作为持续时长'
   expect(session.summary).toContain('主诉 劳力性胸闷，起于2026-08-19T08:20')
   expect(session.summary).not.toContain('2026-08-18')
 })
+
+it('拆除 50 词白名单后允许自然中文回应患者关切，且 0189 迁移支持 9 轮以上持续对话不触发 SQLite CHECK 报错', async context => {
+  const { request, answer } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson(input) {
+      return {
+        content: JSON.stringify({
+          observations: [],
+          next: 'onset',
+          question: '理解您的担心，这需要医生结合检查综合判断。请问您最早是什么时候开始不舒服的？',
+          hints: [],
+        }),
+        model: input.model,
+      }
+    },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  const first = await (await answer('这是不是心脏有问题啊？我挺担心的')).json()
+  expect(first).toMatchObject({
+    guidance: 'model',
+    card: {
+      id: 'onset',
+      question: '理解您的担心，这需要医生结合检查综合判断。请问您最早是什么时候开始不舒服的？',
+    },
+  })
+  // 连续推进到第 10 轮，验证 0189 迁移已放宽 7/8 轮 CHECK 约束
+  let latest = first
+  for (let round = 2; round <= 10; round++) {
+    const res = await request({
+      action: 'answer',
+      revision: latest.revision,
+      cardId: latest.card.id,
+      version: latest.card.version,
+      value: `第 ${round} 轮补充：走路慢下来休息两三分钟就会减轻`,
+    })
+    expect(res.status, await res.clone().text()).toBe(200)
+    latest = await res.json()
+  }
+  expect(latest.rounds).toBe(10)
+})

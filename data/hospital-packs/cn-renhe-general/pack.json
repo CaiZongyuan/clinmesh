@@ -86,6 +86,15 @@
         "type": "department"
       },
       {
+        "id": "department-cardiology",
+        "code": "CARD",
+        "name": "心血管内科",
+        "priceFen": 0,
+        "displayOrder": 15,
+        "registrationAvailable": true,
+        "type": "department"
+      },
+      {
         "id": "department-laboratory",
         "code": "LAB",
         "name": "检验科",

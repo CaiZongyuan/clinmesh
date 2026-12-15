@@ -12,10 +12,9 @@ const visitTypeId = 'visit-specialist-cad'
 const packages = { ai: 'chest-outpatient-ai', human: 'chest-outpatient-human' }
 export const humanPatientPackage = packages.human
 export const simulatedPatientPackage = packages.ai
-const findings: Record<CoronarySelection['draftId'], string | null> = {
+const findings: Record<CoronarySelection['draftId'], string> = {
   'chest-a': '左前降支近段混合斑块，局部管腔中度狭窄。左主干、回旋支及右冠状动脉未见明显狭窄。建议结合症状及功能评估。',
   'chest-b': '左主干、前降支、回旋支及右冠状动脉管腔未见明显狭窄，未见明确斑块。',
-  'chest-c': null,
 }
 
 export function coronaryMaterial(source?: { packageId: string; packageVersion: string; draftId: string }) {
@@ -24,7 +23,7 @@ export function coronaryMaterial(source?: { packageId: string; packageVersion: s
   return {
     institution: '青川市第二医院（合成）', date: '2026-08-20',
     title: '冠脉 CTA 文字报告', page: 2, finding: findings[draft],
-    stenosis: draft === 'chest-a' ? 'moderate' as const : draft === 'chest-b' ? 'none-significant' as const : undefined,
+    stenosis: draft === 'chest-a' ? 'moderate' as const : 'none-significant' as const,
   }
 }
 
@@ -55,8 +54,15 @@ export function coronaryJourney(
   }
 
   function install(actor: ActorContext): CommandEffect[] {
-    if (registered(actor)) return []
     const { workspaceId, epoch } = actor
+    const effects: CommandEffect[] = []
+    if (catalog && !catalog.findOutpatientCatalogItemById(workspaceId, epoch, 'department-cardiology')) {
+      catalog.seedEpochOutpatientCatalog(workspaceId, epoch, [
+        ['department-cardiology', 'department', 'CARD', '心血管内科', 'Cardiology', 0, '{"registrationAvailable":true}'],
+      ])
+      effects.push({ kind: 'created', reference: 'OutpatientCatalogItem/department-cardiology', versionId: '1' })
+    }
+    if (registered(actor)) return effects
     const standard = catalog?.findActiveOutpatientCatalogItem(workspaceId, epoch, 'visit-general', 'visit-type')
     if (!catalog || !standard || catalog.findOutpatientCatalogItemById(workspaceId, epoch, visitTypeId)) {
       throw new AuthoredCasePackError('GOLDEN_CASE_CATALOG_CONFLICT', '请核对普通号和冠心病专病号配置', 409)
@@ -64,7 +70,8 @@ export function coronaryJourney(
     catalog.seedEpochOutpatientCatalog(workspaceId, epoch, [
       [visitTypeId, 'visit-type', clinic, '冠心病专病门诊', 'Coronary disease clinic', standard.price_fen, '{}'],
     ])
-    return [{ kind: 'created', reference: 'OutpatientCatalogItem/' + visitTypeId, versionId: '1' }]
+    effects.push({ kind: 'created', reference: 'OutpatientCatalogItem/' + visitTypeId, versionId: '1' })
+    return effects
   }
 
   return {

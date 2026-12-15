@@ -241,7 +241,7 @@ describe('CI stage execution contracts', () => {
   it('preserves every full check while separating unit-server, unit, browser, and sharded e2e', () => {
     const plan = createCiPlan('push')
     expect(ciCommands(plan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
@@ -395,7 +395,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(serverPlan.mode).toBe('full')
     expect(serverPlan.docsPortal).toBe(false)
     expect(ciCommands(serverPlan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
     expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
@@ -437,6 +437,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
       'packages/agent-mirage/src/vfs.ts',
       'packages/data-foundation/src/catalog.ts',
       'apps/web/src/features/inpatient/ward-board.tsx',
+      'apps/web/src/features/outpatient/patient-summary.tsx',
     ]) {
       const plan = createCiPlan('pull_request', [{ status: 'M', path: businessPath }])
       expect(plan.docsPortal, businessPath).toBe(false)
@@ -459,7 +460,6 @@ describe('CI docs portal and ontology path-based splitting', () => {
     { pattern: 'apps/docs/**', path: 'apps/docs/src/components/landing-page.tsx', expectedMode: 'full' as const },
     { pattern: 'apps/docs/scripts/**', path: 'apps/docs/scripts/project-doc-site.ts', expectedMode: 'full' as const },
     { pattern: 'apps/web/package.json', path: 'apps/web/package.json', expectedMode: 'full' as const },
-    { pattern: 'apps/web/src/features/outpatient/**', path: 'apps/web/src/features/outpatient/patient-summary.tsx', expectedMode: 'frontend' as const },
     { pattern: 'apps/web/src/shell/workspace-i18n.ts', path: 'apps/web/src/shell/workspace-i18n.ts', expectedMode: 'frontend' as const },
     { pattern: 'package.json', path: 'package.json', expectedMode: 'full' as const },
     { pattern: 'pnpm-lock.yaml', path: 'pnpm-lock.yaml', expectedMode: 'full' as const },

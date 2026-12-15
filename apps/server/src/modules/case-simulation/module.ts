@@ -659,8 +659,9 @@ export function createCaseSimulationModule(
 
       const outpatientSimulation: OutpatientSimulationPort = {
         ownsHumanRegistration: (actor, registrationId) => scenarioData.unfinishedGoldenCases(actor)
-          .some(selection => selection.participation === 'human'
+          .some(selection => ((selection.previsitMode ?? selection.participation) === 'human' || selection.participation === 'human')
             && scenarioData.readGoldenCasePack(actor, selection).handoff?.registrationId === registrationId),
+        listArchivedDoctorQueueCaseIds: actor => scenarioData.handoff?.repository.archivedOutpatientCaseIds(actor) ?? [],
         readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
         resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
         readUniquePatientCaseSource: (scope, patientId) => syntheticCases.readUniquePatientCaseSource(scope, patientId),

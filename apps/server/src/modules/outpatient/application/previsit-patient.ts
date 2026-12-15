@@ -15,7 +15,7 @@ export async function patientSupplement(runtime: KernelModelExecutionPort, sessi
   if (!runtime.consultationModel || !provider?.supportsUsageAccounting) return
   const { workspaceId, epoch, sessionId } = session
   const taskId = 'previsit-patient-' + sessionId
-  const signal = runtime.createGenerationSignal?.(4500) ?? AbortSignal.timeout(4500)
+  const signal = runtime.createGenerationSignal?.(28_000) ?? AbortSignal.timeout(28_000)
   const userPayload = { question: reviewCard.question, role }
   try {
     const model = await runtime.bindModel(workspaceId, taskId, runtime.consultationModel, signal)

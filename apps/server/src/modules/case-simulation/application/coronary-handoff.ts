@@ -22,18 +22,29 @@ export class CoronaryHandoff {
   select(actor: ActorContext, current: SyntheticCaseInstance, selection: CoronarySelection) {
     const { workspaceId, epoch, scenarioRunId } = actor
     const { caseId, activeBriefRevision } = current
-    if (!this.repository.insert(actor, caseId, selection) || selection.handoff !== 'automatic' || !activeBriefRevision) return
+    if (!this.repository.insert(actor, caseId, selection)) return
+    // Archive superseded materialized same-Epoch runs started by the same actor so restarting never stacks duplicate patients in active queues.
+    for (const previous of this.repository.listSupersededCandidateCases(actor, caseId)) {
+      if (previous.outpatientCaseId && this.canEnd(actor, previous.outpatientCaseId)) {
+        this.repository.setStage(actor, previous.caseId, 'ended')
+      }
+    }
+    if (selection.handoff !== 'automatic' || !activeBriefRevision) return
     const scope = { workspaceId, epoch, scenarioRunId }
     const context = this.identity.resolveSystemActor({
       ...scope, actorId: 'system:simulation-registrar', operation: 'synthetic-case.start-outpatient-visit',
       resource: 'synthetic-case', systemScope: { requestId: caseId },
     })
     const choices = this.outpatient.registrationCatalog(context)
+    const departmentId = choices.departments.find(item => item.id === 'department-cardiology' || item.nameZh === '心血管内科')?.id
+      ?? choices.departments[0]!.id
+    const locationId = choices.locations.find(item => item.id === 'location-outpatient-cardiology-302')?.id
+      ?? choices.locations[0]!.id
     const visit = this.visits.start({
       context, caseId, idempotencyKey: 'register-' + caseId,
       request: {
         activeBriefRevision, expectedCaseRevision: current.revision,
-        departmentId: choices.departments[0]!.id, locationId: choices.locations[0]!.id,
+        departmentId, locationId,
         visitDate: choices.virtualDate, visitTypeId: 'visit-specialist-cad',
       },
     }).data
@@ -121,7 +132,7 @@ export class CoronaryHandoff {
     const expectedVersions = { [`ChargeItem/${chargeItemId}`]: String(charge.chargeVersion) }
     const preview = this.billing.previewPayment({
       context, caseId, category, chargeItemId, expectedVersions,
-      simulatorRule: run.payment, idempotencyKey: 'simulation-preview-' + chargeItemId,
+      simulatorRule: 'success', idempotencyKey: 'simulation-preview-' + chargeItemId,
     }).data
     const result = this.billing.confirmPayment({
       context, expectedVersions, previewId: preview.previewId, commitToken: preview.commitToken,

@@ -25,7 +25,7 @@ export const rowSchema = z.strictObject({
   static_done: z.union([z.literal(0), z.literal(1)]), turns_json: json(z.array(turnSchema)), flags_json: strings,
   notified_roles_json: strings, unresolved_json: strings, summary: z.string(), case_id: z.string().nullable(),
   session_id: z.uuid(), patient_id: z.string(), visit_id: z.string(), visit_date: z.iso.date(), department_id: z.string(),
-  slot_kind: z.string(), respondent: z.enum(['self', 'family']), revision: z.int().positive(), rounds: z.int().min(0).max(8),
+  slot_kind: z.string(), respondent: z.enum(['self', 'family']), revision: z.int().positive(), rounds: z.int().min(0).max(64),
   status: z.enum(['active', 'submitted', 'bound', 'expired']), pending_card_json: z.string().transform(value => cardSchema.parse(JSON.parse(value))).nullable(), updated_at: z.iso.datetime({ offset: true }),
 }).refine(row => row.channel_session_id === row.session_id && row.turns_json.length === row.rounds
   && Boolean(row.pending_card_json) === (row.status === 'active') && Boolean(row.case_id) === (row.status === 'bound')
@@ -197,7 +197,7 @@ export class IntakeService implements PrevisitIntakePort {
         const answer = input.action === 'answer' ? input : input.correction ? {
           action: 'answer' as const, cardId: card.id, version: card.version, revision: input.revision, value: input.correction,
         } : undefined
-        if (chat && input.action !== 'submit' && turns.length >= 7) throw new InvalidAnswer()
+        if (chat && input.action !== 'submit' && turns.length >= 60) throw new InvalidAnswer()
         const flags = answer ? screen(answer, card, turns) : []
         const turn: Turn | undefined = answer ? { card, answer, target,
           answerId: `${sessionId}-${input.revision}`, extracted: extract(card, answer), at: now } : undefined
@@ -207,7 +207,7 @@ export class IntakeService implements PrevisitIntakePort {
         }
         const plan = remainingQuestions(row.respondent, row.packs_json, turns)
         const pending = flags.length || input.action === 'submit' ? undefined
-          : chat && turns.length >= 7 ? reviewCard : suggestion?.card ?? plan[0] ?? (chat ? reviewCard : undefined)
+          : chat && turns.length >= 60 ? reviewCard : suggestion?.card ?? plan[0] ?? (chat ? reviewCard : undefined)
         const remaining = plan.flatMap(unasked)
         const unresolved = [...turns.flatMap(item => item.extracted), ...remaining]
           .filter(item => item.presence === 'unknown' || item.presence === 'not-asked').map(item => item.label)
