@@ -1,8 +1,9 @@
+import '@clinmesh/ui/styles.css'
+import './style.css'
 import { createFollowupController } from './followup-app.tsx'
 import { createPrevisitController } from './previsit-app.tsx'
 import { createResultsController } from './results-app.tsx'
 import { startRoleplay } from './roleplay.tsx'
-import './style.css'
 
 const main = document.querySelector('main')!
 const resultsController = createResultsController(main)

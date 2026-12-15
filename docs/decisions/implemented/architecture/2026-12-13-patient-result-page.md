@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-独立 H5 使用 Preact、Signals 和 Zod Mini。职工入口签发链接用片段传递一次性令牌，页面以会话标识约束每次结果读取与确认。确认绑定单次不可变放行及其完整报告版本，读回服务端当前状态后展示结果。页面隐藏时清空，恢复时重查。新入口在核验前就废止同一标签的旧恢复标记，避免另一患者核验失败后后退读到前一人的说明。详细合同见[患者通道认证](../../../architecture/security-and-reliability.md#患者通道认证)。
+独立 H5 使用 React 19、`@clinmesh/ui` 与 Zod Mini（由 [2026-12-15 患者端 React 19 与共享 OpenUI 决策](2026-12-15-patient-h5-react19-and-shared-openui.md) 统一前端运行时）。职工入口签发链接用片段传递一次性令牌，页面以会话标识约束每次结果读取与确认。确认绑定单次不可变放行及其完整报告版本，读回服务端当前状态后展示结果。页面隐藏时清空，恢复时重查。新入口在核验前就废止同一标签的旧恢复标记，避免另一患者核验失败后后退读到前一人的说明。详细合同见[患者通道认证](../../../architecture/security-and-reliability.md#患者通道认证)。
 
 ## Alternatives considered
 

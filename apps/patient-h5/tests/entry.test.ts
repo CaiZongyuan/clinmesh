@@ -1,7 +1,7 @@
 import { File as SyntheticFile } from 'node:buffer'
-import { render } from 'preact'
-import { act } from 'preact/test-utils'
+import { act, fireEvent } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { unmountTree } from '../src/store.ts'
 
 const page = crypto.randomUUID()
 const data = {
@@ -23,11 +23,13 @@ function choose(content = 'synthetic') {
     files: { configurable: true, get: () => files },
     value: { configurable: true, set: () => { files = [] } },
   })
-  input.dispatchEvent(new Event('change', { bubbles: true }))
+  fireEvent.change(input)
 }
 
 afterEach(() => {
-  render(null, document.body)
+  const main = document.querySelector('main')
+  if (main) unmountTree(main)
+  document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
 
@@ -48,13 +50,18 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
     if (offline) throw new Error()
     return Response.json(data)
   })
-  await import('../src/main.tsx')
-  const click = (text: string) => Array.from(document.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)!.click()
-  await act(async () => click('进入诊前上传'))
+  await act(async () => {
+    await import('../src/main.tsx')
+  })
+  const findButton = (text: string) => Array.from(document.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)
+  await vi.waitFor(() => expect(findButton('进入诊前上传')).toBeTruthy())
+  await act(async () => {
+    fireEvent.click(findButton('进入诊前上传')!)
+  })
   await vi.waitFor(() => expect(!!picker()).toBe(true))
   const send = () => act(async () => {
     choose()
-    picker().form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    fireEvent.submit(picker().form!)
   })
   await send()
   await vi.waitFor(() => expect(keys.length).toBe(1))
@@ -62,7 +69,9 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   await vi.waitFor(() => expect(document.body.textContent?.includes('重新加载')).toBe(true))
   offline = false
-  await act(async () => click('重新加载'))
+  await act(async () => {
+    fireEvent.click(findButton('重新加载')!)
+  })
   await vi.waitFor(() => expect(!!picker()).toBe(true))
   await send()
   await vi.waitFor(() => expect(keys.length).toBe(2))

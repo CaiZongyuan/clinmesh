@@ -1,6 +1,7 @@
-import { RoleCard } from './role-card.tsx'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { Camera, Mic, Paperclip } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { intakeControls, intakeInputSchema, type IntakeInput, type IntakeView, type ReviewItem } from '@clinmesh/contracts/patient-channel'
+import { RoleCard } from './role-card.tsx'
 
 export interface ReplyDraft {
   revision?: number
@@ -21,14 +22,7 @@ type Speech = {
 }
 type SpeechConstructor = new () => Speech
 
-const tools = {
-  voice: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6',
-  camera: 'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0',
-  file: 'M7 12l7-7c4-4 9 2 5 6L10 20c-5 5-12-2-7-7l10-10 M9 10l-4 4c-3 3 1 6 3 4l8-8',
-}
-function Icon({ name }: { name: keyof typeof tools }) {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={tools[name]} /></svg>
-}
+const MAX_CLIENT_CONVERSATION_TURNS = 60
 
 export function Conversation({ view, busy, reply, send, upload }: {
   view: Active; busy: boolean; reply: ReplyDraft; send: (input: IntakeInput) => void; upload: (camera: boolean) => void
@@ -43,7 +37,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
   const thread = useRef<HTMLDivElement>(null)
-  const recognition = useRef<Speech>()
+  const recognition = useRef<Speech | undefined>(undefined)
   useEffect(() => () => { recognition.current?.abort(); recognition.current = undefined }, [])
   useEffect(() => {
     const panel = thread.current
@@ -103,11 +97,12 @@ export function Conversation({ view, busy, reply, send, upload }: {
     deliver({ action: 'answer', revision, cardId: card.id, version: card.version, value: score ? Number.parseInt(clean, 10) : clean })
   }
   const locked = busy || listening
+  const atTurnCap = history.length >= MAX_CLIENT_CONVERSATION_TURNS
   function submit() {
     if (!draft.trim()) return
     if (!review) return answer(draft)
     if (!editing) reply.text = ''
-    deliver({ action: history.length >= 7 ? 'submit' : 'correct', revision, target, correction: draft.replace(/\s+/g, ' ').trim() })
+    deliver({ action: atTurnCap ? 'submit' : 'correct', revision, target, correction: draft.replace(/\s+/g, ' ').trim() })
   }
   function choose(value: string) {
     if (draft.trim() && !/^\d+(?:分钟|分)$|^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(draft)) {
@@ -130,18 +125,18 @@ export function Conversation({ view, busy, reply, send, upload }: {
     }
     return [...parts, content.slice(offset)]
   }
-  return <div class="dialogue">
+  return <div className="dialogue">
     <header>
-      <span aria-hidden="true" class="spark">✦</span>
+      <span aria-hidden="true" className="spark">✦</span>
       <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · {view.department}</small></div>
       {!review && <button disabled={locked} onClick={() => verify(true)}>先结束</button>}
     </header>
     <RoleCard card={view.roleCard} />
-    <div class="thread" ref={thread} aria-live="polite">
+    <div className="thread" ref={thread} aria-live="polite">
       {review ? <article>
         <h2>我整理了一下，您看对吗？</h2>
         {!!view.phrases?.length && <small>点下划线处可以单独修改，原话会留给医生核对。</small>}
-        <p class="digest">{digest()}</p>
+        <p className="digest">{digest()}</p>
         {!!history.length && <details onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary>查看原话（{history.length} 条）</summary>
           {expanded && history.map(({ question, answer }, index) => <p key={index}><small>{question}</small>{answer}</p>)}
@@ -150,34 +145,34 @@ export function Conversation({ view, busy, reply, send, upload }: {
         {text.trim() && <small>输入框还有未发送的内容，可返回补充。</small>}
         {editing ? <>
           {selected && <p>把“{selected.quote}”改成什么？</p>}
-          <button disabled={locked} class="secondary" onClick={() => { setCorrection(''); delete reply.target; reply.correction = ''; setEditing(false) }}>取消</button>
+          <button disabled={locked} className="secondary" onClick={() => { setCorrection(''); delete reply.target; reply.correction = ''; setEditing(false) }}>取消</button>
         </> : <>
-          <div class="row">
-            <button disabled={locked || !!text.trim()} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
+          <div className="row">
+            <button disabled={locked || !!text.trim()} className="secondary" onClick={() => setEditing(true)}>修改内容</button>
             <button disabled={locked || !!text.trim()} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
           </div>
-          {history.length < 7 && <button disabled={locked} class="again" onClick={() => verify(false)}>再补充几句</button>}
+          {!atTurnCap && <button disabled={locked} className="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
       </article> : <>
-        <div class="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · 候诊中</div>
+        <div className="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · 候诊中</div>
         {history.map((entry, index) => <div key={index}>
-          <p class="bubble">{entry.question}</p><p class="bubble mine">{entry.answer}</p>
+          <p className="bubble">{entry.question}</p><p className="bubble mine">{entry.answer}</p>
         </div>)}
-        <p class="bubble">{card.question}</p>
-        {card.id !== 'complaint' && <div class="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
+        <p className="bubble">{card.question}</p>
+        {card.id !== 'complaint' && <div className="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
           <button key={option.id} disabled={locked || !!text.trim()} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
         {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}
-      {control?.kind === 'scale' && <div class="scale">不适程度　<strong>{draft || '请选择'}</strong>
+      {control?.kind === 'scale' && <div className="scale">不适程度　<strong>{draft || '请选择'}</strong>
         <input aria-label="不适程度" type="range" min={control.min} max={control.max} disabled={locked} value={Number.parseInt(draft, 10) || 0}
-          onInput={event => choose(event.currentTarget.value + control.unit)} />
-        <div class="row"><small>0 没有不适</small><small>10 非常难受</small></div>
+          onChange={event => choose(event.currentTarget.value + control.unit)} />
+        <div className="row"><small>0 没有不适</small><small>10 非常难受</small></div>
       </div>}
-      {control?.kind === 'datetime' && <input disabled={locked} aria-label="起病时间" type="datetime-local" onInput={event => choose(event.currentTarget.value)} />}
-      {control?.kind === 'duration' && <label class="scale">持续时间（分钟）
+      {control?.kind === 'datetime' && <input disabled={locked} aria-label="起病时间" type="datetime-local" onChange={event => choose(event.currentTarget.value)} />}
+      {control?.kind === 'duration' && <label className="scale">持续时间（分钟）
         <input disabled={locked} type="number" inputMode="numeric" min={control.min} max={control.max}
-          onInput={event => {
+          onChange={event => {
             const node = event.currentTarget
             if (node.value && node.validity.valid) choose(node.value + control.unit)
             else if (node.value) setNotice('请选择 1 至 1440 分钟，或直接用文字描述。')
@@ -187,16 +182,16 @@ export function Conversation({ view, busy, reply, send, upload }: {
       {notice && <p role="alert">{notice}</p>}
     </div>
     <form autoComplete="off" onSubmit={event => { event.preventDefault(); submit() }}>
-      <div class="compose">
+      <div className="compose">
         <textarea required aria-label={editing ? '更正内容' : '回复'} placeholder="说说您的情况…" rows={2} value={draft} maxLength={500} disabled={busy}
-          onInput={event => update(event.currentTarget.value)}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) { event.preventDefault(); submit() } }} />
-        <button disabled={locked || !draft.trim()}>{history.length >= 7 ? '补充并提交' : editing ? '保存更正' : '发送'}</button>
+          onChange={event => update(event.currentTarget.value)}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.shiftKey) { event.preventDefault(); submit() } }} />
+        <button disabled={locked || !draft.trim()}>{atTurnCap ? '补充并提交' : editing ? '保存更正' : '发送'}</button>
       </div>
-      <div class="tools">
-        <button disabled={busy} type="button" onClick={dictate}><Icon name="voice" />{listening ? '停止' : '语音'}</button>
-        <button disabled={locked} type="button" onClick={() => upload(true)}><Icon name="camera" />拍照</button>
-        <button disabled={locked} type="button" onClick={() => upload(false)}><Icon name="file" />资料</button>
+      <div className="tools">
+        <button disabled={busy} type="button" onClick={dictate}><Mic aria-hidden="true" />{listening ? '停止' : '语音'}</button>
+        <button disabled={locked} type="button" onClick={() => upload(true)}><Camera aria-hidden="true" />拍照</button>
+        <button disabled={locked} type="button" onClick={() => upload(false)}><Paperclip aria-hidden="true" />资料</button>
         {!review && <button disabled={locked} type="button" onClick={() => verify(true)}>当面补充</button>}
       </div>
     </form>

@@ -1756,10 +1756,25 @@ export async function loadAllowlistedPlugin(url: string) {
   })
 })
 
-it.each(['react', 'zod', '@ui-sdk/react', '../../web/src/app.tsx', '@clinmesh/contracts'])('blocks indirect patient dependency %s', dep => {
+it.each(['preact', 'zod', 'chart.js', '@clinmesh/openui/clinical', '@tanstack/react-query', '../../web/src/app.tsx', '@clinmesh/contracts', '@clinmesh/core'])('blocks indirect patient dependency %s', dep => {
   const root = createFixture({
     'apps/patient-h5/src/main.tsx': "import './helper.ts'",
     'apps/patient-h5/src/helper.ts': 'void import(' + JSON.stringify(dep) + ')',
   })
   expect(verifyPackageBoundaries(root).errors.join('\n')).toContain('patient-h5/src/helper.ts')
+})
+
+it('allows React 19, @clinmesh/ui, lucide-react, and @clinmesh/openui/patient in patient-h5', () => {
+  const root = createFixture({
+    'apps/patient-h5/src/main.tsx': `
+import '@clinmesh/ui/styles.css'
+import { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Sparkles } from 'lucide-react'
+import { LazyPatientOpenUiRenderer } from '@clinmesh/openui/patient'
+export { useState, createRoot, Badge, Sparkles, LazyPatientOpenUiRenderer }
+`,
+  })
+  expect(verifyPackageBoundaries(root).errors.filter(e => e.includes('patient-h5'))).toEqual([])
 })

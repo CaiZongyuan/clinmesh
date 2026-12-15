@@ -1,14 +1,13 @@
-import { RoleCard } from './role-card.tsx'
-import { render } from 'preact'
-import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
 import { patientSessionSchema, roleplayAnswerSchema, roleplayReceiptSchema, roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
+import { RoleCard } from './role-card.tsx'
+import { createCell, renderTree, useCell } from './store.ts'
 
 export function startRoleplay(main: HTMLElement) {
   document.title = '问诊对讲'
-  const state = signal<z.infer<typeof roleplaySnapshotSchema>>()
-  const status = signal('正在连接…')
-  const busy = signal(false)
+  const state = createCell<z.infer<typeof roleplaySnapshotSchema> | undefined>(undefined)
+  const status = createCell('正在连接…')
+  const busy = createCell(false)
   const endpoint = '/api/patient-channel/roleplay'
   const storageKey = 'patient-roleplay-page'
   let page = ''
@@ -94,27 +93,30 @@ export function startRoleplay(main: HTMLElement) {
   }
 
   function Talk() {
-    const question = state.value?.question
+    const currentState = useCell(state)
+    const currentStatus = useCell(status)
+    const currentBusy = useCell(busy)
+    const question = currentState?.question
     return <>
       <h1>问诊对讲</h1>
-      <RoleCard card={state.value?.roleCard} />
+      <RoleCard card={currentState?.roleCard} />
       <div aria-live="polite">{question && <article><h2>医生提问</h2><p>{question.message}</p></article>}</div>
       {question && <form key={question.id} autoComplete="off" onSubmit={event => {
         event.preventDefault()
         const message = event.currentTarget.querySelector('input')!.value
         const input = roleplayAnswerSchema.safeParse({ doctorTurnId: question.id,
-          expectedConsultationVersion: state.value?.version, message })
+          expectedConsultationVersion: currentState?.version, message })
         if (!input.success) status.value = '请输入回答。'
         else if (!busy.value) void sync(input.data)
       }}>
-        <label>您的回答<input required maxLength={2000} disabled={busy.value} /></label>
-        <button disabled={busy.value}>发送回答</button>
+        <label>您的回答<input required maxLength={2000} disabled={currentBusy} /></label>
+        <button disabled={currentBusy}>发送回答</button>
       </form>}
-      <p role="status">{status.value}</p>
+      <p role="status">{currentStatus}</p>
     </>
   }
 
-  render(<Talk />, main)
+  renderTree(<Talk />, main)
   window.addEventListener('popstate', enter)
   window.addEventListener('hashchange', () => { if (location.hash) void enter() })
   window.addEventListener('pagehide', stop)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'react'
 import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
 
 async function prepare(file: File): Promise<Blob> {
@@ -55,7 +55,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
   const [busy, setBusy] = useState(false)
   const [target, setTarget] = useState(draft.target)
   const [photo, setPhoto] = useState<File>()
-  const request = useRef<AbortController>()
+  const request = useRef<AbortController | undefined>(undefined)
   const picker = useRef<HTMLInputElement>(null)
   const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && item.status === 'pending')
   function changeTarget(next?: Target) {
@@ -163,12 +163,12 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
       {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
       <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
       <label>报告机构（选填）<input disabled={busy} value={institution} maxLength={120} autoComplete="off"
-        onInput={event => setInstitution(event.currentTarget.value)} /></label>
+        onChange={event => setInstitution(event.currentTarget.value)} /></label>
       <label>报告日期（选填）<input disabled={busy} type="date" value={date}
-        onInput={event => setDate(event.currentTarget.value)} /></label>
+        onChange={event => setDate(event.currentTarget.value)} /></label>
       <label>选择图片或 PDF<input ref={picker} required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
         onChange={() => { setPhoto(undefined); setNotice('') }} /></label>
-      <label class="take-photo">拍照<input type="file" disabled={busy} accept="image/*" capture="environment"
+      <label className="take-photo">拍照<input type="file" disabled={busy} accept="image/*" capture="environment"
         onChange={event => {
           const captured = event.currentTarget.files?.[0]
           if (!captured) return

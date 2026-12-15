@@ -1,8 +1,8 @@
-import { render } from 'preact'
-import { act } from 'preact/test-utils'
+import { act, fireEvent } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PatientFollowup } from '@clinmesh/contracts/patient-channel'
 import { createFollowupController } from '../src/followup-app.tsx'
+import { unmountTree } from '../src/store.ts'
 
 const page = crypto.randomUUID()
 
@@ -65,7 +65,9 @@ function buildFollowupPayload(overrides: Partial<PatientFollowup> = {}): Patient
 }
 
 afterEach(() => {
-  render(null, document.body)
+  const main = document.querySelector('main')
+  if (main) unmountTree(main)
+  document.body.innerHTML = ''
   vi.unstubAllGlobals()
   sessionStorage.clear()
 })
@@ -118,13 +120,15 @@ it('首次回复含“没查过”保持 awaiting-patient 时，H5 展示待补�
   })
 
   const controller = createFollowupController(main)
-  controller.mount(() => {})
+  await act(async () => {
+    controller.mount(() => {})
+  })
 
   await vi.waitFor(() => expect(document.querySelector('input[type=date]')).not.toBeNull())
   await act(async () => {
     const dateInput = document.querySelector<HTMLInputElement>('input[type=date]')!
     dateInput.value = '1968-08-18'
-    dateInput.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    fireEvent.submit(dateInput.form!)
   })
 
   await vi.waitFor(() => {
@@ -139,12 +143,11 @@ it('首次回复含“没查过”保持 awaiting-patient 时，H5 展示待补�
 
   await act(async () => {
     const numberInput = questions[0]!.querySelector<HTMLInputElement>('input[type=number]')!
-    numberInput.value = '80'
-    numberInput.dispatchEvent(new Event('input', { bubbles: true }))
+    fireEvent.change(numberInput, { target: { value: '80' } })
   })
   await act(async () => {
     const form = questions[0]!.closest('form')!
-    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    fireEvent.submit(form)
   })
 
   await vi.waitFor(() => expect(submittedPayloads).toHaveLength(1))
@@ -162,5 +165,7 @@ it('首次回复含“没查过”保持 awaiting-patient 时，H5 展示待补�
     expect(document.body.textContent).toContain('80 umol/L')
     expect(document.querySelectorAll('fieldset.question')).toHaveLength(0)
   })
-  controller.unmount()
+  await act(async () => {
+    controller.unmount()
+  })
 })

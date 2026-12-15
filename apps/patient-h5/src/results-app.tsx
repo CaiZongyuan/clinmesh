@@ -1,16 +1,15 @@
-import { render } from 'preact'
-import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
 import { resultConfirmationSchema, confirmResultSchema, patientSessionSchema, patientResultsSchema, type PatientResults } from '@clinmesh/contracts/patient-channel'
+import { createCell, renderTree, unmountTree, useCell } from './store.ts'
 
 export function createResultsController(main: HTMLElement) {
   let entryToken = ''
   let page = ''
   let exchangeRequest: AbortController | undefined
-  const busy = signal(false)
-  const confirming = signal('')
-  const message = signal('')
-  const results = signal<PatientResults>()
+  const busy = createCell(false)
+  const confirming = createCell('')
+  const message = createCell('')
+  const results = createCell<PatientResults | undefined>(undefined)
   let request: AbortController | undefined
   let timer: number | undefined
 
@@ -152,23 +151,24 @@ export function createResultsController(main: HTMLElement) {
   }
 
   function Cards({ data }: { data: PatientResults }) {
+    const currentConfirming = useCell(confirming)
     return <>
       {data.releases.length === 0 && <section>暂无已放行的说明</section>}
       {data.releases.map((item, index) => <article key={item.releaseId}>
-        {item.reports.map(report => <h2>{report.title} · 第 {report.reportVersion} 版</h2>)}
+        {item.reports.map(report => <h2 key={`${report.reportId}:${report.reportVersion}`}>{report.title} · 第 {report.reportVersion} 版</h2>)}
         <small>放行医生　{item.doctor}</small>
         <p>{item.explanation}</p>
         <aside><strong>下一步</strong><br />{item.nextStep}</aside>
         {item.pending.length > 0 && <small>放行时待回　{item.pending.join('、')}</small>}
         {item.confirmed ? <p id={item.releaseId} role="status" tabIndex={-1}><strong>已确认知晓本次说明</strong></p> : item.canConfirm &&
-          <button id={item.releaseId} aria-label={confirming.value === item.releaseId ? '正在确认…' :
+          <button id={item.releaseId} aria-label={currentConfirming === item.releaseId ? '正在确认…' :
             `确认已知晓本次说明 · 第 ${index + 1} 份 · ${item.reports.map(report => report.title + ' · 第 ' + report.reportVersion + ' 版').join('、')}`}
-            disabled={!!confirming.value} onClick={() => void confirmResult(item)}>
-            {confirming.value === item.releaseId ? '正在确认…' : '确认已知晓本次说明'}
+            disabled={!!currentConfirming} onClick={() => void confirmResult(item)}>
+            {currentConfirming === item.releaseId ? '正在确认…' : '确认已知晓本次说明'}
           </button>}
       </article>)}
       <section><h2>当前进度</h2>
-        {data.progress.map(item => <p class="row">{item.title}<strong>
+        {data.progress.map((item, idx) => <p key={`${item.title}-${idx}`} className="row">{item.title}<strong>
           {{ pending: '待回报', received: '已回报', cancelled: '已取消' }[item.state]}
         </strong></p>)}
       </section>
@@ -176,9 +176,12 @@ export function createResultsController(main: HTMLElement) {
   }
 
   function ResultsApp() {
+    const currentResults = useCell(results)
+    const currentBusy = useCell(busy)
+    const currentMessage = useCell(message)
     return <>
       <h1>检查结果</h1>
-      {results.value ? <Cards data={results.value} /> : entryToken ?
+      {currentResults ? <Cards data={currentResults} /> : entryToken ?
         <form autoComplete="off" onSubmit={event => {
           event.preventDefault()
           const input = event.currentTarget.querySelector('input')!
@@ -187,10 +190,10 @@ export function createResultsController(main: HTMLElement) {
         }}>
           <h2>请核对本人信息</h2>
           <label>出生日期<input required type="date" autoComplete="off" /></label>
-          <button disabled={busy.value}>{busy.value ? '核对中…' : '核对并查看'}</button>
-        </form> : page && !message.value && <p>正在更新…</p>}
-      <p role="status">{message.value || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
-      {message.value && page && !results.value && <button onClick={() => { message.value = ''; void refresh() }}>重新加载</button>}
+          <button disabled={currentBusy}>{currentBusy ? '核对中…' : '核对并查看'}</button>
+        </form> : page && !currentMessage && <p>正在更新…</p>}
+      <p role="status">{currentMessage || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+      {currentMessage && page && !currentResults && <button onClick={() => { message.value = ''; void refresh() }}>重新加载</button>}
     </>
   }
 
@@ -209,7 +212,7 @@ export function createResultsController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    renderTree(null, main)
     busy.value = false
     message.value = ''
     entryToken = location.hash.slice(1)
@@ -218,7 +221,7 @@ export function createResultsController(main: HTMLElement) {
     }
     page = entryToken ? '' : restoredPage()
     if (!page) history.replaceState(null, '', location.pathname)
-    render(<ResultsApp />, main)
+    renderTree(<ResultsApp />, main)
     restore(onMismatch)
   }
 
@@ -226,7 +229,7 @@ export function createResultsController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    unmountTree(main)
   }
 
   return { mount, restore, clear, unmount }

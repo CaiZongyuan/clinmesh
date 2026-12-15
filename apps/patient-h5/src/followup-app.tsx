@@ -1,5 +1,3 @@
-import { render } from 'preact'
-import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
 import {
   channelConsentSchema,
@@ -12,6 +10,7 @@ import {
   type PatientFollowupCollectionItem,
   type PatientFollowupReplyAnswer,
 } from '@clinmesh/contracts/patient-channel'
+import { createCell, renderTree, unmountTree, useCell } from './store.ts'
 
 interface DraftAnswer {
   answerKind: 'option' | 'measurement' | 'text' | 'unknown'
@@ -34,15 +33,15 @@ export function createFollowupController(main: HTMLElement) {
   let pendingHandoffKey = ''
   let pendingWithdrawKey = ''
 
-  const busy = signal(false)
-  const submitting = signal(false)
-  const message = signal('')
-  const followup = signal<PatientFollowup>()
-  const answers = signal<Record<string, DraftAnswer>>({})
-  const menuOpen = signal(false)
-  const confirmAction = signal<ConfirmAction>(null)
-  const handoffNote = signal('')
-  const actionBanner = signal('')
+  const busy = createCell(false)
+  const submitting = createCell(false)
+  const message = createCell('')
+  const followup = createCell<PatientFollowup | undefined>(undefined)
+  const answers = createCell<Record<string, DraftAnswer>>({})
+  const menuOpen = createCell(false)
+  const confirmAction = createCell<ConfirmAction>(null)
+  const handoffNote = createCell('')
+  const actionBanner = createCell('')
 
   const restoreKey = 'patient-followup-page'
   const bindingSchema = z.strictObject({ page: z.uuid(), nonce: z.string().check(z.minLength(1)) })
@@ -418,7 +417,8 @@ export function createFollowupController(main: HTMLElement) {
   }
 
   function QuestionField({ item }: { item: PatientFollowupCollectionItem }) {
-    const current = answers.value[item.id]
+    const currentAnswers = useCell(answers)
+    const current = currentAnswers[item.id]
     const setUnknown = (unknownReason: 'cant-remember' | 'not-checked') => updateAnswer(item.id, {
       answerKind: 'unknown',
       presence: 'unknown',
@@ -427,7 +427,7 @@ export function createFollowupController(main: HTMLElement) {
     })
 
     if (item.kind === 'measurement') {
-      return <fieldset class="question">
+      return <fieldset className="question">
         <legend>{item.label}{item.unit ? `（${item.unit}）` : ''}</legend>
         <input
           type="number"
@@ -436,22 +436,22 @@ export function createFollowupController(main: HTMLElement) {
           aria-label={item.label}
           placeholder={item.unit ? `请输入数值（${item.unit}）` : '请输入数值'}
           value={current?.presence === 'present' ? (current.numericText ?? '') : ''}
-          onInput={event => updateAnswer(item.id, {
+          onChange={event => updateAnswer(item.id, {
             answerKind: 'measurement',
             presence: 'present',
             numericText: event.currentTarget.value,
           })}
         />
-        <div class="options">
+        <div className="options">
           <button
             type="button"
-            class={current?.unknownReason === 'cant-remember' ? 'opt active' : 'opt'}
+            className={current?.unknownReason === 'cant-remember' ? 'opt active' : 'opt'}
             aria-pressed={current?.unknownReason === 'cant-remember'}
             onClick={() => setUnknown('cant-remember')}
           >记不清</button>
           <button
             type="button"
-            class={current?.unknownReason === 'not-checked' ? 'opt active' : 'opt'}
+            className={current?.unknownReason === 'not-checked' ? 'opt active' : 'opt'}
             aria-pressed={current?.unknownReason === 'not-checked'}
             onClick={() => setUnknown('not-checked')}
           >没查过</button>
@@ -480,29 +480,29 @@ export function createFollowupController(main: HTMLElement) {
             { key: 'no', label: '没有', draft: { answerKind: 'option', presence: 'absent', rawLabel: '没有' } },
           ]
 
-    return <fieldset class="question">
+    return <fieldset className="question">
       <legend>{item.label}</legend>
-      <div class="options">
+      <div className="options">
         {choices.map(choice => {
           const selected = current?.presence !== 'unknown'
             && current?.rawLabel === choice.draft.rawLabel
           return <button
             key={choice.key}
             type="button"
-            class={selected ? 'opt active' : 'opt'}
+            className={selected ? 'opt active' : 'opt'}
             aria-pressed={selected}
             onClick={() => updateAnswer(item.id, { ...choice.draft, ...(current?.noteText ? { noteText: current.noteText } : {}) })}
           >{choice.label}</button>
         })}
         <button
           type="button"
-          class={current?.unknownReason === 'cant-remember' ? 'opt active' : 'opt'}
+          className={current?.unknownReason === 'cant-remember' ? 'opt active' : 'opt'}
           aria-pressed={current?.unknownReason === 'cant-remember'}
           onClick={() => setUnknown('cant-remember')}
         >记不清</button>
         <button
           type="button"
-          class={current?.unknownReason === 'not-checked' ? 'opt active' : 'opt'}
+          className={current?.unknownReason === 'not-checked' ? 'opt active' : 'opt'}
           aria-pressed={current?.unknownReason === 'not-checked'}
           onClick={() => setUnknown('not-checked')}
         >没查过</button>
@@ -513,48 +513,52 @@ export function createFollowupController(main: HTMLElement) {
           aria-label={`${item.label}补充说明`}
           placeholder="如有补充情况可在此填写（选填）"
           value={current.noteText ?? ''}
-          onInput={event => updateAnswer(item.id, { ...current, noteText: event.currentTarget.value })}
+          onChange={event => updateAnswer(item.id, { ...current, noteText: event.currentTarget.value })}
         />
       )}
     </fieldset>
   }
 
   function FollowupContent({ data }: { data: PatientFollowup }) {
+    const currentBanner = useCell(actionBanner)
+    const currentConfirm = useCell(confirmAction)
+    const currentSubmitting = useCell(submitting)
+    const currentHandoffNote = useCell(handoffNote)
     return <>
       {data.replySummary?.triageSeverity === 'urgent-red-flag' && data.replySummary.medicalGuidance && (
-        <section class="alert-red" role="alert">
+        <section className="alert-red" role="alert">
           <h2>紧急就医提示</h2>
           <p>{data.replySummary.medicalGuidance}</p>
           <small>系统已同步升级通知随访护士与责任医生。</small>
         </section>
       )}
 
-      {actionBanner.value && <section class="banner" role="status">{actionBanner.value}</section>}
+      {currentBanner && <section className="banner" role="status">{currentBanner}</section>}
 
-      {confirmAction.value === 'withdraw-plan' && (
-        <section class="confirm-box" role="dialog" aria-label="确认仅退出本专病随访">
+      {currentConfirm === 'withdraw-plan' && (
+        <section className="confirm-box" role="dialog" aria-label="确认仅退出本专病随访">
           <h2>确认仅退出本专病随访？</h2>
           <p>确认后将退出“{data.planTitle}”随访计划，并取消本计划未完成的随访任务。不影响您的其他专病随访计划及医院通知授权。</p>
-          <div class="actions-row">
-            <button type="button" class="danger" disabled={submitting.value} onClick={() => void confirmWithdrawPlan()}>
-              {submitting.value ? '处理中…' : '确认退出本专病随访'}
+          <div className="actions-row">
+            <button type="button" className="danger" disabled={currentSubmitting} onClick={() => void confirmWithdrawPlan()}>
+              {currentSubmitting ? '处理中…' : '确认退出本专病随访'}
             </button>
-            <button type="button" class="secondary" disabled={submitting.value} onClick={() => { confirmAction.value = null }}>
+            <button type="button" className="secondary" disabled={currentSubmitting} onClick={() => { confirmAction.value = null }}>
               取消
             </button>
           </div>
         </section>
       )}
 
-      {confirmAction.value === 'opt-out-all' && (
-        <section class="confirm-box" role="dialog" aria-label="确认关闭本院全部自动随访通知">
+      {currentConfirm === 'opt-out-all' && (
+        <section className="confirm-box" role="dialog" aria-label="确认关闭本院全部自动随访通知">
           <h2>确认关闭本院全部自动随访通知？</h2>
           <p>关闭后本院将不再向您发送任何自动随访通知；您的随访计划仍会保留，如需帮助仍可随时联系医护人员。</p>
-          <div class="actions-row">
-            <button type="button" class="danger" disabled={submitting.value} onClick={() => void confirmOptOutAll()}>
-              {submitting.value ? '处理中…' : '确认关闭全部自动通知'}
+          <div className="actions-row">
+            <button type="button" className="danger" disabled={currentSubmitting} onClick={() => void confirmOptOutAll()}>
+              {currentSubmitting ? '处理中…' : '确认关闭全部自动通知'}
             </button>
-            <button type="button" class="secondary" disabled={submitting.value} onClick={() => { confirmAction.value = null }}>
+            <button type="button" className="secondary" disabled={currentSubmitting} onClick={() => { confirmAction.value = null }}>
               取消
             </button>
           </div>
@@ -576,8 +580,8 @@ export function createFollowupController(main: HTMLElement) {
           <h2>{data.aiDisclosure.assistantName}</h2>
           <p>{data.aiDisclosure.summary}</p>
           <aside><strong>随访计划</strong><br />{data.planTitle}</aside>
-          <button type="button" disabled={submitting.value} onClick={() => void submitConsent()}>
-            {submitting.value ? '正在提交…' : '同意并开始随访'}
+          <button type="button" disabled={currentSubmitting} onClick={() => void submitConsent()}>
+            {currentSubmitting ? '正在提交…' : '同意并开始随访'}
           </button>
         </article>
       ) : (
@@ -585,7 +589,7 @@ export function createFollowupController(main: HTMLElement) {
           {data.goals.length > 0 && (
             <section>
               <h2>当前计划目标</h2>
-              <ul class="goals">
+              <ul className="goals">
                 {data.goals.map(goal => <li key={goal}>{goal}</li>)}
               </ul>
             </section>
@@ -606,8 +610,8 @@ export function createFollowupController(main: HTMLElement) {
                 <aside key={node.title}><strong>{node.title}</strong><br />{node.summary}</aside>
               ))}
               {editableItems.map(item => <QuestionField key={item.id} item={item} />)}
-              <button type="submit" disabled={submitting.value}>
-                {submitting.value ? '正在提交…' : supplemental ? '提交补充回复' : '提交随访回复'}
+              <button type="submit" disabled={currentSubmitting}>
+                {currentSubmitting ? '正在提交…' : supplemental ? '提交补充回复' : '提交随访回复'}
               </button>
             </form>
           })()}
@@ -616,7 +620,7 @@ export function createFollowupController(main: HTMLElement) {
             <section>
               <h2>本期随访回复已记录</h2>
               {data.replySummary.items.map(entry => (
-                <p class="row" key={entry.collectionItemId}>
+                <p className="row" key={entry.collectionItemId}>
                   <span>{entry.label}</span>
                   <strong>{entry.answerText}</strong>
                 </p>
@@ -635,12 +639,12 @@ export function createFollowupController(main: HTMLElement) {
             <input
               type="text"
               placeholder="例如：想咨询停药或约诊问题"
-              value={handoffNote.value}
-              onInput={event => { handoffNote.value = event.currentTarget.value }}
+              value={currentHandoffNote}
+              onChange={event => { handoffNote.value = event.currentTarget.value }}
             />
           </label>
-          <button type="button" class="secondary" disabled={submitting.value} onClick={() => void submitHandoff()}>
-            {submitting.value ? '处理中…' : '转人工'}
+          <button type="button" className="secondary" disabled={currentSubmitting} onClick={() => void submitHandoff()}>
+            {currentSubmitting ? '处理中…' : '转人工'}
           </button>
         </section>
       )}
@@ -649,7 +653,7 @@ export function createFollowupController(main: HTMLElement) {
         <section>
           <h2>历史随访记录</h2>
           {data.history.map(item => (
-            <div class="history-item" key={item.attemptId}>
+            <div className="history-item" key={item.attemptId}>
               <p><strong>{item.summary}</strong></p>
               {item.items?.map(qa => <small key={qa.label}>{qa.label}：{qa.answerText}</small>)}
             </div>
@@ -660,26 +664,29 @@ export function createFollowupController(main: HTMLElement) {
   }
 
   function FollowupApp() {
-    const data = followup.value
+    const data = useCell(followup)
+    const currentMenuOpen = useCell(menuOpen)
+    const currentBusy = useCell(busy)
+    const currentMessage = useCell(message)
     return <>
-      <header class="top-bar">
+      <header className="top-bar">
         <h1>院后随访</h1>
         {data && (data.canWithdrawPlan || data.canOptOutAll) && (
-          <div class="menu-wrap">
+          <div className="menu-wrap">
             <button
               type="button"
-              class="menu-btn"
-              aria-expanded={menuOpen.value}
+              className="menu-btn"
+              aria-expanded={currentMenuOpen}
               aria-haspopup="menu"
               onClick={() => { menuOpen.value = !menuOpen.value }}
             >退订设置</button>
-            {menuOpen.value && (
-              <div class="menu-panel" role="menu" aria-label="退订选项">
+            {currentMenuOpen && (
+              <div className="menu-panel" role="menu" aria-label="退订选项">
                 {data.canWithdrawPlan && (
                   <button
                     type="button"
                     role="menuitem"
-                    class="menu-item"
+                    className="menu-item"
                     onClick={() => { menuOpen.value = false; confirmAction.value = 'withdraw-plan' }}
                   >仅退出本专病随访</button>
                 )}
@@ -687,7 +694,7 @@ export function createFollowupController(main: HTMLElement) {
                   <button
                     type="button"
                     role="menuitem"
-                    class="menu-item"
+                    className="menu-item"
                     onClick={() => { menuOpen.value = false; confirmAction.value = 'opt-out-all' }}
                   >关闭本院全部自动随访通知</button>
                 )}
@@ -705,11 +712,11 @@ export function createFollowupController(main: HTMLElement) {
         }}>
           <h2>请核对本人信息</h2>
           <label>出生日期<input required type="date" autoComplete="off" /></label>
-          <button disabled={busy.value}>{busy.value ? '核对中…' : '核对并查看'}</button>
+          <button disabled={currentBusy}>{currentBusy ? '核对中…' : '核对并查看'}</button>
         </form>
-      ) : page && !message.value && <p>正在加载随访信息…</p>}
-      <p role="status">{message.value || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
-      {message.value && page && !data && (
+      ) : page && !currentMessage && <p>正在加载随访信息…</p>}
+      <p role="status">{currentMessage || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+      {currentMessage && page && !data && (
         <button type="button" onClick={() => { message.value = ''; void refresh() }}>重新加载</button>
       )}
     </>
@@ -730,7 +737,7 @@ export function createFollowupController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    renderTree(null, main)
     busy.value = false
     submitting.value = false
     message.value = ''
@@ -746,7 +753,7 @@ export function createFollowupController(main: HTMLElement) {
     }
     page = entryToken ? '' : restoredPage()
     if (!page) history.replaceState(null, '', location.pathname)
-    render(<FollowupApp />, main)
+    renderTree(<FollowupApp />, main)
     restore(onMismatch)
   }
 
@@ -754,7 +761,7 @@ export function createFollowupController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    unmountTree(main)
   }
 
   return { mount, restore, clear, unmount }

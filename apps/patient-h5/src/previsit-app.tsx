@@ -1,5 +1,3 @@
-import { render } from 'preact'
-import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
 import {
   patientDocumentsSchema,
@@ -9,6 +7,7 @@ import {
   type PatientDocuments,
 } from '@clinmesh/contracts/patient-channel'
 import { Previsit, previsitRequest, type ReplyDraft } from './previsit.tsx'
+import { createCell, renderTree, unmountTree, useCell } from './store.ts'
 import { Upload, type UploadDraft } from './upload.tsx'
 
 export function createPrevisitController(main: HTMLElement) {
@@ -20,11 +19,11 @@ export function createPrevisitController(main: HTMLElement) {
   let exchangeRequest: AbortController | undefined
   let request: AbortController | undefined
   let timer: number | undefined
-  const busy = signal(false)
-  const message = signal('')
-  const documents = signal<PatientDocuments>()
-  const intake = signal<IntakeView>()
-  const mode = signal<'intake' | 'documents'>('intake')
+  const busy = createCell(false)
+  const message = createCell('')
+  const documents = createCell<PatientDocuments | undefined>(undefined)
+  const intake = createCell<IntakeView | undefined>(undefined)
+  const mode = createCell<'intake' | 'documents'>('intake')
 
   const restoreKey = 'patient-previsit-page'
   const bindingSchema = z.strictObject({
@@ -58,7 +57,7 @@ export function createPrevisitController(main: HTMLElement) {
     documents.value = undefined
     intake.value = undefined
     if (!exchangeRequest) busy.value = false
-    render(null, main)
+    renderTree(null, main)
     main.hidden = true
   }
 
@@ -89,7 +88,7 @@ export function createPrevisitController(main: HTMLElement) {
     request = controller
     busy.value = true
     message.value = ''
-    const deadline = setTimeout(() => controller.abort(), 8000)
+    const deadline = setTimeout(() => controller.abort(), 35_000)
     try {
       const data = await previsitRequest(page, controller.signal, input)
       if (controller !== request) return
@@ -200,28 +199,33 @@ export function createPrevisitController(main: HTMLElement) {
   }
 
   function PrevisitApp() {
-    const uploading = mode.value === 'documents'
-    return <div class="intake">
-      {!(intake.value?.status === 'active' && intake.value.history) && <header>
+    const currentBusy = useCell(busy)
+    const currentMessage = useCell(message)
+    const currentDocuments = useCell(documents)
+    const currentIntake = useCell(intake)
+    const currentMode = useCell(mode)
+    const uploading = currentMode === 'documents'
+    return <div className="intake">
+      {!(currentIntake?.status === 'active' && currentIntake.history) && <header>
         {uploading ? <h1>诊前资料</h1> : <>
-          <span aria-hidden="true" class="spark">✦</span>
+          <span aria-hidden="true" className="spark">✦</span>
           <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · 门诊</small></div>
         </>}
-        {(page || (entryToken && !message.value)) && !(intake.value?.status === 'submitted' && intake.value.urgent) && <button type="button" disabled={!!intake.value && busy.value}
+        {(page || (entryToken && !currentMessage)) && !(currentIntake?.status === 'submitted' && currentIntake.urgent) && <button type="button" disabled={!!currentIntake && currentBusy}
           aria-label={uploading ? '返回诊前对话' : '进入诊前上传'} onClick={() => switchPrevisit(uploading ? 'intake' : 'documents')}>
           {uploading ? '返回诊前对话' : '照片与报告'}
         </button>}
       </header>}
-      {mode.value === 'documents'
-        ? (documents.value && <Upload key={`${page}:${documents.value.verified}`} camera={camera} page={page} data={documents.value} draft={draft} refresh={refresh} />)
-        : (intake.value && <Previsit view={intake.value} reply={reply} upload={capture => {
+      {currentMode === 'documents'
+        ? (currentDocuments && <Upload key={`${page}:${currentDocuments.verified}`} camera={camera} page={page} data={currentDocuments} draft={draft} refresh={refresh} />)
+        : (currentIntake && <Previsit view={currentIntake} reply={reply} upload={capture => {
           camera = capture
           switchPrevisit('documents')
-        }} busy={busy.value} send={loadIntake} />)}
-      <p role="status">{message.value || (busy.value || (page && !documents.value && !intake.value) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
-      {message.value && (page
-        ? <button disabled={busy.value} onClick={() => void (mode.value === 'documents' ? refresh() : loadIntake())}>重新加载</button>
-        : entryToken && <button disabled={busy.value} onClick={() => void exchange()}>重试兑换</button>)}
+        }} busy={currentBusy} send={loadIntake} />)}
+      <p role="status">{currentMessage || (currentBusy || (page && !currentDocuments && !currentIntake) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+      {currentMessage && (page
+        ? <button disabled={currentBusy} onClick={() => void (currentMode === 'documents' ? refresh() : loadIntake())}>重新加载</button>
+        : entryToken && <button disabled={currentBusy} onClick={() => void exchange()}>重试兑换</button>)}
     </div>
   }
 
@@ -239,13 +243,13 @@ export function createPrevisitController(main: HTMLElement) {
     if (document.hidden) return clear()
     if (page && history.state && restoredState()?.page !== page) return onMismatch()
     if (!page) {
-      render(<PrevisitApp />, main)
+      renderTree(<PrevisitApp />, main)
       if (entryToken && !busy.value && !message.value) void exchange()
       main.hidden = false
       return
     }
     clear()
-    render(<PrevisitApp />, main)
+    renderTree(<PrevisitApp />, main)
     if (mode.value === 'documents') void refresh()
     else void loadIntake()
   }
@@ -256,7 +260,7 @@ export function createPrevisitController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    renderTree(null, main)
     busy.value = false
     message.value = ''
     entryToken = location.hash.slice(1)
@@ -268,7 +272,7 @@ export function createPrevisitController(main: HTMLElement) {
     mode.value = restored?.mode === 'documents' ? 'documents' : 'intake'
     document.title = mode.value === 'documents' ? '诊前资料' : '诊前对话'
     if (!page) history.replaceState(null, '', location.pathname)
-    render(<PrevisitApp />, main)
+    renderTree(<PrevisitApp />, main)
     restore(onMismatch)
   }
 
@@ -278,7 +282,7 @@ export function createPrevisitController(main: HTMLElement) {
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
-    render(null, main)
+    unmountTree(main)
   }
 
   return { mount, restore, clear, unmount }

@@ -4,10 +4,21 @@ import { gzipSync } from 'node:zlib'
 import { z } from 'zod'
 
 export function patientModule(id: string) {
-  return !id.includes('..') && (
-    /^(?:preact|@preact\/signals(?:-core)?|zod\/v4\/(?:core|mini)|apps\/patient-h5\/src)\//.test(id)
-    || ['apps/patient-h5/index.html', 'packages/contracts/src/patient-channel.ts',
-      '\0vite/modulepreload-polyfill.js', '\0vite/preload-helper.js'].includes(id)
+  if (id.includes('..')) return false
+  if (id.startsWith('packages/openui/src/clinical/') || id.startsWith('chart.js/')) return false
+  return (
+    /^(?:react|react-dom|scheduler|lucide-react|clsx|tailwind-merge|class-variance-authority|@ui-sdk\/(?:core|react)|@openuidev\/(?:lang-core|react-lang)|zod\/v4\/(?:core|mini)|apps\/patient-h5\/src|packages\/ui\/src|packages\/openui\/src\/(?:patient|validator))\//.test(id)
+    || [
+      'apps/patient-h5/index.html',
+      'packages/contracts/src/patient-channel.ts',
+      'packages/contracts/src/openui.ts',
+      'packages/contracts/src/artifacts.ts',
+      '\0vite/modulepreload-polyfill.js',
+      '\0vite/preload-helper.js',
+      '\0commonjsHelpers.js',
+    ].includes(id)
+    || /^\0.*commonjs-exports/.test(id)
+    || /^\0.*commonjs-proxy/.test(id)
   )
 }
 
