@@ -16,7 +16,7 @@ describe('clinical-suggestions-service', () => {
       _convId: number,
       opId: string,
     ): Promise<unknown> => {
-      if (opId === 'doctor.catalog.get') {
+      if (opId === 'catalog.clinical.read') {
         return {
           diagnoses: [
             { id: 'dx-cap', code: 'J18.900', nameZh: '社区获得性肺炎', nameEn: 'Community-acquired pneumonia' },
@@ -42,8 +42,13 @@ describe('clinical-suggestions-service', () => {
             {
               id: 'med-amox',
               nameZh: '阿莫西林胶囊',
+              allowedDoseTexts: ['0.5 g'],
+              allowedFrequencyCodes: ['TID'],
+              allowedRouteCodes: ['PO'],
+              allowedCourseDays: [3, 5, 7],
+              allowedQuantities: [1, 2],
               defaultDoseText: '0.5 g',
-              defaultFrequencyCode: 'tid',
+              defaultFrequencyCode: 'TID',
               defaultRouteCode: 'PO',
               defaultCourseDays: 5,
               defaultQuantity: 2,
@@ -51,8 +56,13 @@ describe('clinical-suggestions-service', () => {
             {
               id: 'med-azith',
               nameZh: '阿奇霉素片',
+              allowedDoseTexts: ['0.5 g'],
+              allowedFrequencyCodes: ['QD'],
+              allowedRouteCodes: ['PO'],
+              allowedCourseDays: [3, 5],
+              allowedQuantities: [1, 2],
               defaultDoseText: '0.5 g',
-              defaultFrequencyCode: 'qd',
+              defaultFrequencyCode: 'QD',
               defaultRouteCode: 'PO',
               defaultCourseDays: 3,
               defaultQuantity: 1,
@@ -284,5 +294,300 @@ describe('clinical-suggestions-service', () => {
     const publicItems = toPublicClinicalSuggestions({ items: stored })
     expect(publicItems).toHaveLength(1)
     expect(publicItems[0]).toEqual(restored)
+  })
+
+  it('remaps NHSA reference IDs to hospital formulary, normalizes dosages/quantities, hydrates true reference meds/ICD-10, and drops unverified IDs', async () => {
+    const mockExecutor = async (
+      _convId: number,
+      opId: string,
+      rawArgs: unknown,
+    ): Promise<unknown> => {
+      const args = (rawArgs ?? {}) as Record<string, unknown>
+      if (opId === 'catalog.clinical.read') {
+        return {
+          diagnoses: [
+            { id: 'dx-ua', code: 'I20.000', nameZh: '不稳定型心绞痛' },
+          ],
+          laboratory: [],
+          medications: [
+            {
+              id: 'medication-nitroglycerin',
+              nameZh: '硝酸甘油片',
+              strength: '0.5 mg',
+              outpatientPackage: { unit: '瓶', packSize: 100, priceFen: 3000 },
+              safety: {
+                maximumDailyQuantity: 8,
+                pharmacologyClasses: ['nitrate'],
+                indicationPrefixes: ['I20', 'I21'],
+                doseLimits: { unit: 'mg', minimumSingleDose: 0.5, maximumSingleDose: 1, maximumDailyDose: 4 },
+              },
+              allowedDoseTexts: ['0.5 mg'],
+              allowedFrequencyCodes: ['PRN'],
+              allowedRouteCodes: ['SL', 'PO'],
+              allowedCourseDays: [1, 3, 7, 14, 30],
+              allowedQuantities: [1],
+              defaultDoseText: '0.5 mg',
+              defaultFrequencyCode: 'PRN',
+              defaultRouteCode: 'SL',
+              defaultCourseDays: 3,
+              defaultQuantity: 1,
+            },
+            {
+              id: 'medication-pci-aspirin',
+              nameZh: '阿司匹林肠溶片',
+              strength: '100 mg',
+              outpatientPackage: { unit: '盒', packSize: 30, priceFen: 1500 },
+              safety: {
+                maximumDailyQuantity: 3,
+                pharmacologyClasses: ['antiplatelet-aspirin'],
+                indicationPrefixes: ['I20', 'I21'],
+                doseLimits: { unit: 'mg', minimumSingleDose: 50, maximumSingleDose: 300, maximumDailyDose: 300 },
+              },
+              allowedDoseTexts: ['100 mg'],
+              allowedFrequencyCodes: ['QD'],
+              allowedRouteCodes: ['PO'],
+              allowedCourseDays: [1, 7, 14, 30],
+              allowedQuantities: [1],
+              defaultDoseText: '100 mg',
+              defaultFrequencyCode: 'QD',
+              defaultRouteCode: 'PO',
+              defaultCourseDays: 14,
+              defaultQuantity: 1,
+            },
+          ],
+        }
+      }
+      if (opId === 'doctor.case.get') {
+        return {
+          allergies: [],
+          diagnosis: {
+            confirmation: {
+              entries: [{ catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'confirmed' }],
+            },
+          },
+          medicationConclusion: {},
+        }
+      }
+      if (opId === 'reference.medications.search') {
+        const q = String(args.query ?? '')
+        if (q.includes('XC01DAX') || q.includes('硝酸甘油')) {
+          return {
+            items: [{
+              id: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XC01DAX072A001010100202',
+              code: 'XC01DAX072A001010100202',
+              genericName: '硝酸甘油片',
+              brandName: null,
+              dosageForm: '片剂',
+              strength: '0.5mg',
+              packageDescription: '100片/瓶',
+              manufacturer: '参考药厂',
+              approvalNumber: '国药准字H0001',
+              sourceLocator: 'nhsa.csv:1',
+              status: 'active',
+              system: 'urn:clinmesh:reference:nhsa-medication-product',
+              version: 'nhsa-drugs@2026-01-09.r4',
+              defaultRouteCode: 'SL',
+              allowedRouteCodes: ['SL', 'PO'],
+            }],
+          }
+        }
+        if (q.includes('依折麦布') || q.includes('XREF999')) {
+          return {
+            items: [{
+              id: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XREF999',
+              code: 'XREF999',
+              genericName: '依折麦布片',
+              brandName: null,
+              dosageForm: '片剂',
+              strength: '10mg',
+              packageDescription: '10片/盒',
+              manufacturer: '参考药厂',
+              approvalNumber: '国药准字H0002',
+              sourceLocator: 'nhsa.csv:2',
+              status: 'active',
+              system: 'urn:clinmesh:reference:nhsa-medication-product',
+              version: 'nhsa-drugs@2026-01-09.r4',
+              defaultRouteCode: 'PO',
+              allowedRouteCodes: ['PO'],
+            }],
+          }
+        }
+        return { items: [] }
+      }
+      if (opId === 'reference.diagnoses.search') {
+        const q = String(args.query ?? '')
+        if (q.includes('I21.4') || q.includes('心肌梗死')) {
+          return {
+            items: [{
+              id: 'icd10:cn-clinical-2.0:I21.401',
+              code: 'I21.401',
+              display: '急性非ST段抬高型心肌梗死',
+              system: 'urn:clinmesh:reference:icd10-cn-clinical-2.0',
+              version: '2.0',
+              sourceLocator: 'icd10.csv:42',
+              status: 'active',
+            }],
+          }
+        }
+        return { items: [] }
+      }
+      return { items: [] }
+    }
+
+    const result = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        // Exact broken inputs observed in screenshot -> remapped to hospital formulary & normalized!
+        {
+          id: 'rx-ntg',
+          domain: 'prescription',
+          catalogItemId: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XC01DAX072A001010100202',
+          title: '硝酸甘油片舌下含服（prn）',
+          doseText: '0.5mg',
+          frequencyCode: 'prn',
+          routeCode: 'SL',
+          courseDays: 3,
+          quantity: 15,
+        },
+        {
+          id: 'rx-asa',
+          domain: 'prescription',
+          catalogItemId: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XN02BAA056A001010100454',
+          title: '阿司匹林负荷量 300mg（待排除禁忌）',
+          doseText: '0.3g (负荷量)',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          courseDays: 1,
+          quantity: 1,
+        },
+        // Reference-only medication not stocked in hospital -> hydrated with full referenceProduct!
+        {
+          id: 'rx-ref-only',
+          domain: 'prescription',
+          catalogItemId: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XREF999',
+          title: '依折麦布片',
+          doseText: '10 mg',
+          frequencyCode: 'qd',
+          routeCode: 'SL', // invalid for oral tablet -> snapped to defaultRouteCode PO
+          courseDays: 45, // clamped to <= 30
+          quantity: 1,
+        },
+        // Completely fabricated medication -> dropped!
+        {
+          id: 'rx-fake',
+          domain: 'prescription',
+          catalogItemId: 'nhsa-medication-product:fake:ZZZZ999',
+          title: '神仙救心丹',
+          doseText: '1 粒',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          courseDays: 3,
+          quantity: 1,
+        },
+        // Reference ICD-10 diagnosis -> hydrated with full referenceConcept!
+        {
+          id: 'dx-nstemi',
+          domain: 'diagnosis',
+          code: 'I21.4',
+          display: '急性非 ST 段抬高型心肌梗死',
+          role: 'primary',
+          verificationStatus: 'confirmed',
+        },
+        // Fabricated diagnosis -> dropped!
+        {
+          id: 'dx-fake',
+          domain: 'diagnosis',
+          code: 'Z99.999',
+          display: '不存在的编造诊断',
+          role: 'secondary',
+          verificationStatus: 'provisional',
+        },
+      ],
+      defaultSource: 'agent',
+      defaultSourceLabel: 'AI 助手',
+      nowIso: NOW,
+      conversationId: 2,
+      caseId: 'case-acs',
+      executeHisOperation: mockExecutor,
+    })
+
+    expect(result.dropped.map(d => d.id)).toEqual(['rx-fake', 'dx-fake'])
+    expect(result.valid).toHaveLength(4)
+
+    const ntg = result.valid.find(item => item.id === 'rx-ntg')
+    expect(ntg?.domain).toBe('prescription')
+    if (ntg?.domain === 'prescription') {
+      expect(ntg.catalogItemId).toBe('medication-nitroglycerin')
+      expect(ntg.sourceTrack).toBe('hospital')
+      expect(ntg.title).toBe('硝酸甘油片')
+      expect(ntg.display).toBe('硝酸甘油片')
+      expect(ntg.doseText).toBe('0.5 mg')
+      expect(ntg.frequencyCode).toBe('PRN')
+      expect(ntg.routeCode).toBe('SL')
+      expect(ntg.quantity).toBe(1) // Whole-bottle count instead of 15!
+    }
+
+    const asa = result.valid.find(item => item.id === 'rx-asa')
+    expect(asa?.domain).toBe('prescription')
+    if (asa?.domain === 'prescription') {
+      expect(asa.catalogItemId).toBe('medication-pci-aspirin')
+      expect(asa.sourceTrack).toBe('hospital')
+      expect(asa.title).toBe('阿司匹林肠溶片')
+      expect(asa.doseText).toBe('300 mg')
+      expect(asa.frequencyCode).toBe('QD')
+      expect(asa.instructions).toContain('负荷量')
+      expect(asa.safetyWarning).toContain('待排除禁忌')
+    }
+
+    const refOnly = result.valid.find(item => item.id === 'rx-ref-only')
+    expect(refOnly?.domain).toBe('prescription')
+    if (refOnly?.domain === 'prescription') {
+      expect(refOnly.sourceTrack).toBe('reference')
+      expect(refOnly.referenceProduct?.id).toBe('nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XREF999')
+      expect(refOnly.routeCode).toBe('PO')
+      expect(refOnly.courseDays).toBe(30)
+    }
+
+    const nstemi = result.valid.find(item => item.id === 'dx-nstemi')
+    expect(nstemi?.domain).toBe('diagnosis')
+    if (nstemi?.domain === 'diagnosis') {
+      expect(nstemi.catalogItemId).toBe('icd10:cn-clinical-2.0:I21.401')
+      expect(nstemi.code).toBe('I21.401')
+      expect(nstemi.referenceConcept?.id).toBe('icd10:cn-clinical-2.0:I21.401')
+    }
+  })
+
+  it('drops premature prescriptions during passive ambient rounds when primary diagnosis is not yet confirmed', async () => {
+    const result = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        {
+          id: 'rx-premature',
+          domain: 'prescription',
+          catalogItemId: 'medication-pci-aspirin',
+          title: '阿司匹林肠溶片',
+        },
+      ],
+      defaultSource: 'ambient',
+      defaultSourceLabel: '随问诊 · 第1轮',
+      nowIso: NOW,
+      conversationId: 3,
+      caseId: 'case-early',
+      executeHisOperation: async (_convId, opId) => {
+        if (opId === 'catalog.clinical.read') {
+          return {
+            diagnoses: [],
+            laboratory: [],
+            medications: [{ id: 'medication-pci-aspirin', nameZh: '阿司匹林肠溶片', defaultDoseText: '100 mg', defaultFrequencyCode: 'QD', defaultRouteCode: 'PO', defaultCourseDays: 7, defaultQuantity: 1 }],
+          }
+        }
+        if (opId === 'doctor.case.get') {
+          return { diagnosis: { confirmation: { entries: [{ catalogItemId: 'dx-1', role: 'primary', verificationStatus: 'provisional' }] } } }
+        }
+        return {}
+      },
+    })
+
+    expect(result.valid).toHaveLength(0)
+    expect(result.dropped).toHaveLength(1)
+    expect(result.dropped[0]?.reason).toContain('主诊断尚未确诊')
   })
 })

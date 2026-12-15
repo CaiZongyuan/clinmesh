@@ -10,6 +10,24 @@ import {
   type ResolveClinicalSuggestionRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import type { ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
+import {
+  medicationRouteSchema,
+  medicationSafetyRuleSchema,
+  type MedicationRoute,
+} from '@clinmesh/contracts/medication-safety'
+import {
+  referenceConceptSnapshotSchema,
+  referenceMedicationCatalogItemSchema,
+  type ReferenceConceptSnapshot,
+  type ReferenceMedicationCatalogItem,
+} from '@clinmesh/contracts/reference-data'
+import {
+  deriveReferenceMedicationRoutes,
+  medicationQuantityAllowed,
+  medicationRegimenDoseAllowed,
+  medicationRouteAllowed,
+  recommendOutpatientPackageQuantity,
+} from '@clinmesh/core/medication-safety'
 import { z } from 'zod'
 import {
   AMBIENT_FIELD_LABELS_ZH,
@@ -150,12 +168,13 @@ export function applyClinicalSuggestionResolution(
   }
 }
 
-// Lightweight read projections used for enrichment & safety flags (fail-open to base validation if absent).
+// Lightweight read projections used for server-side catalog verification & safety rules.
 const catalogDiagnosisSchema = z.object({
   id: z.string().min(1),
   code: z.string().optional(),
   nameZh: z.string().optional(),
   nameEn: z.string().optional(),
+  referenceConcept: referenceConceptSnapshotSchema.optional(),
 }).passthrough()
 
 const catalogLabSchema = z.object({
@@ -175,21 +194,78 @@ const catalogLabSchema = z.object({
   }).passthrough().optional(),
 }).passthrough()
 
+const catalogOutpatientPackageProjectionSchema = z.object({
+  unit: z.string().min(1),
+  packSize: z.number().int().positive(),
+  priceFen: z.number().int().nonnegative().optional(),
+  doseUnitsPerPackage: z.number().int().positive().optional(),
+}).passthrough()
+
 const catalogMedicationSchema = z.object({
   id: z.string().min(1),
   nameZh: z.string().optional(),
   nameEn: z.string().optional(),
+  strength: z.string().optional(),
+  unit: z.string().optional(),
+  packageDescription: z.string().optional(),
+  safety: medicationSafetyRuleSchema.optional().catch(undefined),
+  outpatientPackage: catalogOutpatientPackageProjectionSchema.optional().catch(undefined),
+  allowedDoseTexts: z.array(z.string()).optional(),
+  allowedFrequencyCodes: z.array(z.string()).optional(),
+  allowedRouteCodes: z.array(medicationRouteSchema).optional().catch(undefined),
+  allowedCourseDays: z.array(z.number().int().positive()).optional(),
+  allowedQuantities: z.array(z.number().int().positive()).optional(),
   defaultDoseText: z.string().optional(),
   defaultFrequencyCode: z.string().optional(),
-  defaultRouteCode: z.string().optional(),
+  defaultRouteCode: medicationRouteSchema.optional().catch(undefined),
   defaultCourseDays: z.number().int().positive().optional(),
   defaultQuantity: z.number().int().positive().optional(),
 }).passthrough()
 
-const clinicalCatalogProjectionSchema = z.object({
-  diagnoses: z.array(catalogDiagnosisSchema).optional(),
-  laboratory: z.array(catalogLabSchema).optional(),
-  medications: z.array(catalogMedicationSchema).optional(),
+type CatalogMedicationEntry = z.infer<typeof catalogMedicationSchema>
+
+function parseCatalogItems<T>(raw: unknown, schema: z.ZodType<T>): T[] {
+  if (!Array.isArray(raw)) return []
+  const out: T[] = []
+  for (const item of raw) {
+    const parsed = schema.safeParse(item)
+    if (parsed.success) out.push(parsed.data)
+  }
+  return out
+}
+
+interface ClinicalCatalogProjection {
+  readonly diagnoses: Array<z.infer<typeof catalogDiagnosisSchema>>
+  readonly laboratory: Array<z.infer<typeof catalogLabSchema>>
+  readonly medications: CatalogMedicationEntry[]
+}
+
+function parseClinicalCatalogProjection(raw: unknown): ClinicalCatalogProjection | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  return {
+    diagnoses: parseCatalogItems(rec.diagnoses, catalogDiagnosisSchema),
+    laboratory: parseCatalogItems(rec.laboratory, catalogLabSchema),
+    medications: parseCatalogItems(rec.medications, catalogMedicationSchema),
+  }
+}
+
+const referenceDiagnosisSearchItemSchema = z.object({
+  id: z.string().min(1),
+  code: z.string().min(1),
+  display: z.string().min(1),
+  system: z.string().url(),
+  version: z.string().min(1),
+  sourceLocator: z.string().min(1),
+  status: z.enum(['active', 'inactive']).optional(),
+}).passthrough()
+
+const referenceDiagnosisSearchProjectionSchema = z.object({
+  items: z.array(referenceDiagnosisSearchItemSchema).optional(),
+}).passthrough()
+
+const referenceMedicationSearchProjectionSchema = z.object({
+  items: z.array(referenceMedicationCatalogItemSchema).optional(),
 }).passthrough()
 
 const investigationServiceEntrySchema = z.object({
@@ -197,6 +273,7 @@ const investigationServiceEntrySchema = z.object({
   name: z.string().optional(),
   nameZh: z.string().optional(),
   version: z.number().int().positive().optional(),
+  allowedIndicationCodes: z.array(z.string()).optional(),
   outpatientBilling: catalogLabSchema.shape.outpatientBilling,
 }).passthrough()
 
@@ -217,6 +294,14 @@ const caseSafetyProjectionSchema = z.object({
         catalogItemId: z.string().optional(),
         role: z.string().optional(),
         verificationStatus: z.string().optional(),
+      }).passthrough()).optional(),
+    }).passthrough().optional(),
+  }).passthrough().optional(),
+  medicationConclusion: z.object({
+    draft: z.object({
+      items: z.array(z.object({
+        catalogItemId: z.string().optional(),
+        referenceProduct: z.unknown().optional(),
       }).passthrough()).optional(),
     }).passthrough().optional(),
   }).passthrough().optional(),
@@ -277,6 +362,160 @@ function detectMedicationAllergyBlocker(
   return undefined
 }
 
+const PARENTHETICAL_NOTE_PATTERN = /[（(]([^（）()]+)[）)]/g
+const DOSE_HEAD_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*(mg|g|mL|IU|ug|μg|片|粒|支|袋|滴|喷|揿|瓶)\b/i
+
+function extractParentheticalNotes(text: string): { stripped: string; notes: string[] } {
+  const notes: string[] = []
+  const stripped = text.replace(PARENTHETICAL_NOTE_PATTERN, (_m, inner: string) => {
+    const cleaned = inner.trim()
+    if (cleaned.length > 0) notes.push(cleaned)
+    return ''
+  }).replace(/\s+/g, ' ').trim()
+  return { stripped, notes }
+}
+
+/** Extracts clean Chinese/English drug core name from noisy LLM titles like "阿司匹林负荷量 300mg（待排除禁忌）". */
+function extractMedicationCoreName(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const { stripped } = extractParentheticalNotes(raw)
+  const core = stripped
+    .replace(/\b\d+(?:\.\d+)?\s*(?:mg|g|ml|iu|ug|μg)\b/gi, '')
+    .replace(/负荷量|维持量|舌下含服|口服|静滴|静推|皮下注射|肌注|按需|紧急|临时|\b(?:prn|qd|bid|tid|qid|qn|once|po|sl|iv|ivgtt|im|ih)\b/gi, '')
+    .replace(/[，,、：:；;·\-/]+/g, ' ')
+    .replace(/\s+/g, '')
+    .trim()
+  return core.length >= 2 ? core : undefined
+}
+
+function normalizeDoseCandidates(rawDose: string): { candidates: string[]; extraNote?: string } {
+  const { stripped, notes } = extractParentheticalNotes(rawDose)
+  const candidates: string[] = []
+  const pushUnique = (value: string) => {
+    const trimmed = value.trim()
+    if (trimmed.length > 0 && !candidates.includes(trimmed)) candidates.push(trimmed)
+  }
+
+  pushUnique(stripped)
+  const head = DOSE_HEAD_PATTERN.exec(stripped)
+  if (head !== null) {
+    const num = Number(head[1])
+    const unitRaw = head[2]!
+    const unitLower = unitRaw.toLowerCase()
+    const canonicalUnit = unitLower === 'ml'
+      ? 'mL'
+      : unitLower === 'iu'
+        ? 'IU'
+        : unitLower
+    pushUnique(`${head[1]} ${canonicalUnit}`)
+    pushUnique(`${head[1]}${canonicalUnit}`)
+    if (Number.isFinite(num) && num > 0) {
+      if (unitLower === 'g') {
+        const mg = Math.round(num * 1000 * 1000) / 1000
+        pushUnique(`${mg} mg`)
+        pushUnique(`${mg}mg`)
+      } else if (unitLower === 'mg' && num >= 100) {
+        const g = Math.round((num / 1000) * 1000) / 1000
+        pushUnique(`${g} g`)
+        pushUnique(`${g}g`)
+      }
+    }
+    const remainder = stripped.slice(head[0].length).trim()
+    if (remainder.length > 0) notes.unshift(remainder)
+  }
+
+  const extraNote = notes.length > 0 ? notes.join('；') : undefined
+  return { candidates, ...(extraNote !== undefined ? { extraNote } : {}) }
+}
+
+function mergeInstructions(base: string | undefined, extra: string | undefined): string | undefined {
+  const a = base?.trim() ?? ''
+  const b = extra?.trim() ?? ''
+  if (a.length === 0 && b.length === 0) return undefined
+  if (a.length === 0) return b.slice(0, 500)
+  if (b.length === 0 || a.includes(b)) return a.slice(0, 500)
+  return `${a}；${b}`.slice(0, 500)
+}
+
+function matchHospitalMedication(
+  meds: readonly CatalogMedicationEntry[],
+  rawCatalogId: string | undefined,
+  rawDisplay: string | undefined,
+  refGenericName?: string | undefined,
+): CatalogMedicationEntry | undefined {
+  if (meds.length === 0) return undefined
+  if (rawCatalogId !== undefined) {
+    const byId = meds.find(entry => entry.id === rawCatalogId)
+    if (byId !== undefined) return byId
+  }
+  const exactNames = [refGenericName, rawDisplay]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map(v => v.trim())
+  for (const name of exactNames) {
+    const exact = meds.find(entry => entry.nameZh === name || entry.nameEn === name)
+    if (exact !== undefined) return exact
+  }
+  const coreNames = [
+    extractMedicationCoreName(refGenericName),
+    extractMedicationCoreName(rawDisplay),
+  ].filter((v): v is string => v !== undefined)
+  for (const core of coreNames) {
+    const exactCore = meds.find(entry => entry.nameZh === core)
+    if (exactCore !== undefined) return exactCore
+    const strippedMatches = meds.filter((entry) => {
+      const nameZh = entry.nameZh?.trim()
+      if (!nameZh) return false
+      return nameZh.includes(core) || core.includes(nameZh)
+    })
+    if (strippedMatches.length === 1) return strippedMatches[0]
+    // Prefer exact stem without dosage-form suffix (e.g. "阿司匹林" -> "阿司匹林肠溶片")
+    const coreStem = core.replace(/(?:肠溶|缓释|控释|分散|咀嚼)?(?:片|胶囊|颗粒|口服液|注射液|混悬液|气雾剂|喷雾剂)$/, '')
+    if (coreStem.length >= 2) {
+      const stemMatches = meds.filter(entry => entry.nameZh !== undefined && entry.nameZh.includes(coreStem))
+      if (stemMatches.length === 1) return stemMatches[0]
+    }
+  }
+  return undefined
+}
+
+function normalizeReferenceProduct(raw: unknown): ReferenceMedicationCatalogItem | undefined {
+  const full = referenceMedicationCatalogItemSchema.safeParse(raw)
+  if (full.success) return full.data
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.dosageForm !== 'string' || typeof rec.genericName !== 'string') return undefined
+  const derived = deriveReferenceMedicationRoutes({
+    dosageForm: rec.dosageForm,
+    genericName: rec.genericName,
+  })
+  const hydrated = referenceMedicationCatalogItemSchema.safeParse({
+    ...rec,
+    defaultRouteCode: rec.defaultRouteCode ?? derived.defaultRouteCode,
+    allowedRouteCodes: rec.allowedRouteCodes ?? derived.allowedRouteCodes,
+  })
+  return hydrated.success ? hydrated.data : undefined
+}
+
+function pickNearestNumber(target: number, allowed: readonly number[]): number {
+  let best = allowed[0]!
+  let bestDist = Math.abs(target - best)
+  for (const candidate of allowed) {
+    const dist = Math.abs(target - candidate)
+    if (dist < bestDist) {
+      best = candidate
+      bestDist = dist
+    }
+  }
+  return best
+}
+
+function extractTailCode(idOrCode: string | undefined): string | undefined {
+  if (idOrCode === undefined) return undefined
+  const parts = idOrCode.split(':')
+  const tail = parts.at(-1)?.trim()
+  return tail !== undefined && tail.length > 0 ? tail : undefined
+}
+
 export interface NormalizeClinicalSuggestionsInput {
   readonly rawSuggestions: readonly unknown[]
   readonly defaultSource: ClinicalSuggestionSource
@@ -330,13 +569,14 @@ export async function normalizeAndEnrichClinicalSuggestions(
       .map(item => String(item.subKind).trim()),
   )
 
-  // Lazy best-effort fetch of read-only catalogs and case snapshot only when needed for enrichment.
-  let catalogData: z.infer<typeof clinicalCatalogProjectionSchema> | undefined
+  // Fetch read-only hospital catalogs & case snapshot to verify every suggestion against real orderable rules.
+  let catalogData: ClinicalCatalogProjection | undefined
   let caseData: z.infer<typeof caseSafetyProjectionSchema> | undefined
   const serviceMapBySubKind = new Map<
     ClinicalSuggestionInvestigationSubKind,
     Array<z.infer<typeof investigationServiceEntrySchema>>
   >()
+  let caseLabCatalog: Array<z.infer<typeof catalogLabSchema>> = []
 
   if (input.executeHisOperation !== undefined && input.conversationId !== undefined) {
     const convId = input.conversationId
@@ -349,10 +589,9 @@ export async function normalizeAndEnrichClinicalSuggestions(
       || subKindsPresent.has('laboratory')
     ) {
       tasks.push(
-        exec(convId, 'doctor.catalog.get', {}, { internalSubCall: true })
+        exec(convId, 'catalog.clinical.read', {}, { internalSubCall: true })
           .then((res) => {
-            const parsed = clinicalCatalogProjectionSchema.safeParse(res)
-            if (parsed.success) catalogData = parsed.data
+            catalogData = parseClinicalCatalogProjection(res)
           })
           .catch(() => undefined),
       )
@@ -366,6 +605,22 @@ export async function normalizeAndEnrichClinicalSuggestions(
             .then((res) => {
               const parsed = caseSafetyProjectionSchema.safeParse(res)
               if (parsed.success) caseData = parsed.data
+            })
+            .catch(() => undefined),
+        )
+      }
+      if (subKindsPresent.has('laboratory')) {
+        tasks.push(
+          exec(convId, 'doctor.case.laboratory-catalog.search', {
+            caseId: targetCaseId,
+            page: 1,
+            pageSize: 30,
+          }, { internalSubCall: true })
+            .then((res) => {
+              const parsed = z.object({ items: z.array(catalogLabSchema).optional() }).passthrough().safeParse(res)
+              if (parsed.success && parsed.data.items !== undefined) {
+                caseLabCatalog = parsed.data.items
+              }
             })
             .catch(() => undefined),
         )
@@ -398,6 +653,109 @@ export async function normalizeAndEnrichClinicalSuggestions(
   const hasConfirmedPrimaryDiagnosis = (caseData?.diagnosis?.confirmation?.entries ?? []).some(
     entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
   )
+  const existingDraftUsesReferenceTrack = (caseData?.medicationConclusion?.draft?.items ?? []).some(
+    item => item.referenceProduct !== undefined,
+  )
+  const hasServerCatalogContext = input.executeHisOperation !== undefined
+    && input.conversationId !== undefined
+    && catalogData !== undefined
+
+  const lookupReferenceDiagnosis = async (
+    rawCatalogId: string | undefined,
+    rawCode: string | undefined,
+    rawDisplay: string | undefined,
+  ): Promise<ReferenceConceptSnapshot | undefined> => {
+    if (input.executeHisOperation === undefined || input.conversationId === undefined) return undefined
+    const queries = [
+      rawCode,
+      extractTailCode(rawCatalogId),
+      rawDisplay !== undefined ? extractParentheticalNotes(rawDisplay).stripped : undefined,
+    ].filter((q, idx, arr): q is string => q !== undefined && q.length >= 2 && arr.indexOf(q) === idx)
+
+    for (const query of queries) {
+      try {
+        const res = await input.executeHisOperation(
+          input.conversationId,
+          'reference.diagnoses.search',
+          { query, page: 1, pageSize: 10 },
+          { internalSubCall: true },
+        )
+        const parsed = referenceDiagnosisSearchProjectionSchema.safeParse(res)
+        const items = (parsed.success ? parsed.data.items ?? [] : []).filter(item => item.status !== 'inactive')
+        if (items.length === 0) continue
+        const byId = rawCatalogId !== undefined ? items.find(item => item.id === rawCatalogId) : undefined
+        const codeUpper = (rawCode ?? extractTailCode(rawCatalogId))?.toUpperCase()
+        const isIcdPattern = codeUpper !== undefined && /^[A-Z]\d{2}(?:\.[A-Z0-9]+)?$/.test(codeUpper)
+        const byCode = codeUpper !== undefined
+          ? items.find(item => item.code.toUpperCase() === codeUpper)
+          : undefined
+        const cleanDisplay = rawDisplay !== undefined ? extractParentheticalNotes(rawDisplay).stripped : undefined
+        const compactClean = cleanDisplay?.replace(/\s+/g, '').toLowerCase()
+        const byDisplay = cleanDisplay !== undefined
+          ? items.find(item =>
+              item.display === cleanDisplay
+              || item.display === rawDisplay
+              || (compactClean !== undefined && item.display.replace(/\s+/g, '').toLowerCase() === compactClean),
+            )
+          : undefined
+        const byCodePrefix = isIcdPattern && codeUpper !== undefined
+          ? items.find(item => item.code.toUpperCase().startsWith(codeUpper))
+          : undefined
+        const matched = byId ?? byCode ?? byDisplay ?? byCodePrefix
+        if (matched !== undefined) {
+          return {
+            id: matched.id,
+            code: matched.code,
+            display: matched.display,
+            system: matched.system,
+            version: matched.version,
+            sourceLocator: matched.sourceLocator,
+          }
+        }
+      } catch {
+        // Try next query candidate
+      }
+    }
+    return undefined
+  }
+
+  const lookupReferenceMedication = async (
+    rawCatalogId: string | undefined,
+    rawDisplay: string | undefined,
+  ): Promise<ReferenceMedicationCatalogItem | undefined> => {
+    if (input.executeHisOperation === undefined || input.conversationId === undefined) return undefined
+    const queries = [
+      extractTailCode(rawCatalogId),
+      extractMedicationCoreName(rawDisplay),
+      rawDisplay !== undefined ? extractParentheticalNotes(rawDisplay).stripped : undefined,
+    ].filter((q, idx, arr): q is string => q !== undefined && q.length >= 2 && arr.indexOf(q) === idx)
+
+    for (const query of queries) {
+      try {
+        const res = await input.executeHisOperation(
+          input.conversationId,
+          'reference.medications.search',
+          { query, page: 1, pageSize: 10 },
+          { internalSubCall: true },
+        )
+        const parsed = referenceMedicationSearchProjectionSchema.safeParse(res)
+        const items = (parsed.success ? parsed.data.items ?? [] : []).filter(item => item.status === 'active')
+        if (items.length === 0) continue
+        const byId = rawCatalogId !== undefined ? items.find(item => item.id === rawCatalogId) : undefined
+        const tailCode = extractTailCode(rawCatalogId)
+        const byCode = tailCode !== undefined ? items.find(item => item.code === tailCode) : undefined
+        const coreName = extractMedicationCoreName(rawDisplay)
+        const byName = coreName !== undefined
+          ? items.find(item => item.genericName === rawDisplay || item.genericName === coreName || item.genericName.includes(coreName))
+          : undefined
+        const matched = byId ?? byCode ?? byName
+        if (matched !== undefined) return matched
+      } catch {
+        // Try next query candidate
+      }
+    }
+    return undefined
+  }
 
   for (const [index, rawItem] of input.rawSuggestions.entries()) {
     if (valid.length >= 12) break
@@ -475,14 +833,43 @@ export async function normalizeAndEnrichClinicalSuggestions(
       const rawCatalogId = cleanString(rec.catalogItemId, 256)
       const rawCode = cleanString(rec.code, 64)
       const rawDisplay = cleanString(rec.display ?? rec.title, 240)
+      const cleanRawDisplay = rawDisplay !== undefined ? extractParentheticalNotes(rawDisplay).stripped : undefined
+      const codeCandidate = (rawCode ?? extractTailCode(rawCatalogId))?.toUpperCase()
       const matchedCatalog = (catalogData?.diagnoses ?? []).find(entry =>
         (rawCatalogId !== undefined && entry.id === rawCatalogId)
-        || (rawCode !== undefined && entry.code !== undefined && entry.code.toUpperCase() === rawCode.toUpperCase())
+        || (codeCandidate !== undefined && entry.code !== undefined && entry.code.toUpperCase() === codeCandidate)
+        || (cleanRawDisplay !== undefined && (entry.nameZh === cleanRawDisplay || entry.nameEn === cleanRawDisplay))
         || (rawDisplay !== undefined && (entry.nameZh === rawDisplay || entry.nameEn === rawDisplay)),
       )
-      const catalogItemId = matchedCatalog?.id ?? rawCatalogId
-      const display = rawDisplay ?? matchedCatalog?.nameZh ?? matchedCatalog?.nameEn ?? catalogItemId
-      const code = rawCode ?? matchedCatalog?.code
+
+      let catalogItemId = matchedCatalog?.id ?? rawCatalogId
+      let display = matchedCatalog?.nameZh ?? matchedCatalog?.nameEn ?? cleanRawDisplay ?? rawDisplay ?? catalogItemId
+      let code = matchedCatalog?.code ?? rawCode
+      let referenceConcept: ReferenceConceptSnapshot | undefined = matchedCatalog?.referenceConcept
+      if (referenceConcept === undefined && rec.referenceConcept !== undefined) {
+        const parsedRef = referenceConceptSnapshotSchema.safeParse(rec.referenceConcept)
+        if (parsedRef.success) referenceConcept = parsedRef.data
+      }
+
+      // If not found in hospital diagnosis catalog, verify & hydrate from national ICD-10 reference catalog.
+      if (matchedCatalog === undefined && hasServerCatalogContext) {
+        const refMatch = await lookupReferenceDiagnosis(rawCatalogId, rawCode, rawDisplay)
+        if (refMatch !== undefined) {
+          catalogItemId = refMatch.id
+          code = refMatch.code
+          display = refMatch.display
+          referenceConcept = refMatch
+        } else {
+          dropped.push({
+            index,
+            id,
+            domain,
+            reason: `未在医院或国家 ICD-10 诊断目录中找到有效诊断「${rawDisplay ?? rawCode ?? rawCatalogId ?? ''}」，请先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 获取真实 catalogItemId。`,
+          })
+          continue
+        }
+      }
+
       if (catalogItemId === undefined || display === undefined) {
         dropped.push({ index, id, domain, reason: '诊断建议缺少有效的 catalogItemId 或 display' })
         continue
@@ -510,7 +897,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
         role,
         verificationStatus,
         ...(note !== undefined ? { note } : {}),
-        ...(rec.referenceConcept !== undefined ? { referenceConcept: rec.referenceConcept } : {}),
+        ...(referenceConcept !== undefined ? { referenceConcept } : {}),
         ...(safetyWarning !== undefined ? { safetyWarning } : {}),
         ...(safetyBlocker !== undefined ? { safetyBlocker } : {}),
       }
@@ -536,14 +923,17 @@ export async function normalizeAndEnrichClinicalSuggestions(
       let unavailableReason: string | undefined
 
       if (subKind === 'laboratory') {
-        const labList = catalogData?.laboratory ?? []
+        const labList = [
+          ...(catalogData?.laboratory ?? []),
+          ...caseLabCatalog.filter(extra => !(catalogData?.laboratory ?? []).some(base => base.id === extra.id)),
+        ]
         const matched = labList.find(entry =>
           (rawCatalogId !== undefined && entry.id === rawCatalogId)
           || (rawDisplay !== undefined && (entry.nameZh === rawDisplay || entry.nameEn === rawDisplay)),
         )
         if (matched !== undefined) {
           catalogItemId = matched.id
-          display = display ?? matched.nameZh ?? matched.nameEn ?? matched.id
+          display = matched.nameZh ?? matched.nameEn ?? display ?? matched.id
           reviewedService = buildReviewedService(matched)
           priceText = priceText ?? formatFenYuan(matched.outpatientBilling?.priceFen)
           const allowed = matched.allowedIndicationCodes ?? []
@@ -570,7 +960,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
         )
         if (matched !== undefined) {
           catalogItemId = matched.id
-          display = display ?? matched.name ?? matched.nameZh ?? matched.id
+          display = matched.name ?? matched.nameZh ?? display ?? matched.id
           reviewedService = buildReviewedService(matched)
           priceText = priceText ?? formatFenYuan(matched.outpatientBilling?.priceFen)
         } else if (services.length > 0) {
@@ -619,40 +1009,206 @@ export async function normalizeAndEnrichClinicalSuggestions(
         ...(safetyBlocker !== undefined ? { safetyBlocker } : {}),
       }
     } else if (domain === 'prescription') {
+      // Do not spam premature outpatient prescriptions during passive ambient rounds before primary diagnosis is confirmed.
+      if (source === 'ambient' && caseData !== undefined && !hasConfirmedPrimaryDiagnosis) {
+        dropped.push({
+          index,
+          id,
+          domain,
+          reason: '主诊断尚未确诊，伴随自动记录阶段暂不推送处方建议；请先推送初步诊断或待检查回报确证主诊断后再建议处方。',
+        })
+        continue
+      }
+
       const rawCatalogId = cleanString(rec.catalogItemId, 256)
       const rawDisplay = cleanString(rec.display ?? rec.title, 240)
-      const matched = (catalogData?.medications ?? []).find(entry =>
-        (rawCatalogId !== undefined && entry.id === rawCatalogId)
-        || (rawDisplay !== undefined && (entry.nameZh === rawDisplay || entry.nameEn === rawDisplay)),
-      )
-      const catalogItemId = matched?.id ?? rawCatalogId
-      const display = rawDisplay ?? matched?.nameZh ?? matched?.nameEn ?? catalogItemId
+      const rawTitle = cleanString(rec.title, 160)
+      const hospitalMeds = catalogData?.medications ?? []
+
+      let matchedHospital = !existingDraftUsesReferenceTrack
+        ? matchHospitalMedication(hospitalMeds, rawCatalogId, rawDisplay)
+        : (rawCatalogId !== undefined ? hospitalMeds.find(m => m.id === rawCatalogId) : undefined)
+      let matchedReference = normalizeReferenceProduct(rec.referenceProduct)
+
+      if (matchedHospital === undefined && matchedReference === undefined && hasServerCatalogContext) {
+        matchedReference = await lookupReferenceMedication(rawCatalogId, rawDisplay)
+        // Even if the model passed an NHSA reference code, prefer our hospital pharmacy item if stocked!
+        if (matchedReference !== undefined && !existingDraftUsesReferenceTrack) {
+          const stockedHospital = matchHospitalMedication(
+            hospitalMeds,
+            undefined,
+            rawDisplay,
+            matchedReference.genericName,
+          )
+          if (stockedHospital !== undefined) {
+            matchedHospital = stockedHospital
+            matchedReference = undefined
+          }
+        }
+      }
+
+      if (matchedHospital === undefined && matchedReference === undefined && hasServerCatalogContext) {
+        dropped.push({
+          index,
+          id,
+          domain,
+          reason: `未在医院药房或国家参考目录中找到可开立药品「${rawDisplay ?? rawCatalogId ?? ''}」，请先调用 macro_search_clinical_catalog({ kind: "medication", queries }) 获取真实目录 ID。`,
+        })
+        continue
+      }
+
+      const isReferenceTrack = matchedHospital === undefined && matchedReference !== undefined
+      const catalogItemId = matchedHospital?.id ?? matchedReference?.id ?? rawCatalogId
+      const display = matchedHospital?.nameZh
+        ?? matchedHospital?.nameEn
+        ?? matchedReference?.genericName
+        ?? (rawDisplay !== undefined ? extractParentheticalNotes(rawDisplay).stripped : undefined)
+        ?? catalogItemId
       if (catalogItemId === undefined || display === undefined) {
         dropped.push({ index, id, domain, reason: '处方建议缺少有效的 catalogItemId 或药品名称' })
         continue
       }
-      const sourceTrack = rec.sourceTrack === 'reference' || (matched === undefined && rec.referenceProduct !== undefined)
-        ? 'reference'
-        : 'hospital'
-      const doseText = cleanString(rec.doseText, 256) ?? matched?.defaultDoseText ?? '1 剂'
-      const frequencyCode = cleanString(rec.frequencyCode, 128) ?? matched?.defaultFrequencyCode ?? 'qd'
-      const routeCode = cleanString(rec.routeCode, 64) ?? matched?.defaultRouteCode ?? 'PO'
-      const courseDays = typeof rec.courseDays === 'number' && Number.isInteger(rec.courseDays) && rec.courseDays >= 1
-        ? Math.min(365, rec.courseDays)
-        : (matched?.defaultCourseDays ?? 3)
-      const quantity = typeof rec.quantity === 'number' && Number.isInteger(rec.quantity) && rec.quantity >= 1
-        ? Math.min(10_000, rec.quantity)
-        : (matched?.defaultQuantity ?? 1)
-      const instructions = cleanString(rec.instructions, 500)
+
+      const rawTitleNotes = rawTitle !== undefined ? extractParentheticalNotes(rawTitle).notes : []
+      const rawDoseInput = cleanString(rec.doseText, 256)
+      const normalizedDoseInfo = rawDoseInput !== undefined ? normalizeDoseCandidates(rawDoseInput) : { candidates: [] }
+      let instructions = mergeInstructions(
+        cleanString(rec.instructions, 500),
+        normalizedDoseInfo.extraNote,
+      )
+      if (rawTitleNotes.length > 0 && safetyWarning === undefined) {
+        const caveat = rawTitleNotes.find(n => /禁忌|慎用|过敏|核实|低血压|肾/.test(n))
+        if (caveat !== undefined) {
+          safetyWarning = caveat
+        }
+      }
+
+      const sourceTrack: 'hospital' | 'reference' = isReferenceTrack ? 'reference' : 'hospital'
+
+      // 1. Normalize frequencyCode
+      const rawFreq = cleanString(rec.frequencyCode, 128)
+      let frequencyCode: string
+      if (matchedHospital?.allowedFrequencyCodes && matchedHospital.allowedFrequencyCodes.length > 0) {
+        const matchedFreq = rawFreq !== undefined
+          ? matchedHospital.allowedFrequencyCodes.find(f => f.toUpperCase() === rawFreq.toUpperCase())
+          : undefined
+        frequencyCode = matchedFreq ?? matchedHospital.defaultFrequencyCode ?? matchedHospital.allowedFrequencyCodes[0]!
+      } else {
+        frequencyCode = (rawFreq ?? matchedHospital?.defaultFrequencyCode ?? 'QD').toUpperCase()
+      }
+
+      // 2. Normalize doseText against real hospital safety / allowedDoseTexts rules
+      let doseText = normalizedDoseInfo.candidates[0] ?? matchedHospital?.defaultDoseText ?? '1 剂'
+      if (matchedHospital !== undefined) {
+        const allowedDoseTexts = matchedHospital.allowedDoseTexts ?? []
+        const allowedFrequencyCodes = matchedHospital.allowedFrequencyCodes ?? [frequencyCode]
+        const exactAllowed = normalizedDoseInfo.candidates.find(c =>
+          allowedDoseTexts.some(a => a.replace(/\s+/g, '').toLowerCase() === c.replace(/\s+/g, '').toLowerCase()),
+        )
+        const preferredUnit = matchedHospital.safety?.doseLimits.unit
+        const orderedCandidates = preferredUnit !== undefined
+          ? [
+              ...normalizedDoseInfo.candidates.filter(c => new RegExp(`\\s${preferredUnit}$`).test(c)),
+              ...normalizedDoseInfo.candidates.filter(c => !new RegExp(`\\s${preferredUnit}$`).test(c)),
+            ]
+          : normalizedDoseInfo.candidates
+        const ruleMatched = exactAllowed !== undefined
+          ? allowedDoseTexts.find(a => a.replace(/\s+/g, '').toLowerCase() === exactAllowed.replace(/\s+/g, '').toLowerCase())
+          : orderedCandidates.find(c =>
+              medicationRegimenDoseAllowed(
+                {
+                  safety: matchedHospital.safety,
+                  allowedDoseTexts,
+                  allowedFrequencyCodes,
+                },
+                c,
+                frequencyCode,
+              ),
+            )
+        if (ruleMatched !== undefined) {
+          doseText = ruleMatched
+        } else if (allowedDoseTexts.length > 0 || matchedHospital.safety !== undefined) {
+          doseText = matchedHospital.defaultDoseText ?? allowedDoseTexts[0] ?? doseText
+        }
+      }
+      doseText = doseText.slice(0, 120)
+
+      // 3. Normalize routeCode against hospital / reference allowedRouteCodes
+      const rawRoute = cleanString(rec.routeCode, 64)?.toUpperCase()
+      const parsedRawRoute = rawRoute !== undefined ? medicationRouteSchema.safeParse(rawRoute) : undefined
+      let routeCode: MedicationRoute
+      if (matchedHospital !== undefined) {
+        const allowedRoutes = matchedHospital.allowedRouteCodes ?? (matchedHospital.defaultRouteCode ? [matchedHospital.defaultRouteCode] : ['PO'])
+        routeCode = parsedRawRoute?.success && medicationRouteAllowed(allowedRoutes, parsedRawRoute.data)
+          ? parsedRawRoute.data
+          : (matchedHospital.defaultRouteCode ?? allowedRoutes[0] ?? 'PO')
+      } else if (matchedReference !== undefined) {
+        routeCode = parsedRawRoute?.success && medicationRouteAllowed(matchedReference.allowedRouteCodes, parsedRawRoute.data)
+          ? parsedRawRoute.data
+          : matchedReference.defaultRouteCode
+      } else {
+        routeCode = parsedRawRoute?.success ? parsedRawRoute.data : 'PO'
+      }
+
+      // 4. Normalize courseDays (strictly within 1..30 & hospital allowedCourseDays)
+      const rawCourseDays = typeof rec.courseDays === 'number' && Number.isInteger(rec.courseDays) && rec.courseDays >= 1
+        ? Math.min(30, rec.courseDays)
+        : undefined
+      let courseDays = rawCourseDays ?? matchedHospital?.defaultCourseDays ?? 3
+      if (matchedHospital?.allowedCourseDays && matchedHospital.allowedCourseDays.length > 0) {
+        if (!matchedHospital.allowedCourseDays.includes(courseDays)) {
+          courseDays = rawCourseDays !== undefined
+            ? pickNearestNumber(rawCourseDays, matchedHospital.allowedCourseDays)
+            : (matchedHospital.defaultCourseDays ?? matchedHospital.allowedCourseDays[0]!)
+        }
+      }
+      courseDays = Math.max(1, Math.min(30, courseDays))
+
+      // 5. Normalize quantity (whole outpatient package count, e.g. 盒/瓶/支, validated by medicationQuantityAllowed!)
+      const rawQuantity = typeof rec.quantity === 'number' && Number.isInteger(rec.quantity) && rec.quantity >= 1
+        ? Math.min(1_000, rec.quantity)
+        : undefined
+      let quantity = rawQuantity ?? matchedHospital?.defaultQuantity ?? 1
+      if (matchedHospital !== undefined) {
+        const qtyConfig = {
+          safety: matchedHospital.safety,
+          allowedQuantities: matchedHospital.allowedQuantities ?? [],
+          outpatientPackage: matchedHospital.outpatientPackage,
+        }
+        const hasQtyConstraint = qtyConfig.safety !== undefined || qtyConfig.allowedQuantities.length > 0
+        if (hasQtyConstraint && !medicationQuantityAllowed(qtyConfig, quantity, courseDays, frequencyCode)) {
+          const recommended = recommendOutpatientPackageQuantity({
+            courseDays,
+            doseText,
+            frequencyCode,
+            strength: matchedHospital.strength,
+            outpatientPackage: matchedHospital.outpatientPackage,
+          })
+          if (recommended !== undefined && medicationQuantityAllowed(qtyConfig, recommended, courseDays, frequencyCode)) {
+            quantity = recommended
+          } else {
+            quantity = matchedHospital.defaultQuantity ?? qtyConfig.allowedQuantities[0] ?? 1
+          }
+        }
+      } else if (frequencyCode === 'PRN' && quantity > 3) {
+        // PRN reference medications (e.g. nitroglycerin bottle) should not default to tablet counts like 15 bottles
+        quantity = 1
+      }
+      quantity = Math.max(1, Math.min(1_000, quantity))
 
       if (safetyBlocker === undefined && (caseData?.allergies?.length ?? 0) > 0) {
         safetyBlocker = detectMedicationAllergyBlocker(display, caseData?.allergies ?? [])
       }
-      if (safetyWarning === undefined && caseData !== undefined && !hasConfirmedPrimaryDiagnosis) {
-        safetyWarning = '前置门禁提示：正式签发处方前须先在「诊断」页完成主诊断确诊（采纳仅加入待开草稿）。'
+      if (caseData !== undefined && !hasConfirmedPrimaryDiagnosis) {
+        const gateNote = '前置门禁提示：正式签发处方前须先在「诊断」页完成主诊断确诊（采纳仅加入待开草稿）。'
+        safetyWarning = (safetyWarning === undefined ? gateNote : `${safetyWarning}；${gateNote}`).slice(0, 500)
       }
 
-      const title = cleanString(rec.title, 160) ?? display
+      // Use clean official drug name as card title (avoiding raw clinical disclaimer text in the drug name)
+      const title = matchedHospital !== undefined || matchedReference !== undefined
+        ? display
+        : (rawTitle ?? display)
+
       candidate = {
         ...baseCommon,
         domain: 'prescription',
@@ -666,7 +1222,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
         courseDays,
         quantity,
         ...(instructions !== undefined ? { instructions } : {}),
-        ...(rec.referenceProduct !== undefined ? { referenceProduct: rec.referenceProduct } : {}),
+        ...(matchedReference !== undefined ? { referenceProduct: matchedReference } : {}),
         ...(safetyWarning !== undefined ? { safetyWarning } : {}),
         ...(safetyBlocker !== undefined ? { safetyBlocker } : {}),
       }

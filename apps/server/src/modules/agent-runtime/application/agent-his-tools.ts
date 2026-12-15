@@ -2688,7 +2688,36 @@ export function createProductionHisToolsBundle(
             const opId = args.kind === 'diagnosis' ? 'reference.diagnoses.search' : 'reference.medications.search'
             const keywords = queries.length > 0 ? queries : ['高血压']
             const results: Record<string, unknown> = {}
+            const hospitalMatches: Record<string, unknown[]> = {}
+
+            let hospitalCatalog: { diagnoses?: Array<Record<string, unknown>>; medications?: Array<Record<string, unknown>> } = {}
+            try {
+              const rawHospital = await executeHisOperation(api.conversationId, 'catalog.clinical.read', {}, { internalSubCall: true })
+              hospitalCatalog = compactHisOperationOutput('catalog.clinical.read', rawHospital) as typeof hospitalCatalog
+            } catch {
+              // Fall back to reference catalog if hospital catalog read fails
+            }
+
+            const hospitalItems = args.kind === 'diagnosis'
+              ? (hospitalCatalog.diagnoses ?? [])
+              : (hospitalCatalog.medications ?? [])
+
             await Promise.all(keywords.map(async (kw) => {
+              const kwLower = kw.toLowerCase()
+              const matchedLocal = hospitalItems.filter((item) => {
+                const nameZh = String(item.nameZh ?? '').toLowerCase()
+                const code = String(item.code ?? '').toLowerCase()
+                const id = String(item.id ?? '').toLowerCase()
+                return (
+                  (nameZh.length > 0 && (nameZh.includes(kwLower) || kwLower.includes(nameZh)))
+                  || (code.length > 0 && code.includes(kwLower))
+                  || (id.length > 0 && id.includes(kwLower))
+                )
+              }).slice(0, 8)
+              if (matchedLocal.length > 0) {
+                hospitalMatches[kw] = matchedLocal
+              }
+
               const effectiveQuery = kw.length < 2 ? `${kw} ` : kw
               try {
                 const rawRes = await executeHisOperation(api.conversationId, opId, {
@@ -2702,7 +2731,19 @@ export function createProductionHisToolsBundle(
               }
             }))
             options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
-            return { output: [{ type: 'text', text: JSON.stringify({ kind: args.kind, results }) }] }
+            return {
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  kind: args.kind,
+                  hospitalMatches,
+                  results,
+                  note: args.kind === 'medication'
+                    ? '优先使用本院药房目录 `hospitalMatches` 中的 id 与允许剂量/频次/途径/默认包装数量（quantity 为门诊整包装盒/瓶数，非单片数）；本院未收录时再使用国家参考目录 `results`（两类目录不可混在同一张处方中）。'
+                    : '优先核对精确的 ICD-10 编码；`hospitalMatches` 为本院常用诊断，`results` 为全量国家 ICD-10 参考目录，两者均可直接作为 catalogItemId 使用。',
+                }),
+              }],
+            }
           }
 
           return { isError: true, output: [{ type: 'text', text: `Unsupported catalog kind: ${args.kind}` }] }
@@ -3928,7 +3969,7 @@ export function createProductionHisToolsBundle(
     }),
     defineTool({
       name: 'propose_clinical_suggestions',
-      description: '【结构化临床建议提案】向右侧「智能建议」面板推送可由医生一键采纳进入中间草稿区或一键撤销的结构化建议（覆盖 record 病历字段、diagnosis 临床诊断、investigation 检验/放射/病理/功能检查、prescription 处方用药）。不直接修改或签发正式记录，服务端自动核验医院目录、价格快照、防重复检查与过敏安全红线（禁止编造 physicalExamination）。',
+      description: '【结构化临床建议提案】向右侧「智能建议」面板推送可由医生一键采纳进入中间草稿区或一键撤销的结构化建议（覆盖 record 病历字段、diagnosis 临床诊断、investigation 检验/放射/病理/功能检查、prescription 处方用药）。调用前必须先用 macro_search_clinical_catalog 查到真实 catalogItemId（处方优先使用本院药房目录 ID，严禁编造 ID，未在目录匹配的诊断或药品会被服务端直接过滤）；主诊断未确诊前优先推送初步诊断与检查建议，切勿在伴随阶段提前推处方。服务端自动核验医院目录、剂量/途径/整包装数量、价格快照、防重复检查与过敏安全红线（禁止编造 physicalExamination）。',
       parameters: {
         type: 'object',
         properties: {
@@ -3940,7 +3981,7 @@ export function createProductionHisToolsBundle(
               properties: {
                 id: { type: 'string' },
                 domain: { type: 'string', enum: ['record', 'diagnosis', 'investigation', 'prescription'] },
-                title: { type: 'string' },
+                title: { type: 'string', description: '简洁卡片标题（药品请使用标准通用名，不要把“待排除禁忌/舌下含服”等说明塞进药名）' },
                 rationale: { type: 'string' },
                 evidence: { type: 'string' },
                 guidelineRef: { type: 'string' },
@@ -3949,9 +3990,9 @@ export function createProductionHisToolsBundle(
                 field: { type: 'string', description: '仅 domain="record"：12 项标准病历字段键名（严禁 physicalExamination）' },
                 proposedValue: { type: 'string', description: '仅 domain="record"：建议写入该病历字段的正文内容' },
                 mode: { type: 'string', enum: ['append', 'replace'] },
-                catalogItemId: { type: 'string', description: '诊断/检验检查/处方对应的医院目录 ID 或服务 ID' },
+                catalogItemId: { type: 'string', description: '必须来自 macro_search_clinical_catalog 返回的真实目录 ID（处方优先本院药房 ID）' },
                 code: { type: 'string', description: '仅 domain="diagnosis"：ICD-10 诊断编码' },
-                display: { type: 'string', description: '诊断/检查/药品的展示名称' },
+                display: { type: 'string', description: '诊断/检查/药品的标准目录名称（不含多余括号注释）' },
                 role: { type: 'string', enum: ['primary', 'secondary'] },
                 verificationStatus: { type: 'string', enum: ['unconfirmed', 'provisional', 'confirmed', 'refuted'] },
                 note: { type: 'string' },
@@ -3961,12 +4002,12 @@ export function createProductionHisToolsBundle(
                 purpose: { type: 'string', description: '仅 subKind="pathology"：会诊目的' },
                 sourceProcedureReference: { type: 'string', description: '仅 subKind="pathology"：来源取材操作引用' },
                 sourceTrack: { type: 'string', enum: ['hospital', 'reference'] },
-                doseText: { type: 'string', description: '仅 domain="prescription"：单次剂量' },
-                frequencyCode: { type: 'string', description: '仅 domain="prescription"：给药频次编码（如 qd/bid/tid/prn）' },
-                routeCode: { type: 'string', description: '仅 domain="prescription"：给药途径编码（如 PO/IVGTT/IV/IM/IH/SL/TOP/INH）' },
-                courseDays: { type: 'number', description: '仅 domain="prescription"：疗程天数（正整数）' },
-                quantity: { type: 'number', description: '仅 domain="prescription"：开药数量（正整数）' },
-                instructions: { type: 'string' },
+                doseText: { type: 'string', description: '仅 domain="prescription"：标准单次剂量（如 100 mg、0.5 mg，勿夹杂括号注释）' },
+                frequencyCode: { type: 'string', description: '仅 domain="prescription"：大写频次编码（QD/BID/TID/QID/QN/PRN/ONCE）' },
+                routeCode: { type: 'string', description: '仅 domain="prescription"：给药途径编码（PO/IVGTT/IV/IM/IH/SL/TOP/INH，须在药品允许范围内）' },
+                courseDays: { type: 'number', description: '仅 domain="prescription"：疗程天数（1–30 正整数）' },
+                quantity: { type: 'number', description: '仅 domain="prescription"：门诊整包装发药数量（按盒/瓶/支计，如 1 瓶、1 盒，切勿填单片数）' },
+                instructions: { type: 'string', description: '仅 domain="prescription"：用法嘱托与禁忌核实提醒（如“胸痛发作时舌下含服 1 片”）' },
               },
               required: ['domain'],
             },

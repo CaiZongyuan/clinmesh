@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
 import {
+  buildDiagnosisLifecycleNextActions,
+  buildDiagnosisLifecycleSuggestions,
   buildPostReportNextActions,
   buildPostReportSuggestions,
   ClinicalSuggestionsPane,
@@ -420,5 +422,107 @@ describe('ClinicalSuggestionsPane', () => {
     expect(nextActions[0]?.label).toContain('修订病历')
     expect(nextActions[1]?.label).toContain('更新并确证诊断')
     expect(nextActions[2]?.label).toContain('开具处方')
+  })
+
+  it('surfaces deterministic preliminary diagnosis and primary-diagnosis confirmation cards/chips and guards unhydrated legacy NHSA prescriptions', () => {
+    const caseNoDiagnosis = {
+      caseId: 'case-early',
+      encounter: { id: 'enc-early', status: 'in-progress', versionId: '1' },
+      clinicalDocument: {
+        draft: { chiefComplaint: '间断胸闷 5 小时' },
+        signed: [],
+      },
+      diagnosis: { draftVersion: 1 },
+      laboratoryRequests: { requests: [] },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+    } as unknown as DoctorCaseDetail
+
+    const earlyActions = buildDiagnosisLifecycleNextActions(caseNoDiagnosis, true)
+    expect(earlyActions.map(a => a.id)).toEqual(['lifecycle-preliminary-diagnosis'])
+    expect(earlyActions[0]?.label).toBe('录入初步诊断')
+
+    const caseProvisionalWithRx = {
+      caseId: 'case-acs',
+      encounter: { id: 'enc-acs', status: 'in-progress', versionId: '2' },
+      diagnosis: {
+        draftVersion: 2,
+        confirmation: {
+          entries: [{
+            catalogItemId: 'dx-ua',
+            code: 'I20.000',
+            display: '不稳定型心绞痛',
+            role: 'primary',
+            verificationStatus: 'provisional',
+          }],
+        },
+      },
+      medicationConclusion: {
+        draft: { items: [{ catalogItemId: 'medication-nitroglycerin' }] },
+      },
+      laboratoryRequests: { requests: [] },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+    } as unknown as DoctorCaseDetail
+
+    const confirmCards = buildDiagnosisLifecycleSuggestions(caseProvisionalWithRx, undefined, true)
+    expect(confirmCards).toHaveLength(1)
+    expect(confirmCards[0]?.id).toBe('dx-lifecycle:confirm-primary')
+    if (confirmCards[0]?.domain === 'diagnosis') {
+      expect(confirmCards[0].catalogItemId).toBe('dx-ua')
+      expect(confirmCards[0].verificationStatus).toBe('confirmed')
+      expect(confirmCards[0].role).toBe('primary')
+    }
+
+    const confirmActions = buildDiagnosisLifecycleNextActions(caseProvisionalWithRx, true)
+    expect(confirmActions.map(a => a.id)).toEqual(['lifecycle-confirm-primary-diagnosis'])
+    expect(confirmActions[0]?.label).toBe('更新并确证主诊断')
+
+    // Legacy broken NHSA suggestion without referenceProduct cannot be accepted into draft
+    const brokenLegacyRx: ClinicalSuggestionItem = {
+      id: 'rx-legacy-broken',
+      domain: 'prescription',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '硝酸甘油片舌下含服（prn）',
+      status: 'pending',
+      catalogItemId: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XC01DAX072A001010100202',
+      display: '硝酸甘油片',
+      sourceTrack: 'hospital',
+      doseText: '0.5mg',
+      frequencyCode: 'prn',
+      routeCode: 'SL',
+      courseDays: 3,
+      quantity: 15,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    const rows: UnifiedSuggestionRow[] = [{
+      item: brokenLegacyRx,
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }]
+
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-acs"
+        ambientSuggestedActions={[]}
+        isRunning={false}
+        onAmbientAction={vi.fn()}
+        onAskAssistantForSuggestions={vi.fn()}
+        onOpenGuidelineDrawer={vi.fn()}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={vi.fn()}
+        rows={rows}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        zh
+      />,
+    )
+
+    expect(screen.getByText(/缺少国家参考目录校验快照/)).toBeTruthy()
+    expect(screen.getByTestId('suggestions-batch-accept-btn').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByTestId('suggestion-accept-rx-legacy-broken'))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
   })
 })

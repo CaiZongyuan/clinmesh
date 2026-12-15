@@ -829,8 +829,8 @@ export function ClinicianAssistantSidebar({
     setRightSidebarTabPref('chat')
     sendDirect(
       zh
-        ? '请结合当前病例的问诊、分诊体征、既往史与已出报告，检索医院可用目录并调用 `propose_clinical_suggestions` 一次性为右侧「智能建议」面板生成结构化的病历录入、诊断、检验检查与处方建议（仅提案入待采纳卡片，严禁编造体格检查，不直接发起高危正式签发）。'
-        : 'Review the visible clinical case, look up hospital catalogs, and call `propose_clinical_suggestions` to propose structured EMR, diagnosis, investigation, and prescription cards in the Smart Suggestions panel without fabricating physical exam or triggering high-risk signing.',
+        ? '请结合当前病例的问诊、分诊体征、既往史与已出报告，先调用 `macro_search_clinical_catalog` 检索真实诊断、检验检查与本院药房目录（处方优先使用本院药房 `hospitalMatches` 真实 ID、标准通用名、允许剂量与整包装数量；主诊断未确诊前优先推送初步诊断与必查检验检查，切勿盲目提前推处方），再调用 `propose_clinical_suggestions` 一次性为右侧「智能建议」面板生成结构化建议（严禁编造体格检查，不直接发起高危正式签发）。'
+        : 'Review the visible clinical case, search real hospital catalogs via `macro_search_clinical_catalog` (preferring hospital formulary IDs, clean generic names, allowed doses, and whole-package quantities; prioritize preliminary diagnosis and essential investigations before primary diagnosis is confirmed), and call `propose_clinical_suggestions` without fabricating physical exam or triggering high-risk signing.',
     )
   }, [sendDirect, setRightSidebarTabPref, zh])
 

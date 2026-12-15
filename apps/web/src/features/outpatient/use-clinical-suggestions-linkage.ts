@@ -290,18 +290,103 @@ export function useClinicalSuggestionsLinkage({
       return
     }
 
-    // Domain 2: Clinical Diagnosis Draft
+    // Domain 2: Clinical Diagnosis Draft (supports both adding new diagnoses & upgrading existing provisional -> confirmed!)
     if (sug.domain === 'diagnosis') {
-      const currentEntries = diagnosisDraft.value.entries
-      if (currentEntries.some(entry => entry.catalogItemId === sug.catalogItemId)) return
-      if (currentEntries.length >= 8) return
+      const seededFromConfirmation: DiagnosisDraftLine[] =
+        diagnosisDraft.value.entries.length === 0 && (detail.diagnosis?.confirmation?.entries.length ?? 0) > 0
+          ? sortDiagnosesPrimaryFirst(
+              detail.diagnosis!.confirmation!.entries.map((entry, index) => ({
+                catalogItemId: entry.catalogItemId,
+                key: `confirmed-${index}`,
+                role: entry.role,
+                verificationStatus: entry.verificationStatus,
+                note: entry.note ?? '',
+                snapshotCode: entry.code,
+                snapshotDisplay: entry.display,
+                ...(entry.referenceConcept !== undefined ? { referenceConcept: entry.referenceConcept } : {}),
+              })),
+            )
+          : diagnosisDraft.value.entries
+
+      const existingEntry = seededFromConfirmation.find(entry => entry.catalogItemId === sug.catalogItemId)
       const catalogEntry = catalog?.diagnoses.find(item => item.id === sug.catalogItemId)
-      const existingPrimary = currentEntries.find(entry => entry.role === 'primary')
+      const existingPrimary = seededFromConfirmation.find(entry => entry.role === 'primary')
+
+      if (existingEntry !== undefined) {
+        const effectiveRole: 'primary' | 'secondary' =
+          sug.role === 'primary' ? 'primary' : existingEntry.role
+        const effectiveStatus = effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
+          ? 'provisional'
+          : sug.verificationStatus
+        const effectiveNote = sug.note !== undefined && sug.note.trim().length > 0
+          ? sug.note.trim()
+          : existingEntry.note
+        const demotedPrimaryCatalogItemId =
+          effectiveRole === 'primary'
+          && existingPrimary !== undefined
+          && existingPrimary.catalogItemId !== existingEntry.catalogItemId
+            ? existingPrimary.catalogItemId
+            : undefined
+
+        const nextEntries = sortDiagnosesPrimaryFirst(
+          seededFromConfirmation.map((entry) => {
+            if (entry.catalogItemId === sug.catalogItemId) {
+              return {
+                ...entry,
+                role: effectiveRole,
+                verificationStatus: effectiveStatus,
+                note: effectiveNote,
+                ...(sug.code !== undefined || catalogEntry?.code !== undefined
+                  ? { snapshotCode: sug.code ?? catalogEntry?.code }
+                  : {}),
+                snapshotDisplay: sug.display || entry.snapshotDisplay,
+                ...(sug.referenceConcept !== undefined ? { referenceConcept: sug.referenceConcept } : {}),
+              }
+            }
+            if (effectiveRole === 'primary' && entry.role === 'primary') {
+              return { ...entry, role: 'secondary' as const }
+            }
+            return entry
+          }),
+        )
+
+        const savedLocal = diagnosisDraft.save(({ discard: _discard, ...prev }) => ({
+          ...prev,
+          entries: nextEntries,
+          dirty: true,
+        }))
+        if (savedLocal) {
+          bridge.setUndoSnapshot(caseId, sug.id, {
+            kind: 'diagnosis',
+            catalogItemId: sug.catalogItemId,
+            ...(demotedPrimaryCatalogItemId !== undefined ? { demotedPrimaryCatalogItemId } : {}),
+            previousEntry: {
+              role: existingEntry.role,
+              verificationStatus: existingEntry.verificationStatus,
+              note: existingEntry.note,
+            },
+            appliedRole: effectiveRole,
+            appliedVerificationStatus: effectiveStatus,
+            appliedNote: effectiveNote,
+          })
+          const serverEntries: DiagnosisDraftEntry[] = nextEntries.map(entry => ({
+            catalogItemId: entry.catalogItemId,
+            role: entry.role,
+            verificationStatus: entry.verificationStatus,
+            ...(entry.note.trim().length > 0 ? { note: entry.note.trim() } : {}),
+            ...(entry.referenceConcept !== undefined ? { referenceConcept: entry.referenceConcept } : {}),
+          }))
+          saveCaseDiagnosis({ caseId, entries: serverEntries })
+        }
+        return
+      }
+
+      if (seededFromConfirmation.length >= 8) return
       const demotedPrimaryCatalogItemId = sug.role === 'primary' && existingPrimary !== undefined
         ? existingPrimary.catalogItemId
         : undefined
       const effectiveRole: 'primary' | 'secondary' =
-        sug.role === 'primary' || currentEntries.length === 0 ? 'primary' : 'secondary'
+        sug.role === 'primary' || seededFromConfirmation.length === 0 ? 'primary' : 'secondary'
       const effectiveStatus = effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
         ? 'provisional'
         : sug.verificationStatus
@@ -318,7 +403,7 @@ export function useClinicalSuggestionsLinkage({
         ...(sug.referenceConcept !== undefined ? { referenceConcept: sug.referenceConcept } : {}),
       }
       const nextEntries = sortDiagnosesPrimaryFirst([
-        ...currentEntries.map(entry => (
+        ...seededFromConfirmation.map(entry => (
           effectiveRole === 'primary' && entry.role === 'primary'
             ? { ...entry, role: 'secondary' as const }
             : entry
@@ -460,6 +545,13 @@ export function useClinicalSuggestionsLinkage({
       const currentItems = prescriptionDraft.value.items
       if (currentItems.some(item => item.catalogItemId === sug.catalogItemId)) return
       if (currentItems.length >= 8) return
+      // Refuse stale/broken suggestions that reference an unknown catalog ID without a hydrated referenceProduct
+      const existsInHospitalCatalog = catalog === undefined
+        || catalog.medications.some(item => item.id === sug.catalogItemId)
+      if (sug.referenceProduct === undefined && !existsInHospitalCatalog) {
+        bridge.setOptimisticStatus(caseId, sug.id, null)
+        return
+      }
       const parsedRoute = medicationRouteSchema.safeParse(sug.routeCode)
       const routeCode = parsedRoute.success ? parsedRoute.data : 'PO'
       const previousMode = prescriptionDraft.value.mode
@@ -480,15 +572,18 @@ export function useClinicalSuggestionsLinkage({
               allowedRouteCodes,
             }
           })()
+      const cleanInstructions = sug.instructions?.trim()
+      const clampedCourseDays = Math.max(1, Math.min(30, sug.courseDays))
+      const clampedQuantity = Math.max(1, Math.min(1_000, sug.quantity))
       const newLine: PrescriptionDraftLine = {
         key: globalThis.crypto.randomUUID(),
         catalogItemId: sug.catalogItemId,
         doseText: sug.doseText,
         frequencyCode: sug.frequencyCode,
         routeCode,
-        courseDays: sug.courseDays,
-        quantity: sug.quantity,
-        ...(sug.instructions !== undefined ? { instructions: sug.instructions } : {}),
+        courseDays: clampedCourseDays,
+        quantity: clampedQuantity,
+        ...(cleanInstructions && cleanInstructions.length > 0 ? { instructions: cleanInstructions } : {}),
         ...(normalizedRefProduct !== undefined ? { referenceProduct: normalizedRefProduct } : {}),
       }
       const nextItems = [...currentItems, newLine]
@@ -505,11 +600,16 @@ export function useClinicalSuggestionsLinkage({
           appliedDoseText: sug.doseText,
           appliedFrequencyCode: sug.frequencyCode,
           appliedRouteCode: routeCode,
-          appliedCourseDays: sug.courseDays,
-          appliedQuantity: sug.quantity,
+          appliedCourseDays: clampedCourseDays,
+          appliedQuantity: clampedQuantity,
           previousMode,
         })
-        const submittedItems = nextItems.map(({ key: _key, instructions: _inst, ...item }) => item)
+        const submittedItems = nextItems.map(({ key: _key, instructions, ...item }) => ({
+          ...item,
+          ...(instructions !== undefined && instructions.trim().length > 0
+            ? { instructions: instructions.trim() }
+            : {}),
+        }))
         const parsedContent = prescriptionDraftContentSchema.safeParse({ items: submittedItems })
         if (parsedContent.success) {
           savePrescription({ caseId, items: parsedContent.data.items })
@@ -582,21 +682,40 @@ export function useClinicalSuggestionsLinkage({
     }
 
     if (sug.domain === 'diagnosis') {
-      const remaining = diagnosisDraft.value.entries.filter(
-        entry => entry.catalogItemId !== sug.catalogItemId,
-      )
+      const prevEntry = snapshot?.kind === 'diagnosis' ? snapshot.previousEntry : undefined
       const demotedId = snapshot?.kind === 'diagnosis' ? snapshot.demotedPrimaryCatalogItemId : undefined
-      let restored = remaining.map(entry => (
-        demotedId !== undefined && entry.catalogItemId === demotedId
-          ? { ...entry, role: 'primary' as const }
-          : entry
-      ))
-      if (restored.length > 0 && !restored.some(entry => entry.role === 'primary')) {
-        const firstEligible = restored.findIndex(entry => entry.verificationStatus !== 'refuted')
-        if (firstEligible >= 0) {
-          restored = restored.map((entry, idx) => (
-            idx === firstEligible ? { ...entry, role: 'primary' as const } : entry
-          ))
+      let restored: DiagnosisDraftLine[]
+      if (prevEntry !== undefined) {
+        restored = diagnosisDraft.value.entries.map((entry) => {
+          if (entry.catalogItemId === sug.catalogItemId) {
+            return {
+              ...entry,
+              role: prevEntry.role,
+              verificationStatus: prevEntry.verificationStatus as DiagnosisDraftLine['verificationStatus'],
+              note: prevEntry.note,
+            }
+          }
+          if (demotedId !== undefined && entry.catalogItemId === demotedId) {
+            return { ...entry, role: 'primary' as const }
+          }
+          return entry
+        })
+      } else {
+        const remaining = diagnosisDraft.value.entries.filter(
+          entry => entry.catalogItemId !== sug.catalogItemId,
+        )
+        restored = remaining.map(entry => (
+          demotedId !== undefined && entry.catalogItemId === demotedId
+            ? { ...entry, role: 'primary' as const }
+            : entry
+        ))
+        if (restored.length > 0 && !restored.some(entry => entry.role === 'primary')) {
+          const firstEligible = restored.findIndex(entry => entry.verificationStatus !== 'refuted')
+          if (firstEligible >= 0) {
+            restored = restored.map((entry, idx) => (
+              idx === firstEligible ? { ...entry, role: 'primary' as const } : entry
+            ))
+          }
         }
       }
       const sorted = sortDiagnosesPrimaryFirst(restored)
@@ -665,7 +784,12 @@ export function useClinicalSuggestionsLinkage({
       }))
       bridge.setUndoSnapshot(caseId, sug.id, null)
       if (remaining.length > 0) {
-        const submittedItems = remaining.map(({ key: _key, instructions: _inst, ...item }) => item)
+        const submittedItems = remaining.map(({ key: _key, instructions, ...item }) => ({
+          ...item,
+          ...(instructions !== undefined && instructions.trim().length > 0
+            ? { instructions: instructions.trim() }
+            : {}),
+        }))
         const parsedContent = prescriptionDraftContentSchema.safeParse({ items: submittedItems })
         if (parsedContent.success) {
           savePrescription({ caseId, items: parsedContent.data.items })

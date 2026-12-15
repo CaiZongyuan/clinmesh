@@ -275,7 +275,71 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
         suggestion,
         caseDetail: {
           diagnosis: {
-            confirmation: { entries: [{ catalogItemId: 'dx-cap' }] },
+            confirmation: {
+              entries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'provisional' }],
+            },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: { diagnosisEntries: [] },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'committed', humanEditConflict: false })
+
+    // Crucial regression: upgrading a recorded provisional primary diagnosis to confirmed stays pending (NOT falsely committed/accepted!)
+    const confirmPrimarySuggestion: ClinicalSuggestionItem = {
+      ...suggestion,
+      id: 'sug-dx-confirm',
+      verificationStatus: 'confirmed',
+    }
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: confirmPrimarySuggestion,
+        caseDetail: {
+          diagnosis: {
+            confirmation: {
+              entries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'provisional' }],
+            },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: {
+          diagnosisEntries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'provisional', note: '' }],
+        },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'pending', humanEditConflict: false })
+
+    // Once upgraded to confirmed in center draft -> accepted; once confirmed on server -> committed
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: confirmPrimarySuggestion,
+        caseDetail: {
+          diagnosis: {
+            confirmation: {
+              entries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'provisional' }],
+            },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: {
+          diagnosisEntries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'confirmed', note: '' }],
+        },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: confirmPrimarySuggestion,
+        caseDetail: {
+          diagnosis: {
+            confirmation: {
+              entries: [{ catalogItemId: 'dx-cap', role: 'primary', verificationStatus: 'confirmed' }],
+            },
           },
         } as unknown as DoctorCaseDetail,
         centerDraft: { diagnosisEntries: [] },

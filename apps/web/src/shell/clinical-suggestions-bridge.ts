@@ -26,6 +26,11 @@ export type SuggestionUndoSnapshot =
       readonly kind: 'diagnosis'
       readonly catalogItemId: string
       readonly demotedPrimaryCatalogItemId?: string | undefined
+      readonly previousEntry?: {
+        readonly role: 'primary' | 'secondary'
+        readonly verificationStatus: string
+        readonly note: string
+      } | undefined
       readonly appliedRole: 'primary' | 'secondary'
       readonly appliedVerificationStatus: string
       readonly appliedNote: string
@@ -377,6 +382,25 @@ function normalizedTextIncludes(container: string | undefined, snippet: string):
   return hay === needle || hay.includes(needle)
 }
 
+function diagnosisEntrySatisfiesSuggestion(
+  entry: {
+    readonly catalogItemId: string
+    readonly role: 'primary' | 'secondary'
+    readonly verificationStatus: string
+  },
+  suggestion: Extract<ClinicalSuggestionItem, { domain: 'diagnosis' }>,
+): boolean {
+  if (entry.catalogItemId !== suggestion.catalogItemId) return false
+  if (suggestion.role === 'primary' && entry.role !== 'primary') return false
+  if (suggestion.verificationStatus === 'confirmed') {
+    return entry.verificationStatus === 'confirmed'
+  }
+  if (suggestion.verificationStatus === 'refuted') {
+    return entry.verificationStatus === 'refuted'
+  }
+  return entry.verificationStatus !== 'refuted'
+}
+
 /**
  * Pure deterministic bidirectional reconciler between a right-rail clinical suggestion,
  * server-owned `DoctorCaseDetail` (from TanStack Query), and browser-local center draft state.
@@ -437,7 +461,7 @@ export function reconcileSuggestionVisualState(input: {
       }
     } else if (suggestion.domain === 'diagnosis') {
       const confirmed = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
-        entry => entry.catalogItemId === suggestion.catalogItemId,
+        entry => diagnosisEntrySatisfiesSuggestion(entry, suggestion),
       )
       if (confirmed) {
         return { status: 'committed', humanEditConflict: false }
@@ -522,17 +546,19 @@ export function reconcileSuggestionVisualState(input: {
       }))
     const matched = draftEntries?.find(entry => entry.catalogItemId === suggestion.catalogItemId)
     if (matched !== undefined) {
-      if (
-        undoSnapshot?.kind === 'diagnosis'
-        && (
+      if (undoSnapshot?.kind === 'diagnosis') {
+        if (
           matched.role !== undoSnapshot.appliedRole
           || matched.verificationStatus !== undoSnapshot.appliedVerificationStatus
           || matched.note.trim() !== undoSnapshot.appliedNote.trim()
-        )
-      ) {
-        return { status: 'modified', humanEditConflict: false }
+        ) {
+          return { status: 'modified', humanEditConflict: false }
+        }
+        return { status: 'accepted', humanEditConflict: false }
       }
-      return { status: 'accepted', humanEditConflict: false }
+      if (diagnosisEntrySatisfiesSuggestion(matched, suggestion)) {
+        return { status: 'accepted', humanEditConflict: false }
+      }
     }
     // Reverse sync: item is no longer in center draft -> reverted (if undone) or pending!
     return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }

@@ -40,6 +40,7 @@ import { useMemo, useState } from 'react'
 import {
   reconcileSuggestionVisualState,
   useClinicalSuggestionsBridgeStore,
+  type CenterDraftSnapshot,
   type ReconciledSuggestionView,
 } from '../../shell/clinical-suggestions-bridge.ts'
 import {
@@ -274,6 +275,102 @@ export function buildPostReportSuggestions(
   ]
 }
 
+/** Projects a deterministic diagnosis upgrade card when a preliminary primary diagnosis is blocking prescribing or reports have returned. */
+export function buildDiagnosisLifecycleSuggestions(
+  caseDetail: DoctorCaseDetail | undefined,
+  centerDraft: CenterDraftSnapshot | undefined,
+  zh: boolean,
+): ClinicalSuggestionItem[] {
+  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  const recordedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).find(
+    entry => entry.role === 'primary',
+  )
+  if (recordedPrimary === undefined || recordedPrimary.verificationStatus === 'confirmed') {
+    return []
+  }
+
+  const returnedReportCount = extractReturnedInvestigationSummaries(caseDetail, zh).length
+  const hasStagedRx = (
+    centerDraft?.prescriptionItems?.length
+    ?? caseDetail.medicationConclusion?.draft?.items.length
+    ?? 0
+  ) > 0
+  if (returnedReportCount === 0 && !hasStagedRx) return []
+
+  const nowIso = new Date().toISOString()
+  return [
+    {
+      id: 'dx-lifecycle:confirm-primary',
+      domain: 'diagnosis',
+      source: 'cds',
+      sourceLabel: zh ? '主诊断确证' : 'Confirm Primary Dx',
+      title: zh
+        ? `将主诊断「${recordedPrimary.display}」更新为「确诊」`
+        : `Update primary diagnosis "${recordedPrimary.display}" to Confirmed`,
+      status: 'pending',
+      catalogItemId: recordedPrimary.catalogItemId,
+      code: recordedPrimary.code,
+      display: recordedPrimary.display,
+      role: 'primary',
+      verificationStatus: 'confirmed',
+      ...(recordedPrimary.note !== undefined ? { note: recordedPrimary.note } : {}),
+      ...(recordedPrimary.referenceConcept !== undefined ? { referenceConcept: recordedPrimary.referenceConcept } : {}),
+      rationale: zh
+        ? (returnedReportCount > 0
+            ? `已回报 ${returnedReportCount} 份检查报告，当前主诊断「${recordedPrimary.display}」仍为待确诊状态。点击「采纳」可将其更新为「确诊」写入诊断草稿，随后点击「去诊断页确认」即可解除处方门禁（如需更换更精确 ICD-10 诊断编码，可点下方「结合结果更新并确证诊断」）。`
+            : `当前主诊断「${recordedPrimary.display}」尚未设为「确诊」，系统已阻断正式开具处方。点击「采纳」可将主诊断更新为「确诊」并前往诊断页确认。`)
+        : `Primary diagnosis "${recordedPrimary.display}" is not yet confirmed. Accept to stage as Confirmed and unlock prescribing.`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ]
+}
+
+/** Builds deterministic diagnosis-lifecycle chips so entering a preliminary diagnosis or confirming primary diagnosis is always 1 click away. */
+export function buildDiagnosisLifecycleNextActions(
+  caseDetail: DoctorCaseDetail | undefined,
+  zh: boolean,
+): AmbientSuggestedAction[] {
+  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  const confirmedEntries = caseDetail.diagnosis?.confirmation?.entries ?? []
+  const hasReturnedReports = extractReturnedInvestigationSummaries(caseDetail, zh).length > 0
+
+  if (confirmedEntries.length === 0) {
+    const hasClinicalInput = Boolean(caseDetail.clinicalDocument?.draft?.chiefComplaint?.trim())
+      || Boolean(caseDetail.clinicalDocument?.draft?.historyOfPresentIllness?.trim())
+      || (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
+      || (caseDetail.consultation?.turns.length ?? 0) > 0
+      || Boolean(caseDetail.presentation?.chiefComplaint?.trim())
+    if (!hasClinicalInput) return []
+    return [
+      {
+        id: 'lifecycle-preliminary-diagnosis',
+        kind: 'assistant-action',
+        label: zh ? '录入初步诊断' : 'Record preliminary diagnosis',
+        prompt: '请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 propose_clinical_suggestions 推送初步主诊断建议（role: "primary", verificationStatus: "provisional"），并直接保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一张确认卡片供我一键确认录入。',
+        requiresConfirmationHint: true,
+      },
+    ]
+  }
+
+  const hasConfirmedPrimary = confirmedEntries.some(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+  if (!hasConfirmedPrimary && !hasReturnedReports) {
+    return [
+      {
+        id: 'lifecycle-confirm-primary-diagnosis',
+        kind: 'assistant-action',
+        label: zh ? '更新并确证主诊断' : 'Update & confirm primary diagnosis',
+        prompt: '当前主诊断尚未确诊。请结合现有病史、体征与临床依据，调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 核对最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送主诊断确证建议（role: "primary", verificationStatus: "confirmed"），并保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片待我审批。',
+        requiresConfirmationHint: true,
+      },
+    ]
+  }
+
+  return []
+}
+
 /** Builds deterministic post-report next-step action cards (revise EMR, update diagnosis, prescribe). */
 export function buildPostReportNextActions(
   caseDetail: DoctorCaseDetail | undefined,
@@ -309,7 +406,7 @@ export function buildPostReportNextActions(
       label: zh
         ? (hasConfirmedPrimary ? '结合结果复核更新诊断' : '结合结果更新并确证诊断')
         : (hasConfirmedPrimary ? 'Review & update diagnosis' : 'Update & confirm diagnosis'),
-      prompt: '检查/检验结果已回报，请结合最新检查结论重新检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新/确证诊断建议（若需直接正式确认请发起确认卡片待我审批）。',
+      prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新后的主诊断建议（role: "primary", verificationStatus: "confirmed"），同时用 encounter_diagnosis_draft_set 保存确诊诊断草稿并通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我直接审批生效。',
       requiresConfirmationHint: true,
     },
   ]
@@ -319,7 +416,7 @@ export function buildPostReportNextActions(
       id: 'post-report-prescribe',
       kind: 'assistant-action',
       label: zh ? '结合结果开具处方' : 'Propose prescription from results',
-      prompt: '检查/检验结果已回报，请先核对过敏史、肾功能及临床质控红线，再通过 propose_clinical_suggestions 推送结构化处方用药建议（若无需用药请说明原因并给出建议），供我审阅采纳或确认开具。',
+      prompt: '检查/检验结果已回报，请先核对主诊断是否已确诊、过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议（若无需用药请说明原因并给出建议），供我审阅采纳。',
       requiresConfirmationHint: true,
     })
   }
@@ -437,14 +534,20 @@ export function useUnifiedClinicalSuggestions(input: {
     for (const item of buildPostReportSuggestions(caseDetail, zh)) {
       pushUnique(item)
     }
+    for (const item of buildDiagnosisLifecycleSuggestions(caseDetail, centerDraft, zh)) {
+      pushUnique(item)
+    }
     for (const item of projectCdsPromptSuggestions(promptsQuery.data?.cards, zh)) {
       pushUnique(item)
     }
     return { mergedItems: ordered, ambientRevertedIds: ambientProjection.revertedIds }
-  }, [ambientFieldProvenance, caseDetail, promptsQuery.data?.cards, serverSuggestions, zh])
+  }, [ambientFieldProvenance, caseDetail, centerDraft, promptsQuery.data?.cards, serverSuggestions, zh])
 
   const postReportNextActions = useMemo(
-    () => buildPostReportNextActions(caseDetail, zh),
+    () => [
+      ...buildDiagnosisLifecycleNextActions(caseDetail, zh),
+      ...buildPostReportNextActions(caseDetail, zh),
+    ],
     [caseDetail, zh],
   )
 
@@ -479,12 +582,21 @@ export function useUnifiedClinicalSuggestions(input: {
   ])
 }
 
+function isUnhydratedReferencePrescription(item: ClinicalSuggestionItem): boolean {
+  return (
+    item.domain === 'prescription'
+    && item.referenceProduct === undefined
+    && item.catalogItemId.startsWith('nhsa-medication-product:')
+  )
+}
+
 function isSafeToBatchAccept(row: UnifiedSuggestionRow): boolean {
   if (row.reconciled.status !== 'pending') return false
   if (row.item.safetyBlocker !== undefined) return false
   if (row.reconciled.humanEditConflict) return false
   if (row.reconciled.trackConflictReason !== undefined) return false
   if (row.item.domain === 'investigation' && row.item.actionable === false) return false
+  if (isUnhydratedReferencePrescription(row.item)) return false
   return true
 }
 
@@ -581,7 +693,9 @@ export function ClinicalSuggestionsPane({
   )
 
   const isAmbientProvId = (id: string) => id.startsWith('ambient-prov:')
-  const isClientProjectedId = (id: string) => id.startsWith('cds:') || id.startsWith('post-report:')
+  const isClientProjectedId = (id: string) => (
+    id.startsWith('cds:') || id.startsWith('post-report:') || id.startsWith('dx-lifecycle:')
+  )
 
   const handleAccept = (
     row: UnifiedSuggestionRow,
@@ -607,6 +721,16 @@ export function ClinicalSuggestionsPane({
         type: 'warning',
         title: zh ? '目录暂不可直接开立' : 'Not orderable directly',
         description: item.unavailableReason ?? (zh ? '请核对医院目录后手动选择。' : 'Select manually from catalog.'),
+      })
+      return
+    }
+    if (isUnhydratedReferencePrescription(item)) {
+      toast.add({
+        type: 'warning',
+        title: zh ? '药品目录信息不完整，暂不可直接采纳' : 'Incomplete medication catalog metadata',
+        description: zh
+          ? '该历史建议缺少国家参考目录校验快照，无法直接加入处方草稿，请忽略并重新生成本院药房处方建议。'
+          : 'This legacy suggestion is missing reference product metadata. Dismiss it and regenerate from the hospital formulary.',
       })
       return
     }
@@ -854,11 +978,16 @@ export function ClinicalSuggestionsPane({
               ) : null}
             </div>
           ) : (
-            <div className="tabular-nums">
-              <span>{item.doseText} · {item.frequencyCode} · {item.routeCode} · {item.courseDays}{zh ? '天' : 'd'} · {item.quantity}</span>
-              <span className="ml-1 text-muted-foreground">
-                ({item.sourceTrack === 'reference' ? (zh ? '国家参考目录' : 'Reference') : (zh ? '本院药房' : 'Hospital')})
-              </span>
+            <div className="space-y-0.5 tabular-nums">
+              <div>
+                <span>{item.doseText} · {item.frequencyCode} · {item.routeCode} · {item.courseDays}{zh ? '天' : 'd'} · {item.quantity}{zh ? '（整包装）' : ''}</span>
+                <span className="ml-1 text-muted-foreground">
+                  ({item.sourceTrack === 'reference' ? (zh ? '国家参考目录' : 'Reference') : (zh ? '本院药房' : 'Hospital')})
+                </span>
+              </div>
+              {item.instructions ? (
+                <div className="text-[11px] text-muted-foreground">{zh ? '嘱托：' : 'Note: '}{item.instructions}</div>
+              ) : null}
             </div>
           )}
         </div>
@@ -887,6 +1016,15 @@ export function ClinicalSuggestionsPane({
           <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
             <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             <span>{item.unavailableReason}</span>
+          </div>
+        ) : isUnhydratedReferencePrescription(item) ? (
+          <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              {zh
+                ? '该历史建议缺少国家参考目录校验快照，暂不可直接开具，请忽略并重新生成本院药房处方建议。'
+                : 'Legacy suggestion missing verified reference catalog metadata; dismiss and regenerate.'}
+            </span>
           </div>
         ) : item.safetyWarning !== undefined ? (
           <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[11.5px] text-warning">
@@ -977,7 +1115,9 @@ export function ClinicalSuggestionsPane({
                   type="button"
                   variant="outline"
                 >
-                  {zh ? '去核对' : 'Inspect'}
+                  {item.domain === 'diagnosis'
+                    ? (zh ? '去诊断页确认' : 'Confirm in Dx')
+                    : (zh ? '去核对' : 'Inspect')}
                   <ArrowRightIcon aria-hidden="true" className="size-3" />
                 </Button>
               </>
