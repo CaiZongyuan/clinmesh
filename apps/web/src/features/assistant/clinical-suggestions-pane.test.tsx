@@ -462,7 +462,7 @@ describe('ClinicalSuggestionsPane', () => {
     expect(deriveOutpatientWorkflowStage(awaitingReports)).toBe('awaiting-reports')
     expect(buildOutpatientStageNextActions(awaitingReports, undefined, undefined, true)).toEqual([])
 
-    // Stage 5: Reports returned, 1st EMR only + provisional primary -> Backfill 2nd EMR + Confirm primary Dx (NO premature Rx!)
+    // Stage 5: Reports returned, 1st EMR only + provisional primary -> Confirm primary Dx FIRST (before 2nd EMR revision!)
     const withReports = {
       ...withProvisionalDx,
       laboratoryRequests: {
@@ -497,7 +497,35 @@ describe('ClinicalSuggestionsPane', () => {
       },
     } as unknown as DoctorCaseDetail
 
-    const backfill = buildPostReportSuggestions(withReports, true)
+    // Before primary diagnosis is confirmed, focus strictly on confirming primary diagnosis (no premature EMR revision card)
+    expect(buildPostReportSuggestions(withReports, true)).toEqual([])
+    const confirmCards = buildDiagnosisLifecycleSuggestions(withReports, undefined, true)
+    expect(confirmCards).toHaveLength(1)
+    expect(confirmCards[0]?.id).toBe('dx-lifecycle:confirm-primary')
+
+    expect(deriveOutpatientWorkflowStage(withReports)).toBe('confirm-diagnosis')
+    expect(buildPostReportNextActions(withReports, true).map(a => a.id)).toEqual([
+      'post-report-update-diagnosis',
+      'stage-jump-confirm-diagnosis',
+    ])
+
+    // Stage 6: Primary diagnosis confirmed, reports returned, 2nd EMR not yet signed -> Backfill & revise 2nd EMR!
+    const withReportsAndConfirmedDx = {
+      ...withReports,
+      diagnosis: {
+        draftVersion: 3,
+        confirmation: {
+          entries: [{
+            catalogItemId: 'dx-ua',
+            code: 'I20.000',
+            display: '不稳定型心绞痛',
+            role: 'primary',
+            verificationStatus: 'confirmed',
+          }],
+        },
+      },
+    } as unknown as DoctorCaseDetail
+    const backfill = buildPostReportSuggestions(withReportsAndConfirmedDx, true)
     expect(backfill).toHaveLength(1)
     if (backfill[0]?.domain === 'record') {
       expect(backfill[0].field).toBe('auxiliaryExamination')
@@ -505,21 +533,15 @@ describe('ClinicalSuggestionsPane', () => {
       expect(backfill[0].proposedValue).toContain('血常规 + CRP')
       expect(backfill[0].proposedValue).toContain('胸部CT平扫')
     }
-    const confirmCards = buildDiagnosisLifecycleSuggestions(withReports, undefined, true)
-    expect(confirmCards).toHaveLength(1)
-    expect(confirmCards[0]?.id).toBe('dx-lifecycle:confirm-primary')
-
-    expect(deriveOutpatientWorkflowStage(withReports)).toBe('revise-emr-and-confirm-diagnosis')
-    expect(buildPostReportNextActions(withReports, true).map(a => a.id)).toEqual([
+    expect(deriveOutpatientWorkflowStage(withReportsAndConfirmedDx)).toBe('revise-emr')
+    expect(buildPostReportNextActions(withReportsAndConfirmedDx, true).map(a => a.id)).toEqual([
       'post-report-revise-emr',
       'stage-jump-revise-emr',
-      'post-report-update-diagnosis',
-      'stage-jump-confirm-diagnosis',
     ])
 
     // Accepting only auxiliaryExamination keeps draft-only AI update action + jump to EMR revision
     const auxOnlyRevisionDraft = {
-      ...withReports,
+      ...withReportsAndConfirmedDx,
       clinicalDocument: {
         signed: [{
           revisionNumber: 1,
@@ -566,26 +588,14 @@ describe('ClinicalSuggestionsPane', () => {
       target: 'record',
     })
 
-    // Stage 6: 2nd EMR signed + primary confirmed -> Draft Rx helper + direct jumps to Prescription & Inpatient Referral
+    // Stage 7: 2nd EMR signed + primary confirmed -> Draft Rx helper + direct jumps to Prescription & Inpatient Referral
     const readyForTreatment = {
-      ...withReports,
+      ...withReportsAndConfirmedDx,
       clinicalDocument: {
         signed: [
           { revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } },
           { revisionNumber: 2, content: { auxiliaryExamination: '血常规+CRP、胸部CT已回填' } },
         ],
-      },
-      diagnosis: {
-        draftVersion: 3,
-        confirmation: {
-          entries: [{
-            catalogItemId: 'dx-ua',
-            code: 'I20.000',
-            display: '不稳定型心绞痛',
-            role: 'primary',
-            verificationStatus: 'confirmed',
-          }],
-        },
       },
     } as unknown as DoctorCaseDetail
     expect(buildPostReportSuggestions(readyForTreatment, true)).toEqual([])

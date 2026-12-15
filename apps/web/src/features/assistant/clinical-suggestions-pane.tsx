@@ -247,7 +247,8 @@ export type OutpatientWorkflowStage =
   | 'preliminary-diagnosis'
   | 'order-investigations'
   | 'awaiting-reports'
-  | 'revise-emr-and-confirm-diagnosis'
+  | 'confirm-diagnosis'
+  | 'revise-emr'
   | 'treatment-or-referral'
   | 'complete-encounter'
 
@@ -300,7 +301,7 @@ function isSevereOrCriticalOutpatientCase(caseDetail: DoctorCaseDetail): boolean
 
 /**
  * Derives the exact outpatient clinical workflow stage strictly following:
- * 问诊 -> AI记录病历 -> 签署首版病历 -> 录入初步诊断 -> 开具检查 -> 回填病历形成第二版 + 确证主诊断 -> 开具处方或严重转院 -> 完诊.
+ * 问诊 -> AI记录病历 -> 签署首版病历 -> 录入初步诊断 -> 开具检查 -> 结合报告确证主诊断 -> 更新并签署病历第二版 -> 开具处方或严重转院 -> 完诊.
  */
 export function deriveOutpatientWorkflowStage(
   caseDetail: DoctorCaseDetail | undefined,
@@ -339,17 +340,22 @@ export function deriveOutpatientWorkflowStage(
   const returnedReports = extractReturnedInvestigationSummaries(caseDetail, true).length
   const hasReturnedReports = returnedReports > 0
 
-  // Stage 5: Reports returned -> backfill 2nd EMR revision & confirm primary diagnosis
-  if (hasReturnedReports && (!hasSecondSignedEmr || !hasConfirmedPrimary)) {
-    return 'revise-emr-and-confirm-diagnosis'
+  // Stage 5: Reports returned & primary diagnosis still provisional -> confirm primary diagnosis FIRST
+  if (hasReturnedReports && !hasConfirmedPrimary) {
+    return 'confirm-diagnosis'
   }
 
-  // Stage 3 & 4: Preliminary diagnosis recorded, not yet confirmed
+  // Stage 3 & 4: Preliminary diagnosis recorded, awaiting orders or reports
   if (!hasConfirmedPrimary) {
     return activeInvestigations === 0 ? 'order-investigations' : 'awaiting-reports'
   }
 
-  // Stage 6: Primary diagnosis confirmed (+ 2nd EMR revision signed if reports returned) -> Prescribe or Admit/Refer
+  // Stage 6: Primary diagnosis confirmed & reports returned, 2nd EMR not yet signed -> revise & sign 2nd EMR
+  if (hasReturnedReports && !hasSecondSignedEmr) {
+    return 'revise-emr'
+  }
+
+  // Stage 7: Primary diagnosis confirmed (+ 2nd EMR revision signed if reports returned) -> Prescribe or Admit/Refer
   const rx = caseDetail.medicationConclusion?.prescription
   const hasActiveRx = rx !== undefined && rx.status !== 'withdrawn'
   const hasNoMedication = caseDetail.medicationConclusion?.noMedication !== undefined
@@ -357,11 +363,11 @@ export function deriveOutpatientWorkflowStage(
     return 'treatment-or-referral'
   }
 
-  // Stage 7: Treatment concluded -> Complete encounter
+  // Stage 8: Treatment concluded -> Complete encounter
   return 'complete-encounter'
 }
 
-/** Projects a deterministic auxiliaryExamination backfill card when investigation reports have returned and 2nd EMR revision is not yet signed. */
+/** Projects a deterministic auxiliaryExamination backfill card after primary diagnosis is confirmed and 2nd EMR revision is not yet signed. */
 export function buildPostReportSuggestions(
   caseDetail: DoctorCaseDetail | undefined,
   zh: boolean,
@@ -371,6 +377,10 @@ export function buildPostReportSuggestions(
   if (signedDocs.length === 0) return []
   const hasSecondSignedEmr = signedDocs.length >= 2 || signedDocs.some(doc => doc.revisionNumber >= 2)
   if (hasSecondSignedEmr) return []
+  const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+  if (!hasConfirmedPrimary) return []
   const summaries = extractReturnedInvestigationSummaries(caseDetail, zh)
   if (summaries.length === 0) return []
 
@@ -510,9 +520,10 @@ function normalizeActionLabel(label: string): string {
  * 2. 首版病历已签 -> 录入初步诊断
  * 3. 初步诊断已录 -> 开具检验检查
  * 4. 等待检查回报 -> 静默等待（不提前跳转）
- * 5. 检查回报 -> 回填结果并签署第二版病历 + 结合结果更新并确证主诊断
- * 6. 第二版病历已签 + 主诊断已确诊 -> 开具处方（危重病例附 评估收治住院 / 开具住院证）
- * 7. 已完成处方/无需用药 -> 核对完诊清单并完诊
+ * 5. 检查回报 -> 先结合结果更新并确证主诊断
+ * 6. 主诊断已确诊 -> 再结合报告与确诊诊断更新并签署第二版病历
+ * 7. 第二版病历已签 + 主诊断已确诊 -> 开具处方（危重病例附 去开具住院证 / 转院）
+ * 8. 已完成处方/无需用药 -> 去核对完诊清单并完诊
  */
 export function buildOutpatientStageNextActions(
   caseDetail: DoctorCaseDetail | undefined,
@@ -584,54 +595,50 @@ export function buildOutpatientStageNextActions(
     ]
   }
 
-  if (stage === 'revise-emr-and-confirm-diagnosis') {
-    const signedDocs = caseDetail.clinicalDocument?.signed ?? []
-    const hasSecondSignedEmr = signedDocs.length >= 2 || signedDocs.some(doc => doc.revisionNumber >= 2)
-    const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
-      entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
-    )
-    const { hasAnyDraftDiff, hasCompletePostReportRevision } = getEmrRevisionReadiness(caseDetail, centerDraft)
+  if (stage === 'confirm-diagnosis') {
     const stagedDxEntries = caseDetail.diagnosis?.draft?.entries ?? centerDraft?.diagnosisEntries ?? []
     const hasStagedConfirmedPrimaryDx = stagedDxEntries.some(
       entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
     )
     const actions: AmbientSuggestedAction[] = []
-    if (!hasSecondSignedEmr) {
-      if (!hasCompletePostReportRevision) {
-        actions.push({
-          id: 'post-report-revise-emr',
-          kind: 'assistant-action',
-          label: hasAnyDraftDiff
-            ? (zh ? 'AI 完善评估/处置草稿' : 'AI update assessment & plan')
-            : (zh ? 'AI 结合报告起草第二版病历' : 'AI draft 2nd EMR revision'),
-          prompt: hasAnyDraftDiff
-            ? '检查/检验结果已回填至草稿，但评估、处置或随访尚未结合最新报告更新。请保留已回填的辅助检查内容，仅调用 macro_clinical_document_patch_draft 结合最新检查报告与诊断同步更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可仅停留在辅助检查）；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。'
-            : '检查/检验结果已回报，请综合最新报告结论，仅调用 macro_clinical_document_patch_draft 同步更新「辅助检查（auxiliaryExamination）、评估（assessment）、处置（disposition）与随访（followUp）」形成第二版病历修订草稿；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。',
-        })
-      }
+    if (!hasStagedConfirmedPrimaryDx) {
       actions.push({
-        id: 'stage-jump-revise-emr',
-        kind: 'inspect-record',
-        label: zh ? '去病历页签署修订' : 'Sign revision in EMR',
-        target: 'record',
+        id: 'post-report-update-diagnosis',
+        kind: 'assistant-action',
+        label: zh ? 'AI 结合结果推荐确诊诊断' : 'AI suggest confirmed Dx',
+        prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，调用 encounter_diagnosis_draft_set 保存更新后的确诊诊断草稿（role: "primary", verificationStatus: "confirmed"）并通过 propose_clinical_suggestions 推送结构化诊断建议；严禁调用 batch_confirm_clinical_orders 或 encounter_diagnosis_confirm，由医生前往诊断页自行核对确认。',
       })
     }
-    if (!hasConfirmedPrimary) {
-      if (!hasStagedConfirmedPrimaryDx) {
-        actions.push({
-          id: 'post-report-update-diagnosis',
-          kind: 'assistant-action',
-          label: zh ? 'AI 结合结果推荐确诊诊断' : 'AI suggest confirmed Dx',
-          prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，调用 encounter_diagnosis_draft_set 保存更新后的确诊诊断草稿（role: "primary", verificationStatus: "confirmed"）并通过 propose_clinical_suggestions 推送结构化诊断建议；严禁调用 batch_confirm_clinical_orders 或 encounter_diagnosis_confirm，由医生前往诊断页自行核对确认。',
-        })
-      }
+    actions.push({
+      id: 'stage-jump-confirm-diagnosis',
+      kind: 'inspect-record',
+      label: zh ? '去诊断页确证主诊断' : 'Confirm primary Dx',
+      target: 'diagnosis',
+    })
+    return actions
+  }
+
+  if (stage === 'revise-emr') {
+    const { hasAnyDraftDiff, hasCompletePostReportRevision } = getEmrRevisionReadiness(caseDetail, centerDraft)
+    const actions: AmbientSuggestedAction[] = []
+    if (!hasCompletePostReportRevision) {
       actions.push({
-        id: 'stage-jump-confirm-diagnosis',
-        kind: 'inspect-record',
-        label: zh ? '去诊断页确证主诊断' : 'Confirm primary Dx',
-        target: 'diagnosis',
+        id: 'post-report-revise-emr',
+        kind: 'assistant-action',
+        label: hasAnyDraftDiff
+          ? (zh ? 'AI 完善评估/处置草稿' : 'AI update assessment & plan')
+          : (zh ? 'AI 结合报告起草第二版病历' : 'AI draft 2nd EMR revision'),
+        prompt: hasAnyDraftDiff
+          ? '主诊断已确诊且检查/检验结果已回填至草稿，但评估、处置或随访尚未结合最新报告与确诊诊断更新。请保留已回填的辅助检查内容，仅调用 macro_clinical_document_patch_draft 结合最新检查报告与已确诊主诊断同步更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可仅停留在辅助检查）；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。'
+          : '主诊断已确诊且检查/检验结果已回报，请综合最新报告结论与已确诊主诊断，仅调用 macro_clinical_document_patch_draft 同步更新「辅助检查（auxiliaryExamination）、评估（assessment）、处置（disposition）与随访（followUp）」形成第二版病历修订草稿；严禁调用 batch_confirm_clinical_orders 或任何正式签署工具，由医生前往病历页自行核对并提交修订签名。',
       })
     }
+    actions.push({
+      id: 'stage-jump-revise-emr',
+      kind: 'inspect-record',
+      label: zh ? '去病历页签署修订' : 'Sign revision in EMR',
+      target: 'record',
+    })
     return actions
   }
 
@@ -1629,8 +1636,8 @@ export function ClinicalSuggestionsPane({
             </div>
             <p className="leading-relaxed text-muted-foreground">
               {zh
-                ? '请先向患者发起问诊。系统将按门诊诊疗顺序（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 回填第二版病历与确证主诊断 → 开具处方/评估收治 → 完诊）逐步给出待审建议。'
-                : 'Start patient consultation first. Suggestions follow the clinical sequence: consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → 2nd EMR & confirm diagnosis → Rx/admission → completion.'}
+                ? '请先向患者发起问诊。系统将按门诊诊疗顺序（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治 → 完诊）逐步给出待审建议。'
+                : 'Start patient consultation first. Suggestions follow the clinical sequence: consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → confirm primary diagnosis → revise & sign 2nd EMR → Rx/admission → completion.'}
             </p>
             <Button
               className="gap-1.5"
