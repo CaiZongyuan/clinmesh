@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
 import {
-  buildDiagnosisLifecycleNextActions,
   buildDiagnosisLifecycleSuggestions,
+  buildOutpatientStageNextActions,
   buildPostReportNextActions,
   buildPostReportSuggestions,
   ClinicalSuggestionsPane,
+  deriveOutpatientWorkflowStage,
   type UnifiedSuggestionRow,
 } from './clinical-suggestions-pane.tsx'
 
@@ -358,18 +359,88 @@ describe('ClinicalSuggestionsPane', () => {
     )
   })
 
-  it('builds deterministic post-report auxiliaryExamination backfill card and next-step actions (revise EMR, update diagnosis, prescribe)', () => {
-    const caseWithReports = {
-      caseId: 'case-rep-1',
-      encounter: { id: 'enc-rep-1', status: 'in-progress', versionId: '3' },
-      clinicalDocument: {
-        signed: [{ revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } }],
-      },
+  it('strictly follows the 8-stage outpatient clinical workflow from silent room-entry to encounter completion', () => {
+    const emptyBase = {
+      caseId: 'case-flow',
+      encounter: { id: 'enc-flow', status: 'in-progress', versionId: '1' },
+      presentation: { chiefComplaint: '间断胸闷 5 小时' }, // Triage chief complaint alone must NOT trigger diagnosis!
+      triage: { acuityCode: 'level-2' },
+      consultation: { turns: [], version: 1 },
+      clinicalDocument: { signed: [] },
+      diagnosis: { draftVersion: 1 },
+      laboratoryRequests: { requests: [] },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+      medicationConclusion: {},
+    } as unknown as DoctorCaseDetail
+
+    // Stage 0: Just entered consultation room -> show NOTHING
+    expect(deriveOutpatientWorkflowStage(emptyBase)).toBe('awaiting-consultation')
+    expect(buildOutpatientStageNextActions(emptyBase, undefined, undefined, true)).toEqual([])
+
+    // Stage 0b: Doctor asked a question, but EMR draft not recorded yet -> still silent
+    const askedNoEmr = {
+      ...emptyBase,
+      consultation: { turns: [{ id: 't-1', sequence: 1, speaker: 'doctor', messageText: '哪里不舒服？' }], version: 2 },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(askedNoEmr)).toBe('awaiting-consultation')
+    expect(buildOutpatientStageNextActions(askedNoEmr, undefined, undefined, true)).toEqual([])
+
+    // Stage 1: Consultation started + EMR draft recorded -> Polish & sign 1st EMR
+    const withEmrDraft = {
+      ...askedNoEmr,
+      clinicalDocument: { draft: { chiefComplaint: '间断胸闷 5 小时' }, signed: [] },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(withEmrDraft)).toBe('sign-first-emr')
+    expect(buildOutpatientStageNextActions(withEmrDraft, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-sign-first-emr',
+    ])
+
+    // Stage 2: 1st EMR signed, no diagnosis -> Record preliminary diagnosis
+    const firstEmrSigned = {
+      ...withEmrDraft,
+      clinicalDocument: { signed: [{ revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } }] },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(firstEmrSigned)).toBe('preliminary-diagnosis')
+    expect(buildOutpatientStageNextActions(firstEmrSigned, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-preliminary-diagnosis',
+    ])
+
+    // Stage 3: Preliminary diagnosis recorded, 0 investigations -> Order investigations
+    const withProvisionalDx = {
+      ...firstEmrSigned,
       diagnosis: {
+        draftVersion: 2,
         confirmation: {
-          entries: [{ catalogItemId: 'dx-1', role: 'primary', verificationStatus: 'provisional' }],
+          entries: [{
+            catalogItemId: 'dx-ua',
+            code: 'I20.000',
+            display: '不稳定型心绞痛',
+            role: 'primary',
+            verificationStatus: 'provisional',
+          }],
         },
       },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(withProvisionalDx)).toBe('order-investigations')
+    expect(buildOutpatientStageNextActions(withProvisionalDx, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-order-investigations',
+    ])
+
+    // Stage 4: Investigation ordered, awaiting reports -> stay calm (no premature next-stage chips)
+    const awaitingReports = {
+      ...withProvisionalDx,
+      laboratoryRequests: {
+        requests: [{ id: 'lab-req-1', status: 'ordered', catalogItemId: 'lab-cbc' }],
+      },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(awaitingReports)).toBe('awaiting-reports')
+    expect(buildOutpatientStageNextActions(awaitingReports, undefined, undefined, true)).toEqual([])
+
+    // Stage 5: Reports returned, 1st EMR only + provisional primary -> Backfill 2nd EMR + Confirm primary Dx (NO premature Rx!)
+    const withReports = {
+      ...withProvisionalDx,
       laboratoryRequests: {
         requests: [{
           id: 'lab-req-1',
@@ -400,86 +471,70 @@ describe('ClinicalSuggestionsPane', () => {
           },
         }],
       },
-      medicationConclusion: {},
     } as unknown as DoctorCaseDetail
 
-    const backfill = buildPostReportSuggestions(caseWithReports, true)
+    const backfill = buildPostReportSuggestions(withReports, true)
     expect(backfill).toHaveLength(1)
-    expect(backfill[0]?.domain).toBe('record')
     if (backfill[0]?.domain === 'record') {
       expect(backfill[0].field).toBe('auxiliaryExamination')
-      expect(backfill[0].title).toContain('修订草稿')
+      expect(backfill[0].title).toContain('第二版修订草稿')
       expect(backfill[0].proposedValue).toContain('血常规 + CRP')
       expect(backfill[0].proposedValue).toContain('胸部CT平扫')
     }
+    const confirmCards = buildDiagnosisLifecycleSuggestions(withReports, undefined, true)
+    expect(confirmCards).toHaveLength(1)
+    expect(confirmCards[0]?.id).toBe('dx-lifecycle:confirm-primary')
 
-    const nextActions = buildPostReportNextActions(caseWithReports, true)
-    expect(nextActions.map(a => a.id)).toEqual([
+    expect(deriveOutpatientWorkflowStage(withReports)).toBe('revise-emr-and-confirm-diagnosis')
+    expect(buildPostReportNextActions(withReports, true).map(a => a.id)).toEqual([
       'post-report-revise-emr',
       'post-report-update-diagnosis',
-      'post-report-prescribe',
     ])
-    expect(nextActions[0]?.label).toContain('修订病历')
-    expect(nextActions[1]?.label).toContain('更新并确证诊断')
-    expect(nextActions[2]?.label).toContain('开具处方')
-  })
 
-  it('surfaces deterministic preliminary diagnosis and primary-diagnosis confirmation cards/chips and guards unhydrated legacy NHSA prescriptions', () => {
-    const caseNoDiagnosis = {
-      caseId: 'case-early',
-      encounter: { id: 'enc-early', status: 'in-progress', versionId: '1' },
+    // Stage 6: 2nd EMR signed + primary confirmed -> Prescribe (and severe level-2/ACS case also shows Admission/Referral!)
+    const readyForTreatment = {
+      ...withReports,
       clinicalDocument: {
-        draft: { chiefComplaint: '间断胸闷 5 小时' },
-        signed: [],
+        signed: [
+          { revisionNumber: 1, content: { auxiliaryExamination: '暂无辅助检查结果。' } },
+          { revisionNumber: 2, content: { auxiliaryExamination: '血常规+CRP、胸部CT已回填' } },
+        ],
       },
-      diagnosis: { draftVersion: 1 },
-      laboratoryRequests: { requests: [] },
-      imagingRequests: { requests: [] },
-      pathologyRequests: { requests: [] },
-      examinationRequests: { requests: [] },
-    } as unknown as DoctorCaseDetail
-
-    const earlyActions = buildDiagnosisLifecycleNextActions(caseNoDiagnosis, true)
-    expect(earlyActions.map(a => a.id)).toEqual(['lifecycle-preliminary-diagnosis'])
-    expect(earlyActions[0]?.label).toBe('录入初步诊断')
-
-    const caseProvisionalWithRx = {
-      caseId: 'case-acs',
-      encounter: { id: 'enc-acs', status: 'in-progress', versionId: '2' },
       diagnosis: {
-        draftVersion: 2,
+        draftVersion: 3,
         confirmation: {
           entries: [{
             catalogItemId: 'dx-ua',
             code: 'I20.000',
             display: '不稳定型心绞痛',
             role: 'primary',
-            verificationStatus: 'provisional',
+            verificationStatus: 'confirmed',
           }],
         },
       },
-      medicationConclusion: {
-        draft: { items: [{ catalogItemId: 'medication-nitroglycerin' }] },
-      },
-      laboratoryRequests: { requests: [] },
-      imagingRequests: { requests: [] },
-      pathologyRequests: { requests: [] },
-      examinationRequests: { requests: [] },
     } as unknown as DoctorCaseDetail
+    expect(buildPostReportSuggestions(readyForTreatment, true)).toEqual([])
+    expect(deriveOutpatientWorkflowStage(readyForTreatment)).toBe('treatment-or-referral')
+    expect(buildOutpatientStageNextActions(readyForTreatment, undefined, undefined, true).map(a => a.id)).toEqual([
+      'post-report-prescribe',
+      'stage-inpatient-referral',
+    ])
 
-    const confirmCards = buildDiagnosisLifecycleSuggestions(caseProvisionalWithRx, undefined, true)
-    expect(confirmCards).toHaveLength(1)
-    expect(confirmCards[0]?.id).toBe('dx-lifecycle:confirm-primary')
-    if (confirmCards[0]?.domain === 'diagnosis') {
-      expect(confirmCards[0].catalogItemId).toBe('dx-ua')
-      expect(confirmCards[0].verificationStatus).toBe('confirmed')
-      expect(confirmCards[0].role).toBe('primary')
-    }
+    // Stage 7: Prescription issued -> Complete encounter (+ referral option kept for severe case)
+    const readyToComplete = {
+      ...readyForTreatment,
+      medicationConclusion: {
+        prescription: { status: 'issued', items: [{ catalogItemId: 'medication-pci-aspirin' }] },
+      },
+    } as unknown as DoctorCaseDetail
+    expect(deriveOutpatientWorkflowStage(readyToComplete)).toBe('complete-encounter')
+    expect(buildOutpatientStageNextActions(readyToComplete, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-complete-encounter',
+      'stage-inpatient-referral',
+    ])
+  })
 
-    const confirmActions = buildDiagnosisLifecycleNextActions(caseProvisionalWithRx, true)
-    expect(confirmActions.map(a => a.id)).toEqual(['lifecycle-confirm-primary-diagnosis'])
-    expect(confirmActions[0]?.label).toBe('更新并确证主诊断')
-
+  it('guards unhydrated legacy NHSA prescriptions against single or batch accept', () => {
     // Legacy broken NHSA suggestion without referenceProduct cannot be accepted into draft
     const brokenLegacyRx: ClinicalSuggestionItem = {
       id: 'rx-legacy-broken',

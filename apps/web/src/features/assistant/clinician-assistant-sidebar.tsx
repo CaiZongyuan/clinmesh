@@ -829,8 +829,8 @@ export function ClinicianAssistantSidebar({
     setRightSidebarTabPref('chat')
     sendDirect(
       zh
-        ? '请结合当前病例的问诊、分诊体征、既往史与已出报告，先调用 `macro_search_clinical_catalog` 检索真实诊断、检验检查与本院药房目录（处方优先使用本院药房 `hospitalMatches` 真实 ID、标准通用名、允许剂量与整包装数量；主诊断未确诊前优先推送初步诊断与必查检验检查，切勿盲目提前推处方），再调用 `propose_clinical_suggestions` 一次性为右侧「智能建议」面板生成结构化建议（严禁编造体格检查，不直接发起高危正式签发）。'
-        : 'Review the visible clinical case, search real hospital catalogs via `macro_search_clinical_catalog` (preferring hospital formulary IDs, clean generic names, allowed doses, and whole-package quantities; prioritize preliminary diagnosis and essential investigations before primary diagnosis is confirmed), and call `propose_clinical_suggestions` without fabricating physical exam or triggering high-risk signing.',
+        ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 回填第二版病历与确证主诊断 → 开具处方/评估收治住院 → 完诊），仅针对当前阶段先调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量），再调用 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
+        : 'Check the current outpatient workflow stage first (consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → 2nd EMR revision & confirm diagnosis → Rx/admission → completion), look up real catalog IDs via `macro_search_clinical_catalog`, and call `propose_clinical_suggestions` ONLY for the current stage without jumping ahead or fabricating physical exam.',
     )
   }, [sendDirect, setRightSidebarTabPref, zh])
 

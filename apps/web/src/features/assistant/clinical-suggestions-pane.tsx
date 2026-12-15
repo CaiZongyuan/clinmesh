@@ -238,16 +238,139 @@ export function extractReturnedInvestigationSummaries(
   return lines
 }
 
-/** Projects a deterministic auxiliaryExamination backfill card when investigation reports have returned. */
+export type OutpatientWorkflowStage =
+  | 'awaiting-consultation'
+  | 'sign-first-emr'
+  | 'preliminary-diagnosis'
+  | 'order-investigations'
+  | 'awaiting-reports'
+  | 'revise-emr-and-confirm-diagnosis'
+  | 'treatment-or-referral'
+  | 'complete-encounter'
+
+const SEVERE_DIAGNOSIS_PREFIXES = ['I20', 'I21', 'I22', 'I26', 'I50', 'I60', 'I61', 'I63', 'J96', 'R57', 'A41'] as const
+
+function hasMeaningfulEmrDraftContent(
+  caseDetail: DoctorCaseDetail | undefined,
+  centerDraft: CenterDraftSnapshot | undefined,
+  ambientFieldProvenance?: Readonly<Record<string, AmbientFieldProvenance>>,
+): boolean {
+  if ((caseDetail?.clinicalDocument?.signed.length ?? 0) > 0) return true
+  if (ambientFieldProvenance !== undefined && Object.keys(ambientFieldProvenance).length > 0) return true
+  const checkMap = (fields: Readonly<Record<string, unknown>> | undefined): boolean => {
+    if (fields === undefined) return false
+    for (const [key, value] of Object.entries(fields)) {
+      if (typeof value !== 'string') continue
+      const trimmed = value.trim()
+      if (trimmed.length === 0) continue
+      if (key === 'auxiliaryExamination' && trimmed === '无特殊辅助检查结果') continue
+      return true
+    }
+    return false
+  }
+  return checkMap(caseDetail?.clinicalDocument?.draft as Record<string, unknown> | undefined)
+    || checkMap(centerDraft?.emrFields as Record<string, unknown> | undefined)
+}
+
+function countActiveInvestigations(caseDetail: DoctorCaseDetail | undefined): number {
+  if (caseDetail === undefined) return 0
+  return (
+    (caseDetail.laboratoryRequests?.requests ?? []).filter(r => r.status !== 'cancelled').length
+    + (caseDetail.imagingRequests?.requests ?? []).filter(r => r.status !== 'cancelled').length
+    + (caseDetail.pathologyRequests?.requests ?? []).filter(r => r.status !== 'cancelled').length
+    + (caseDetail.examinationRequests?.requests ?? []).filter(r => r.status !== 'cancelled').length
+  )
+}
+
+function isSevereOrCriticalOutpatientCase(caseDetail: DoctorCaseDetail): boolean {
+  const acuity = caseDetail.triage?.acuityCode
+  if (acuity === 'level-1' || acuity === 'level-2') return true
+  const entries = caseDetail.diagnosis?.confirmation?.entries ?? []
+  if (entries.some(e => e.verificationStatus !== 'refuted' && SEVERE_DIAGNOSIS_PREFIXES.some(prefix => e.code.toUpperCase().startsWith(prefix)))) {
+    return true
+  }
+  const hasCriticalConclusion = (caseDetail.laboratoryRequests?.requests ?? []).some(
+    req => req.status !== 'cancelled' && req.report !== undefined && /危急值|心肌梗死|急性冠脉|肺栓塞|休克/.test(req.report.conclusion),
+  )
+  return hasCriticalConclusion
+}
+
+/**
+ * Derives the exact outpatient clinical workflow stage strictly following:
+ * 问诊 -> AI记录病历 -> 签署首版病历 -> 录入初步诊断 -> 开具检查 -> 回填病历形成第二版 + 确证主诊断 -> 开具处方或严重转院 -> 完诊.
+ */
+export function deriveOutpatientWorkflowStage(
+  caseDetail: DoctorCaseDetail | undefined,
+  centerDraft?: CenterDraftSnapshot | undefined,
+  ambientFieldProvenance?: Readonly<Record<string, AmbientFieldProvenance>>,
+): OutpatientWorkflowStage {
+  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') {
+    return 'awaiting-consultation'
+  }
+  const signedDocs = caseDetail.clinicalDocument?.signed ?? []
+  const hasFirstSignedEmr = signedDocs.length >= 1
+  const hasSecondSignedEmr = signedDocs.length >= 2 || signedDocs.some(doc => doc.revisionNumber >= 2)
+  const hasConsultation = (caseDetail.consultation?.turns.length ?? 0) > 0
+  const hasRecordedEmr = hasMeaningfulEmrDraftContent(caseDetail, centerDraft, ambientFieldProvenance)
+
+  // Stage 0: Just entered consultation room (no consultation yet or EMR not yet recorded) -> show nothing
+  if (!hasFirstSignedEmr && (!hasConsultation || !hasRecordedEmr)) {
+    return 'awaiting-consultation'
+  }
+  // Stage 1: Consultation started and at least one EMR draft recorded -> polish & sign first EMR
+  if (!hasFirstSignedEmr) {
+    return 'sign-first-emr'
+  }
+
+  const confirmedEntries = caseDetail.diagnosis?.confirmation?.entries ?? []
+  const hasRecordedDiagnosis = confirmedEntries.length > 0
+  // Stage 2: First EMR signed, no preliminary diagnosis yet
+  if (!hasRecordedDiagnosis) {
+    return 'preliminary-diagnosis'
+  }
+
+  const hasConfirmedPrimary = confirmedEntries.some(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+  const activeInvestigations = countActiveInvestigations(caseDetail)
+  const returnedReports = extractReturnedInvestigationSummaries(caseDetail, true).length
+  const hasReturnedReports = returnedReports > 0
+
+  // Stage 5: Reports returned -> backfill 2nd EMR revision & confirm primary diagnosis
+  if (hasReturnedReports && (!hasSecondSignedEmr || !hasConfirmedPrimary)) {
+    return 'revise-emr-and-confirm-diagnosis'
+  }
+
+  // Stage 3 & 4: Preliminary diagnosis recorded, not yet confirmed
+  if (!hasConfirmedPrimary) {
+    return activeInvestigations === 0 ? 'order-investigations' : 'awaiting-reports'
+  }
+
+  // Stage 6: Primary diagnosis confirmed (+ 2nd EMR revision signed if reports returned) -> Prescribe or Admit/Refer
+  const rx = caseDetail.medicationConclusion?.prescription
+  const hasActiveRx = rx !== undefined && rx.status !== 'withdrawn'
+  const hasNoMedication = caseDetail.medicationConclusion?.noMedication !== undefined
+  if (!hasActiveRx && !hasNoMedication) {
+    return 'treatment-or-referral'
+  }
+
+  // Stage 7: Treatment concluded -> Complete encounter
+  return 'complete-encounter'
+}
+
+/** Projects a deterministic auxiliaryExamination backfill card when investigation reports have returned and 2nd EMR revision is not yet signed. */
 export function buildPostReportSuggestions(
   caseDetail: DoctorCaseDetail | undefined,
   zh: boolean,
 ): ClinicalSuggestionItem[] {
   if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  const signedDocs = caseDetail.clinicalDocument?.signed ?? []
+  if (signedDocs.length === 0) return []
+  const hasSecondSignedEmr = signedDocs.length >= 2 || signedDocs.some(doc => doc.revisionNumber >= 2)
+  if (hasSecondSignedEmr) return []
   const summaries = extractReturnedInvestigationSummaries(caseDetail, zh)
   if (summaries.length === 0) return []
 
-  const hasSignedEmr = (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
   const combined = summaries.join('\n')
   const nowIso = new Date().toISOString()
 
@@ -258,30 +381,29 @@ export function buildPostReportSuggestions(
       source: 'cds',
       sourceLabel: zh ? `检查回报 · ${summaries.length} 项` : `${summaries.length} Report(s) Ready`,
       title: zh
-        ? (hasSignedEmr ? '回填检查结果至「辅助检查」（修订草稿）' : '回填检查结果至「辅助检查」')
-        : (hasSignedEmr ? 'Backfill reports into Auxiliary Exam (revision)' : 'Backfill reports into Auxiliary Exam'),
+        ? '回填检查结果至「辅助检查」（第二版修订草稿）'
+        : 'Backfill reports into Auxiliary Exam (2nd revision)',
       status: 'pending',
       field: 'auxiliaryExamination',
       proposedValue: combined,
       mode: 'append',
       rationale: zh
-        ? (hasSignedEmr
-            ? `已回报 ${summaries.length} 份检验/检查报告。采纳后将写入病历修订草稿并自动展开修订区，供您核对后签署病历修订。`
-            : `已回报 ${summaries.length} 份检验/检查报告，可一键回填至结构化病历「辅助检查」栏。`)
-        : `${summaries.length} investigation report(s) returned and ready to backfill into Auxiliary Examination.`,
+        ? `已回报 ${summaries.length} 份检验/检查报告。采纳后将写入病历修订草稿并自动展开修订区，供您核对后签署第二版病历。`
+        : `${summaries.length} investigation report(s) returned and ready to backfill into the 2nd EMR revision.`,
       createdAt: nowIso,
       updatedAt: nowIso,
     },
   ]
 }
 
-/** Projects a deterministic diagnosis upgrade card when a preliminary primary diagnosis is blocking prescribing or reports have returned. */
+/** Projects a deterministic diagnosis upgrade card when first EMR is signed, a preliminary primary diagnosis exists, and reports have returned (or Rx draft is blocked). */
 export function buildDiagnosisLifecycleSuggestions(
   caseDetail: DoctorCaseDetail | undefined,
   centerDraft: CenterDraftSnapshot | undefined,
   zh: boolean,
 ): ClinicalSuggestionItem[] {
   if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
+  if ((caseDetail.clinicalDocument?.signed.length ?? 0) === 0) return []
   const recordedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).find(
     entry => entry.role === 'primary',
   )
@@ -317,7 +439,7 @@ export function buildDiagnosisLifecycleSuggestions(
       ...(recordedPrimary.referenceConcept !== undefined ? { referenceConcept: recordedPrimary.referenceConcept } : {}),
       rationale: zh
         ? (returnedReportCount > 0
-            ? `已回报 ${returnedReportCount} 份检查报告，当前主诊断「${recordedPrimary.display}」仍为待确诊状态。点击「采纳」可将其更新为「确诊」写入诊断草稿，随后点击「去诊断页确认」即可解除处方门禁（如需更换更精确 ICD-10 诊断编码，可点下方「结合结果更新并确证诊断」）。`
+            ? `已回报 ${returnedReportCount} 份检查报告，当前主诊断「${recordedPrimary.display}」仍为初步状态。点击「采纳」可将其更新为「确诊」写入诊断草稿，随后点击「去诊断页确认」即可解除处方门禁（如需更换更精确 ICD-10 诊断编码，可点下方「结合结果更新并确证主诊断」）。`
             : `当前主诊断「${recordedPrimary.display}」尚未设为「确诊」，系统已阻断正式开具处方。点击「采纳」可将主诊断更新为「确诊」并前往诊断页确认。`)
         : `Primary diagnosis "${recordedPrimary.display}" is not yet confirmed. Accept to stage as Confirmed and unlock prescribing.`,
       createdAt: nowIso,
@@ -326,102 +448,146 @@ export function buildDiagnosisLifecycleSuggestions(
   ]
 }
 
-/** Builds deterministic diagnosis-lifecycle chips so entering a preliminary diagnosis or confirming primary diagnosis is always 1 click away. */
-export function buildDiagnosisLifecycleNextActions(
+/**
+ * Builds deterministic stage-gated next-step chips strictly aligned with the outpatient clinical workflow:
+ * 0. 刚进诊室（未问诊 / 未录病历）-> 空
+ * 1. 已问诊 + 已录病历 -> 整理并签署首版病历
+ * 2. 首版病历已签 -> 录入初步诊断
+ * 3. 初步诊断已录 -> 开具检验检查
+ * 4. 等待检查回报 -> 静默等待（不提前跳转）
+ * 5. 检查回报 -> 回填结果并签署第二版病历 + 结合结果更新并确证主诊断
+ * 6. 第二版病历已签 + 主诊断已确诊 -> 开具处方（危重病例附 评估收治住院 / 开具住院证）
+ * 7. 已完成处方/无需用药 -> 核对完诊清单并完诊
+ */
+export function buildOutpatientStageNextActions(
   caseDetail: DoctorCaseDetail | undefined,
+  centerDraft: CenterDraftSnapshot | undefined,
+  ambientFieldProvenance: Readonly<Record<string, AmbientFieldProvenance>> | undefined,
   zh: boolean,
 ): AmbientSuggestedAction[] {
   if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
-  const confirmedEntries = caseDetail.diagnosis?.confirmation?.entries ?? []
-  const hasReturnedReports = extractReturnedInvestigationSummaries(caseDetail, zh).length > 0
+  const stage = deriveOutpatientWorkflowStage(caseDetail, centerDraft, ambientFieldProvenance)
 
-  if (confirmedEntries.length === 0) {
-    const hasClinicalInput = Boolean(caseDetail.clinicalDocument?.draft?.chiefComplaint?.trim())
-      || Boolean(caseDetail.clinicalDocument?.draft?.historyOfPresentIllness?.trim())
-      || (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
-      || (caseDetail.consultation?.turns.length ?? 0) > 0
-      || Boolean(caseDetail.presentation?.chiefComplaint?.trim())
-    if (!hasClinicalInput) return []
+  if (stage === 'awaiting-consultation' || stage === 'awaiting-reports') {
+    return []
+  }
+
+  if (stage === 'sign-first-emr') {
     return [
       {
-        id: 'lifecycle-preliminary-diagnosis',
+        id: 'stage-sign-first-emr',
+        kind: 'assistant-action',
+        label: zh ? '整理并签署首版病历' : 'Polish & sign first EMR',
+        prompt: '请结合当前问诊对话，核对并补全 12 字段门诊病历草稿（保护医生手改字段、严禁编造体格检查 physicalExamination），调用 macro_clinical_document_patch_draft 保存后，调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
+        requiresConfirmationHint: true,
+      },
+    ]
+  }
+
+  if (stage === 'preliminary-diagnosis') {
+    return [
+      {
+        id: 'stage-preliminary-diagnosis',
         kind: 'assistant-action',
         label: zh ? '录入初步诊断' : 'Record preliminary diagnosis',
-        prompt: '请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 propose_clinical_suggestions 推送初步主诊断建议（role: "primary", verificationStatus: "provisional"），并直接保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一张确认卡片供我一键确认录入。',
+        prompt: '首版病历已签署。请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 propose_clinical_suggestions 推送初步主诊断建议（role: "primary", verificationStatus: "provisional"），并保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起确认卡片供我一键确认录入。',
         requiresConfirmationHint: true,
       },
     ]
   }
 
-  const hasConfirmedPrimary = confirmedEntries.some(
-    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
-  )
-  if (!hasConfirmedPrimary && !hasReturnedReports) {
+  if (stage === 'order-investigations') {
     return [
       {
-        id: 'lifecycle-confirm-primary-diagnosis',
+        id: 'stage-order-investigations',
         kind: 'assistant-action',
-        label: zh ? '更新并确证主诊断' : 'Update & confirm primary diagnosis',
-        prompt: '当前主诊断尚未确诊。请结合现有病史、体征与临床依据，调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 核对最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送主诊断确证建议（role: "primary", verificationStatus: "confirmed"），并保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片待我审批。',
+        label: zh ? '开具检验检查' : 'Order investigations',
+        prompt: '首版病历已签署且初步诊断已录入。请结合当前初步诊断与专病路径，先调用 macro_search_clinical_catalog 检索本院可开立的检验、功能检查（如心电图/心脏超声）及影像目录，通过 propose_clinical_suggestions 推送本次所需的检验检查建议卡片（附真实目录 ID 与价格），供我采纳并开具。',
         requiresConfirmationHint: true,
       },
     ]
   }
 
-  return []
+  if (stage === 'revise-emr-and-confirm-diagnosis') {
+    const signedDocs = caseDetail.clinicalDocument?.signed ?? []
+    const hasSecondSignedEmr = signedDocs.length >= 2 || signedDocs.some(doc => doc.revisionNumber >= 2)
+    const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
+      entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+    )
+    const actions: AmbientSuggestedAction[] = []
+    if (!hasSecondSignedEmr) {
+      actions.push({
+        id: 'post-report-revise-emr',
+        kind: 'assistant-action',
+        label: zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR',
+        prompt: '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 与 macro_clinical_document_patch_draft 回填「辅助检查、评估、处置与随访」形成第二版病历修订草稿，并调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认。',
+        requiresConfirmationHint: true,
+      })
+    }
+    if (!hasConfirmedPrimary) {
+      actions.push({
+        id: 'post-report-update-diagnosis',
+        kind: 'assistant-action',
+        label: zh ? '结合结果更新并确证主诊断' : 'Update & confirm primary diagnosis',
+        prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新后的主诊断建议（role: "primary", verificationStatus: "confirmed"），同时用 encounter_diagnosis_draft_set 保存确诊诊断草稿并通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我直接审批生效。',
+        requiresConfirmationHint: true,
+      })
+    }
+    return actions
+  }
+
+  const severe = isSevereOrCriticalOutpatientCase(caseDetail)
+
+  if (stage === 'treatment-or-referral') {
+    const actions: AmbientSuggestedAction[] = [
+      {
+        id: 'post-report-prescribe',
+        kind: 'assistant-action',
+        label: zh ? '开具处方' : 'Propose prescription',
+        prompt: '主诊断已确诊且病历已就绪。请先核对过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议（若临床无需用药请说明原因并发起确认无需用药），供我审阅采纳。',
+        requiresConfirmationHint: true,
+      },
+    ]
+    if (severe) {
+      actions.push({
+        id: 'stage-inpatient-referral',
+        kind: 'assistant-action',
+        label: zh ? '病情危重 · 评估收治住院' : 'Evaluate admission / referral',
+        prompt: '当前患者病情危重或存在高危收治指征。请综合当前确诊诊断、检查结果与风险分级评估是否需收治住院/转院，先查询本院可用住院病区目录，再通过 batch_confirm_clinical_orders({ inpatientReferral: { wardId, wardName, reason } }) 发起开具住院证确认卡片供我审阅决策。',
+        requiresConfirmationHint: true,
+      })
+    }
+    return actions
+  }
+
+  // stage === 'complete-encounter'
+  const actions: AmbientSuggestedAction[] = [
+    {
+      id: 'stage-complete-encounter',
+      kind: 'assistant-action',
+      label: zh ? '核对完诊清单并完诊' : 'Audit & complete encounter',
+      prompt: '当前病历、确诊主诊断与用药/处置结论均已完成。请先调用 macro_safety_completion_audit 检查全部完诊门禁，如全部满足请调用 batch_confirm_clinical_orders({ completeEncounter: true }) 发起完诊确认卡片供我一键完诊；如有未满足项请明确指出。',
+      requiresConfirmationHint: true,
+    },
+  ]
+  if (severe) {
+    actions.push({
+      id: 'stage-inpatient-referral',
+      kind: 'assistant-action',
+      label: zh ? '评估收治住院 / 开具住院证' : 'Issue admission referral',
+      prompt: '当前患者病情较重，如需收治住院/转院，请先查询本院可用住院病区目录，再通过 batch_confirm_clinical_orders({ inpatientReferral: { wardId, wardName, reason } }) 发起开具住院证确认卡片供我审阅确认。',
+      requiresConfirmationHint: true,
+    })
+  }
+  return actions
 }
 
-/** Builds deterministic post-report next-step action cards (revise EMR, update diagnosis, prescribe). */
+/** Backwards-compatible helper delegating to the unified 8-stage workflow engine. */
 export function buildPostReportNextActions(
   caseDetail: DoctorCaseDetail | undefined,
   zh: boolean,
 ): AmbientSuggestedAction[] {
-  if (caseDetail === undefined || caseDetail.encounter.status !== 'in-progress') return []
-  const summaries = extractReturnedInvestigationSummaries(caseDetail, zh)
-  if (summaries.length === 0) return []
-
-  const hasSignedEmr = (caseDetail.clinicalDocument?.signed.length ?? 0) > 0
-  const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
-    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
-  )
-  const rx = caseDetail.medicationConclusion?.prescription
-  const hasActiveRx = rx !== undefined && rx.status !== 'withdrawn'
-  const hasNoMedication = caseDetail.medicationConclusion?.noMedication !== undefined
-
-  const actions: AmbientSuggestedAction[] = [
-    {
-      id: 'post-report-revise-emr',
-      kind: 'assistant-action',
-      label: zh
-        ? (hasSignedEmr ? '结合结果修订病历' : '结合结果更新重写病历')
-        : (hasSignedEmr ? 'Revise EMR with results' : 'Update EMR with results'),
-      prompt: hasSignedEmr
-        ? '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 给出「辅助检查、评估、处置与随访」的病历修订建议（首版病历已签署，写入病历修订草稿待我核对签署修订）。'
-        : '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 更新重写病历的「辅助检查、评估、处置与随访」字段草稿待我采纳。',
-      requiresConfirmationHint: hasSignedEmr,
-    },
-    {
-      id: 'post-report-update-diagnosis',
-      kind: 'assistant-action',
-      label: zh
-        ? (hasConfirmedPrimary ? '结合结果复核更新诊断' : '结合结果更新并确证诊断')
-        : (hasConfirmedPrimary ? 'Review & update diagnosis' : 'Update & confirm diagnosis'),
-      prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新后的主诊断建议（role: "primary", verificationStatus: "confirmed"），同时用 encounter_diagnosis_draft_set 保存确诊诊断草稿并通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我直接审批生效。',
-      requiresConfirmationHint: true,
-    },
-  ]
-
-  if (!hasActiveRx && !hasNoMedication) {
-    actions.push({
-      id: 'post-report-prescribe',
-      kind: 'assistant-action',
-      label: zh ? '结合结果开具处方' : 'Propose prescription from results',
-      prompt: '检查/检验结果已回报，请先核对主诊断是否已确诊、过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议（若无需用药请说明原因并给出建议），供我审阅采纳。',
-      requiresConfirmationHint: true,
-    })
-  }
-
-  return actions
+  return buildOutpatientStageNextActions(caseDetail, undefined, undefined, zh)
 }
 
 /** Projects auto-applied ambient EMR field provenance entries (including reverted ones for 1-click restore). */
@@ -537,18 +703,20 @@ export function useUnifiedClinicalSuggestions(input: {
     for (const item of buildDiagnosisLifecycleSuggestions(caseDetail, centerDraft, zh)) {
       pushUnique(item)
     }
-    for (const item of projectCdsPromptSuggestions(promptsQuery.data?.cards, zh)) {
-      pushUnique(item)
+    // Only project CDS rule-out investigation cards after first EMR is signed & preliminary diagnosis is recorded (Stage 3+).
+    const readyForInvestigations = (caseDetail?.clinicalDocument?.signed.length ?? 0) >= 1
+      && (caseDetail?.diagnosis?.confirmation?.entries.length ?? 0) >= 1
+    if (readyForInvestigations) {
+      for (const item of projectCdsPromptSuggestions(promptsQuery.data?.cards, zh)) {
+        pushUnique(item)
+      }
     }
     return { mergedItems: ordered, ambientRevertedIds: ambientProjection.revertedIds }
   }, [ambientFieldProvenance, caseDetail, centerDraft, promptsQuery.data?.cards, serverSuggestions, zh])
 
   const postReportNextActions = useMemo(
-    () => [
-      ...buildDiagnosisLifecycleNextActions(caseDetail, zh),
-      ...buildPostReportNextActions(caseDetail, zh),
-    ],
-    [caseDetail, zh],
+    () => buildOutpatientStageNextActions(caseDetail, centerDraft, ambientFieldProvenance, zh),
+    [ambientFieldProvenance, caseDetail, centerDraft, zh],
   )
 
   return useMemo(() => {
@@ -1298,12 +1466,12 @@ export function ClinicalSuggestionsPane({
           <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <SparklesIcon aria-hidden="true" className="size-4 text-info" />
-              <span>{zh ? '暂无待处理的结构化建议' : 'No pending clinical suggestions'}</span>
+              <span>{zh ? '等待问诊与病历进展' : 'Waiting for consultation progress'}</span>
             </div>
             <p className="leading-relaxed text-muted-foreground">
               {zh
-                ? '可一键让临床助手综合当前问诊、体征、既往史与检验结果，生成涵盖「病历录入、诊断、检验检查与处方」的结构化建议卡片，点击即可采纳入草稿或一键撤销。'
-                : 'Ask the clinician assistant to generate structured EMR, diagnosis, investigation, and prescription cards you can accept or undo in one click.'}
+                ? '请先向患者发起问诊。系统将按门诊诊疗顺序（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 回填第二版病历与确证主诊断 → 开具处方/评估收治 → 完诊）逐步给出待审建议。'
+                : 'Start patient consultation first. Suggestions follow the clinical sequence: consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → 2nd EMR & confirm diagnosis → Rx/admission → completion.'}
             </p>
             <Button
               className="gap-1.5"
@@ -1317,7 +1485,7 @@ export function ClinicalSuggestionsPane({
               <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
               {isRunning
                 ? (zh ? '助手正在分析病例…' : 'Analyzing case…')
-                : (zh ? '立即分析病例并生成智能建议' : 'Generate clinical suggestions')}
+                : (zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions')}
             </Button>
           </div>
         ) : activeRows.length > 0 ? (
