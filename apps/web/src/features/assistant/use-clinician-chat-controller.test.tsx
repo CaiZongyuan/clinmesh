@@ -1127,4 +1127,153 @@ describe('useClinicianChatController (#626)', () => {
     expect(result.current.selectedSessionId).toBeNull()
     expect(result.current.composerText).toBe('请保留这条草稿避免误清空')
   })
+
+  it('optimistically hides resolved approval cards without flashing on stale SSE/HTTP frames, and restores on error', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+
+    const approval = {
+      approvalId: 'appr-no-flash-1',
+      taskId: 11,
+      callId: 'tc-11',
+      operationId: 'batch.clinical-orders.confirm',
+      toolName: 'batch_confirm_clinical_orders',
+      title: '正式签署门诊病历',
+      summary: '确认后落库首版结构化病历',
+      risk: 'high-risk-write' as const,
+      details: [{ label: '正式签署门诊病历', value: '主诉：胸闷 5 小时', badge: '病历' }],
+      argumentsPreview: '{}',
+      createdAt: '2026-12-01T09:00:00.000Z',
+      expiresAt: '2026-12-01T10:00:00.000Z',
+    }
+    const detailWithApproval = makeDetail(
+      { sessionId: 'asess-appr', status: 'running' },
+      { pendingApprovals: [approval] },
+    )
+    let resolvePost: ((response: Response) => void) | undefined
+    let shouldFailPost = false
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return new Response(JSON.stringify({ sessions: [detailWithApproval.session] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-appr' && method === 'GET') {
+        return new Response(JSON.stringify(detailWithApproval), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname.startsWith('/api/agents/sessions/asess-appr/approvals/') && method === 'POST') {
+        if (shouldFailPost) {
+          return new Response(JSON.stringify({ error: { code: 'NETWORK_ERROR', message: '瞬时异常' } }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return await new Promise<Response>((resolve) => {
+          resolvePost = resolve
+        })
+      }
+      if (url.pathname === '/api/agents/providers/catalog') {
+        return new Response(JSON.stringify({ fetchedAt: '2026-12-01T09:00:00Z', providers: [], localProviders: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ encounterId: 'enc-1', caseId: 'case-1', entities: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const anchorRef = createRef<HTMLDivElement>()
+    const { result } = renderHook(
+      () => useClinicianChatController({
+        locale: 'zh-CN',
+        session: SESSION_CONTEXT,
+        listEncounterId: undefined,
+        open: true,
+        defaultPresentationEnabled: true,
+        clinicalEntitiesMode: 'session-bound',
+        newSessionScope: { encounterId: null, caseId: null, patientId: null },
+        autoSelectMode: 'manual',
+        focusedArtifact: null,
+        anchorContainerRef: anchorRef,
+      }),
+      { wrapper: createWrapper(queryClient) },
+    )
+
+    act(() => {
+      result.current.selectExistingSession('asess-appr')
+    })
+    await waitFor(() => {
+      expect(result.current.pendingApprovals).toHaveLength(1)
+      expect(MockEventSource.instances).toHaveLength(1)
+    })
+
+    // 1. Click approve -> card vanishes IMMEDIATELY (before HTTP returns)
+    act(() => {
+      result.current.resolveApprovalMutation.mutate({ approvalId: 'appr-no-flash-1', approved: true })
+    })
+    await waitFor(() => {
+      expect(result.current.pendingApprovals).toHaveLength(0)
+      expect(typeof resolvePost).toBe('function')
+    })
+
+    // 2. Stale in-flight SSE snapshot still containing the approval MUST NOT cause it to flash back
+    act(() => {
+      MockEventSource.instances[0]!.emit('snapshot', {
+        type: 'snapshot',
+        seq: 1,
+        detail: detailWithApproval,
+      })
+    })
+    expect(result.current.pendingApprovals).toHaveLength(0)
+
+    // 3. Even if the HTTP response still echoed the approval, sanitized cache + optimistic guard keep it hidden
+    await act(async () => {
+      resolvePost?.(new Response(JSON.stringify(detailWithApproval), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+    })
+    await waitFor(() => {
+      expect(result.current.resolveApprovalMutation.isPending).toBe(false)
+    })
+    expect(result.current.pendingApprovals).toHaveLength(0)
+    expect(queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail('asess-appr'))?.pendingApprovals).toHaveLength(0)
+
+    // 4. On genuine HTTP failure for a new approval, card rolls back cleanly for retry
+    const secondApproval = { ...approval, approvalId: 'appr-no-flash-2' }
+    const detailWithSecond = makeDetail(
+      { sessionId: 'asess-appr', status: 'running' },
+      { pendingApprovals: [secondApproval] },
+    )
+    act(() => {
+      MockEventSource.instances[0]!.emit('snapshot', {
+        type: 'snapshot',
+        seq: 2,
+        detail: detailWithSecond,
+      })
+    })
+    await waitFor(() => {
+      expect(result.current.pendingApprovals.map(item => item.approvalId)).toEqual(['appr-no-flash-2'])
+    })
+
+    shouldFailPost = true
+    act(() => {
+      result.current.resolveApprovalMutation.mutate({ approvalId: 'appr-no-flash-2', approved: true })
+    })
+    await waitFor(() => {
+      expect(result.current.displayedError).not.toBeNull()
+      expect(result.current.pendingApprovals.map(item => item.approvalId)).toEqual(['appr-no-flash-2'])
+    })
+  })
 })

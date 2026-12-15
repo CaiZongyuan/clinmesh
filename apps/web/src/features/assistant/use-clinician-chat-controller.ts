@@ -246,6 +246,9 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const [actionError, setActionError] = useState<{ code: string; message: string } | null>(null)
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
   const [recentSentUserId, setRecentSentUserId] = useState<string | null>(null)
+  const [optimisticallyResolvedApprovalIds, setOptimisticallyResolvedApprovalIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
 
   const scrollerViewportRef = useRef<HTMLDivElement | null>(null)
   const scrollerContentRef = useRef<HTMLDivElement | null>(null)
@@ -700,17 +703,37 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       if (selectedSessionId === null) throw new Error('No active session')
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
+    onMutate: ({ approvalId }) => {
+      setOptimisticallyResolvedApprovalIds((prev) => {
+        if (prev.has(approvalId)) return prev
+        const next = new Set(prev)
+        next.add(approvalId)
+        return next
+      })
+    },
     onSuccess: (updated, variables) => {
       setActionError(null)
-      writeSessionDetailCache(queryClient, updated)
-      patchSessionSummaryInLists(queryClient, actorScope, updated.session)
+      const sanitizedUpdated: AgentSessionDetail = {
+        ...updated,
+        pendingApprovals: (updated.pendingApprovals ?? []).filter(item => item.approvalId !== variables.approvalId),
+      }
+      writeSessionDetailCache(queryClient, sanitizedUpdated)
+      patchSessionSummaryInLists(queryClient, actorScope, sanitizedUpdated.session)
       invalidateSessionLists()
       const notice = onApprovalResolvedRef.current?.(variables)
       if (typeof notice === 'string' && notice.length > 0) {
         flashNotice(notice)
       }
     },
-    onError: (error) => setActionError(mapError(error)),
+    onError: (error, variables) => {
+      setOptimisticallyResolvedApprovalIds((prev) => {
+        if (!prev.has(variables.approvalId)) return prev
+        const next = new Set(prev)
+        next.delete(variables.approvalId)
+        return next
+      })
+      setActionError(mapError(error))
+    },
   })
 
   const resolveDevReflectionMutation = useMutation({
@@ -907,7 +930,11 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     return list
   }, [groupedMessages])
 
-  const pendingApprovals = activeDetail?.pendingApprovals ?? []
+  const pendingApprovals = useMemo(() => {
+    const list = activeDetail?.pendingApprovals ?? []
+    if (optimisticallyResolvedApprovalIds.size === 0) return list
+    return list.filter(item => !optimisticallyResolvedApprovalIds.has(item.approvalId))
+  }, [activeDetail?.pendingApprovals, optimisticallyResolvedApprovalIds])
   const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
   const devReflections = useMemo(
     () => (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed'),
@@ -974,6 +1001,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   useEffect(() => {
     prevUserCountRef.current = 0
     setRecentSentUserId(null)
+    setOptimisticallyResolvedApprovalIds(new Set())
   }, [selectedSessionId])
 
   useEffect(() => {

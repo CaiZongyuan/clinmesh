@@ -3496,7 +3496,7 @@ export class AgentSessionService {
     }
 
     // Refresh ephemeral clinician cookie/origin (and bounded LLM binding if needed) before waking
-    const delivery = await this.#deliverWakeSignal(
+    await this.#deliverWakeSignal(
       conversation,
       meta,
       actor,
@@ -3509,12 +3509,13 @@ export class AgentSessionService {
         ...(input.reason === undefined ? {} : { reason: input.reason }),
       },
     )
-    if (delivery === 'not_found' || delivery === 'closed') {
-      await conversation.commit(async (tx) => {
-        const doc = await tx.doc(ClinMeshPendingApprovalsDoc, conversation.id)
-        doc.items = doc.items.filter(item => item.approvalId !== approvalId)
-      }, BACKGROUND_CONTEXT)
-    }
+    // Remove the resolved approval immediately after the wake signal is delivered (or found closed)
+    // so the returned AgentSessionDetail and SSE stream drop the card at once without waiting for
+    // the asynchronously woken tool task to execute its idempotent cleanup commit.
+    await conversation.commit(async (tx) => {
+      const doc = await tx.doc(ClinMeshPendingApprovalsDoc, conversation.id)
+      doc.items = doc.items.filter(item => item.approvalId !== approvalId)
+    }, BACKGROUND_CONTEXT)
     return this.#buildDetail(conversation)
   }
 
