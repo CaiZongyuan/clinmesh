@@ -7,6 +7,7 @@ import {
   type DiagnosisDraftEntry,
   type DoctorCaseDetail,
   type DoctorQueueStatus,
+  type EncounterCompletionPreview,
   type EncounterCompletionTarget,
   type LaboratoryRequest
 } from '@clinmesh/contracts/his'
@@ -240,15 +241,51 @@ export function useDoctorCaseModel({
   const laboratoryPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'laboratory'])).rows
   const imagingPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'imaging']), 'imaging').rows
   const pathologyPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'pathology']), 'pathology').rows
-  const completion = useQuery({
+  const completionBasisKey = useMemo(() => {
+    const current = detail.data
+    if (current === undefined) return ''
+    return JSON.stringify([
+      current.encounter.id,
+      current.encounter.versionId,
+      current.encounter.status,
+      current.clinicalDocument?.draft?.version ?? 0,
+      (current.clinicalDocument?.signed ?? []).map(doc => `${doc.documentId}:${doc.revisionNumber}`),
+      current.diagnosis?.draftVersion ?? 0,
+      current.diagnosis?.draft !== undefined,
+      current.diagnosis?.confirmation?.id ?? '',
+      current.diagnosis?.confirmation?.revisionNumber ?? 0,
+      current.medicationConclusion?.draftVersion ?? 0,
+      current.medicationConclusion?.draft !== undefined,
+      current.medicationConclusion?.prescription?.id ?? '',
+      current.medicationConclusion?.prescription?.status ?? '',
+      current.medicationConclusion?.noMedication?.authoredAt ?? '',
+      current.laboratoryRequests?.draftVersion ?? 0,
+      current.laboratoryRequests?.draft !== undefined,
+      (current.laboratoryRequests?.requests ?? []).map(r => `${r.id}:${r.status}:${r.report?.acknowledgement?.acknowledgedAt ?? ''}`),
+      current.examinationRequests?.draftVersion ?? 0,
+      current.examinationRequests?.draft !== undefined,
+      (current.examinationRequests?.requests ?? []).map(r => `${r.id}:${r.status}:${r.report?.acknowledgement?.acknowledgedAt ?? ''}`),
+      current.imagingRequests?.draftVersion ?? 0,
+      current.imagingRequests?.draft !== undefined,
+      (current.imagingRequests?.requests ?? []).map(r => `${r.id}:${r.status}:${r.report?.acknowledgement?.acknowledgedAt ?? ''}`),
+      current.pathologyRequests?.draftVersion ?? 0,
+      current.pathologyRequests?.draft !== undefined,
+      (current.pathologyRequests?.requests ?? []).map(r => `${r.id}:${r.status}:${r.report?.acknowledgement?.acknowledgedAt ?? ''}`),
+    ])
+  }, [detail.data])
+  const completion = useQuery<EncounterCompletionPreview>({
     enabled: detail.data?.consultation !== undefined
       && detail.data.encounter.status === 'in-progress'
       && detail.data.status !== 'awaiting-doctor',
+    placeholderData: (previous: EncounterCompletionPreview | undefined) => (
+      previous?.encounterId === detail.data?.encounter.id ? previous : undefined
+    ),
     queryFn: ({ signal }) => getEncounterCompletion(detail.data?.encounter.id ?? '', signal),
     queryKey: [
       ...encounterCompletionScopeKey,
       detail.data?.encounter.id ?? '',
       detail.data?.encounter.versionId ?? '',
+      completionBasisKey,
     ],
   })
   useEffect(() => {

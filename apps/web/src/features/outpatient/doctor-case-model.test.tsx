@@ -121,4 +121,162 @@ describe('useDoctorCaseModel.refreshCaseById', () => {
     releaseSlowRefetch?.()
     await waitFor(() => expect(client.isFetching({ queryKey: diseasePackKeys.packs(scope, { caseId: 'case-1', kind: 'outpatient' }) })).toBe(0))
   })
+
+  it('处方通过待开面板签发后即使 Encounter versionId 未变，完诊清单仍自动重拉并更新为可完诊', async () => {
+    let prescriptionIssued = false
+    let completionFetchCount = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') {
+        return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      }
+      if (url.pathname === '/api/his/v1/doctor/queue') {
+        return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      }
+      if (url.pathname === '/api/his/v1/doctor/cases/case-rx-1') {
+        return Response.json({
+          allergies: [],
+          caseId: 'case-rx-1',
+          clinicalDocument: {
+            signed: [{
+              bundleId: 'bundle-1',
+              compositionId: 'comp-1',
+              compositionVersion: '1',
+              content: {
+                allergyHistory: '否认药物过敏史。',
+                assessment: '急性冠脉综合征。',
+                auxiliaryExamination: '肌钙蛋白升高。',
+                chiefComplaint: '胸闷 5 小时。',
+                disposition: '门诊规范药物治疗。',
+                familyHistory: '无特殊。',
+                followUp: '胸痛加重急诊复诊。',
+                historyOfPresentIllness: '间断胸闷 5 小时。',
+                menstrualHistory: '',
+                obstetricHistory: '',
+                physicalExamination: 'BP 148/90 mmHg。',
+                priorMedicalHistory: '高血压。',
+              },
+              documentId: 'doc-1',
+              provenanceId: 'prov-1',
+              revisionNumber: 1,
+              signedAt: '2026-12-15T11:50:00+08:00',
+            }],
+          },
+          consultation: { turns: [], version: 1 },
+          encounter: { id: 'enc-rx-1', status: 'in-progress', versionId: '3' },
+          medicationConclusion: prescriptionIssued
+            ? {
+                draftVersion: 2,
+                prescription: {
+                  authoredAt: '2026-12-15T12:00:00+08:00',
+                  authoredByPractitionerRoleId: 'doctor-role',
+                  id: 'rx-1',
+                  items: [{
+                    catalogItemId: 'med-aspirin',
+                    courseDays: 30,
+                    display: '阿司匹林肠溶片',
+                    doseText: '100 mg',
+                    frequencyCode: 'QD',
+                    medicationRequestId: 'mr-1',
+                    medicationRequestVersion: '1',
+                    quantity: 1,
+                    routeCode: 'PO',
+                  }],
+                  number: 'CM-RX-0001',
+                  status: 'signed',
+                  version: 1,
+                },
+              }
+            : {
+                draftVersion: 1,
+                draft: {
+                  items: [{
+                    catalogItemId: 'med-aspirin',
+                    courseDays: 30,
+                    doseText: '100 mg',
+                    frequencyCode: 'QD',
+                    quantity: 1,
+                    routeCode: 'PO',
+                  }],
+                },
+              },
+          patient: {
+            birthDate: '1960-01-01',
+            gender: 'male',
+            id: 'pat-1',
+            identifier: 'SYN-1',
+            name: '陈志远',
+            synthetic: true,
+            versionId: '1',
+          },
+          presentation: null,
+          priorFacts: [],
+          registrationNumber: 'CM-OP-001',
+          status: 'first-visit',
+          taskId: 'task-1',
+          taskVersion: '1',
+        })
+      }
+      if (url.pathname === '/api/his/v1/encounters/enc-rx-1/completion') {
+        completionFetchCount += 1
+        return Response.json({
+          canComplete: prescriptionIssued,
+          encounterId: 'enc-rx-1',
+          encounterVersion: '3',
+          items: [
+            { code: 'primary-diagnosis-confirmed', status: 'complete', statusText: '已确认主诊断', target: 'diagnosis' },
+            { code: 'clinical-document-signed', status: 'complete', statusText: '已签署结构化病历', target: 'clinical-document' },
+            { code: 'required-reports-acknowledged', status: 'complete', statusText: '必要报告已全部确认已阅', target: 'laboratory' },
+            {
+              code: 'medication-conclusion-recorded',
+              status: prescriptionIssued ? 'complete' : 'incomplete',
+              statusText: prescriptionIssued ? '已记录用药结论' : '待记录用药结论',
+              target: 'medication-conclusion',
+            },
+            {
+              code: 'no-pending-drafts',
+              status: prescriptionIssued ? 'complete' : 'incomplete',
+              statusText: prescriptionIssued ? '无未处理临床草稿' : '存在未处理临床草稿',
+              target: 'medication-conclusion',
+            },
+            { code: 'disposition-complete', status: 'complete', statusText: '已完善处置', target: 'clinical-document' },
+            { code: 'follow-up-complete', status: 'complete', statusText: '已完善随访安排', target: 'clinical-document' },
+          ],
+        })
+      }
+      throw new Error(`Unexpected outpatient model request: ${url.pathname}`)
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+
+    const { result } = renderHook(() => useDoctorCaseModel({
+      correctionNavigation: undefined,
+      locale: 'zh-CN',
+      navigation: null,
+      onCorrectionNavigationHandled: vi.fn(),
+      onQueueViewChange: vi.fn(),
+      onSelectedCaseIdChange: vi.fn(),
+      queueView: 'active',
+      selectedCaseId: 'case-rx-1',
+      session,
+    }), { wrapper })
+
+    await waitFor(() => expect(result.current.completion.data?.canComplete).toBe(false))
+    expect(completionFetchCount).toBe(1)
+
+    // Simulate DoctorRecommendationsPanel invalidating ONLY `doctor-case` after issuing prescription
+    // while `encounter.versionId` remains `'3'`.
+    prescriptionIssued = true
+    await act(async () => {
+      await client.invalidateQueries({ predicate: query => query.queryKey[0] === 'doctor-case' })
+    })
+
+    await waitFor(() => expect(result.current.completion.data?.canComplete).toBe(true))
+    expect(completionFetchCount).toBe(2)
+  })
 })

@@ -332,6 +332,8 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     await Promise.all([
       client.invalidateQueries({ queryKey: doctorRecommendationsKey(request.scope, request.state.caseId, request.state.kind) }),
       client.invalidateQueries({ predicate: query => query.queryKey[0] === 'doctor-case' && query.queryKey.includes(request.state.caseId) }),
+      client.invalidateQueries({ predicate: query => query.queryKey[0] === 'encounter-completion' }),
+      client.invalidateQueries({ predicate: query => query.queryKey[0] === 'doctor-queue' }),
       invalidateDiseasePackQueries(client, request.scope, { caseId: request.state.caseId, kind: 'outpatient' }),
     ])
     const remainingIdentity = JSON.stringify(request.manualItems.filter(item => !request.rows.some(row => row.key === identity(item.value))))
