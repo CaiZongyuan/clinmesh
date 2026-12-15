@@ -10,3 +10,5 @@ export {
   useVoiceSettings,
 } from './voice-settings-storage.ts'
 export { interruptClinicalCapture } from './use-voice-capture.ts'
+export { uploadRecording } from './voice-api.ts'
+export { reserveFileTranscription } from './use-voice-capture.ts'

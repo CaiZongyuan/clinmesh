@@ -60,6 +60,7 @@ export interface ServerVoiceConfig {
   ttsToken?: string | undefined
   upstreamTimeoutMs?: number | undefined
   finishTimeoutMs?: number | undefined
+  fileTrial?: boolean | undefined
   bailianToken?: string | undefined
   bailianWorkspace?: string | undefined
   bailianWsUrl?: string | undefined

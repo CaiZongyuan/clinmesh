@@ -1,12 +1,12 @@
 import { commandResponseSchema } from '@clinmesh/contracts/his'
-import { ambientSessionSchema, ambientViewSchema, type AmbientAction, type AmbientSession } from '@clinmesh/contracts/voice'
+import { RECORDING_MAX_BYTES, ambientSessionSchema, ambientViewSchema, type AmbientAction, type AmbientSession } from '@clinmesh/contracts/voice'
 import { Popover, PopoverTrigger, PopoverContent } from '@clinmesh/ui/components/popover'
 import { Button } from '@clinmesh/ui/components/button'
 import { useQuery } from '@tanstack/react-query'
 import { MicIcon, PauseIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
-import { useVoiceCapture, useVoiceConfig, isWebSpeechSttSupported } from '../voice/index.ts'
+import { uploadRecording, reserveFileTranscription, useVoiceCapture, useVoiceConfig, isWebSpeechSttSupported } from '../voice/index.ts'
 import { bindFocusedField } from './field-dictation.ts'
 import { pauseRecording } from './privacy-pause.ts'
 import { quoteAmbientSegment } from '../assistant/index.ts'
@@ -19,6 +19,8 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
   const { config } = useVoiceConfig()
   const enabled = !readOnly && !config.policyDisabled && (config.sttProvider === 'server'
     || (config.sttProvider === 'web-speech' && config.browserFallbackAllowed && isWebSpeechSttSupported()))
+  const fileInput = useRef<HTMLInputElement>(null)
+  const fileJob = useRef<ReturnType<typeof reserveFileTranscription>>(undefined)
   const pending = useRef<Promise<AmbientSession> | undefined>(undefined)
   const active = useRef<AmbientSession | undefined>(undefined)
   const [hold, setHold] = useState(false)
@@ -44,10 +46,42 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
   const status = session?.status ?? 'pending'
   useEffect(() => {
     setHold(false); setBusy(false); setFailed(false); setQuoteFailed(false)
-    return () => { generation.current++; releaseField(); pending.current = undefined; active.current = undefined }
+    return () => { generation.current++; fileJob.current?.release(); releaseField(); pending.current = undefined; active.current = undefined }
   }, [caseId, enabled, releaseField])
 
+  const transcribe = async (file: File) => {
+    if (busy || !config.fileTrial || !file.size || file.size > RECORDING_MAX_BYTES) return setFailed(true)
+    const job = reserveFileTranscription()
+    if (!job) return setFailed(true)
+    fileJob.current = job
+    const token = ++generation.current
+    setBusy(true)
+    setFailed(false)
+    const write = async (action: 'start' | 'end', revision: number) =>
+      (await apiMutation(`${path}/${action}`, commandResponseSchema(ambientSessionSchema),
+        { input: { caseId, revision, ...(action === 'start' ? { fileConsent: true } : {}) } },
+        { idempotencyKey: crypto.randomUUID() })).data
+    try {
+      const binding = await write('start', session?.revision ?? 0)
+      try {
+        if (!job.signal.aborted) await uploadRecording(binding, file, job.signal)
+      } finally {
+        await write('end', binding.revision)
+      }
+    } catch {
+      if (token === generation.current && !job.signal.aborted) setFailed(true)
+    } finally {
+      job.release()
+      if (fileJob.current === job) fileJob.current = undefined
+      if (token === generation.current) {
+        await view.refetch()
+        if (token === generation.current) setBusy(false)
+      }
+    }
+  }
+
   const control = async (action: AmbientAction, extra: Record<string, unknown> = {}) => {
+    if (action === 'decline') fileJob.current?.release()
     if (busy && action !== 'decline' && action !== 'pause') return
     const token = ++generation.current
     const write = async (revision: number) => (await apiMutation(`${path}/${action}`, commandResponseSchema(ambientSessionSchema),
@@ -138,7 +172,22 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
           {session && status !== 'ended' ? command('end','结束听写') : null}
         </>}
       </div> : null}
-      {failed || view.isError || capture.error ? <p role="status">听写未就绪</p> : null}
+      {config.fileTrial && !hold && view.data && (status === 'pending' || status === 'ended') && !busy ?
+        <div className="mt-2 space-y-1 border-t pt-2 text-xs" key={caseId}>
+          <p>仅沙盒试用 · 30 秒内单声道 16 kHz PCM16 WAV。仅限合成录音，禁止真实患者资料。百炼临时文件地址有效 48 小时，取消无法撤回已上传内容。</p>
+          <input ref={fileInput} type="file" accept=".wav" aria-label="选择合成录音" data-agent-secret="" className="w-full" />
+          <Button type="button" size="sm" variant="outline" data-agent-confirm="" onClick={event => {
+            if (!event.isTrusted) return
+            const input = fileInput.current
+            const file = input?.files?.[0]
+            if (!input || !file) return setFailed(true)
+            input.value = ''
+            void transcribe(file)
+          }}>患者同意本次上传百炼并转写</Button>
+        </div> : null}
+      {busy && fileJob.current && <Button type="button" size="sm" variant="outline"
+        onClick={() => fileJob.current?.release()}>取消文件转写</Button>}
+      {failed || view.isError || capture.error ? <p role="status">听写未就绪，可继续文字输入。</p> : null}
       {quoteFailed ? <p role="status">助手暂不可用，可继续手工编辑病历。</p> : null}
       {view.data?.segments.map(segment => <div className="mt-2 border-t pt-2" key={`${segment.sessionId}:${segment.seq}`}>
         <p>{segment.text}</p>

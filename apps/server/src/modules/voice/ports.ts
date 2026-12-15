@@ -45,6 +45,7 @@ export interface VoicePort {
     overrides?: VoiceCredentialOverrides,
     signal?: AbortSignal,
   ): Promise<SynthesizedSpeechResult>
+  transcribeFile?(wav: ArrayBuffer, overrides: VoiceCredentialOverrides, signal: AbortSignal, valid: () => boolean): Promise<string>
   openSttSession(input: {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined

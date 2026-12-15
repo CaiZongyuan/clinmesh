@@ -14,6 +14,8 @@ Status: implemented
 
 在[听写事实采信](https://github.com/CaiZongyuan/clinmesh/issues/900)中，医生选取单句交给已有委托助手。`clinical-proposal` 定义 `AmbientSourcePort`，`voice` 在连接阶段注入，提议和采纳时均读取原句。定稿后内容不可再修订，以会话和句序定位，以流标识固定版本；说话人提示或暂停引起的会话修订不改变原句。`voice` 经 `ClinicalReportedFactsPort` 在提议事务登记并将引用保存在句段 `facts_json`，采纳事务只核验草稿上的确切引用。
 
+[门诊录音文件](https://github.com/CaiZongyuan/clinmesh/issues/1013)通过 `start` 的 `fileConsent: true` 一次授权，与实时绑定互斥。仅沙盒显式试用时经 `POST /api/voice/recording` 接收有限长度 WAV。服务端仅向百炼签发的北京地域临时文件桶上传，随机生成对象名，限制结果下载域名，禁用跳转。每次请求及写回前复核授权，取消或撤销后丢弃迟到结果。本机只保存待核说话人、时间未知的句段。文件不会进入实时通道或查体专道。
+
 ## Alternatives considered
 
 按日查询不能覆盖跨日拒绝。依赖客户端查体标签或回调到达时的开关会误标跨界句。持久化音频用于重放会超出本次知情边界。自动交给后台代理会扩大转写可见范围；按字段隐式采信则可能把医生自行录入误作对另一句的认可。

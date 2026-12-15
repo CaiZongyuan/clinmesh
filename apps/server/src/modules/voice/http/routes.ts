@@ -1,12 +1,13 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
-  VOICE_SAMPLE_RATE,
+  VOICE_SAMPLE_RATE, RECORDING_MAX_BYTES, ambientBindingSchema,
   ambientControls, ambientQuerySchema, type AmbientAction,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
+import { bodyLimit } from 'hono/body-limit'
 import { Hono, type Context } from 'hono'
 import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
@@ -107,6 +108,45 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     } catch (error) {
       return voiceErrorResponse(context, error)
     }
+  })
+
+  router.post('/api/voice/recording', bodyLimit({
+    maxSize: RECORDING_MAX_BYTES,
+    onError: context => context.json(apiErrorBody(context, 'VOICE_INVALID_AUDIO', '录音文件过大'), 413),
+  }), async context => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const headers = context.req.raw.headers
+      identity.assertTrustedMutation(headers)
+      const actor = await identity.resolveActorContext(headers, 'voice.ambient-scribe.start', { requirePractitionerRoleHeader: true })
+      const binding = ambientBindingSchema.omit({ browser: true }).extend({ revision: z.coerce.number().int().positive() }).parse(context.req.query())
+      const overrides = { ...extractVoiceCredentialOverrides(headers), actorId: actor.actorId }
+      if (!ambient || !voice.transcribeFile || !voice.getConfig(overrides).fileTrial) {
+        throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', '录音文件转写未开放')
+      }
+      const acquired = limiter.acquireSttConnection(actor.actorId)
+      if (!acquired.allowed) throw new VoiceServiceError('VOICE_RATE_LIMITED', acquired.message, 429, acquired.retryAfterSec)
+      try {
+        const wav = await context.req.arrayBuffer()
+        // Canonical PCM16 mono only. Reject metadata, extra chunks and inconsistent lengths.
+        const bytes = Buffer.from(wav)
+        if (headers.get('Content-Type') !== 'audio/wav' || bytes.length < 46 || bytes.length > RECORDING_MAX_BYTES
+          || bytes.length % 2 || bytes.toString('hex', 0, 4) !== '52494646' || bytes.readUInt32LE(4) !== bytes.length - 8
+          || bytes.toString('hex', 8, 40) !== '57415645666d74201000000001000100803e0000007d00000200100064617461'
+          || bytes.readUInt32LE(40) !== bytes.length - 44) {
+          throw new VoiceServiceError('VOICE_INVALID_AUDIO', '仅支持 30 秒内单声道 16 kHz PCM16 WAV', 400)
+        }
+        const controller = new AbortController()
+        const stream = ambient.bind(actor, binding, () => controller.abort(), true)
+        try {
+          const signal = AbortSignal.any([controller.signal, context.req.raw.signal])
+          const text = await voice.transcribeFile(wav, overrides, signal, stream.valid)
+          if (signal.aborted || !stream.valid()) throw new AmbientError('AMBIENT_SCRIBE_CONFLICT')
+          stream.save([{ id: 'recording', text, finalized: true, timing: { status: 'unknown' } }])
+          return context.body(null, 204)
+        } finally { stream.release() }
+      } finally { acquired.lease.release() }
+    } catch (error) { return voiceErrorResponse(context, error) }
   })
 
   router.post('/api/voice/tts', async (context) => {

@@ -59,6 +59,7 @@ function bindVoicePort(
     limiter: voice.limiter,
     getConfig: overrides => voice.getConfig(overrides),
     synthesize: (request, overrides, signal) => voice.synthesize(request, overrides, signal),
+    ...(voice.transcribeFile ? { transcribeFile: voice.transcribeFile.bind(voice) } : {}),
     openSttSession: input => voice.openSttSession(input),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
       attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy, ambient })

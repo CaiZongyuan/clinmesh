@@ -172,3 +172,72 @@ it.each(['epoch','browser','in-flight'] as const)('guards the active capture: %s
     await runtime.close(); await services.close(); await rm(world.directory,{recursive:true,force:true})
   }
 },60000)
+
+it('routes a consented synthetic WAV once to file recognition and leaves the speaker for review', async () => {
+  const world = await createImagingRuntime([caseBundle({ gender: 'female', name: '合成测试', index: [{ ...acuteBronchitis, resourceType: 'Condition' }] })], { persona: true })
+  await world.runtime.close()
+  const runtime = await createTestClinMeshRuntime({ ...world.runtimeOptions, voice: { bailianToken: 'synthetic', fileTrial: true } })
+  try {
+    const admin = await signIn(runtime)
+    const { doctor, outpatientCaseId: caseId } = await startConsultation(runtime, admin, await generateCase(runtime, admin))
+    const path = '/api/his/v1/voice/ambient-scribe'
+    const start = async (revision: number, fileConsent?: true) => (await receipt(await runtime.app.request(
+      path + '/start', mutation(doctor, { input: { caseId, revision, fileConsent } })))).data
+    const wav = Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000', 'hex')
+    const upload = (session: {sessionId:string; revision:number}, body = wav, cookie = doctor) => {
+      const headers = new Headers(mutation(cookie, {}).headers)
+      headers.set('Content-Type', 'audio/wav')
+      return runtime.app.request(`/api/voice/recording?caseId=${caseId}&sessionId=${session.sessionId}&revision=${session.revision}`, {method:'POST',headers,body})
+    }
+    const host = 'https://dashscope-file-bj.oss-cn-beijing.aliyuncs.com'
+    const result = 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/sample.json'
+    const upstream = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({data:{upload_host:host, upload_dir:'dashscope-instant/test', oss_access_key_id:'id',
+        signature:'fixture',policy:'fixture',x_oss_object_acl:'private',x_oss_forbid_overwrite:'true'}}))
+      .mockResolvedValueOnce(new Response())
+      .mockResolvedValueOnce(Response.json({output:{task_id:'test-task'}}))
+      .mockResolvedValueOnce(Response.json({output:{task_status:'SUCCEEDED',results:[{subtask_status:'SUCCEEDED',transcription_url:result}]}}))
+      .mockResolvedValueOnce(Response.json({transcripts:[{text:'合成片段'}]}))
+    vi.stubGlobal('fetch', upstream)
+    expect((await upload(await start(0))).status).toBe(409)
+    const session = await start(1,true)
+    expect((await upload(session,wav,admin)).status).toBe(403)
+    expect((await upload(session,Buffer.alloc(55))).status).toBe(400)
+    expect((await upload(session, Buffer.alloc(960046))).status).toBe(413)
+    expect(upstream).not.toHaveBeenCalled()
+    expect((await upload(session)).status).toBe(204)
+    expect((await upload(session)).status).toBe(409)
+    expect(upstream.mock.calls.map(([url])=>url)).toEqual([
+      'https://dashscope.aliyuncs.com/api/v1/uploads?action=getPolicy&model=paraformer-v2',host,
+      'https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription',
+      'https://dashscope.aliyuncs.com/api/v1/tasks/test-task',result,
+    ])
+    expect(JSON.parse(String(upstream.mock.calls[2]?.[1]?.body))).toMatchObject({
+      model:'paraformer-v2',input:{file_urls:[expect.stringMatching(/^oss:\/\/dashscope-instant\/test\/.+\.wav$/)]},
+    })
+    for (const [, init] of upstream.mock.calls) expect(init?.redirect).toBe('error')
+    for (const index of [1,4]) expect(new Headers(upstream.mock.calls[index]?.[1]?.headers).has('authorization')).toBe(false)
+    upstream.mockResolvedValueOnce(Response.json({ data: {
+      upload_host: host + '.invalid', upload_dir: 'dashscope-instant/test', oss_access_key_id: 'id',
+      signature: 'fixture', policy: 'fixture', x_oss_object_acl: 'private', x_oss_forbid_overwrite: 'true',
+    } }))
+    expect((await upload(await start(2,true))).status).toBe(502)
+    expect(upstream).toHaveBeenCalledTimes(6)
+    const last = await start(3,true)
+    upstream.mockImplementationOnce(async () => {
+      await receipt(await runtime.app.request(path + '/decline', mutation(doctor, {input:{caseId, revision:last.revision}})))
+      return Response.json({ data: {
+        upload_host: host, upload_dir: 'dashscope-instant/test', oss_access_key_id: 'id',
+        signature: 'fixture', policy: 'fixture', x_oss_object_acl: 'private', x_oss_forbid_overwrite: 'true',
+      } })
+    })
+    expect((await upload(last)).status).toBe(400)
+    expect(upstream).toHaveBeenCalledTimes(7)
+    const response = await runtime.app.request(path + '?caseId=' + caseId, {headers:mutation(doctor,{}).headers})
+    expect(ambientViewSchema.parse(await response.json()).segments).toMatchObject([{text:'合成片段',speaker:null,examLane:false}])
+  } finally {
+    vi.unstubAllGlobals()
+    await runtime.close()
+    await rm(world.directory,{recursive:true,force:true})
+  }
+}, 60000)

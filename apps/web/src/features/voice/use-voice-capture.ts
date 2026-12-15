@@ -457,3 +457,15 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     clearError: () => { setError(null); setNeedsVoiceConfig(false); setNotice(null) },
   }
 }
+
+export function reserveFileTranscription() {
+  if (microphone || openingMicrophone) return
+  const owner = Symbol()
+  const controller = new AbortController()
+  const release = () => {
+    if (microphone?.owner === owner) microphone = null
+    controller.abort()
+  }
+  microphone = { owner, interrupt: release }
+  return { signal: controller.signal, release }
+}

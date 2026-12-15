@@ -225,6 +225,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_VOICE_TTS_TOKEN: z.string().trim().min(1).max(512).regex(/^[^\r\n]+$/).optional(),
   CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS: boundedPositiveIntEnv(30_000, 100, 120_000),
   CLINMESH_VOICE_FINISH_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 50, 10_000),
+  CLINMESH_VOICE_FILE_TRIAL: z.enum(['true', 'false']).optional(),
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
@@ -562,7 +563,7 @@ export function readServerConfig(
   const bailianWsUrl = parsed.BAILIAN_VOICE_WS_URL ?? voiceEnvOverrides.BAILIAN_VOICE_WS_URL?.trim()
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
   const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice
-    || parsed.CLINMESH_VOICE_STT_PROVIDER || parsed.CLINMESH_VOICE_TTS_PROVIDER)
+    || parsed.CLINMESH_VOICE_FILE_TRIAL === 'true' || parsed.CLINMESH_VOICE_STT_PROVIDER || parsed.CLINMESH_VOICE_TTS_PROVIDER)
 
   const launchIssuers = parsed.CLINMESH_LAUNCH_ISSUERS === undefined
     ? []
@@ -714,6 +715,7 @@ export function readServerConfig(
             ttsToken: parsed.CLINMESH_VOICE_TTS_TOKEN,
             upstreamTimeoutMs: parsed.CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS,
             finishTimeoutMs: parsed.CLINMESH_VOICE_FINISH_TIMEOUT_MS,
+            ...(parsed.CLINMESH_VOICE_FILE_TRIAL === 'true' ? { fileTrial: true } : {}),
             ...(bailianToken ? { bailianToken } : {}),
             ...(bailianWorkspace ? { bailianWorkspace } : {}),
             ...(bailianWsUrl ? { bailianWsUrl } : {}),

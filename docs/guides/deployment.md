@@ -121,6 +121,8 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 
 ### 语音识别与合成（阿里云百炼）
 
+录音文件试用默认关闭。仅在 `sandbox` 启用百炼 STT 且允许云语音时，可显式配置 `CLINMESH_VOICE_FILE_TRIAL=true` 后重启。责任医生在“听写与口述 → 环境听写”选择单声道 16 kHz PCM16 标准 WAV（44 字节文件头，最多 30 秒），逐次确认患者同意后交北京地域 `paraformer-v2` 转写。仅限已授权外发的合成录音。禁止真实患者资料、生产及压测使用。[百炼临时地址](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)有效 48 小时，取消无法撤回已上传内容。转写失败时仍可文字输入。
+
 门诊问诊与临床助手输入框内置语音听写（Paraformer realtime v2 16 kHz）与患者语音朗读（Sambert 10 款精选音色），在 `.env` 或前端“设置 → 模型与服务商 → 语音交互”配置百炼密钥即可启用（也可使用 `DASHSCOPE_API_KEY` 或 `bailian_api_key`，同一来源内优先使用 `BAILIAN_TOKEN`）：
 
 ```dotenv

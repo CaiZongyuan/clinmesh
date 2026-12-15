@@ -11,7 +11,7 @@ export class AmbientError extends Error {
 
 function conflict(): never { throw new AmbientError('AMBIENT_SCRIBE_CONFLICT') }
 export class AmbientScribeService {
-  private readonly grants = new Map<string, { actor: ActorContext; revision: number; close?: () => void; toggle?: (revision: number | null) => void }>()
+  private readonly grants = new Map<string, { actor: ActorContext; revision: number; file: boolean; close?: () => void; toggle?: (revision: number | null) => void }>()
   private readonly repository: AmbientRepository
   constructor(private readonly work: UnitOfWork, private readonly responsible: (actor: ActorContext, caseId: string) => boolean) {
     this.repository = new AmbientRepository(work.database.driver)
@@ -27,14 +27,14 @@ export class AmbientScribeService {
     return this.repository.read(actor, caseId)
   }
 
-  bind(actor: ActorContext, binding: AmbientBinding, close: () => void) {
+  bind(actor: ActorContext, binding: AmbientBinding, close: () => void, file = false) {
     const { caseId, sessionId, revision } = binding
     this.check(actor, caseId)
     this.work.workspaces.assertActive(actor, actor.scenarioRunId)
     const current = this.repository.latest(actor, caseId)
     const grant = this.grants.get(sessionId)
     if (current?.status === 'declined') throw new AmbientError('AMBIENT_SCRIBE_DECLINED')
-    if (!grant || grant.close || grant.actor.actorId !== actor.actorId || grant.actor.practitionerRoleId !== actor.practitionerRoleId
+    if (!grant || grant.file !== file || grant.close || grant.actor.actorId !== actor.actorId || grant.actor.practitionerRoleId !== actor.practitionerRoleId
       || grant.revision !== revision || current?.sessionId !== sessionId || current.status !== 'recording') conflict()
     const streamId = randomUUID()
     const scope = [actor.workspaceId, actor.epoch, sessionId]
@@ -148,7 +148,7 @@ export class AmbientScribeService {
       else {
         this.grants.delete(sessionId)
         grant?.close?.()
-        if (action === 'start' || action === 'resume') this.grants.set(sessionId, { actor, revision })
+        if (action === 'start' || action === 'resume') this.grants.set(sessionId, { actor, revision, file: action === 'start' && 'fileConsent' in input && input.fileConsent === true })
       }
     }
     return result

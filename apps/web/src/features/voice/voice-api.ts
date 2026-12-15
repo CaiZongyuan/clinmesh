@@ -1,4 +1,5 @@
 import {
+  type AmbientSession,
   VOICE_TTS_MAX_TEXT_LENGTH,
   voiceConfigResponseSchema,
   voiceSynthesisMetadataSchema,
@@ -135,4 +136,20 @@ export function splitIntoSpeechChunks(
   }
   if (current.length > 0) chunks.push(current)
   return chunks
+}
+
+export async function uploadRecording(
+  { caseId, sessionId, revision }: AmbientSession, file: File, signal: AbortSignal,
+) {
+  const query = new URLSearchParams({ caseId, sessionId, revision: String(revision) })
+  const response = await fetch('/api/voice/recording?' + query, {
+    method: 'POST', credentials: 'same-origin', signal, redirect: 'error',
+    headers: {
+      ...buildPractitionerRoleHeader(),
+      ...buildVoiceRequestHeaders(readVoiceSettings()),
+      'Content-Type': 'audio/wav',
+    },
+    body: file,
+  })
+  if (response.status !== 204) throw await parseErrorResponse(response)
 }
