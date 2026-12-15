@@ -804,7 +804,6 @@ export function CaseDetail({
                 messages={messages}
                 onReviseRecord={clinicalReadOnly ? undefined : reviseRecordForMedication}
                 orderGate={orderGate}
-                previewMode={investigationActionContext?.session.previewMode === true}
                 readOnly={clinicalReadOnly}
                 referenceSearch={referenceCatalogSearches.medications}
               /></fieldset>
