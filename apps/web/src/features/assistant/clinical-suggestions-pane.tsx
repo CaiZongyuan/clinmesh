@@ -1634,28 +1634,41 @@ export function ClinicalSuggestionsPane({
             {zh ? '请先在左侧选择一位接诊中患者，智能建议将自动绑定当前病例。' : 'Select an active patient to view clinical suggestions.'}
           </div>
         ) : activeRows.length === 0 && pendingApprovals.length === 0 ? (
-          <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-foreground">
-              <SparklesIcon aria-hidden="true" className="size-4 text-info" />
-              <span>{zh ? '等待问诊与病历进展' : 'Waiting for consultation progress'}</span>
+          <div
+            className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-6 text-center text-xs"
+            data-testid="suggestions-agent-working-indicator"
+          >
+            <div aria-hidden="true" className="cm-agent-standby-orb" data-running={isRunning ? 'true' : 'false'}>
+              <span className="cm-agent-standby-ring" />
+              <span className="cm-agent-standby-ring" />
+              <span className="cm-agent-standby-core">
+                <SparklesIcon className="size-4" />
+              </span>
             </div>
-            <p className="leading-relaxed text-muted-foreground">
-              {zh
-                ? '请先向患者发起问诊。系统将按门诊诊疗顺序（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治 → 完诊）逐步给出待审建议。'
-                : 'Start patient consultation first. Suggestions follow the clinical sequence: consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → confirm primary diagnosis → revise & sign 2nd EMR → Rx/admission → completion.'}
-            </p>
+            <div className="flex items-center gap-2 font-medium text-foreground">
+              <span aria-hidden="true" className="cm-agent-standby-bars" data-running={isRunning ? 'true' : 'false'}>
+                <span className="cm-agent-standby-bar" />
+                <span className="cm-agent-standby-bar" />
+                <span className="cm-agent-standby-bar" />
+              </span>
+              <span>
+                {isRunning
+                  ? (zh ? '临床助手正在分析病例…' : 'Assistant analyzing case…')
+                  : (zh ? '临床助手实时伴随中' : 'Clinical assistant active')}
+              </span>
+            </div>
             <Button
               className="gap-1.5"
               data-testid="suggestions-generate-cta"
               disabled={isRunning}
               onClick={onAskAssistantForSuggestions}
-              size="sm"
+              size="xs"
               type="button"
               variant="outline"
             >
-              <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
+              <SparklesIcon aria-hidden="true" className="size-3 text-info" />
               {isRunning
-                ? (zh ? '助手正在分析病例…' : 'Analyzing case…')
+                ? (zh ? '分析中…' : 'Analyzing…')
                 : (zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions')}
             </Button>
           </div>
