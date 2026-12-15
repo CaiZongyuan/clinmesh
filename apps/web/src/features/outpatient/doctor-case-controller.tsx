@@ -137,6 +137,8 @@ function DoctorWorkspaceScope({
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
   const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
+  const userSelectedTabRef = useRef(false)
+  const autoSwitchedEmptyActiveRef = useRef(false)
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
   >()
@@ -176,6 +178,23 @@ function DoctorWorkspaceScope({
       setActiveTab('waiting')
     }
   }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
+  useEffect(() => {
+    if (
+      launchCaseId !== undefined
+      || selectedCaseId !== undefined
+      || activeTab !== 'active'
+      || userSelectedTabRef.current
+      || autoSwitchedEmptyActiveRef.current
+      || activeQueue.data === undefined
+      || waitingQueue.data === undefined
+    ) {
+      return
+    }
+    if (activeQueue.data.items.length === 0 && waitingQueue.data.items.length > 0) {
+      autoSwitchedEmptyActiveRef.current = true
+      setActiveTab('waiting')
+    }
+  }, [activeQueue.data, activeTab, launchCaseId, selectedCaseId, waitingQueue.data])
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
     setReturnTarget(undefined)
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
@@ -224,6 +243,7 @@ function DoctorWorkspaceScope({
   return (
     <Tabs className="min-h-0 flex-1 gap-0" onValueChange={value => {
       if (value !== 'active' && value !== 'waiting' && value !== 'completed') return
+      userSelectedTabRef.current = true
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
       setReturnTarget(undefined)

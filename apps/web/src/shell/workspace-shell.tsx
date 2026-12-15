@@ -5,6 +5,9 @@ import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
+import { useQueryClient } from '@tanstack/react-query'
+import type { RoleCode, ScenarioState } from '@clinmesh/contracts/his'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -370,12 +373,29 @@ function UserMenu({
   signOutPending: boolean
 }): React.JSX.Element {
   const { allThemes, activeTheme, resolvedColorMode, setTheme } = useAppearance()
+  const queryClient = useQueryClient()
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
   const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
   const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
+  const cachedScenarios = queryClient.getQueriesData<ScenarioState>({ queryKey: ['scenario-current'] })
+  const activeHandoffs = cachedScenarios.find(([, data]) => data?.epoch === session.actor.epoch)?.[1]?.handoffs ?? []
+  const roleTodoCount = (code: RoleCode): number => {
+    const stageMap: Partial<Record<RoleCode, ReadonlyArray<string>>> = {
+      registrar: ['registration'],
+      'triage-nurse': ['triage'],
+      'outpatient-doctor': ['doctor', 'diagnostics'],
+      cashier: ['payment', 'unknown', 'declined'],
+      administrator: ['blocked'],
+    }
+    const stages = stageMap[code]
+    if (!stages) return 0
+    return activeHandoffs
+      .filter(entry => stages.includes(entry.stage))
+      .reduce((sum, entry) => sum + entry.count, 0)
+  }
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const people = new Map<string, SessionContext['availableRoles'][number]>()
   for (const role of session.availableRoles) {
@@ -413,11 +433,14 @@ function UserMenu({
         <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
         <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[80dvh] w-[min(94vw,30rem)] overflow-y-auto">
+      <DropdownMenuContent align="end" className="max-h-[82dvh] w-[min(95vw,42rem)] overflow-y-auto p-2" data-role-card-switcher="">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>
-            <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
-            <span className="block font-normal">{session.user.email}</span>
+          <DropdownMenuLabel className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
+              <span className="block text-xs font-normal text-muted-foreground">{session.user.email}</span>
+            </span>
+            <Badge variant="outline">{zh ? '切换工作台 · 保留原单与草稿' : 'Switch workbench · drafts preserved'}</Badge>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
@@ -433,28 +456,54 @@ function UserMenu({
               <DropdownMenuGroup aria-label={messages[section.messageKey]}>
                 <DropdownMenuLabel>{messages[section.messageKey]}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
-                  className="grid grid-cols-2 gap-2 px-1 pb-1"
+                  className="grid grid-cols-1 gap-2 px-1 pb-1 sm:grid-cols-2 md:grid-cols-3"
                   onValueChange={onRoleChange}
                   value={session.actor.practitionerRoleId}
                 >
-                  {members.map(role => (
-                    <DropdownMenuRadioItem
-                      aria-label={actingPractitionerLabel(role, messages)}
-                      className="min-h-16 rounded-lg border border-border px-3 py-2 aria-checked:border-info aria-checked:bg-info/5"
-                      disabled={roleChangePending || identityChangeBlocked}
-                      title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
-                      key={role.id}
-                      value={role.id}
-                    >
-                      <span className="flex min-w-0 flex-col items-start gap-1">
-                        <span className="font-medium">{actingPractitionerLabel(role, messages)}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {role.id === session.actor.practitionerRoleId ? (zh ? '当前岗位' : 'Current role')
-                            : clinicalDisplayName(role.locationName ?? role.locationId)}
+                  {members.map(role => {
+                    const isCurrent = role.id === session.actor.practitionerRoleId
+                    const todoCount = roleTodoCount(role.code)
+                    const label = actingPractitionerLabel(role, messages)
+                    const monogram = clinicalDisplayName(role.practitionerName).slice(0, 1) || label.slice(0, 1)
+                    return (
+                      <DropdownMenuRadioItem
+                        aria-label={label}
+                        className="min-h-20 items-start rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:border-info/60 aria-checked:border-info aria-checked:bg-info/10"
+                        disabled={roleChangePending || identityChangeBlocked}
+                        title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
+                        key={role.id}
+                        value={role.id}
+                      >
+                        <span className="flex w-full min-w-0 items-start gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-semibold',
+                              isCurrent ? 'bg-info text-info-foreground' : 'bg-muted text-foreground',
+                            )}
+                          >
+                            {monogram}
+                          </span>
+                          <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                            <span className="line-clamp-1 font-medium text-foreground">{label}</span>
+                            <span className="line-clamp-1 text-xs text-muted-foreground">
+                              {clinicalDisplayName(role.locationName ?? role.locationId)}
+                            </span>
+                            <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                              {isCurrent ? (
+                                <Badge variant="info" className="px-1.5 py-0 text-[10px]">{zh ? '当前岗位' : 'Current role'}</Badge>
+                              ) : null}
+                              {todoCount > 0 ? (
+                                <Badge variant="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
+                                  {zh ? `待办理 · ${todoCount}` : `Pending · ${todoCount}`}
+                                </Badge>
+                              ) : null}
+                            </span>
+                          </span>
                         </span>
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
+                      </DropdownMenuRadioItem>
+                    )
+                  })}
                 </DropdownMenuRadioGroup>
               </DropdownMenuGroup>
             </Fragment>

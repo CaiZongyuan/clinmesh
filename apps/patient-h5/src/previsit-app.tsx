@@ -214,7 +214,7 @@ export function createPrevisitController(main: HTMLElement) {
       ? `${currentIntake.registration.hospital} · ${currentIntake.registration.department}`
       : 'ClinMesh 医院 · 门诊'
     return <div className="intake">
-      {!(currentIntake?.status === 'active' && currentIntake.history) && <header>
+      {(uploading || !(currentIntake?.status === 'active' && currentIntake.history)) && <header>
         {uploading ? <h1>诊前资料</h1> : <>
           <span aria-hidden="true" className="spark">✦</span>
           <div><h1>AI 预问诊助手</h1><small>{headerSubtitle}</small></div>

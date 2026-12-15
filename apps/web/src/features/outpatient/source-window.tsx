@@ -74,19 +74,20 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
   const restoreTargetRef = useRef(restoreTarget)
   restoreTargetRef.current = restoreTarget
   const [maximized, setMaximized] = useState(false)
+  const [windowPos, setWindowPos] = useState<{ left: number; top: number }>({ left: 16, top: 64 })
   useEffect(() => {
     const previous = document.activeElement
     const node = panel.current
     if (!node) return
-    const position = (x: number, y: number) => {
-      node.style.left = Math.max(0, Math.min(innerWidth - node.offsetWidth, x)) + 'px'
-      node.style.top = Math.max(0, Math.min(innerHeight - node.offsetHeight - 72, y)) + 'px'
-    }
+    const clampPosition = (x: number, y: number) => ({
+      left: Math.max(16, Math.min(Math.max(16, innerWidth - node.offsetWidth - 16), x)),
+      top: Math.max(16, Math.min(Math.max(16, innerHeight - node.offsetHeight - 72), y)),
+    })
     const reset = () => {
       const region = document.getElementById('doctor-case-section-record') ?? document.querySelector('[data-changeset-section="record"]')
       const rect = region?.getBoundingClientRect()
       const center = rect?.width ? rect.x + rect.width / 2 : innerWidth / 2
-      position(center - node.offsetWidth / 2, innerHeight * .1)
+      setWindowPos(clampPosition(center - node.offsetWidth / 2, innerHeight * .1))
     }
     reset()
     node.focus({ preventScroll: true })
@@ -102,7 +103,7 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
     ref={panel} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); (back ?? close)() }
     }}
-    style={maximized ? { left: '1rem', top: '1rem' } : undefined}
+    style={maximized ? { left: '1rem', top: '1rem' } : { left: `${windowPos.left}px`, top: `${windowPos.top}px` }}
     className={`bg-background text-foreground fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border shadow-xl outline-none ${
       maximized
         ? 'h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-h-none'
@@ -119,8 +120,10 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
         onPointerMove={event => {
           const node = panel.current
           if (maximized || !node || !drag.current) return
-          node.style.left = Math.max(0, Math.min(innerWidth - node.offsetWidth, event.clientX - drag.current.x)) + 'px'
-          node.style.top = Math.max(0, Math.min(innerHeight - node.offsetHeight - 72, event.clientY - drag.current.y)) + 'px'
+          setWindowPos({
+            left: Math.max(16, Math.min(Math.max(16, innerWidth - node.offsetWidth - 16), event.clientX - drag.current.x)),
+            top: Math.max(16, Math.min(Math.max(16, innerHeight - node.offsetHeight - 72), event.clientY - drag.current.y)),
+          })
         }}>{heading ?? title}</h2>
       {back && <Button variant="outline" size="sm" onClick={back}>{zh ? '返回列表' : 'Back'}</Button>}
       {maximizable && (

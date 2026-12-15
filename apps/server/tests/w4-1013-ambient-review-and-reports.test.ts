@@ -450,6 +450,18 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
 
     await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
 
+    // Verify manual doctor oral exam segment (`examLane: true`) satisfies SQLite CHECK and persists as citable (`timing: 'known'`).
+    const segExamRes = await runtime.app.request(
+      '/api/his/v1/voice/ambient-scribe/manual-segment',
+      post(doctor, { input: { caseId: visit.caseId, speaker: 'doctor', text: '双肺呼吸音清，心律齐，未闻及病理性杂音。', examLane: true } }),
+    )
+    expect(segExamRes.status, await segExamRes.clone().text()).toBe(200)
+    const ambientExamView = ambientViewSchema.parse((await segExamRes.json()).data)
+    expect(ambientExamView.segments).toHaveLength(3)
+    expect(ambientExamView.segments[2]?.examLane).toBe(true)
+    expect(ambientExamView.segments[2]?.timing.status).toBe('known')
+    await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
+
     expect(seenBackgroundUsageActor).toBe('actor-clinician-assistant')
 
     // Verify L3 clinical-proposal state: doctor's manual edit ZERO OVERWRITTEN, agentDrafts has HPI + familyHistory, fabricated physicalExamination DROPPED!

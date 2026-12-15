@@ -50,7 +50,19 @@ const CLINICAL_NOTE_FIELDS = [
 
 type ClinicalNoteField = (typeof CLINICAL_NOTE_FIELDS)[number]
 
-const NOTE_TO_DOCUMENT_FIELD: Readonly<Record<ClinicalNoteField, keyof DoctorCaseDetail['clinicalDocument'] extends never ? never : 'chiefComplaint' | 'historyOfPresentIllness' | 'priorMedicalHistory' | 'familyHistory' | 'allergyHistory' | 'physicalExamination' | 'auxiliaryExamination' | 'assessment' | 'disposition' | 'followUp'>> = Object.freeze({
+type DocumentFieldName =
+  | 'chiefComplaint'
+  | 'historyOfPresentIllness'
+  | 'priorMedicalHistory'
+  | 'familyHistory'
+  | 'allergyHistory'
+  | 'physicalExamination'
+  | 'auxiliaryExamination'
+  | 'assessment'
+  | 'disposition'
+  | 'followUp'
+
+const NOTE_TO_DOCUMENT_FIELD: Readonly<Record<ClinicalNoteField, DocumentFieldName>> = Object.freeze({
   chiefComplaint: 'chiefComplaint',
   presentIllness: 'historyOfPresentIllness',
   pastHistory: 'priorMedicalHistory',

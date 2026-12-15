@@ -1,19 +1,23 @@
 import { expect, test } from './fixtures.ts'
 
-test('管理员在演示准备与患者库之间切换，保留准备输入和重置入口', async ({ page, browserApp }) => {
+test('管理员首页降噪仅展示黄金案例与运行状态，数据与环境管理页保留虚拟时钟与重置入口', async ({ page, browserApp }) => {
   await page.goto(`${browserApp.origin}/scenario-data`)
   await page.getByLabel('账户邮箱').fill('admin@demo.clinmesh.local')
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const preparation = page.getByRole('tab', { name: '演示准备', exact: true })
+  const environment = page.getByRole('tab', { name: '数据与环境管理', exact: true })
   await expect(preparation).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('region', { name: '黄金案例', exact: true })).toBeVisible()
+  await expect(page.getByRole('form', { name: '场景虚拟时间', exact: true })).toHaveCount(0)
+  await environment.click()
   await expect(page.getByRole('form', { name: '场景虚拟时间', exact: true })).toBeVisible()
   await page.getByLabel('推进到（北京时间）', { exact: true }).fill('2026-11-01T08:00')
   await expect(page.getByRole('button', { name: '生成患者', exact: true })).toHaveCount(0)
   await page.getByRole('tab', { name: '患者库', exact: true }).click()
   await expect(page.getByRole('tabpanel', { name: '患者库', exact: true })).toBeVisible()
   await expect(page.getByRole('form', { name: '场景虚拟时间', exact: true })).toHaveCount(0)
-  await preparation.click()
+  await environment.click()
   await expect(page.getByLabel('推进到（北京时间）', { exact: true })).toHaveValue('2026-11-01T08:00')
   await expect(page.getByRole('button', { name: '重置数据', exact: true })).toBeVisible()
 })

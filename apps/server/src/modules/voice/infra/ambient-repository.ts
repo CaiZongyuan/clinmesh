@@ -79,7 +79,7 @@ export class AmbientRepository {
   ) {
     this.sql.prepare(`INSERT INTO ambient_scribe_segment
       (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,speaker_hint,finalized,timing,start_ms,end_ms,exam_lane)
-      SELECT ?,?,?,coalesce(max(seq)+1,0),'manual',?,?,?,1,'unknown',NULL,NULL,? FROM ambient_scribe_segment
+      SELECT ?,?,?,coalesce(max(seq)+1,0),'manual',?,?,?,1,'known',coalesce(max(end_ms),0),coalesce(max(end_ms),0),? FROM ambient_scribe_segment
       WHERE workspace_id=? AND epoch=? AND session_id=?`)
       .run(...scope, segmentId, text, speaker, Number(exam), ...scope)
   }

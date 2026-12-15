@@ -575,6 +575,8 @@ describe('trusted Web session workflow', () => {
       </>,
     )
 
+    // 管理员首页已降噪，通过首页「数据与环境管理」入口进入二级页使用虚拟时钟与重置数据
+    await user.click(await screen.findByRole('button', { name: '数据与环境管理' }))
     const timeInput = await screen.findByLabelText<HTMLInputElement>('推进到（北京时间）')
     const probeInput = screen.getByLabelText<HTMLInputElement>('持久化探测字段')
     withSource('keyboard', () => {
