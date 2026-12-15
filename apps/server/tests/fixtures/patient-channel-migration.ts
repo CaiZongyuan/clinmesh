@@ -6,7 +6,8 @@ export function seedPatientChannelPrincipals(database: ClinMeshDatabase): void {
     INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
     SELECT workspace_id, ?, 'system', 'active', created_at FROM workspace
   `)
-  for (const actorId of ['actor-previsit-intake-system', 'system:followup', 'system:patient-channel']) {
+  for (const actorId of ['actor-previsit-intake-system', 'system:followup', 'system:patient-channel',
+    'system:simulation-registrar', 'system:simulation-triage', 'system:simulation-cashier']) {
     insert.run(actorId)
   }
 }

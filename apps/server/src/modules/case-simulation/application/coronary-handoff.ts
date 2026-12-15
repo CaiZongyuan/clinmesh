@@ -73,7 +73,7 @@ export class CoronaryHandoff {
 
   #cashier({ workspaceId, epoch, scenarioRunId }: Pick<Handoff, 'workspaceId' | 'epoch' | 'scenarioRunId'>, caseId: string) {
     return this.identity.resolveSystemActor({
-      workspaceId, epoch, scenarioRunId, actorId: 'system:simulation-cashier', operation: 'payment.preview',
+      workspaceId, epoch, scenarioRunId, actorId: 'system:simulation-cashier', operation: 'simulation.investigation-payment.preview',
       resource: 'charge', systemScope: { subjectKind: 'outpatient', subjectId: caseId },
     })
   }

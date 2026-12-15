@@ -2633,6 +2633,9 @@ describe('SQLite lifecycle', () => {
       { actor_id: 'actor-system-background', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
       { actor_id: 'system:followup', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
       { actor_id: 'system:patient-channel', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
+      { actor_id: 'system:simulation-cashier', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
+      { actor_id: 'system:simulation-registrar', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
+      { actor_id: 'system:simulation-triage', created_at: fixedTimestampA, kind: 'system', status: 'active', workspace_id: 'workspace-alpha' },
       { actor_id: 'actor-lis-system', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
       { actor_id: 'actor-pathology-system', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
       { actor_id: 'actor-previsit-intake-system', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
@@ -2640,6 +2643,9 @@ describe('SQLite lifecycle', () => {
       { actor_id: 'actor-system-background', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
       { actor_id: 'system:followup', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
       { actor_id: 'system:patient-channel', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
+      { actor_id: 'system:simulation-cashier', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
+      { actor_id: 'system:simulation-registrar', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
+      { actor_id: 'system:simulation-triage', created_at: fixedTimestampB, kind: 'system', status: 'active', workspace_id: 'workspace-beta' },
     ]
 
     const freshPath = join(directory, 'fresh.sqlite')

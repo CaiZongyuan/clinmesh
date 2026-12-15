@@ -129,7 +129,7 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
   {
     actorId: 'system:simulation-cashier', roleCode: 'system-background', organizationId: 'organization-clinmesh',
     allowedOperationResources: {
-      'payment.preview': ['charge'], 'payment.confirm': ['charge'], 'payment.recover': ['charge'],
+      'simulation.investigation-payment.preview': ['charge'], 'simulation.investigation-payment.confirm': ['charge'],
     },
   },
   ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
