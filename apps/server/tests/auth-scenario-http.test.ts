@@ -779,6 +779,17 @@ describe('trusted session and Scenario HTTP contract', () => {
         method: 'POST',
       },
     )
+    runtime.database.driver.prepare(`
+      INSERT INTO coronary_handoff(workspace_id,epoch,scenario_run_id,case_id,actor_id,run_id,participation,mode,stage)
+      VALUES (?,?,?,'other-case','other-user','other-run','ai','automatic','unknown')
+    `).run(initial.workspaceId, initial.epoch, initial.scenarioRunId)
+    const blocked = await reset()
+    expect(blocked.status).toBe(409)
+    const active = await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: adminCookie } })
+    expect(await active.json()).toMatchObject({ epoch: initial.epoch, handoffs: [{ stage: 'unknown', count: 1 }] })
+    const ordinary = await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: registrarCookie } })
+    expect(await ordinary.json()).not.toHaveProperty('handoffs')
+    runtime.database.driver.prepare("UPDATE coronary_handoff SET stage='finished' WHERE case_id='other-case'").run()
     const forged = await reset({ epoch: 'epoch-forged', workspaceId: 'workspace-forged' })
     expect(forged.status).toBe(400)
     expect(apiErrorSchema.parse(await forged.json()).error.code).toBe('INVALID_INPUT')

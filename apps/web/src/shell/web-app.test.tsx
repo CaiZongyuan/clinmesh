@@ -391,7 +391,9 @@ describe('Web application shell', () => {
     const system = groupText('系统')
     expect(system).toContain('管理员')
     expect(system).not.toContain('门诊医生')
-    expect(screen.getByRole('menuitemradio', { name: '挂号员' }).getAttribute('aria-checked')).toBe('true')
+    const current = screen.getByRole('menuitemradio', { name: '挂号员' })
+    expect(current.getAttribute('aria-checked')).toBe('true')
+    expect(current.textContent).toContain('当前岗位')
   })
 
   it('prompts for sign-in when a business request reports an expired session', async () => {

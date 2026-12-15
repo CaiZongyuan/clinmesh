@@ -503,7 +503,10 @@ export class ScenarioService {
     if (definition === undefined) {
       throw new ScenarioError('SCENARIO_STATE_MISSING', 'The active Scenario state was not found')
     }
-    return this.#mapState(epochState, definition, runStatus, context)
+    const state = this.#mapState(epochState, definition, runStatus, context)
+    if (context.roleCode !== 'administrator') return state
+    const handoffs = this.#scenarioRepo.handoffs(context.workspaceId, context.epoch, context.scenarioRunId)
+    return handoffs.length ? { ...state, handoffs } : state
   }
 
   reset(input: {
@@ -535,6 +538,9 @@ export class ScenarioService {
         throw new ScenarioError('SCENARIO_GENERATION_RUNNING', '患者或梗概正在生成，请等待完成后再清空患者库。')
       }
       const currentState = this.current(input.context)
+      if (currentState.handoffs?.some(item => item.stage !== 'finished' && item.stage !== 'ended')) {
+        throw new ScenarioError('SCENARIO_RUN_CONFLICT', '本工作区仍有门诊演练或未办结的交接，请先处理原任务。')
+      }
       const blueprint = knownScenarioBlueprints.find(
         candidate => candidate.scenarioId === currentState.scenarioId,
       ) ?? installableScenarioBlueprints.candidate

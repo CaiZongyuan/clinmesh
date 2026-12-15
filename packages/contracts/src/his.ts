@@ -224,7 +224,13 @@ export const resetScenarioRequestSchema = z.object({
   clearPatientLibrary: z.boolean().default(false),
 }).strict()
 
+export const scenarioHandoffsSchema = z.array(z.strictObject({
+  stage: z.enum(['registration', 'triage', 'doctor', 'payment', 'unknown', 'declined', 'diagnostics', 'blocked', 'finished', 'ended']),
+  count: z.int().positive(),
+}))
+
 export const scenarioStateSchema = z.object({
+  handoffs: scenarioHandoffsSchema.optional(),
   clinicalReview: z.record(z.string(), z.unknown()).nullable(),
   epoch: z.string().min(1),
   initialStateHash: z.string().min(1),

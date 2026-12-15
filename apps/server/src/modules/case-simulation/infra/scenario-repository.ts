@@ -1,3 +1,4 @@
+import { scenarioHandoffsSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 
@@ -112,6 +113,15 @@ export class ScenarioRepository {
     for (const rule of input.simulatorRules) {
       insertRule.run(input.workspaceId, input.epoch, rule.simulator, rule.code, rule.outcome)
     }
+  }
+
+  handoffs(workspaceId: string, epoch: string, scenarioRunId: string) {
+    const rows = this.#database.driver.prepare(`
+      SELECT stage, COUNT(*) AS count FROM coronary_handoff
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=?
+      GROUP BY stage ORDER BY stage
+    `).all(workspaceId, epoch, scenarioRunId)
+    return scenarioHandoffsSchema.parse(rows)
   }
 
   hasRunningPatientLibraryJob(workspaceId: string): boolean {

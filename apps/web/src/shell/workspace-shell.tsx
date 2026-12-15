@@ -412,7 +412,7 @@ function UserMenu({
         <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
         <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-64">
+      <DropdownMenuContent align="end" className="max-h-[80dvh] w-[min(94vw,30rem)] overflow-y-auto">
         <DropdownMenuGroup>
           <DropdownMenuLabel>
             <span className="block text-foreground">{clinicalDisplayName(session.user.name)}</span>
@@ -432,17 +432,26 @@ function UserMenu({
               <DropdownMenuGroup aria-label={messages[section.messageKey]}>
                 <DropdownMenuLabel>{messages[section.messageKey]}</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
+                  className="grid grid-cols-2 gap-2 px-1 pb-1"
                   onValueChange={onRoleChange}
                   value={session.actor.practitionerRoleId}
                 >
                   {members.map(role => (
                     <DropdownMenuRadioItem
+                      aria-label={actingPractitionerLabel(role, messages)}
+                      className="min-h-16 rounded-lg border border-border px-3 py-2 aria-checked:border-info aria-checked:bg-info/5"
                       disabled={roleChangePending || identityChangeBlocked}
                       title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
                       key={role.id}
                       value={role.id}
                     >
-                      {actingPractitionerLabel(role, messages)}
+                      <span className="flex min-w-0 flex-col items-start gap-1">
+                        <span className="font-medium">{actingPractitionerLabel(role, messages)}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {role.id === session.actor.practitionerRoleId ? (zh ? '当前岗位' : 'Current role')
+                            : clinicalDisplayName(role.locationName ?? role.locationId)}
+                        </span>
+                      </span>
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>

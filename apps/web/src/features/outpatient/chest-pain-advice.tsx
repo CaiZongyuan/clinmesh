@@ -26,7 +26,7 @@ const clauses = {
   '1.4.2': '评估家族性血脂异常的可能性，应结合临床表现、完整血脂谱和家族史。单项数值不能判定病因。',
 }
 function PrevisitSources({ basis }: { basis: ChestPainAssessment }) {
-  const titles = { complaint: '主诉', trigger: '诱因', relief: '缓解', onset: '起病', report: '体检自述' }
+  const titles = { duration: '持续时间', severity: '程度', complaint: '主诉', trigger: '诱因', relief: '缓解', onset: '起病', report: '体检自述' }
   const facts = basis.complaint.facts ?? []
   return <>
     <p className="font-medium">{basis.respondent === 'self' ? '患者自述' : '家属代述'}</p>
