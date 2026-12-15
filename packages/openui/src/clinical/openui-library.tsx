@@ -68,6 +68,9 @@ import { z } from 'zod'
 import { OpenUiClinicalChart } from './openui-chart.tsx'
 import { isSafeOpenUiActionPlan, isSafeOpenUiAssistantPrompt } from '../validator/openui-guard.ts'
 
+// Ensure strict CSP compatibility when web lazy-loads OpenUI without 'unsafe-eval'.
+z.config({ jitless: true })
+
 export interface OpenUiHostActionHandlers {
   readonly onNavigate?: ((path: string) => void) | undefined
   readonly onAskAssistant?: ((prompt: string) => void) | undefined

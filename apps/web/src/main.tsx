@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import './shell/ui-agent-bridge.ts'
 import '@clinmesh/ui/styles.css'
 import './shell/workspace-card-layout.css'
@@ -9,6 +10,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { purgeLegacyBrowserCredentials } from './shell/runtime-capabilities.ts'
 import { WebApp } from './shell/web-app.tsx'
+
+// Strict CSP forbids Zod v4's Function() JIT compiler in browser runtimes.
+z.config({ jitless: true })
 
 purgeLegacyBrowserCredentials()
 

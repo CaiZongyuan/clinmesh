@@ -1,9 +1,13 @@
+import * as z from 'zod/mini'
 import '@clinmesh/ui/styles.css'
 import './style.css'
 import { createFollowupController } from './followup-app.tsx'
 import { createPrevisitController } from './previsit-app.tsx'
 import { createResultsController } from './results-app.tsx'
 import { startRoleplay } from './roleplay.tsx'
+
+// Strict CSP ('default-src self' without 'unsafe-eval') forbids Zod v4's Function() JIT compiler.
+z.config({ jitless: true })
 
 const main = document.querySelector('main')!
 const resultsController = createResultsController(main)

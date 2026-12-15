@@ -30,6 +30,9 @@ import { z } from 'zod'
 import { PatientBodyAtlas } from './body-atlas.tsx'
 import { usePrevisitIntakeAction } from './intake-context.ts'
 
+// Ensure strict CSP compatibility when patient-h5 lazy-loads OpenUI without 'unsafe-eval'.
+z.config({ jitless: true })
+
 const GAP_CLASSES: Readonly<Record<OpenUiGap, string>> = {
   xs: 'gap-1.5',
   sm: 'gap-2',
