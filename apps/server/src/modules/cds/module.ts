@@ -1,6 +1,7 @@
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
+  KERNEL_MODEL_EXECUTION_PORT,
   MEDICATION_LIST_PORT,
   createDisabledPortProxy,
   getTablesByOwner,
@@ -396,13 +397,16 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
             promptCardsRef.setInpatient(inpatientPeerRef.promptCardsHost)
           }
           promptCardsRef?.setMedicationListPort(linkContext.ports.tryResolve(MEDICATION_LIST_PORT))
+          promptCardsRef?.setModelExecution(linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
         },
         start(startContext) {
           promptCardsRef?.setMedicationListPort(startContext.ports.tryResolve(MEDICATION_LIST_PORT))
+          promptCardsRef?.setModelExecution(startContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
         },
         shutdown() {
           promptCardsRef?.setInpatient(undefined)
           promptCardsRef?.setMedicationListPort(undefined)
+          promptCardsRef?.setModelExecution(undefined)
           diagnosticsPeerRef = undefined
           pharmacyPeerRef = undefined
           outpatientPeerRef = undefined

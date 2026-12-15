@@ -323,11 +323,41 @@ const chestPainAssessmentSchema = z.strictObject({
 })
 export type ChestPainAssessment = z.infer<typeof chestPainAssessmentSchema>
 
+export const outpatientAdviceGuidelineRefSchema = z.strictObject({
+  sourceId: nonEmptyId,
+  title: nonEmptyText,
+  version: boundedVersion,
+  section: nonEmptyText,
+  clause: nonEmptyText,
+  quote: z.string().trim().min(1).max(1000).optional(),
+})
+export type OutpatientAdviceGuidelineRef = z.infer<typeof outpatientAdviceGuidelineRefSchema>
+
+export const outpatientAdviceEvidenceComparabilitySchema = z.enum(['single', 'comparable', 'incomparable'])
+export type OutpatientAdviceEvidenceComparability = z.infer<typeof outpatientAdviceEvidenceComparabilitySchema>
+
 export const outpatientAdviceSchema = chestPainAssessmentSchema.extend({
-  guidance: z.strictObject({ title: nonEmptyId, explanation: nonEmptyId, clause: nonEmptyId, limitation: nonEmptyId }),
+  guidance: z.strictObject({
+    title: nonEmptyText,
+    explanation: z.string().trim().min(1).max(2000),
+    clause: nonEmptyText,
+    limitation: z.string().trim().min(1).max(1000),
+    generationMode: z.enum(['llm', 'degraded']).optional(),
+    degradedReason: nonEmptyText.optional(),
+    model: nonEmptyId.optional(),
+    changeReason: z.string().trim().min(1).max(500).optional(),
+    previousVersion: z.number().int().positive().nullable().optional(),
+    guidelineRefs: z.array(outpatientAdviceGuidelineRefSchema).max(8).optional(),
+  }),
   evidence: z.array(z.strictObject({
     factId: nonEmptyId, recordId: nonEmptyId, version: nonEmptyId,
-    external: z.boolean(), label: z.string(), value: z.string(),
+    external: z.boolean(), label: nonEmptyText, value: z.string().trim().min(1).max(1000),
+    unit: z.string().trim().min(1).max(64).optional(),
+    method: z.string().trim().min(1).max(128).optional(),
+    sourceLabel: nonEmptyText.optional(),
+    comparability: outpatientAdviceEvidenceComparabilitySchema.optional(),
+    comparisonSummary: z.string().trim().min(1).max(500).optional(),
+    recordedAt: dt.optional(),
   })),
 })
 export const outpatientAdviceRevisionSchema = outpatientAdviceSchema.extend({

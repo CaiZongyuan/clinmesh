@@ -17,6 +17,32 @@ import { JourneyControl } from './journey-control.tsx'
 const path = '/api/sim/v1/synthetic-cases/golden-pack'
 const options = coronarySelectionSchema.shape.draftId.options
 
+const caseCards = {
+  'chest-a': {
+    ariaZh: '病例一 · 劳力性胸闷三周伴外院资料',
+    ariaEn: 'Case 1 · Three weeks of exertional chest tightness',
+    titleZh: '病例一 · 劳力性胸闷三周',
+    titleEn: 'Case 1 · Exertional chest tightness (3 wk)',
+    summaryZh: '56 岁男性 · 快走及上坡时胸骨后发紧三周，伴外院冠脉检查文字资料；练习问诊、外院资料核验与综合评估。',
+    summaryEn: '56M · Three weeks of exertional chest tightness with outside coronary record; practice intake, document review and assessment.',
+  },
+  'chest-b': {
+    ariaZh: '病例二 · 间断活动后胸闷两周伴外院资料',
+    ariaEn: 'Case 2 · Two weeks of intermittent exertional chest tightness',
+    titleZh: '病例二 · 间断活动后胸闷两周',
+    titleEn: 'Case 2 · Intermittent chest tightness (2 wk)',
+    summaryZh: '46 岁女性 · 快步走或爬楼后偶感胸闷两周，伴外院冠脉检查文字资料；练习问诊、外院资料核验与鉴别评估。',
+    summaryEn: '46F · Two weeks of intermittent exertional chest tightness with outside coronary record; practice intake, document review and differential evaluation.',
+  },
+} as const satisfies Record<CoronarySelection['draftId'], {
+  ariaZh: string
+  ariaEn: string
+  titleZh: string
+  titleEn: string
+  summaryZh: string
+  summaryEn: string
+}>
+
 function restore(key: string) {
   try {
     return coronarySelectionSchema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null')).data
@@ -28,7 +54,13 @@ function subscribeJourney(notify: () => void) {
   return () => window.removeEventListener('journey-change', notify)
 }
 
-type Props = { renderPrevisit?: (registrationId: string) => React.ReactNode; onContinue?: (caseId: string) => void; locale: WorkspaceLocale; session: SessionContext }
+type Props = {
+  renderPrevisit?: (registrationId: string) => React.ReactNode
+  onContinue?: (caseId: string) => void
+  onNavigate?: (path: string) => void
+  locale: WorkspaceLocale
+  session: SessionContext
+}
 
 export function GoldenCaseEntry(props: Props) {
   const { workspaceId, epoch, actorId, practitionerRoleId } = props.session.actor
@@ -36,7 +68,7 @@ export function GoldenCaseEntry(props: Props) {
   return <CaseSelection key={scope} scope={scope} {...props} />
 }
 
-function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: Props & { scope: string }) {
+function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderPrevisit }: Props & { scope: string }) {
   const zh = locale === 'zh-CN'
   const { workspaceId, epoch, practitionerRoleId } = session.actor
   const client = useQueryClient()
@@ -45,6 +77,7 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
   const [previsitMode, setPrevisitMode] = useState<NonNullable<CoronarySelection['previsitMode']>>(run?.previsitMode ?? 'human')
   const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
   const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
+  const [aiPrevisitStatus, setAiPrevisitStatus] = useState<string | null>(null)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId
@@ -73,9 +106,20 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
     mutationFn: (selection: CoronarySelection) => apiMutation(path + '/prepare', authoredCasePackPrepareResponseSchema,
       { input: { journey: 'coronary-outpatient', expectedEpoch: epoch, selection } },
       { idempotencyKey: selection.runId, practitionerRoleId }),
-    onSuccess: async (_, selection) => {
+    onSuccess: async (response, selection) => {
       await Promise.all([unfinishedKey, ['golden-case-pack', scope, selection], ['synthetic-patient-profiles'], ['registration-catalog', workspaceId, epoch],
         ['doctor-queue'], ['registration-synthetic-cases', workspaceId, epoch]].map(key => client.invalidateQueries({ queryKey: key })))
+      const effectivePrevisit = selection.previsitMode ?? selection.participation
+      const handoff = response.data.handoff
+      if (effectivePrevisit === 'human' && handoff?.patientEntryPath) {
+        const navigate = onNavigate ?? ((target: string) => window.location.assign(target))
+        navigate(handoff.patientEntryPath)
+        return
+      }
+      if (effectivePrevisit === 'ai' && handoff?.outpatientCaseId) {
+        setAiPrevisitStatus(zh ? 'AI 后台预问诊已完成，可直接在医生站接诊与复核。' : 'AI background pre-visit completed. Entering doctor workbench.')
+        onContinue?.(handoff.outpatientCaseId)
+      }
     },
   })
   const end = useMutation({
@@ -86,6 +130,7 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
       .map(key => client.invalidateQueries({ queryKey: key }))),
   })
   function start() {
+    setAiPrevisitStatus(null)
     const next: CoronarySelection = selected && !status ? selected : {
       draftId,
       previsitMode: bridge ? 'human' : previsitMode,
@@ -100,6 +145,7 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
   function choose(next: CoronarySelection) {
     end.reset()
     prepare.reset()
+    setAiPrevisitStatus(null)
     setDraftId(next.draftId)
     try { sessionStorage.setItem(scope, JSON.stringify(next)) } catch { /* The mounted session retains the intent. */ }
     setPrevisitMode(next.previsitMode ?? next.participation)
@@ -115,46 +161,52 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
   return <WorkspaceCard>
     <section aria-label={zh ? '黄金案例' : 'Golden case'} className="flex flex-wrap items-center gap-4">
       <div className="w-full">
-        <h2 className="font-semibold">{zh ? '黄金案例 · 活动后胸闷' : 'Golden case · Exertional chest tightness'}</h2>
+        <h2 className="font-semibold">{zh ? '黄金案例 · 心血管内科门诊评估' : 'Golden case · Cardiology outpatient assessment'}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{zh
-          ? '38 岁，快走或上坡时胸闷三周，既往血脂升高。练习问诊、核对外院资料与复评。'
-          : 'Age 38, chest tightness on exertion for three weeks and a history of high cholesterol. Practice intake, document review and reassessment.'}</p>
+          ? '两例独立合成病例，练习预问诊、外院资料核验采信、本院检查复核与循证诊疗评估。'
+          : 'Two independent synthetic cases for practicing pre-visit intake, outside record verification, local testing and evidence-based assessment.'}</p>
       </div>
       {unfinished.data?.map((item, index) => item.runId !== selected?.runId &&
         <Button key={item.runId} type="button" variant="outline" agentResponsibility
           disabled={prepare.isPending || end.isPending} onClick={() => choose(item)}>
           {zh ? '恢复演练' : 'Resume exercise'} {index + 1} · {item.runId.slice(0, 8)}
         </Button>)}
-      <div className="grid w-full grid-cols-2 gap-2" role="group" aria-label={zh ? '病例' : 'Case'}>
-        {options.map((id, index) => <Button key={id} agentResponsibility type="button" variant={id === draftId ? 'default' : 'outline'}
-          aria-label={(zh ? ['病例一 · 活动后胸闷伴外院资料', '病例二 · 间断胸闷待评估'] : ['Case 1 · Exertional chest tightness', 'Case 2 · Intermittent chest tightness'])[index]}
-          className="h-auto flex-col items-start whitespace-normal p-3 text-left"
-          aria-pressed={id === draftId} disabled={prepare.isPending} onClick={() => setDraftId(id)}>
-          {(zh ? ['活动后胸闷三周', '劳累后胸闷两周'] : ['Exertional chest tightness (3 wk)', 'Chest tightness on exertion (2 wk)'])[index]}
-          <span className="text-xs text-muted-foreground">{(zh ? ['心血管内科 · 伴外院冠脉检查资料', '心血管内科 · 伴近期外院评估资料']
-            : ['Cardiology · With outside CTA record', 'Cardiology · With outside evaluation'])[index]}</span>
-        </Button>)}
+      <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={zh ? '病例' : 'Case'}>
+        {options.map(id => {
+          const card = caseCards[id]
+          return <Button key={id} agentResponsibility type="button" variant={id === draftId ? 'default' : 'outline'}
+            aria-label={zh ? card.ariaZh : card.ariaEn}
+            className="h-auto flex-col items-start gap-1 whitespace-normal p-3 text-left"
+            aria-pressed={id === draftId} disabled={prepare.isPending} onClick={() => setDraftId(id)}>
+            <span className="font-medium">{zh ? card.titleZh : card.titleEn}</span>
+            <span className={id === draftId ? 'text-xs text-primary-foreground/85' : 'text-xs text-muted-foreground'}>
+              {zh ? card.summaryZh : card.summaryEn}
+            </span>
+          </Button>
+        })}
       </div>
-      {!bridge && <><div className="flex gap-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
+      {!bridge && <><div className="flex flex-wrap gap-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
         {(['human', 'ai'] as const).map(value => <Button key={value} agentResponsibility type="button" variant={value === previsitMode ? 'default' : 'outline'}
           aria-pressed={value === previsitMode} disabled={prepare.isPending} onClick={() => setPrevisitMode(value)}>
-          {value === 'human' ? (zh ? '亲自体验预问诊' : 'Experience pre-visit') : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
+          {value === 'human'
+            ? (zh ? '亲自体验预问诊（默认）' : 'Experience pre-visit (default)')
+            : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
         </Button>)}
       </div>
-      <div className="flex gap-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
+      <div className="flex flex-wrap gap-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
         {(['ai', 'human'] as const).map(value => <Button key={value} agentResponsibility type="button" variant={value === participation ? 'default' : 'outline'}
           aria-pressed={value === participation} disabled={prepare.isPending} onClick={() => setParticipation(value)}>
           {value === 'ai' ? zh ? 'AI 患者' : 'AI patient' : zh ? '真人患者' : 'Human patient'}
         </Button>)}
       </div>
-      <div className="flex gap-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
-        {(['automatic','manual'] as const).map(id => <Button key={id} agentResponsibility type="button"
+      <div className="flex flex-wrap gap-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
+        {(['automatic', 'manual'] as const).map(id => <Button key={id} agentResponsibility type="button"
           variant={mode === id ? 'default' : 'outline'} aria-pressed={mode === id}
           disabled={prepare.isPending} onClick={() => setMode(id)}>
           {id === 'automatic' ? zh ? '自动交接' : 'Automatic' : zh ? '逐岗核对' : 'Manual'}
         </Button>)}
       </div></>}
-      {onContinue && progress?.outpatientCaseId && !['ended','finished','triage','registration'].includes(progress.stage) &&
+      {onContinue && progress?.outpatientCaseId && !['ended', 'finished', 'triage', 'registration'].includes(progress.stage) &&
         <Button type="button" agentResponsibility onClick={() => onContinue(progress.outpatientCaseId!)}>
           {zh ? '继续体验' : 'Continue'}
         </Button>}
@@ -165,6 +217,9 @@ function CaseSelection({ locale, session, scope, onContinue, renderPrevisit }: P
       {selected && progress && !terminal && <Button type="button" agentResponsibility
         variant="outline" data-agent-confirm="" disabled={end.isPending || prepare.isPending}
         onClick={() => end.mutate(selected)}>{zh ? '结束演练' : 'End exercise'}</Button>}
+      {aiPrevisitStatus && <p role="status" className="w-full rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-sm text-info">
+        {aiPrevisitStatus}
+      </p>}
       <p role="status" className="w-full text-sm text-muted-foreground">{terminal
         ? zh ? '保留本次诊疗记录和审计。' : 'Clinical and audit records are retained.'
         : started

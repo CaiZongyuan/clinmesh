@@ -18,7 +18,7 @@ import {
 } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
 import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
-import type { AccessJudgmentPort } from '../../identity/ports.ts'
+import type { AccessJudgmentPort, PatientChannelPort } from '../../identity/ports.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
   ScenarioGenerationProviderError,
@@ -96,6 +96,7 @@ export class ScenarioDataService {
   readonly #allowCoronaryJourney: boolean
   readonly #prepareCoronaryClinic: ((actor: ActorContext) => CommandEffect[]) | undefined
   #accessJudgment: AccessJudgmentPort | undefined
+  #patientChannel: PatientChannelPort | undefined
 
   constructor(input: {
     allowCoronaryJourney?: boolean
@@ -130,6 +131,10 @@ export class ScenarioDataService {
 
   attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
     this.#accessJudgment = accessJudgment
+  }
+
+  attachPatientChannel(patientChannel: PatientChannelPort | undefined): void {
+    this.#patientChannel = patientChannel
   }
 
   preparePciCaseSource(...args: Parameters<PciCaseSource['prepare']>) {
@@ -197,7 +202,7 @@ export class ScenarioDataService {
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
     const pack = input.journey ? coronaryPack(context, input.selection) : compiledDsapExtraGoldenCasePack
-    return new AuthoredCasePackService(
+    const result = new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
@@ -217,6 +222,40 @@ export class ScenarioDataService {
         prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
       },
     ).prepare(context, input, idempotencyKey)
+
+    const selectedCaseId = result.data.cases[0]?.case?.caseId
+    if (!input.journey || !input.selection?.handoff || !selectedCaseId || !this.handoff) {
+      return result
+    }
+    const handoff = this.handoff.repository.read(context, selectedCaseId)
+    if (!handoff) return result
+
+    const effectivePrevisitMode = input.selection.previsitMode ?? input.selection.participation
+    let patientEntryPath: string | undefined
+    if (effectivePrevisitMode === 'human' && handoff.registrationId && this.#patientChannel?.issue !== undefined) {
+      try {
+        const issued = this.#patientChannel.issue(
+          context,
+          { scopeKind: 'previsit', scopeId: handoff.registrationId },
+          `golden-previsit-${idempotencyKey}`,
+        )
+        if (issued.entryPath?.startsWith('/p/previsit#')) {
+          patientEntryPath = issued.entryPath
+        }
+      } catch {
+        // Actors without direct patient-channel issuance rights (e.g. administrator) omit patientEntryPath.
+      }
+    }
+    return {
+      ...result,
+      data: {
+        ...result.data,
+        handoff: {
+          ...handoff,
+          ...(patientEntryPath === undefined ? {} : { patientEntryPath }),
+        },
+      },
+    }
   }
 
   materializeCasePack(input: {

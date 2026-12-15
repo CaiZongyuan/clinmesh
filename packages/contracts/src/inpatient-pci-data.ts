@@ -134,6 +134,7 @@ export const authoredCasePackEntrySchema = z.object({
 export const coronaryHandoffSchema = z.object({
   stage: z.enum(['registration','triage','doctor','payment','unknown','declined','diagnostics','blocked','finished','ended']),
   outpatientCaseId: id.nullish(), registrationId: id.nullish(), encounterId: id.nullish(),
+  patientEntryPath: z.string().regex(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/).optional(),
 }).strict()
 export const authoredCasePackSummarySchema = z.object({
   handoff: coronaryHandoffSchema.optional(),

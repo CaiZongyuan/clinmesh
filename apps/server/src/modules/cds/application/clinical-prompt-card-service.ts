@@ -1,7 +1,7 @@
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
-import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
+import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   CLINICAL_PROMPT_ACTIONS,
   LEGACY_CLINICAL_PROMPT_CONTEXT,
@@ -23,7 +23,6 @@ import {
   type ClinicalPromptSafetyBlock,
   type ClinicalPromptTiming,
   clinicalPromptBundleSchema,
-  outpatientAdviceSchema,
   clinicalPromptCardSchema,
   clinicalPromptReadQuerySchema,
   inpatientClinicalPromptDismissInputSchema,
@@ -89,6 +88,7 @@ import {
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
+  type KernelModelExecutionPort,
 } from '../../../kernel/index.ts'
 import {
   createRequestScopedPassageVerifier,
@@ -117,6 +117,7 @@ import {
 } from '../ports.ts'
 import type { ClinicalQualityService } from './clinical-quality-service.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
+import { generateOutpatientAdviceRevision } from './outpatient-advice-generator.ts'
 
 export { ClinicalPromptCardError, type ClinicalPromptCardReadPort }
 
@@ -360,6 +361,7 @@ export class ClinicalPromptCardService {
   readonly #readPort: ClinicalPromptCardReadPort
   #inpatient: ClinicalPromptCardInpatientHost | undefined
   #medicationListPort: MedicationListPort | undefined
+  #modelExecution: KernelModelExecutionPort | undefined
 
   constructor(options: ClinicalPromptCardServiceOptions) {
     this.#clinicalQuality = options.clinicalQuality
@@ -392,6 +394,10 @@ export class ClinicalPromptCardService {
 
   setMedicationListPort(port: MedicationListPort | undefined): void {
     this.#medicationListPort = port
+  }
+
+  setModelExecution(port: KernelModelExecutionPort | undefined): void {
+    this.#modelExecution = port
   }
 
   get inpatientHost(): ClinicalPromptCardInpatientHost | undefined {
@@ -427,7 +433,13 @@ export class ClinicalPromptCardService {
           )
         : undefined
       const comparisons = await this.#prepareComparisonResults(context, subject, query, virtualNow)
-      const bundle = this.#evaluatePromptsForSubject(
+      let adviceInput: {
+        readonly assessment: NonNullable<ClinicalPromptBundle['chestPainAssessment']>
+        readonly matchedPack: EvaluatedPackForPromptBuild | undefined
+        readonly facts: readonly ClinicalFact[]
+        readonly asOf: string
+      } | undefined
+      let bundle = this.#evaluatePromptsForSubject(
         context,
         subject,
         query,
@@ -440,9 +452,30 @@ export class ClinicalPromptCardService {
           baseline: baselineMedicationResolution,
           latest: latestMedicationResolution,
           medicationCatalog,
+          captureOutpatientAdvice: captured => {
+            adviceInput = captured
+          },
         },
         comparisons,
       )
+      if (adviceInput !== undefined) {
+        const adviceResult = await generateOutpatientAdviceRevision({
+          context,
+          caseId,
+          asOf: adviceInput.asOf,
+          assessment: adviceInput.assessment,
+          matchedPack: adviceInput.matchedPack,
+          facts: adviceInput.facts,
+          guidelines: this.#guidelines,
+          modelExecution: this.#modelExecution,
+          repository: this.#promptCards,
+        })
+        bundle = clinicalPromptBundleSchema.parse({
+          ...bundle,
+          adviceHistory: adviceResult.adviceHistory,
+          llmInvocationCount: bundle.llmInvocationCount + adviceResult.llmInvocationCount,
+        })
+      }
       this.#commands.auditRead(
         context,
         'doctor.case.clinical-prompts.read',
@@ -2004,6 +2037,12 @@ export class ClinicalPromptCardService {
       readonly baseline?: OutpatientActiveMedicationResolution | undefined
       readonly latest?: OutpatientActiveMedicationResolution | undefined
       readonly medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
+      readonly captureOutpatientAdvice?: ((input: {
+        readonly assessment: NonNullable<ClinicalPromptBundle['chestPainAssessment']>
+        readonly matchedPack: EvaluatedPackForPromptBuild | undefined
+        readonly facts: readonly ClinicalFact[]
+        readonly asOf: string
+      }) => void) | undefined
     },
     comparisons?: PreparedComparisonResults,
   ): ClinicalPromptBundle {
@@ -2209,47 +2248,21 @@ export class ClinicalPromptCardService {
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
     )
 
-    const chestPainAssessment = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
+    const specialistMatch = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
       && !isHistoricalReadOnly && !systemBackgroundRefresh && persistSnapshot
       ? this.#chestPainAssessment(context, subject, activeEvaluatedPacks, effectiveAsOf)
       : undefined
-    let adviceHistory
+    const chestPainAssessment = specialistMatch?.assessment
     if (chestPainAssessment && query.asOf === undefined) {
-      const evidence = baseline.ledger.facts.flatMap(fact => {
-        const external = fact.itemCode.code === 'external-report-finding'
-          && fact.provenance.sourceSystemId === 'clinmesh-external-manual-entry'
-          && fact.provenance.reportedFact?.subjectKind === 'outpatient'
-          && fact.provenance.reportedFact.subjectId === subject.id
-        if (!external && (fact.sourceContext?.encounterId !== subject.encounterId
-          || !['laboratory', 'examination', 'diagnosis'].includes(fact.category)
-          || fact.provenance.sourceSystemId !== 'clinmesh-his-fhir')) return []
-        if (!fact.eligibleForScoringAndRedLine || fact.relation.supersededByFactId
-          || fact.isExpiredAtAsOf || fact.requiresRecheckPrompt) return []
-        const normalized = fact.value.normalizedValue
-        const stenosis = external && normalized && typeof normalized === 'object' && 'code' in normalized
-          && normalized.system === 'https://clinmesh.local/external-report/coronary-stenosis' ? normalized.code : undefined
-        return [{ stenosis, factId: fact.factId, recordId: fact.provenance.recordId, version: fact.provenance.recordVersion,
-          label: fact.itemCode.display, value: fact.value.rawText, external }]
-      }).sort((a, b) => a.factId.localeCompare(b.factId))
-      const external = evidence.filter(item => item.external)
-      const guidance = external.length === 1 && external[0]?.stenosis === 'none-significant'
-        ? { clause: '1.3.4.3', title: '外院未见明显狭窄，重新评估胸闷原因',
-            explanation: '核对症状与检查时点。现有所见不支持直接确认阻塞性冠心病，请结合风险与其他可能病因进一步评估。',
-            limitation: '未见明显狭窄不能排除所有心源性胸痛。' }
-        : external.length > 0
-        ? { clause: '1.3.4.3', title: '结合已核实的外院所见复核胸闷原因',
-            explanation: '将外院所见与发作诱因、缓解方式和本次检查逐项对照，核对是否还需评估心肌缺血。',
-            limitation: '核验来源不等于确诊。解剖所见不能单独决定治疗。' }
-        : { clause: '1.3.3.1', title: '核实胸部不适的诱因与缓解方式',
-            explanation: '结合活动、休息与发作的时间关系评估症状。先核实近期加重或静息发作。',
-            limitation: '尚无已核实的外院报告所见。不能单凭血脂或静息心电图确定胸闷病因。' }
-      const snapshot = outpatientAdviceSchema.parse({ ...chestPainAssessment, guidance,
-        evidence: evidence.map(({ stenosis: _stenosis, ...fact }) => fact) })
-      adviceHistory = this.#promptCards.recordAdvice(context, subject.id, effectiveAsOf, canonicalJsonHash(snapshot), snapshot)
+      evaluationContext?.captureOutpatientAdvice?.({
+        assessment: chestPainAssessment,
+        matchedPack: specialistMatch.pack,
+        facts: baseline.ledger.facts,
+        asOf: effectiveAsOf,
+      })
     }
     return clinicalPromptBundleSchema.parse({
       ...(chestPainAssessment && { chestPainAssessment }),
-      ...(adviceHistory && { adviceHistory }),
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
       cards: finalizedGroups.cards.map(card => card.sideBySideGroupKey && omittedKeys.has(card.sideBySideGroupKey)
         ? { ...card, sideBySideGroupKey: null }
@@ -2275,8 +2288,11 @@ export class ClinicalPromptCardService {
     const evidence = this.#readPort.readBoundChestComplaint?.(context, subject.id)
     if (!evidence) return
     return {
-      patientId: subject.patientId, encounterId: subject.encounterId, packId: pack.entry.packId, packVersion: pack.entry.version,
-      ...evidence,
+      pack,
+      assessment: {
+        patientId: subject.patientId, encounterId: subject.encounterId, packId: pack.entry.packId, packVersion: pack.entry.version,
+        ...evidence,
+      },
     }
   }
 

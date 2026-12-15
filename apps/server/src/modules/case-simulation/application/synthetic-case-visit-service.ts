@@ -22,7 +22,7 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 
-import { coronaryMaterial, humanPatientPackage, simulatedPatientPackage } from './coronary-journey.ts'
+import { coronaryMaterial, isFaceToFaceCoronaryPackage, isSimulatedPrevisitCoronaryPackage } from './coronary-journey.ts'
 
 export { SyntheticCaseVisitError }
 
@@ -122,7 +122,7 @@ export class SyntheticCaseVisitService {
         profile,
         syntheticCase,
       }, () => this.#outpatient.applyMaterializeSyntheticOutpatientVisit(transaction, {
-        faceToFace: profile.source.authoring?.packageId === humanPatientPackage,
+        faceToFace: isFaceToFaceCoronaryPackage(profile.source.authoring?.packageId),
         brief,
         context: input.context,
         departmentId: input.request.departmentId,
@@ -133,7 +133,7 @@ export class SyntheticCaseVisitService {
         visitDate: input.request.visitDate,
         visitTypeId: input.request.visitTypeId,
       }))
-      if (profile.source.authoring?.packageId === simulatedPatientPackage) {
+      if (isSimulatedPrevisitCoronaryPackage(profile.source.authoring?.packageId)) {
         if (!('simulatePrevisit' in this.#outpatient) || typeof this.#outpatient.simulatePrevisit !== 'function') {
           throw new SyntheticCaseVisitError('ROLE_NOT_ALLOWED', 'AI 患者未启用，请管理员核对仿真模式')
         }

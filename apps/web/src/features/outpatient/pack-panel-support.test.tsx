@@ -254,24 +254,22 @@ function stubChestPain(assessment = chestPainAssessment, adviceHistory?: unknown
     return Response.json({ items: [] })
   }))
 }
-it('当次专病线索可回查原话和条款，勾选诊断只加入待排草稿', async () => {
+it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，勾选诊断只加入待排草稿', async () => {
   stubChestPain()
   const edited = vi.fn()
   const user = userEvent.setup()
-  wrap(<OutpatientTestChangesetProvider subjectId="case-1" onEdit={edited}>
+  const { container } = wrap(<OutpatientTestChangesetProvider subjectId="case-1" onEdit={edited}>
     <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit}
       catalog={{ prescriptionConclusionSupported: false, medications: [], laboratory: [], diagnoses: [
         { id: 'diagnosis-dyslipidemia', code: 'E78.5', system: 'https://example.test', nameEn: 'Dyslipidemia', nameZh: '血脂异常', version: 1 },
       ] }} />
   </OutpatientTestChangesetProvider>)
-  await user.click(await screen.findByRole('button', { name: 'CG95 §1.3.3.1' }))
-  expect(screen.getByRole('dialog', { name: '指南依据' }).textContent).toContain(quote)
-  expect(screen.getByRole('link').getAttribute('href')).toContain('#cg95-1_3_3_1')
-  await user.keyboard('{Escape}')
-  expect(screen.queryByText(quote)).toBeNull()
-  await user.click(screen.getByRole('button', { name: '诊前原话' }))
+  await user.click(await screen.findByRole('button', { name: '诊前原话' }))
   expect(screen.getByRole('dialog', { name: '诊前原话' }).textContent).toContain(quote)
   await user.keyboard('{Escape}')
+  expect(screen.queryByText(quote)).toBeNull()
+  expect(container.innerHTML).not.toContain('nice.org.uk')
+  expect(container.textContent).not.toMatch(/NICE\s*CG95|CG95|NG238/)
   await user.click(screen.getByRole('checkbox', { name: '血脂异常（待排）' }))
   expect(edited).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: '加入草稿 · 1 项' }))
@@ -280,7 +278,7 @@ it('当次专病线索可回查原话和条款，勾选诊断只加入待排草�
   }))
 })
 
-it('补问保留已有私稿，心电图开立前可选，回报后只展示当次结论和局限', async () => {
+it('补问保留已有私稿，心电图开立前可选，回报后仅展示当次客观报告结论而不硬编码冠心病模板文案', async () => {
   stubChestPain()
   const user = userEvent.setup()
   const client = new QueryClient()
@@ -299,7 +297,7 @@ it('补问保留已有私稿，心电图开立前可选，回报后只展示当�
   view.rerender(display(true))
   expect(screen.queryByRole('checkbox')).toBeNull()
   expect(await screen.findByText(/窦性心律/)).toBeTruthy()
-  expect(screen.getByText(/不能排除稳定性心绞痛/)).toBeTruthy()
+  expect(screen.queryByText(/单凭静息心电图不能排除稳定性心绞痛/)).toBeNull()
   expect(screen.queryByText('下一步评估')).toBeNull()
 })
 
@@ -452,17 +450,116 @@ it('更正血脂自述只撤下相关候选，心电图和核对来源仍在原�
   expect(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).toBeTruthy()
 })
 
-it('回看旧建议只显示当时的证据，不带入后来核实的外院所见', async () => {
-  const first = { ...chestPainAssessment, revision: 1, recordedAt: '2026-11-20T08:30:00Z', evidence: [],
-    guidance: { title: '核对症状', clause: '1.3.3.1', explanation: '先核对活动诱因', limitation: '暂无外院原件' } }
-  stubChestPain(chestPainAssessment, [{ ...first, revision: 2,
-    evidence: [{ external: true, factId: 'fact', recordId: 'doc', version: '1', label: 'CTA', value: '后续核实所见' }] }, first])
+it('版本化建议展示本地指南溯源、完整版本演化与变化原因，仅当前最新建议保留“为什么这样建议？”，无 nice.org.uk 外链与历史问助手按钮', async () => {
+  const first = {
+    ...chestPainAssessment,
+    revision: 1,
+    recordedAt: '2026-11-20T08:30:00Z',
+    evidence: [],
+    guidance: {
+      title: '依据已核实主诉完善基础评估',
+      clause: '稳定性冠心病诊断与治疗指南（2018）· 第 7 页',
+      explanation: '尚无已采信的外院解剖或本院检验依据，建议先完成问诊与常规心电图检查。',
+      limitation: '单凭主诉不可确诊或排除冠心病。',
+      generationMode: 'llm' as const,
+      previousVersion: null,
+      changeReason: '首版建议：基于预问诊主诉生成。',
+      guidelineRefs: [{
+        sourceId: 'coronary-32-2018',
+        title: '稳定性冠心病诊断与治疗指南（2018）',
+        version: '2018',
+        section: '稳定性冠心病诊断评估',
+        clause: '第 7 页',
+        quote: '当病变直径狭窄<90% 时，建议仅对有相应缺血证据的病变进行干预',
+      }],
+    },
+  }
+  const second = {
+    ...chestPainAssessment,
+    revision: 2,
+    recordedAt: '2026-11-20T09:10:00Z',
+    evidence: [{
+      external: true,
+      factId: 'fact',
+      recordId: 'doc',
+      version: '1',
+      label: '外院冠脉 CTA',
+      value: '左前降支近中段重度狭窄',
+      sourceLabel: '外院已采信资料',
+      comparability: 'single' as const,
+    }],
+    guidance: {
+      title: '结合已采信外院重度狭窄 CTA 更新评估建议',
+      clause: '2021 ACC/AHA/SCAI 血运重建指南 · 第 14 页',
+      explanation: '已采信外院 CTA 提示前降支近中段重度狭窄，建议完善本院评估并制定冠心病处置方案。',
+      limitation: '需结合本院心电图与实验室指标综合判断。',
+      generationMode: 'llm' as const,
+      previousVersion: 1,
+      changeReason: '新增已采信的外院冠脉 CTA 报告，较第 1 版补充冠脉解剖狭窄证据。',
+      guidelineRefs: [{
+        sourceId: 'coronary-10-2021',
+        title: '2021 ACC/AHA/SCAI 血运重建指南',
+        version: '2021',
+        section: '冠脉病变功能学评估与血运重建指征',
+        clause: '第 14 页',
+      }],
+    },
+  }
+  stubChestPain(chestPainAssessment, [second, first])
   const user = userEvent.setup()
-  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" turns={[]} detail={visit} />)
-  await user.click(await screen.findByRole('button', { name: '诊疗回顾' }))
+  const { container } = wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" turns={[]} detail={visit} />)
+  expect(await screen.findByRole('heading', { name: '结合已采信外院重度狭窄 CTA 更新评估建议' })).toBeTruthy()
+  expect(screen.getAllByText(/新增已采信的外院冠脉 CTA 报告/).length).toBeGreaterThanOrEqual(1)
+  expect(screen.getByText(/2021 ACC\/AHA\/SCAI 血运重建指南/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()
+  expect(container.innerHTML).not.toContain('nice.org.uk')
+
+  // Version evolution list is directly visible and allows inspecting older revision snapshots cleanly
+  expect(screen.getByText(/版本演化/)).toBeTruthy()
+  expect(screen.getAllByText(/第 1 版/).length).toBeGreaterThanOrEqual(1)
+  expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: '诊疗回顾' }))
   const panel = screen.getByRole('dialog', { name: '诊疗回顾' })
-  expect(panel.textContent).toContain('后续核实所见')
-  await user.click(screen.getByRole('button', { name: /第 1 版/ }))
-  expect(panel.textContent).not.toContain('后续核实所见')
+  expect(panel.innerHTML).not.toContain('nice.org.uk')
+  expect(panel.textContent).toContain('左前降支近中段重度狭窄')
+  expect(panel.textContent).toContain('新增已采信的外院冠脉 CTA 报告')
+  expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: /^第 1 版$/ }))
+  expect(panel.textContent).not.toContain('左前降支近中段重度狭窄')
+  expect(panel.textContent).toContain('首版建议：基于预问诊主诉生成')
+  expect(panel.textContent).toContain('稳定性冠心病诊断与治疗指南（2018）')
   expect(panel.textContent).toContain(quote)
+  expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
+})
+
+it('降级建议诚实标注降级状态而非伪造固定冠心病结论', async () => {
+  const degraded = {
+    ...chestPainAssessment,
+    revision: 1,
+    recordedAt: '2026-11-20T08:30:00Z',
+    evidence: [],
+    guidance: {
+      title: '当前已核实资料汇总（待模型生成循证建议）',
+      clause: '稳定性冠心病诊断与治疗指南（2018）· 第 7 页',
+      explanation: '已核实预问诊主诉 1 项，暂无已采信外院资料与本院检验检查报告。',
+      limitation: '当前未完成大模型循证推理，请医生结合本地指南与客观资料综合判断。',
+      generationMode: 'degraded' as const,
+      degradedReason: '模型服务未配置或暂不可用，已降级为结构化证据汇总',
+      previousVersion: null,
+      changeReason: '首版证据汇总：模型暂不可用。',
+      guidelineRefs: [{
+        sourceId: 'coronary-32-2018',
+        title: '稳定性冠心病诊断与治疗指南（2018）',
+        version: '2018',
+        section: '稳定性冠心病诊断评估',
+        clause: '第 7 页',
+      }],
+    },
+  }
+  stubChestPain(chestPainAssessment, [degraded])
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
+  expect(await screen.findByText(/降级模式/)).toBeTruthy()
+  expect(screen.getByText(/模型服务未配置或暂不可用/)).toBeTruthy()
 })

@@ -53,6 +53,26 @@ export class ClinicalPromptCardRepository {
     this.#database = database
   }
 
+  listAdviceRevisions(context: Scope, caseId: string, encounterId: string, patientId: string) {
+    const key = [context.workspaceId, context.epoch, caseId, encounterId, patientId]
+    const rows = this.#database.driver.prepare(`
+      SELECT revision, content_hash, recorded_at, snapshot_json FROM outpatient_advice_revision
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
+      ORDER BY revision DESC LIMIT 30
+    `).all(...key)
+    let latestContentHash: string | null = null
+    const revisions = rows.map((row, index) => {
+      const { revision, content_hash, recorded_at, snapshot_json } = z.strictObject({
+        revision: z.int().positive(), content_hash: z.string(), recorded_at: z.string(), snapshot_json: z.string(),
+      }).parse(row)
+      if (index === 0) latestContentHash = content_hash
+      const value = outpatientAdviceRevisionSchema.parse({ ...JSON.parse(snapshot_json), revision, recordedAt: recorded_at })
+      if (value.encounterId !== encounterId || value.patientId !== patientId) throw new Error('Invalid advice scope')
+      return value
+    })
+    return { latestContentHash, revisions }
+  }
+
   recordAdvice(context: Scope, caseId: string, at: string, digest: string, snapshot: OutpatientAdvice) {
     const key = [context.workspaceId, context.epoch, caseId, snapshot.encounterId, snapshot.patientId]
     // Append only on a transition. Returning to earlier evidence is a new revision.

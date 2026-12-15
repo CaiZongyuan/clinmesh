@@ -1,6 +1,6 @@
 import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
 import { Button } from '@clinmesh/ui/components/button'
-import { ArrowRightIcon, CircleAlertIcon, FileCheck2Icon, SparklesIcon } from 'lucide-react'
+import { ArrowRightIcon, CircleAlertIcon, FileCheck2Icon } from 'lucide-react'
 import { SourceLink } from './source-window.tsx'
 
 type Props = { summary: ClinicalNoteReportSummary; zh: boolean }
@@ -63,21 +63,4 @@ export function ReportFieldReview({ summary, value, onChange, zh }: Props & { va
       </div>
     </>}
   </section>
-}
-
-export function ReportJudgment({ zh, value, text, label, accept, evidence }: {
-  zh: boolean; value: string; text: string; label: string; accept(next: string): void; evidence: React.ReactNode
-}) {
-  if (!text || value.split('\n').some(line => line.trim() === text)) return null
-  const next = [value, text].filter(Boolean).join('\n')
-  return <div className="flex flex-wrap items-start gap-2 rounded-lg border border-info/20 bg-info/5 px-3 py-2 text-sm">
-    <SparklesIcon className="mt-0.5 size-4 text-info" aria-hidden="true" />
-    <div className="min-w-36 flex-1">
-      <div className="mb-1 text-xs font-semibold text-info">{zh ? `${label}建议 · 待医生核对` : `Suggested ${label} · Review`}</div>
-      <p>{text}</p>
-      <div className="mt-1 flex flex-wrap gap-1">{evidence}</div>
-    </div>
-    <Button agentResponsibility size="xs" variant="outline" disabled={next.length > 4000}
-      onClick={() => accept(next)}>{zh ? `追加到${label}` : `Append to ${label}`}</Button>
-  </div>
 }

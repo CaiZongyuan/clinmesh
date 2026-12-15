@@ -3,45 +3,53 @@ import type { HospitalCatalogRepository } from '../../hospital-catalog/index.ts'
 import { coronarySelectionSchema, coronaryVersion, type CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import { compileAuthoredCasePack } from '../domain/authored-case-pack-compiler.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
-import { exertionalChestSymptoms } from '../domain/dsap-golden-case-pack.ts'
+import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 
 const clinic = 'CLINIC-CARD-CAD'
 const visitTypeId = 'visit-specialist-cad'
 
-const packages = { ai: 'chest-outpatient-ai', human: 'chest-outpatient-human' }
-export const humanPatientPackage = packages.human
-export const simulatedPatientPackage = packages.ai
-const findings: Record<CoronarySelection['draftId'], string> = {
-  'chest-a': '左前降支近段混合斑块，局部管腔中度狭窄。左主干、回旋支及右冠状动脉未见明显狭窄。建议结合症状及功能评估。',
-  'chest-b': '左主干、前降支、回旋支及右冠状动脉管腔未见明显狭窄，未见明确斑块。',
+const packagesByMode = {
+  'ai:ai': 'chest-outpatient-ai',
+  'human:human': 'chest-outpatient-human',
+  'human:ai': 'chest-outpatient-ai-previsit-human',
+  'ai:human': 'chest-outpatient-human-previsit-ai',
+} as const
+
+export const humanPatientPackage = packagesByMode['human:human']
+export const simulatedPatientPackage = packagesByMode['ai:ai']
+const allCoronaryPackageIds: readonly string[] = Object.values(packagesByMode)
+
+export function isFaceToFaceCoronaryPackage(packageId: string | undefined): boolean {
+  return packageId === packagesByMode['human:human'] || packageId === packagesByMode['ai:human']
+}
+
+export function isSimulatedPrevisitCoronaryPackage(packageId: string | undefined): boolean {
+  return packageId === packagesByMode['ai:ai'] || packageId === packagesByMode['ai:human']
 }
 
 export function coronaryMaterial(source?: { packageId: string; packageVersion: string; draftId: string }) {
-  if (!source || !Object.values(packages).includes(source.packageId) || source.packageVersion !== coronaryVersion) return undefined
+  if (!source || !allCoronaryPackageIds.includes(source.packageId) || source.packageVersion !== coronaryVersion) return undefined
   const draft = coronarySelectionSchema.shape.draftId.parse(source.draftId)
-  return {
-    institution: '青川市第二医院（合成）', date: '2026-08-20',
-    title: '冠脉 CTA 文字报告', page: 2, finding: findings[draft],
-    stenosis: draft === 'chest-a' ? 'moderate' as const : 'none-significant' as const,
-  }
+  return { ...coronaryGoldenCases[draft].outsideMaterial }
 }
 
 export function coronaryPack(actor: ActorContext, selection?: CoronarySelection) {
   const draftId = selection?.draftId ?? coronarySelectionSchema.shape.draftId.options[0]!
+  const participation = selection?.participation ?? 'human'
+  const previsitMode = selection?.previsitMode ?? participation
+  const packageId = packagesByMode[`${previsitMode}:${participation}`]
   const scope = canonicalJsonHash([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId, selection]).slice(0, 32)
-  const base = exertionalChestSymptoms
+  const definition = coronaryGoldenCases[draftId].authoredCase
   return compileAuthoredCasePack({
-    id: packages[selection?.participation ?? 'human'],
-    version: coronaryVersion, name: '活动后胸闷', nameEn: 'Exertional chest tightness',
+    id: packageId,
+    version: coronaryVersion,
+    name: '心血管内科门诊评估',
+    nameEn: 'Cardiology outpatient assessment',
     cases: [{
-      ...base, id: draftId, title: '快走及上坡时胸闷三周', titleEn: 'Three weeks of exertional chest tightness',
-      patient: { ...base.patient, id: 'chest-' + scope },
-      indexConditions: [{ id: 'tightness', system: 'http://hl7.org/fhir/sid/icd-10', code: 'R07.4', display: '胸部不适待查' }],
-      persona: { version: 'chest-persona-v1', content: {
-        ...base.persona.content,
-        knownHistorySummary: base.persona.content.knownHistorySummary + '手头有一份近期外院冠脉 CTA 纸质资料，还没请医生解读。',
-      } },
+      ...definition,
+      id: draftId,
+      patient: { ...definition.patient, id: `${draftId}-${scope}` },
     }],
   })
 }
@@ -77,7 +85,7 @@ export function coronaryJourney(
   return {
     prepare: install,
     preferredRegistration(actor: ActorContext) {
-      return registered(actor) ? { packageIds: Object.values(packages), visitTypeId } : undefined
+      return registered(actor) ? { packageIds: [...allCoronaryPackageIds], visitTypeId } : undefined
     },
     replay(from: ActorContext, to: ActorContext) {
       if (registered(from)) install(to)

@@ -9,6 +9,7 @@ import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack
 import { commandResponseSchema, registrationCatalogSchema, scenarioStateSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { startSyntheticCaseResultSchema, syntheticCaseRegistrationListSchema } from '@clinmesh/contracts/scenario'
+import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
 import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -25,7 +26,21 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
-          if (input.schemaName !== 'previsit_patient') throw new Error('仅测试模拟患者')
+          if (input.schemaName === 'doctor_recommendations') {
+            return {
+              model: input.model,
+              content: JSON.stringify(mode === 'invalid'
+                ? { invalid: true }
+                : {
+                    title: '结合已核实病史完善基础评估',
+                    explanation: '患者主诉活动诱发胸部不适，现尚未采信外院冠脉解剖资料，建议结合问诊并完善心电图及实验室基线检查。',
+                    limitation: '单凭主诉与基础体检自述不能确立或排除冠心病。',
+                    changeReason: '首版建议：基于当前已核实预问诊主诉生成。',
+                    citedGuidelineIds: ['coronary-31-2019'],
+                  }),
+            }
+          }
+          if (input.schemaName !== 'previsit_patient') throw new Error('仅测试模拟患者或诊疗建议')
           calls.push(input.userPayload)
           return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { answers: ['symptomExperience', 'medicationMemory'] }) }
         },
@@ -148,10 +163,19 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
       const history = bundle.adviceHistory
       expect(history).toMatchObject([{
         encounterId: visit.encounterId, packId: 'coronary-cad', revision: 1,
-        guidance: { clause: '1.3.3.1', title: expect.any(String) },
+        guidance: {
+          title: expect.any(String),
+          generationMode: mode === 'model' ? 'llm' : 'degraded',
+          previousVersion: null,
+          changeReason: expect.any(String),
+          guidelineRefs: expect.arrayContaining([expect.objectContaining({ sourceId: expect.any(String), title: expect.any(String), version: expect.any(String) })]),
+        },
       }])
+      expect(JSON.stringify(history)).not.toContain('nice.org.uk')
+      expect(JSON.stringify(history)).not.toMatch(/核实胸部不适的诱因与缓解方式/)
       const again = clinicalPromptBundleSchema.parse(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?' + query, doctor))
       expect(again.adviceHistory).toEqual(history)
+      expect(again.llmInvocationCount).toBe(0)
       expect(bundle.chestPainAssessment).toMatchObject({
         encounterId: visit.encounterId, packId: 'coronary-cad', packVersion: '2026-12-11.r1',
         complaint: { quote: complaint, turn: 1, facts: expect.arrayContaining([
@@ -216,12 +240,12 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
   })
   expect(consult.status).toBe(200)
   const prompts = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/clinical-prompts?timing=encounter-open', doctor)
-  expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走胸口老发闷')
+  expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走')
   const intake = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)
   expect(calls).toHaveLength(mode === 'offline' ? 0 : 1)
   if (mode === 'model') {
-    expect(JSON.stringify(calls)).not.toMatch(/混合斑块|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId/i)
-    expect(intake.sessions[0].sources[1].quote).toContain('胸骨后压迫发紧约五分钟')
+    expect(JSON.stringify(calls)).not.toMatch(/混合斑块|重度狭窄|未见明显狭窄|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId/i)
+    expect(intake.sessions[0].sources[1].quote).toContain('胸骨中上段压迫发闷约五分钟')
     expect(intake.sessions[0].sources[1].quote).toContain('阿托伐他汀')
     expect(intake.sessions[0].summary).not.toContain('不可用')
   } else expect(intake).toMatchObject({
@@ -231,3 +255,192 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')
 }, 60_000)
 }
+
+it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此独立，入口文案完全中性，支持亲自预问诊入口与多医生并发隔离', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-two-cases-'))
+  const previsitCalls: unknown[] = []
+  const runtime = await createTestClinMeshRuntime({
+    consultationModel: 'controlled-intake',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        if (input.schemaName === 'previsit_patient') {
+          previsitCalls.push(input.userPayload)
+          return { model: input.model, content: JSON.stringify({ answers: ['symptomExperience'] }) }
+        }
+        return {
+          model: input.model,
+          content: JSON.stringify({
+            title: '结合已核实资料评估',
+            explanation: '仅按已核实资料生成建议。',
+            limitation: '待进一步客观检查核实。',
+            changeReason: '首版建议。',
+            citedGuidelineIds: ['coronary-31-2019'],
+          }),
+        }
+      },
+    },
+    authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const admin = await signIn(runtime)
+  const doctorA = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const post = (path: string, cookie: string, body: unknown, key = randomUUID()) => runtime.app.request(path, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': key },
+  })
+  const get = async (path: string, cookie: string) =>
+    (await runtime.app.request(path, { headers: { cookie } })).json()
+
+  // Create a second independent outpatient doctor for concurrent isolation check
+  const createdDoc = await post('/api/his/v1/identity/staff-accounts', admin, {
+    input: {
+      displayName: '合成门诊医生乙',
+      email: 'doctor-b@demo.clinmesh.local',
+      roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' }],
+    },
+  })
+  expect(createdDoc.status, await createdDoc.clone().text()).toBe(200)
+  const { activationCode } = createStaffAccountResponseSchema.parse(await createdDoc.json()).data
+  expect((await post('/api/auth/staff-activation/complete', '', {
+    activationCode, password: 'Synthetic-Demo-Password-2026!',
+  })).status).toBe(200)
+  const doctorB = await signIn(runtime, 'doctor-b@demo.clinmesh.local')
+
+  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  const forbiddenLabels = /主例|对照|阳性|阴性|显著狭窄|重度狭窄|未见明显狭窄|确诊冠心病|排除冠心病/
+
+  // 1) Prepare chest-a with previsitMode='human', participation='ai', handoff='automatic'
+  const runA = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'human' as const,
+    participation: 'ai' as const,
+    handoff: 'automatic' as const,
+  }
+  const respA = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctorA, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: runA },
+  }, runA.runId)
+  expect(respA.status, await respA.clone().text()).toBe(200)
+  expect(respA.headers.get('cache-control')).toContain('no-store')
+  const preparedA = authoredCasePackPrepareResponseSchema.parse(await respA.json()).data
+  expect(JSON.stringify({ name: preparedA.name, nameEn: preparedA.nameEn, cases: preparedA.cases.map(c => ({ title: c.title, titleEn: c.titleEn })) }))
+    .not.toMatch(forbiddenLabels)
+  // previsitMode='human' must NOT auto-run AI previsit even when participation='ai'
+  expect(previsitCalls).toHaveLength(0)
+  expect(preparedA.handoff?.patientEntryPath).toMatch(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/)
+  // GET /golden-pack must never re-expose one-time patientEntryPath
+  const readA = await get('/api/sim/v1/synthetic-cases/golden-pack?' + new URLSearchParams(runA), doctorA)
+  expect(readA.handoff?.patientEntryPath).toBeUndefined()
+
+  // Exchange patientEntryPath token and inspect chest-a role card
+  const tokenA = preparedA.handoff!.patientEntryPath!.split('#')[1]!
+  const exchangeA = await post('/api/patient-channel/exchange', '', { entryToken: tokenA })
+  expect(exchangeA.status).toBe(200)
+  const pageA = exchangeA.headers.get('x-patient-page')!
+  const previsitA = intakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', {
+    method: 'POST',
+    headers: {
+      origin: 'http://localhost',
+      'content-type': 'application/json',
+      'x-patient-page': pageA,
+      cookie: exchangeA.headers.get('set-cookie')!.split(';')[0]!,
+    },
+    body: JSON.stringify({ action: 'start', revision: 0, respondent: 'self', conversation: true }),
+  })).json())
+  expect(JSON.stringify(previsitA)).not.toMatch(/重度狭窄|混合斑块|caseTruth|hiddenDiagnosis|answerPoints/i)
+
+  // 2) Prepare chest-b with previsitMode='human', participation='ai', handoff='automatic'
+  const runB = {
+    draftId: 'chest-b' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'human' as const,
+    participation: 'ai' as const,
+    handoff: 'automatic' as const,
+  }
+  const respB = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctorB, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: runB },
+  }, runB.runId)
+  expect(respB.status, await respB.clone().text()).toBe(200)
+  const preparedB = authoredCasePackPrepareResponseSchema.parse(await respB.json()).data
+  expect(JSON.stringify({ name: preparedB.name, nameEn: preparedB.nameEn, cases: preparedB.cases.map(c => ({ title: c.title, titleEn: c.titleEn })) }))
+    .not.toMatch(forbiddenLabels)
+  expect(preparedB.handoff?.patientEntryPath).toMatch(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/)
+
+  const tokenB = preparedB.handoff!.patientEntryPath!.split('#')[1]!
+  const exchangeB = await post('/api/patient-channel/exchange', '', { entryToken: tokenB })
+  expect(exchangeB.status).toBe(200)
+  const pageB = exchangeB.headers.get('x-patient-page')!
+  const previsitB = intakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', {
+    method: 'POST',
+    headers: {
+      origin: 'http://localhost',
+      'content-type': 'application/json',
+      'x-patient-page': pageB,
+      cookie: exchangeB.headers.get('set-cookie')!.split(';')[0]!,
+    },
+    body: JSON.stringify({ action: 'start', revision: 0, respondent: 'self', conversation: true }),
+  })).json())
+  expect(JSON.stringify(previsitB)).not.toMatch(/未见明显狭窄|caseTruth|hiddenDiagnosis|answerPoints/i)
+
+  // Verify chest-a and chest-b are two completely independent patients (identity, gender, birthDate, role card, CTA)
+  const detailA = await get('/api/his/v1/doctor/cases/' + preparedA.handoff!.outpatientCaseId, doctorA)
+  const detailB = await get('/api/his/v1/doctor/cases/' + preparedB.handoff!.outpatientCaseId, doctorB)
+  expect(detailA.patient.id).not.toBe(detailB.patient.id)
+  expect(detailA.patient.name).not.toBe(detailB.patient.name)
+  expect(detailA.patient.name).not.toBe('周明远')
+  expect(detailB.patient.name).not.toBe('周明远')
+  expect(detailA.patient.gender).not.toBe(detailB.patient.gender)
+  expect(detailA.patient.birthDate).not.toBe(detailB.patient.birthDate)
+  if (previsitA.status !== 'active' || previsitB.status !== 'active') {
+    throw new Error('预问诊未进入答题态')
+  }
+  expect(previsitA.roleCard?.openingStatement).not.toBe(previsitB.roleCard?.openingStatement)
+  expect(previsitA.roleCard?.symptomExperience).not.toBe(previsitB.roleCard?.symptomExperience)
+
+  const matA = runtime.caseVisits.getPatientMaterial({
+    workspaceId: scenario.workspaceId, epoch: scenario.epoch, registrationId: preparedA.handoff!.registrationId!,
+  })
+  const matB = runtime.caseVisits.getPatientMaterial({
+    workspaceId: scenario.workspaceId, epoch: scenario.epoch, registrationId: preparedB.handoff!.registrationId!,
+  })
+  expect(matA?.institution).not.toBe(matB?.institution)
+  expect(matA?.date).not.toBe(matB?.date)
+  expect(matA?.finding).toContain('重度狭窄')
+  expect(matB?.finding).toContain('未见明显狭窄')
+
+  // 3) Concurrent isolation: doctorB also starts chest-a simultaneously -> distinct patient/case/encounter from doctorA
+  const runB2 = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'ai' as const,
+    participation: 'ai' as const,
+    handoff: 'automatic' as const,
+  }
+  const respB2 = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctorB, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: runB2 },
+  }, runB2.runId)
+  expect(respB2.status, await respB2.clone().text()).toBe(200)
+  const preparedB2 = authoredCasePackPrepareResponseSchema.parse(await respB2.json()).data
+  // previsitMode='ai' runs simulated previsit and omits patientEntryPath
+  expect(preparedB2.handoff?.patientEntryPath).toBeUndefined()
+  expect(previsitCalls.length).toBeGreaterThanOrEqual(1)
+  expect(preparedB2.cases[0]!.case!.caseId).not.toBe(preparedA.cases[0]!.case!.caseId)
+  expect(preparedB2.handoff!.outpatientCaseId).not.toBe(preparedA.handoff!.outpatientCaseId)
+  expect(preparedB2.handoff!.encounterId).not.toBe(preparedA.handoff!.encounterId)
+  // Replay with same runId & idempotencyKey restores original Case Run
+  const replayA = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctorA, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: runA },
+  }, runA.runId)
+  expect(replayA.status).toBe(200)
+  expect(authoredCasePackPrepareResponseSchema.parse(await replayA.json()).data.cases[0]!.case!.caseId)
+    .toBe(preparedA.cases[0]!.case!.caseId)
+}, 60_000)

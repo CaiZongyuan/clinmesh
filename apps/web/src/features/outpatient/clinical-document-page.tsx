@@ -1,8 +1,4 @@
-import { ReportFieldReview, ReportJudgment } from './report-draft-feedback.tsx'
-import { diagnosisGroupItemSchema } from '@clinmesh/contracts/clinical-proposal'
-import { chestPainReviewState, Guideline } from './chest-pain-advice.tsx'
-import { useClinicalPrompts } from '../cds/index.ts'
-import { chestPainInvestigations, chestPainReportsReviewed, isLdlCode } from './chest-pain-reports.ts'
+import { ReportFieldReview } from './report-draft-feedback.tsx'
 import { useConsultationRecord } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
@@ -556,15 +552,6 @@ function ClinicalDocumentPageContent({
   const root = useRef<HTMLElement>(null)
 
   const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
-  const readyForReview = !!reportSummary && reportSummary.status !== 'stale' && chestPainReportsReviewed(detail)
-  const evidence = useClinicalPrompts({ kind: 'outpatient', caseId: detail.caseId }, advice?.scope,
-    { timing: 'encounter-open', includeDismissed: true }, { enabled: readyForReview && !!advice, revision: advice?.revision })
-  const basis = readyForReview && evidence.isSuccess && !evidence.isPlaceholderData && !evidence.isFetching
-    && evidence.data.subjectKind === 'outpatient' && evidence.data.subjectId === detail.caseId
-    && evidence.data.chestPainAssessment?.patientId === detail.patient.id
-    && evidence.data.chestPainAssessment.encounterId === detail.encounter.id ? evidence.data.chestPainAssessment : undefined
-  const reviewState = basis && chestPainReviewState(detail, detail.consultation?.turns ?? [], advice?.catalog,
-    diagnosisGroupItemSchema.array().safeParse(findOpenDraftGroup(controller?.changeset, 'diagnosis-set')?.payload.items ?? []).data, basis)
 
   if (signedDocuments.length === 0 && !isInProgress) {
     return null
@@ -589,18 +576,7 @@ function ClinicalDocumentPageContent({
           onClick={() => update(value)}>{zh ? `已核对，保留${label}` : 'Keep after review'}</Button>
       </div>
     }
-    if (!basis || !reviewState || !zh || reviewState.corrected || reviewState.confirmed || reviewState.refuted) return null
-    const high = chestPainInvestigations(detail).labs.some(request => request.report?.results.some(result =>
-      isLdlCode(result.code) && result.interpretation === 'high'))
-    const text = field === 'assessment'
-      ? [high ? '本次 LDL-C 高于参考范围，需结合完整血脂谱及家族史评估。' : '',
-        '单凭静息心电图不能排除稳定性心绞痛。'].join('')
-      : '结合胸部不适的诱因、持续时间及缓解方式，进一步评估是否需要心血管专科检查。'
-    return <ReportJudgment key={JSON.stringify(reportSummary.sources)} zh={zh} label={label} value={value}
-      text={text} accept={update} evidence={<>
-        <Guideline clause={field === 'assessment' ? '1.3.3.11' : '1.3.1.2'} basis={basis} />
-        {field === 'assessment' && high && <Guideline clause="1.4.2" basis={basis} />}
-      </>} />
+    return null
   }
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">

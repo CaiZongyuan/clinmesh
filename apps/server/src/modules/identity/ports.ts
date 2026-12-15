@@ -354,6 +354,10 @@ export type FollowupChannelOperation =
   | 'longitudinal.followup.withdraw-plan'
 
 export interface PatientChannelPort {
+  issue?(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string): {
+    readonly data: { readonly sessionId: string; readonly expiresAt: string }
+    readonly entryPath?: string | undefined
+  }
   withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   revokeRoleplay(target: PatientChannelTarget): void
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T

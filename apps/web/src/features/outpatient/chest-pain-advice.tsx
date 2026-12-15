@@ -16,15 +16,6 @@ import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
 
-const clauses = {
-  '1.3.2.1': '询问不适部位、性质、持续时间、频率、诱因、缓解因素及伴随症状，了解心血管病史与危险因素。',
-  '1.3.3.4': '估计稳定性心绞痛的可能性时，结合年龄、吸烟史、糖尿病、高血压、血脂异常、早发冠心病家族史及既往心血管病史。',
-  '1.3.3.10': '临床评估仍不能排除稳定性心绞痛时，尽早做静息 12 导联心电图。',
-  '1.3.3.11': '即使静息 12 导联心电图正常，也不能单凭这一点排除稳定性心绞痛。',
-  '1.3.1.2': '临床评估为典型或非典型心绞痛时，安排进一步诊断性检查。',
-  '1.3.3.1': '评估胸部等处的紧缩性不适是否由活动诱发、休息或使用硝酸甘油后约五分钟内缓解。这些特征用于评估症状典型性，不能确诊冠心病。',
-  '1.4.2': '评估家族性血脂异常的可能性，应结合临床表现、完整血脂谱和家族史。单项数值不能判定病因。',
-}
 function PrevisitSources({ basis }: { basis: ChestPainAssessment }) {
   const titles = { duration: '持续时间', severity: '程度', complaint: '主诉', trigger: '诱因', relief: '缓解', onset: '起病', report: '体检自述' }
   const facts = basis.complaint.facts ?? []
@@ -35,24 +26,6 @@ function PrevisitSources({ basis }: { basis: ChestPainAssessment }) {
       <blockquote>{fact.quote}</blockquote>
     </div>) : <blockquote>第 {basis.complaint.turn} 轮 · {basis.complaint.quote}</blockquote>}
   </>
-}
-
-export function Guideline({ clause, basis }: { clause: keyof typeof clauses; basis: ChestPainAssessment }) {
-  const lipid = clause === '1.4.2'
-  const guide = lipid ? 'NG238' : 'CG95'
-  const id = guide.toLowerCase()
-  return <SourceLink title="指南依据" zh label={guide + ' §' + clause}>
-    <h3 className="font-semibold">NICE {guide} · {lipid ? '2023-12-14' : '2016-11-30'} · §{clause}</h3>
-    <p>{lipid ? 'Cardiovascular disease: risk assessment and reduction, including lipid modification'
-      : 'Recent-onset chest pain of suspected cardiac origin: assessment and diagnosis'}</p>
-    <p className="text-xs font-medium text-muted-foreground">条款摘要 · {lipid ? '血脂评估' : '疑似稳定性心绞痛的成人'}</p>
-    <p>{clauses[clause]}</p>
-    <a className="text-primary underline" target="_blank" rel="noopener noreferrer"
-      href={'https://www.nice.org.uk/guidance/' + id + '/chapter/Recommendations#' + id + '-' + clause.replaceAll('.', '_')}>核对 NICE 条款原文 ↗</a>
-    <p className="border-t pt-3 text-xs text-muted-foreground">病例依据 · 预问诊</p>
-    <PrevisitSources basis={basis} />
-    <p className="text-xs text-muted-foreground">专病包 · {basis.packId} · {basis.packVersion}</p>
-  </SourceLink>
 }
 
 type Interview = NonNullable<DoctorCaseDetail['consultation']>['turns']
@@ -130,7 +103,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       id: service.id, label: '静息 12 导联心电图', added: examItems.some(item => item.serviceId === service.id),
       edit: { groupKind: 'investigation-batch', investigationKind: 'examination', action: 'patch', operations: [{
         kind: 'upsert-row', fieldPath: 'investigation.items', rowId,
-        value: { rowId, serviceId: service.id, indication: '劳力性胸部不适，评估心肌缺血可能' },
+        value: { rowId, serviceId: service.id, indication: '胸部不适临床评估' },
       }] },
     })
   }
@@ -216,7 +189,6 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
     {interviewing && prompts.length > 0 && <article className={card}>
       <div className="flex items-center justify-between">
         <h3 className={heading}><MessagesSquare size={16} />建议补问</h3>
-        <Guideline clause="1.3.2.1" basis={basis} />
       </div>
       {prompts.map(({ label, question, answer, asked, version }) => <div key={label}
         className={'rounded-lg border-l-2 px-2 py-1 motion-safe:transition-colors ' + (answer ? 'border-info bg-info/5' : 'border-border')}>
@@ -236,7 +208,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       {[exams.some(item => !item.report) && '心电图', labs.some(item => !item.report) && '血脂'].filter(Boolean).join('、')}已申请，等待报告
     </p>}
     {reports.length > 0 && <article className={card}>
-      <h3 className={heading}><FlaskConical size={16} />检查结果分析</h3>
+      <h3 className={heading}><FlaskConical size={16} />本院报告客观结果</h3>
       {reports.map(report => <div key={report.diagnosticReportId}
         className={report.acknowledgement ? 'space-y-1' : 'space-y-1 rounded-lg border-l-2 border-info bg-info/5 p-2 motion-safe:transition-colors'}>
         <p role="status" key={report.revisionNumber + '-' + (report.acknowledgement?.id ?? 'unread')}
@@ -244,32 +216,28 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
             ? 'bg-success/10 text-success' : report.revisionNumber > 1 ? 'bg-warning/10 text-warning' : 'bg-info/10 text-info')}>
           {'impression' in report ? '心电图' : '血脂'} · 第 {report.revisionNumber} 版{report.acknowledgement ? '已阅' : report.revisionNumber > 1 ? '已修订，请重新核对' : '待核对'}
         </p>
-        {'impression' in report ? <>
+        {'impression' in report ? (
           <p>静息心电图 · {report.impression}</p>
-          {!refuted && <p>单凭静息心电图不能排除稳定性心绞痛。</p>}
-        </> : <>
-          {report.results.filter(result => typeof result.value === 'number').map(result => <p key={result.observationId}>
+        ) : (
+          report.results.filter(result => typeof result.value === 'number').map(result => <p key={result.observationId}>
             {result.display} · {String(result.value)} {'unit' in result ? result.unit.display : ''} {{ high: '↑', low: '↓', abnormal: '异常', normal: '正常' }[result.interpretation]}
-          </p>)}
-          <p>请结合完整血脂谱及家族史判断，不宜单凭本次结果推断家族性血脂异常。</p>
-        </>}
+          </p>)
+        )}
         <div className="flex flex-wrap gap-3">
           <SourceLink zh label={'本院报告 · 第 ' + report.revisionNumber + ' 版'} title="本院检查依据">
             <p>{report.issuedAt} · 第 {report.revisionNumber} 版</p>
             <p>{'impression' in report ? report.findings + ' · ' + report.impression : report.conclusion}</p>
           </SourceLink>
-          <Guideline clause={'impression' in report ? '1.3.3.11' : '1.4.2'} basis={basis} />
         </div>
       </div>)}
     </article>}
     {reviewed && !confirmed && !refuted && <article className={card + ' cm-evidence-arrival border-info/30'}>
       <div className="flex items-center justify-between gap-2">
-        <h3 className={heading}>下一步评估</h3>
+        <h3 className={heading}>病历复核</h3>
         <span className="rounded-md bg-info/10 px-2 py-0.5 text-xs font-medium text-info">待医生判断</span>
       </div>
-      <p>复核发作规律和检查结果。若临床评估为典型或非典型心绞痛，安排进一步诊断性检查。</p>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Guideline clause="1.3.1.2" basis={basis} />
+      <p className="text-xs text-muted-foreground">本院已回报报告均已阅，请结合上方最新循证建议与外院核验资料完善病历评估。</p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {onReviewAssessment && <Button size="sm" variant="outline" onClick={onReviewAssessment}>查看病历建议</Button>}
       </div>
     </article>}
@@ -278,11 +246,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       <p className="text-xs text-muted-foreground">本次门诊 · 诊断第 {detail.diagnosis?.confirmation?.revisionNumber} 版</p>
     </article>}
     {!ordered && !confirmed && !refuted && <article className={card}>
-      <h3 className={heading}><Stethoscope size={16} />诊断建议</h3>
-      <div className="space-y-1">
-        <p className="font-semibold">活动诱发胸部不适 <span className="ml-1 rounded-md bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning">心绞痛待排</span></p>
-        <p className="text-muted-foreground">核对发作、缓解规律和危险因素。出现急性症状时先评估紧急程度。</p>
-      </div>
+      <h3 className={heading}><Stethoscope size={16} />病史原话与待排草稿</h3>
       {lipidCorrection && <p role="status" className="border-l-2 border-warning pl-2 text-xs">
         血脂自述有更正 · 第 {lipidCorrection.sequence} 条，请核对原话
       </p>}
@@ -294,19 +258,12 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
         {patientTurns.length > 0 && <SourceLink zh label="诊间补问" title="诊间补问">
           {patientTurns.map(turn => <p key={turn.id}>第 {turn.sequence} 条 · {turn.messageText}</p>)}
         </SourceLink>}
-        <Guideline clause="1.3.3.1" basis={basis} />
-        <Guideline clause="1.3.3.4" basis={basis} />
-        {lipid && <Guideline clause="1.4.2" basis={basis} />}
       </div>
     </article>}
     {tests.length > 0 && <article className={card}>
-      <h3 className={heading}><FlaskConical size={16} />检查建议<span className="ml-auto text-xs font-normal text-muted-foreground">可多选</span></h3>
+      <h3 className={heading}><FlaskConical size={16} />可选检查草稿<span className="ml-auto text-xs font-normal text-muted-foreground">可多选</span></h3>
       {tests.map(test => <div key={test.id} className="space-y-1">
         {row(test)}
-        <div className="flex flex-wrap items-center justify-between gap-1 pl-6 text-xs text-muted-foreground">
-          {test.edit.investigationKind === 'examination' ? <>若尚不能排除稳定性心绞痛<Guideline clause="1.3.3.10" basis={basis} /></>
-            : <>自述胆固醇偏高，核对血脂谱中的 LDL-C<Guideline clause="1.4.2" basis={basis} /></>}
-        </div>
       </div>)}
     </article>}
     {refuted && !reports.length && !tests.length && <p className="text-sm text-muted-foreground">已记录排除诊断，请结合其他病因评估。</p>}
