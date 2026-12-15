@@ -37,6 +37,7 @@ import type { OutpatientDocumentRepository } from '../infra/outpatient-document-
 import type {
   OutpatientCatalogItemRow,
   OutpatientCatalogPort,
+  OutpatientClinicalEventPayload,
   OutpatientEncounterCompletionExtension,
   OutpatientExternalContextPort,
   OutpatientLegacyDraftGroupKind,
@@ -93,6 +94,7 @@ export class OutpatientWorkflowContext {
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   #hasBilling = true
+  readonly #clinicalEventListeners = new Set<(event: OutpatientClinicalEventPayload) => void>()
   #hasCds = true
   #hasDiagnostics = true
   #hasPharmacy = true
@@ -572,6 +574,23 @@ export class OutpatientWorkflowContext {
 
   assertCaseResponsibilityIfAssigned(context: ActorContext, caseId: string): void {
     this.assertCaseReadable(context, caseId)
+  }
+
+  onClinicalEvent(listener: (event: OutpatientClinicalEventPayload) => void): () => void {
+    this.#clinicalEventListeners.add(listener)
+    return () => {
+      this.#clinicalEventListeners.delete(listener)
+    }
+  }
+
+  emitClinicalEvent(event: OutpatientClinicalEventPayload): void {
+    for (const listener of this.#clinicalEventListeners) {
+      try {
+        listener(event)
+      } catch {
+        // Non-blocking clinical event listeners never fail the owning command.
+      }
+    }
   }
 
   requiresSameVisitReview(context: ActorContext, caseId: string): boolean {

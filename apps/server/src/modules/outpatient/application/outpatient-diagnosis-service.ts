@@ -356,6 +356,14 @@ export class OutpatientDiagnosisService {
       revisionNumber,
       ...(previousConfirmation === undefined ? {} : { supersedesConfirmationId: previousConfirmation.id }),
     }
+    transaction.onCommit(() => {
+      this.#context.emitClinicalEvent({
+        kind: 'diagnosis-revised',
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        encounterId: input.encounterId,
+      })
+    })
     return {
       data: {
         confirmation,

@@ -94,6 +94,10 @@ export class OutpatientService implements OutpatientPort {
     this.#consultationDialogue = dialogue
   }
 
+  onClinicalEvent(listener: (event: import('../ports.ts').OutpatientClinicalEventPayload) => void): () => void {
+    return this.context.onClinicalEvent(listener)
+  }
+
   setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
     this.context.setLegacyDraftOwnershipGuard(guard)
   }
@@ -135,7 +139,6 @@ export class OutpatientService implements OutpatientPort {
   }
 
   readSameVisitNoteBaseline(context: ActorContext, caseId: string) {
-    if (!this.context.requiresSameVisitReview(context, caseId)) return undefined
     const latest = this.clinicalDocuments.structuredClinicalDocuments(context, caseId).at(-1)
     if (!latest) return undefined
     const draft = this.context.documents.findStructuredDocumentDraft(context, caseId)

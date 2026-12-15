@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { AmbientRepository } from '../infra/ambient-repository.ts'
 import { voiceSegmentSchema, type AmbientBinding, type VoiceSegment } from '@clinmesh/contracts/voice'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
-import { ambientSessionSchema, type AmbientAction, type AmbientInput, type AmbientSession } from '@clinmesh/contracts/voice'
+import {
+  ambientSessionSchema,
+  ambientViewSchema,
+  type AmbientAction,
+  type AmbientInput,
+  type AmbientManualSegmentInput,
+  type AmbientSession,
+} from '@clinmesh/contracts/voice'
 import { WorkspaceContextError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 
 export class AmbientError extends Error {
@@ -13,8 +20,26 @@ function conflict(): never { throw new AmbientError('AMBIENT_SCRIBE_CONFLICT') }
 export class AmbientScribeService {
   private readonly grants = new Map<string, { actor: ActorContext; revision: number; file: boolean; close?: () => void; toggle?: (revision: number | null) => void }>()
   private readonly repository: AmbientRepository
+  private readonly segmentListeners = new Set<(payload: { readonly actor: ActorContext; readonly caseId: string }) => void>()
   constructor(private readonly work: UnitOfWork, private readonly responsible: (actor: ActorContext, caseId: string) => boolean) {
     this.repository = new AmbientRepository(work.database.driver)
+  }
+
+  onSegmentSaved(listener: (payload: { readonly actor: ActorContext; readonly caseId: string }) => void): () => void {
+    this.segmentListeners.add(listener)
+    return () => {
+      this.segmentListeners.delete(listener)
+    }
+  }
+
+  private emitSegmentSaved(actor: ActorContext, caseId: string): void {
+    for (const listener of this.segmentListeners) {
+      try {
+        listener({ actor, caseId })
+      } catch {
+        // Non-blocking downstream listeners never break voice capture.
+      }
+    }
   }
 
   private check(actor: ActorContext, caseId: string) {
@@ -68,6 +93,7 @@ export class AmbientScribeService {
         lanes.push({ start: bytes })
       },
       save: (segments: VoiceSegment[]) => {
+        let finalizedAny = false
         for (const value of segments) {
           const { finalized, timing } = voiceSegmentSchema.parse(value)
           const known = timing.status === 'known'
@@ -75,7 +101,9 @@ export class AmbientScribeService {
           const exam = finalized && known && timing.endMs > timing.startMs && lanes.some(lane =>
             timing.startMs * 32 >= lane.start && timing.endMs * 32 <= (lane.end ?? bytes))
           this.repository.saveSegment(scope, streamId, value, exam)
+          if (finalized) finalizedAny = true
         }
+        if (finalizedAny) this.emitSegmentSaved(actor, caseId)
       },
     }
   }
@@ -152,5 +180,47 @@ export class AmbientScribeService {
       }
     }
     return result
+  }
+
+  recordManualSegment(actor: ActorContext, input: AmbientManualSegmentInput, idempotencyKey: string) {
+    return this.work.commands.execute({
+      context: actor,
+      operation: 'voice.ambient-scribe.manual-segment',
+      idempotencyKey,
+      expectedVersions: {},
+      input,
+      dataSchema: ambientViewSchema,
+      authorize: () => this.check(actor, input.caseId),
+    }, transaction => {
+      const { caseId, speaker, text } = input
+      const examLane = speaker === 'doctor' && input.examLane === true
+      const now = this.work.businessClock.tryNow(actor) ?? conflict()
+      const at = new Date(now).toISOString()
+      const existing = this.repository.latest(actor, caseId)
+      const session: AmbientSession = existing && existing.status !== 'ended' && existing.status !== 'declined'
+        ? existing
+        : {
+            sessionId: randomUUID(),
+            caseId,
+            businessDate: shanghaiBusinessDate(at),
+            status: 'pending',
+            pauseCount: 0,
+            declinedAt: null,
+            examActive: false,
+            revision: (existing?.revision ?? 0) + 1,
+          }
+      if (!existing || existing.sessionId !== session.sessionId) {
+        this.repository.save(actor, session, at)
+      }
+      const segmentId = randomUUID()
+      this.repository.saveManualSegment([actor.workspaceId, actor.epoch, session.sessionId], segmentId, speaker, text, examLane)
+      transaction.onCommit(() => {
+        this.emitSegmentSaved(actor, caseId)
+      })
+      return {
+        data: this.repository.read(actor, caseId),
+        effects: [{ kind: 'created' as const, reference: `AmbientScribeSegment/${segmentId}`, versionId: '1' }],
+      }
+    })
   }
 }

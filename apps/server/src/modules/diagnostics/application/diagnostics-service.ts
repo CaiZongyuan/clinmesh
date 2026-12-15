@@ -148,7 +148,7 @@ export class DiagnosticsService implements DiagnosticsPort {
       this.#outpatientHost.assertRole(context, ['outpatient-doctor'])
       const { case_id: caseId } = this.#outpatientHost.caseByEncounter(context, encounterId)
       this.#outpatientHost.assertCaseResponsibility(context, caseId)
-      if (!context.practitionerId || !this.#outpatientHost.requiresSameVisitReview?.(context, caseId)
+      if (!context.practitionerId
         || this.#outpatientHost.findOutpatientCaseResponsibleRoleId?.(context, caseId) !== context.practitionerRoleId) {
         throw new DiagnosticsError('ROLE_NOT_ALLOWED', '仅本次门诊责任医生可以记录查看。', 403)
       }
@@ -177,9 +177,9 @@ export class DiagnosticsService implements DiagnosticsPort {
   }
 
   pendingSameVisitReview(context: ActorContext, caseId: string) {
-    if (!this.#outpatientHost.requiresSameVisitReview?.(context, caseId)) return
     const statuses = this.openRequestStatuses(context, caseId)
     if (!statuses.length) return
+    const requireAllSameVisit = this.#outpatientHost.requiresSameVisitReview?.(context, caseId) === true
     const views = this.sameVisitReportViews(context, caseId)
     const requests = [...(this.laboratoryState(context, caseId)?.requests ?? []),
       ...this.examinationState(context, caseId).requests, ...this.imagingState(context, caseId).requests,
@@ -188,7 +188,10 @@ export class DiagnosticsService implements DiagnosticsPort {
     const pending: PendingReportReview[] = []
     for (const request of requests) {
       const report = request.report
-      if (!report) return
+      if (!report) {
+        if (requireAllSameVisit) return
+        continue
+      }
       if (request.status === 'acknowledged') continue
       if (request.status !== 'reported' || !views.some(view => view.reportId === report.diagnosticReportId
         && view.version === report.diagnosticReportVersion)) return

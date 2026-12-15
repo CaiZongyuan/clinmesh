@@ -464,8 +464,16 @@ export interface PrevisitIntakePort {
   write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion): IntakeView
 }
 
+export interface OutpatientClinicalEventPayload {
+  readonly kind: 'encounter-start' | 'consultation-answer' | 'diagnosis-revised'
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly encounterId: string
+}
+
 export interface OutpatientPort {
   simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void | (() => Promise<void>)
+  onClinicalEvent?(listener: (event: OutpatientClinicalEventPayload) => void): () => void
   previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void

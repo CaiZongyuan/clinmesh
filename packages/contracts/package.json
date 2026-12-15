@@ -89,6 +89,7 @@
     "./previsit-summary": "./src/previsit-summary.ts",
     "./patient-channel": "./src/patient-channel.ts",
     "./external-documents": "./src/external-documents.ts",
+    "./encounter-review": "./src/encounter-review.ts",
     "./patient-channel-issue": "./src/patient-channel-issue.ts",
     "./clinical-proposal": "./src/clinical-proposal.ts"
   },

@@ -100,6 +100,14 @@ export const ambientViewSchema = z.object({
   session: ambientSessionSchema.nullable(),
   segments: z.array(voiceSegmentSchema.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
 }).strict()
+export type AmbientView = z.infer<typeof ambientViewSchema>
+export const ambientManualSegmentInputSchema = z.object({
+  caseId: voiceIdSchema,
+  speaker: z.enum(['doctor', 'patient', 'other']),
+  text: z.string().trim().min(1).max(1000),
+  examLane: z.boolean().optional(),
+}).strict()
+export type AmbientManualSegmentInput = z.infer<typeof ambientManualSegmentInputSchema>
 export const voiceTranscriptSchema = z.object({
   text: z.string().min(1),
   segments: z.array(voiceSegmentSchema).min(1),

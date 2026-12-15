@@ -2,7 +2,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
   VOICE_SAMPLE_RATE, RECORDING_MAX_BYTES, ambientBindingSchema,
-  ambientControls, ambientQuerySchema, type AmbientAction,
+  ambientControls, ambientManualSegmentInputSchema, ambientQuerySchema, type AmbientAction,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
@@ -96,6 +96,15 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
     router.post('/api/his/v1/voice/ambient-scribe/end', control('end'))
     router.post('/api/his/v1/voice/ambient-scribe/exam-lane.toggle', control('exam-lane.toggle'))
     router.post('/api/his/v1/voice/ambient-scribe/speaker', control('speaker'))
+    router.post('/api/his/v1/voice/ambient-scribe/manual-segment', async (context: Context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await identity.resolveActorContext(context.req.raw.headers, 'voice.ambient-scribe.speaker', { requirePractitionerRoleHeader: true })
+        const { input } = z.strictObject({ input: ambientManualSegmentInputSchema }).parse(await context.req.json())
+        return context.json(ambient.recordManualSegment(actor, input, requestIdempotencyKey(context)))
+      } catch (error) { return voiceErrorResponse(context, error) }
+    })
   }
   const limiter = voice.limiter ?? new VoiceRateLimiter()
 

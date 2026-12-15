@@ -1,5 +1,6 @@
 import type { Server as HttpServer } from 'node:http'
 import { ambientSegmentReference } from '@clinmesh/contracts/clinical-proposal'
+import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
 import { CLINICAL_PROPOSAL_PORT, type ClinicalProposalPort } from '../clinical-proposal/ports.ts'
 import { CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import { AmbientRepository } from './infra/ambient-repository.ts'
@@ -64,6 +65,18 @@ function bindVoicePort(
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
       attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy, ambient })
     ),
+    ...(ambient
+      ? {
+          readAmbientScribe: (actor, caseId) => {
+            try {
+              return ambient.read(actor, caseId)
+            } catch {
+              return undefined
+            }
+          },
+          onAmbientSegmentSaved: listener => ambient.onSegmentSaved(listener),
+        }
+      : {}),
   }
 }
 
@@ -96,9 +109,23 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
 
       let closed = false
       let proposal: ClinicalProposalPort | undefined
+      let agentRuntime: AgentRuntimePort | undefined
       return {
         link({ ports, unitOfWork }) {
           proposal = ports.tryResolve(CLINICAL_PROPOSAL_PORT)
+          agentRuntime = ports.tryResolve(AGENT_RUNTIME_PORT)
+          if (ambient && agentRuntime?.attachAmbientVoiceReader) {
+            agentRuntime.attachAmbientVoiceReader({
+              readAmbientScribe: (actor, caseId) => {
+                try {
+                  return ambient.read(actor, caseId)
+                } catch {
+                  return undefined
+                }
+              },
+              onAmbientSegmentSaved: listener => ambient.onSegmentSaved(listener),
+            })
+          }
           const facts = ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
           const cases = ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           if (!unitOfWork || !facts || !cases) return
@@ -153,6 +180,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
           if (closed) return
           closed = true
           proposal?.attachAmbientSource?.(undefined)
+          agentRuntime?.attachAmbientVoiceReader?.(undefined)
           options.onDetach?.()
         },
       }

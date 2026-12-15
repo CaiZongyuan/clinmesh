@@ -70,6 +70,20 @@ export class AmbientRepository {
         known ? timing.endMs : null, Number(exam), ...scope)
   }
 
+  saveManualSegment(
+    scope: string[],
+    segmentId: string,
+    speaker: 'doctor' | 'patient' | 'other',
+    text: string,
+    exam: boolean,
+  ) {
+    this.sql.prepare(`INSERT INTO ambient_scribe_segment
+      (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,speaker_hint,finalized,timing,start_ms,end_ms,exam_lane)
+      SELECT ?,?,?,coalesce(max(seq)+1,0),'manual',?,?,?,1,'unknown',NULL,NULL,? FROM ambient_scribe_segment
+      WHERE workspace_id=? AND epoch=? AND session_id=?`)
+      .run(...scope, segmentId, text, speaker, Number(exam), ...scope)
+  }
+
   markSpeaker({ workspaceId, epoch }: ActorContext, input: Extract<AmbientInput, { seq: number }>) {
     const { caseId } = input
     return this.sql.prepare(`UPDATE ambient_scribe_segment SET speaker_hint=?

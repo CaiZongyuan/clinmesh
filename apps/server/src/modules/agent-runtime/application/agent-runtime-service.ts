@@ -5,6 +5,8 @@ import type {
   AgentOutputScorerRouterPort,
   AgentRuntimePort,
   AgentSessionsRouterPort,
+  AmbientTriggerPort,
+  AmbientVoiceReaderPort,
   ArtifactsRouterPort,
   ConsultationDialoguePort,
   ModelUsageRouterPort,
@@ -21,6 +23,7 @@ export interface AgentRuntimeServiceOptions {
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
 }
 
 export class AgentRuntimeService implements AgentRuntimePort {
@@ -31,6 +34,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
   readonly visibleCaseReader?: VisibleCaseReader | undefined
+  readonly ambientTrigger?: AmbientTriggerPort | undefined
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.agentSessions = options.agentSessions
@@ -40,6 +44,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
     this.consultationDialogue = options.consultationDialogue
     this.agentOutputScorer = options.agentOutputScorer
     this.visibleCaseReader = options.visibleCaseReader
+    this.ambientTrigger = options.ambientTrigger
   }
 
   get openArtifact(): OpenArtifactRouterPort | undefined {
@@ -63,7 +68,12 @@ export class AgentRuntimeService implements AgentRuntimePort {
     await this.agentSessions.attachCollaborationCanvasBridge?.(bridge)
   }
 
+  attachAmbientVoiceReader(reader: AmbientVoiceReaderPort | undefined): void {
+    this.ambientTrigger?.attachAmbientVoiceReader?.(reader)
+  }
+
   async close(): Promise<void> {
+    this.ambientTrigger?.stopAll()
     try {
       await this.consultationDialogue?.close()
     } finally {

@@ -985,7 +985,7 @@ export class OutpatientConsultationService {
         ? {}
         : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
       ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
-      ...(this.#context.hasDiagnostics && this.#context.requiresSameVisitReview(context, row.case_id)
+      ...(this.#context.hasDiagnostics
         ? { sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
@@ -1037,6 +1037,14 @@ export class OutpatientConsultationService {
         patientId: outpatientCase.patient_id,
         previousStatus: 'awaiting-doctor',
         queueTaskId: outpatientCase.doctor_task_id,
+      })
+      transaction.onCommit(() => {
+        this.#context.emitClinicalEvent({
+          kind: 'encounter-start',
+          context: input.context,
+          caseId: outpatientCase.case_id,
+          encounterId: input.encounterId,
+        })
       })
       return {
         data: {
@@ -1346,7 +1354,7 @@ export class OutpatientConsultationService {
         personaRevision: input.personaRevision,
       },
       operation: 'consultation.patient-turn.append',
-    }, () => {
+    }, transaction => {
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
       if (outpatientCase.doctor_task_id === null || outpatientCase.status === 'completed') {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for consultation')
@@ -1372,6 +1380,14 @@ export class OutpatientConsultationService {
         personaRevision: input.personaRevision,
         source: 'patient-agent',
         speaker: 'patient',
+      })
+      transaction.onCommit(() => {
+        this.#context.emitClinicalEvent({
+          kind: 'consultation-answer',
+          context: input.context,
+          caseId: outpatientCase.case_id,
+          encounterId: input.encounterId,
+        })
       })
       return {
         data: {

@@ -37,8 +37,15 @@ import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidenceFactLedgerPort,
   type ClinicalEvidenceOutpatientContext,
+  type ClinicalEvidencePort,
 } from '../clinical-evidence/ports.ts'
-import { DIAGNOSTICS_SCOPE_LOOKUP_PORT, type DiagnosticsScopeLookupPort } from '../diagnostics/ports.ts'
+import { CDS_PORT, type CdsPort } from '../cds/ports.ts'
+import { CLINICAL_PROPOSAL_PORT, type ClinicalProposalPort } from '../clinical-proposal/ports.ts'
+import {
+  DIAGNOSTICS_REPORT_VIEWED_HOOK,
+  DIAGNOSTICS_SCOPE_LOOKUP_PORT,
+  type DiagnosticsScopeLookupPort,
+} from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { INPATIENT_SCOPE_LOOKUP_PORT, type InpatientScopeLookupPort } from '../inpatient/ports.ts'
@@ -58,6 +65,7 @@ import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
 import { AgentOutputScorerService } from './application/agent-output-scorer-service.ts'
 import { AgentRuntimeService } from './application/agent-runtime-service.ts'
+import { AmbientTriggerService } from './application/ambient-trigger-service.ts'
 import { createAgentScopeResolverFromPorts } from './application/agent-scope-resolver.ts'
 import {
   AgentSessionService,
@@ -134,6 +142,7 @@ const AGENT_RUNTIME_MODULE_METADATA = {
   requires: ['identity', 'hospital-catalog'],
   optionalConsumes: [
     'clinical-evidence',
+    'clinical-proposal',
     'cds',
     'diagnostics',
     'pharmacy',
@@ -150,6 +159,7 @@ const AGENT_RUNTIME_MODULE_METADATA = {
     OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
   ],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
+  subscribesHooks: [DIAGNOSTICS_REPORT_VIEWED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
@@ -237,6 +247,11 @@ export function createAgentRuntimeModule(
       let longitudinalScopeRef: LongitudinalScopeLookupPort | undefined
       let personaResponderRef: PatientPersonaResponderPort | undefined
       let telemetryRef: AgentOutputTelemetryPort | undefined
+      let outpatientPortRef: OutpatientPort | undefined
+      let clinicalProposalPortRef: ClinicalProposalPort | undefined
+      let clinicalEvidencePortRef: ClinicalEvidencePort | undefined
+      let cdsPortRef: CdsPort | undefined
+      const ambientUnsubscribers: Array<() => void> = []
 
       const personaWaitingReaders: Array<(workspaceId: string) => readonly string[]> = []
       const publicationWaitingReaders: Array<(workspaceId: string, epoch: string) => readonly string[]> = []
@@ -533,15 +548,6 @@ export function createAgentRuntimeModule(
         telemetry: () => telemetryRef,
       })
 
-      const agentRuntime = new AgentRuntimeService({
-        agentSessions,
-        agentOutputScorer,
-        artifacts,
-        modelUsage,
-        consultationDialogue,
-        visibleCaseReader,
-      })
-
       const kernelModelExecutionPort: KernelModelExecutionPort = {
         hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
           modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),
@@ -589,6 +595,26 @@ export function createAgentRuntimeModule(
         },
       }
 
+      const ambientTrigger = new AmbientTriggerService({
+        modelExecution: kernelModelExecutionPort,
+        now: () => new Date(),
+        resolveOutpatient: () => outpatientPortRef,
+        resolveClinicalProposal: () => clinicalProposalPortRef,
+        resolveClinicalEvidence: () => clinicalEvidencePortRef,
+        resolveCds: () => cdsPortRef,
+        resolveVoice: () => undefined,
+      })
+
+      const agentRuntime = new AgentRuntimeService({
+        agentSessions,
+        agentOutputScorer,
+        artifacts,
+        modelUsage,
+        consultationDialogue,
+        visibleCaseReader,
+        ambientTrigger,
+      })
+
       const consultationDialoguePort: OutpatientConsultationDialoguePort = {
         ask: input => consultationDialogue.ask(input),
         cancelAttempt: id => consultationDialogue.cancelAttempt(id),
@@ -615,13 +641,40 @@ export function createAgentRuntimeModule(
             enabledModules: linkContext.bootedModules,
             worldMode: linkContext.worldMode,
           })
-          attachableOutpatient.attach(linkContext.optionalPort(OUTPATIENT_PORT))
+          const resolvedOutpatient = linkContext.optionalPort(OUTPATIENT_PORT)
+          outpatientPortRef = resolvedOutpatient
+          attachableOutpatient.attach(resolvedOutpatient)
+          if (resolvedOutpatient?.onClinicalEvent) {
+            ambientUnsubscribers.push(resolvedOutpatient.onClinicalEvent(event => {
+              ambientTrigger.schedule(event.context, event.caseId, event.kind)
+            }))
+          }
+          clinicalProposalPortRef = linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT)
+          cdsPortRef = linkContext.ports.tryResolve(CDS_PORT)
           if (linkContext.isModuleEnabled('clinical-evidence')) {
             const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+            clinicalEvidencePortRef = ce
             if (ce !== undefined) {
               attachableFactLedger.attach(ce.factLedger)
               factLedgerAttached = true
+              if (ce.onExternalDocumentChanged) {
+                ambientUnsubscribers.push(ce.onExternalDocumentChanged(payload => {
+                  ambientTrigger.recordExternalDocumentEvent(payload)
+                }))
+              }
             }
+          }
+          if (unitOfWork.inTransactionHooks) {
+            ambientUnsubscribers.push(
+              unitOfWork.inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
+                subscriberModuleId: 'agent-runtime',
+                handler: (payload) => {
+                  queueMicrotask(() => {
+                    ambientTrigger.schedule(payload.context, payload.caseId, 'reports-viewed')
+                  })
+                },
+              }),
+            )
           }
           const outpatientCtx = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT)
           if (outpatientCtx !== undefined) {
@@ -651,6 +704,7 @@ export function createAgentRuntimeModule(
           })
         },
         stop() {
+          ambientTrigger.stopAll()
           generationAbort.abort()
         },
         healthCheck: () => ({
@@ -671,6 +725,14 @@ export function createAgentRuntimeModule(
             }
           } finally {
             generationAbort.signal.removeEventListener('abort', onGenerationAbort)
+            ambientTrigger.stopAll()
+            while (ambientUnsubscribers.length > 0) {
+              ambientUnsubscribers.pop()?.()
+            }
+            outpatientPortRef = undefined
+            clinicalProposalPortRef = undefined
+            clinicalEvidencePortRef = undefined
+            cdsPortRef = undefined
             attachableOutpatient.detach()
             attachableFactLedger.detach()
             factLedgerAttached = false

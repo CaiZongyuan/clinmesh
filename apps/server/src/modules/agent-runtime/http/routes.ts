@@ -27,6 +27,9 @@ import {
   restoreArtifactVersionRequestSchema,
 } from '@clinmesh/contracts/artifacts'
 import {
+  ambientTriggerPauseRequestSchema,
+} from '@clinmesh/contracts/encounter-review'
+import {
   modelUsageControlUpdateSchema,
   modelUsageFeatureQuotaUpdateBodySchema,
   modelUsageFeatureSchema,
@@ -1081,6 +1084,46 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         return context.json(mutation, mutation.replayed ? 200 : 201)
       } catch (error) {
         return agentRuntimeErrorResponse(context, error, 'The artifact restore payload is invalid')
+      }
+    })
+  }
+
+  if (agentRuntime.ambientTrigger !== undefined) {
+    const ambientTrigger = agentRuntime.ambientTrigger
+
+    router.get('/api/his/v1/doctor/cases/:caseId/encounter-review', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The encounter review query is invalid')
+      }
+    })
+
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/retry', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        return context.json(ambientTrigger.retry(actor, caseId))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger retry payload is invalid')
+      }
+    })
+
+    router.post('/api/his/v1/doctor/cases/:caseId/ambient-trigger/pause', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const { actor } = await identity.resolveSessionContext(context.req.raw.headers)
+        const caseId = context.req.param('caseId')
+        const body = ambientTriggerPauseRequestSchema.parse(await context.req.json())
+        return context.json(ambientTrigger.setPaused(actor, caseId, body.paused))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The ambient trigger pause payload is invalid')
       }
     })
   }
