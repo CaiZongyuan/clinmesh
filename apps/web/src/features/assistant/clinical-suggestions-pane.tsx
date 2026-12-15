@@ -1634,44 +1634,32 @@ export function ClinicalSuggestionsPane({
             {zh ? '请先在左侧选择一位接诊中患者，智能建议将自动绑定当前病例。' : 'Select an active patient to view clinical suggestions.'}
           </div>
         ) : activeRows.length === 0 && pendingApprovals.length === 0 ? (
-          <div
-            className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-6 text-center text-xs"
-            data-testid="suggestions-agent-working-indicator"
+          <Button
+            className="cm-agent-action-btn h-8 w-full justify-center gap-2 text-xs"
+            data-testid="suggestions-generate-cta"
+            data-working={isRunning ? 'true' : 'false'}
+            disabled={isRunning}
+            onClick={onAskAssistantForSuggestions}
+            size="sm"
+            type="button"
+            variant="outline"
           >
-            <div aria-hidden="true" className="cm-agent-standby-orb" data-running={isRunning ? 'true' : 'false'}>
-              <span className="cm-agent-standby-ring" />
-              <span className="cm-agent-standby-ring" />
-              <span className="cm-agent-standby-core">
-                <SparklesIcon className="size-4" />
-              </span>
-            </div>
-            <div className="flex items-center gap-2 font-medium text-foreground">
-              <span aria-hidden="true" className="cm-agent-standby-bars" data-running={isRunning ? 'true' : 'false'}>
-                <span className="cm-agent-standby-bar" />
-                <span className="cm-agent-standby-bar" />
-                <span className="cm-agent-standby-bar" />
-              </span>
-              <span>
-                {isRunning
-                  ? (zh ? '临床助手正在分析病例…' : 'Assistant analyzing case…')
-                  : (zh ? '临床助手实时伴随中' : 'Clinical assistant active')}
-              </span>
-            </div>
-            <Button
-              className="gap-1.5"
-              data-testid="suggestions-generate-cta"
-              disabled={isRunning}
-              onClick={onAskAssistantForSuggestions}
-              size="xs"
-              type="button"
-              variant="outline"
-            >
-              <SparklesIcon aria-hidden="true" className="size-3 text-info" />
-              {isRunning
-                ? (zh ? '分析中…' : 'Analyzing…')
-                : (zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions')}
-            </Button>
-          </div>
+            {isRunning ? (
+              <>
+                <span aria-hidden="true" className="cm-agent-working-bars">
+                  <span className="cm-agent-working-bar" />
+                  <span className="cm-agent-working-bar" />
+                  <span className="cm-agent-working-bar" />
+                </span>
+                <span>{zh ? '临床助手正在分析病例…' : 'Assistant analyzing case…'}</span>
+              </>
+            ) : (
+              <>
+                <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
+                <span>{zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions'}</span>
+              </>
+            )}
+          </Button>
         ) : activeRows.length > 0 ? (
           filter === 'all' ? (
             DOMAIN_ORDER.map((domain) => {

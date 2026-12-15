@@ -762,6 +762,9 @@ export function ClinicianAssistantSidebar({
   const setRightSidebarTabPref = useSpaceNavigationStore(state => state.setRightSidebarTab)
   const showSuggestionsTab = session.actor.roleCode === 'outpatient-doctor'
   const activeOutpatientCaseId = activeEncounter.targetKind === 'outpatient' ? activeEncounter.caseId : null
+  const ambientLocalSyncing = useConsultationAmbientStore(
+    state => (activeOutpatientCaseId !== null ? Boolean(state.localSyncingByCaseId[activeOutpatientCaseId]) : false),
+  )
 
   const {
     rows: unifiedSuggestionRows,
@@ -863,13 +866,12 @@ export function ClinicianAssistantSidebar({
   ])
 
   const handleAskAssistantForSuggestions = useCallback(() => {
-    setRightSidebarTabPref('chat')
     sendDirect(
       zh
         ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 结合报告确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治住院 → 完诊），仅针对当前阶段先调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量），再调用 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
         : 'Check the current outpatient workflow stage first (consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → confirm primary diagnosis → revise & sign 2nd EMR → Rx/admission → completion), look up real catalog IDs via `macro_search_clinical_catalog`, and call `propose_clinical_suggestions` ONLY for the current stage without jumping ahead or fabricating physical exam.',
     )
-  }, [sendDirect, setRightSidebarTabPref, zh])
+  }, [sendDirect, zh])
 
   const { ambientEnabled, ambientActive } = useConsultationAmbientBridge({
     session,
@@ -1537,7 +1539,7 @@ export function ClinicianAssistantSidebar({
             activeCaseId={activeOutpatientCaseId}
             ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
             approvalPending={resolveApprovalMutation.isPending}
-            isRunning={isRunning}
+            isRunning={isRunning || ambientLocalSyncing}
             onAmbientAction={handleAmbientAction}
             onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
             onOpenGuidelineDrawer={() => setGuidelineDrawerNonce(current => current + 1)}

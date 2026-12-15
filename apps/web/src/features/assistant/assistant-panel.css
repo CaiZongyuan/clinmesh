@@ -2061,66 +2061,44 @@
   }
 }
 
-/* ─── Smart Suggestions Agent Working / Ambient Standby Indicator ─── */
-.cm-agent-standby-orb {
+/* ─── Smart Suggestions Inline Working Button Animation (Active Only) ─── */
+.cm-agent-action-btn[data-working="true"] {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--info) 48%, transparent);
+  background: color-mix(in srgb, var(--info) 9%, var(--card));
+  color: var(--info);
+  opacity: 1;
 }
 
-.cm-agent-standby-ring {
+.cm-agent-action-btn[data-working="true"]::after {
+  content: "";
   position: absolute;
   inset: 0;
-  border-radius: 9999px;
-  border: 1.5px solid color-mix(in srgb, var(--info) 45%, transparent);
-  background: color-mix(in srgb, var(--info) 8%, transparent);
-  opacity: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    color-mix(in srgb, var(--info) 18%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translate3d(-115%, 0, 0);
   pointer-events: none;
 }
 
-.cm-agent-standby-core {
-  position: relative;
-  z-index: 1;
+.cm-agent-working-bars {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--info) 38%, transparent);
-  background: color-mix(in srgb, var(--info) 12%, var(--card));
-  color: var(--info);
-}
-
-.cm-agent-standby-bars {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  gap: 2.5px;
   height: 12px;
 }
 
-.cm-agent-standby-bar {
+.cm-agent-working-bar {
   width: 2.5px;
   height: 100%;
   border-radius: 9999px;
   background: var(--info);
   transform-origin: center;
-  transform: scaleY(0.42);
-  opacity: 0.72;
-}
-
-@keyframes cm-agent-radar-ripple {
-  0% {
-    transform: scale(0.72);
-    opacity: 0.72;
-  }
-  100% {
-    transform: scale(1.48);
-    opacity: 0;
-  }
+  transform: scaleY(0.45);
 }
 
 @keyframes cm-agent-bar-bounce {
@@ -2135,35 +2113,19 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-ring {
-    animation: cm-agent-radar-ripple 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-action-btn[data-working="true"]::after {
+    animation: cm-shimmer-translate 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   }
 
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-ring:nth-child(2) {
-    animation-delay: 1.2s;
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-working-bar {
+    animation: cm-agent-bar-bounce 0.8s ease-in-out infinite;
   }
 
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-orb[data-running="true"] .cm-agent-standby-ring {
-    animation-duration: 1.4s;
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-working-bar:nth-child(2) {
+    animation-delay: 0.16s;
   }
 
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-orb[data-running="true"] .cm-agent-standby-ring:nth-child(2) {
-    animation-delay: 0.7s;
-  }
-
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-bar {
-    animation: cm-agent-bar-bounce 1.25s ease-in-out infinite;
-  }
-
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-bar:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-bar:nth-child(3) {
-    animation-delay: 0.4s;
-  }
-
-  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-standby-bars[data-running="true"] .cm-agent-standby-bar {
-    animation-duration: 0.75s;
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-working-bar:nth-child(3) {
+    animation-delay: 0.32s;
   }
 }
