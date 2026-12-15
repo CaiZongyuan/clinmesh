@@ -162,6 +162,7 @@ export function PrescriptionPage({
   messages,
   onReviseRecord,
   orderGate,
+  previewMode = false,
   readOnly,
   recommendationRevision,
   recommendationScope,
@@ -176,6 +177,7 @@ export function PrescriptionPage({
   messages: ReturnType<typeof getWorkspaceMessages>
   onReviseRecord?: ((summaryLine: string) => void) | undefined
   orderGate?: OutpatientOrderPrerequisiteGate | undefined
+  previewMode?: boolean | undefined
   readOnly: boolean
   recommendationRevision?: string
   recommendationScope?: string
@@ -948,7 +950,7 @@ export function PrescriptionPage({
         <p className="text-xs text-muted-foreground">
           {locale === 'zh-CN' ? '电子外延处方已开具，不在本院收费或药房发药。' : 'External electronic prescription issued; not billed or dispensed at this hospital.'}
         </p>
-      ) : (
+      ) : previewMode ? null : (
         <ol aria-label={locale === 'zh-CN' ? '处方进度' : 'Prescription progress'} className="grid min-w-0 grid-cols-3 gap-3 text-xs">
           {(['signed', 'paid', 'dispensed'] as const).map((status, index) => {
             const completed = ['signed', 'paid', 'dispensed'].indexOf(prescription.status) >= index

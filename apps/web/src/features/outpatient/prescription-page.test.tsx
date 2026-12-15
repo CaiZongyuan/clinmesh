@@ -2247,4 +2247,44 @@ describe('处方页签布局整理', () => {
     )
     expect(screen.getByRole('button', { name: '补充病历评估/处置/随访' })).toBeTruthy()
   })
+
+  it('Preview 模式下隐藏本院处方的「开具 → 缴费 → 调剂」三步进度条，同时保留已开具主行、药品明细与撤回处方能力', () => {
+    const issuedDetail: DoctorCaseDetail = {
+      ...detail,
+      medicationConclusion: {
+        draftVersion: 2,
+        prescription: {
+          authoredAt: '2026-10-16T09:30:00+08:00',
+          authoredByName: '林海',
+          authoredByPractitionerRoleId: 'pr-linhai',
+          id: 'rx-preview-1',
+          items: [{
+            catalogItemId: medication.id,
+            courseDays: 7,
+            display: medication.nameZh,
+            doseText: medication.defaultDoseText,
+            frequencyCode: medication.defaultFrequencyCode,
+            medicationRequestId: 'mr-preview-1',
+            medicationRequestVersion: '1',
+            quantity: 1,
+            routeCode: 'PO',
+          }],
+          number: 'RX-PREVIEW-001',
+          status: 'signed',
+          version: 1,
+        },
+      },
+    }
+
+    const mounted = renderPage({ detail: issuedDetail, previewMode: true })
+    expect(screen.queryByRole('list', { name: '处方进度' })).toBeNull()
+    expect(screen.queryByText('待完成')).toBeNull()
+    expect(screen.getByText(/RX-PREVIEW-001/)).toBeTruthy()
+    expect(screen.getByText(medication.nameZh)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '撤回处方' })).toBeTruthy()
+
+    // 非 Preview 完整 HIS 模式保持显示三步进度条
+    mounted.rerender(<PrescriptionPage {...mounted.props} previewMode={false} />)
+    expect(screen.getByRole('list', { name: '处方进度' })).toBeTruthy()
+  })
 })

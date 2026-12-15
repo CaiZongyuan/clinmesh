@@ -279,7 +279,11 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       if (activeCaseId === undefined) return
       const name = detail.data?.patient.name ?? ''
       completeCaseEncounter.mutate({ caseId: activeCaseId, clinicalOverride }, { onSuccess: () => announceHandoff(
-        `${locale === 'zh-CN' ? '已完诊' : 'Encounter completed'} · ${name}`, locale === 'zh-CN' ? '已交给收费处缴费' : 'Handed to the cashier for payment') })
+        `${locale === 'zh-CN' ? '已完诊' : 'Encounter completed'} · ${name}`,
+        session.previewMode === true
+          ? (locale === 'zh-CN' ? '可在完诊列表回看本次就诊记录' : 'Review the encounter in Completed visits')
+          : (locale === 'zh-CN' ? '已交给收费处缴费' : 'Handed to the cashier for payment'),
+      ) })
     },
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
