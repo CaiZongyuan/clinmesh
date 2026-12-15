@@ -658,3 +658,72 @@ it('does not render duplicate vital-sign lines when physicalExamination already 
   expect(examRow.textContent).toContain('双肺呼吸音清。')
   expect(examRow.textContent).not.toContain('T 36.7 °C')
 })
+
+it('automatically exits revision editing mode when a newly signed revision arrives externally (preventing accidental duplicate revision)', () => {
+  const { props } = setup()
+  const signedV1 = {
+    bundleId: 'bundle-v1',
+    compositionId: 'comp-v1',
+    compositionVersion: '1',
+    content,
+    documentId: 'doc-v1',
+    provenanceId: 'prov-v1',
+    revisionNumber: 1,
+    signedAt: '2026-10-16T09:00:00+08:00',
+  }
+  const revisedContent = {
+    ...content,
+    auxiliaryExamination: '高敏肌钙蛋白 I 明显升高，12 导联心电图提示 ST 段压低。',
+  }
+  const signedV2 = {
+    bundleId: 'bundle-v2',
+    compositionId: 'comp-v2',
+    compositionVersion: '2',
+    content: revisedContent,
+    documentId: 'doc-v2',
+    provenanceId: 'prov-v2',
+    revisionNumber: 2,
+    revisionReason: '结合最新检查检验结果更新病历',
+    signedAt: '2026-10-16T09:30:00+08:00',
+  }
+
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      allowRevision
+      defaultRevisionOpen={false}
+      detail={{
+        ...detail,
+        clinicalDocument: {
+          draft: { ...revisedContent, updatedAt: '2026-10-16T09:20:00+08:00', version: 2 },
+          signed: [signedV1],
+        },
+      }}
+      workingDocument={revisedContent}
+    />,
+  )
+
+  // Revision draft opens edit mode
+  expect(screen.getByRole('form', { name: '修订病历版本' })).toBeTruthy()
+  expect(screen.getByText('修订中 · 基于第 1 版')).toBeTruthy()
+
+  // Revision #2 is signed externally (e.g., via AI approval card) and server draft clears
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      allowRevision
+      defaultRevisionOpen={false}
+      detail={{
+        ...detail,
+        clinicalDocument: {
+          signed: [signedV1, signedV2],
+        },
+      }}
+      workingDocument={revisedContent}
+    />,
+  )
+
+  // Must immediately exit edit mode into clean signed view for v2
+  expect(screen.queryByRole('form', { name: '修订病历版本' })).toBeNull()
+  expect(screen.getByText('已签署 · 第 2 版')).toBeTruthy()
+})

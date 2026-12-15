@@ -448,6 +448,32 @@ export function buildDiagnosisLifecycleSuggestions(
   ]
 }
 
+function hasPendingEmrRevisionDraft(
+  caseDetail: DoctorCaseDetail,
+  centerDraft: CenterDraftSnapshot | undefined,
+): boolean {
+  const latestSigned = (caseDetail.clinicalDocument?.signed ?? [])
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+  if (latestSigned === undefined) return false
+  const draftSource = (centerDraft?.emrFields ?? caseDetail.clinicalDocument?.draft) as
+    | Readonly<Record<string, unknown>>
+    | undefined
+  if (draftSource === undefined) return false
+  for (const field of Object.keys(FIELD_LABELS_ZH) as Array<AmbientClinicalDocumentFieldKey>) {
+    const draftVal = typeof draftSource[field] === 'string' ? draftSource[field].trim() : ''
+    const signedVal = typeof latestSigned.content[field] === 'string' ? latestSigned.content[field].trim() : ''
+    if (draftVal.length > 0 && draftVal !== signedVal) return true
+  }
+  return false
+}
+
+function normalizeActionLabel(label: string): string {
+  return label
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/[\s·\-—_:：,，.。/（）()「」【】]+/g, '')
+}
+
 /**
  * Builds deterministic stage-gated next-step chips strictly aligned with the outpatient clinical workflow:
  * 0. 刚进诊室（未问诊 / 未录病历）-> 空
@@ -478,19 +504,25 @@ export function buildOutpatientStageNextActions(
         id: 'stage-sign-first-emr',
         kind: 'assistant-action',
         label: zh ? '整理并签署首版病历' : 'Polish & sign first EMR',
-        prompt: '请结合当前问诊对话，核对并补全 12 字段门诊病历草稿（保护医生手改字段、严禁编造体格检查 physicalExamination），调用 macro_clinical_document_patch_draft 保存后，调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
+        prompt: '请结合当前问诊对话，核对并补全 12 字段门诊病历草稿（保护医生手改字段、严禁编造体格检查 physicalExamination），调用 macro_clinical_document_patch_draft 保存后，在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
         requiresConfirmationHint: true,
       },
     ]
   }
 
   if (stage === 'preliminary-diagnosis') {
+    const hasStagedDxDraft = (caseDetail.diagnosis?.draft?.entries.length ?? 0) > 0
+      || (centerDraft?.diagnosisEntries?.length ?? 0) > 0
     return [
       {
         id: 'stage-preliminary-diagnosis',
         kind: 'assistant-action',
-        label: zh ? '录入初步诊断' : 'Record preliminary diagnosis',
-        prompt: '首版病历已签署。请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 propose_clinical_suggestions 推送初步主诊断建议（role: "primary", verificationStatus: "provisional"），并保存诊断草稿（encounter_diagnosis_draft_set）后通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起确认卡片供我一键确认录入。',
+        label: hasStagedDxDraft
+          ? (zh ? '确认初步诊断' : 'Confirm preliminary diagnosis')
+          : (zh ? '录入初步诊断' : 'Record preliminary diagnosis'),
+        prompt: hasStagedDxDraft
+          ? '初步诊断草稿已保存就绪。请核对当前诊断草稿含唯一未排除主诊断后，直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我审批生效（无需重复搜索目录）。'
+          : '首版病历已签署。请结合当前问诊主诉、现病史与体征，先调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最匹配的真实 ICD-10 诊断目录 ID，调用 encounter_diagnosis_draft_set 保存初步主诊断草稿（role: "primary", verificationStatus: "provisional"），并在同一轮立即调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起确认卡片供我一键确认录入（切勿只停留在推送卡片而不发起确认）。',
         requiresConfirmationHint: true,
       },
     ]
@@ -514,13 +546,22 @@ export function buildOutpatientStageNextActions(
     const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
       entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
     )
+    const hasEmrRevisionDraft = hasPendingEmrRevisionDraft(caseDetail, centerDraft)
+    const stagedDxEntries = caseDetail.diagnosis?.draft?.entries ?? centerDraft?.diagnosisEntries ?? []
+    const hasStagedConfirmedPrimaryDx = stagedDxEntries.some(
+      entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+    )
     const actions: AmbientSuggestedAction[] = []
     if (!hasSecondSignedEmr) {
       actions.push({
         id: 'post-report-revise-emr',
         kind: 'assistant-action',
-        label: zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR',
-        prompt: '检查/检验结果已回报，请综合最新报告结论，通过 propose_clinical_suggestions 与 macro_clinical_document_patch_draft 回填「辅助检查、评估、处置与随访」形成第二版病历修订草稿，并调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认。',
+        label: hasEmrRevisionDraft
+          ? (zh ? '签署第二版病历修订' : 'Sign 2nd EMR revision')
+          : (zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR'),
+        prompt: hasEmrRevisionDraft
+          ? '第二版病历修订草稿已保存就绪。请核对最新病历草稿完整（主诉、现病史、体格检查、辅助检查、评估、处置、随访）后，直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历修订签署确认卡片供我一键签署。'
+          : '检查/检验结果已回报，请综合最新报告结论，调用 macro_clinical_document_patch_draft 回填「辅助检查、评估、处置与随访」形成第二版病历修订草稿，并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署（切勿只停留在起草而不发起签署确认）。',
         requiresConfirmationHint: true,
       })
     }
@@ -528,8 +569,12 @@ export function buildOutpatientStageNextActions(
       actions.push({
         id: 'post-report-update-diagnosis',
         kind: 'assistant-action',
-        label: zh ? '结合结果更新并确证主诊断' : 'Update & confirm primary diagnosis',
-        prompt: '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，通过 propose_clinical_suggestions 推送更新后的主诊断建议（role: "primary", verificationStatus: "confirmed"），同时用 encounter_diagnosis_draft_set 保存确诊诊断草稿并通过 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认卡片供我直接审批生效。',
+        label: hasStagedConfirmedPrimaryDx
+          ? (zh ? '确认修订诊断（主诊断确诊）' : 'Confirm revised primary diagnosis')
+          : (zh ? '结合结果更新并确证主诊断' : 'Update & confirm primary diagnosis'),
+        prompt: hasStagedConfirmedPrimaryDx
+          ? '修订后的确诊主诊断草稿已保存就绪。请核对诊断草稿无误后，直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认修订诊断卡片供我审批生效（无需重复搜索目录或要求我手动点确认）。'
+          : '检查/检验结果已回报，请结合最新检查结论重新调用 macro_search_clinical_catalog({ kind: "diagnosis", queries }) 检索最精确的 ICD-10 诊断编码，调用 encounter_diagnosis_draft_set 保存更新后的确诊诊断草稿（role: "primary", verificationStatus: "confirmed"），并在同一轮立即调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起一键确认修订诊断卡片供我直接审批生效（切勿仅推送建议卡片而跳过确认）。',
         requiresConfirmationHint: true,
       })
     }
@@ -539,12 +584,18 @@ export function buildOutpatientStageNextActions(
   const severe = isSevereOrCriticalOutpatientCase(caseDetail)
 
   if (stage === 'treatment-or-referral') {
+    const hasStagedRxDraft = (caseDetail.medicationConclusion?.draft?.items.length ?? 0) > 0
+      || (centerDraft?.prescriptionItems?.length ?? 0) > 0
     const actions: AmbientSuggestedAction[] = [
       {
         id: 'post-report-prescribe',
         kind: 'assistant-action',
-        label: zh ? '开具处方' : 'Propose prescription',
-        prompt: '主诊断已确诊且病历已就绪。请先核对过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议（若临床无需用药请说明原因并发起确认无需用药），供我审阅采纳。',
+        label: hasStagedRxDraft
+          ? (zh ? '签发门诊处方' : 'Issue prescription')
+          : (zh ? '开具处方' : 'Propose prescription'),
+        prompt: hasStagedRxDraft
+          ? '门诊处方草稿已保存就绪，当前病历与主诊断已完成。请直接核对用药安全后调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起处方签发确认卡片供我一键签发（切勿修改病历或要求更新病历）。'
+          : '当前病历与主诊断均已完成，无需再次修改或更新病历。请先核对过敏史、肾功能及临床质控红线，再调用 macro_search_clinical_catalog({ kind: "medication", queries }) 优先选用本院药房目录（hospitalMatches）真实 ID 与合规剂量/整包装数量，通过 propose_clinical_suggestions 推送结构化处方用药建议并保存处方草稿（encounter_prescription_draft_set）后，在同一轮调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起一键签发确认卡片（若临床无需用药请说明原因并发起确认无需用药；切勿修改或要求更新病历）。',
         requiresConfirmationHint: true,
       },
     ]
@@ -840,16 +891,25 @@ export function ClinicalSuggestionsPane({
   )
 
   const combinedNextActions = useMemo(() => {
-    const seen = new Set<string>()
+    const seenIds = new Set<string>()
+    const seenLabels = new Set<string>()
+    const hasStageAssistantActions = postReportNextActions.some(action => action.kind === 'assistant-action')
     const merged: AmbientSuggestedAction[] = []
     for (const action of postReportNextActions) {
-      if (seen.has(action.id)) continue
-      seen.add(action.id)
+      const labelKey = normalizeActionLabel(action.label)
+      if (seenIds.has(action.id) || (labelKey.length > 0 && seenLabels.has(labelKey))) continue
+      seenIds.add(action.id)
+      if (labelKey.length > 0) seenLabels.add(labelKey)
       merged.push(action)
     }
     for (const action of ambientSuggestedActions) {
-      if (seen.has(action.id)) continue
-      seen.add(action.id)
+      // Deterministic 8-stage workflow engine owns stage-progression `assistant-action` buttons;
+      // prevent ambient AI from emitting duplicate or out-of-stage `assistant-action` chips.
+      if (hasStageAssistantActions && action.kind === 'assistant-action') continue
+      const labelKey = normalizeActionLabel(action.label)
+      if (seenIds.has(action.id) || (labelKey.length > 0 && seenLabels.has(labelKey))) continue
+      seenIds.add(action.id)
+      if (labelKey.length > 0) seenLabels.add(labelKey)
       merged.push(action)
     }
     return merged
@@ -877,9 +937,13 @@ export function ClinicalSuggestionsPane({
       return
     }
     if (reconciled.trackConflictReason !== undefined) {
+      const isConclusionLocked = reconciled.trackConflictReason.includes('正式处方')
+        || reconciled.trackConflictReason.includes('无需用药')
       toast.add({
         type: 'warning',
-        title: zh ? '处方轨道冲突' : 'Prescription track conflict',
+        title: isConclusionLocked
+          ? (zh ? '本次就诊用药结论已生效' : 'Medication conclusion already finalized')
+          : (zh ? '处方轨道冲突' : 'Prescription track conflict'),
         description: reconciled.trackConflictReason,
       })
       return
@@ -1276,6 +1340,64 @@ export function ClinicalSuggestionsPane({
                   <Undo2Icon aria-hidden="true" className="size-3" />
                   {zh ? '撤销' : 'Undo'}
                 </Button>
+                {item.domain === 'record' && reconciled.revisionDraft ? (
+                  <Button
+                    className="h-6 gap-1 px-2 text-[11.5px]"
+                    data-testid={`suggestion-commit-${item.id}`}
+                    disabled={isRunning}
+                    onClick={() => onAmbientAction({
+                      id: `commit-record-revision:${item.id}`,
+                      kind: 'assistant-action',
+                      label: zh ? '提交病历修订签署' : 'Sign EMR revision',
+                      prompt: '当前病历修订草稿已保存就绪。请直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新问诊及检查检验结果更新病历" }) 发起正式病历修订签署确认卡片供我一键签署。',
+                      requiresConfirmationHint: true,
+                    })}
+                    size="xs"
+                    type="button"
+                    variant="default"
+                  >
+                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                    {zh ? '签署修订' : 'Sign revision'}
+                  </Button>
+                ) : item.domain === 'diagnosis' ? (
+                  <Button
+                    className="h-6 gap-1 px-2 text-[11.5px]"
+                    data-testid={`suggestion-commit-${item.id}`}
+                    disabled={isRunning}
+                    onClick={() => onAmbientAction({
+                      id: `commit-diagnosis:${item.id}`,
+                      kind: 'assistant-action',
+                      label: zh ? '发起诊断确认' : 'Confirm diagnosis',
+                      prompt: '当前诊断草稿已保存就绪。请直接调用 batch_confirm_clinical_orders({ confirmDiagnosis: true }) 发起正式确认诊断审批卡片供我一键确认生效（无需重新检索目录或修改草稿）。',
+                      requiresConfirmationHint: true,
+                    })}
+                    size="xs"
+                    type="button"
+                    variant="default"
+                  >
+                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                    {zh ? '发起确认' : 'Confirm'}
+                  </Button>
+                ) : item.domain === 'prescription' ? (
+                  <Button
+                    className="h-6 gap-1 px-2 text-[11.5px]"
+                    data-testid={`suggestion-commit-${item.id}`}
+                    disabled={isRunning}
+                    onClick={() => onAmbientAction({
+                      id: `commit-prescription:${item.id}`,
+                      kind: 'assistant-action',
+                      label: zh ? '签发门诊处方' : 'Issue Rx',
+                      prompt: '当前门诊处方草稿已保存就绪。请直接核对用药安全后调用 batch_confirm_clinical_orders({ issuePrescription: true }) 发起正式签发处方确认卡片供我一键签发（切勿修改病历或要求更新病历）。',
+                      requiresConfirmationHint: true,
+                    })}
+                    size="xs"
+                    type="button"
+                    variant="default"
+                  >
+                    <ShieldCheckIcon aria-hidden="true" className="size-3" />
+                    {zh ? '签发处方' : 'Issue Rx'}
+                  </Button>
+                ) : null}
                 <Button
                   className="h-6 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
                   onClick={() => handleLocate(item)}

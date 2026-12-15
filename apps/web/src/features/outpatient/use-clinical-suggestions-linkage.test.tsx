@@ -277,4 +277,106 @@ describe('useClinicalSuggestionsLinkage', () => {
       useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-acs-1']?.investigationIds?.examination,
     ).not.toContain('examination-ecg-12-lead')
   })
+
+  it('never fires savePrescription or removePrescriptionDraft when a formal prescription is active or server draft is already absent', () => {
+    const savePrescription = vi.fn()
+    const removePrescriptionDraft = vi.fn()
+
+    const issuedDetail = {
+      caseId: 'case-rx-locked',
+      status: 'in-progress',
+      encounter: { id: 'enc-rx-locked', status: 'in-progress', versionId: '5' },
+      medicationConclusion: {
+        draftVersion: 2,
+        prescription: {
+          id: 'rx-1',
+          number: 'RX-001',
+          status: 'signed',
+          authoredAt: NOW,
+          version: '1',
+          items: [{
+            catalogItemId: 'medication-nitroglycerin',
+            display: '硝酸甘油片',
+            doseText: '0.5 mg',
+            frequencyCode: 'PRN',
+            routeCode: 'SL',
+            courseDays: 3,
+            quantity: 1,
+            medicationRequestId: 'mr-1',
+            medicationRequestVersion: '1',
+          }],
+        },
+      },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [],
+      laboratory: [],
+      medications: [{
+        id: 'medication-nitroglycerin',
+        nameZh: '硝酸甘油片',
+        nameEn: 'Nitroglycerin',
+        version: 1,
+        allowedCombinationIds: [],
+        allowedDoseTexts: ['0.5 mg'],
+        allowedFrequencyCodes: ['PRN'],
+        allowedRouteCodes: ['SL'],
+        allowedCourseDays: [3],
+        allowedQuantities: [1],
+        defaultDoseText: '0.5 mg',
+        defaultFrequencyCode: 'PRN',
+        defaultRouteCode: 'SL',
+        defaultCourseDays: 3,
+        defaultQuantity: 1,
+      }],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-rx-locked',
+        detail: issuedDetail,
+        catalog,
+        pageScope: 'test-scope-locked',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis: vi.fn(),
+        savePrescription,
+        removePrescriptionDraft,
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    const rxSug: ClinicalSuggestionItem = {
+      id: 'rx-nitro-1',
+      domain: 'prescription',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '硝酸甘油片',
+      status: 'pending',
+      catalogItemId: 'medication-nitroglycerin',
+      display: '硝酸甘油片',
+      sourceTrack: 'hospital',
+      doseText: '0.5 mg',
+      frequencyCode: 'PRN',
+      routeCode: 'SL',
+      courseDays: 3,
+      quantity: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-rx-locked', rxSug)
+      useClinicalSuggestionsBridgeStore.getState().requestUndoSuggestion('case-rx-locked', rxSug)
+    })
+
+    expect(savePrescription).not.toHaveBeenCalled()
+    expect(removePrescriptionDraft).not.toHaveBeenCalled()
+  })
 })

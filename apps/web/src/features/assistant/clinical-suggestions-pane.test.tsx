@@ -580,4 +580,127 @@ describe('ClinicalSuggestionsPane', () => {
     fireEvent.click(screen.getByTestId('suggestion-accept-rx-legacy-broken'))
     expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
   })
+
+  it('deduplicates stage vs ambient next-step chips and exposes 1-click commit actions on accepted EMR revision, diagnosis, and prescription cards', () => {
+    const onAmbientAction = vi.fn()
+    const acceptedRows: UnifiedSuggestionRow[] = [
+      {
+        item: {
+          id: 'post-report:auxiliaryExamination',
+          domain: 'record',
+          source: 'cds',
+          sourceLabel: '检查回报',
+          title: '回填检查结果至「辅助检查」（第二版修订草稿）',
+          status: 'accepted',
+          field: 'auxiliaryExamination',
+          proposedValue: '肌钙蛋白明显升高',
+          mode: 'append',
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        reconciled: { status: 'accepted', humanEditConflict: false, revisionDraft: true },
+      },
+      {
+        item: {
+          id: 'dx-confirm-1',
+          domain: 'diagnosis',
+          source: 'cds',
+          sourceLabel: '主诊断确证',
+          title: '将主诊断更新为「确诊」',
+          status: 'accepted',
+          catalogItemId: 'dx-nstemi',
+          display: '急性非ST段抬高型心肌梗死',
+          role: 'primary',
+          verificationStatus: 'confirmed',
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        reconciled: { status: 'accepted', humanEditConflict: false },
+      },
+      {
+        item: {
+          id: 'rx-aspirin',
+          domain: 'prescription',
+          source: 'agent',
+          sourceLabel: 'AI 助手',
+          title: '阿司匹林肠溶片',
+          status: 'accepted',
+          catalogItemId: 'med-aspirin',
+          display: '阿司匹林肠溶片',
+          sourceTrack: 'hospital',
+          doseText: '100 mg',
+          frequencyCode: 'QD',
+          routeCode: 'PO',
+          courseDays: 14,
+          quantity: 1,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        reconciled: { status: 'accepted', humanEditConflict: false },
+      },
+    ]
+
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-1"
+        ambientSuggestedActions={[
+          {
+            id: 'ambient-dup-sign',
+            kind: 'assistant-action',
+            label: '整理并签署首版病历',
+            prompt: 'duplicate ambient action',
+            requiresConfirmationHint: true,
+          },
+          {
+            id: 'ambient-ask-1',
+            kind: 'ask-patient',
+            label: '追问胸痛放射部位',
+            question: '请问胸痛有没有向左肩或背部放射？',
+          },
+        ]}
+        isRunning={false}
+        onAmbientAction={onAmbientAction}
+        onAskAssistantForSuggestions={vi.fn()}
+        onOpenGuidelineDrawer={vi.fn()}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={vi.fn()}
+        postReportNextActions={[
+          {
+            id: 'stage-sign-first-emr',
+            kind: 'assistant-action',
+            label: '整理并签署首版病历',
+            prompt: 'stage machine action',
+            requiresConfirmationHint: true,
+          },
+        ]}
+        rows={acceptedRows}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        zh
+      />,
+    )
+
+    // Duplicate "整理并签署首版病历" chip is rendered ONLY ONCE while ambient ask-patient chip is preserved
+    expect(screen.getAllByRole('button', { name: /整理并签署首版病历/ })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /追问胸痛放射部位/ })).toBeTruthy()
+
+    // 1-click commit buttons exist directly on accepted EMR revision, diagnosis, and prescription cards
+    fireEvent.click(screen.getByTestId('suggestion-commit-post-report:auxiliaryExamination'))
+    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'assistant-action',
+      prompt: expect.stringContaining('signClinicalDocument: true'),
+    }))
+
+    fireEvent.click(screen.getByTestId('suggestion-commit-dx-confirm-1'))
+    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'assistant-action',
+      prompt: expect.stringContaining('confirmDiagnosis: true'),
+    }))
+
+    fireEvent.click(screen.getByTestId('suggestion-commit-rx-aspirin'))
+    expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'assistant-action',
+      prompt: expect.stringContaining('issuePrescription: true'),
+    }))
+    expect(onAmbientAction.mock.calls.at(-1)?.[0]?.prompt).toContain('切勿修改病历')
+  })
 })

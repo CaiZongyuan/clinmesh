@@ -31,7 +31,7 @@ import { formatFen, stableViewKey } from '../../shell/workspace-format.ts'
 import { outpatientCaseFlowState } from '../../shell/workspace-flow.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
-import { createWorkingClinicalDocument } from './clinical-document-content.ts'
+import { createWorkingClinicalDocument, hasClinicalDocumentContentDifference } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions, usesStructuredClinicalDocument } from './doctor-case-support.tsx'
@@ -303,10 +303,23 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
         : consulting ? (() => {
           const activeCase = detail.data
+          const latestSignedRecord = activeCase?.clinicalDocument?.signed
+            .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
           const showRecordSignBar = activeCase !== undefined
             && activeCaseSection === 'record'
             && usesStructuredClinicalDocument(activeCase)
             && (activeCase.clinicalDocument?.signed.length ?? 0) === 0
+          const hasPendingEmrRevision = activeCase !== undefined
+            && latestSignedRecord !== undefined
+            && (
+              (currentClinicalDocument !== undefined && hasClinicalDocumentContentDifference(currentClinicalDocument, latestSignedRecord.content))
+              || (activeCase.clinicalDocument?.draft !== undefined && hasClinicalDocumentContentDifference(activeCase.clinicalDocument.draft, latestSignedRecord.content))
+            )
+          const showRecordRevisionBar = activeCase !== undefined
+            && activeCaseSection === 'record'
+            && usesStructuredClinicalDocument(activeCase)
+            && latestSignedRecord !== undefined
+            && hasPendingEmrRevision
           const currentSignPreview = prepareClinicalDocumentSign.variables?.caseId === activeCase?.caseId
             ? prepareClinicalDocumentSign.data?.data
             : undefined
@@ -315,13 +328,16 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           const cancelSignPending = cancelClinicalDocumentSign.isPending && cancelClinicalDocumentSign.variables?.caseId === activeCase?.caseId
           const saveDraftPendingForCase = saveDocumentDraft.isPending && saveDocumentDraft.variables?.caseId === activeCase?.caseId
           const saveDraftSuccessForCase = saveDocumentDraft.isSuccess && saveDocumentDraft.variables?.caseId === activeCase?.caseId
+          const revisePendingForCase = reviseClinicalDocument.isPending && reviseClinicalDocument.variables?.caseId === activeCase?.caseId
           const recordReason = showRecordSignBar
             ? (hasUnsavedClinicalDocumentChanges
               ? messages.clinicalDocumentDraftUnsaved
               : saveDraftSuccessForCase
                 ? messages.clinicalDocumentDraftSaved
                 : undefined)
-            : undefined
+            : showRecordRevisionBar
+              ? (locale === 'zh-CN' ? '存在待签署的病历修订草稿，核对后可直接提交病历修订签名' : 'Pending clinical record revision draft ready to sign')
+              : undefined
           return <WorkspaceActionBar
             center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
             reason={recordReason}
@@ -354,6 +370,31 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                   {prepareClinicalDocumentSign.isPending && prepareClinicalDocumentSign.variables?.caseId === activeCase.caseId
                     ? messages.signingClinicalRecord
                     : messages.signClinicalRecord}
+                </Button>
+              </> : showRecordRevisionBar && currentClinicalDocument !== undefined ? <>
+                <Button
+                  disabled={saveDraftPendingForCase || revisePendingForCase}
+                  onClick={() => saveDocumentDraft.mutate({ caseId: activeCase.caseId, document: currentClinicalDocument })}
+                  type="button"
+                  variant="outline"
+                >
+                  {locale === 'zh-CN' ? '保存修订草稿' : 'Save revision draft'}
+                </Button>
+                <Button
+                  disabled={revisePendingForCase}
+                  onClick={() => {
+                    const form = caseDetailRoot.current?.querySelector<HTMLFormElement>(`form[aria-label="${messages.clinicalDocumentRevisionForm}"]`)
+                    if (form !== null && form !== undefined) {
+                      form.requestSubmit()
+                    }
+                  }}
+                  type="button"
+                  variant="outline"
+                >
+                  {revisePendingForCase
+                    ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
+                    : <FileSignatureIcon aria-hidden="true" data-icon="inline-start" />}
+                  {revisePendingForCase ? messages.revisingClinicalDocument : messages.submitClinicalDocumentRevision}
                 </Button>
               </> : null}
               <Button data-completion-trigger="" type="button"

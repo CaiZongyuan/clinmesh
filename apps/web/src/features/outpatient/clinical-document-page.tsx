@@ -216,18 +216,47 @@ export function ClinicalDocumentPage({
   const revisionInsertHandlerRef = useRef<((selected: PaperDiagnosisEntry[]) => void) | null>(null)
   const [signPreviewTimestamp, setSignPreviewTimestamp] = useState<string>()
   const currentPreviewId = actions.prepareSign.data?.previewId
+  const lastSignedMetaRef = useRef<{ caseId: string; revisionNumber: number; documentId: string | undefined }>({
+    caseId: detail.caseId,
+    revisionNumber: latestSignedDocument?.revisionNumber ?? 0,
+    documentId: latestSignedDocument?.documentId,
+  })
   useEffect(() => {
     setSignPreviewTimestamp(currentPreviewId === undefined ? undefined : new Date().toISOString())
   }, [currentPreviewId])
   useEffect(() => {
     if (defaultRevisionOpen || hasPendingRevisionDraft) setRevisionOpen(true)
   }, [defaultRevisionOpen, hasPendingRevisionDraft])
+  // Auto-exit revision editing mode once a newly signed revision lands (via manual submit OR AI approval card),
+  // preventing the clinician from seeing stale edit mode and accidentally signing a duplicate next revision.
+  useEffect(() => {
+    const prev = lastSignedMetaRef.current
+    const nextRevisionNumber = latestSignedDocument?.revisionNumber ?? 0
+    const nextDocumentId = latestSignedDocument?.documentId
+    lastSignedMetaRef.current = {
+      caseId: detail.caseId,
+      revisionNumber: nextRevisionNumber,
+      documentId: nextDocumentId,
+    }
+    if (
+      prev.caseId === detail.caseId
+      && (nextRevisionNumber > prev.revisionNumber
+        || (nextDocumentId !== undefined && prev.documentId !== undefined && nextDocumentId !== prev.documentId))
+      && !defaultRevisionOpen
+      && serverRevisionDraft === undefined
+    ) {
+      setRevisionOpen(false)
+      setRevisionPreview(undefined)
+    }
+  }, [defaultRevisionOpen, detail.caseId, latestSignedDocument?.documentId, latestSignedDocument?.revisionNumber, serverRevisionDraft])
   useEffect(() => {
     if (openRevisionRequest > 0) setRevisionOpen(true)
   }, [openRevisionRequest])
   useEffect(() => {
     setPaperMode('edit')
     setInsertDiagnosisOpen(false)
+    setRevisionPreview(undefined)
+    setRevisionOpen(defaultRevisionOpen || hasPendingRevisionDraft || openRevisionRequest > 0)
   }, [detail.caseId])
   const root = useRef<HTMLElement>(null)
   const { fieldProvenance } = useCaseAmbientState(detail.caseId)

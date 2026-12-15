@@ -563,6 +563,12 @@ export function useClinicalSuggestionsLinkage({
 
     // Domain 4: Prescription Draft
     if (sug.domain === 'prescription') {
+      const activeRx = detail.medicationConclusion?.prescription
+      const hasActivePrescription = activeRx !== undefined && activeRx.status !== 'withdrawn'
+      if (hasActivePrescription || detail.medicationConclusion?.noMedication !== undefined) {
+        bridge.setOptimisticStatus(caseId, sug.id, null)
+        return
+      }
       const currentItems = prescriptionDraft.value.items
       if (currentItems.some(item => item.catalogItemId === sug.catalogItemId)) return
       if (currentItems.length >= 8) return
@@ -786,6 +792,9 @@ export function useClinicalSuggestionsLinkage({
     }
 
     if (sug.domain === 'prescription') {
+      const activeRx = detail.medicationConclusion?.prescription
+      const hasActivePrescription = activeRx !== undefined && activeRx.status !== 'withdrawn'
+      const hasNoMedication = detail.medicationConclusion?.noMedication !== undefined
       const remaining = prescriptionDraft.value.items.filter(
         item => item.catalogItemId !== sug.catalogItemId,
       )
@@ -796,9 +805,12 @@ export function useClinicalSuggestionsLinkage({
         ...prev,
         mode: prevMode,
         items: remaining,
-        dirty: remaining.length > 0,
+        dirty: !hasActivePrescription && !hasNoMedication && remaining.length > 0,
       }))
       bridge.setUndoSnapshot(caseId, sug.id, null)
+      if (hasActivePrescription || hasNoMedication) {
+        return
+      }
       if (remaining.length > 0) {
         const submittedItems = remaining.map(({ key: _key, instructions, ...item }) => ({
           ...item,
@@ -810,7 +822,7 @@ export function useClinicalSuggestionsLinkage({
         if (parsedContent.success) {
           savePrescription({ caseId, items: parsedContent.data.items })
         }
-      } else if (snapshot !== undefined || detail.medicationConclusion?.draft !== undefined) {
+      } else if (detail.medicationConclusion?.draft !== undefined) {
         removePrescriptionDraft({ caseId })
       }
     }

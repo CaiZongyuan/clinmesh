@@ -33,8 +33,9 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
       ? '系统未记录既往病史。'
       : detail.priorFacts.map(fact => fact.display || fact.code).join('；'),
   }
-  const persisted = detail.clinicalDocument?.draft
-    ?? detail.clinicalDocument?.signed.at(-1)?.content
+  const latestSigned = detail.clinicalDocument?.signed
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+  const persisted = detail.clinicalDocument?.draft ?? latestSigned?.content
   if (persisted !== undefined) {
     const document: ClinicalDocumentContent = {
       allergyHistory: persisted.allergyHistory,

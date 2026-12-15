@@ -678,4 +678,75 @@ describe('clinical-suggestions-service', () => {
       expect(ecg.priceText).toBe('¥ 30.00')
     }
   })
+
+  it('strictly prefers modern caseLabCatalog (血常规（五分类）) over legacy lab-cbc (血常规 · 发热) when both catalogs exist', async () => {
+    const billing = (id: string, priceFen: number) => ({
+      id,
+      version: 1,
+      priceFen,
+      currency: 'CNY' as const,
+      unit: '项',
+      source: 'hospital-fee-schedule',
+      effectiveOn: '2026-08-24',
+    })
+
+    const result = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        { id: 'sug-cbc-shorthand', domain: 'investigation', subKind: 'laboratory', title: '血常规', display: '血常规' },
+        { id: 'sug-cbc-legacy-id', domain: 'investigation', subKind: 'laboratory', catalogItemId: 'lab-cbc', display: '血常规' },
+      ],
+      defaultSource: 'agent',
+      defaultSourceLabel: 'AI 助手',
+      nowIso: NOW,
+      conversationId: 9,
+      caseId: 'case-modern-lab',
+      executeHisOperation: async (_convId, opId) => {
+        if (opId === 'catalog.clinical.read') {
+          return {
+            diagnoses: [],
+            laboratory: [
+              {
+                id: 'lab-cbc',
+                nameZh: '血常规',
+                version: 1,
+                allowedIndicationCodes: ['fever'],
+                outpatientBilling: billing('legacy-cbc', 2000),
+              },
+            ],
+            medications: [],
+          }
+        }
+        if (opId === 'doctor.case.get') {
+          return { laboratoryRequests: { requests: [] } }
+        }
+        if (opId === 'doctor.case.laboratory-catalog.search') {
+          return {
+            items: [
+              {
+                id: 'lab-modern-cbc-5part',
+                nameZh: '血常规（五分类）',
+                version: 4,
+                allowedIndicationCodes: ['clinical-evaluation'],
+                outpatientBilling: billing('modern-cbc', 2500),
+              },
+            ],
+          }
+        }
+        return { items: [] }
+      },
+    })
+
+    expect(result.dropped).toHaveLength(0)
+    expect(result.valid).toHaveLength(2)
+    for (const item of result.valid) {
+      expect(item.domain).toBe('investigation')
+      if (item.domain === 'investigation') {
+        expect(item.catalogItemId).toBe('lab-modern-cbc-5part')
+        expect(item.display).toBe('血常规（五分类）')
+        expect(item.indicationCode).toBe('clinical-evaluation')
+        expect(item.priceText).toBe('¥ 25.00')
+        expect(item.actionable).toBe(true)
+      }
+    }
+  })
 })

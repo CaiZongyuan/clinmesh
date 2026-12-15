@@ -1315,4 +1315,33 @@ describe('诊断页签弹窗双语与右列布局', () => {
     expect(within(rows[1]!).getByRole('cell', { name: '次诊断' })).toBeTruthy()
     expect(within(rows[1]!).getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
   })
+
+  it('automatically clears stale local revision draft and exits edit mode when a newer diagnosis confirmation arrives externally', async () => {
+    const user = userEvent.setup()
+    const v1State = confirmedOnlyState()
+    const { rerender } = render(<DiagnosisPage {...props({ state: v1State })} />)
+
+    // Enter revision mode (populates sessionStorage privateDraft)
+    await user.click(screen.getByRole('button', { name: '修改当前诊断' }))
+    expect(screen.getByText(/正在修订版本 1/)).toBeTruthy()
+
+    // External confirmation (e.g., AI approval card) advances confirmation to revision #2 and clears server draft
+    const v2State = {
+      ...v1State,
+      draft: undefined,
+      draftVersion: (v1State.draftVersion ?? 1) + 1,
+      confirmation: {
+        ...v1State.confirmation!,
+        id: 'confirmation-v2',
+        revisionNumber: 2,
+        confirmedAt: '2026-10-16T09:40:00+08:00',
+      },
+    }
+    rerender(<DiagnosisPage {...props({ state: v2State })} />)
+
+    await waitFor(() => {
+      expect(screen.queryByText(/正在修订版本/)).toBeNull()
+      expect(screen.getByText(/当前版本 2/)).toBeTruthy()
+    })
+  })
 })

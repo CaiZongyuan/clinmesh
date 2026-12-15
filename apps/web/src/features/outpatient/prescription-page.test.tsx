@@ -2131,4 +2131,120 @@ describe('处方页签布局整理', () => {
       expect.objectContaining({ catalogItemId: ticagrelor.id, courseDays: 30, quantity: 5 }),
     ]))
   })
+
+  it('已签病历处置与随访完整时不在已开处方上提示更新病历，且处方外部签发后自动清理残留草稿并隐藏过期草稿报错', async () => {
+    const completeSignedEmr = {
+      bundleId: 'bundle-rx-1',
+      compositionId: 'comp-rx-1',
+      compositionVersion: '2',
+      content: {
+        allergyHistory: '否认药物过敏史。',
+        assessment: '急性冠脉综合征。',
+        auxiliaryExamination: '肌钙蛋白升高。',
+        chiefComplaint: '胸闷 5 小时。',
+        disposition: '给予抗血小板及调脂治疗，必要时转心内科住院。',
+        familyHistory: '无特殊。',
+        followUp: '胸痛加重立即急诊复诊。',
+        historyOfPresentIllness: '间断胸闷 5 小时。',
+        menstrualHistory: '',
+        obstetricHistory: '',
+        physicalExamination: 'BP 148/90 mmHg。',
+        priorMedicalHistory: '高血压。',
+      },
+      documentId: 'doc-rx-2',
+      provenanceId: 'prov-rx-2',
+      revisionNumber: 2,
+      signedAt: '2026-10-16T09:20:00+08:00',
+    }
+    const baseDetail: DoctorCaseDetail = {
+      ...detail,
+      clinicalDocument: { signed: [completeSignedEmr] },
+      medicationConclusion: {
+        draftVersion: 1,
+        draft: {
+          items: [{
+            catalogItemId: medication.id,
+            courseDays: 7,
+            doseText: medication.defaultDoseText,
+            frequencyCode: medication.defaultFrequencyCode,
+            quantity: 1,
+            routeCode: 'PO',
+          }],
+        },
+      },
+    }
+    const mounted = renderPage({
+      detail: baseDetail,
+      onReviseRecord: vi.fn(),
+    })
+
+    // External issuance (e.g., via AI approval card) transitions to active prescription and clears server draft,
+    // even if stale saveDraft/deleteDraft errors existed on the actions object.
+    const issuedDetail: DoctorCaseDetail = {
+      ...baseDetail,
+      medicationConclusion: {
+        draftVersion: 2,
+        prescription: {
+          authoredAt: '2026-10-16T09:30:00+08:00',
+          authoredByName: '张医生',
+          authoredByPractitionerRoleId: 'pr-doctor-1',
+          id: 'rx-issued-1',
+          items: [{
+            catalogItemId: medication.id,
+            courseDays: 7,
+            display: medication.nameZh,
+            doseText: medication.defaultDoseText,
+            frequencyCode: medication.defaultFrequencyCode,
+            medicationRequestId: 'mr-1',
+            medicationRequestVersion: '1',
+            quantity: 1,
+            routeCode: 'PO',
+          }],
+          number: 'RX-20261016-001',
+          status: 'signed',
+          version: 1,
+        },
+      },
+    }
+    mounted.rerender(
+      <PrescriptionPage
+        {...mounted.props}
+        actions={{
+          ...mounted.props.actions,
+          saveDraft: {
+            ...mounted.props.actions.saveDraft,
+            error: new ApiClientError(409, 'WORKFLOW_CONFLICT', 'already issued', undefined, undefined, 'PRESCRIPTION_ALREADY_ISSUED'),
+          },
+          deleteDraft: {
+            ...mounted.props.actions.deleteDraft,
+            error: new Error('stale delete error'),
+          },
+        }}
+        detail={issuedDetail}
+      />,
+    )
+
+    // Complete signed EMR -> must NOT prompt "补充病历评估/处置/随访"
+    expect(screen.queryByRole('button', { name: '补充病历评估/处置/随访' })).toBeNull()
+    // Stale saveDraft / deleteDraft errors must be hidden once formal prescription is active
+    expect(screen.queryByText(/本次就诊已有正式处方/)).toBeNull()
+    expect(screen.queryByText(/服务暂时无法完成请求/)).toBeNull()
+
+    // When signed EMR is actually missing followUp, the button is shown
+    mounted.rerender(
+      <PrescriptionPage
+        {...mounted.props}
+        detail={{
+          ...issuedDetail,
+          clinicalDocument: {
+            signed: [{
+              ...completeSignedEmr,
+              content: { ...completeSignedEmr.content, followUp: '' },
+            }],
+          },
+        }}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '补充病历评估/处置/随访' })).toBeTruthy()
+  })
 })

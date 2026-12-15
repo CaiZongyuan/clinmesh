@@ -147,6 +147,7 @@ export function useDoctorCaseModel({
     document: ClinicalDocumentContent
     persisted: ClinicalDocumentContent | undefined
     recordedAdditionIds: ReadonlySet<string>
+    signedRevisionNumber: number
   }>>({})
   const [agentDraftHydrationRevisions, setAgentDraftHydrationRevisions] = useState<
     Record<string, DoctorAgentDraftHydrationRevisions>
@@ -365,21 +366,35 @@ export function useDoctorCaseModel({
       },
     },
   }
-  const persistedClinicalDocumentVersion = `${detail.data?.clinicalDocument?.draft?.version ?? 0}:${detail.data?.clinicalDocument?.signed.at(-1)?.revisionNumber ?? 0}`
+  const latestSignedDocForBaseline = detail.data?.clinicalDocument?.signed
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+  const latestSignedRevisionNumber = latestSignedDocForBaseline?.revisionNumber ?? 0
+  const persistedClinicalDocumentVersion = `${detail.data?.clinicalDocument?.draft?.version ?? 0}:${latestSignedRevisionNumber}:${latestSignedDocForBaseline?.documentId ?? ''}`
   useEffect(() => {
     const currentDetail = detail.data
     if (currentDetail === undefined) return
     const next = createWorkingClinicalDocument(currentDetail)
     const previous = clinicalDocumentBaselines.current[currentDetail.caseId]
+    const latestSigned = currentDetail.clinicalDocument?.signed
+      .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+    const nextSignedRev = latestSigned?.revisionNumber ?? 0
+    const signedRevisionAdvanced = previous !== undefined && nextSignedRev > previous.signedRevisionNumber
     clinicalDocumentBaselines.current[currentDetail.caseId] = {
       document: next,
-      persisted: currentDetail.clinicalDocument?.draft ?? currentDetail.clinicalDocument?.signed.at(-1)?.content,
+      persisted: currentDetail.clinicalDocument?.draft ?? latestSigned?.content,
       recordedAdditionIds: new Set(currentDetail.consultationRecording?.additions.map(addition => addition.id)),
+      signedRevisionNumber: nextSignedRev,
+    }
+    if (signedRevisionAdvanced && currentDetail.clinicalDocument?.draft === undefined) {
+      useConsultationAmbientStore.getState().clearHumanEditedFields(currentDetail.caseId)
     }
     setWorkingClinicalDocuments(current => {
       const working = current[currentDetail.caseId]
       const merged = { ...next }
-      if (working !== undefined && previous !== undefined) {
+      // When a new signed revision arrives (e.g., via AI approval card or manual revision sign)
+      // and there is no server draft, snap working document directly to the newly signed revision
+      // instead of re-merging stale pre-sign local edits back in.
+      if (!signedRevisionAdvanced && working !== undefined && previous !== undefined) {
         for (const field of Object.keys(next) as Array<keyof ClinicalDocumentContent>) {
           const newlyRecorded = currentDetail.consultationRecording?.additions.some(addition => addition.status === 'applied'
             && addition.ownership === 'automatic' && addition.field === field && !previous.recordedAdditionIds.has(addition.id))
@@ -393,9 +408,9 @@ export function useDoctorCaseModel({
         }
       }
       return {
-    ...current,
-    [currentDetail.caseId]: merged,
-  }
+        ...current,
+        [currentDetail.caseId]: merged,
+      }
     })
   }, [detail.data?.caseId, persistedClinicalDocumentVersion])
   const usesIndependentLaboratoryRequests = detail.data?.consultation !== undefined
@@ -908,8 +923,17 @@ export function useDoctorCaseModel({
     mutationFn: ({ caseId }: { caseId: string }) => {
       const current = detail.data
       const state = current?.medicationConclusion
-      if (current?.caseId !== caseId || state?.draft === undefined) {
+      if (current?.caseId !== caseId) {
         throw new Error(messages.consultationUnavailable)
+      }
+      if (state?.draft === undefined) {
+        return Promise.resolve({
+          auditId: '',
+          data: { draftVersion: state?.draftVersion ?? 0 },
+          effects: [],
+          requestId: '',
+          warnings: [],
+        })
       }
       return deletePrescriptionDraft({
         encounterId: current.encounter.id,
@@ -926,6 +950,24 @@ export function useDoctorCaseModel({
   useEffect(() => {
     removePrescriptionDraft.reset()
   }, [activeCaseId])
+  // Clear stale draft-save/delete errors whenever a formal prescription or no-medication conclusion becomes active
+  // (e.g., issued externally via AI approval card or prepared recommendations confirmation).
+  const activePrescriptionKey = detail.data?.caseId === undefined
+    ? undefined
+    : `${detail.data.caseId}:${detail.data.medicationConclusion?.prescription?.status === 'withdrawn' ? '' : (detail.data.medicationConclusion?.prescription?.id ?? '')}:${detail.data.medicationConclusion?.noMedication?.authoredAt ?? ''}`
+  const prevActivePrescriptionKeyRef = useRef<string | undefined>(activePrescriptionKey)
+  useEffect(() => {
+    const prev = prevActivePrescriptionKeyRef.current
+    prevActivePrescriptionKeyRef.current = activePrescriptionKey
+    if (activePrescriptionKey === undefined || activePrescriptionKey === prev) return
+    const hasActiveRx = detail.data?.medicationConclusion?.prescription !== undefined
+      && detail.data.medicationConclusion.prescription.status !== 'withdrawn'
+    const hasNoMed = detail.data?.medicationConclusion?.noMedication !== undefined
+    if (hasActiveRx || hasNoMed) {
+      savePrescription.reset()
+      removePrescriptionDraft.reset()
+    }
+  }, [activePrescriptionKey, detail.data?.medicationConclusion?.noMedication, detail.data?.medicationConclusion?.prescription])
   const issueCasePrescription = useMutation({
     mutationFn: ({ caseId, clinicalOverride }: { caseId: string; clinicalOverride?: ClinicalOverrideInput | undefined }) => {
       const current = detail.data
@@ -1022,6 +1064,19 @@ export function useDoctorCaseModel({
       await refreshCaseById(variables.caseId)
     },
   })
+  // Reset stale diagnosis draft/confirm errors when diagnosis confirmation advances externally (e.g., AI approval card).
+  const diagnosisConfirmationKey = detail.data?.caseId === undefined || detail.data.diagnosis?.confirmation === undefined
+    ? undefined
+    : `${detail.data.caseId}:${detail.data.diagnosis.confirmation.id}:${detail.data.diagnosis.confirmation.revisionNumber}`
+  const prevDiagnosisConfirmationKeyRef = useRef<string | undefined>(diagnosisConfirmationKey)
+  useEffect(() => {
+    const prev = prevDiagnosisConfirmationKeyRef.current
+    prevDiagnosisConfirmationKeyRef.current = diagnosisConfirmationKey
+    if (diagnosisConfirmationKey !== undefined && diagnosisConfirmationKey !== prev && detail.data?.diagnosis?.draft === undefined) {
+      saveCaseDiagnosis.reset()
+      confirmCaseDiagnosis.reset()
+    }
+  }, [detail.data?.diagnosis?.draft, diagnosisConfirmationKey])
   const saveRevisit = useMutation({
     mutationFn: (input: {
       caseId: string

@@ -2943,12 +2943,35 @@ export function createProductionHisToolsBundle(
               const hasDiagnosisDraft = (diagnosisState?.draft?.entries?.length ?? 0) > 0
               const prescriptionDraftItems = liveCase.medicationConclusion?.draft?.items ?? []
 
+              const hasConfirmedPrimaryDiagnosis = diagnosisEntries.some(entry => entry.role === 'primary'
+                && entry.verificationStatus === 'confirmed')
+              const hasOtherActionsBesidesDocSign =
+                input.confirmDiagnosis === true
+                || hasOutpatientOrderOrConclusion
+                || input.inpatientReferral !== undefined
+                || input.completeEncounter === true
+              const hasOtherActionsBesidesDiagnosis =
+                input.signClinicalDocument === true
+                || hasOutpatientOrderOrConclusion
+                || input.inpatientReferral !== undefined
+                || input.completeEncounter === true
+
               if (input.signClinicalDocument && !isDocSigned && !hasDocDraft) {
                 return {
                   isError: true,
                   output: [{
                     type: 'text',
                     text: 'CLINICAL_DOCUMENT_DRAFT_MISSING: 当前病例尚未保存结构化门诊病历草稿，无法发起正式签署。请先调用 encounter_clinical_document_draft_set 或 macro_clinical_document_patch_draft 保存完整的 12 项结构化门诊病历草稿，再调用 batch_confirm_clinical_orders({ signClinicalDocument: true, ... }) 与待开立检验/检查项合并为 1 张确认卡片。',
+                  }],
+                }
+              }
+              if (input.signClinicalDocument && isDocSigned && !preParkHasPendingDocRevision && !hasOtherActionsBesidesDocSign) {
+                const latestRev = getLatestSignedClinicalDocument(clinicalDocState?.signed)?.revisionNumber ?? 1
+                return {
+                  isError: true,
+                  output: [{
+                    type: 'text',
+                    text: `CLINICAL_DOCUMENT_REVISION_DRAFT_UNCHANGED: 当前已签署第 ${latestRev} 版门诊病历，且草稿内容与已签署版本无差异，无需重复签署；如需生成修订版，请先调用 macro_clinical_document_patch_draft 保存变更字段（如辅助检查、评估、处置或随访）后再调用 batch_confirm_clinical_orders({ signClinicalDocument: true })。`,
                   }],
                 }
               }
@@ -2976,12 +2999,18 @@ export function createProductionHisToolsBundle(
                   }
                 }
               }
-              if (input.confirmDiagnosis && !hasRecordedPrimaryDiagnosis && !hasDiagnosisDraft) {
+              if (
+                input.confirmDiagnosis
+                && !hasDiagnosisDraft
+                && (!hasRecordedPrimaryDiagnosis || !hasConfirmedPrimaryDiagnosis || !hasOtherActionsBesidesDiagnosis)
+              ) {
                 return {
                   isError: true,
                   output: [{
                     type: 'text',
-                    text: 'DIAGNOSIS_DRAFT_MISSING: 当前病例尚未保存临床诊断草稿，无法发起正式确认。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再调用 batch_confirm_clinical_orders({ confirmDiagnosis: true, ... })。',
+                    text: hasRecordedPrimaryDiagnosis
+                      ? 'DIAGNOSIS_REVISION_DRAFT_MISSING: 当前已有旧版诊断，但尚未保存新的修订诊断草稿（draft 为空），无法重新确认诊断。请先调用 encounter_diagnosis_draft_set 保存更新后的诊断草稿（如将主诊断 verificationStatus 设为 confirmed 或更换更精确的 ICD-10 编码），再调用 batch_confirm_clinical_orders({ confirmDiagnosis: true })。'
+                      : 'DIAGNOSIS_DRAFT_MISSING: 当前病例尚未保存临床诊断草稿，无法发起正式确认。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再调用 batch_confirm_clinical_orders({ confirmDiagnosis: true, ... })。',
                   }],
                 }
               }
@@ -3042,7 +3071,7 @@ export function createProductionHisToolsBundle(
               }
             }
 
-            if (input.signClinicalDocument) {
+            if (input.signClinicalDocument && (!preParkIsDocSigned || preParkHasPendingDocRevision)) {
               const draftObj = liveCase?.clinicalDocument?.draft ?? undefined
               const draftFields = extractDraftFieldSource(draftObj)
               const cc = typeof draftFields?.chiefComplaint === 'string' ? draftFields.chiefComplaint : undefined

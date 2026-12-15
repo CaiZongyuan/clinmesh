@@ -182,8 +182,15 @@ export function PrescriptionPage({
   referenceSearch: ReferenceCatalogSearches['medications']
 }): React.JSX.Element {
   const dismissDraftItem = useDoctorDraftItemEdit()
+  const latestSignedDoc = (detail.clinicalDocument?.signed ?? [])
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+  const signedRecordNeedsDispositionOrFollowUp = latestSignedDoc !== undefined
+    && (
+      latestSignedDoc.content.disposition.trim().length < 2
+      || latestSignedDoc.content.followUp.trim().length < 2
+    )
   const canNavigateToRecordRevision = !readOnly
-    && (detail.clinicalDocument?.signed.length ?? 0) > 0
+    && signedRecordNeedsDispositionOrFollowUp
     && onReviseRecord !== undefined
 
   const preparationSubmitting = useDoctorPreparation()?.submitting('prescription') ?? false
@@ -258,6 +265,32 @@ export function PrescriptionPage({
       setDirty(false)
     }
   }, [actions.saveDraft.savedRevision, actions.saveDraft.success, currentRevision])
+  // 当正式处方或无需用药结论已落库（例如通过 AI 一键确认卡片签发）且服务端处方草稿已清空时，
+  // 自动清理浏览器本地残留草稿与未提交编辑，防止后台自动保存或误操作触发 PRESCRIPTION_ALREADY_ISSUED 报错。
+  const activePrescriptionId = hasActivePrescription ? prescription.id : undefined
+  const noMedicationAt = noMedicationConclusion?.authoredAt
+  const prevConclusionRef = useRef<{ caseId: string; activePrescriptionId: string | undefined; noMedicationAt: string | undefined }>({
+    caseId: detail.caseId,
+    activePrescriptionId,
+    noMedicationAt,
+  })
+  useEffect(() => {
+    const prev = prevConclusionRef.current
+    prevConclusionRef.current = { caseId: detail.caseId, activePrescriptionId, noMedicationAt }
+    const newlyConcluded = prev.caseId === detail.caseId && (
+      (activePrescriptionId !== undefined && activePrescriptionId !== prev.activePrescriptionId)
+      || (noMedicationAt !== undefined && noMedicationAt !== prev.noMedicationAt)
+    )
+    if (newlyConcluded && state?.draft === undefined && (items.length > 0 || dirty)) {
+      setItems([])
+      setDirty(false)
+      composerDraft.clear()
+      preferences.save(previous => ({
+        ...previous,
+        edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)),
+      }))
+    }
+  }, [activePrescriptionId, detail.caseId, dirty, items.length, noMedicationAt, state?.draft])
   const deletedCaseId = actions.deleteDraft.data?.caseId
   const deletedDraftVersion = actions.deleteDraft.data?.draftVersion
   const draftDeletionRef = useRef<({ revision: string } & ({ clearComposer: false } | { clearComposer: true; composerRevision: string })) | undefined>(undefined)
@@ -1168,7 +1201,7 @@ export function PrescriptionPage({
       )}
 
       {/* 结论方式控制位于左主列顶部（见 conclusionModeControl）；页脚只保留需要整页可见的错误提示。 */}
-      {actions.saveDraft.error === null ? null : extractClinicalQualityError(actions.saveDraft.error) ? (
+      {hasActivePrescription || noMedicationConclusion !== undefined || actions.saveDraft.error === null ? null : extractClinicalQualityError(actions.saveDraft.error) ? (
         <ClinicalQualityBanner error={actions.saveDraft.error} locale={locale} />
       ) : (
         <ErrorAlert
@@ -1176,7 +1209,7 @@ export function PrescriptionPage({
           title={getWorkspaceErrorTitle(actions.saveDraft.error, messages, messages.operationFailed)}
         />
       )}
-      {actions.deleteDraft.error === null ? null : (
+      {hasActivePrescription || noMedicationConclusion !== undefined || actions.deleteDraft.error === null ? null : (
         <ErrorAlert
           message={getWorkspaceErrorMessage(actions.deleteDraft.error, messages)}
           title={getWorkspaceErrorTitle(actions.deleteDraft.error, messages, messages.operationFailed)}

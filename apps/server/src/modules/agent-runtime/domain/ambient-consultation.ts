@@ -382,13 +382,13 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
     ? [
         '【伴随模式 · 首版病历已签署】',
         '1. 首版病历已正式电子签名，**禁止直接自动覆写已签病历草稿**，请结合最新问诊轮次、已回报的检验/检查结果与专病信息给出精炼临床提醒。',
-        '2. 严格遵循门诊临床阶段顺序（首版病历已签 → 录入初步诊断 → 开具检验检查 → 检查回报后回填第二版病历并确证主诊断 → 开具处方或严重病例评估收治住院 → 完诊）：按当前阶段调用 `macro_search_clinical_catalog` 获取真实目录 ID，通过 `propose_clinical_suggestions` 仅推送当前阶段对应建议（如尚无初步诊断仅推初步主诊断；已有初步诊断未开检查仅推必要检验检查；检查回报后推回填第二版病历与确证主诊断；主诊断已确诊且第二版病历就绪后再推本院合规处方或评估住院证），并用 `emit_clinical_suggestions` 输出 2–3 条当前阶段的下一步操作芯片或追问。',
+        '2. 严格遵循门诊临床阶段顺序（首版病历已签 → 录入初步诊断 → 开具检验检查 → 检查回报后回填第二版病历并确证主诊断 → 开具处方或严重病例评估收治住院 → 完诊）：按当前阶段调用 `macro_search_clinical_catalog` 获取真实目录 ID，通过 `propose_clinical_suggestions` 仅推送当前阶段对应建议（如尚无初步诊断仅推初步主诊断；已有初步诊断未开检查仅推必要检验检查；检查回报后推回填第二版病历与确证主诊断；主诊断已确诊且第二版病历就绪后再推本院合规处方或评估住院证）。调用 `emit_clinical_suggestions` 时**仅输出 `ask-patient` 补充追问或 `inspect-record` 定位快捷项**（阶段流转按钮如「录入初步诊断」「开具检验检查」「回填结果并签署第二版病历」「开具处方」已由界面阶段状态机自动提供，**严禁重复输出 `assistant-action` 阶段芯片**）。',
         '3. 严禁自动发起高危写入审批或代发患者提问。',
       ]
     : [
         '【伴随自动记录指令】',
         '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；病史脉络清晰时可同步起草初步 `assessment`、`disposition`、`followUp` 便于后续一键签署；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
-        '2. **首版病历尚未签署前，切勿提前推送诊断、检验检查或处方建议卡片**；仅调用 `emit_clinical_suggestions` 给出 1–3 条精炼可执行建议：若关键病史尚不完整，优先给出 `ask-patient` 推荐追问；若核心病史已清晰且至少已记录一次病历草稿，给出 `assistant-action` 芯片「整理并签署首版病历」（其 `prompt` 要求核对补齐病历草稿并通过 `batch_confirm_clinical_orders({ signClinicalDocument: true })` 发起首版病历签署确认），另可附 `inspect-record` 定位病历或指南。',
+        '2. **首版病历尚未签署前，切勿提前推送诊断、检验检查或处方建议卡片**；调用 `emit_clinical_suggestions` 时**仅输出 1–3 条 `ask-patient` 推荐追问或 `inspect-record` 定位病历/指南快捷项**（阶段按钮「整理并签署首版病历」已由界面阶段状态机在记录病历后自动展示，**严禁重复输出 `assistant-action` 芯片**）。',
         '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`batch_confirm_clinical_orders`、`macro_consultation_ask` 或强制切换工作区页签**。',
       ]
 

@@ -1009,11 +1009,12 @@ export async function normalizeAndEnrichClinicalSuggestions(
       let unavailableReason: string | undefined
 
       if (subKind === 'laboratory') {
-        const labList = [
-          ...caseLabCatalog,
-          ...(catalogData?.laboratory ?? []).filter(base => !caseLabCatalog.some(extra => extra.id === base.id)),
-        ]
-        let matched = matchInvestigationEntry(labList, rawCatalogId, rawDisplay)
+        // When the encounter exposes the modern case-scoped laboratory catalog (`caseLabCatalog`),
+        // strictly prefer it (including targeted search fallback) so legacy `catalogData.laboratory`
+        // entries such as `lab-cbc` ("血常规 · 发热") never hijack modern standard items like "血常规（五分类）".
+        const hasCaseLabCatalog = caseLabCatalog.length > 0
+        const primaryLabList = hasCaseLabCatalog ? caseLabCatalog : (catalogData?.laboratory ?? [])
+        let matched = matchInvestigationEntry(primaryLabList, rawCatalogId, rawDisplay)
         if (
           matched === undefined
           && input.executeHisOperation !== undefined
@@ -1021,8 +1022,12 @@ export async function normalizeAndEnrichClinicalSuggestions(
           && input.caseId !== undefined
           && input.caseId.length > 0
         ) {
-          const searchTerm = normalizeInvestigationName(rawDisplay) ?? rawDisplay ?? rawCatalogId
-          if (searchTerm !== undefined && searchTerm.length >= 2) {
+          const searchCandidates = [
+            normalizeInvestigationName(rawDisplay),
+            rawDisplay,
+            rawCatalogId,
+          ].filter((q, idx, arr): q is string => q !== undefined && q.length >= 2 && arr.indexOf(q) === idx)
+          for (const searchTerm of searchCandidates) {
             try {
               const res = await input.executeHisOperation(
                 input.conversationId,
@@ -1032,7 +1037,9 @@ export async function normalizeAndEnrichClinicalSuggestions(
               )
               if (res !== null && typeof res === 'object' && !Array.isArray(res)) {
                 const fetched = parseCatalogItems((res as Record<string, unknown>).items, catalogLabSchema)
-                matched = matchInvestigationEntry(fetched, rawCatalogId, rawDisplay) ?? (fetched.length === 1 ? fetched[0] : undefined)
+                matched = matchInvestigationEntry(fetched, rawCatalogId, rawDisplay)
+                  ?? (fetched.length === 1 ? fetched[0] : undefined)
+                if (matched !== undefined) break
               }
             } catch {
               // Ignore targeted fallback failure
@@ -1054,7 +1061,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
             actionable = false
             unavailableReason = '未配置本院门诊价格，暂不能正式开立。'
           }
-        } else if (labList.length > 0) {
+        } else if (primaryLabList.length > 0) {
           actionable = false
           unavailableReason = '当前医院检验目录未匹配到该可开立项目，请核对目录后手动选择。'
         }

@@ -588,6 +588,22 @@ export function reconcileSuggestionVisualState(input: {
   }
 
   // Prescription
+  const activePrescription = caseDetail?.medicationConclusion?.prescription
+  const hasActivePrescription = activePrescription !== undefined && activePrescription.status !== 'withdrawn'
+  if (hasActivePrescription) {
+    return {
+      status: reverted ? 'reverted' : 'pending',
+      humanEditConflict: false,
+      trackConflictReason: '本次就诊已有正式处方，如需调整用药请先在处方页撤回原处方。',
+    }
+  }
+  if (caseDetail?.medicationConclusion?.noMedication !== undefined) {
+    return {
+      status: reverted ? 'reverted' : 'pending',
+      humanEditConflict: false,
+      trackConflictReason: '本次就诊已确认无需用药结论，暂不可追加处方草稿。',
+    }
+  }
   const draftRx = centerDraft?.prescriptionItems
     ?? caseDetail?.medicationConclusion?.draft?.items.map(item => ({
       catalogItemId: item.catalogItemId,

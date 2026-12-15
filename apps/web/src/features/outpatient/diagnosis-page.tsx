@@ -133,6 +133,28 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       || state.confirmation?.id !== discarded.confirmationId || composerRevision !== discarded.composerRevision) return
     clearPrivateDraft()
   }, [discarded, state, composerRevision])
+  // 当临床诊断在外部被正式确认/更新（例如通过 AI 助手一键确认卡片落库）且服务端草稿已清空时，
+  // 自动清理浏览器本地残留的修订草稿并退出修订编辑态，避免医生误以为修订诊断未确认而重复提交。
+  const prevConfirmationMetaRef = useRef<{ caseId: string; id: string | undefined; revisionNumber: number }>({
+    caseId,
+    id: state?.confirmation?.id,
+    revisionNumber: state?.confirmation?.revisionNumber ?? 0,
+  })
+  useEffect(() => {
+    const prev = prevConfirmationMetaRef.current
+    const nextId = state?.confirmation?.id
+    const nextRevisionNumber = state?.confirmation?.revisionNumber ?? 0
+    prevConfirmationMetaRef.current = { caseId, id: nextId, revisionNumber: nextRevisionNumber }
+    if (
+      prev.caseId === caseId
+      && nextId !== undefined
+      && (nextId !== prev.id || nextRevisionNumber > prev.revisionNumber)
+      && state?.draft === undefined
+      && (entries.length > 0 || revisionMode || dirty)
+    ) {
+      clearPrivateDraft()
+    }
+  }, [caseId, dirty, entries.length, revisionMode, state?.confirmation?.id, state?.confirmation?.revisionNumber, state?.draft])
   const usedCatalogItemIds = new Set(entries.map(entry => entry.catalogItemId))
   const unavailableDiagnosis = (catalogItemId: string, referenceConcept: DiagnosisDraftEntry['referenceConcept']) => {
     if (referenceSearch.data?.items.some(item => item.id === catalogItemId && item.status === 'inactive')) return messages.recommendationDiagnosisUnavailable
