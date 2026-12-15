@@ -389,8 +389,8 @@ export function buildPostReportSuggestions(
       proposedValue: combined,
       mode: 'append',
       rationale: zh
-        ? `已回报 ${summaries.length} 份检验/检查报告。采纳后将写入病历修订草稿并自动展开修订区，供您核对后签署第二版病历。`
-        : `${summaries.length} investigation report(s) returned and ready to backfill into the 2nd EMR revision.`,
+        ? `已回报 ${summaries.length} 份检验/检查报告。采纳后先回填「辅助检查」至第二版修订草稿，随后点击「完善评估/处置并签署」即可结合报告同步更新评估、处置与随访并签署第二版病历。`
+        : `${summaries.length} investigation report(s) returned. Accept to stage Auxiliary Exam, then update assessment/disposition/follow-up to sign the 2nd EMR revision.`,
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -449,23 +449,49 @@ export function buildDiagnosisLifecycleSuggestions(
   ]
 }
 
-function hasPendingEmrRevisionDraft(
+function getEmrRevisionReadiness(
   caseDetail: DoctorCaseDetail,
   centerDraft: CenterDraftSnapshot | undefined,
-): boolean {
+): { hasAnyDraftDiff: boolean; hasCompletePostReportRevision: boolean } {
   const latestSigned = (caseDetail.clinicalDocument?.signed ?? [])
     .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
-  if (latestSigned === undefined) return false
+  if (latestSigned === undefined) {
+    return { hasAnyDraftDiff: false, hasCompletePostReportRevision: false }
+  }
   const draftSource = (centerDraft?.emrFields ?? caseDetail.clinicalDocument?.draft) as
     | Readonly<Record<string, unknown>>
     | undefined
-  if (draftSource === undefined) return false
-  for (const field of Object.keys(FIELD_LABELS_ZH) as Array<AmbientClinicalDocumentFieldKey>) {
-    const draftVal = typeof draftSource[field] === 'string' ? draftSource[field].trim() : ''
-    const signedVal = typeof latestSigned.content[field] === 'string' ? latestSigned.content[field].trim() : ''
-    if (draftVal.length > 0 && draftVal !== signedVal) return true
+  if (draftSource === undefined) {
+    return { hasAnyDraftDiff: false, hasCompletePostReportRevision: false }
   }
-  return false
+  const readField = (source: Readonly<Record<string, unknown>>, field: AmbientClinicalDocumentFieldKey) =>
+    typeof source[field] === 'string' ? source[field].trim() : ''
+  const signedRecord = latestSigned.content as Readonly<Record<string, unknown>>
+  let hasAnyDraftDiff = false
+  for (const field of Object.keys(FIELD_LABELS_ZH) as Array<AmbientClinicalDocumentFieldKey>) {
+    const draftVal = readField(draftSource, field)
+    const signedVal = readField(signedRecord, field)
+    if (draftVal.length > 0 && draftVal !== signedVal) {
+      hasAnyDraftDiff = true
+      break
+    }
+  }
+  if (!hasAnyDraftDiff) {
+    return { hasAnyDraftDiff: false, hasCompletePostReportRevision: false }
+  }
+  const draftAssessment = readField(draftSource, 'assessment')
+  const signedAssessment = readField(signedRecord, 'assessment')
+  const draftDisposition = readField(draftSource, 'disposition')
+  const signedDisposition = readField(signedRecord, 'disposition')
+  const draftFollowUp = readField(draftSource, 'followUp')
+  const signedFollowUp = readField(signedRecord, 'followUp')
+  const assessmentUpdated = draftAssessment.length >= 2 && draftAssessment !== signedAssessment
+  const dispositionReady = draftDisposition.length >= 2 && (signedDisposition.length < 2 || draftDisposition !== signedDisposition)
+  const followUpReady = draftFollowUp.length >= 2 && (signedFollowUp.length < 2 || draftFollowUp !== signedFollowUp)
+  return {
+    hasAnyDraftDiff: true,
+    hasCompletePostReportRevision: assessmentUpdated && dispositionReady && followUpReady,
+  }
 }
 
 function normalizeActionLabel(label: string): string {
@@ -505,7 +531,7 @@ export function buildOutpatientStageNextActions(
         id: 'stage-sign-first-emr',
         kind: 'assistant-action',
         label: zh ? '整理并签署首版病历' : 'Polish & sign first EMR',
-        prompt: '请结合当前问诊对话，核对并补全 12 字段门诊病历草稿（保护医生手改字段、严禁编造体格检查 physicalExamination），调用 macro_clinical_document_patch_draft 保存后，在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
+        prompt: '请结合当前问诊对话，核对并补全首版门诊病历草稿的主诉（chiefComplaint）、现病史（historyOfPresentIllness）、初步评估（assessment）及已获知的既往/过敏史（保护医生手改字段、严禁编造体格检查 physicalExamination；检查结果未回或最终方案未定时，处置 disposition 与随访 followUp 可先留空，留待后续终版病历补齐），调用 macro_clinical_document_patch_draft 保存后，在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true }) 发起首版病历签署确认卡片供我一键签署。',
         requiresConfirmationHint: true,
       },
     ]
@@ -547,7 +573,7 @@ export function buildOutpatientStageNextActions(
     const hasConfirmedPrimary = (caseDetail.diagnosis?.confirmation?.entries ?? []).some(
       entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
     )
-    const hasEmrRevisionDraft = hasPendingEmrRevisionDraft(caseDetail, centerDraft)
+    const { hasAnyDraftDiff, hasCompletePostReportRevision } = getEmrRevisionReadiness(caseDetail, centerDraft)
     const stagedDxEntries = caseDetail.diagnosis?.draft?.entries ?? centerDraft?.diagnosisEntries ?? []
     const hasStagedConfirmedPrimaryDx = stagedDxEntries.some(
       entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
@@ -557,12 +583,16 @@ export function buildOutpatientStageNextActions(
       actions.push({
         id: 'post-report-revise-emr',
         kind: 'assistant-action',
-        label: hasEmrRevisionDraft
+        label: hasCompletePostReportRevision
           ? (zh ? '签署第二版病历修订' : 'Sign 2nd EMR revision')
-          : (zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR'),
-        prompt: hasEmrRevisionDraft
-          ? '第二版病历修订草稿已保存就绪。请核对最新病历草稿完整（主诉、现病史、体格检查、辅助检查、评估、处置、随访）后，直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历修订签署确认卡片供我一键签署。'
-          : '检查/检验结果已回报，请综合最新报告结论，调用 macro_clinical_document_patch_draft 回填「辅助检查、评估、处置与随访」形成第二版病历修订草稿，并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署（切勿只停留在起草而不发起签署确认）。',
+          : hasAnyDraftDiff
+            ? (zh ? '完善评估/处置并签署第二版病历' : 'Update assessment/plan & sign 2nd EMR')
+            : (zh ? '回填结果并签署第二版病历' : 'Backfill & sign 2nd EMR'),
+        prompt: hasCompletePostReportRevision
+          ? '第二版病历修订草稿（含更新后的辅助检查、评估、处置与随访）已保存就绪。请核对无误后，直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历修订签署确认卡片供我一键签署。'
+          : hasAnyDraftDiff
+            ? '检查/检验结果已回填至草稿，但评估、处置或随访尚未结合最新报告更新。请保留已回填的辅助检查内容，调用 macro_clinical_document_patch_draft 结合最新检查报告与诊断同步更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可仅停留在辅助检查），并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署。'
+            : '检查/检验结果已回报，请综合最新报告结论，调用 macro_clinical_document_patch_draft 同步更新「辅助检查（auxiliaryExamination）、评估（assessment）、处置（disposition）与随访（followUp）」形成第二版病历修订草稿，并在同一轮立即调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起第二版病历签署确认卡片供我一键确认签署（切勿只停留在起草而不发起签署确认）。',
         requiresConfirmationHint: true,
       })
     }
@@ -613,15 +643,29 @@ export function buildOutpatientStageNextActions(
   }
 
   // stage === 'complete-encounter'
-  const actions: AmbientSuggestedAction[] = [
-    {
-      id: 'stage-complete-encounter',
+  const latestSignedDoc = (caseDetail.clinicalDocument?.signed ?? [])
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
+  const latestDispositionMissing = typeof latestSignedDoc?.content?.disposition === 'string'
+    && latestSignedDoc.content.disposition.trim().length < 2
+  const latestFollowUpMissing = typeof latestSignedDoc?.content?.followUp === 'string'
+    && latestSignedDoc.content.followUp.trim().length < 2
+  const actions: AmbientSuggestedAction[] = []
+  if (latestDispositionMissing || latestFollowUpMissing) {
+    actions.push({
+      id: 'stage-complete-emr-plan',
       kind: 'assistant-action',
-      label: zh ? '核对完诊清单并完诊' : 'Audit & complete encounter',
-      prompt: '当前病历、确诊主诊断与用药/处置结论均已完成。请先调用 macro_safety_completion_audit 检查全部完诊门禁，如全部满足请调用 batch_confirm_clinical_orders({ completeEncounter: true }) 发起完诊确认卡片供我一键完诊；如有未满足项请明确指出。',
+      label: zh ? '补齐病历处置与随访并签署终版' : 'Complete disposition/follow-up & sign final EMR',
+      prompt: '当前已签病历尚缺完诊必需的「处置（disposition）」或「随访（followUp）」。请结合已确认主诊断、检查结论与处方/处置方案，调用 macro_clinical_document_patch_draft 补齐并更新「评估、处置与随访」，并在同一轮调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "完诊前补齐最终处置方案与随访安排" }) 发起终版病历签署确认卡片供我一键签署。',
       requiresConfirmationHint: true,
-    },
-  ]
+    })
+  }
+  actions.push({
+    id: 'stage-complete-encounter',
+    kind: 'assistant-action',
+    label: zh ? '核对完诊清单并完诊' : 'Audit & complete encounter',
+    prompt: '当前病历、确诊主诊断与用药/处置结论均已完成。请先调用 macro_safety_completion_audit 检查全部完诊门禁，如全部满足请调用 batch_confirm_clinical_orders({ completeEncounter: true }) 发起完诊确认卡片供我一键完诊；如有未满足项请明确指出。',
+    requiresConfirmationHint: true,
+  })
   if (severe) {
     actions.push({
       id: 'stage-inpatient-referral',
@@ -1346,19 +1390,29 @@ export function ClinicalSuggestionsPane({
                     className="h-6 gap-1 px-2 text-[11.5px]"
                     data-testid={`suggestion-commit-${item.id}`}
                     disabled={isRunning}
-                    onClick={() => onAmbientAction({
-                      id: `commit-record-revision:${item.id}`,
-                      kind: 'assistant-action',
-                      label: zh ? '提交病历修订签署' : 'Sign EMR revision',
-                      prompt: '当前病历修订草稿已保存就绪。请直接调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新问诊及检查检验结果更新病历" }) 发起正式病历修订签署确认卡片供我一键签署。',
-                      requiresConfirmationHint: true,
-                    })}
+                    onClick={() => {
+                      const needsFullPostReportUpdate = item.id === 'post-report:auxiliaryExamination'
+                        || item.field === 'auxiliaryExamination'
+                      onAmbientAction({
+                        id: `commit-record-revision:${item.id}`,
+                        kind: 'assistant-action',
+                        label: needsFullPostReportUpdate
+                          ? (zh ? '完善评估/处置并签署' : 'Update plan & sign')
+                          : (zh ? '提交病历修订签署' : 'Sign EMR revision'),
+                        prompt: needsFullPostReportUpdate
+                          ? '辅助检查结果已回填至病历修订草稿，但评估、处置与随访仍需结合最新报告同步更新。请保留已回填的辅助检查内容，调用 macro_clinical_document_patch_draft 结合最新检查结果与诊断更新「评估（assessment）、处置（disposition）与随访（followUp）」（不可只改辅助检查），并在同一轮调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新检查检验结果更新病历" }) 发起正式第二版病历修订签署确认卡片供我一键签署。'
+                          : '当前病历修订草稿已保存就绪。请核对评估、处置与随访是否已结合最新情况更新（如未更新请先调用 macro_clinical_document_patch_draft 补齐），再调用 batch_confirm_clinical_orders({ signClinicalDocument: true, clinicalDocumentRevisionReason: "结合最新问诊及检查检验结果更新病历" }) 发起正式病历修订签署确认卡片供我一键签署。',
+                        requiresConfirmationHint: true,
+                      })
+                    }}
                     size="xs"
                     type="button"
                     variant="default"
                   >
                     <ShieldCheckIcon aria-hidden="true" className="size-3" />
-                    {zh ? '签署修订' : 'Sign revision'}
+                    {item.id === 'post-report:auxiliaryExamination' || item.field === 'auxiliaryExamination'
+                      ? (zh ? '完善评估/处置并签署' : 'Update & sign')
+                      : (zh ? '签署修订' : 'Sign revision')}
                   </Button>
                 ) : item.domain === 'diagnosis' ? (
                   <Button

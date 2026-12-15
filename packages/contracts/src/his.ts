@@ -1203,14 +1203,19 @@ export const confirmClinicalVisitKindResponseSchema = commandResponseSchema(z.ob
   encounterVersion: z.string().regex(/^\d+$/),
 }).strict())
 
+const clinicalDocumentDeferredSectionSchema = z.string().trim().max(4_000).refine(
+  value => value.length === 0 || value.length >= 2,
+  { message: 'If provided, field must contain at least 2 characters' },
+)
+
 export const clinicalDocumentContentSchema = z.object({
   allergyHistory: z.string().trim().max(4_000).optional(),
   assessment: z.string().trim().min(2).max(4_000),
   auxiliaryExamination: z.string().trim().max(4_000).optional(),
   chiefComplaint: z.string().trim().min(2).max(1_000),
-  disposition: z.string().trim().min(2).max(4_000),
+  disposition: clinicalDocumentDeferredSectionSchema,
   familyHistory: z.string().trim().max(4_000).optional(),
-  followUp: z.string().trim().min(2).max(4_000),
+  followUp: clinicalDocumentDeferredSectionSchema,
   historyOfPresentIllness: z.string().trim().min(2).max(5_000),
   menstrualHistory: z.string().trim().max(4_000).optional(),
   obstetricHistory: z.string().trim().max(4_000).optional(),

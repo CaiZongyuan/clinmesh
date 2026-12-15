@@ -491,6 +491,50 @@ describe('ClinicalSuggestionsPane', () => {
       'post-report-update-diagnosis',
     ])
 
+    // Accepting only auxiliaryExamination must NOT bypass AI updating assessment/disposition/followUp
+    const auxOnlyRevisionDraft = {
+      ...withReports,
+      clinicalDocument: {
+        signed: [{
+          revisionNumber: 1,
+          content: {
+            auxiliaryExamination: '暂无辅助检查结果。',
+            assessment: '急性胸痛待查',
+            disposition: '',
+            followUp: '',
+          },
+        }],
+        draft: {
+          auxiliaryExamination: '血常规 + CRP、胸部CT平扫异常',
+          assessment: '急性胸痛待查',
+          disposition: '',
+          followUp: '',
+        },
+      },
+    } as unknown as DoctorCaseDetail
+    const auxOnlyAction = buildOutpatientStageNextActions(auxOnlyRevisionDraft, undefined, undefined, true)
+      .find(a => a.id === 'post-report-revise-emr')
+    expect(auxOnlyAction?.label).toBe('完善评估/处置并签署第二版病历')
+    expect(auxOnlyAction?.kind === 'assistant-action' && auxOnlyAction.prompt).toContain('macro_clinical_document_patch_draft')
+
+    // Once assessment, disposition, and followUp are all updated in the revision draft, switch to direct sign
+    const completeRevisionDraft = {
+      ...auxOnlyRevisionDraft,
+      clinicalDocument: {
+        ...auxOnlyRevisionDraft.clinicalDocument,
+        draft: {
+          auxiliaryExamination: '血常规 + CRP、胸部CT平扫异常',
+          assessment: '结合检查考虑急性非ST段抬高型心肌梗死',
+          disposition: '双联抗血小板并联系心内科急诊收治',
+          followUp: '密切监测心电监护及动态肌钙蛋白变化',
+        },
+      },
+    } as unknown as DoctorCaseDetail
+    const readySignAction = buildOutpatientStageNextActions(completeRevisionDraft, undefined, undefined, true)
+      .find(a => a.id === 'post-report-revise-emr')
+    expect(readySignAction?.label).toBe('签署第二版病历修订')
+    expect(readySignAction?.kind === 'assistant-action' && readySignAction.prompt).not.toContain('macro_clinical_document_patch_draft')
+
     // Stage 6: 2nd EMR signed + primary confirmed -> Prescribe (and severe level-2/ACS case also shows Admission/Referral!)
     const readyForTreatment = {
       ...withReports,
@@ -529,6 +573,31 @@ describe('ClinicalSuggestionsPane', () => {
     } as unknown as DoctorCaseDetail
     expect(deriveOutpatientWorkflowStage(readyToComplete)).toBe('complete-encounter')
     expect(buildOutpatientStageNextActions(readyToComplete, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-complete-encounter',
+      'stage-inpatient-referral',
+    ])
+
+    // If latest signed EMR still has blank disposition/followUp at complete-encounter stage (e.g. no investigations ordered), surface plan-completion chip first
+    const missingPlanToComplete = {
+      ...readyToComplete,
+      laboratoryRequests: undefined,
+      imagingRequests: undefined,
+      clinicalDocument: {
+        signed: [
+          {
+            revisionNumber: 1,
+            content: {
+              auxiliaryExamination: '',
+              assessment: '初步评估明确',
+              disposition: '',
+              followUp: '',
+            },
+          },
+        ],
+      },
+    } as unknown as DoctorCaseDetail
+    expect(buildOutpatientStageNextActions(missingPlanToComplete, undefined, undefined, true).map(a => a.id)).toEqual([
+      'stage-complete-emr-plan',
       'stage-complete-encounter',
       'stage-inpatient-referral',
     ])
@@ -687,8 +756,9 @@ describe('ClinicalSuggestionsPane', () => {
     fireEvent.click(screen.getByTestId('suggestion-commit-post-report:auxiliaryExamination'))
     expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({
       kind: 'assistant-action',
-      prompt: expect.stringContaining('signClinicalDocument: true'),
+      prompt: expect.stringContaining('macro_clinical_document_patch_draft'),
     }))
+    expect(onAmbientAction.mock.calls.at(-1)?.[0]?.prompt).toContain('signClinicalDocument: true')
 
     fireEvent.click(screen.getByTestId('suggestion-commit-dx-confirm-1'))
     expect(onAmbientAction).toHaveBeenLastCalledWith(expect.objectContaining({

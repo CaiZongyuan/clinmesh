@@ -345,6 +345,32 @@ describe('M3.5 Outpatient module', () => {
       target: 'laboratory',
     })
 
+    // 7-point encounter completion gate: v1 signed with blank disposition/followUp still blocks completion
+    const v1BlankPlan = evaluateEncounterCompletionGate({
+      encounterId: 'enc-1',
+      encounterStatus: 'in-progress',
+      encounterVersion: '4',
+      primaryDiagnosisConfirmed: true,
+      signedDocumentContent: { ...defaultOutpatientGateDocument, disposition: '', followUp: '' },
+      requiredReportsAcknowledged: true,
+      firstUnacknowledgedReportKind: undefined,
+      medicationConclusionRecorded: true,
+      hasPendingDocumentDraft: false,
+      pendingInvestigationDraftTarget: undefined,
+      hasPendingDiagnosisDraft: false,
+      hasPendingMedicationDraft: false,
+    })
+    expect(v1BlankPlan.canComplete).toBe(false)
+    expect(v1BlankPlan.items.find(item => item.code === 'clinical-document-signed')?.status).toBe('complete')
+    expect(v1BlankPlan.items.find(item => item.code === 'disposition-complete')).toMatchObject({
+      status: 'incomplete',
+      target: 'clinical-document',
+    })
+    expect(v1BlankPlan.items.find(item => item.code === 'follow-up-complete')).toMatchObject({
+      status: 'incomplete',
+      target: 'clinical-document',
+    })
+
     // 7-point encounter completion gate: all 7 satisfied
     const ready = evaluateEncounterCompletionGate({
       encounterId: 'enc-1',

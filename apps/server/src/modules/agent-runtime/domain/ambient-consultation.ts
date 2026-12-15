@@ -387,7 +387,7 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
       ]
     : [
         '【伴随自动记录指令】',
-        '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；病史脉络清晰时可同步起草初步 `assessment`、`disposition`、`followUp` 便于后续一键签署；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
+        '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；病史脉络清晰时可同步起草初步 `assessment` 便于签署首版病历，检查结果未回报前 `disposition` 与 `followUp` 可先留空不必编造最终方案；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
         '2. **首版病历尚未签署前，切勿提前推送诊断、检验检查或处方建议卡片**；调用 `emit_clinical_suggestions` 时**仅输出 1–3 条 `ask-patient` 推荐追问或 `inspect-record` 定位病历/指南快捷项**（阶段按钮「整理并签署首版病历」已由界面阶段状态机在记录病历后自动展示，**严禁重复输出 `assistant-action` 芯片**）。',
         '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`batch_confirm_clinical_orders`、`macro_consultation_ask` 或强制切换工作区页签**。',
       ]

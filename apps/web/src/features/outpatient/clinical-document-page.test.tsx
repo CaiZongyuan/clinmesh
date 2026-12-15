@@ -261,6 +261,29 @@ it('treats auxiliary examination as optional during initial signing and post-sig
   }))
 })
 
+it('allows leaving disposition and follow-up blank when signing v1 while keeping assessment required', async () => {
+  stubReadyQualityFetch()
+  const user = userEvent.setup()
+  const { actions, props } = setup()
+  const blankPlan: ClinicalDocumentContent = { ...content, disposition: '', followUp: '' }
+  const unsignedDetail: DoctorCaseDetail = { ...detail, clinicalDocument: { signed: [] } }
+  render(<ClinicalDocumentPage {...props} detail={unsignedDetail} workingDocument={blankPlan} />)
+
+  const draftForm = screen.getByRole('form', { name: '结构化病历' })
+  const dispositionInput = within(draftForm).getByLabelText<HTMLTextAreaElement>('处置')
+  const followUpInput = within(draftForm).getByLabelText<HTMLTextAreaElement>('随访')
+  const assessmentInput = within(draftForm).getByLabelText<HTMLTextAreaElement>('评估')
+  expect(dispositionInput.required).toBe(false)
+  expect(followUpInput.required).toBe(false)
+  expect(assessmentInput.required).toBe(true)
+  expect(draftForm.querySelector('[data-clinical-document-field="disposition"] [data-required-indicator]')).toBeNull()
+  expect(draftForm.querySelector('[data-clinical-document-field="followUp"] [data-required-indicator]')).toBeNull()
+  expect(draftForm.querySelector('[data-clinical-document-field="assessment"] [data-required-indicator]')?.textContent).toBe('*')
+
+  await user.click(within(draftForm).getByRole('button', { name: '签署病历' }))
+  expect(actions.prepareSign.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ disposition: '', followUp: '' }))
+})
+
 it('renders mutually exclusive status alerts across initial sign, saved revision, and pending revision draft', () => {
   const { actions, props } = setup()
   const bothSucceeded: ClinicalDocumentPageActions = {

@@ -1624,6 +1624,9 @@ export function createProductionHisToolsBundle(
       if (typeof docContent?.disposition === 'string' && docContent.disposition.trim()) {
         details.push({ label: '处置计划', value: truncateText(docContent.disposition), badge: null })
       }
+      if (typeof docContent?.followUp === 'string' && docContent.followUp.trim()) {
+        details.push({ label: '随访安排', value: truncateText(docContent.followUp), badge: null })
+      }
     } else if (op.id === 'encounter.prescription.issue') {
       const items = ((liveCase?.medicationConclusion as {
         draft?: { items?: Array<{ medicationNameZh?: string; display?: string; doseText?: string; frequencyCode?: string; quantity?: number }> }
@@ -2977,25 +2980,59 @@ export function createProductionHisToolsBundle(
               }
               if (input.signClinicalDocument && (!isDocSigned || preParkHasPendingDocRevision) && hasDocDraft) {
                 const draftFields = extractDraftFieldSource(clinicalDocState?.draft)
-                const requiredSignFields: ReadonlyArray<{ key: string; label: string }> = [
+                const latestSignedDoc = getLatestSignedClinicalDocument(clinicalDocState?.signed)
+                const draftAux = typeof draftFields?.auxiliaryExamination === 'string' ? draftFields.auxiliaryExamination.trim() : ''
+                const signedAux = typeof latestSignedDoc?.content?.auxiliaryExamination === 'string'
+                  ? latestSignedDoc.content.auxiliaryExamination.trim()
+                  : ''
+                const isPostReportRevision = isDocSigned && preParkHasPendingDocRevision && draftAux.length > 0 && draftAux !== signedAux
+                const requireFinalPlanFields = input.completeEncounter === true || isPostReportRevision
+                const requiredSignFields: Array<{ key: string; label: string }> = [
                   { key: 'chiefComplaint', label: '主诉(chiefComplaint)' },
                   { key: 'historyOfPresentIllness', label: '现病史(historyOfPresentIllness)' },
                   { key: 'physicalExamination', label: '体格检查(physicalExamination)' },
                   { key: 'assessment', label: '评估(assessment)' },
-                  { key: 'disposition', label: '处置(disposition)' },
-                  { key: 'followUp', label: '随访(followUp)' },
                 ]
+                if (requireFinalPlanFields) {
+                  requiredSignFields.push(
+                    { key: 'disposition', label: '处置(disposition)' },
+                    { key: 'followUp', label: '随访(followUp)' },
+                  )
+                }
                 const missingSignFields = requiredSignFields.filter(({ key }) => {
                   const val = draftFields?.[key]
                   return typeof val !== 'string' || val.trim().length < 2
                 })
-                if (missingSignFields.length > 0) {
+                const malformedDeferredFields = (['disposition', 'followUp'] as const)
+                  .filter((key) => {
+                    if (requiredSignFields.some(f => f.key === key)) return false
+                    const val = draftFields?.[key]
+                    return typeof val === 'string' && val.trim().length === 1
+                  })
+                  .map(key => ({ key, label: key === 'disposition' ? '处置(disposition)' : '随访(followUp)' }))
+                const invalidFields = [...missingSignFields, ...malformedDeferredFields]
+                if (invalidFields.length > 0) {
                   return {
                     isError: true,
                     output: [{
                       type: 'text',
-                      text: `CLINICAL_DOCUMENT_DRAFT_INCOMPLETE: 当前门诊病历草稿缺少正式签署必填项：${missingSignFields.map(f => f.label).join('、')}。请先调用 macro_clinical_document_patch_draft 补齐以上字段（严禁根据口头对话编造 physicalExamination，保持分诊客观体征基线），再重新调用 batch_confirm_clinical_orders。`,
+                      text: `CLINICAL_DOCUMENT_DRAFT_INCOMPLETE: 当前门诊病历草稿缺少正式签署必填项：${invalidFields.map(f => f.label).join('、')}。${requireFinalPlanFields ? '本次为结合检查结果或完诊前的修订签署，须同步结合最新结果与诊断更新评估(assessment)、处置(disposition)与随访(followUp)，' : ''}请先调用 macro_clinical_document_patch_draft 补齐以上字段（严禁根据口头对话编造 physicalExamination，保持分诊客观体征基线），再重新调用 batch_confirm_clinical_orders。`,
                     }],
+                  }
+                }
+                if (isPostReportRevision) {
+                  const draftAssessment = typeof draftFields?.assessment === 'string' ? draftFields.assessment.trim() : ''
+                  const signedAssessment = typeof latestSignedDoc?.content?.assessment === 'string'
+                    ? latestSignedDoc.content.assessment.trim()
+                    : ''
+                  if (signedAssessment.length > 0 && draftAssessment === signedAssessment) {
+                    return {
+                      isError: true,
+                      output: [{
+                        type: 'text',
+                        text: 'CLINICAL_DOCUMENT_REVISION_ASSESSMENT_STALE: 当前第二版病历草稿仅更新了辅助检查，但「评估(assessment)」仍与首版一致。请先调用 macro_clinical_document_patch_draft 结合最新检查结果同步更新评估(assessment)、处置(disposition)与随访(followUp)，再重新调用 batch_confirm_clinical_orders({ signClinicalDocument: true })。',
+                      }],
+                    }
                   }
                 }
               }

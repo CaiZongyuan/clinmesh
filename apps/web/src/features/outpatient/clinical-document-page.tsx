@@ -974,9 +974,9 @@ function ClinicalRecordEditor({
     { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, maxLength: 4_000, multiline: true, rows: 2, placeholderZh: '本次就诊检验、心电图或影像关键结果', placeholderEn: 'Key laboratory, ECG, or imaging findings' },
   ]
   const conclusionFields: EditorFieldSpec[] = [
-    { field: 'assessment', label: messages.assessment, maxLength: 4_000, multiline: true, rows: 2, placeholderZh: '结合病史、体征与检查的临床分析与鉴别要点', placeholderEn: 'Clinical reasoning and differential' },
-    { field: 'disposition', label: messages.disposition, maxLength: 4_000, multiline: true, rows: 3, placeholderZh: '检查安排、用药处置、健康指导与风险提示', placeholderEn: 'Orders, treatment plan, and patient instructions' },
-    { field: 'followUp', label: messages.followUp, maxLength: 4_000, multiline: true, rows: 2, placeholderZh: '复诊时间节点与急诊预警指征', placeholderEn: 'Follow-up plan and return precautions' },
+    { field: 'assessment', label: messages.assessment, maxLength: 4_000, multiline: true, rows: 2, placeholderZh: '结合病史、体征与检查的初步临床分析与鉴别要点', placeholderEn: 'Initial clinical reasoning and differential' },
+    { field: 'disposition', label: messages.disposition, maxLength: 4_000, multiline: true, rows: 3, placeholderZh: '首版可先留空，待检查回报或方案确定后于完诊前补齐（用药处置、住院/转诊与健康指导）', placeholderEn: 'Optional on v1; complete treatment and disposition before encounter completion' },
+    { field: 'followUp', label: messages.followUp, maxLength: 4_000, multiline: true, rows: 2, placeholderZh: '首版可先留空，完诊前补齐复诊时间节点与急诊预警指征', placeholderEn: 'Optional on v1; complete follow-up plan and return precautions before completion' },
   ]
 
   const renderField = (spec: EditorFieldSpec, collapseAction: ReactNode = null) => {
@@ -985,6 +985,7 @@ function ClinicalRecordEditor({
     const value = content[field] ?? ''
     const reproductiveHistory = field === 'menstrualHistory' || field === 'obstetricHistory'
     const optional = field === 'familyHistory' || field === 'allergyHistory' || field === 'auxiliaryExamination'
+      || field === 'disposition' || field === 'followUp'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = field === 'obstetricHistory' ? collapseAction : null
     const prov = fieldProvenance?.[field]
@@ -1313,8 +1314,8 @@ function ClinicalDocumentForm({
   ]
   const conclusionFields: RevisionFieldSpec[] = [
     { field: 'assessment', idSuffix: 'assessment', label: messages.assessment, maxLength: 4_000, minLength: 2, rows: 2, required: true },
-    { field: 'disposition', idSuffix: 'disposition', label: messages.disposition, maxLength: 4_000, minLength: 2, rows: 3, required: true },
-    { field: 'followUp', idSuffix: 'follow-up', label: messages.followUp, maxLength: 4_000, minLength: 2, rows: 2, required: true },
+    { field: 'disposition', idSuffix: 'disposition', label: messages.disposition, maxLength: 4_000, rows: 3, required: false },
+    { field: 'followUp', idSuffix: 'follow-up', label: messages.followUp, maxLength: 4_000, rows: 2, required: false },
   ]
 
   const renderRevisionField = (

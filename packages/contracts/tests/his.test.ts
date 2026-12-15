@@ -68,6 +68,11 @@ describe('HIS contracts', () => {
     const legacy = { assessment: '继续评估。', chiefComplaint: '头晕一周。', disposition: '门诊随访。',
       followUp: '加重时就诊。', historyOfPresentIllness: '站立时头晕。', physicalExamination: '神志清楚。' }
     expect(clinicalDocumentContentSchema.parse(legacy)).toEqual(legacy)
+    expect(clinicalDocumentContentSchema.parse({ ...legacy, disposition: '  ', followUp: '' }))
+      .toEqual({ ...legacy, disposition: '', followUp: '' })
+    expect(clinicalDocumentContentSchema.safeParse({ ...legacy, disposition: '急' }).success).toBe(false)
+    expect(clinicalDocumentContentSchema.safeParse({ ...legacy, followUp: '随' }).success).toBe(false)
+    expect(clinicalDocumentDraftContentSchema.safeParse({ ...legacy, disposition: '急', followUp: '随' }).success).toBe(true)
     expect(clinicalDocumentContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '', auxiliaryExamination: '  ' }))
       .toEqual({ ...legacy, familyHistory: '', allergyHistory: '', auxiliaryExamination: '' })
     expect(clinicalDocumentDraftContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '', auxiliaryExamination: '  ' }))
