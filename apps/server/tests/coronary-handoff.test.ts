@@ -259,9 +259,9 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
               model: input.model,
               content: JSON.stringify({
                 observations: [],
-                next: 'duration',
-                question: '请问您每次胸口发闷大概会持续几分钟？休息后会缓解吗？',
-                hints: ['两三分钟'],
+                next: 'severity',
+                question: '请问发作时最难受大概有几分（0 分没感觉，10 分最严重）？现在还有不舒服吗？',
+                hints: [],
               }),
             }
           }
