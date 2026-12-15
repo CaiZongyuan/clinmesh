@@ -24,6 +24,7 @@ export function coronaryMaterial(source?: { packageId: string; packageVersion: s
   return {
     institution: '青川市第二医院（合成）', date: '2026-08-20',
     title: '冠脉 CTA 文字报告', page: 2, finding: findings[draft],
+    stenosis: draft === 'chest-a' ? 'moderate' as const : draft === 'chest-b' ? 'none-significant' as const : undefined,
   }
 }
 

@@ -2225,17 +2225,26 @@ export class ClinicalPromptCardService {
           || fact.provenance.sourceSystemId !== 'clinmesh-his-fhir')) return []
         if (!fact.eligibleForScoringAndRedLine || fact.relation.supersededByFactId
           || fact.isExpiredAtAsOf || fact.requiresRecheckPrompt) return []
-        return [{ factId: fact.factId, recordId: fact.provenance.recordId, version: fact.provenance.recordVersion,
+        const normalized = fact.value.normalizedValue
+        const stenosis = external && normalized && typeof normalized === 'object' && 'code' in normalized
+          && normalized.system === 'https://clinmesh.local/external-report/coronary-stenosis' ? normalized.code : undefined
+        return [{ stenosis, factId: fact.factId, recordId: fact.provenance.recordId, version: fact.provenance.recordVersion,
           label: fact.itemCode.display, value: fact.value.rawText, external }]
       }).sort((a, b) => a.factId.localeCompare(b.factId))
-      const guidance = evidence.some(item => item.external)
+      const external = evidence.filter(item => item.external)
+      const guidance = external.length === 1 && external[0]?.stenosis === 'none-significant'
+        ? { clause: '1.3.4.3', title: '外院未见明显狭窄，重新评估胸闷原因',
+            explanation: '核对症状与检查时点。现有所见不支持直接确认阻塞性冠心病，请结合风险与其他可能病因进一步评估。',
+            limitation: '未见明显狭窄不能排除所有心源性胸痛。' }
+        : external.length > 0
         ? { clause: '1.3.4.3', title: '结合已核实的外院所见复核胸闷原因',
             explanation: '将外院所见与发作诱因、缓解方式和本次检查逐项对照，核对是否还需评估心肌缺血。',
             limitation: '核验来源不等于确诊。解剖所见不能单独决定治疗。' }
         : { clause: '1.3.3.1', title: '核实胸部不适的诱因与缓解方式',
             explanation: '结合活动、休息与发作的时间关系评估症状。先核实近期加重或静息发作。',
             limitation: '尚无已核实的外院报告所见。不能单凭血脂或静息心电图确定胸闷病因。' }
-      const snapshot = outpatientAdviceSchema.parse({ ...chestPainAssessment, guidance, evidence })
+      const snapshot = outpatientAdviceSchema.parse({ ...chestPainAssessment, guidance,
+        evidence: evidence.map(({ stenosis: _stenosis, ...fact }) => fact) })
       adviceHistory = this.#promptCards.recordAdvice(context, subject.id, effectiveAsOf, canonicalJsonHash(snapshot), snapshot)
     }
     return clinicalPromptBundleSchema.parse({

@@ -11,7 +11,7 @@ export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdvic
   if (!current) return null
   const item = revisions.find(entry => entry.revision === selected)
   function ask(entry: OutpatientAdviceRevision) {
-    if (!askAdvice(caseId, entry)) return setFailed(true)
+    if (!askAdvice(caseId, entry, entry.revision !== current?.revision)) return setFailed(true)
     setFailed(false)
     select(undefined)
   }

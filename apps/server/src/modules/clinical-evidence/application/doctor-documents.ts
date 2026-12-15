@@ -109,7 +109,9 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
         sourceSystemId: 'clinmesh-external-manual-entry', sourceReference: reference, sourceVersion: String(version),
         sourceItemKey: `${metric}/${previousId ?? 'first'}`, supersedesReportedFactId: previousId,
         presence: 'present', itemCode: { code: metric, display, system: finding ? 'https://clinmesh.local/external-report' : 'http://loinc.org' }, effectiveAt,
-        value: { normalizedValue: finding ? original!.finding : { value: input.value, unit: input.unit },
+        value: { normalizedValue: finding
+          ? original?.stenosis ? { code: original.stenosis, system: 'https://clinmesh.local/external-report/coronary-stenosis', display: original.finding ?? '' } : original!.finding
+          : { value: input.value, unit: input.unit },
           rawText: `${institution ?? '机构不详'} · ${date} · 第 ${input.page} 页 · ${display} ${text}` },
       })
       const factId = fact.reportedFactId

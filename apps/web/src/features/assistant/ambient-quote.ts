@@ -3,7 +3,7 @@ import type { ambientViewSchema } from '@clinmesh/contracts/voice'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 
 type Segment = ReturnType<typeof ambientViewSchema.parse>['segments'][number]
-type Receiver = (caseId: string, prompt: string, direct?: boolean) => boolean
+type Receiver = (caseId: string, prompt: string, direct?: true | OutpatientAdviceRevision) => boolean
 let receiver: Receiver | undefined
 let deferred: { expand: () => void; accept: Receiver; deliver: (next: Receiver) => void } | undefined
 
@@ -49,7 +49,7 @@ export function quoteAmbientSegment(caseId: string, segment: Segment) {
   return (receiver ?? deferred?.accept)?.(caseId, prompt) ?? false
 }
 
-export function askAdvice(caseId: string, entry: OutpatientAdviceRevision) {
+export function askAdvice(caseId: string, entry: OutpatientAdviceRevision, historical = false) {
   const active = useActiveEncounterStore.getState()
   if (active.caseId !== caseId || active.patientId !== entry.patientId || active.encounterId !== entry.encounterId) return false
   const prompt = [
@@ -57,7 +57,7 @@ export function askAdvice(caseId: string, entry: OutpatientAdviceRevision) {
     JSON.stringify({ time: entry.recordedAt, guidance: entry.guidance, complaint: entry.complaint,
       interview: entry.interview, evidence: entry.evidence }),
   ].join('\n')
-  if (!receiver?.(caseId, prompt, true)) return false
+  if (!receiver?.(caseId, prompt, historical ? entry : true)) return false
   deferred?.expand()
   return true
 }

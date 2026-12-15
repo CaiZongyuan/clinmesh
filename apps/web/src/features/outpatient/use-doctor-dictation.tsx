@@ -1,3 +1,4 @@
+import { Input } from '@clinmesh/ui/components/input'
 import { commandResponseSchema } from '@clinmesh/contracts/his'
 import { RECORDING_MAX_BYTES, ambientSessionSchema, ambientViewSchema, type AmbientAction, type AmbientSession } from '@clinmesh/contracts/voice'
 import { Popover, PopoverTrigger, PopoverContent } from '@clinmesh/ui/components/popover'
@@ -175,7 +176,7 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
       {config.fileTrial && !hold && view.data && (status === 'pending' || status === 'ended') && !busy ?
         <div className="mt-2 space-y-1 border-t pt-2 text-xs" key={caseId}>
           <p>仅沙盒试用 · 30 秒内单声道 16 kHz PCM16 WAV。仅限合成录音，禁止真实患者资料。百炼临时文件地址有效 48 小时，取消无法撤回已上传内容。</p>
-          <input ref={fileInput} type="file" accept=".wav" aria-label="选择合成录音" data-agent-secret="" className="w-full" />
+          <Input ref={fileInput} type="file" accept=".wav" aria-label="选择合成录音" data-agent-secret="" className="w-full" />
           <Button type="button" size="sm" variant="outline" data-agent-confirm="" onClick={event => {
             if (!event.isTrusted) return
             const input = fileInput.current
