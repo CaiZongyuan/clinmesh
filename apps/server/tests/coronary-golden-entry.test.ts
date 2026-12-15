@@ -200,8 +200,10 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     expectedVersions: { [`Encounter/${simulated.encounterId}`]: '2', [`Task/${task}`]: '1' }, input: {},
   })
   expect(consult.status).toBe(200)
+  const prompts = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/clinical-prompts?timing=encounter-open', doctor)
+  expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走胸口老发闷')
   expect(await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)).toMatchObject({
-    sessions: [{ roleplayMode: 'simulated-agent' }],
+    sessions: [{ roleplayMode: 'simulated-agent', rounds: 1, summary: expect.stringContaining('AI 预问诊不可用，仅展示合成人设开场原话') }],
   })
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')

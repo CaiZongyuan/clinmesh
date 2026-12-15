@@ -6,9 +6,9 @@ const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周
 function onsetQuote(answer: string) {
   return absolute.safeParse(answer).success ? answer : answer.match(period)?.[0]
 }
-const exertion = /上楼|活动|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
+const exertion = /上楼|活动|快步走|快走|走快了?|爬楼梯?|爬楼|上坡|跑步|运动|爬坡|走得快/g
 export const relief = /^(停下来?|休息|歇一会儿?)(?:一下|后)?([数几半一二两三四五六七八九十百\d]+分钟)?(?:就)?(?:好|缓解)了?$/
-const tightness = /(?:胸口?|心口|胸部|心前区)(?:发|有点)?(?:闷|紧)/
+const tightness = /(?:胸口?|心口|胸部|心前区)(?:老发|发|有点)?(?:闷|紧)/
 const symptomPhrase = /胸口?痛|头痛|头疼|膝痛|腿痛|腹痛|肚子疼|胃痛|腰痛|背痛|嗓子干痒|咳嗽|干咳|气短|心慌|发热|发烧|头晕|咽痛/
 const ambiguous = /不|未|没|否认|无|疑|吗|可能|[?？]|好像|也许/
 const relative = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|哥哥|姐姐|兄弟|朋友|别人|他人|她人|家族/
@@ -120,7 +120,7 @@ export function intakeFacts(turns: Turn[]) {
   const improvement = facts.get('relief')
   const exact = onset && absolute.safeParse(onset.quote).success ? '，起于' + onset.quote : ''
   const when = exact || (onset ? (onset.turn === 1 ? '近' : '') + onset.quote.replace(/个?星期/, '周') : '')
-  const activity = trigger?.quote.match(exertion)?.map(value => value.replace(/走快了?|走得快/, '快走')).join('或')
+  const activity = trigger?.quote.match(exertion)?.map(value => value.replace(/快步走|走快了?|走得快/, '快走')).join('或')
   const exertional = symptom && tightness.test(symptom.quote) && trigger && activity ? {
     chief: '劳力性胸闷' + when,
     clinical: activity + '时胸口发' + symptom.quote.slice(-1),
