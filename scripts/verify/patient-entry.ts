@@ -22,6 +22,15 @@ export function patientModule(id: string) {
   )
 }
 
+export function patientLazyOpenUiModule(id: string) {
+  if (id.includes('..')) return false
+  if (id.startsWith('packages/openui/src/clinical/') || id.startsWith('chart.js/')) return false
+  return (
+    patientModule(id)
+    || /^(?:@openuidev\/observability|zod\/v4\/classic)\//.test(id)
+  )
+}
+
 export function patientBudget(files: string[], gzipBytes: (file: string) => number) {
   let total = 0
   for (const file of new Set(files)) total += gzipBytes(file)
@@ -32,11 +41,16 @@ export function patientBudget(files: string[], gzipBytes: (file: string) => numb
 export function verifyPatientEntry(root: string, requests: string[]) {
   const read = (file: string): unknown => JSON.parse(readFileSync(resolve(root, '.vite', file), 'utf8'))
   const inventory = z.record(z.string(), z.array(z.string()).nonempty()).parse(read('modules.json'))
-  const manifest = z.record(z.string(), z.object({ file: z.string(), imports: z.array(z.string()).optional() })).parse(read('manifest.json'))
+  const manifest = z.record(
+    z.string(),
+    z.object({
+      file: z.string(),
+      imports: z.array(z.string()).optional(),
+      isDynamicEntry: z.boolean().optional(),
+      src: z.string().optional(),
+    }),
+  ).parse(read('manifest.json'))
   const scripts = globSync('**/*.{js,mjs,cjs}', { cwd: root }).map(file => file.replaceAll('\\', '/'))
-  for (const file of scripts) {
-    if (!inventory[file]?.every(patientModule)) throw new Error('患者包模块越界或归属缺失 ' + file)
-  }
   const files = new Set<string>()
   function visit(key: string) {
     const chunk = manifest[key]
@@ -46,6 +60,20 @@ export function verifyPatientEntry(root: string, requests: string[]) {
     chunk.imports?.forEach(visit)
   }
   visit('index.html')
+  const lazyOpenUiFiles = new Set(
+    Object.values(manifest)
+      .filter(
+        chunk =>
+          chunk.isDynamicEntry === true
+          && chunk.src?.endsWith('packages/openui/src/patient/patient-renderer.tsx')
+          && !files.has(chunk.file),
+      )
+      .map(chunk => chunk.file),
+  )
+  for (const file of scripts) {
+    const allowed = lazyOpenUiFiles.has(file) ? patientLazyOpenUiModule : patientModule
+    if (!inventory[file]?.every(allowed)) throw new Error('患者包模块越界或归属缺失 ' + file)
+  }
   if (!requests.includes('/p/' + manifest['index.html']!.file)) throw new Error('患者入口未加载')
   for (const path of requests) {
     if (!path.startsWith('/p/')) throw new Error('患者脚本超出范围')

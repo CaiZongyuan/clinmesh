@@ -197,7 +197,8 @@ export class ScenarioDataService {
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
     const pack = input.journey ? coronaryPack(context, input.selection) : compiledDsapExtraGoldenCasePack
-    return new AuthoredCasePackService(
+    let previsitEntryPath: string | undefined
+    const receipt = new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
@@ -210,13 +211,14 @@ export class ScenarioDataService {
             if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
               throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')
             }
-            this.handoff.select(context, current, input.selection)
+            previsitEntryPath = this.handoff.select(context, current, input.selection)?.previsitEntryPath
           }
         },
         prepareOperation: 'synthetic-case.golden-pack.prepare',
         prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
       },
     ).prepare(context, input, idempotencyKey)
+    return previsitEntryPath ? { ...receipt, previsitEntryPath } : receipt
   }
 
   materializeCasePack(input: {

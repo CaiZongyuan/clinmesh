@@ -4,7 +4,7 @@ import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
 import type { SyntheticCaseInstance } from '@clinmesh/contracts/scenario'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
-import type { IdentityPort } from '../../identity/ports.ts'
+import type { IdentityPort, PatientChannelPort } from '../../identity/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
 
@@ -17,19 +17,21 @@ export class CoronaryHandoff {
     readonly outpatient: OutpatientPort,
     readonly billing: BillingPort | undefined, readonly diagnostics: DiagnosticsPort | undefined,
     readonly active: (scope: Handoff) => boolean,
+    readonly patientChannel?: PatientChannelPort | undefined,
   ) { this.repository = new HandoffRepository(db) }
 
-  select(actor: ActorContext, current: SyntheticCaseInstance, selection: CoronarySelection) {
+  select(actor: ActorContext, current: SyntheticCaseInstance, selection: CoronarySelection): { previsitEntryPath?: string } | undefined {
     const { workspaceId, epoch, scenarioRunId } = actor
     const { caseId, activeBriefRevision } = current
-    if (!this.repository.insert(actor, caseId, selection)) return
+    if (!this.repository.insert(actor, caseId, selection)) return undefined
     // Archive superseded materialized same-Epoch runs started by the same actor so restarting never stacks duplicate patients in active queues.
     for (const previous of this.repository.listSupersededCandidateCases(actor, caseId)) {
       if (previous.outpatientCaseId && this.canEnd(actor, previous.outpatientCaseId)) {
         this.repository.setStage(actor, previous.caseId, 'ended')
       }
     }
-    if (selection.handoff !== 'automatic' || !activeBriefRevision) return
+    if (selection.handoff !== 'automatic' || !activeBriefRevision) return undefined
+    const previsitMode = selection.previsitMode ?? selection.participation
     const scope = { workspaceId, epoch, scenarioRunId }
     const context = this.identity.resolveSystemActor({
       ...scope, actorId: 'system:simulation-registrar', operation: 'synthetic-case.start-outpatient-visit',
@@ -41,7 +43,7 @@ export class CoronaryHandoff {
     const locationId = choices.locations.find(item => item.id === 'location-outpatient-cardiology-302')?.id
       ?? choices.locations[0]!.id
     const visit = this.visits.start({
-      context, caseId, idempotencyKey: 'register-' + caseId,
+      context, caseId, idempotencyKey: 'register-' + caseId, previsitMode,
       request: {
         activeBriefRevision, expectedCaseRevision: current.revision,
         departmentId, locationId,
@@ -62,6 +64,17 @@ export class CoronaryHandoff {
       },
     })
     this.repository.setStage(actor, caseId, 'doctor')
+    if (previsitMode === 'human' && this.patientChannel && (actor.actorKind ?? 'human') === 'human') {
+      const issued = this.patientChannel.issue(
+        actor,
+        { scopeKind: 'previsit', scopeId: visit.registrationId },
+        'coronary-previsit-entry-' + caseId,
+      )
+      if (issued.entryPath) {
+        return { previsitEntryPath: issued.entryPath }
+      }
+    }
+    return undefined
   }
 
   canEnd(actor: ActorContext, caseId: string) {

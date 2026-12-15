@@ -7,6 +7,8 @@ export {
 export {
   PATIENT_BODY_REGIONS,
   PrevisitIntakeActionContext,
+  UNCLEAR_BODY_REGION_ID,
+  UNCLEAR_BODY_REGION_LABEL,
   usePrevisitIntakeAction,
   type PatientBodyRegionMeta,
   type PrevisitIntakeAction,

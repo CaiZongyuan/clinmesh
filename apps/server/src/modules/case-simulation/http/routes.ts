@@ -246,7 +246,8 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
       const idempotencyKey = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       const result = caseSimulation.prepareGoldenCasePack(actor, body.input, idempotencyKey)
       const caseId = result.data.cases[0]?.case?.caseId
-      if (caseId && body.input.selection?.participation === 'ai') await caseSimulation.waitForPrevisit?.(caseId)
+      const effectivePrevisitMode = body.input.selection?.previsitMode ?? body.input.selection?.participation
+      if (caseId && effectivePrevisitMode === 'ai') await caseSimulation.waitForPrevisit?.(caseId)
       return context.json(result)
     } catch (error) {
       return caseSimulationErrorResponse(context, error)

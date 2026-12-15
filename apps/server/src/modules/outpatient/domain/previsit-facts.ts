@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { conversation, type Turn } from './previsit.ts'
+import { conversation, isPatientQuestionClause, type Turn } from './previsit.ts'
 
 const absolute = z.union([z.iso.date(), z.iso.datetime({ local: true, precision: -1 })])
 const period = /[数几半一二两三四五六七八九十百\d]+个?(?:天|周|星期|月|年)/
@@ -15,8 +15,17 @@ const relative = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|哥哥|姐�
 const competing = /头痛|头疼|膝|腿|肚|胃|腰|背痛|咳嗽|气短|心慌/
 const duration = /[数几半一二两三四五六七八九十百\d]+(?:分钟|小时|秒钟)(?!前)/
 const severity = /(?<!\d)(?:10|[0-9一二三四五六七八九十])\s*分(?!钟)/
-type Item = 'duration' | 'severity' | 'complaint' | 'onset' | 'trigger' | 'relief' | 'report'
+const sitePhrase = /(?:胸骨后|胸口正中|左胸|心前区|右胸|左肩|左臂内侧|右肩|上腹|剑突下|中上腹|右上腹|左上腹|右侧腹|脐周|中腹|左侧腹|右下腹|下腹|耻骨上|左下腹|肩胛间|上背|左肩背|右肩背|腰背部|腰骶部|后颈|颈部|下颌|头部|下肢|腹股沟)(?:[^，。；,;！？?]{0,20})?/
+type Item = 'duration' | 'severity' | 'complaint' | 'site' | 'onset' | 'trigger' | 'relief' | 'report'
 type Fact = { item: Item; quote: string; answerId: string; version: number; turn: number }
+
+export function detectVisitIntents(text: string): string[] {
+  const intents: string[] = []
+  if (/复查|复诊|随访/.test(text)) intents.push('复查')
+  if (/续方|开药|拿药|配药|补药/.test(text)) intents.push('续方')
+  if (/带(?:了|着)?.*报告|看报告|外院.*(?:报告|检查|片子|结果)|体检(?:报告|咨询|说)/.test(text)) intents.push('带报告咨询')
+  return intents
+}
 
 export function intakeFacts(turns: Turn[]) {
   const facts = new Map<Item, Fact>()
@@ -43,6 +52,7 @@ export function intakeFacts(turns: Turn[]) {
           severity: answer.match(severity)?.[0],
           onset: onsetQuote(answer),
           complaint: answer.match(tightness)?.[0] ?? answer.match(symptomPhrase)?.[0],
+          site: answer.match(sitePhrase)?.[0] ?? (/说不清/.test(answer) ? undefined : answer),
           trigger: answer.match(exertion) ? answer : undefined,
           relief: relief.test(answer) ? answer : undefined,
           report: answer,
@@ -53,12 +63,17 @@ export function intakeFacts(turns: Turn[]) {
       if (!facts.has(turn.target)) conflicts.add(turn.target)
       continue
     }
-    const clauses = answer.split(/[，。；,;]+/).map(part => part.trim()).filter(Boolean)
+    const clauses = answer.split(/(?<=[?？])|[，。；,;！!]+/).map(part => part.trim()).filter(Boolean)
     function add(field: Item, quote: string) {
       if (facts.has(field) && facts.get(field)?.quote !== quote && item !== 'correction') conflicts.add(field)
       facts.set(field, { item: field, quote, answerId: turn.answerId, version: turn.card.version, turn: index + 1 })
     }
+    if (item === 'site' && !isPatientQuestionClause(answer) && !/^(?:说不清|不清楚|不确定|记不清|没查过)/.test(answer)) {
+      add('site', answer)
+      continue
+    }
     for (const [position, part] of clauses.entries()) {
+      if (isPatientQuestionClause(part)) continue
       if (relative.test(part)) {
         if (item === 'correction' && /其实|说错|弄错|不是我|更正/.test(part) && tightness.test(part)) conflicts.add('complaint')
         continue

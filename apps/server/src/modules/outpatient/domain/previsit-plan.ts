@@ -1,6 +1,6 @@
-import { intakeFacts, relief } from './previsit-facts.ts'
+import { detectVisitIntents, intakeFacts, relief } from './previsit-facts.ts'
 import { intakeControls, type Card } from '@clinmesh/contracts/patient-channel'
-import { cards, chestStatus, conversation, type Turn } from './previsit.ts'
+import { cards, chestStatus, conversation, isPatientQuestionClause, type Turn } from './previsit.ts'
 
 const chest = /胸|心口|心前区/
 const checkup = /^(?:上个月|上周|去年|最近|昨天|今天)?体检(?:说|提示|发现)/
@@ -8,7 +8,7 @@ const onset = /今天|昨天|前天|今早|昨晚|上周|上个月|[数几半一
 const duration = /(?:每次|持续|大概|约)?.{0,4}(?:分钟|秒钟|小时|一会儿|一直持续)(?!前)/
 const now = /(?:现在|目前|此刻|这会儿).{0,8}(?:痛|疼|好|闷|紧|缓解|不舒服|不适|没事|没有|正常)/
 const labels: Record<string, string> = {
-  trigger: '诱因', relief: '缓解因素', report: '自述检查', complaint: '主诉', now: '目前症状', onset: '起病时间', duration: '持续时间',
+  trigger: '诱因', relief: '缓解因素', report: '自述检查', complaint: '主诉', site: '不适部位', intent: '就诊目的', now: '目前症状', onset: '起病时间', duration: '持续时间',
   severity: '程度', medication: '近期用药', allergy: '过敏史', associated: '伴随症状', correction: '患者更正', review: '补充说明',
 }
 
@@ -45,6 +45,7 @@ export function remainingQuestions(respondent: 'self' | 'family', packs: string[
   }
   add(prompt('medication', who + '最近在吃什么药？', 'text', ['没有长期吃药', '记不清药名']), /吃.{0,6}药|用药|服用|药名|长期服/)
   add(prompt('allergy', who + '对什么药物过敏吗？', 'text', ['没有药物过敏']), /过敏/)
+  add(prompt('site', who + '最不舒服的位置大概在哪里？', 'text', ['胸骨后 / 胸口正中', '上腹 / 剑突下', '说不清 / 其他位置']), /胸骨后|胸口|心口|心前区|左胸|右胸|上腹|下腹|脐周|额头|头部|头[痛疼]|胃|肚|膝|腿|腰|背|嗓子|咽喉/)
   return result
 }
 
@@ -74,16 +75,22 @@ export function medicalSummary(sourceTurns: Turn[], respondent: 'self' | 'family
   const editsForReview = edits.map(value => editLabel + '（优先核对）' + value)
   const replacement = edits.findLast(value => /(?:不是|并不|没有|不再).*(?:痛|疼|闷|发紧|不适)|主诉改为|主要是/.test(value) && !value.includes('过敏'))
   const original = answers.find(entry => entry.item === 'complaint')?.answer ?? ''
-  const parts = (replacement ?? original).split(/[，。；,;]+/).map(value => value.trim()).filter(Boolean)
-  const first = parts.find(part => part.startsWith('主要是'))
+  const allSpoken = answers.map(entry => entry.answer).join('。')
+  const rawParts = (replacement ?? original).split(/(?<=[?？])|[，。；,;！!]+/).map(value => value.trim()).filter(Boolean)
+  const parts = rawParts.filter(part => !isPatientQuestionClause(part))
+  const visitIntents = detectVisitIntents(allSpoken)
+  const firstRaw = parts.find(part => part.startsWith('主要是'))
     ?? parts.find(part => topic(part) === 'other') ?? parts[0] ?? ''
-  const fallbackChief = uncertain.has('complaint') ? '主诉待核对' : presentation?.chief ?? first.replace(/^主要是/, '')
-  const clinical = presentation?.clinical ?? first
-  const plain = presentation?.plain ?? first
+  const first = firstRaw.replace(/^(?:医生|大夫|您好|你好)[，,\s]*/, '')
+  const intentChief = !first && visitIntents.length > 0 ? visitIntents.join('、') : ''
+  const fallbackChief = uncertain.has('complaint') ? '主诉待核对' : presentation?.chief ?? (first.replace(/^主要是/, '') || intentChief)
+  const clinical = presentation?.clinical ?? (first || intentChief)
+  const plain = presentation?.plain ?? (first || intentChief)
   const observations = turns.flatMap(turn => turn.observations ?? [])
   const recorded = new Map(observations.map(value => [value.item, value]))
   const primary = recorded.get('complaint')
-  const chief = !replacement && fallbackChief === first && primary?.presence === 'present'
+  const chief = !replacement && fallbackChief === first && first.length > 0 && primary?.presence === 'present'
+    && !isPatientQuestionClause(primary.quote)
     && !/(?:无|未|不|没有|否认).{0,5}/.test(first) ? primary.quote : fallbackChief
   const unknown = [...recorded.values()].filter(value => value.presence === 'unknown').map(value => labels[value.item] + '不详')
   const course = [clinical]
@@ -146,8 +153,9 @@ export function medicalSummary(sourceTurns: Turn[], respondent: 'self' | 'family
     if (confirmed.length) plainHistory.push(labels[item] + ' ' + confirmed.join('、'))
   }
   unknown.push(...conflicts)
-  const summary = [clinical && source + course.join('，'), details.join('，'), ...reports.map(report =>
-    source + report.replace('体检说', '体检提示') + '，待核实'), ...other, ...observationsForReview, ...supplements, ...conflicts].filter(Boolean).join('。') + '。'
+  const summaryParts = [clinical && source + course.join('，'), details.join('，'), ...reports.map(report =>
+    source + report.replace('体检说', '体检提示') + '，待核实'), ...other, ...observationsForReview, ...supplements, ...conflicts].filter(Boolean)
+  const summary = (summaryParts.length > 0 ? summaryParts.join('。') : `${source}提出就诊咨询，待接诊医生核实`) + '。'
   const text = [...editsForReview, chief && '主诉 ' + chief, answers.length && '现病史 ' + summary].filter(Boolean).join('\n')
   const digest = [
     plain && [plain, ...course.slice(presentation?.improvement ? 2 : 1)].join('，'),

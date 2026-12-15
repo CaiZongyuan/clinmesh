@@ -149,7 +149,7 @@ export const extractionSchema = z.strictObject({ code: z.string().min(1), label:
   presence: z.enum(['present', 'absent', 'unknown', 'not-asked']), quote: z.string() })
 export type Extraction = z.infer<typeof extractionSchema>
 export const observationSchema = z.strictObject({
-  item: z.enum(['complaint', 'now', 'onset', 'duration', 'severity', 'associated', 'medication', 'allergy', 'trigger', 'relief', 'report']),
+  item: z.enum(['complaint', 'site', 'intent', 'now', 'onset', 'duration', 'severity', 'associated', 'medication', 'allergy', 'trigger', 'relief', 'report']),
   presence: z.enum(['present', 'absent', 'unknown']), quote: z.string().trim().min(1).max(120),
 })
 export type Observation = z.infer<typeof observationSchema>
@@ -174,6 +174,28 @@ function choices(id: string, options: Card['options'], values: string[]): Extrac
 
 const exclusive = (id: string) => ['none', 'unsure', 'unchecked'].includes(id)
 
+const QUESTION_ONLY_CLAUSE_RE =
+  /(?:[?？]$|(?:是不是|会不会|要不要|能不能|需不需要|用不用|可以吗|行吗|正常吗|严重吗|有危险吗|怎么回事|怎么办|啥原因|什么原因|什么病|要紧吗|吃什么药|需要空腹吗|吗$|呢$))/
+const UNCERTAINTY_STATEMENT_RE = /^(?:我|患者|本人)?(?:实在|真|也|还是)?(?:不确定|不清楚|不知道|记不清|说不清|分不清|不太确定|不太清楚)/
+const VOCATIVE_ONLY_RE = /^(?:医生|大夫|您好|你好|请问|我想问|想问一下|帮我看看)$/
+
+export function isPatientQuestionClause(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^[，。；,;！!\s]+|[，。；,;！!\s]+$/g, '')
+  if (!cleaned) return false
+  if (VOCATIVE_ONLY_RE.test(cleaned)) return true
+  if (!/[?？]$/.test(cleaned) && UNCERTAINTY_STATEMENT_RE.test(cleaned)) return false
+  return QUESTION_ONLY_CLAUSE_RE.test(cleaned)
+}
+
+export function isPatientQuestionOnly(text: string): boolean {
+  const parts = text
+    .split(/(?<=[?？])|[，。；,;！!]+/)
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (parts.length === 0) return false
+  return parts.every(part => isPatientQuestionClause(part))
+}
+
 export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answer' }>): Extraction[] {
   const { value } = answer
   if (answer.cardId !== card.id || answer.version !== card.version) throw new InvalidAnswer()
@@ -190,7 +212,9 @@ export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answ
     if (!Array.isArray(value)) throw new InvalidAnswer()
     return choices(card.id, card.options, value)
   }
-  const uncertain = unknown.find(item => item.id === value || item.label === value) || (typeof value === 'string' && /^(?:不清楚|不知道|不详|说不清|记不清.*|不记得)$/.test(value))
+  const uncertain = unknown.find(item => item.id === value || item.label === value)
+    || (typeof value === 'string' && /^(?:不清楚|不知道|不详|说不清.*|记不清.*|不记得)$/.test(value))
+    || (card.id === 'complaint' && typeof value === 'string' && isPatientQuestionOnly(value))
   const selected = card.options.find(item => item.id === value)
   if (!uncertain && ((card.kind === 'number' && typeof value !== 'number') || (card.kind === 'single' && !selected)
     || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !(card.allowText && typeof value === 'string') && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()

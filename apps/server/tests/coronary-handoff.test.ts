@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { billingCaseSchema, doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
+import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
+import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
@@ -147,4 +150,242 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('重复选例只�
   const freshDetail = await get('/api/his/v1/doctor/cases/' + freshQueue.items[0]!.caseId, doctor)
   expect(freshDetail.department?.code ?? freshDetail.registration?.departmentCode).toBe('CARD')
   expect(freshDetail.department?.name ?? freshDetail.registration?.departmentName).toBe('心血管内科')
+}, 60_000)
+
+it('previsitMode=human 同次流程由人类医生/管理员签发顶层 /p/previsit#<token> 且不触发 AI 预问诊，可换取心血管内科挂号卡与受限角色卡', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-human-previsit-'))
+  let modelCalled = 0
+  const runtime = await createTestClinMeshRuntime({
+    consultationModel: 'controlled-intake',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        modelCalled += 1
+        return { model: input.model, content: '{}' }
+      },
+    },
+    authBaseUrl: 'http://localhost',
+    authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+    databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const admin = await signIn(runtime)
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const get = async (path: string, cookie = doctor) => (await runtime.app.request(path, { headers: { cookie } })).json()
+  const post = (path: string, cookie: string, body: unknown) => runtime.app.request(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
+  })
+
+  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  const selection = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'human' as const,
+    participation: 'ai' as const,
+    handoff: 'automatic' as const,
+  }
+  const res = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection },
+  })
+  expect(res.status, await res.clone().text()).toBe(200)
+  const prepared = authoredCasePackPrepareResponseSchema.parse(await res.json())
+  expect(prepared.previsitEntryPath).toMatch(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/)
+  expect(modelCalled).toBe(0)
+
+  // Exchange the top-level /p/previsit#<token> returned directly in the same flow
+  const token = prepared.previsitEntryPath!.split('#')[1]!
+  const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+    body: JSON.stringify({ entryToken: token }),
+  })
+  expect(exchange.status).toBe(200)
+  const pageId = exchange.headers.get('x-patient-page')!
+  const patientCookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const viewRes = await runtime.app.request('/api/patient-channel/previsit', {
+    headers: { cookie: patientCookie, 'x-patient-page': pageId },
+  })
+  expect(viewRes.status).toBe(200)
+  const view = intakeViewSchema.parse(await viewRes.json())
+  expect(view.status).toBe('identity')
+  if (view.status !== 'identity') throw new Error('expected identity')
+  expect(view.registration).toMatchObject({
+    department: '心血管内科',
+    slotLabel: '冠心病专病门诊',
+    room: '门诊楼 3 层 02 诊室',
+  })
+  expect(view.queue).toMatchObject({ aheadCount: 0, statusLabel: '候诊中' })
+  expect(view.roleCard?.openingStatement).toBeTruthy()
+  expect(view.sandbox).toBe(true)
+  expect(JSON.stringify(view)).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|混合斑块/i)
+}, 60_000)
+
+it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多轮对话 2-4 轮自动收束，且支持医生抢先接诊优雅中止', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-ai-multi-'))
+  let assistantCalls = 0
+  let patientCalls = 0
+  let releaseSlowTurn: (() => void) | undefined
+  let slowTurnStarted: (() => void) | undefined
+  const slowTurnReady = new Promise<void>(resolve => { slowTurnStarted = resolve })
+  let blockNextTurn = false
+
+  const runtime = await createTestClinMeshRuntime({
+    consultationModel: 'controlled-intake',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        if (blockNextTurn) {
+          slowTurnStarted?.()
+          await new Promise<void>((resolve, reject) => {
+            releaseSlowTurn = resolve
+            input.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+          })
+        }
+        if (input.schemaName === 'previsit_intake') {
+          assistantCalls += 1
+          if (assistantCalls === 1) {
+            return {
+              model: input.model,
+              content: JSON.stringify({
+                observations: [],
+                next: 'duration',
+                question: '请问您每次胸口发闷大概会持续几分钟？休息后会缓解吗？',
+                hints: ['两三分钟'],
+              }),
+            }
+          }
+          if (assistantCalls === 2) {
+            return {
+              model: input.model,
+              content: JSON.stringify({
+                observations: [],
+                next: 'medication',
+                question: '明白了。请问您最近在吃什么长期用药，或者有药物过敏吗？',
+                hints: ['记不清药名'],
+              }),
+            }
+          }
+          return {
+            model: input.model,
+            content: JSON.stringify({
+              observations: [],
+              next: 'review',
+              question: '好的，已经为您整理清楚，还有什么想补充的吗？',
+              hints: [],
+            }),
+          }
+        }
+        if (input.schemaName === 'previsit_patient') {
+          patientCalls += 1
+          if (patientCalls === 1) {
+            return {
+              model: input.model,
+              content: JSON.stringify({
+                reply: '每次快走或者爬楼梯时胸骨后发紧，大概持续五分钟，停下来歇一会儿就能缓解，现在没有不舒服。',
+              }),
+            }
+          }
+          return {
+            model: input.model,
+            content: JSON.stringify({
+              reply: '平时规律在吃阿托伐他汀，没有药物过敏，手头还带了一份外院检查资料。',
+              done: true,
+            }),
+          }
+        }
+        throw new Error('unexpected schema: ' + input.schemaName)
+      },
+    },
+    authBaseUrl: 'http://localhost',
+    authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+    databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    releaseSlowTurn?.()
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const admin = await signIn(runtime)
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const get = async (path: string, cookie = doctor) => (await runtime.app.request(path, { headers: { cookie } })).json()
+  const post = (path: string, cookie: string, body: unknown) => runtime.app.request(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
+  })
+  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+
+  // Part 1: Full 3-round Virtual Patient <-> Previsit Assistant convergence (2-4 rounds)
+  const aiSelection = {
+    draftId: 'chest-a' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'ai' as const,
+    participation: 'human' as const,
+    handoff: 'automatic' as const,
+  }
+  const prep1 = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: aiSelection },
+  })
+  expect(prep1.status, await prep1.clone().text()).toBe(200)
+  const prepared1 = authoredCasePackPrepareResponseSchema.parse(await prep1.json())
+  expect(prepared1.previsitEntryPath).toBeUndefined()
+
+  const waiting1 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
+  const visit1 = waiting1.items[0]!
+  const start1 = await post(`/api/his/v1/encounters/${visit1.encounterId}/actions/start-first-visit`, doctor, {
+    expectedVersions: { [`Encounter/${visit1.encounterId}`]: visit1.encounterVersion, [`Task/${visit1.taskId}`]: visit1.taskVersion },
+    input: {},
+  })
+  expect(start1.status).toBe(200)
+  const summary1 = previsitSummarySchema.parse(await get(`/api/his/v1/doctor/cases/${visit1.caseId}/previsit`, doctor))
+  expect(summary1.sessions).toHaveLength(1)
+  expect(summary1.sessions[0]!.rounds).toBeGreaterThanOrEqual(2)
+  expect(summary1.sessions[0]!.rounds).toBeLessThanOrEqual(4)
+  expect(summary1.sessions[0]!.rounds).toBe(3)
+  expect(summary1.sessions[0]!.summary).not.toContain('不可用')
+  expect(summary1.sessions[0]!.sources.map(s => s.quote).join(' ')).toContain('阿托伐他汀')
+
+  // Part 2: Doctor preempts while an AI previsit turn is in-flight -> gracefully aborts without error or fabricated reply
+  blockNextTurn = true
+  const aiSelection2 = {
+    draftId: 'chest-b' as const,
+    version: '2026-12-15.r1' as const,
+    runId: randomUUID(),
+    previsitMode: 'ai' as const,
+    participation: 'ai' as const,
+    handoff: 'automatic' as const,
+  }
+  const prepPromise = post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: aiSelection2 },
+  })
+  await slowTurnReady
+  const waiting2 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
+  const visit2 = waiting2.items.find(item => item.caseId !== visit1.caseId)!
+  const preemptStart = await post(`/api/his/v1/encounters/${visit2.encounterId}/actions/start-first-visit`, doctor, {
+    expectedVersions: { [`Encounter/${visit2.encounterId}`]: visit2.encounterVersion, [`Task/${visit2.taskId}`]: visit2.taskVersion },
+    input: {},
+  })
+  expect(preemptStart.status).toBe(200)
+  const prep2 = await prepPromise
+  expect(prep2.status).toBe(200)
+  const summary2 = previsitSummarySchema.parse(await get(`/api/his/v1/doctor/cases/${visit2.caseId}/previsit`, doctor))
+  expect(summary2.sessions).toHaveLength(1)
+  expect(summary2.sessions[0]!.rounds).toBe(1)
 }, 60_000)

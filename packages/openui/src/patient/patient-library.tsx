@@ -304,6 +304,7 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
       const [selectedIds, setSelectedIds] = useState<string[]>([])
+      const isExclusiveOption = (optionId: string) => ['none', 'unsure', 'unchecked'].includes(optionId)
       const toggle = (id: string) => {
         if (!props.multiple) {
           const picked = props.options.find(item => item.id === id)
@@ -312,7 +313,11 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
           onAction?.({ kind: 'choice', optionIds: [picked.id], labels: [picked.label] })
           return
         }
-        setSelectedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]))
+        setSelectedIds(prev => {
+          if (prev.includes(id)) return prev.filter(item => item !== id)
+          if (isExclusiveOption(id)) return [id]
+          return [...prev.filter(item => !isExclusiveOption(item)), id]
+        })
       }
       const submitMulti = () => {
         const picked = props.options.filter(item => selectedIds.includes(item.id))
@@ -409,34 +414,68 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
       const unit = props.unit ?? '分'
-      const [val, setVal] = useState<number>(() => Math.round((props.min + props.max) / 2))
+      const [selectedValue, setSelectedValue] = useState<number | null>(null)
+      const sliderDisplayValue = selectedValue ?? props.min
+      const showQuickTicks = Number.isInteger(props.min) && Number.isInteger(props.max) && props.max - props.min <= 10 && props.max > props.min
       return (
         <div className="space-y-2.5 rounded-xl border border-border bg-card p-3.5" data-cm-openui-node="ScaleSlider">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-foreground">{props.prompt}</span>
-            <Badge variant="secondary">{val}{unit}</Badge>
+            <Badge variant={selectedValue === null ? 'outline' : 'secondary'}>
+              {selectedValue === null ? '未选择' : `${selectedValue}${unit}`}
+            </Badge>
           </div>
           <input
             aria-label={props.prompt}
             className="w-full accent-primary"
             max={props.max}
             min={props.min}
-            onChange={event => setVal(Number(event.currentTarget.value))}
+            onChange={event => setSelectedValue(Number(event.currentTarget.value))}
             type="range"
-            value={val}
+            value={sliderDisplayValue}
           />
+          {showQuickTicks ? (
+            <div className="flex flex-wrap gap-1" role="group" aria-label={`${props.prompt}快捷分值`}>
+              {Array.from({ length: props.max - props.min + 1 }, (_, index) => props.min + index).map(score => {
+                const active = selectedValue === score
+                return (
+                  <button
+                    aria-pressed={active}
+                    className={`min-h-8 min-w-8 rounded-md border px-2 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-foreground hover:bg-muted'
+                    }`}
+                    key={score}
+                    onClick={() => setSelectedValue(score)}
+                    type="button"
+                  >
+                    {score}
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{props.lowLabel ?? `${props.min}${unit}`}</span>
             <span>{props.highLabel ?? `${props.max}${unit}`}</span>
           </div>
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {selectedValue === null ? '请拖动滑块或点选分值后再确认' : `已选择 ${selectedValue}${unit}`}
+            </span>
             <Button
-              disabled={!onAction}
-              onClick={() => onAction?.({ kind: 'scale', value: val, unit })}
+              disabled={selectedValue === null || !onAction}
+              onClick={() => {
+                if (selectedValue === null) return
+                onAction?.({ kind: 'scale', value: selectedValue, unit })
+              }}
               size="sm"
               type="button"
             >
-              {props.submitLabel ?? `确认 ${val}${unit}`}
+              {selectedValue === null
+                ? (props.submitLabel ?? '确认分值')
+                : (props.submitLabel ?? `确认 ${selectedValue}${unit}`)}
             </Button>
           </div>
         </div>

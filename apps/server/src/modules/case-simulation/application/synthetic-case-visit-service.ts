@@ -84,6 +84,7 @@ export class SyntheticCaseVisitService {
     caseId: string
     context: ActorContext
     idempotencyKey: string
+    previsitMode?: 'human' | 'ai' | undefined
     request: z.infer<typeof startSyntheticCaseRequestSchema>
   }) {
     return this.#commands.execute({
@@ -133,7 +134,10 @@ export class SyntheticCaseVisitService {
         visitDate: input.request.visitDate,
         visitTypeId: input.request.visitTypeId,
       }))
-      if (profile.source.authoring?.packageId === simulatedPatientPackage) {
+      const shouldSimulatePrevisit = input.previsitMode !== undefined
+        ? input.previsitMode === 'ai'
+        : profile.source.authoring?.packageId === simulatedPatientPackage
+      if (shouldSimulatePrevisit) {
         if (!('simulatePrevisit' in this.#outpatient) || typeof this.#outpatient.simulatePrevisit !== 'function') {
           throw new SyntheticCaseVisitError('ROLE_NOT_ALLOWED', 'AI 患者未启用，请管理员核对仿真模式')
         }

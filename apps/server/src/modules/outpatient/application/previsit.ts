@@ -1,16 +1,30 @@
 import { intakeFacts } from '../domain/previsit-facts.ts'
-import { patientSupplement } from './previsit-patient.ts'
+import { patientReply } from './previsit-patient.ts'
 import { chooseQuestion } from './previsit-question.ts'
 import { correctionCard, medicalSummary, remainingQuestions, reviewCard } from '../domain/previsit-plan.ts'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
-import type { PrevisitIntakePort, PrevisitItems } from '../ports.ts'
+import type {
+  PrevisitClinicalContextPort,
+  PrevisitClinicalContextSnapshot,
+  PrevisitIntakePort,
+  PrevisitItems,
+} from '../ports.ts'
 import { IntakeRepository } from '../infra/previsit.ts'
 import type { DutyRosterPort } from '../../identity/ports.ts'
 import { z } from 'zod'
 import { resolveClinicalHistoryRequirements } from '@clinmesh/core/clinical-document'
 import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
 import { IntakeConflict, conversation, InvalidAnswer, extract, screen, turnSchema, unasked, type IntakeSuggestion, type Extraction, type Turn } from '../domain/previsit.ts'
-import { cardSchema, intakeInputSchema, intakeViewSchema, type IntakeInput, type IntakeView, type PatientRoleCard } from '@clinmesh/contracts/patient-channel'
+import {
+  cardSchema,
+  intakeInputSchema,
+  intakeViewSchema,
+  type IntakeInput,
+  type IntakeView,
+  type PatientRoleCard,
+  type PrevisitQueueStatus,
+  type PrevisitRegistrationContext,
+} from '@clinmesh/contracts/patient-channel'
 import type { ActorContext, KernelModelExecutionPort, UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession } from '../../identity/ports.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
@@ -33,16 +47,59 @@ export const rowSchema = z.strictObject({
     && turn.card.id === turn.answer.cardId && turn.card.version === turn.answer.version))
 const viewSchema = z.pipe(z.unknown(), z.transform(value => intakeViewSchema.parse(value)))
 
+export interface PrevisitDisplayContext {
+  readonly department: string
+  readonly voiceAllowed: boolean
+  readonly registration?: PrevisitRegistrationContext | undefined
+  readonly queue?: PrevisitQueueStatus | undefined
+  readonly sandbox?: boolean | undefined
+}
+
 export class IntakeService implements PrevisitIntakePort {
   private readonly repository: IntakeRepository
   private readonly suggestions = new Map<string, { answer: string; choice: Promise<IntakeSuggestion | undefined> }>()
+  private readonly activeSimulations = new Map<string, AbortController>()
   constructor(private readonly unit: UnitOfWork, private readonly cases: OutpatientCaseRepository,
     private readonly facts: ClinicalReportedFactsPort, private readonly duty: DutyRosterPort | undefined,
     private readonly departmentCode: (session: PatientChannelSession, departmentId: string) => string | undefined,
-    private readonly context: (session: PatientChannelSession, departmentId: string) => { department: string; voiceAllowed: boolean },
+    private readonly context: (
+      session: PatientChannelSession,
+      visit: NonNullable<ReturnType<OutpatientCaseRepository['previsitRegistration']>>,
+    ) => PrevisitDisplayContext,
     private readonly model: () => KernelModelExecutionPort | undefined,
-    private readonly role: (session: PatientChannelSession) => PatientRoleCard | undefined) {
+    private readonly role: (session: PatientChannelSession) => PatientRoleCard | undefined,
+    private readonly clinicalContext?: () => PrevisitClinicalContextPort | undefined) {
     this.repository = new IntakeRepository(unit.database)
+  }
+
+  private resolveSilentClinicalContext(
+    session: PatientChannelSession,
+    visit: NonNullable<ReturnType<OutpatientCaseRepository['previsitRegistration']>>,
+    chiefComplaintText?: string,
+  ): PrevisitClinicalContextSnapshot | undefined {
+    const port = this.clinicalContext?.()
+    if (!port) return undefined
+    const departmentCode = this.departmentCode(session, visit.departmentId)
+    const systemActor: ActorContext = {
+      actorId: 'actor-previsit-intake-system',
+      actorKind: 'system',
+      roleCode: 'system-background',
+      workspaceId: session.workspaceId,
+      epoch: session.epoch,
+      scenarioRunId: visit.scenarioRunId,
+      organizationId: visit.departmentId,
+    }
+    try {
+      return port.resolveContext({
+        context: systemActor,
+        patientId: session.patientId,
+        departmentId: visit.departmentId,
+        ...(departmentCode === undefined ? {} : { departmentCode }),
+        ...(chiefComplaintText ? { chiefComplaintText } : {}),
+      })
+    } catch {
+      return undefined
+    }
   }
 
   private recipients(actor: ActorContext, organizationId: string, at: string) {
@@ -95,6 +152,9 @@ export class IntakeService implements PrevisitIntakePort {
   }
 
   bindForCase(actor: ActorContext, caseId: string, now: string) {
+    // 医生抢先接诊时立即优雅中止该病例正在进行的后台 AI 模拟预问诊轮次
+    this.activeSimulations.get(caseId)?.abort()
+    this.activeSimulations.delete(caseId)
     const effectiveAt = new Date(now).toISOString()
     for (const raw of this.cases.bindPrevisit(actor, caseId, now)) {
       const row = rowSchema.parse(raw)
@@ -108,22 +168,57 @@ export class IntakeService implements PrevisitIntakePort {
   }
 
   read(session: PatientChannelSession, includeHistory = true): IntakeView {
-    const { row } = this.load(session)
+    const { row, visit } = this.load(session)
     const roleCard = includeHistory ? this.role(session) : undefined
-    if (!row) return { status: 'identity', revision: 0, roleCard }
-    if (!row.pending_card_json) return { status: 'submitted', urgent: !!row.flags_json.length }
+    const display = this.context(session, visit)
+    if (!row) {
+      return {
+        status: 'identity',
+        revision: 0,
+        ...(roleCard ? { roleCard } : {}),
+        ...(includeHistory && display.registration ? { registration: display.registration } : {}),
+        ...(includeHistory && display.queue ? { queue: display.queue } : {}),
+        ...(includeHistory && display.sandbox ? { sandbox: true } : {}),
+      }
+    }
+    if (!row.pending_card_json) {
+      return {
+        status: 'submitted',
+        urgent: !!row.flags_json.length,
+        ...(includeHistory && display.sandbox && roleCard ? { sandbox: true } : {}),
+      }
+    }
     const review = includeHistory && row.packs_json.includes('conversation') ? medicalSummary(row.turns_json, row.respondent) : undefined
-    return { status: 'active', rounds: row.rounds, revision: row.revision, card: row.pending_card_json,
+    const pendingCard = row.pending_card_json
+    return {
+      status: 'active',
+      rounds: row.rounds,
+      revision: row.revision,
+      card: pendingCard,
+      ...(includeHistory && pendingCard.openuiProgram ? {
+        openuiProgram: pendingCard.openuiProgram,
+        ...(pendingCard.openuiLibraryVersion ? { openuiLibraryVersion: pendingCard.openuiLibraryVersion } : {}),
+      } : {}),
+      ...(includeHistory && display.registration ? { registration: display.registration } : {}),
+      ...(includeHistory && display.queue ? { queue: display.queue } : {}),
+      ...(includeHistory && display.sandbox ? { sandbox: true } : {}),
       ...(review ? {
-        roleCard, history: conversation(row.turns_json), digest: review.digest, phrases: review.phrases, respondent: row.respondent, ...this.context(session, row.department_id),
-        guidance: row.pending_card_json.modelSelected ? 'model' as const : 'controlled' as const,
-      } : {}) }
+        roleCard,
+        history: conversation(row.turns_json),
+        digest: review.digest,
+        phrases: review.phrases,
+        respondent: row.respondent,
+        department: display.department,
+        voiceAllowed: display.voiceAllowed,
+        guidance: pendingCard.modelSelected ? 'model' as const : 'controlled' as const,
+      } : {}),
+    }
   }
 
   async suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined> {
     const runtime = this.model()
     if (input.action === 'start' || (input.action !== 'answer' && input.target) || !runtime?.consultationModel || !runtime.rawChatCompletions?.supportsUsageAccounting) return
-    const { row } = this.load(session)
+    const { row, visit } = this.load(session)
     if (!row?.pending_card_json || row.revision !== input.revision || row.pending_card_json.kind === 'history'
       || !row.packs_json.includes('conversation')) return
     const card = input.action === 'answer' ? row.pending_card_json : correctionCard
@@ -143,13 +238,16 @@ export class IntakeService implements PrevisitIntakePort {
     const turns = [...row.turns_json, { answerId, answer: response, card, at: row.updated_at, extracted }]
     const candidates = remainingQuestions(row.respondent, row.packs_json, turns).filter(item => item.kind !== 'history')
     if (candidates[0]?.id === 'now') return
-    const choice = chooseQuestion(runtime, session, turns, candidates, row.respondent)
+    const spokenText = conversation(turns).map(entry => entry.answer).join('。')
+    const clinicalContext = this.resolveSilentClinicalContext(session, visit, spokenText)
+    const choice = chooseQuestion(runtime, session, turns, candidates, row.respondent, { clinicalContext })
     this.suggestions.set(answerId, { answer, choice })
     try { return await choice } finally { this.suggestions.delete(answerId) }
   }
 
   simulate(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, role: PatientRoleCard) {
     if (this.repository.hasVisit(session)) throw new IntakeConflict()
+    const { visit } = this.load(session)
     const first = this.write(raw, recorder, session, { action: 'start', respondent: 'self', conversation: true, revision: 0 }, undefined, true)
     if (first.status !== 'active') throw new IntakeConflict()
     const runtime = this.model()
@@ -161,19 +259,118 @@ export class IntakeService implements PrevisitIntakePort {
       this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
       return
     }
-    return async () => {
-      const value = await patientSupplement(runtime, session, role)
-      const result = intakeInputSchema.safeParse({ action: 'answer', revision: next.revision, value,
-        cardId: next.card.id, version: next.card.version })
-      return (patient: ActorContext, system: ActorContext, current: PatientChannelSession) => {
-        if (current.sessionId !== session.sessionId || this.load(current).row?.roleplay_mode !== 'simulated-agent') throw new IntakeConflict()
-        const view = result.success ? this.write(patient, system, current, result.data, undefined, true) : next
-        if (view.status === 'active') this.write(patient, system, current, { action: 'submit', revision: view.revision }, undefined, true)
+    const abortController = new AbortController()
+    this.activeSimulations.set(visit.caseId, abortController)
+    const MAX_SIMULATED_ROUNDS = 4
+
+    return async (
+      runWithSession: (
+        execute: (patient: ActorContext, system: ActorContext, current: PatientChannelSession) => void,
+      ) => boolean,
+    ) => {
+      try {
+        let currentRevision = next.revision
+        let currentCard = next.card
+        let rounds = next.rounds
+
+        while (rounds < MAX_SIMULATED_ROUNDS && !abortController.signal.aborted) {
+          const latestRow = rowSchema.optional().parse(this.repository.load(session))
+          if (!latestRow || latestRow.status !== 'active' || latestRow.roleplay_mode !== 'simulated-agent' || !latestRow.pending_card_json) {
+            return
+          }
+          currentRevision = latestRow.revision
+          currentCard = latestRow.pending_card_json
+          rounds = latestRow.rounds
+
+          const candidates = remainingQuestions(latestRow.respondent, latestRow.packs_json, latestRow.turns_json)
+            .filter(item => item.kind !== 'history')
+          const history = conversation(latestRow.turns_json)
+          const spokenText = history.map(entry => entry.answer).join('。')
+          const clinicalContext = this.resolveSilentClinicalContext(session, visit, spokenText)
+
+          const assistantSuggestion = await chooseQuestion(
+            runtime,
+            session,
+            latestRow.turns_json,
+            candidates,
+            latestRow.respondent,
+            { clinicalContext, abortSignal: abortController.signal },
+          )
+          if (abortController.signal.aborted) return
+
+          // If Previsit Assistant converged to review after >= 2 rounds, stop cleanly.
+          if (assistantSuggestion?.card.id === 'review' && rounds >= 2) break
+          // If Previsit Assistant is unavailable after >= 2 completed rounds, finish cleanly without extra turns.
+          if (!assistantSuggestion && rounds >= 2) break
+
+          const askCard = assistantSuggestion?.card ?? currentCard
+          const reply = await patientReply(runtime, session, role, {
+            question: askCard.question,
+            history,
+            turnNumber: rounds + 1,
+            abortSignal: abortController.signal,
+          })
+          if (abortController.signal.aborted || !reply) break
+
+          const parsedAnswer = intakeInputSchema.safeParse({
+            action: 'answer',
+            revision: currentRevision,
+            value: reply.text,
+            cardId: askCard.id,
+            version: askCard.version,
+          })
+          if (!parsedAnswer.success) break
+
+          let stillActive = false
+          const committed = runWithSession((patient, system, current) => {
+            if (current.sessionId !== session.sessionId) return
+            const activeRow = rowSchema.optional().parse(this.repository.load(current))
+            if (!activeRow || activeRow.status !== 'active' || activeRow.roleplay_mode !== 'simulated-agent') return
+            const updated = this.write(
+              patient,
+              system,
+              current,
+              parsedAnswer.data,
+              undefined,
+              true,
+              askCard,
+            )
+            if (updated.status === 'active') {
+              stillActive = true
+              currentRevision = updated.revision
+              currentCard = updated.card
+              rounds = updated.rounds
+            } else {
+              rounds = MAX_SIMULATED_ROUNDS
+            }
+          })
+          if (!committed || !stillActive || reply.done || !assistantSuggestion) break
+        }
+
+        if (abortController.signal.aborted) return
+        runWithSession((patient, system, current) => {
+          if (current.sessionId !== session.sessionId) return
+          const activeRow = rowSchema.optional().parse(this.repository.load(current))
+          if (!activeRow || activeRow.status !== 'active' || activeRow.roleplay_mode !== 'simulated-agent') return
+          this.write(patient, system, current, { action: 'submit', revision: activeRow.revision }, undefined, true)
+        })
+      } finally {
+        if (this.activeSimulations.get(visit.caseId) === abortController) {
+          this.activeSimulations.delete(visit.caseId)
+        }
       }
     }
   }
 
-  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion, simulated = false) {
+  write(
+    raw: ActorContext,
+    recorder: ActorContext,
+    session: PatientChannelSession,
+    input: IntakeInput,
+    suggestion?: IntakeSuggestion,
+    simulated = false,
+    simulatedCardOverride?: import('@clinmesh/contracts/patient-channel').Card,
+  ) {
     const { sessionId, patientId } = session
     const key = `previsit-${sessionId}-${input.revision}`
     const command = { input: { sessionId, input }, expectedVersions: {}, sourceModule: 'outpatient' as const }
@@ -191,9 +388,11 @@ export class IntakeService implements PrevisitIntakePort {
         const target = input.action !== 'answer' ? input.target : undefined
         const phrase = target && intakeFacts(turns).facts.get(target)
         if (target && (!phrase || input.action === 'answer' || !input.correction)) throw new InvalidAnswer()
-        const card = input.action === 'answer' ? row.pending_card_json : phrase
-          ? { ...correctionCard, question: '第' + phrase.turn + '轮的“' + phrase.quote.slice(0, 60) + '”应改成什么？' }
-          : correctionCard
+        const card = input.action === 'answer'
+          ? (simulated && simulatedCardOverride ? simulatedCardOverride : row.pending_card_json)
+          : phrase
+            ? { ...correctionCard, question: '第' + phrase.turn + '轮的“' + phrase.quote.slice(0, 60) + '”应改成什么？' }
+            : correctionCard
         const answer = input.action === 'answer' ? input : input.correction ? {
           action: 'answer' as const, cardId: card.id, version: card.version, revision: input.revision, value: input.correction,
         } : undefined

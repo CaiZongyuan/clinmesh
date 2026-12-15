@@ -39,6 +39,20 @@ export class HandoffRepository {
     })
   }
 
+  ownsHumanRegistration(actor: ActorContext, registrationId: string): boolean {
+    const row = this.db.driver.prepare(`
+      SELECT 1
+      FROM coronary_handoff h
+      JOIN synthetic_case_materialization m
+        ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
+      WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
+        AND m.registration_id=?
+        AND h.stage NOT IN ('finished','ended')
+        AND (h.previsit_mode = 'human' OR h.participation = 'human')
+    `).get(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, registrationId)
+    return row !== undefined
+  }
+
   insert(actor: ActorContext, caseId: string, selection: CoronarySelection) {
     const { workspaceId, epoch, scenarioRunId } = actor
     const previsitMode = selection.previsitMode ?? selection.participation

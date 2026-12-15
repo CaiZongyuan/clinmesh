@@ -24,6 +24,7 @@ export function createPrevisitController(main: HTMLElement) {
   const documents = createCell<PatientDocuments | undefined>(undefined)
   const intake = createCell<IntakeView | undefined>(undefined)
   const mode = createCell<'intake' | 'documents'>('intake')
+  const sandbox = createCell(false)
 
   const restoreKey = 'patient-previsit-page'
   const bindingSchema = z.strictObject({
@@ -95,7 +96,10 @@ export function createPrevisitController(main: HTMLElement) {
       if (!data) {
         page = ''
         draft = {}
+        sandbox.value = false
         history.replaceState(null, '', location.pathname)
+      } else if (data.sandbox === true || ('roleCard' in data && data.roleCard !== undefined)) {
+        sandbox.value = true
       }
       if (data?.status !== 'active') reply = {}
       else if (reply.revision !== data.revision) {
@@ -204,12 +208,16 @@ export function createPrevisitController(main: HTMLElement) {
     const currentDocuments = useCell(documents)
     const currentIntake = useCell(intake)
     const currentMode = useCell(mode)
+    const currentSandbox = useCell(sandbox)
     const uploading = currentMode === 'documents'
+    const headerSubtitle = currentIntake && 'registration' in currentIntake && currentIntake.registration
+      ? `${currentIntake.registration.hospital} · ${currentIntake.registration.department}`
+      : 'ClinMesh 医院 · 门诊'
     return <div className="intake">
       {!(currentIntake?.status === 'active' && currentIntake.history) && <header>
         {uploading ? <h1>诊前资料</h1> : <>
           <span aria-hidden="true" className="spark">✦</span>
-          <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · 门诊</small></div>
+          <div><h1>AI 预问诊助手</h1><small>{headerSubtitle}</small></div>
         </>}
         {(page || (entryToken && !currentMessage)) && !(currentIntake?.status === 'submitted' && currentIntake.urgent) && <button type="button" disabled={!!currentIntake && currentBusy}
           aria-label={uploading ? '返回诊前对话' : '进入诊前上传'} onClick={() => switchPrevisit(uploading ? 'intake' : 'documents')}>
@@ -218,7 +226,7 @@ export function createPrevisitController(main: HTMLElement) {
       </header>}
       {currentMode === 'documents'
         ? (currentDocuments && <Upload key={`${page}:${currentDocuments.verified}`} camera={camera} page={page} data={currentDocuments} draft={draft} refresh={refresh} />)
-        : (currentIntake && <Previsit view={currentIntake} reply={reply} upload={capture => {
+        : (currentIntake && <Previsit view={currentIntake} isSandbox={currentSandbox} reply={reply} upload={capture => {
           camera = capture
           switchPrevisit('documents')
         }} busy={currentBusy} send={loadIntake} />)}
@@ -257,6 +265,7 @@ export function createPrevisitController(main: HTMLElement) {
   function mount(onMismatch: () => void) {
     draft = {}
     reply = {}
+    sandbox.value = false
     clear()
     exchangeRequest?.abort()
     exchangeRequest = undefined
