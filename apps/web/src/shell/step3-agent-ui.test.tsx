@@ -1735,6 +1735,11 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     // Outpatient doctor sees dual segmented tabs and auto-lands on 智能建议 when server suggestions exist with 0 messages
     expect(await screen.findByTestId('assistant-right-tabs')).toBeTruthy()
     expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
+    expect(screen.getByTestId('clinical-overview-section')).toBeTruthy()
+    expect(screen.getByTestId('suggestions-action-dock')).toBeTruthy()
+    // Draft groups default to collapsed; expand diagnosis group to inspect the suggestion card
+    expect(screen.getByTestId('draft-group-diagnosis').getAttribute('data-group-open')).toBe('false')
+    await user.click(screen.getByTestId('draft-group-toggle-diagnosis'))
     expect(await screen.findByTestId('clinical-suggestion-card-sug-dx-cap')).toBeTruthy()
     expect(screen.getByTestId('assistant-tab-suggestions-count').textContent).toBe('1')
 

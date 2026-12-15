@@ -4,7 +4,10 @@ import {
   applyClinicalSuggestionResolution,
   mergeClinicalSuggestionsList,
   normalizeAndEnrichClinicalSuggestions,
+  normalizeAndMergeClinicalOverview,
+  toPublicClinicalOverview,
   toPublicClinicalSuggestions,
+  toStoredClinicalOverview,
   toStoredClinicalSuggestionItems,
 } from './clinical-suggestions-service.ts'
 
@@ -748,5 +751,79 @@ describe('clinical-suggestions-service', () => {
         expect(item.actionable).toBe(true)
       }
     }
+  })
+
+  it('normalizes, incrementally merges, and round-trips 4-card clinicalOverview payloads cleanly', () => {
+    const round1 = normalizeAndMergeClinicalOverview({
+      existing: null,
+      nowIso: NOW,
+      roundNumber: 1,
+      rawPatch: {
+        keyInfo: {
+          summary: '67 岁男性，间断胸骨后压榨样闷痛 6 小时伴出汗。',
+          missingInfo: '尚缺乏既往过敏史及心电图/心肌标志物结果。',
+        },
+        diagnosis: {
+          summary: '典型急性胸痛伴出汗，高度警惕急性冠脉综合征。',
+          items: [
+            {
+              name: '急性冠脉综合征',
+              roleLabel: '主诊断（待查）',
+              tone: 'danger',
+              rationale: '老年男性胸骨后压榨样痛伴大汗。',
+              missingEvidence: '12 导联心电图及高敏肌钙蛋白 I',
+            },
+            {
+              name: '', // invalid empty name should be dropped safely
+              rationale: 'ignored',
+            },
+          ],
+        },
+      },
+    })
+
+    expect(round1.updatedSections).toEqual(['keyInfo', 'diagnosis'])
+    expect(round1.overview?.keyInfo?.summary).toContain('67 岁男性')
+    expect(round1.overview?.diagnosis?.items).toHaveLength(1)
+    expect(round1.overview?.workup).toBeUndefined()
+    expect(round1.overview?.roundNumber).toBe(1)
+
+    // Round 2 incrementally adds workup & treatment without overwriting keyInfo/diagnosis
+    const later = '2026-12-14T10:15:00.000Z'
+    const round2 = normalizeAndMergeClinicalOverview({
+      existing: round1.overview,
+      nowIso: later,
+      roundNumber: 2,
+      rawPatch: {
+        workup: {
+          goal: '明确心肌坏死并排除肺栓塞',
+          strategy: '优先心电图与高敏肌钙蛋白 I，同步 D-二聚体排查。',
+          items: [
+            { name: '12 导联心电图', statusLabel: '优先急查', tone: 'info', purpose: '捕捉 ST-T 缺血变化' },
+          ],
+        },
+        treatment: {
+          goal: '确证主诊断后启动双联抗血小板与强化他汀',
+          items: [
+            { name: '阿司匹林肠溶片 + 氯吡格雷', statusLabel: '待确证后启用', tone: 'info', purpose: 'ACS 核心抗栓基石' },
+          ],
+        },
+      },
+    })
+
+    expect(round2.updatedSections).toEqual(['workup', 'treatment'])
+    expect(round2.overview?.keyInfo?.summary).toContain('67 岁男性')
+    expect(round2.overview?.diagnosis?.items).toHaveLength(1)
+    expect(round2.overview?.workup?.items).toHaveLength(1)
+    expect(round2.overview?.treatment?.items).toHaveLength(1)
+    expect(round2.overview?.updatedAt).toBe(later)
+    expect(round2.overview?.roundNumber).toBe(2)
+
+    // Round-trip through ClinMeshClinicalSuggestionsDoc serializer/parser
+    const stored = toStoredClinicalOverview(round2.overview)
+    const publicOverview = toPublicClinicalOverview({ items: [], overview: stored })
+    expect(publicOverview).toEqual(round2.overview)
+    // Backwards-compatible legacy doc without overview field returns null
+    expect(toPublicClinicalOverview({ items: [] })).toBeNull()
   })
 })

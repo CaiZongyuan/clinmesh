@@ -3,6 +3,8 @@ import type {
   AmbientClinicalDocumentFieldKey,
   AmbientFieldProvenance,
   AmbientSuggestedAction,
+  ClinicalOverview,
+  ClinicalOverviewTone,
   ClinicalSuggestionDomain,
   ClinicalSuggestionInvestigationSubKind,
   ClinicalSuggestionItem,
@@ -52,6 +54,10 @@ import { useClinicalPrompts } from '../cds/index.ts'
 import { AmbientSuggestionChips } from './ambient-suggestion-chips.tsx'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
 import { ClinicianApprovalCard } from './assistant-turn-components.tsx'
+import {
+  deriveLiveClinicalOverview,
+  type OverviewCardKey,
+} from './clinical-overview-model.ts'
 
 const FIELD_LABELS_ZH: Readonly<Record<AmbientClinicalDocumentFieldKey, string>> = {
   chiefComplaint: '主诉',
@@ -71,11 +77,28 @@ const FIELD_LABELS_ZH: Readonly<Record<AmbientClinicalDocumentFieldKey, string>>
 const EMPTY_HUMAN_EDITED_FIELDS: readonly AmbientClinicalDocumentFieldKey[] = []
 
 const DOMAIN_ORDER: readonly ClinicalSuggestionDomain[] = [
-  'record',
   'diagnosis',
   'investigation',
   'prescription',
+  'record',
 ]
+
+function overviewToneBadgeVariant(
+  tone: ClinicalOverviewTone,
+): 'secondary' | 'info' | 'success' | 'warning' | 'destructive' {
+  switch (tone) {
+    case 'info':
+      return 'info'
+    case 'success':
+      return 'success'
+    case 'warning':
+      return 'warning'
+    case 'danger':
+      return 'destructive'
+    default:
+      return 'secondary'
+  }
+}
 
 function domainLabel(domain: ClinicalSuggestionDomain, zh: boolean): string {
   switch (domain) {
@@ -785,6 +808,8 @@ export function useUnifiedClinicalSuggestions(input: {
   readonly postReportNextActions: readonly AmbientSuggestedAction[]
   readonly canAutoAccept: boolean
   readonly existingPrescriptionTrack: 'hospital' | 'reference' | undefined
+  readonly caseDetail: DoctorCaseDetail | undefined
+  readonly workflowStage: OutpatientWorkflowStage
 } {
   const { activeCaseId, session, serverSuggestions, ambientFieldProvenance, specialtyContext, zh } = input
   const promptsQuery = useClinicalPrompts(
@@ -851,6 +876,11 @@ export function useUnifiedClinicalSuggestions(input: {
     return { mergedItems: ordered, ambientRevertedIds: ambientProjection.revertedIds }
   }, [ambientFieldProvenance, caseDetail, centerDraft, promptsQuery.data?.cards, serverSuggestions, zh])
 
+  const workflowStage = useMemo(
+    () => deriveOutpatientWorkflowStage(caseDetail, centerDraft, ambientFieldProvenance),
+    [ambientFieldProvenance, caseDetail, centerDraft],
+  )
+
   const postReportNextActions = useMemo(
     () => buildOutpatientStageNextActions(caseDetail, centerDraft, ambientFieldProvenance, zh),
     [ambientFieldProvenance, caseDetail, centerDraft, zh],
@@ -888,6 +918,8 @@ export function useUnifiedClinicalSuggestions(input: {
       postReportNextActions,
       canAutoAccept,
       existingPrescriptionTrack,
+      caseDetail,
+      workflowStage,
     }
   }, [
     ambientRevertedIds,
@@ -899,6 +931,7 @@ export function useUnifiedClinicalSuggestions(input: {
     postReportNextActions,
     revertedIds,
     undoSnapshots,
+    workflowStage,
   ])
 }
 
@@ -957,6 +990,9 @@ export function selectAutoAcceptableSuggestions(
 
 export interface ClinicalSuggestionsPaneProps {
   readonly activeCaseId: string | null
+  readonly caseDetail?: DoctorCaseDetail | undefined
+  readonly workflowStage?: OutpatientWorkflowStage | undefined
+  readonly clinicalOverview?: ClinicalOverview | null | undefined
   readonly rows: readonly UnifiedSuggestionRow[]
   readonly pendingApprovals?: readonly AgentPendingApproval[] | undefined
   readonly approvalPending?: boolean | undefined
@@ -976,6 +1012,9 @@ export interface ClinicalSuggestionsPaneProps {
 
 export function ClinicalSuggestionsPane({
   activeCaseId,
+  caseDetail,
+  workflowStage,
+  clinicalOverview,
   rows,
   pendingApprovals = [],
   approvalPending = false,
@@ -995,6 +1034,13 @@ export function ClinicalSuggestionsPane({
   const [filter, setFilter] = useState<'all' | ClinicalSuggestionDomain>('all')
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({})
   const [showSettled, setShowSettled] = useState(false)
+  const [dockCollapsed, setDockCollapsed] = useState(false)
+  const [manualOverviewOpenByScope, setManualOverviewOpenByScope] = useState<
+    Record<string, Partial<Record<OverviewCardKey, boolean>>>
+  >({})
+  const [expandedGroupsByCase, setExpandedGroupsByCase] = useState<
+    Record<string, Partial<Record<ClinicalSuggestionDomain, boolean>>>
+  >({})
   const [conflictModal, setConflictModal] = useState<{
     suggestion: Extract<ClinicalSuggestionItem, { domain: 'record' }>
     currentValue: string
@@ -1008,6 +1054,80 @@ export function ClinicalSuggestionsPane({
   const autoAcceptedIds = useClinicalSuggestionsBridgeStore(
     state => (activeCaseId !== null ? state.autoAcceptedIdsByCaseId[activeCaseId] : undefined),
   )
+
+  const effectiveStage = useMemo(
+    () => workflowStage ?? deriveOutpatientWorkflowStage(caseDetail, centerDraft),
+    [caseDetail, centerDraft, workflowStage],
+  )
+  const returnedSummaries = useMemo(
+    () => extractReturnedInvestigationSummaries(caseDetail, zh),
+    [caseDetail, zh],
+  )
+  const liveOverview = useMemo(
+    () => deriveLiveClinicalOverview({
+      caseDetail,
+      centerDraft,
+      stage: effectiveStage,
+      rows,
+      specialtyContext,
+      aiOverview: clinicalOverview,
+      returnedSummaries,
+      zh,
+    }),
+    [caseDetail, centerDraft, clinicalOverview, effectiveStage, returnedSummaries, rows, specialtyContext, zh],
+  )
+
+  const overviewScopeKey = `${activeCaseId ?? '__none__'}:${effectiveStage}`
+  const overviewOpenMap: Readonly<Record<OverviewCardKey, boolean>> = useMemo(() => {
+    const overrides = manualOverviewOpenByScope[overviewScopeKey] ?? {}
+    return {
+      keyInfo: overrides.keyInfo ?? liveOverview.defaultOpen.keyInfo,
+      diagnosis: overrides.diagnosis ?? liveOverview.defaultOpen.diagnosis,
+      workup: overrides.workup ?? liveOverview.defaultOpen.workup,
+      treatment: overrides.treatment ?? liveOverview.defaultOpen.treatment,
+    }
+  }, [liveOverview.defaultOpen, manualOverviewOpenByScope, overviewScopeKey])
+
+  const allOverviewCardsOpen = overviewOpenMap.keyInfo
+    && overviewOpenMap.diagnosis
+    && overviewOpenMap.workup
+    && overviewOpenMap.treatment
+
+  const toggleOverviewCard = (key: OverviewCardKey) => {
+    setManualOverviewOpenByScope(prev => ({
+      ...prev,
+      [overviewScopeKey]: {
+        ...prev[overviewScopeKey],
+        [key]: !overviewOpenMap[key],
+      },
+    }))
+  }
+
+  const toggleAllOverviewCards = () => {
+    const next = !allOverviewCardsOpen
+    setManualOverviewOpenByScope(prev => ({
+      ...prev,
+      [overviewScopeKey]: {
+        keyInfo: next,
+        diagnosis: next,
+        workup: next,
+        treatment: next,
+      },
+    }))
+  }
+
+  const caseGroupKey = activeCaseId ?? '__none__'
+  const expandedGroups = expandedGroupsByCase[caseGroupKey] ?? {}
+
+  const setGroupOpen = (domain: ClinicalSuggestionDomain, open: boolean) => {
+    setExpandedGroupsByCase(prev => ({
+      ...prev,
+      [caseGroupKey]: {
+        ...prev[caseGroupKey],
+        [domain]: open,
+      },
+    }))
+  }
 
   const filteredRows = useMemo(
     () => rows.filter(r => filter === 'all' || r.item.domain === filter),
@@ -1534,49 +1654,25 @@ export function ClinicalSuggestionsPane({
 
   const filterChips: ReadonlyArray<{ key: 'all' | ClinicalSuggestionDomain; label: string }> = [
     { key: 'all', label: zh ? '全部' : 'All' },
-    { key: 'record', label: zh ? '病历' : 'EMR' },
     { key: 'diagnosis', label: zh ? '诊断' : 'Dx' },
     { key: 'investigation', label: zh ? '检验检查' : 'Orders' },
     { key: 'prescription', label: zh ? '处方' : 'Rx' },
+    { key: 'record', label: zh ? '病历' : 'EMR' },
   ]
 
   const primaryPack = specialtyContext.summary.activePills[0]
+  const allActiveRowsCount = rows.filter(
+    r => r.reconciled.status === 'pending'
+      || r.reconciled.status === 'accepted'
+      || r.reconciled.status === 'modified'
+      || r.reconciled.status === 'reverted',
+  ).length
+  const visibleDomains = filter === 'all' ? DOMAIN_ORDER : [filter]
+  const primaryDockAction = combinedNextActions.find(a => a.kind === 'inspect-record') ?? combinedNextActions[0]
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="clinical-suggestions-pane">
-      {/* Filter chips toolbar */}
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-3 py-2">
-        <div aria-label={zh ? '按临床域筛选智能建议' : 'Filter suggestions by clinical domain'} className="flex flex-wrap gap-1" role="group">
-          {filterChips.map((chip) => {
-            const count = rows.filter(
-              r => r.reconciled.status === 'pending' && (chip.key === 'all' || r.item.domain === chip.key),
-            ).length
-            const active = filter === chip.key
-            return (
-              <Button
-                aria-pressed={active}
-                className={cn(
-                  'h-6 gap-1 rounded-full px-2.5 text-[11.5px]',
-                  active
-                    ? 'border-info/50 bg-info/10 text-info hover:bg-info/15 hover:text-info'
-                    : 'text-muted-foreground',
-                )}
-                data-testid={`suggestions-filter-${chip.key}`}
-                key={chip.key}
-                onClick={() => setFilter(chip.key)}
-                size="xs"
-                type="button"
-                variant="outline"
-              >
-                <span>{chip.label}</span>
-                {count > 0 ? <span className="font-semibold tabular-nums">{count}</span> : null}
-              </Button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Compact specialty status & guideline shortcut */}
+      {/* Compact specialty status & guideline shortcut (only minimal top strip) */}
       {specialtyContext.enabled ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-[11.5px]">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -1606,7 +1702,7 @@ export function ClinicalSuggestionsPane({
         </div>
       ) : null}
 
-      {/* Main Suggestions Stream */}
+      {/* Main Scrollable Stream: ① Patient Overview (Top) → ② Collapsed Drafts & Bottom Filter Chips */}
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3">
         {/* High-risk pending clinician approval cards directly actionable inside Smart Suggestions */}
         {pendingApprovals.length > 0 ? (
@@ -1633,85 +1729,512 @@ export function ClinicalSuggestionsPane({
           <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
             {zh ? '请先在左侧选择一位接诊中患者，智能建议将自动绑定当前病例。' : 'Select an active patient to view clinical suggestions.'}
           </div>
-        ) : activeRows.length === 0 && pendingApprovals.length === 0 ? (
-          <Button
-            className="cm-agent-action-btn h-8 w-full justify-center gap-2 text-xs"
-            data-testid="suggestions-generate-cta"
-            data-working={isRunning ? 'true' : 'false'}
-            disabled={isRunning}
-            onClick={onAskAssistantForSuggestions}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            {isRunning ? (
-              <>
-                <span aria-hidden="true" className="cm-agent-working-bars">
-                  <span className="cm-agent-working-bar" />
-                  <span className="cm-agent-working-bar" />
-                  <span className="cm-agent-working-bar" />
-                </span>
-                <span>{zh ? '临床助手正在分析病例…' : 'Assistant analyzing case…'}</span>
-              </>
-            ) : (
-              <>
-                <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
-                <span>{zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions'}</span>
-              </>
-            )}
-          </Button>
-        ) : activeRows.length > 0 ? (
-          filter === 'all' ? (
-            DOMAIN_ORDER.map((domain) => {
-              const group = activeRows.filter(r => r.item.domain === domain)
-              if (group.length === 0) return null
-              return (
-                <section className="flex flex-col gap-2" key={domain}>
-                  <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
-                    <span>{domainLabel(domain, zh)}（{group.length}）</span>
-                  </div>
-                  {group.map(renderCard)}
-                </section>
-              )
-            })
-          ) : (
-            <div className="flex flex-col gap-2">{activeRows.map(renderCard)}</div>
-          )
-        ) : null}
-
-        {/* Next-step actionable chips (post-report EMR revision / diagnosis / Rx + ambient follow-ups) */}
-        {combinedNextActions.length > 0 ? (
-          <AmbientSuggestionChips
-            actions={combinedNextActions}
-            disabled={isRunning}
-            onSelect={onAmbientAction}
-            zh={zh}
-          />
-        ) : null}
-
-        {/* Settled / Dismissed drawer */}
-        {settledRows.length > 0 ? (
-          <div className="border-t border-border pt-2">
-            <Button
-              aria-expanded={showSettled}
-              className="h-7 w-full justify-between px-2 text-xs text-muted-foreground"
-              data-testid="suggestions-settled-toggle"
-              onClick={() => setShowSettled(prev => !prev)}
-              size="xs"
-              type="button"
-              variant="ghost"
+        ) : (
+          <>
+            {/* ① Live Patient Clinical Overview (Top · 4 Collapsible Cards) */}
+            <section
+              aria-label={zh ? '患者总体情况实时总览' : 'Live patient clinical overview'}
+              className="flex flex-col gap-2 rounded-xl border border-border/80 bg-muted/35 p-2"
+              data-testid="clinical-overview-section"
             >
-              <span>{zh ? `已生效 / 已忽略（${settledRows.length}）` : `Committed / Dismissed (${settledRows.length})`}</span>
-              {showSettled ? <ChevronUpIcon aria-hidden="true" className="size-3.5" /> : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
-            </Button>
-            {showSettled ? (
-              <div className="mt-2 flex flex-col gap-2">
-                {settledRows.map(renderCard)}
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    {zh ? '患者总体情况' : 'Patient Overview'}
+                  </span>
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {liveOverview.liveMeta}
+                  </span>
+                </div>
+                <Button
+                  className="h-5 shrink-0 px-1.5 text-[11px] text-info hover:text-info"
+                  data-testid="overview-toggle-all"
+                  onClick={toggleAllOverviewCards}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {allOverviewCardsOpen ? (zh ? '全部收起' : 'Collapse all') : (zh ? '全部展开' : 'Expand all')}
+                </Button>
               </div>
-            ) : null}
-          </div>
-        ) : null}
+
+              {/* 1. 关键信息分析 */}
+              <article
+                className="overflow-hidden rounded-lg border border-border bg-card"
+                data-testid="overview-card-keyInfo"
+              >
+                <Button
+                  aria-expanded={overviewOpenMap.keyInfo}
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  data-testid="overview-toggle-keyInfo"
+                  onClick={() => toggleOverviewCard('keyInfo')}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-[12.5px]">{zh ? '关键信息分析' : 'Key Clinical Info'}</span>
+                    {!overviewOpenMap.keyInfo ? (
+                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        {liveOverview.keyInfo.collapsedHint}
+                      </span>
+                    ) : null}
+                  </span>
+                  {overviewOpenMap.keyInfo
+                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                </Button>
+                {overviewOpenMap.keyInfo ? (
+                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                    <p className="m-0">{liveOverview.keyInfo.summary}</p>
+                    {liveOverview.keyInfo.missingInfo ? (
+                      <div className="rounded-md border border-dashed border-border bg-muted/40 px-2 py-1.5 text-[11.5px] text-muted-foreground">
+                        {liveOverview.keyInfo.missingInfo}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </article>
+
+              {/* 2. 临床诊断与鉴别 */}
+              <article
+                className="overflow-hidden rounded-lg border border-border bg-card"
+                data-testid="overview-card-diagnosis"
+              >
+                <Button
+                  aria-expanded={overviewOpenMap.diagnosis}
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  data-testid="overview-toggle-diagnosis"
+                  onClick={() => toggleOverviewCard('diagnosis')}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-[12.5px]">{zh ? '临床诊断与鉴别' : 'Diagnosis & Differential'}</span>
+                    {!overviewOpenMap.diagnosis ? (
+                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        {liveOverview.diagnosis.collapsedHint}
+                      </span>
+                    ) : null}
+                  </span>
+                  {overviewOpenMap.diagnosis
+                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                </Button>
+                {overviewOpenMap.diagnosis ? (
+                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                    <p className="m-0 text-muted-foreground">{liveOverview.diagnosis.intro}</p>
+                    {liveOverview.diagnosis.items.map((dx, index) => (
+                      <div
+                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        key={`${dx.name}-${index}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-semibold text-foreground">
+                            {dx.name}
+                            {dx.code ? (
+                              <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">
+                                ({dx.code})
+                              </span>
+                            ) : null}
+                          </span>
+                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(dx.tone)}>
+                            {dx.badge}
+                          </Badge>
+                        </div>
+                        <p className="m-0 text-[11.5px] text-foreground/85">{dx.rationale}</p>
+                        {dx.missingEvidence ? (
+                          <p className="m-0 text-[11.5px] text-warning">
+                            {dx.missingEvidence.startsWith('缺乏') || dx.missingEvidence.startsWith('待')
+                              ? dx.missingEvidence
+                              : `${zh ? '缺乏关键证据：' : 'Missing evidence: '}${dx.missingEvidence}`}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </article>
+
+              {/* 3. 检查建议 */}
+              <article
+                className="overflow-hidden rounded-lg border border-border bg-card"
+                data-testid="overview-card-workup"
+              >
+                <Button
+                  aria-expanded={overviewOpenMap.workup}
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  data-testid="overview-toggle-workup"
+                  onClick={() => toggleOverviewCard('workup')}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-[12.5px]">{zh ? '检查建议' : 'Workup Recommendations'}</span>
+                    {!overviewOpenMap.workup ? (
+                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        {liveOverview.workup.collapsedHint}
+                      </span>
+                    ) : null}
+                  </span>
+                  {overviewOpenMap.workup
+                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                </Button>
+                {overviewOpenMap.workup ? (
+                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                    <div className="font-semibold text-foreground">{liveOverview.workup.goal}</div>
+                    <p className="m-0 text-muted-foreground">{liveOverview.workup.strategy}</p>
+                    {liveOverview.workup.items.map((item, index) => (
+                      <div
+                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        key={`${item.name}-${index}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-semibold text-foreground">{item.name}</span>
+                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(item.tone)}>
+                            {item.status}
+                          </Badge>
+                        </div>
+                        <p className="m-0 text-[11.5px] text-foreground/85">{item.description}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </article>
+
+              {/* 4. 治疗与处方建议 */}
+              <article
+                className="overflow-hidden rounded-lg border border-border bg-card"
+                data-testid="overview-card-treatment"
+              >
+                <Button
+                  aria-expanded={overviewOpenMap.treatment}
+                  className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left font-semibold text-foreground hover:bg-muted/40"
+                  data-testid="overview-toggle-treatment"
+                  onClick={() => toggleOverviewCard('treatment')}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="shrink-0 text-[12.5px]">{zh ? '治疗与处方建议' : 'Treatment & Prescription'}</span>
+                    {!overviewOpenMap.treatment ? (
+                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        {liveOverview.treatment.collapsedHint}
+                      </span>
+                    ) : null}
+                  </span>
+                  {overviewOpenMap.treatment
+                    ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                    : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                </Button>
+                {overviewOpenMap.treatment ? (
+                  <div className="flex flex-col gap-2 border-t border-border/60 px-3 pt-2 pb-2.5 text-[12px] leading-relaxed text-foreground/90">
+                    <div className="font-semibold text-foreground">{liveOverview.treatment.goal}</div>
+                    <p className="m-0 text-muted-foreground">{liveOverview.treatment.strategy}</p>
+                    {liveOverview.treatment.items.map((item, index) => (
+                      <div
+                        className="flex flex-col gap-1 border-t border-border/60 pt-2"
+                        key={`${item.name}-${index}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-semibold text-foreground">{item.name}</span>
+                          <Badge className="px-1.5 py-0 text-[10.5px]" variant={overviewToneBadgeVariant(item.tone)}>
+                            {item.status}
+                          </Badge>
+                        </div>
+                        <p className="m-0 text-[11.5px] text-foreground/85">{item.description}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </article>
+            </section>
+
+            {/* ② Bottom Drafts & Records Section (Default Collapsed · EMR Pinned Last · Filter Chips Moved Here) */}
+            <section
+              aria-label={zh ? '已写入草稿与记录明细' : 'Written drafts and suggestion details'}
+              className="flex flex-col gap-2 pt-0.5"
+              data-testid="clinical-drafts-section"
+            >
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
+                <span>
+                  {zh ? '已写入草稿 / 记录明细' : 'Written Drafts & Suggestions'}
+                  {allActiveRowsCount > 0 ? `（${allActiveRowsCount}）` : ''}
+                </span>
+                <span className="text-[10.5px] font-normal">
+                  {zh ? '默认折叠 · 病历置底' : 'Collapsed · EMR last'}
+                </span>
+              </div>
+
+              {/* Domain Filter Chips moved down here */}
+              <div
+                aria-label={zh ? '按临床域筛选智能建议' : 'Filter suggestions by clinical domain'}
+                className="flex flex-wrap gap-1"
+                role="group"
+              >
+                {filterChips.map((chip) => {
+                  const count = rows.filter(
+                    r => (r.reconciled.status === 'pending'
+                      || r.reconciled.status === 'accepted'
+                      || r.reconciled.status === 'modified'
+                      || r.reconciled.status === 'reverted')
+                    && (chip.key === 'all' || r.item.domain === chip.key),
+                  ).length
+                  const active = filter === chip.key
+                  return (
+                    <Button
+                      aria-pressed={active}
+                      className={cn(
+                        'h-6 gap-1 rounded-full px-2.5 text-[11.5px]',
+                        active
+                          ? 'border-info/50 bg-info/10 text-info hover:bg-info/15 hover:text-info'
+                          : 'text-muted-foreground',
+                      )}
+                      data-testid={`suggestions-filter-${chip.key}`}
+                      key={chip.key}
+                      onClick={() => {
+                        setFilter(chip.key)
+                        if (chip.key !== 'all') {
+                          setGroupOpen(chip.key, true)
+                        }
+                      }}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      <span>{chip.label}</span>
+                      {count > 0 ? <span className="font-semibold tabular-nums">{count}</span> : null}
+                    </Button>
+                  )
+                })}
+              </div>
+
+              {/* Accordion groups in order: diagnosis -> investigation -> prescription -> record (bottom) */}
+              {activeRows.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-2.5 text-center text-[11.5px] text-muted-foreground">
+                  {filter === 'all'
+                    ? (zh ? '当前暂无写入草稿或待审建议条目，可点击底部操作台生成或推进。' : 'No staged drafts or pending suggestions yet.')
+                    : (zh ? `当前「${domainLabel(filter, true)}」分类暂无待核对草稿条目。` : `No active items in ${domainLabel(filter, false)}.`)}
+                </div>
+              ) : (
+                visibleDomains.map((domain) => {
+                  const group = activeRows.filter(r => r.item.domain === domain)
+                  if (group.length === 0) return null
+                  const blockerCount = group.filter(
+                    r => r.item.safetyBlocker !== undefined && r.reconciled.status === 'pending',
+                  ).length
+                  const conflictCount = group.filter(
+                    r => r.reconciled.humanEditConflict && r.reconciled.status === 'pending',
+                  ).length
+                  const unhydratedCount = group.filter(
+                    r => isUnhydratedReferencePrescription(r.item) && r.reconciled.status === 'pending',
+                  ).length
+                  const hasAlert = blockerCount > 0 || conflictCount > 0 || unhydratedCount > 0
+                  const pendingInGroup = group.filter(r => r.reconciled.status === 'pending').length
+                  const draftCount = group.filter(
+                    r => r.reconciled.status === 'accepted' || r.reconciled.status === 'modified',
+                  ).length
+                  const revertedCount = group.filter(r => r.reconciled.status === 'reverted').length
+                  const isOpen = expandedGroups[domain] !== undefined
+                    ? expandedGroups[domain]
+                    : (hasAlert || filter === domain)
+
+                  const groupBadge = blockerCount > 0
+                    ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="destructive">{zh ? `安全拦截 ${blockerCount}` : `Blocked ${blockerCount}`}</Badge>
+                    : conflictCount > 0
+                      ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="warning">{zh ? `手改冲突 ${conflictCount}` : `Conflict ${conflictCount}`}</Badge>
+                      : unhydratedCount > 0
+                        ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="warning">{zh ? `需核对 ${unhydratedCount}` : `Review ${unhydratedCount}`}</Badge>
+                        : draftCount > 0
+                          ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="success">{zh ? `草稿中 ${draftCount}` : `Draft ${draftCount}`}</Badge>
+                          : pendingInGroup > 0
+                            ? <Badge className="px-1.5 py-0 text-[10.5px]" variant="info">{zh ? `待采纳 ${pendingInGroup}` : `Pending ${pendingInGroup}`}</Badge>
+                            : <Badge className="px-1.5 py-0 text-[10.5px]" variant="secondary">{zh ? `已撤销 ${revertedCount}` : `Reverted ${revertedCount}`}</Badge>
+
+                  return (
+                    <section
+                      className={cn(
+                        'overflow-hidden rounded-lg border bg-card',
+                        blockerCount > 0
+                          ? 'border-destructive/45'
+                          : conflictCount > 0
+                            ? 'border-warning/50'
+                            : 'border-border',
+                      )}
+                      data-group-open={isOpen ? 'true' : 'false'}
+                      data-testid={`draft-group-${domain}`}
+                      key={domain}
+                    >
+                      <Button
+                        aria-expanded={isOpen}
+                        className="h-auto w-full justify-between gap-2 rounded-none px-2.5 py-2 text-left text-xs font-semibold text-foreground hover:bg-muted/40"
+                        data-testid={`draft-group-toggle-${domain}`}
+                        onClick={() => setGroupOpen(domain, !isOpen)}
+                        size="sm"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {isOpen
+                            ? <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                            : <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                          <span className="truncate">{domainLabel(domain, zh)}（{group.length}）</span>
+                        </span>
+                        <span className="shrink-0">{groupBadge}</span>
+                      </Button>
+                      {isOpen ? (
+                        <div className="flex flex-col gap-2 border-t border-border/70 bg-muted/20 p-2">
+                          {group.map(renderCard)}
+                        </div>
+                      ) : null}
+                    </section>
+                  )
+                })
+              )}
+
+              {/* Settled / Dismissed drawer */}
+              {settledRows.length > 0 ? (
+                <div className="border-t border-border pt-2">
+                  <Button
+                    aria-expanded={showSettled}
+                    className="h-7 w-full justify-between px-2 text-xs text-muted-foreground"
+                    data-testid="suggestions-settled-toggle"
+                    onClick={() => setShowSettled(prev => !prev)}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <span>{zh ? `已生效 / 已忽略（${settledRows.length}）` : `Committed / Dismissed (${settledRows.length})`}</span>
+                    {showSettled ? <ChevronUpIcon aria-hidden="true" className="size-3.5" /> : <ChevronDownIcon aria-hidden="true" className="size-3.5" />}
+                  </Button>
+                  {showSettled ? (
+                    <div className="mt-2 flex flex-col gap-2">
+                      {settledRows.map(renderCard)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          </>
+        )}
       </div>
+
+      {/* ③ Sticky Bottom Action Dock (0-scroll access to Generate + Next Actions · Collapsible to 1 line) */}
+      {activeCaseId !== null ? (
+        <div
+          className="cm-suggestions-dock flex shrink-0 flex-col gap-2 border-t border-border bg-card px-3 py-2.5"
+          data-dock-collapsed={dockCollapsed ? 'true' : 'false'}
+          data-testid="suggestions-action-dock"
+        >
+          {dockCollapsed ? (
+            <div className="flex items-center gap-1.5">
+              {primaryDockAction !== undefined ? (
+                <Button
+                  className="h-7 min-w-0 flex-1 justify-center gap-1.5 border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info"
+                  data-testid={`ambient-action-${primaryDockAction.id}`}
+                  disabled={isRunning && primaryDockAction.kind !== 'inspect-record'}
+                  onClick={() => onAmbientAction(primaryDockAction)}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <span className="truncate">{primaryDockAction.label}</span>
+                  {primaryDockAction.kind === 'inspect-record' ? (
+                    <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                  ) : null}
+                </Button>
+              ) : (
+                <Button
+                  className="cm-agent-action-btn h-7 min-w-0 flex-1 justify-center gap-1.5 text-xs"
+                  data-testid="suggestions-generate-cta"
+                  data-working={isRunning ? 'true' : 'false'}
+                  disabled={isRunning}
+                  onClick={onAskAssistantForSuggestions}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                >
+                  <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
+                  <span className="truncate">
+                    {isRunning
+                      ? (zh ? '临床助手分析中…' : 'Analyzing…')
+                      : (zh ? '生成智能建议' : 'Generate suggestions')}
+                  </span>
+                </Button>
+              )}
+              <Button
+                aria-expanded={false}
+                className="h-7 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground"
+                data-testid="suggestions-dock-toggle"
+                onClick={() => setDockCollapsed(false)}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <span>{zh ? '展开操作台' : 'Expand'}</span>
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-2 text-xs"
+                  data-testid="suggestions-generate-cta"
+                  data-working={isRunning ? 'true' : 'false'}
+                  disabled={isRunning}
+                  onClick={onAskAssistantForSuggestions}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {isRunning ? (
+                    <>
+                      <span aria-hidden="true" className="cm-agent-working-bars">
+                        <span className="cm-agent-working-bar" />
+                        <span className="cm-agent-working-bar" />
+                        <span className="cm-agent-working-bar" />
+                      </span>
+                      <span className="truncate">{zh ? '临床助手正在分析病例并刷新总览…' : 'Assistant analyzing & updating overview…'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                      <span className="truncate">{zh ? '按当前阶段生成智能建议' : 'Generate stage suggestions'}</span>
+                    </>
+                  )}
+                </Button>
+                <Button
+                  aria-expanded={true}
+                  className="h-8 shrink-0 gap-0.5 px-2 text-[11px] text-muted-foreground"
+                  data-testid="suggestions-dock-toggle"
+                  onClick={() => setDockCollapsed(true)}
+                  size="xs"
+                  title={zh ? '收起底部操作台以获得更大总览阅读区' : 'Collapse action dock'}
+                  type="button"
+                  variant="ghost"
+                >
+                  <span>{zh ? '收起' : 'Hide'}</span>
+                  <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+                </Button>
+              </div>
+              {combinedNextActions.length > 0 ? (
+                <AmbientSuggestionChips
+                  actions={combinedNextActions}
+                  disabled={isRunning}
+                  onSelect={onAmbientAction}
+                  variant="dock"
+                  zh={zh}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
 
       {/* EMR Human-Edit Conflict AlertDialog */}
       <AlertDialog

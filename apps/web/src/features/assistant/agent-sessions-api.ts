@@ -479,6 +479,9 @@ export function applyAgentSessionSseEvent(
         ...(event.clinicalSuggestions !== undefined
           ? { clinicalSuggestions: event.clinicalSuggestions }
           : {}),
+        ...(event.clinicalOverview !== undefined
+          ? { clinicalOverview: event.clinicalOverview }
+          : {}),
         ...(event.mutationVersion !== undefined ? { mutationVersion: event.mutationVersion } : {}),
       }
     }

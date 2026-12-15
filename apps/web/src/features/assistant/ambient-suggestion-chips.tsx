@@ -41,11 +41,13 @@ export function AmbientSuggestionChips({
   actions,
   disabled = false,
   onSelect,
+  variant = 'card',
   zh,
 }: {
   actions: readonly AmbientSuggestedAction[]
   disabled?: boolean | undefined
   onSelect: (action: AmbientSuggestedAction) => void
+  variant?: 'card' | 'dock' | undefined
   zh: boolean
 }): React.JSX.Element | null {
   if (actions.length === 0) return null
@@ -53,11 +55,18 @@ export function AmbientSuggestionChips({
   return (
     <div
       aria-label={zh ? '临床助手推荐下一步操作' : 'Recommended next clinical actions'}
-      className="flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/25 p-2.5"
+      className={variant === 'dock'
+        ? 'flex flex-col gap-1.5'
+        : 'flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/25 p-2.5'}
       data-testid="assistant-ambient-suggestions"
     >
       <div className="flex items-center justify-between gap-2 text-[0.6875rem] font-medium text-muted-foreground">
         <span>{zh ? '推荐下一步操作' : 'Suggested next actions'}</span>
+        {variant === 'dock' ? (
+          <span className="text-[10.5px] font-normal text-muted-foreground/80">
+            {zh ? '常驻停靠 · 随时直达' : 'Always pinned'}
+          </span>
+        ) : null}
       </div>
       <div className="flex flex-wrap gap-1.5">
         {actions.map((action) => {

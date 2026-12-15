@@ -50,7 +50,10 @@ import {
   ClinMeshClinicalSuggestionsDoc,
   mergeClinicalSuggestionsList,
   normalizeAndEnrichClinicalSuggestions,
+  normalizeAndMergeClinicalOverview,
+  toPublicClinicalOverview,
   toPublicClinicalSuggestions,
+  toStoredClinicalOverview,
   toStoredClinicalSuggestionItems,
 } from './clinical-suggestions-service.ts'
 import {
@@ -4146,6 +4149,139 @@ export function createProductionHisToolsBundle(
           ...(dropped.length > 0 ? { dropped } : {}),
         }
         options.devReflection?.recordToolOutcome(api.conversationId, 'propose_clinical_suggestions', true)
+        return {
+          output: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredOutput: toJsonValue(payload),
+        }
+      },
+    }),
+    defineTool({
+      name: 'update_clinical_overview',
+      description: '【实时刷新患者总体情况总览】向右侧智能建议顶部的「患者总体情况」4 张子卡（关键信息分析、临床诊断与鉴别、检查建议、治疗与处方建议）同步当前最新临床综合研判，支持增量更新任意子卡，无需医生确认、不触发写库。注意：严禁标注“中医/西医”字样；严禁编造未检查的体格检查或隐藏病例真值；如实列出当前仍缺乏的关键证据与待排除鉴别诊断。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keyInfo: {
+            type: 'object',
+            description: '关键信息分析子卡：高度浓缩的人口学、病程演变、客观体征、既往/过敏史与当前信息缺口',
+            properties: {
+              summary: { type: 'string', description: '2-4 句精炼临床摘要' },
+              missingInfo: { type: 'string', description: '当前仍缺失的关键病史、查体或检查信息（无则可略）' },
+            },
+            required: ['summary'],
+            additionalProperties: false,
+          },
+          diagnosis: {
+            type: 'object',
+            description: '临床诊断与鉴别子卡（不区分中西医）：总体研判 + 主/次/鉴别诊断清单及各自缺乏证据',
+            properties: {
+              summary: { type: 'string', description: '当前整体临床判断与鉴别思路（1-2 句）' },
+              items: {
+                type: 'array',
+                maxItems: 8,
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string', description: '诊断名称' },
+                    code: { type: 'string', description: '可选 ICD-10 编码' },
+                    roleLabel: { type: 'string', description: '简洁角色标签，如“主诊断”“次诊断”“可能诊断”“高危待排除”' },
+                    tone: { type: 'string', enum: ['plain', 'info', 'success', 'warning', 'danger'] },
+                    rationale: { type: 'string', description: '支持依据与临床逻辑' },
+                    missingEvidence: { type: 'string', description: '缺乏的关键证据或待核实项' },
+                  },
+                  required: ['name', 'rationale'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['summary', 'items'],
+            additionalProperties: false,
+          },
+          workup: {
+            type: 'object',
+            description: '检查建议子卡：检查总体目标、策略与重点项目及意义',
+            properties: {
+              goal: { type: 'string', description: '核心检查目标（1 句）' },
+              strategy: { type: 'string', description: '排查优先级与分步策略' },
+              items: {
+                type: 'array',
+                maxItems: 12,
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string', description: '检查/检验项目名' },
+                    statusLabel: { type: 'string', description: '如“优先急查”“待开”“已回报·异常”' },
+                    tone: { type: 'string', enum: ['plain', 'info', 'success', 'warning', 'danger'] },
+                    purpose: { type: 'string', description: '排查目的或结果意义' },
+                  },
+                  required: ['name', 'purpose'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['goal', 'items'],
+            additionalProperties: false,
+          },
+          treatment: {
+            type: 'object',
+            description: '治疗与处方建议子卡：治疗总体目标、安全红线/禁忌策略、推荐用药组合及危重收治评估',
+            properties: {
+              goal: { type: 'string', description: '治疗与处置总体目标（1 句）' },
+              strategy: { type: 'string', description: '给药原则、过敏/肾功能安全边界或收治住院评估' },
+              items: {
+                type: 'array',
+                maxItems: 10,
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string', description: '推荐药物/方案或收治处置名称' },
+                    statusLabel: { type: 'string', description: '如“待确证后启用”“推荐方案”“危重建议”' },
+                    tone: { type: 'string', enum: ['plain', 'info', 'success', 'warning', 'danger'] },
+                    purpose: { type: 'string', description: '用药目的、关键禁忌核实或收治指征' },
+                  },
+                  required: ['name', 'purpose'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['goal', 'items'],
+            additionalProperties: false,
+          },
+        },
+        additionalProperties: false,
+      },
+      structuredOutputSchema: { type: 'object' },
+      callers: ['model', 'tools'],
+      replay: 'safe',
+      execute: async (raw, api, context) => {
+        const activeMeta = options.ambientTracker?.getActiveMeta(api.conversationId) ?? null
+        const nowIso = new Date(api.now()).toISOString()
+        let updatedSections: readonly string[] = []
+        let savedUpdatedAt = nowIso
+
+        await api.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshClinicalSuggestionsDoc, api.conversationId)
+          const existing = toPublicClinicalOverview(doc)
+          const merged = normalizeAndMergeClinicalOverview({
+            existing,
+            rawPatch: raw,
+            nowIso,
+            roundNumber: activeMeta?.roundNumber,
+          })
+          updatedSections = merged.updatedSections
+          if (merged.updatedSections.length > 0 && merged.overview !== null) {
+            doc.overview = toStoredClinicalOverview(merged.overview)
+            savedUpdatedAt = merged.overview.updatedAt
+          }
+        }, context)
+
+        const payload = {
+          ok: updatedSections.length > 0,
+          updatedSections,
+          updatedAt: savedUpdatedAt,
+          ...(updatedSections.length === 0 ? { message: '未检测到可更新的总体情况字段。' } : {}),
+        }
+        options.devReflection?.recordToolOutcome(api.conversationId, 'update_clinical_overview', true)
         return {
           output: [{ type: 'text', text: JSON.stringify(payload) }],
           structuredOutput: toJsonValue(payload),

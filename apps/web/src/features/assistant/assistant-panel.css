@@ -2129,3 +2129,12 @@
     animation-delay: 0.32s;
   }
 }
+
+/* ─── Smart Suggestions Sticky Bottom Action Dock ─── */
+.cm-suggestions-dock {
+  box-shadow: 0 -6px 18px color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.dark .cm-suggestions-dock {
+  box-shadow: 0 -8px 22px color-mix(in srgb, #000000 42%, transparent);
+}

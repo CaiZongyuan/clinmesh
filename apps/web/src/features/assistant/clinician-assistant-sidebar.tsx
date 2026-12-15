@@ -466,6 +466,12 @@ function describeToolPresence(toolName: string, zh: boolean): {
       headline: zh ? '正在整理病历/诊断/检查/处方智能建议卡片' : 'Preparing structured clinical suggestion cards',
     }
   }
+  if (toolName === 'update_clinical_overview') {
+    return {
+      phase: 'compute',
+      headline: zh ? '正在刷新患者总体情况实时总览' : 'Refreshing live patient clinical overview',
+    }
+  }
   if (toolName.includes('clinical_document')) {
     return {
       phase: toolName.includes('preview') ? 'verify' : toolName.endsWith('_sign') ? 'approval' : 'draft',
@@ -773,6 +779,8 @@ export function ClinicianAssistantSidebar({
     postReportNextActions,
     canAutoAccept,
     existingPrescriptionTrack,
+    caseDetail: activeOutpatientCaseDetail,
+    workflowStage: activeOutpatientWorkflowStage,
   } = useUnifiedClinicalSuggestions({
     activeCaseId: activeOutpatientCaseId,
     session,
@@ -868,8 +876,8 @@ export function ClinicianAssistantSidebar({
   const handleAskAssistantForSuggestions = useCallback(() => {
     sendDirect(
       zh
-        ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 结合报告确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治住院 → 完诊），仅针对当前阶段先调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量），再调用 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
-        : 'Check the current outpatient workflow stage first (consultation & EMR draft → sign 1st EMR → preliminary diagnosis → investigations → confirm primary diagnosis → revise & sign 2nd EMR → Rx/admission → completion), look up real catalog IDs via `macro_search_clinical_catalog`, and call `propose_clinical_suggestions` ONLY for the current stage without jumping ahead or fabricating physical exam.',
+        ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 结合报告确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治住院 → 完诊），先调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（关键信息分析、临床诊断与鉴别、检查建议、治疗与处方建议；严禁标注中西医，如实标明缺失信息与缺乏证据），再仅针对当前阶段调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量），调用 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
+        : 'Check the current outpatient workflow stage first, call `update_clinical_overview` to refresh the 4-card patient overview (key info, diagnosis & differential without TCM/Western labels, workup, treatment/Rx), then look up real catalog IDs via `macro_search_clinical_catalog` and call `propose_clinical_suggestions` ONLY for the current stage without jumping ahead or fabricating physical exam.',
     )
   }, [sendDirect, zh])
 
@@ -1539,6 +1547,8 @@ export function ClinicianAssistantSidebar({
             activeCaseId={activeOutpatientCaseId}
             ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
             approvalPending={resolveApprovalMutation.isPending}
+            caseDetail={activeOutpatientCaseDetail}
+            clinicalOverview={activeDetail?.clinicalOverview ?? null}
             isRunning={isRunning || ambientLocalSyncing}
             onAmbientAction={handleAmbientAction}
             onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
@@ -1569,6 +1579,7 @@ export function ClinicianAssistantSidebar({
             postReportNextActions={postReportNextActions}
             rows={unifiedSuggestionRows}
             specialtyContext={specialtyContext}
+            workflowStage={activeOutpatientWorkflowStage}
             zh={zh}
           />
         ) : null}

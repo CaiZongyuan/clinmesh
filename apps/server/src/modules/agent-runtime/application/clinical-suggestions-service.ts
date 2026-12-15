@@ -1,8 +1,14 @@
 import { defineDoc } from '@earendil-works/pi-durable'
 import {
   ambientClinicalDocumentFieldKeySchema,
+  clinicalOverviewSchema,
+  clinicalOverviewToneSchema,
   clinicalSuggestionItemSchema,
   type AmbientClinicalDocumentFieldKey,
+  type ClinicalOverview,
+  type ClinicalOverviewDiagnosisItem,
+  type ClinicalOverviewPlanItem,
+  type ClinicalOverviewTone,
   type ClinicalSuggestionInvestigationSubKind,
   type ClinicalSuggestionItem,
   type ClinicalSuggestionSource,
@@ -47,6 +53,7 @@ export type ClinicalSuggestionsJsonObject = { [key: string]: ClinicalSuggestions
 
 export type StoredClinicalSuggestionsDoc = {
   items: ClinicalSuggestionsJsonObject[]
+  overview?: ClinicalSuggestionsJsonObject | null
 }
 
 export const ClinMeshClinicalSuggestionsDoc = defineDoc<StoredClinicalSuggestionsDoc>({
@@ -57,6 +64,7 @@ export const ClinMeshClinicalSuggestionsDoc = defineDoc<StoredClinicalSuggestion
   fork: 'initial',
   initial: () => ({
     items: [],
+    overview: null,
   }),
   checkpointWhen: () => true,
 })
@@ -77,6 +85,171 @@ export function toPublicClinicalSuggestions(
     if (parsed.success) out.push(parsed.data)
   }
   return out
+}
+
+export function toStoredClinicalOverview(
+  overview: ClinicalOverview | null,
+): ClinicalSuggestionsJsonObject | null {
+  if (overview === null) return null
+  return JSON.parse(JSON.stringify(overview)) as ClinicalSuggestionsJsonObject
+}
+
+export function toPublicClinicalOverview(
+  doc: StoredClinicalSuggestionsDoc | undefined,
+): ClinicalOverview | null {
+  if (!doc || doc.overview === undefined || doc.overview === null) return null
+  const parsed = clinicalOverviewSchema.safeParse(doc.overview)
+  return parsed.success ? parsed.data : null
+}
+
+function cleanOverviewTone(value: unknown): ClinicalOverviewTone | undefined {
+  const parsed = clinicalOverviewToneSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
+function cleanDiagnosisOverviewItems(rawItems: unknown): ClinicalOverviewDiagnosisItem[] {
+  if (!Array.isArray(rawItems)) return []
+  const out: ClinicalOverviewDiagnosisItem[] = []
+  for (const raw of rawItems) {
+    if (out.length >= 8) break
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, unknown>
+    const name = cleanString(rec.name, 160)
+    const rationale = cleanString(rec.rationale ?? rec.desc ?? rec.reason, 600)
+    if (!name || !rationale) continue
+    const code = cleanString(rec.code, 40)
+    const roleLabel = cleanString(rec.roleLabel ?? rec.badge, 40)
+    const tone = cleanOverviewTone(rec.tone)
+    const missingEvidence = cleanString(rec.missingEvidence ?? rec.missing, 400)
+    out.push({
+      name,
+      ...(code !== undefined ? { code } : {}),
+      ...(roleLabel !== undefined ? { roleLabel } : {}),
+      ...(tone !== undefined ? { tone } : {}),
+      rationale,
+      ...(missingEvidence !== undefined ? { missingEvidence } : {}),
+    })
+  }
+  return out
+}
+
+function cleanPlanOverviewItems(rawItems: unknown, maxItems: number): ClinicalOverviewPlanItem[] {
+  if (!Array.isArray(rawItems)) return []
+  const out: ClinicalOverviewPlanItem[] = []
+  for (const raw of rawItems) {
+    if (out.length >= maxItems) break
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, unknown>
+    const name = cleanString(rec.name, 160)
+    const purpose = cleanString(rec.purpose ?? rec.desc ?? rec.rationale, 400)
+    if (!name || !purpose) continue
+    const statusLabel = cleanString(rec.statusLabel ?? rec.status, 40)
+    const tone = cleanOverviewTone(rec.tone)
+    out.push({
+      name,
+      ...(statusLabel !== undefined ? { statusLabel } : {}),
+      ...(tone !== undefined ? { tone } : {}),
+      purpose,
+    })
+  }
+  return out
+}
+
+/**
+ * Normalizes and merges an incremental clinical overview update from the AI assistant
+ * into the existing conversation overview without overwriting untouched sections.
+ */
+export function normalizeAndMergeClinicalOverview(input: {
+  readonly existing: ClinicalOverview | null
+  readonly rawPatch: unknown
+  readonly nowIso: string
+  readonly roundNumber?: number | undefined
+}): { readonly overview: ClinicalOverview | null; readonly updatedSections: readonly string[] } {
+  const { existing, rawPatch, nowIso, roundNumber } = input
+  if (rawPatch === null || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    return { overview: existing, updatedSections: [] }
+  }
+  const rec = rawPatch as Record<string, unknown>
+  const updatedSections: string[] = []
+
+  let nextKeyInfo = existing?.keyInfo
+  if (rec.keyInfo !== null && typeof rec.keyInfo === 'object' && !Array.isArray(rec.keyInfo)) {
+    const rawKey = rec.keyInfo as Record<string, unknown>
+    const summary = cleanString(rawKey.summary, 1_200)
+    const missingInfo = cleanString(rawKey.missingInfo, 600)
+    if (summary !== undefined) {
+      nextKeyInfo = {
+        summary,
+        ...(missingInfo !== undefined ? { missingInfo } : {}),
+      }
+      updatedSections.push('keyInfo')
+    }
+  }
+
+  let nextDiagnosis = existing?.diagnosis
+  if (rec.diagnosis !== null && typeof rec.diagnosis === 'object' && !Array.isArray(rec.diagnosis)) {
+    const rawDx = rec.diagnosis as Record<string, unknown>
+    const items = cleanDiagnosisOverviewItems(rawDx.items)
+    const summary = cleanString(rawDx.summary, 800) ?? existing?.diagnosis?.summary
+    if (summary !== undefined || items.length > 0) {
+      nextDiagnosis = {
+        summary: summary ?? items.map(item => item.name).join('；'),
+        items,
+      }
+      updatedSections.push('diagnosis')
+    }
+  }
+
+  let nextWorkup = existing?.workup
+  if (rec.workup !== null && typeof rec.workup === 'object' && !Array.isArray(rec.workup)) {
+    const rawWorkup = rec.workup as Record<string, unknown>
+    const items = cleanPlanOverviewItems(rawWorkup.items, 12)
+    const goal = cleanString(rawWorkup.goal, 300) ?? existing?.workup?.goal
+    const strategy = cleanString(rawWorkup.strategy, 600)
+    if (goal !== undefined || items.length > 0) {
+      nextWorkup = {
+        goal: goal ?? '完善必要辅助检查以明确诊断并排除高危病因',
+        ...(strategy !== undefined ? { strategy } : {}),
+        items,
+      }
+      updatedSections.push('workup')
+    }
+  }
+
+  let nextTreatment = existing?.treatment
+  if (rec.treatment !== null && typeof rec.treatment === 'object' && !Array.isArray(rec.treatment)) {
+    const rawTx = rec.treatment as Record<string, unknown>
+    const items = cleanPlanOverviewItems(rawTx.items, 10)
+    const goal = cleanString(rawTx.goal, 300) ?? existing?.treatment?.goal
+    const strategy = cleanString(rawTx.strategy, 600)
+    if (goal !== undefined || items.length > 0) {
+      nextTreatment = {
+        goal: goal ?? '结合确诊诊断与安全红线制定个体化治疗与处置方案',
+        ...(strategy !== undefined ? { strategy } : {}),
+        items,
+      }
+      updatedSections.push('treatment')
+    }
+  }
+
+  if (updatedSections.length === 0) {
+    return { overview: existing, updatedSections: [] }
+  }
+
+  const candidate: ClinicalOverview = {
+    ...(nextKeyInfo !== undefined ? { keyInfo: nextKeyInfo } : {}),
+    ...(nextDiagnosis !== undefined ? { diagnosis: nextDiagnosis } : {}),
+    ...(nextWorkup !== undefined ? { workup: nextWorkup } : {}),
+    ...(nextTreatment !== undefined ? { treatment: nextTreatment } : {}),
+    updatedAt: nowIso,
+    ...((roundNumber ?? existing?.roundNumber) !== undefined
+      ? { roundNumber: roundNumber ?? existing?.roundNumber }
+      : {}),
+  }
+  const parsed = clinicalOverviewSchema.safeParse(candidate)
+  return parsed.success
+    ? { overview: parsed.data, updatedSections }
+    : { overview: existing, updatedSections: [] }
 }
 
 export const MAX_STORED_CLINICAL_SUGGESTIONS = 32

@@ -538,6 +538,57 @@ export const resolveClinicalSuggestionRequestSchema = z.object({
 }).strict()
 export type ResolveClinicalSuggestionRequest = z.infer<typeof resolveClinicalSuggestionRequestSchema>
 
+export const clinicalOverviewToneSchema = z.enum([
+  'plain',
+  'info',
+  'success',
+  'warning',
+  'danger',
+])
+export type ClinicalOverviewTone = z.infer<typeof clinicalOverviewToneSchema>
+
+export const clinicalOverviewDiagnosisItemSchema = z.object({
+  name: z.string().min(1).max(160),
+  code: z.string().max(40).optional(),
+  roleLabel: z.string().min(1).max(40).optional(),
+  tone: clinicalOverviewToneSchema.optional(),
+  rationale: z.string().min(1).max(600),
+  missingEvidence: z.string().max(400).optional(),
+}).strict()
+export type ClinicalOverviewDiagnosisItem = z.infer<typeof clinicalOverviewDiagnosisItemSchema>
+
+export const clinicalOverviewPlanItemSchema = z.object({
+  name: z.string().min(1).max(160),
+  statusLabel: z.string().max(40).optional(),
+  tone: clinicalOverviewToneSchema.optional(),
+  purpose: z.string().min(1).max(400),
+}).strict()
+export type ClinicalOverviewPlanItem = z.infer<typeof clinicalOverviewPlanItemSchema>
+
+export const clinicalOverviewSchema = z.object({
+  keyInfo: z.object({
+    summary: z.string().min(1).max(1_200),
+    missingInfo: z.string().max(600).optional(),
+  }).strict().optional(),
+  diagnosis: z.object({
+    summary: z.string().min(1).max(800),
+    items: z.array(clinicalOverviewDiagnosisItemSchema).max(8),
+  }).strict().optional(),
+  workup: z.object({
+    goal: z.string().min(1).max(300),
+    strategy: z.string().max(600).optional(),
+    items: z.array(clinicalOverviewPlanItemSchema).max(12),
+  }).strict().optional(),
+  treatment: z.object({
+    goal: z.string().min(1).max(300),
+    strategy: z.string().max(600).optional(),
+    items: z.array(clinicalOverviewPlanItemSchema).max(10),
+  }).strict().optional(),
+  updatedAt: z.string().min(1),
+  roundNumber: z.number().int().positive().optional(),
+}).strict()
+export type ClinicalOverview = z.infer<typeof clinicalOverviewSchema>
+
 export const agentSessionMessageSchema = z.object({
   id: z.string().min(1),
   entryId: z.number().int().positive().nullable(),
@@ -778,6 +829,7 @@ export const agentSessionDetailSchema = z.object({
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
   ambientState: ambientConsultationStateSchema.optional(),
   clinicalSuggestions: z.array(clinicalSuggestionItemSchema).optional(),
+  clinicalOverview: clinicalOverviewSchema.nullable().optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionDetail = z.infer<typeof agentSessionDetailSchema>
@@ -1057,6 +1109,7 @@ export const agentSessionSseStatusPatchEventSchema = z.object({
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
   ambientState: ambientConsultationStateSchema.optional(),
   clinicalSuggestions: z.array(clinicalSuggestionItemSchema).optional(),
+  clinicalOverview: clinicalOverviewSchema.nullable().optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionSseStatusPatchEvent = z.infer<typeof agentSessionSseStatusPatchEventSchema>

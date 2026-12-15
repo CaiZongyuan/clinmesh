@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
-import type { AgentPendingApproval, ClinicalSuggestionItem } from '@clinmesh/contracts/agent-sessions'
+import type {
+  AgentPendingApproval,
+  ClinicalOverview,
+  ClinicalSuggestionItem,
+} from '@clinmesh/contracts/agent-sessions'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import { scheduleConfirmTargetHighlight } from '../../shell/consultation-ambient-store.ts'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
+import { deriveLiveClinicalOverview } from './clinical-overview-model.ts'
 import {
   buildDiagnosisLifecycleSuggestions,
   buildOutpatientStageNextActions,
@@ -156,6 +161,16 @@ describe('ClinicalSuggestionsPane', () => {
     expect(screen.queryByTestId('suggestions-batch-accept-btn')).toBeNull()
     expect(screen.queryByText(/采纳仅入草稿/)).toBeNull()
 
+    // Normal draft groups (diagnosis & investigation) are collapsed by default; alert groups (prescription blocker & EMR conflict) auto-expand
+    expect(screen.getByTestId('draft-group-diagnosis').getAttribute('data-group-open')).toBe('false')
+    expect(screen.getByTestId('draft-group-investigation').getAttribute('data-group-open')).toBe('false')
+    expect(screen.getByTestId('draft-group-prescription').getAttribute('data-group-open')).toBe('true')
+    expect(screen.getByTestId('draft-group-record').getAttribute('data-group-open')).toBe('true')
+
+    // Expand diagnosis and investigation groups to manually accept pending cards
+    fireEvent.click(screen.getByTestId('draft-group-toggle-diagnosis'))
+    fireEvent.click(screen.getByTestId('draft-group-toggle-investigation'))
+
     // Manual accept still works for individual pending cards (e.g. after undo/restore)
     fireEvent.click(screen.getByTestId('suggestion-accept-dx-cap'))
     fireEvent.click(screen.getByTestId('suggestion-accept-lab-cbc'))
@@ -164,7 +179,7 @@ describe('ClinicalSuggestionsPane', () => {
     // Server resolve called for server AI item dx-cap, NOT for client-projected cds item lab-cbc
     expect(onServerResolve).toHaveBeenCalledWith('dx-cap', 'accept')
 
-    // Filter to prescription only
+    // Filter to prescription only (moved into bottom drafts section)
     fireEvent.click(screen.getByTestId('suggestions-filter-prescription'))
     expect(screen.getByTestId('clinical-suggestion-card-rx-amox')).toBeTruthy()
     expect(screen.queryByTestId('clinical-suggestion-card-dx-cap')).toBeNull()
@@ -267,6 +282,8 @@ describe('ClinicalSuggestionsPane', () => {
       />,
     )
 
+    // Expand collapsed diagnosis group before clicking Undo on modified suggestion
+    fireEvent.click(screen.getByTestId('draft-group-toggle-diagnosis'))
     // Clicking Undo on modified suggestion opens confirmation AlertDialog
     fireEvent.click(screen.getByTestId('suggestion-undo-dx-mod'))
     expect(useClinicalSuggestionsBridgeStore.getState().pendingUndoQueue).toHaveLength(0)
@@ -348,7 +365,8 @@ describe('ClinicalSuggestionsPane', () => {
     fireEvent.click(within(approvalsStack).getByTestId('assistant-approval-approve'))
     expect(onResolveApproval).toHaveBeenCalledWith('appr-inline-1', true)
 
-    // Reverted card stays visible with "已撤销" badge and "复原" button
+    // Expand collapsed EMR group to inspect reverted card with "已撤销" badge and "复原" button
+    fireEvent.click(screen.getByTestId('draft-group-toggle-record'))
     const revertedCard = screen.getByTestId('clinical-suggestion-card-ambient-prov:historyOfPresentIllness')
     expect(revertedCard.getAttribute('data-suggestion-status')).toBe('reverted')
     expect(within(revertedCard).getByText('已撤销')).toBeTruthy()
@@ -843,6 +861,12 @@ describe('ClinicalSuggestionsPane', () => {
     expect(screen.getByRole('button', { name: /去病历页核对签署/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /追问胸痛放射部位/ })).toBeTruthy()
 
+    // Expand collapsed draft groups to verify clean unified "去核对" button on each domain
+    fireEvent.click(screen.getByTestId('draft-group-toggle-diagnosis'))
+    fireEvent.click(screen.getByTestId('draft-group-toggle-investigation'))
+    fireEvent.click(screen.getByTestId('draft-group-toggle-prescription'))
+    fireEvent.click(screen.getByTestId('draft-group-toggle-record'))
+
     // Zero high-risk agent commit buttons on accepted cards
     expect(screen.queryByTestId('suggestion-commit-post-report:auxiliaryExamination')).toBeNull()
     expect(screen.queryByTestId('suggestion-commit-dx-confirm-1')).toBeNull()
@@ -1195,7 +1219,207 @@ describe('ClinicalSuggestionsPane', () => {
       />,
     )
 
+    // Expand collapsed investigation group to inspect auto-accepted card badge
+    fireEvent.click(screen.getByTestId('draft-group-toggle-investigation'))
     expect(screen.getByText('已自动写入草稿')).toBeTruthy()
     expect(screen.getByTestId('suggestion-undo-ai-lab-auto')).toBeTruthy()
+  })
+
+  it('renders 4-card live Patient Overview at top, collapsible Sticky Bottom Action Dock, bottom filter chips, and orders draft groups with EMR pinned last', () => {
+    const onAmbientAction = vi.fn()
+    const onAskAssistant = vi.fn()
+    const caseDetail = {
+      caseId: 'case-overview',
+      encounter: { id: 'enc-overview', status: 'in-progress', versionId: '2' },
+      patient: { id: 'pat-1', name: '陈志远', gender: 'male', birthDate: '1959-03-10', identifier: 'P001', synthetic: true, versionId: '1' },
+      presentation: {
+        chiefComplaint: '间断胸骨后闷痛 6 小时，伴出汗、气短',
+        summary: '患者 6 小时前出现胸骨后压榨样闷痛，每次持续 10–15 分钟。',
+        vitalSigns: {
+          temperatureC: 36.7,
+          pulseBpm: 96,
+          respirationBpm: 19,
+          bloodPressure: { systolicMmHg: 148, diastolicMmHg: 90 },
+          oxygenSaturationPct: 97,
+        },
+      },
+      triage: { acuityCode: 'level-2' },
+      allergies: [],
+      priorFacts: [],
+      consultation: {
+        version: 2,
+        turns: [
+          { id: 't1', sequence: 1, speaker: 'doctor', kind: 'text', messageText: '哪里不舒服？' },
+          { id: 't2', sequence: 2, speaker: 'patient', kind: 'text', messageText: '胸口闷痛6小时了。' },
+        ],
+      },
+      clinicalDocument: {
+        signed: [
+          { revisionNumber: 1, content: { chiefComplaint: '间断胸骨后闷痛 6 小时' } },
+          { revisionNumber: 2, content: { chiefComplaint: '间断胸骨后闷痛 6 小时', assessment: 'NSTEMI', disposition: '双抗并收治', followUp: '心电监护' } },
+        ],
+      },
+      diagnosis: {
+        draftVersion: 2,
+        confirmation: {
+          entries: [
+            {
+              catalogItemId: 'dx-nstemi',
+              code: 'I21.401',
+              display: '急性非ST段抬高型心肌梗死',
+              role: 'primary',
+              verificationStatus: 'confirmed',
+            },
+          ],
+        },
+      },
+      laboratoryRequests: {
+        requests: [
+          {
+            id: 'lab-1',
+            status: 'reported',
+            catalogItemId: 'lab-trop',
+            laboratoryService: { nameZh: '高敏心肌肌钙蛋白 I' },
+            report: {
+              revisionNumber: 1,
+              conclusion: '高敏肌钙蛋白 I 明显升高至 0.42 ng/mL（危急值）',
+              results: [{ code: 'TROP', display: '高敏肌钙蛋白 I', value: 0.42, interpretation: 'high' }],
+            },
+          },
+        ],
+      },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+      medicationConclusion: { draftVersion: 1 },
+    } as unknown as DoctorCaseDetail
+
+    const aiOverview: ClinicalOverview = {
+      keyInfo: {
+        summary: '67 岁男性，确诊急性非 ST 段抬高型心肌梗死（NSTEMI），高敏肌钙蛋白 I 明显升高，第二版病历已签。',
+        missingInfo: '高危 NSTEMI 建议并行开具住院证。',
+      },
+      diagnosis: {
+        summary: '结合肌钙蛋白显著升高与典型胸痛，主诊断明确为 NSTEMI。',
+        items: [
+          {
+            name: '急性肺栓塞',
+            roleLabel: '已基本排除',
+            tone: 'plain',
+            rationale: 'D-二聚体阴性且存在明确冠脉缺血证据。',
+          },
+        ],
+      },
+      workup: {
+        goal: '核心急查均已回报并归档',
+        items: [],
+      },
+      treatment: {
+        goal: '启动 ACS 双联抗血小板 + 强化他汀，并评估收治心内科住院',
+        strategy: '优先选用本院药房整包装药品，避开重复 P2Y12 联用。',
+        items: [
+          { name: '阿司匹林肠溶片 + 氯吡格雷', statusLabel: '推荐方案', tone: 'info', purpose: 'ACS 抗血小板核心方案' },
+        ],
+      },
+      updatedAt: NOW,
+      roundNumber: 3,
+    }
+
+    const rows = buildSampleRows()
+
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-overview"
+        ambientSuggestedActions={[]}
+        caseDetail={caseDetail}
+        clinicalOverview={aiOverview}
+        isRunning={false}
+        onAmbientAction={onAmbientAction}
+        onAskAssistantForSuggestions={onAskAssistant}
+        onOpenGuidelineDrawer={vi.fn()}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={vi.fn()}
+        postReportNextActions={[
+          { id: 'jump-rx', kind: 'inspect-record', label: '去处方页签发', target: 'prescription' },
+          { id: 'jump-ref', kind: 'inspect-record', label: '去开具住院证 / 转院', target: 'inpatient-referral' },
+        ]}
+        rows={rows}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        workflowStage="treatment-or-referral"
+        zh
+      />,
+    )
+
+    // 1. Overview panel renders all 4 cards with NO 中医/西医 labels
+    const overviewSection = screen.getByTestId('clinical-overview-section')
+    expect(overviewSection.textContent).toContain('关键信息分析')
+    expect(overviewSection.textContent).toContain('临床诊断与鉴别')
+    expect(overviewSection.textContent).toContain('检查建议')
+    expect(overviewSection.textContent).toContain('治疗与处方建议')
+    expect(overviewSection.textContent).not.toMatch(/中医|西医/)
+
+    // 2. Stage-aware default open/collapse in treatment-or-referral: workup auto-collapses, treatment auto-expands
+    expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByTestId('overview-toggle-diagnosis').getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByTestId('overview-toggle-workup').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByTestId('overview-toggle-treatment').getAttribute('aria-expanded')).toBe('true')
+
+    // 1-click toggle all expands all 4, then collapses all 4
+    fireEvent.click(screen.getByTestId('overview-toggle-all'))
+    expect(screen.getByTestId('overview-toggle-workup').getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByTestId('overview-toggle-all'))
+    expect(screen.getByTestId('overview-toggle-keyInfo').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByTestId('overview-toggle-treatment').getAttribute('aria-expanded')).toBe('false')
+
+    // 3. Bottom drafts section hosts the filter chips and orders groups strictly: diagnosis -> investigation -> prescription -> record (EMR last!)
+    const draftsSection = screen.getByTestId('clinical-drafts-section')
+    expect(within(draftsSection).getByTestId('suggestions-filter-all')).toBeTruthy()
+    const groupOrder = Array.from(draftsSection.querySelectorAll('[data-testid^="draft-group-"]:not([data-testid^="draft-group-toggle-"])'))
+      .map(el => el.getAttribute('data-testid'))
+    expect(groupOrder).toEqual([
+      'draft-group-diagnosis',
+      'draft-group-investigation',
+      'draft-group-prescription',
+      'draft-group-record',
+    ])
+
+    // Clicking a domain filter chip auto-expands that domain group
+    fireEvent.click(within(draftsSection).getByTestId('suggestions-filter-diagnosis'))
+    expect(screen.getByTestId('draft-group-diagnosis').getAttribute('data-group-open')).toBe('true')
+    expect(screen.getByTestId('clinical-suggestion-card-dx-cap')).toBeTruthy()
+
+    // 4. Sticky Bottom Action Dock always renders generate CTA + next actions, and supports 1-click collapse to primary jump chip
+    const dock = screen.getByTestId('suggestions-action-dock')
+    expect(dock.getAttribute('data-dock-collapsed')).toBe('false')
+    const genBtn = within(dock).getByTestId('suggestions-generate-cta')
+    expect(genBtn.getAttribute('data-working')).toBe('false')
+    fireEvent.click(genBtn)
+    expect(onAskAssistant).toHaveBeenCalledTimes(1)
+
+    // Collapse dock -> shows single-line primary jump chip ("去处方页签发") and expand toggle
+    fireEvent.click(within(dock).getByTestId('suggestions-dock-toggle'))
+    expect(dock.getAttribute('data-dock-collapsed')).toBe('true')
+    fireEvent.click(within(dock).getByTestId('ambient-action-jump-rx'))
+    expect(onAmbientAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'jump-rx', target: 'prescription' }))
+
+    // Expand dock back
+    fireEvent.click(within(dock).getByTestId('suggestions-dock-toggle'))
+    expect(dock.getAttribute('data-dock-collapsed')).toBe('false')
+
+    // 5. Verify dual-track deterministic fallback when AI overview is null
+    const detOnly = deriveLiveClinicalOverview({
+      caseDetail,
+      centerDraft: undefined,
+      stage: 'treatment-or-referral',
+      rows,
+      specialtyContext: MOCK_SPECIALTY_CONTEXT,
+      aiOverview: null,
+      returnedSummaries: ['高敏心肌肌钙蛋白 I（检验第 1 版）：高敏肌钙蛋白 I 明显升高至 0.42 ng/mL（危急值）'],
+      zh: true,
+    })
+    expect(detOnly.diagnosis.items.some(d => d.name === '急性非ST段抬高型心肌梗死' && d.badge.includes('已确诊'))).toBe(true)
+    expect(detOnly.workup.items.some(w => w.name === '高敏心肌肌钙蛋白 I' && w.tone === 'danger')).toBe(true)
+    expect(detOnly.treatment.items.some(t => t.name.includes('住院收治') && t.tone === 'warning')).toBe(true)
+    expect(detOnly.keyInfo.missingInfo).toContain('安全拦截')
   })
 })

@@ -35,6 +35,7 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   macro_clinical_document_patch_draft: { zh: '增量更新门诊病历草稿', en: 'Patch outpatient medical record draft' },
   emit_clinical_suggestions: { zh: '生成下一步临床推荐', en: 'Emit next-step clinical suggestions' },
   propose_clinical_suggestions: { zh: '推送结构化智能建议卡片', en: 'Propose structured clinical suggestions' },
+  update_clinical_overview: { zh: '刷新患者总体情况总览', en: 'Refresh patient clinical overview' },
   batch_confirm_clinical_orders: {
     zh: '批量确认高危临床提交',
     en: 'Batch confirm clinical orders',
