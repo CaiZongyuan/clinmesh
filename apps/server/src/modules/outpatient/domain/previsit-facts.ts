@@ -91,9 +91,11 @@ export function intakeFacts(turns: Turn[]) {
       const related = symptom || general || (!competing.test(part) && (facts.has('complaint')
         || tightness.test(next) || symptomPhrase.test(next)))
       if (ambiguous.test(part)) {
-        if ((symptom || /胸口?.{0,4}[闷紧]/.test(part)) && !/现在|目前/.test(part)) conflicts.add('complaint')
-        if (activity.length && related) conflicts.add('trigger')
-        if (/休息|停下|歇/.test(part)) conflicts.add('relief')
+        const restingNoSymptom = /(?:现在|目前|休息时|静息时|不活动时|平时)/.test(part)
+          && !/(?:不|没|没有|未)(?:怎么)?(?:缓解|好转|管用|减轻)/.test(part)
+        if ((symptom || /胸口?.{0,4}[闷紧]/.test(part)) && !restingNoSymptom) conflicts.add('complaint')
+        if (activity.length && related && !/不活动/.test(part)) conflicts.add('trigger')
+        if (/休息|停下|歇/.test(part) && !restingNoSymptom) conflicts.add('relief')
         if (time && related) conflicts.add('onset')
         continue
       }
@@ -115,9 +117,12 @@ export function intakeFacts(turns: Turn[]) {
         covered.add(part)
       }
       if (activity.length && related && (symptom || /时|就|会这样|引起|诱发|以后|之后/.test(part))) {
-        const start = activity[0]!.index
-        const last = activity.at(-1)!
-        add('trigger', part.slice(start, last.index + last[0].length))
+        const existingTrigger = facts.get('trigger')
+        if (!existingTrigger || item === 'correction') {
+          const start = activity[0]!.index
+          const last = activity.at(-1)!
+          add('trigger', part.slice(start, last.index + last[0].length))
+        }
         covered.add(part)
       }
       if (time && (related || item === 'onset') && !competing.test(part)
@@ -126,7 +131,10 @@ export function intakeFacts(turns: Turn[]) {
         covered.add(part)
       }
       if (relief.test(part) && facts.has('complaint')) {
-        add('relief', part)
+        const existingRelief = facts.get('relief')
+        if (!existingRelief || item === 'correction') {
+          add('relief', part)
+        }
         covered.add(part)
       }
     }

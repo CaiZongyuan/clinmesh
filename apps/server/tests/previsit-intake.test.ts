@@ -885,3 +885,14 @@ it('拆除 50 词白名单后允许自然中文回应患者关切，且 0189 迁
   }
   expect(latest.rounds).toBe(10)
 })
+
+it('多轮预问诊中患者复述劳力诱因或说明静息时无胸闷不误删主诉与诱因，且真否定劳力胸闷仍拦截', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('医生您好，我今年四十六岁，最近两个星期快步走或爬楼梯时胸口发闷，休息几分钟就好了。')
+  await answer('现在没有不舒服')
+  await answer('平时休息时没有胸闷，不活动时也不会发闷，主要就是爬楼梯时会有点闷，休息三四分钟能缓解。')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json()
+  expect(session.summary).toContain('主诉 劳力性胸闷近两周')
+})
