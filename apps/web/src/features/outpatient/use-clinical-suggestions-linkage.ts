@@ -355,7 +355,10 @@ export function useClinicalSuggestionsLinkage({
             sug.role === 'primary' ? 'primary' : existingEntry.role
           const effectiveStatus = effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
             ? 'provisional'
-            : sug.verificationStatus
+            : existingEntry.verificationStatus === 'confirmed'
+              && (sug.verificationStatus === 'provisional' || sug.verificationStatus === 'unconfirmed')
+              ? 'confirmed'
+              : sug.verificationStatus
           const effectiveNote = sug.note !== undefined && sug.note.trim().length > 0
             ? sug.note.trim()
             : existingEntry.note

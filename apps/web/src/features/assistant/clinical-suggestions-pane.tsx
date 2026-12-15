@@ -596,12 +596,17 @@ export function buildOutpatientStageNextActions(
   }
 
   if (stage === 'confirm-diagnosis') {
+    const recordedPrimaryId = (caseDetail.diagnosis?.confirmation?.entries ?? []).find(
+      entry => entry.role === 'primary',
+    )?.catalogItemId
     const stagedDxEntries = caseDetail.diagnosis?.draft?.entries ?? centerDraft?.diagnosisEntries ?? []
-    const hasStagedConfirmedPrimaryDx = stagedDxEntries.some(
+    const stagedConfirmedPrimary = stagedDxEntries.find(
       entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
     )
+    const hasRefinedConfirmedPrimaryDx = stagedConfirmedPrimary !== undefined
+      && stagedConfirmedPrimary.catalogItemId !== recordedPrimaryId
     const actions: AmbientSuggestedAction[] = []
-    if (!hasStagedConfirmedPrimaryDx) {
+    if (!hasRefinedConfirmedPrimaryDx) {
       actions.push({
         id: 'post-report-update-diagnosis',
         kind: 'assistant-action',

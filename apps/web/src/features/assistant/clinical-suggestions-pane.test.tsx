@@ -509,6 +509,31 @@ describe('ClinicalSuggestionsPane', () => {
       'stage-jump-confirm-diagnosis',
     ])
 
+    // Even after dx-lifecycle auto-stages the SAME old diagnosis as confirmed, keep AI refine button available so doctor can switch to a more specific ICD-10 (e.g. NSTEMI)
+    expect(
+      buildOutpatientStageNextActions(
+        withReports,
+        { diagnosisEntries: [{ catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'confirmed', note: '' }] },
+        undefined,
+        true,
+      ).map(a => a.id),
+    ).toEqual([
+      'post-report-update-diagnosis',
+      'stage-jump-confirm-diagnosis',
+    ])
+
+    // Once a refined (different) confirmed primary diagnosis is staged in draft, only the direct jump remains
+    expect(
+      buildOutpatientStageNextActions(
+        withReports,
+        { diagnosisEntries: [{ catalogItemId: 'dx-nstemi', role: 'primary', verificationStatus: 'confirmed', note: '' }] },
+        undefined,
+        true,
+      ).map(a => a.id),
+    ).toEqual([
+      'stage-jump-confirm-diagnosis',
+    ])
+
     // Stage 6: Primary diagnosis confirmed, reports returned, 2nd EMR not yet signed -> Backfill & revise 2nd EMR!
     const withReportsAndConfirmedDx = {
       ...withReports,

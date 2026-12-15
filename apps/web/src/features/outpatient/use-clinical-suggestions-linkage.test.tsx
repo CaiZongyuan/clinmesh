@@ -697,4 +697,79 @@ describe('useClinicalSuggestionsLinkage', () => {
     expect(snapshots?.['dx-sec-2']).toMatchObject({ kind: 'diagnosis', catalogItemId: 'dx-fh', appliedRole: 'secondary' })
     expect(snapshots?.['dx-pri-1']?.kind === 'diagnosis' && snapshots['dx-pri-1'].demotedPrimaryCatalogItemId).toBeUndefined()
   })
+
+  it('never downgrades an already-confirmed diagnosis entry back to provisional when a stale suggestion arrives', () => {
+    const saveCaseDiagnosis = vi.fn()
+    const detail = {
+      caseId: 'case-no-downgrade',
+      status: 'in-progress',
+      encounter: { id: 'enc-no-downgrade', status: 'in-progress', versionId: '2' },
+      diagnosis: {
+        draftVersion: 1,
+        draft: {
+          entries: [{
+            catalogItemId: 'dx-htn',
+            role: 'primary',
+            verificationStatus: 'confirmed',
+            note: '既往确诊',
+          }],
+        },
+      },
+      medicationConclusion: { draftVersion: 0 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-htn', code: 'I10', nameZh: '原发性高血压', nameEn: 'HTN', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [],
+      medications: [],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-no-downgrade',
+        detail,
+        catalog,
+        pageScope: 'test-no-downgrade',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis,
+        savePrescription: vi.fn(),
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-no-downgrade', {
+        id: 'dx-stale-prov',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '原发性高血压',
+        status: 'pending',
+        catalogItemId: 'dx-htn',
+        code: 'I10',
+        display: '原发性高血压',
+        role: 'secondary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+
+    expect(saveCaseDiagnosis).toHaveBeenCalledWith(expect.objectContaining({
+      caseId: 'case-no-downgrade',
+      entries: [expect.objectContaining({ catalogItemId: 'dx-htn', verificationStatus: 'confirmed' })],
+    }))
+    const mirror = useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-no-downgrade']
+    expect(mirror?.diagnosisEntries?.[0]?.verificationStatus).toBe('confirmed')
+  })
 })
