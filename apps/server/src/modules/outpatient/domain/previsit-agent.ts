@@ -27,6 +27,7 @@ import type {
   PrevisitPackQuestionSpec,
 } from '../ports.ts'
 import { containsForbiddenClinicalAdvice } from './previsit-ai.ts'
+import { mentionsEarSymptom, stripPrevisitNegations } from './previsit.ts'
 
 export type PrevisitAgentTurnInput = Extract<PrevisitAssistInput, { readonly mode: 'turn' }>
 
@@ -651,6 +652,7 @@ type SymptomIntent =
   | 'abdominal_gi'
   | 'fever_resp'
   | 'neuro_dizziness'
+  | 'ear_hearing'
   | 'localized_musculo'
   | 'general'
 
@@ -673,7 +675,7 @@ function detectSymptomIntent(
       .map(t => t.text),
   ].join(' ')
 
-  const nonNegated = combined.replace(/(?:不|无|没有|否认|未见|暂无)[^，。；！？,.;!?\s]{0,6}/gu, ' ')
+  const nonNegated = stripPrevisitNegations(combined)
   const hasDiarrheaOrStool = /(?:拉肚子|腹泻|大便|便血|黑便|水样便|脓血)/u.test(nonNegated)
   const hasFever = /(?:发烧|发热|体温|寒战|发冷)/u.test(nonNegated)
   const hasBackPain = /(?:腰痛|背痛|腰酸|后背|肩背)/u.test(nonNegated)
@@ -681,7 +683,12 @@ function detectSymptomIntent(
   if (/(?:胸痛|胸口|心前区|胸骨后|胸闷|压榨|心绞)/u.test(nonNegated)) {
     return { intent: 'chest_pain', hasDiarrheaOrStool, hasFever, hasBackPain }
   }
-  if (/(?:腹痛|肚子痛|胃痛|上腹|下腹|反酸|烧心|恶心|呕吐|腹胀)/u.test(nonNegated) || hasDiarrheaOrStool) {
+  if (mentionsEarSymptom(nonNegated)) {
+    return { intent: 'ear_hearing', hasDiarrheaOrStool, hasFever, hasBackPain }
+  }
+  // 头晕时的恶心呕吐多为伴随症状，不单独归入消化道
+  const giText = /(?:头晕|眩晕|天旋地转)/u.test(nonNegated) ? nonNegated.replace(/恶心|呕吐/gu, ' ') : nonNegated
+  if (/(?:腹痛|肚子痛|胃痛|上腹|下腹|反酸|烧心|恶心|呕吐|腹胀)/u.test(giText) || hasDiarrheaOrStool) {
     return { intent: 'abdominal_gi', hasDiarrheaOrStool, hasFever, hasBackPain }
   }
   if (/(?:血压|血脂|体检|降压|高血压)/u.test(nonNegated) && !/(?:痛|疼|皮疹|肿块)/u.test(nonNegated)) {
@@ -1342,6 +1349,82 @@ export function buildSmartRuleAgentTurn(
       source: 'rules',
       action: 'complete',
       assistantMessage: `信息已经齐全，我已帮${subject}生成诊前摘要，点击下方提交即可同步给医生。`,
+      clinicalFocus: '诊前摘要已就绪',
+      widgets: [],
+      factPatch: { positiveFindings: [], deniedFindings: [] },
+      redFlags,
+    }
+  }
+
+  // ── Route F2: Tinnitus / Hearing Loss (timeline → companions → safety, zero atlas) ──
+  if (intent === 'ear_hearing') {
+    if (!asked.has('timeline_pills')) {
+      return {
+        mode: 'turn',
+        source: 'rules',
+        action: 'ask',
+        assistantMessage: `${attachmentAck}明白，耳鸣或听力下降先确认一下大概多久了、是怎么出现的：`,
+        clinicalFocus: '耳部起病时间',
+        widgets: [
+          {
+            kind: 'timeline_pills',
+            id: 'ear_timeline',
+            title: '大概持续多久了？',
+            durationOptions: [...PREVISIT_DURATIONS],
+            timingLabel: '是怎么出现的？',
+            timingOptions: ['突然出现（一觉醒来或某一刻）', '慢慢加重', '时好时坏', '说不清'],
+          },
+        ],
+        factPatch: { positiveFindings: [], deniedFindings: [] },
+        redFlags,
+      }
+    }
+    if (!asked.has('choice_cards')) {
+      return {
+        mode: 'turn',
+        source: 'rules',
+        action: 'ask',
+        assistantMessage: `记下了。再确认一下${subject}有没有伴随下面这些情况（哪只耳朵也可以直接打字告诉我）：`,
+        clinicalFocus: '耳部伴随线索',
+        widgets: [
+          {
+            kind: 'choice_cards',
+            id: 'ear_companions',
+            title: '有没有伴随下面这些情况？（可多选）',
+            multi: true,
+            layout: 'cards',
+            options: [
+              { id: 'ear_vertigo', title: '天旋地转或站不稳', desc: '帮助医生评估是否累及平衡' },
+              { id: 'ear_pain_discharge', title: '耳痛或耳朵流脓流水', desc: '帮助医生判断外耳或中耳情况' },
+              { id: 'ear_uri', title: '近期感冒或鼻塞', desc: '常见的耳闷诱因' },
+              { id: 'ear_noise_pressure', title: '噪声、坐飞机或潜水后出现', desc: '帮助医生了解可能的诱因' },
+              { id: 'ear_head_injury', title: '头部受过撞击', desc: '帮助医生了解外伤经过' },
+            ],
+            denyLabel: '以上都没有（明确否认）',
+            deniedSummary: '眩晕或站不稳、耳痛流脓、近期感冒鼻塞、噪声或气压暴露及头部外伤',
+          },
+        ],
+        factPatch: { positiveFindings: [], deniedFindings: [] },
+        redFlags,
+      }
+    }
+    if (!safetyDone) {
+      return {
+        mode: 'turn',
+        source: 'rules',
+        action: 'ask',
+        assistantMessage: `最后确认一下过敏史、既往慢病和近期用药情况（也可直接拍药盒上传）：`,
+        clinicalFocus: '用药安全核对',
+        widgets: [buildSafetyWidget(context)],
+        factPatch: { positiveFindings: [], deniedFindings: [] },
+        redFlags,
+      }
+    }
+    return {
+      mode: 'turn',
+      source: 'rules',
+      action: 'complete',
+      assistantMessage: `耳部情况和用药安全都已整理好，点击下方提交就能同步给接诊医生。`,
       clinicalFocus: '诊前摘要已就绪',
       widgets: [],
       factPatch: { positiveFindings: [], deniedFindings: [] },

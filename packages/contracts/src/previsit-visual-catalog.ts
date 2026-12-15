@@ -260,6 +260,7 @@ const DEPARTMENT_BLUEPRINTS: Readonly<Record<PrevisitDepartmentProfileId, Previs
       { id: 'gen_chest_pain', title: '胸痛 / 胸闷 / 心慌', desc: '胸口发紧、气短或心跳快' },
       { id: 'gen_abd_pain', title: '腹痛 / 恶心 / 腹泻', desc: '胃痛、肚子痛、反胃或拉肚子' },
       { id: 'headache_dizzy', title: '头晕 / 头痛', desc: '天旋地转、发沉或一跳一跳痛' },
+      { id: 'ear_hearing', title: '耳鸣 / 听力下降', desc: '嗡嗡响、听不清或耳朵发闷' },
       { id: 'msk_pain', title: '腰背 / 关节酸痛', desc: '颈肩腰腿痛或活动受限' },
       { id: 'general_check', title: '体检异常 / 开药复查', desc: '带报告咨询或慢病常规随诊' },
     ],

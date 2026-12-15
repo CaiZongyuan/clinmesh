@@ -76,6 +76,17 @@ export function containsForbiddenScopeOverride(value: unknown): boolean {
 }
 
 // Previsit red-flag screening is disabled; triage urgency is strictly clinician-graded.
+// 「听不清／听不见」是症状本身，不按否认词剔除
+const PREVISIT_NEGATION_PATTERN = /(?:(?<!听)不|无|没有|否认|未见|暂无)[^，。；！？,.;!?\s]{0,6}/gu
+
+export function stripPrevisitNegations(text: string): string {
+  return text.replace(PREVISIT_NEGATION_PATTERN, ' ')
+}
+
+export function mentionsEarSymptom(text: string): boolean {
+  return /(?:耳鸣|耳聋|耳闷|耳堵|耳痛|耳朵|听不清|听不见|听力)/u.test(stripPrevisitNegations(text))
+}
+
 export function screenVisualRedFlags(_content: PrevisitVisualContent): string[] {
   return []
 }
@@ -393,6 +404,18 @@ function buildVisualPrevisitArtifacts(
       question: '关键鉴别诱因与高危伴随症状核实',
       reason: submittedEarly ? 'submitted-early' : 'not-asked',
     })
+  }
+  if (mentionsEarSymptom(`${complaintLabels.join(' ')} ${freeNote}`)) {
+    const reason = submittedEarly ? 'submitted-early' : 'not-asked'
+    if (!/(?:左耳|右耳|双耳|两耳|两只耳)/u.test(freeNote)) {
+      pendingFollowUps.push({ id: 'ear-side', question: '哪只耳朵（左、右或双侧）', reason })
+    }
+    pendingFollowUps.push(
+      { id: 'ear-tinnitus-character', question: '耳鸣声音性质（嗡嗡声、蝉鸣声或与心跳同步的搏动声）', reason },
+      { id: 'ear-hearing-fluctuation', question: '听力是否时好时坏或反复发作', reason },
+      { id: 'ear-ototoxic-meds', question: '近期是否用过可能伤耳的药物（如庆大霉素等氨基糖苷类、大剂量阿司匹林、呋塞米）', reason },
+      { id: 'ear-history', question: '既往耳病史与听力检查结果', reason },
+    )
   }
   if (content.allergyStatus === 'unanswered') {
     pendingFollowUps.push({

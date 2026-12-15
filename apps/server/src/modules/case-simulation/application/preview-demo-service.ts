@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { doctorQueueSchema, type RoleCode } from '@clinmesh/contracts/his'
+import { doctorQueueSchema, registrationQueueSchema, type RoleCode } from '@clinmesh/contracts/his'
 import {
   isLegacyPatientPersonaContent,
   previewDemoResetResponseSchema,
@@ -114,6 +114,15 @@ const PREVIEW_CASE_SPECS = [
     scenarioLabelZh: '心内一病区 · 临界病变 FFR 阴性与同台 PCI 决策',
   },
 ] as const
+
+const PREVIEW_WALK_IN_SPEC = {
+  draftId: 'gm-tinnitus-hearing-loss-walk-in',
+  departmentId: 'department-general-medicine',
+  locationId: 'location-outpatient',
+  roleId: 'practitioner-role-outpatient-doctor',
+  scenarioLabelZh: '全科医学科 · 耳聋耳鸣二维码预问诊',
+  patient: { birthDate: '1972-03-18', gender: 'male', name: '孙建华' },
+} as const
 
 export class PreviewDemoService {
   readonly #deps: PreviewDemoServiceDeps
@@ -470,6 +479,39 @@ export class PreviewDemoService {
       patientName: zhouXiulan.patientName,
       roleId: zhouXiulanSpec.roleId,
       scenarioLabelZh: zhouXiulanSpec.scenarioLabelZh,
+    })
+
+    // 6. 剧本⑤ 孙建华（全科医学科：现场建档、无患者代理人设，停在待分诊，供挂号员签发二维码演示耳部预问诊与病历导入）
+    const walkInPatient = this.#deps.outpatient.createPatient({
+      context: registrar,
+      expectedVersions: {},
+      idempotencyKey: `preview-walk-in-patient-${epoch}-${randomUUID()}`,
+      patient: { ...PREVIEW_WALK_IN_SPEC.patient, identifier: `CM-SYN-${randomUUID()}` },
+    }).data.patient
+    const walkInRegistration = this.#deps.outpatient.register({
+      context: registrar,
+      expectedVersions: { [`Patient/${walkInPatient.id}`]: walkInPatient.versionId },
+      idempotencyKey: `preview-walk-in-register-${epoch}-${randomUUID()}`,
+      registration: {
+        departmentId: PREVIEW_WALK_IN_SPEC.departmentId,
+        locationId: PREVIEW_WALK_IN_SPEC.locationId,
+        patientId: walkInPatient.id,
+        visitDate,
+        visitTypeId,
+      },
+    }).data
+    const walkInCaseId = registrationQueueSchema.parse(this.#deps.outpatient.registrationQueue(registrar, 50)).items
+      .find(item => item.encounterId === walkInRegistration.encounterId)!.caseId
+    results.push({
+      caseId: walkInCaseId,
+      departmentId: PREVIEW_WALK_IN_SPEC.departmentId,
+      draftId: PREVIEW_WALK_IN_SPEC.draftId,
+      encounterId: walkInRegistration.encounterId,
+      kind: 'outpatient',
+      patientId: walkInPatient.id,
+      patientName: walkInPatient.name,
+      roleId: PREVIEW_WALK_IN_SPEC.roleId,
+      scenarioLabelZh: PREVIEW_WALK_IN_SPEC.scenarioLabelZh,
     })
 
     return results
