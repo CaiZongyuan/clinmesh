@@ -396,11 +396,10 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     }
     if (latest.current.sttProvider === 'unavailable') return
     if (microphone && microphone.owner !== owner.current) {
-      if (latest.current.privateInput && microphone.interrupt) microphone.interrupt()
-      else {
-        if (mode !== 'continuous' || binding || !microphone.yieldInput) return
-        microphone.yieldInput()
-      }
+      // 普通连续问诊先停麦并等候尾句定稿。诊间采集不提供 yieldInput，私语接管时走隐私暂停。
+      if (mode === 'continuous' && !binding && microphone.yieldInput) microphone.yieldInput()
+      else if (latest.current.privateInput && microphone.interrupt) microphone.interrupt()
+      else return
     }
     teardown()
     microphone = { owner: owner.current }

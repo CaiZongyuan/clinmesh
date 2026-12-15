@@ -134,7 +134,7 @@ export function ConsultationPage({
   }
 
   return (
-    <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
+    <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-1' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
       {!readOnly && action.participate && <ConsultationParticipation key={caseId + ':' + consultation.version} consultation={consultation}
         participate={action.participate} interrupt={speech.interrupt} />}
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
