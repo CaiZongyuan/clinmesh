@@ -134,21 +134,37 @@ export async function chooseQuestion(
   const provider = runtime.rawChatCompletions
   if (!runtime.consultationModel || !provider?.supportsUsageAccounting) return
   const messages = conversation(turns)
-  const last = messages.at(-1)!.answer
   const patientSpokenText = messages.map(item => item.answer).join('。')
   const forbiddenTerms = buildPrevisitForbiddenTerms(options.clinicalContext, {
     verified: session.verified,
     patientSpokenText,
   })
   const choices = [...candidates, reviewCard]
-  const schema = planSchema.refine(({ next, control, question, observations, hints }) => {
+  const schema = planSchema.superRefine(({ next, control, question, observations, hints }, ctx) => {
     const card = choices.find(item => item.id === next)
     const normalizedControl = control ?? undefined
     const normalizedHints = hints ?? []
-    return card && (!normalizedControl || normalizedControl.item === card.id)
-      && permittedText(question, forbiddenTerms)
-      && observations.every(item => item.item !== next && grounded(last, item))
-      && normalizedHints.every(hint => permittedText(hint, forbiddenTerms))
+    if (!card) {
+      ctx.addIssue({ code: 'custom', path: ['next'], message: 'next-not-found' })
+      return
+    }
+    if (normalizedControl && normalizedControl.item !== card.id) {
+      ctx.addIssue({ code: 'custom', path: ['control'], message: 'control-mismatch' })
+    }
+    if (!permittedText(question, forbiddenTerms)) {
+      ctx.addIssue({ code: 'custom', path: ['question'], message: 'forbidden-question' })
+    }
+    for (let i = 0; i < observations.length; i++) {
+      const obs = observations[i]!
+      if (obs.item === next || !messages.some(item => grounded(item.answer, obs))) {
+        ctx.addIssue({ code: 'custom', path: ['observations', i], message: obs.item === next ? 'observation-matches-next' : 'ungrounded-observation' })
+      }
+    }
+    for (let i = 0; i < normalizedHints.length; i++) {
+      if (!permittedText(normalizedHints[i]!, forbiddenTerms)) {
+        ctx.addIssue({ code: 'custom', path: ['hints', i], message: 'forbidden-hint' })
+      }
+    }
   })
   const { workspaceId, epoch, sessionId } = session
   const taskId = `previsit-${sessionId}-${turns.length}`
@@ -190,8 +206,8 @@ export async function chooseQuestion(
       validate: value => {
         const result = schema.safeParse(value)
         if (!result.success) {
-          const paths = result.error.issues.map(issue => issue.path.join('.') || issue.code).slice(0, 6)
-          console.warn(`[previsit-question] rejected structured plan (paths: ${paths.join(', ')})`)
+          const reasons = result.error.issues.map(issue => `${issue.path.join('.') || 'root'}:${issue.message}`).slice(0, 6)
+          console.warn(`[previsit-question] rejected structured plan (${reasons.join(', ')})`)
         }
         return result.success
       },

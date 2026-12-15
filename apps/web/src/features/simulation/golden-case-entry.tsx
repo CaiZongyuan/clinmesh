@@ -156,7 +156,7 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
         return
       }
       if (effectivePrevisit === 'ai' && handoff?.outpatientCaseId) {
-        setAiPrevisitStatus(zh ? 'AI 后台预问诊已完成，可直接在医生站接诊与复核。' : 'AI background pre-visit completed. Entering doctor workbench.')
+        setAiPrevisitStatus(zh ? 'AI 后台预问诊已启动（将自动完成多轮对话收束），可随时前往医生站查看进度或抢先接诊。' : 'AI background pre-visit started. You can open the doctor workbench now.')
         onContinue?.(handoff.outpatientCaseId)
       }
     },

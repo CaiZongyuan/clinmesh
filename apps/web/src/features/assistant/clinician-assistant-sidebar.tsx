@@ -627,7 +627,10 @@ export function ClinicianAssistantSidebar({
                 onInspectCall={() => undefined} onQuoteText={text => { setQuotedText(text); focusComposer() }} onRetry={() => retryMutation.mutate()}
                 onSideChatQuote={() => undefined} onTextSelection={() => undefined} retryPending={retryMutation.isPending} showLiveThinking={llmSettings.showLiveThinking} zh={zh}
                 renderExtensionBlock={block => {
-                  if (block.type === 'widget' && selectedSessionId !== null) return <GenerativeWidgetCard block={block} onAskFix={setComposerText}
+                  if (block.type === 'widget' && selectedSessionId !== null) return <GenerativeWidgetCard block={block}
+                    onAskAssistant={prompt => { setComposerText(prompt); focusComposer() }}
+                    onAskFix={prompt => { setComposerText(prompt); focusComposer() }}
+                    onNavigate={path => { void navigate({ to: path }) }}
                     onOpenArtifact={setActiveArtifact} onOpenInFullChat={openFullChat} presentationEnabled={effectivePresentationEnabled} sessionId={selectedSessionId} zh={zh} />
                   if (block.type === 'artifact') return <ArtifactCard active={activeArtifact?.artifactId === block.artifactId} block={block} onOpen={setActiveArtifact}
                     onOpenInFullChat={openFullChat} presentationEnabled={effectivePresentationEnabled} zh={zh} />

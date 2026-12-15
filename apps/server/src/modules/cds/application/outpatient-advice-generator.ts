@@ -364,6 +364,11 @@ function parseLlmAdviceJson(raw: string): z.infer<typeof llmAdviceOutputSchema> 
   }
 }
 
+const inFlightAdviceByDigest = new Map<
+  string,
+  Promise<{ readonly adviceHistory: OutpatientAdviceRevision[]; readonly llmInvocationCount: number }>
+>()
+
 export async function generateOutpatientAdviceRevision(input: {
   readonly context: ActorContext
   readonly caseId: string
@@ -405,6 +410,15 @@ export async function generateOutpatientAdviceRevision(input: {
   if (existing.latestContentHash === inputDigest && existing.revisions.length > 0) {
     return { adviceHistory: existing.revisions, llmInvocationCount: 0 }
   }
+
+  const flightKey = `${input.context.workspaceId}:${input.context.epoch}:${input.caseId}:${inputDigest}`
+  const pending = inFlightAdviceByDigest.get(flightKey)
+  if (pending !== undefined) {
+    const shared = await pending
+    return { adviceHistory: shared.adviceHistory, llmInvocationCount: 0 }
+  }
+
+  const task = (async (): Promise<{ readonly adviceHistory: OutpatientAdviceRevision[]; readonly llmInvocationCount: number }> => {
 
   const previous = existing.revisions[0]
   const interviewCount = input.assessment.interview?.length ?? 0
@@ -472,9 +486,19 @@ export async function generateOutpatientAdviceRevision(input: {
         invoke: async () => {
           const response = await chatProvider.completeJson({
             jsonSchema: OUTPATIENT_ADVICE_JSON_SCHEMA,
+            maxAttempts: 2,
             model: resolvedModel,
             schemaName: 'doctor_recommendations',
             systemPrompt: OUTPATIENT_ADVICE_SYSTEM_PROMPT,
+            usageContext: {
+              workspaceId: input.context.workspaceId,
+              epoch: input.context.epoch,
+              actorId: input.context.actorId,
+              taskId: `outpatient-advice-${input.caseId}-${inputDigest.slice(0, 16)}`,
+              stage: 'recommendation',
+              trigger: 'automatic',
+              sources: [{ kind: 'case', id: input.caseId, relationship: 'trigger' }],
+            },
             userPayload,
             signal,
             validate: candidate => llmAdviceOutputSchema.safeParse(candidate).success,
@@ -486,7 +510,10 @@ export async function generateOutpatientAdviceRevision(input: {
       const parsed = turnResult ? parseLlmAdviceJson(turnResult.text) : undefined
       if (parsed !== undefined) {
         const citedSet = new Set(parsed.citedGuidelineIds)
-        const matchedRefs = guidelineRefs.filter(ref => citedSet.has(ref.sourceId))
+        const matchedRefs = guidelineRefs.filter(ref => (
+          citedSet.has(ref.sourceId)
+          || parsed.citedGuidelineIds.some(cited => cited.includes(ref.sourceId) || ref.sourceId.includes(cited))
+        ))
         const effectiveRefs = matchedRefs.length > 0 ? matchedRefs : guidelineRefs.slice(0, 3)
         if (guidelineRefs.length === 0 || matchedRefs.length > 0) {
           const primaryGuide = effectiveRefs[0]
@@ -501,10 +528,15 @@ export async function generateOutpatientAdviceRevision(input: {
             previousVersion: previous?.revision ?? null,
             guidelineRefs: effectiveRefs,
           }
+        } else {
+          console.warn(`[outpatient-advice] LLM cited guideline IDs did not match local pack references (count=${parsed.citedGuidelineIds.length})`)
         }
+      } else {
+        console.warn('[outpatient-advice] LLM turn returned empty or schema-invalid JSON; falling back to degraded evidence summary')
       }
-    } catch {
-      // Fall through to honest deterministic degradation below.
+    } catch (error) {
+      const code = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      console.warn(`[outpatient-advice] LLM advice generation degraded (${code})`)
     }
 
     if (guidance === undefined) {
@@ -541,4 +573,14 @@ export async function generateOutpatientAdviceRevision(input: {
     snapshot,
   )
   return { adviceHistory, llmInvocationCount }
+  })()
+
+  inFlightAdviceByDigest.set(flightKey, task)
+  try {
+    return await task
+  } finally {
+    if (inFlightAdviceByDigest.get(flightKey) === task) {
+      inFlightAdviceByDigest.delete(flightKey)
+    }
+  }
 }

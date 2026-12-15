@@ -63,14 +63,6 @@ export class HandoffRepository {
     return inserted.changes
   }
 
-  archiveSupersededForActor(actor: ActorContext, keepCaseId: string) {
-    return this.db.driver.prepare(`
-      UPDATE coronary_handoff SET stage='ended'
-      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND actor_id=?
-        AND case_id!=? AND stage NOT IN ('ended','finished')
-    `).run(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, keepCaseId).changes
-  }
-
   listSupersededCandidateCases(actor: ActorContext, keepCaseId: string) {
     return z.array(z.object({ caseId: z.string(), outpatientCaseId: z.string().nullable() })).parse(
       this.db.driver.prepare(`

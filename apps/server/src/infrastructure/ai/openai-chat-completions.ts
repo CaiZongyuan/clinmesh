@@ -411,6 +411,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         response = await request(jsonSchemaBody)
         if (response.status === 400) {
           this.#jsonSchemaRejectedModels.add(input.model)
+          // Capability rejection (HTTP 400 before inference) does not consume a structured-output attempt.
+          attempts = Math.max(0, attempts - 1)
           console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400; skipping it for future calls`)
         } else {
           parsed = await parseResponse(response)

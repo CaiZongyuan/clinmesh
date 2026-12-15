@@ -204,6 +204,6 @@ describe('GoldenCaseEntry', () => {
 
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-ai-1'))
     expect(onNavigate).not.toHaveBeenCalled()
-    expect(await screen.findByText(/AI 后台预问诊已完成/)).toBeTruthy()
+    expect(await screen.findByText(/AI 后台预问诊已启动/)).toBeTruthy()
   })
 })
