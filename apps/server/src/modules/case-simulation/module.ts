@@ -748,6 +748,7 @@ export function createCaseSimulationModule(
             )
           }
 
+          clinicalEvidence.attachPatientMaterialReader?.(input => caseVisits.getPatientMaterial(input))
           clinicalEvidence.attachExternalVisibleHistoryReader(
             createSyntheticExternalVisibleHistoryReader(database),
           )
@@ -790,6 +791,7 @@ export function createCaseSimulationModule(
         shutdown: () => {
           unregisterPersonaWaitingReader?.()
           unregisterPersonaWaitingReader = undefined
+          clinicalEvidence.attachPatientMaterialReader?.(undefined)
           clinicalEvidence.attachExternalVisibleHistoryReader(undefined)
           if (options.createBaselineRuntime !== undefined) {
             clinicalEvidence.attachBaselineProvider?.(undefined)

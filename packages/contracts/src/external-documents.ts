@@ -5,6 +5,10 @@ export const documentOriginSchema = z.strictObject({
   institution: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/).optional(),
   date: z.iso.date().optional(),
 })
+export const patientMaterialSchema = documentOriginSchema.required().extend({
+  title: z.string().trim().min(1).max(120), page: z.int().positive().max(9999), finding: z.string().trim().min(1).max(4000).nullable(),
+})
+export const originalMaterialSchema = patientMaterialSchema.extend({ patientId: z.string().min(1) })
 export const documentTargetSchema = z.strictObject({ documentId: z.uuid(), version: z.int().positive() })
 export const documentVersionTextSchema = z.string().regex(/^[1-9]\d{0,8}$/)
 export const supplementTargetSchema = z.strictObject({ id: z.uuid(), version: documentVersionTextSchema })
@@ -12,9 +16,9 @@ export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: 
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
   ...documentOriginSchema.shape,
-  patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
+  supplementOwner: z.string().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
-  source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf']),
+  source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf', 'application/json']),
   uploadedAt: z.iso.datetime(), supplements: z.uuid().nullable(), size: z.int().positive(), available: z.boolean(),
 })) })
 
@@ -26,14 +30,19 @@ export const documentMetrics = {
   '2160-0': { label: '血清肌酐', units: ['umol/L', 'mg/dL'] },
 }
 const metric = z.enum(['13457-7', '2093-3', '2085-9', '2571-8', '2160-0'])
-export const documentReviewInputSchema = archiveDocumentInputSchema.extend({
+export const metricReviewInputSchema = archiveDocumentInputSchema.extend({
   patientId: z.string().min(1).max(128), metric, page: z.int().positive().max(9999),
   value: z.number().finite().positive(), unit: z.string().min(1).max(16),
   institution: z.string().trim().min(1).max(120).nullable(), date: z.iso.date().nullable(),
   decision: z.enum(['adopt', 'ignore']), previousFactId: z.uuid().nullable(),
 }).refine(input => (input.decision === 'ignore' || !!input.date) && documentMetrics[input.metric].units.includes(input.unit))
+export const findingReviewInputSchema = archiveDocumentInputSchema.extend({
+  patientId: z.string().min(1).max(128), metric: z.literal('external-report-finding'),
+  page: z.int().positive().max(9999), decision: z.enum(['verify', 'adopt', 'ignore', 'request-supplement']),
+})
+export const documentReviewInputSchema = z.union([metricReviewInputSchema, findingReviewInputSchema])
 export type DocumentReview = z.infer<typeof documentReviewInputSchema>
 export const documentReviewReceiptSchema = documentTargetSchema.extend({
-  metric, decision: z.enum(['adopt', 'ignore']), factId: z.uuid().nullable(),
+  metric: metric.or(z.literal('external-report-finding')), decision: findingReviewInputSchema.shape.decision, factId: z.uuid().nullable(),
 })
 export const documentReviewResponseSchema = commandResponseSchema(documentReviewReceiptSchema)

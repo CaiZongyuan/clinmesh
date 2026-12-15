@@ -29,7 +29,8 @@ async function limitedBody(request: Request, limit: number) {
 }
 
 export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, channel: PatientChannelPort,
-  store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>) {
+  store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
+  materials: ReturnType<typeof import('../application/upload-document.ts').patientMaterials>) {
   const router = new Hono()
   const resolve = (context: Context) => {
     context.header('Cache-Control', 'no-store')
@@ -55,7 +56,16 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
       documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
       status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired' : 'pending',
     })) : []
-    return context.json(patientDocumentsSchema.parse({ verified: session.verified, fileBytes: policy().fileBytes, documents }))
+    const submitted = store.list(session, session.scopeId).some(row => row.media_type === 'application/json')
+    const materialTitle = submitted ? undefined : materials.read(session)?.title
+    return context.json(patientDocumentsSchema.parse({ materialTitle, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+  })
+  router.post('/api/patient-channel/documents/material', context => {
+    const { cookie, session } = resolve(context)
+    const receipt = channel.withDocumentUpload(cookie, session.sessionId, (actor, current) =>
+      materials.submit(actor, current, () => channel.authenticate(cookie, current, 'upload')))
+    if (!receipt) denied()
+    return context.json(receipt)
   })
   router.post('/api/patient-channel/documents', async context => {
     const { cookie, session } = resolve(context)

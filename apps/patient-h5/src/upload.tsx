@@ -70,6 +70,27 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
   }
   useEffect(() => () => request.current?.abort(), [])
 
+  async function submitMaterial() {
+    if (busy) return
+    setBusy(true)
+    setNotice('')
+    const controller = new AbortController()
+    request.current = controller
+    try {
+      const response = await fetch('/api/patient-channel/documents/material', {
+        headers: { 'X-Patient-Page': page }, method: 'POST', cache: 'no-store', signal: controller.signal,
+      })
+      if (!response.ok) throw new Error()
+      documentReceiptSchema.parse(await response.json())
+      if (!controller.signal.aborted) {
+        setNotice('随身报告已提交，等待医生核对。')
+        await refresh()
+      }
+    } catch {
+      if (!controller.signal.aborted) setNotice('未确认提交，请核对入口后重试。')
+    } finally { setBusy(false) }
+  }
+
   async function submit(file?: File, birthDate?: string) {
     if (busy || (!file && !birthDate)) return
     if (target && targetIndex < 0) return
@@ -134,6 +155,9 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
     finally { setBusy(false) }
   }
   return <>
+    {data.materialTitle && !target && <button disabled={busy} type="button" onClick={() => void submitMaterial()}>
+      提交随身报告 · {data.materialTitle}
+    </button>}
     <form onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
       <h2>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</h2>
       {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}

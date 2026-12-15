@@ -1,7 +1,7 @@
 import type { ClinicalReportedFactsPort } from '../ports.ts'
 import { ClinicalReportedFactRepository } from '../infra/clinical-reported-fact-repository.ts'
 import { z } from 'zod'
-import { documentTargetSchema, documentMetrics, documentReviewReceiptSchema, type DocumentReview } from '@clinmesh/contracts/external-documents'
+import { originalMaterialSchema, documentTargetSchema, documentMetrics, documentReviewReceiptSchema, type DocumentReview } from '@clinmesh/contracts/external-documents'
 import { CommandConflictError, resolveActorKind, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 import type { DocumentRow, PatientDocumentStore } from '../infra/patient-document-store.ts'
 
@@ -44,6 +44,9 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
     }, () => {
       const current = scope ?? subject(actor, caseId)
       const { row, resource } = exact(current, documentId, version)
+      if (row.supplement_owner && !store.list(current).some(item => item.supplements === documentId)) {
+        throw new CommandConflictError('Pending supplement')
+      }
       store.archive(current, row)
       fhir.update(actor, { ...resource, status: 'superseded' }, String(version))
       return { data: { documentId, version: version + 1 }, effects: [{ kind: 'updated', reference, versionId: String(version + 1) }] }
@@ -60,7 +63,7 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
   }
 
   function review(actor: ActorContext, input: DocumentReview, idempotencyKey: string) {
-    const { caseId, patientId, documentId, version, metric, decision, date, value, unit: measurementUnit } = input
+    const { caseId, patientId, documentId, version, metric, decision } = input
     const reference = `DocumentReference/${documentId}`
     return unit.commands.execute({ context: actor, operation: 'evidence.document.review', input, idempotencyKey,
       expectedVersions: { [reference]: String(version) }, dataSchema: documentReviewReceiptSchema,
@@ -68,24 +71,46 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
     }, () => {
       const current = subject(actor, caseId)
       const { row } = exact(current, documentId, version)
-      if (!store.original(row) || store.list(current).some(item => item.supplements === documentId)) {
+      const bytes = store.original(row)
+      if (!bytes || store.list(current).some(item => item.supplements === documentId)) {
         throw new CommandConflictError('Original expired or supplemented')
       }
       const previous = accepted(current, documentId).find(item => item.metric === metric)
-      if ((previous?.factId ?? null) !== input.previousFactId) throw new CommandConflictError('Item changed')
       const receipt = { documentId, version, metric, decision }
+      const finding = input.metric === 'external-report-finding'
+      if (finding !== (row.media_type === 'application/json')) throw new CommandConflictError('Wrong report type')
+      const original = finding ? originalMaterialSchema.parse(JSON.parse(bytes.toString('utf8'))) : undefined
+      if (original && (original.patientId !== patientId || original.page !== input.page)) {
+        throw new CommandConflictError('Incomplete or mismatched report')
+      }
+      if (decision === 'request-supplement') {
+        if (original?.finding !== null || row.supplement_owner) throw new CommandConflictError('Check supplement status')
+        store.requestSupplement(current, row, actor.actorId)
+        return { data: { ...receipt, factId: null }, effects: [] }
+      }
+      if (original?.finding === null) throw new CommandConflictError('Missing findings page')
+      if (decision === 'verify') {
+        store.verify(current, row, actor.actorId)
+        return { data: { ...receipt, factId: null }, effects: [] }
+      }
+      const previousId = finding ? null : input.previousFactId
+      if ((previous?.factId ?? null) !== previousId) throw new CommandConflictError('Item changed')
       if (decision === 'ignore') return { data: { ...receipt, factId: null }, effects: [] }
+      if (finding && row.verified_by !== actor.actorId) throw new CommandConflictError('Unverified report')
+      const date = finding ? original?.date : input.date
       if (!date) throw new CommandConflictError('Missing report date')
       const effectiveAt = new Date(date + 'T00:00:00+08:00').toISOString()
       if (Date.parse(effectiveAt) > Number(new Date(unit.businessClock.now(actor)))) throw new CommandConflictError('Future report')
-      const display = documentMetrics[metric].label
+      const display = finding ? original!.title : documentMetrics[input.metric].label
+      const institution = finding ? original!.institution : input.institution
+      const text = finding ? original!.finding : `${input.value} ${input.unit}`
       const fact = facts().registerInCurrentTransaction(actor, {
-        patientId, subjectKind: 'outpatient', subjectId: caseId, category: 'laboratory', institutionScope: 'external',
+        patientId, subjectKind: 'outpatient', subjectId: caseId, category: finding ? 'examination' : 'laboratory', institutionScope: 'external',
         sourceSystemId: 'clinmesh-external-manual-entry', sourceReference: reference, sourceVersion: String(version),
-        sourceItemKey: `${metric}/${input.previousFactId ?? 'first'}`, supersedesReportedFactId: input.previousFactId,
-        presence: 'present', itemCode: { code: metric, display, system: 'http://loinc.org' }, effectiveAt,
-        value: { normalizedValue: { value, unit: measurementUnit },
-          rawText: `${input.institution ?? '机构不详'} · ${date} · 第 ${input.page} 页 · ${display} ${value} ${measurementUnit}` },
+        sourceItemKey: `${metric}/${previousId ?? 'first'}`, supersedesReportedFactId: previousId,
+        presence: 'present', itemCode: { code: metric, display, system: finding ? 'https://clinmesh.local/external-report' : 'http://loinc.org' }, effectiveAt,
+        value: { normalizedValue: finding ? original!.finding : { value: input.value, unit: input.unit },
+          rawText: `${institution ?? '机构不详'} · ${date} · 第 ${input.page} 页 · ${display} ${text}` },
       })
       const factId = fact.reportedFactId
       facts().verifyInCurrentTransaction(actor, { kind: 'outpatient', id: caseId, patientId },

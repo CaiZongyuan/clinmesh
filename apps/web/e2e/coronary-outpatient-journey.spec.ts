@@ -47,6 +47,10 @@ async function submitPrevisit(phone: Page, correctTime = false) {
   })
   await phone.getByRole('button', { name: '上传资料', exact: true }).click()
   await expect(phone.getByText('已上传，等待医生核对。')).toBeVisible()
+  if (!correctTime) {
+    await phone.getByRole('button', { name: /提交随身报告/ }).click()
+    await expect(phone.getByText('随身报告已提交，等待医生核对。')).toBeVisible()
+  }
   await phone.getByRole('button', { name: '返回诊前对话' }).click()
   await expect(phone.getByLabel('回复')).toHaveValue(complaint)
   await phone.getByRole('button', { name: '发送', exact: true }).click()
@@ -190,7 +194,16 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     await expect(doctor.getByLabel('体格检查', { exact: true })).toHaveValue(/^分诊生命体征：T /)
     await expect(doctor.getByLabel('评估', { exact: true })).toHaveValue('')
     await expect(summary).toContainText('5分')
-    await expect(summary).toContainText('外院资料 · 1 份')
+    await expect(summary).toContainText('外院资料 · 2 份')
+    await doctor.getByRole('button', { name: '外院资料', exact: true }).click()
+    const panel = doctor.getByRole('dialog', { name: '外院资料' })
+    await panel.locator('section').filter({ hasText: '文字报告' }).getByRole('button', { name: '查看原件' }).click()
+    await expect(panel.getByText(/报告所见 · 第/)).toBeVisible()
+    await panel.getByRole('button', { name: '核实身份和原件' }).click()
+    await panel.getByRole('button', { name: '采信报告所见' }).click()
+    await expect(panel.getByText(/已采信 · /)).toBeVisible()
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue('劳力性胸闷近三周')
     const readCase = async () => {
       const detail = await readDoctorBillingCase(doctor, { origin, caseId })
       expect(detail).toMatchObject({ caseId, encounter: { id: encounterId }, patient: { id: patientId } })

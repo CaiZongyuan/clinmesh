@@ -1071,7 +1071,7 @@ const operationCliMetadataList = [
     cliPath: ['evidence', 'document', 'review'], id: 'evidence.document.review',
     identities: ['human'], mode: 'command', risk: 'high-risk-write', roles: ['outpatient-doctor'],
     requirements: { expectedVersions: false, idempotency: 'required' },
-    summary: '责任医生逐项采信或忽略本次外院原件指标，更正时绑定上一条事实，版本冲突请重新核对', version: 1,
+    summary: '责任医生核实外院文字原件、登记缺页补件、逐项采信或忽略所见与指标，指标更正绑定上一条事实，版本冲突请重新核对', version: 1,
   },
   {
     cliPath: ['evidence', 'document', 'archive'], id: 'evidence.document.archive',

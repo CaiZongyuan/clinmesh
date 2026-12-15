@@ -872,7 +872,11 @@ export interface ExternalOrderTracking {
   publish(actor: ActorContext, receipt: ExternalReportReceipt): readonly CommandEffect[]
 }
 
+export type PatientMaterialReader = (input: {workspaceId: string; epoch: string; registrationId: string}) =>
+  import('zod').infer<typeof import('@clinmesh/contracts/external-documents').patientMaterialSchema> | undefined
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined
   registerOrphanClaims(reader: OrphanClaims): () => void

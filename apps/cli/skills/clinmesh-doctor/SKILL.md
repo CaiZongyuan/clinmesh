@@ -482,6 +482,8 @@ clinmesh evidence document review --input @review.json --idempotency-key <key> -
 clinmesh evidence document archive --input @archive.json --idempotency-key <key> --yes
 ```
 
+对合成文字报告，责任医生在浮窗核对身份、机构、日期和原文页码后，提交独立的 `verify` 回执，再用新键明确 `adopt` 或 `ignore`。缺页时只能用 `request-supplement` 建立本人负责的补件待办。所见由服务端从原件读取。核实输入示例为 `{"caseId":"case-962","patientId":"patient-962","documentId":"fa234159-b5ab-4801-9c8a-3c55d48876af","version":1,"metric":"external-report-finding","page":2,"decision":"verify"}`。
+
 仅责任医生本人核实原件与患者身份后可执行 `evidence.document.review`。Agent 不得代为采信。合成示例 `review.json` 如下，实际使用本次列表中的版本和患者、病例标识。机构缺失填 null，采信须提供报告日期。更正时传入该指标当前的 factId 作为 previousFactId。忽略本次录入用 ignore。冲突后刷新列表并重新核对，丢失回执时原键原载荷重放。
 
 ```json

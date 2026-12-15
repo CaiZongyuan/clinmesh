@@ -1,3 +1,4 @@
+import { CLINICAL_EVIDENCE_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -1063,4 +1064,59 @@ it('逐项采信原件时核实本人、版本和单位，核验与入账同事�
   expect((await runtime.app.request(path + '/archive', { method: 'POST', headers: commandHeaders(doctorCookie),
     body: JSON.stringify({ input: { documentId, version: 1 } }) })).status).toBe(200)
   expect((await facts()).some(fact => fact.eligibleForScoringAndRedLine)).toBe(false)
+})
+
+it.each(['前降支近段可见斑块', '未见明显斑块', null])('本次挂号文字原件在接诊后单独核实与采信，缺页仅建人工补件任务 · %s', async finding => {
+  const runtime = await boot()
+  const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, password)
+  const material = { institution: '合成医院', title: '冠脉 CTA', date: '2026-08-23', page: 2, finding }
+  runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
+    input.registrationId === registration.registrationId ? material : undefined)
+  const { entryToken } = await issued(await runtime.app.request(issuePath, { method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }) }))
+  const exchange = await runtime.app.request(`${prefix}/exchange`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }) })
+  const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const scope = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT).authenticate(cookie.split('=')[1]!)
+  const headers = { origin, cookie, 'x-patient-page': scope.sessionId, 'idempotency-key': crypto.randomUUID() }
+  const available = await runtime.app.request(prefix + '/documents', { headers })
+  expect(await available.json()).toMatchObject({ materialTitle: material.title, documents: [] })
+  const submit = () => runtime.app.request(prefix + '/documents/material', { method: 'POST', headers })
+  const receipt = documentReceiptSchema.parse(await (await submit()).json())
+  expect(await (await submit()).json()).toEqual(receipt)
+  const path = `/api/his/v1/doctor/cases/${caseId}/external-documents`
+  const list = () => runtime.app.request(path, { headers: { cookie: doctorCookie } })
+  await rejected(await list(), 403)
+  const start = await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ expectedVersions: {
+      [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {} }),
+  })
+  expect(start.status).toBe(200)
+  expect(await (await list()).json()).toMatchObject({ documents: [{ ...receipt, institution: material.institution, accepted: [] }] })
+  const original = await runtime.app.request(`/api/clinical-evidence/cases/${caseId}/originals/${receipt.documentId}/1`, { headers: { cookie: doctorCookie } })
+  expect(await original.json()).toEqual({ ...material, patientId: scope.patientId })
+  const submitReview = (decision: string, key = crypto.randomUUID()) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: { ...commandHeaders(doctorCookie), 'idempotency-key': key },
+    body: JSON.stringify({ input: { ...receipt, patientId: scope.patientId, metric: 'external-report-finding', decision, page: material.page } }),
+  })
+  const facts = async () => {
+    const result = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers: { cookie: doctorCookie } })
+    return clinicalFactLedgerSchema.parse(await result.json()).facts.filter(item => item.provenance.recordId === 'DocumentReference/' + receipt.documentId)
+  }
+  expect((await submitReview('adopt')).status).toBe(409)
+  if (finding === null) {
+    expect((await submitReview('verify')).status).toBe(409)
+    expect((await submitReview('request-supplement')).status).toBe(200)
+    expect(await (await list()).json()).toMatchObject({ documents: [{ ...receipt, supplementOwner: expect.any(String), accepted: [] }] })
+    expect(await facts()).toEqual([])
+    return
+  }
+  expect((await submitReview('verify')).status).toBe(200)
+  expect(await facts()).toEqual([])
+  const key = crypto.randomUUID()
+  const review = await submitReview('adopt', key)
+  expect(review.status).toBe(200)
+  expect(await (await submitReview('adopt', key)).json()).toEqual(await review.json())
+  expect(await facts()).toMatchObject([{ category: 'examination', eligibleForScoringAndRedLine: true,
+    provenance: { reportedFact: { subjectId: caseId }, sourceSystemId: 'clinmesh-external-manual-entry' },
+    value: { rawText: expect.stringContaining(finding) } }])
 })

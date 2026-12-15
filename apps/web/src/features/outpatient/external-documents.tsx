@@ -1,14 +1,71 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
-import { archiveDocumentResponseSchema, externalDocumentsSchema, documentReviewInputSchema, documentReviewResponseSchema, documentMetrics, type DocumentReview } from '@clinmesh/contracts/external-documents'
+import { originalMaterialSchema, type findingReviewInputSchema, archiveDocumentResponseSchema, externalDocumentsSchema, metricReviewInputSchema, documentReviewResponseSchema, documentMetrics } from '@clinmesh/contracts/external-documents'
 import { Button } from '@clinmesh/ui/components/button'
 import { Input } from '@clinmesh/ui/components/input'
 import { SourceWindow } from './source-window.tsx'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
 import { apiGet, apiGetBinary, apiMutation } from '../../shell/api-transport.ts'
 
+type DocumentReview = z.infer<typeof metricReviewInputSchema>
 type Item = z.infer<typeof externalDocumentsSchema>['documents'][number]
+
+function TextOriginal({ caseId, item, path, canWrite, refresh }: {
+  caseId: string; item: Item; path: string; canWrite: boolean; refresh: () => Promise<void>
+}) {
+  const { documentId, version, patientId } = item
+  const original = useQuery({
+    queryKey: ['external-original', caseId, patientId, documentId, version], retry: false, gcTime: 0, staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const bytes = await apiGetBinary(`/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/originals/${documentId}/${version}`, signal)
+      if (bytes.length !== item.size) throw new Error('Size mismatch')
+      const data = originalMaterialSchema.parse(JSON.parse(new TextDecoder().decode(bytes)))
+      if (data.patientId !== patientId || data.date !== item.date || data.institution !== item.institution) throw new Error('Source mismatch')
+      return data
+    },
+  })
+  type Decision = z.infer<typeof findingReviewInputSchema>['decision']
+  const [keys] = useState(() => new Map<Decision, string>())
+  const save = useMutation({
+    retry: false, gcTime: 0, networkMode: 'always',
+    mutationFn: (decision: Decision) => {
+      const idempotencyKey = keys.get(decision) ?? crypto.randomUUID()
+      keys.set(decision, idempotencyKey)
+      return apiMutation(path + '/review', documentReviewResponseSchema, {
+        input: { patientId, documentId, version, metric: 'external-report-finding', decision, page: original.data?.page },
+      }, { idempotencyKey })
+    },
+    onSuccess: (_, decision) => keys.delete(decision),
+    onSettled: refresh,
+  })
+  if (original.isError) return <p role="alert">无法核对身份或原件，请重新打开。</p>
+  const report = original.data
+  if (!report) return <p role="status">正在读取原件…</p>
+  const missing = report.finding === null
+  return <div className="grid gap-3">
+    <article className="grid gap-2 rounded-md border p-3">
+      <h3 className="font-semibold">{report.title}</h3>
+      <p>患者编号 {patientId} · {report.institution} · {report.date}</p>
+      <p>报告所见 · 第 {report.page} 页</p>
+      <p className="whitespace-pre-wrap">{report.finding ?? '缺少所见页，无法核实。请联系患者补交完整报告。'}</p>
+    </article>
+    {canWrite && !item.hasSupplement && !item.accepted?.length && !item.supplementOwner && <div className="flex gap-2">
+      {missing ? <Button agentResponsibility data-agent-confirm="由本人负责补件" disabled={save.isPending}
+        onClick={() => save.mutate('request-supplement')}>建立人工补件待办</Button>
+      : !item.verifiedByMe ? <Button agentResponsibility data-agent-confirm="核实身份和原件" disabled={save.isPending}
+        onClick={() => save.mutate('verify')}>核实身份和原件</Button>
+      : <>
+        <Button agentResponsibility data-agent-confirm="采信外院报告所见" disabled={save.isPending}
+          onClick={() => save.mutate('adopt')}>采信报告所见</Button>
+        <Button agentResponsibility variant="outline" data-agent-confirm="忽略外院报告所见" disabled={save.isPending}
+          onClick={() => save.mutate('ignore')}>忽略所见</Button>
+      </>}
+    </div>}
+    {save.data?.data.decision === 'ignore' && <p role="status">已忽略，未采信所见。</p>}
+    {save.isError && <p role="alert">未确认写入，请核对最新版本后重试。</p>}
+  </div>
+}
 
 function Original({ caseId, item, children }: { caseId: string; item: Item; children: React.ReactNode }) {
   const [url, setUrl] = useState<string>()
@@ -64,7 +121,7 @@ function Review({ item, caseId, patientId, path, refresh }: {
   })
   function prepare(decision: DocumentReview['decision']) {
     notify('')
-    const parsed = documentReviewInputSchema.safeParse({
+    const parsed = metricReviewInputSchema.safeParse({
       caseId, patientId, metric, unit, date: date || null, institution: institution.trim() || null,
       decision, documentId: item.documentId, version: item.version, page: Number(page), value: Number(value),
       previousFactId: previous?.factId ?? null,
@@ -144,17 +201,20 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
     {denied ? <p role="alert">无法确认当前查看权限。</p> : list.isPending ? <p>正在读取…</p>
       : !items.length ? <p className="p-4">暂无待核对资料</p> : (active ? [active] : items).map(item =>
         <section key={item.documentId + ':' + item.version} className="grid gap-2 border-b p-4 text-sm">
-          <strong>患者上传 · {item.mediaType === 'image/jpeg' ? '图片' : 'PDF'} · 第 {item.version} 版</strong>
+          <strong>患者上传 · {item.mediaType === 'application/json' ? '文字报告' : item.mediaType === 'image/jpeg' ? '图片' : 'PDF'} · 第 {item.version} 版</strong>
           <p>患者填写 · {item.institution ?? '机构不详'} · {item.date ?? '报告日期不详'}</p>
           <p>上传于 {new Date(item.uploadedAt).toLocaleString()} · {item.documentId.slice(0, 8)}{item.supplements && ` · 补件关联 ${item.supplements.slice(0, 8)}`}</p>
-          {item.hasSupplement ? <p>已有补件，请重新核对完整报告。</p> : item.available &&
+          {item.supplementOwner && !item.hasSupplement && <p>待人工补件 · 责任人 {item.supplementOwner} · 请联系患者核对所见页。</p>}
+          {item.hasSupplement ? <p>已有补件，原采信项失效，请核对完整报告和相关草稿。</p> : item.available &&
             item.accepted?.map(entry => <p key={entry.factId}>已采信 · {entry.description}</p>)}
           {!active ? <div className="flex gap-2">
             <Button disabled={!item.available || archive.isPending} onClick={() => select(item.documentId)}>
               {item.available ? '查看原件' : '原件已过期'}</Button>
-            <Button agentResponsibility variant="outline" data-agent-confirm="忽略归档" disabled={!canWrite || archive.isPending}
+            <Button agentResponsibility variant="outline" data-agent-confirm="忽略归档" disabled={!canWrite || archive.isPending || (!!item.supplementOwner && !item.hasSupplement)}
               onClick={() => archive.mutate(item)}>忽略归档</Button>
-          </div> : <Original caseId={caseId} item={item}>
+          </div> : item.mediaType === 'application/json'
+            ? <TextOriginal item={item} caseId={caseId} path={path} canWrite={canWrite} refresh={refresh} />
+            : <Original caseId={caseId} item={item}>
             {canWrite && !item.hasSupplement && item.patientId && <Review item={item} caseId={caseId} patientId={item.patientId} path={path} refresh={refresh} />}
           </Original>}
         </section>)}

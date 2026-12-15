@@ -73,6 +73,8 @@ export interface ClinicalEvidenceServiceOptions {
  * Local Source Ingestion, and Knowledge Pipeline services.
  */
 export class ClinicalEvidenceService implements ClinicalEvidencePort {
+  attachPatientMaterialReader?: NonNullable<ClinicalEvidencePort['attachPatientMaterialReader']>
+  submitMaterial?: NonNullable<ClinicalEvidencePort['submitMaterial']>
   readonly factLedger: ClinicalFactLedgerService
   readonly localIngestion: LocalSourceIngestionService
   readonly externalReports: ExternalReportIngestionService

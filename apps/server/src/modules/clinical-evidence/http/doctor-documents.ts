@@ -47,7 +47,7 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
           date: data.content[0].attachment.creation,
         })
         return {
-          ...origin,
+          ...origin, supplementOwner: row.supplement_owner ?? undefined, verifiedByMe: row.verified_by === actor.actorId,
           patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
           documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
           source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),

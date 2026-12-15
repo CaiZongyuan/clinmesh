@@ -38,6 +38,7 @@ import {
 } from '../hospital-catalog/index.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { defaultPatientDocumentPolicy } from '@clinmesh/contracts/runtime-assembly'
+import { patientMaterials } from './application/upload-document.ts'
 import { patientDocumentRoutes } from './http/patient-documents.ts'
 import { doctorDocumentRoutes } from './http/doctor-documents.ts'
 import { PatientDocumentStore } from './infra/patient-document-store.ts'
@@ -295,6 +296,7 @@ export function createClinicalEvidenceModule(
       let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
       let cdsReadRef: ClinicalEvidenceCdsReadPort | undefined
       let outpatientContextRef: ClinicalEvidenceOutpatientContext | undefined
+      let materials: ReturnType<typeof patientMaterials> | undefined
       let documentStore: PatientDocumentStore | undefined
 
       if (isInjectedClinicalEvidenceOptions(options)) {
@@ -313,8 +315,9 @@ export function createClinicalEvidenceModule(
             const visit = outpatientResolverRef?.resolveOutpatientSubject(actor, caseId)
             return visit?.writable ? visit : undefined
           }))
-          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore,
-            () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy))
+          const policy = () => context.deploymentPolicy?.getPolicy().patientDocuments ?? defaultPatientDocumentPolicy
+          materials = patientMaterials(context.unitOfWork, documentStore, policy)
+          context.mountRoutes('/', patientDocumentRoutes(context.unitOfWork, identity, channel, documentStore, policy, materials))
         }
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
@@ -704,6 +707,10 @@ export function createClinicalEvidenceModule(
           ...(documentStore === undefined ? {} : { collectPatientDocuments: documentStore.collect.bind(documentStore) }),
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
+        if (materials) {
+          selfAssembledService.attachPatientMaterialReader = materials.attach
+          selfAssembledService.submitMaterial = materials.submit
+        }
         clinicalEvidence = selfAssembledService
       }
 
