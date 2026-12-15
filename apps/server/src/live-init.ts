@@ -23,7 +23,7 @@ import {
 } from './kernel/index.ts'
 import { HospitalCatalogRepository } from './modules/hospital-catalog/index.ts'
 import {
-  WORKSPACE_SYSTEM_PRINCIPALS,
+  LIVE_SYSTEM_PRINCIPALS,
   countIdentityUsers,
   provisionInitialAdministratorAccount,
   provisionWorkspaceSystemActors,
@@ -386,7 +386,7 @@ export async function initializeLiveWorld(
       adminDepartmentName,
       adminLocationId,
       admin: outcome.admin,
-      systemPrincipals: WORKSPACE_SYSTEM_PRINCIPALS.map(principal => principal.actorId),
+      systemPrincipals: LIVE_SYSTEM_PRINCIPALS.map(principal => principal.actorId),
       createdAt: outcome.kernel.createdAt,
     }
   } finally {

@@ -84,7 +84,7 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
-import { assertChannelScope, assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
+import { assertChannelScope, assertSystemPrincipalOperationAllowed, isSimulationSystemActor } from '../domain/system-principals.ts'
 import {
   extractRequestPractitionerRoleId,
   requiresPractitionerRoleHeader,
@@ -1089,6 +1089,9 @@ export class IdentityService implements IdentityPort {
   tryResolveSystemActor(input: ResolveSystemActorInput): ActorContext | undefined {
     const actorRow = this.#repository.findWorkspaceActor(input.workspaceId, input.actorId)
     if (actorRow === undefined || actorRow.kind !== 'system' || actorRow.status !== 'active') return undefined
+    if (isSimulationSystemActor(input.actorId) && (
+      this.#currentWorldOverride === 'live' || this.#workspaces.getWorkspaceState(input.workspaceId)?.worldMode !== 'sandbox'
+    )) return undefined
     const definition = assertSystemPrincipalOperationAllowed({
       actorId: input.actorId,
       operation: input.operation,

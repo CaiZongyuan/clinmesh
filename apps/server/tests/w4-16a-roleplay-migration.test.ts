@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { provisionWorkspaceSystemActors } from '../src/modules/identity/index.ts'
 
 it('0180 保留问诊轮次和回复尝试，新建、升级和恢复三路径哈希一致', async () => {
   const root = mkdtempSync(join(tmpdir(), 'clinmesh-0180-'))
@@ -32,8 +33,9 @@ it('0180 保留问诊轮次和回复尝试，新建、升级和恢复三路径�
     INSERT INTO consultation_reply_intent VALUES ('w','e','doctor','ask','key','attempt');
       `)
     }
-    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql'])
     for (const database of [legacy, fresh]) {
+      provisionWorkspaceSystemActors(database, { workspaceId: 'w' })
       expect(database.driver.prepare('SELECT mode, version FROM consultation').get()).toEqual({ mode: 'simulated-agent', version: 7 })
       expect(database.driver.pragma('foreign_key_check')).toEqual([])
     }

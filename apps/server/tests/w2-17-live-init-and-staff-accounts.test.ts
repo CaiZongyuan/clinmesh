@@ -38,6 +38,7 @@ import {
   createProductionHisToolsBundle,
   hisOpToToolName,
 } from '../src/modules/agent-runtime/application/agent-his-tools.ts'
+import { IDENTITY_PORT } from '../src/modules/identity/index.ts'
 import { DATA_GOVERNANCE_PORT } from '../src/modules/data-governance/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
@@ -523,6 +524,16 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       expect(runtime.fhir.exists(repoCtx, 'Organization', 'organization-clinmesh')).toBe(false)
       expect(runtime.fhir.listActiveByType(repoCtx, 'Practitioner')).toHaveLength(1)
       expect(workspaceRepo.getWorkspaceState('workspace-demo')).toBeUndefined()
+
+      // 即使残留 0187 误置的 active 主体，live 也不得解析仿真身份。
+      runtime.database.driver.prepare(`
+        INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+        VALUES (?, 'system:simulation-triage', 'system', 'active', ?)
+      `).run(init.workspaceId, now().toISOString())
+      expect(runtime.resolvePort(IDENTITY_PORT).tryResolveSystemActor({
+        ...repoCtx, scenarioRunId: init.scenarioRunId, actorId: 'system:simulation-triage',
+        operation: 'encounter.record-triage', resource: 'encounter',
+      })).toBeUndefined()
 
       // 2. First administrator signs in and receives full live SessionContext
       const adminLogin = await signInAs(runtime.app, 'chief.admin@cardio-clinic.example', 'chiefadminpass12')

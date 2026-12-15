@@ -293,10 +293,11 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/inpatient/admissions/:admissionId/pci-selection/save',
       'GET /api/his/v1/inpatient/admissions/:admissionId/guideline-topics',
     ]))
-    expect(excludedHisRoutes).toHaveLength(21)
+    expect(excludedHisRoutes).toHaveLength(22)
     expect(excludedRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/operations',
       'POST /api/his/v1/launch/context-exchange',
+      'POST /api/his/v1/encounters/:encounterId/reports/actions/view',
       'GET /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/offline/knowledge-claims/draft-pipeline',

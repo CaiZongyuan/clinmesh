@@ -10,7 +10,7 @@ import {
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
-import type { ActorContext, ClinMeshDatabase, ReadonlySqliteDriver } from '../../../kernel/index.ts'
+import { WorkspaceRepository, type ActorContext, type ClinMeshDatabase, type ReadonlySqliteDriver } from '../../../kernel/index.ts'
 import {
   STAFF_ACTIVATION_IDENTIFIER_PREFIX,
   getOperationCatalogIndex,
@@ -24,6 +24,7 @@ import {
 } from './prehashed-demo-accounts.ts'
 import {
   BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+  LIVE_SYSTEM_PRINCIPALS,
   WORKSPACE_SYSTEM_PRINCIPALS,
 } from '../domain/system-principals.ts'
 
@@ -297,7 +298,9 @@ export class IdentityRepository {
         ) VALUES (?, ?, ?, 'active', ?)
         ON CONFLICT (workspace_id, actor_id) DO NOTHING
       `)
-      for (const principal of WORKSPACE_SYSTEM_PRINCIPALS) {
+      const workspace = new WorkspaceRepository(this.#database).getWorkspaceState(input.workspaceId)
+      const principals = workspace?.worldMode === 'sandbox' ? WORKSPACE_SYSTEM_PRINCIPALS : LIVE_SYSTEM_PRINCIPALS
+      for (const principal of principals) {
         insertActor.run(input.workspaceId, principal.actorId, 'system', input.createdAt)
       }
       insertActor.run(

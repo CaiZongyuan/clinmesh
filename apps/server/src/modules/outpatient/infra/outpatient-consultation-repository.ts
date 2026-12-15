@@ -56,10 +56,14 @@ export class OutpatientConsultationRepository {
   }
 
   insertConsultation(context: RepositoryContext, caseId: string, faceToFace = false): void {
-    this.#database.driver.prepare(`
+    // 0180 之前的支付切换源库没有 mode 列，新库默认值同为 simulated-agent。
+    this.#database.driver.prepare(faceToFace ? `
       INSERT INTO consultation (workspace_id, epoch, case_id, version, mode)
-      VALUES (?, ?, ?, 1, ?)
-    `).run(context.workspaceId, context.epoch, caseId, faceToFace ? 'face-to-face' : 'simulated-agent')
+      VALUES (?, ?, ?, 1, 'face-to-face')
+    ` : `
+      INSERT INTO consultation (workspace_id, epoch, case_id, version)
+      VALUES (?, ?, ?, 1)
+    `).run(context.workspaceId, context.epoch, caseId)
   }
 
   updateConsultationVersionOptimistic(
