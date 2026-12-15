@@ -428,11 +428,11 @@ it('分轮体检自述支持血脂候选，依据更正后只撤回相关勾选�
         ] }} />
     </OutpatientTestChangesetProvider></QueryClientProvider>
   }
-  const view = render(display(1, '胆固醇偏高'))
+  const view = render(display(1, '体检好几年都说低密度脂蛋白特别高'))
   await user.click(await screen.findByRole('checkbox', { name: '血脂异常（待排）' }))
   await user.click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
   await user.click(screen.getByRole('button', { name: '诊前原话' }))
-  expect(screen.getByText('胆固醇偏高')).toBeTruthy()
+  expect(screen.getByText('体检好几年都说低密度脂蛋白特别高')).toBeTruthy()
   await user.keyboard('{Escape}')
   view.rerender(display(2, '医生说没有胆固醇偏高'))
   await waitFor(() => expect(screen.queryByRole('checkbox', { name: '血脂异常（待排）' })).toBeNull())

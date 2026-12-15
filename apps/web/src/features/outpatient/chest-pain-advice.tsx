@@ -64,7 +64,7 @@ export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview,
   items: ReadonlyArray<{ catalogItemId: string; verificationStatus?: string | undefined }> | undefined, basis: ChestPainAssessment) {
   const patientTurns = turns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
   const corrections = patientTurns.filter(turn => /说错|记错|更正|说反/.test(turn.messageText))
-  const lipidCorrection = corrections.findLast(turn => /血脂|胆固醇/.test(turn.messageText))
+  const lipidCorrection = corrections.findLast(turn => /血脂|胆固醇|低密度脂蛋白/.test(turn.messageText))
   const corrected = corrections.some(turn => /胸|上坡|走路|活动|缓解/.test(turn.messageText))
     || patientTurns.some(turn => /从来没.{0,8}胸|没有过胸|否认劳力性胸/.test(turn.messageText))
   const codes = detail.diagnosis?.confirmation?.entries ?? []
@@ -76,7 +76,7 @@ export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview,
   const lipidQuote = facts ? report?.quote ?? '' : basis.complaint.quote
   const lipid = !lipidCorrection && !excluded(/^E78/) && lipidQuote.split(/[。；！？]/).some(sentence =>
     !/未|否认|不|无|没|父亲|母亲|家人|更正|说错/.test(sentence)
-    && /(?:血脂|胆固醇)(?:有点|略|稍|偏)?(?:高|升高|异常)/.test(sentence))
+    && /(?:血脂|胆固醇|低密度脂蛋白)(?:有点|略|稍|偏|特别)?(?:高|升高|异常)/.test(sentence))
   const confirmed = codes.find(entry => entry.verificationStatus === 'confirmed' && /^I2[0-5]/.test(entry.code))
   const refuted = excluded(/^I2[05]/)
   return { patientTurns, lipidCorrection, corrected, codes, confirmed, refuted, lipid }
