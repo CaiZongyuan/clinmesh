@@ -120,15 +120,19 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
   const selectionScope = JSON.stringify([scope, caseId, patientId, detail?.encounter.id])
   const basis = open.isSuccess && open.data.subjectKind === 'outpatient'
     && open.data.subjectId === caseId ? open.data.chestPainAssessment : undefined
+  const adviceRevisions = basis && open.data?.adviceHistory && !open.isPlaceholderData
+    ? open.data.adviceHistory.filter(item =>
+      item.patientId === patientId && item.encounterId === basis.encounterId && item.sessionId === basis.sessionId
+      && item.packId === basis.packId)
+    : []
   const specialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
     && detail.caseId === caseId && basis.encounterId === detail.encounter.id
     ? <ChestPainAdvice key={`chest-pain-advice:${selectionScope}`} refreshing={open.isFetching || open.isPlaceholderData}
+        hasVersionedAdvice={adviceRevisions.length > 0}
         onReviewAssessment={onReviewAssessment} basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
-    {specialist && basis && open.data?.adviceHistory && !open.isPlaceholderData &&
-      <AdviceReview key={`advice-review:${selectionScope}`} caseId={caseId} revisions={open.data.adviceHistory.filter(item =>
-        item.patientId === patientId && item.encounterId === basis.encounterId && item.sessionId === basis.sessionId
-        && item.packId === basis.packId)} />}
+    {specialist && adviceRevisions.length > 0 &&
+      <AdviceReview key={`advice-review:${selectionScope}`} caseId={caseId} revisions={adviceRevisions} />}
     {specialist}
     {!specialist && <section className="space-y-2">
       <div className="flex items-center justify-between">

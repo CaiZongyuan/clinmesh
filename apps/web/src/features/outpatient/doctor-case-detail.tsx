@@ -23,9 +23,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import {
+  apiGet,
   getClinicalCatalog,
   previewClinicalSign
 } from '../../shell/api-client.ts'
@@ -74,7 +77,10 @@ import type { PathologyPageActions } from './pathology-page.tsx'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
-import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
+import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
+import { useEncounterReviewStore } from './encounter-review-store.ts'
+import { EncounterReviewWindow } from './encounter-review-window.tsx'
+import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
@@ -290,6 +296,21 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
+  const reviewFocusRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
+  const railControls = useAssistantRailControls()
+  const openEncounterReview = useEncounterReviewStore(state => state.openReview)
+  const externalDocsQuery = useQuery({
+    queryKey: ['external-documents', recommendationScope, detail.caseId],
+    gcTime: 0,
+    retry: false,
+    enabled: !visitNotStarted,
+    queryFn: ({ signal }) => apiGet(
+      `/api/his/v1/doctor/cases/${encodeURIComponent(detail.caseId)}/external-documents`,
+      externalDocumentsSchema,
+      signal,
+    ),
+  })
+  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   const navigateInvestigationTarget = useCallback((target: EncounterCompletionTarget): void => {
     if (target === 'laboratory' || target === 'imaging' || target === 'pathology' || target === 'examination') {
@@ -658,6 +679,52 @@ export function CaseDetail({
         data-consultation-pill-active={showFloatingConsultationPill ? '' : undefined}
       >
         <PatientBanner
+          headerActions={(
+            <>
+              {!visitNotStarted ? (
+                <DocumentEntry
+                  key={JSON.stringify([recommendationScope, detail.caseId])}
+                  canWrite={canWrite && !clinicalReadOnly}
+                  patientId={detail.patient.id}
+                  caseId={detail.caseId}
+                  scope={recommendationScope}
+                  zh={locale === 'zh-CN'}
+                  count={externalDocumentCount}
+                />
+              ) : null}
+              {!visitNotStarted ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-1"
+                  onMouseDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
+                  onPointerDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
+                  onClick={() => {
+                    const restoreTarget = reviewFocusRef.current
+                    reviewFocusRef.current = undefined
+                    openEncounterReview({ caseId: detail.caseId, tab: 'timeline', restoreTarget })
+                  }}
+                >
+                  <HistoryIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '诊疗回顾' : 'Review'}</span>
+                </Button>
+              ) : null}
+              {railControls !== null && !railControls.open ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-1 border-info/40 text-info hover:bg-info/10"
+                  data-testid="expand-assistant-rail-btn"
+                  onClick={() => railControls.openRail('advice')}
+                >
+                  <PanelRightOpenIcon aria-hidden="true" className="size-3.5" />
+                  <span>{locale === 'zh-CN' ? '展开助手' : 'Assistant'}</span>
+                </Button>
+              ) : null}
+            </>
+          )}
           patientActions={handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
           workingDocument={workingClinicalDocument}
           detail={detail}
@@ -1030,6 +1097,12 @@ export function CaseDetail({
             readOnly={clinicalReadOnly}
           />
         )}
+        <EncounterReviewWindow
+          caseId={detail.caseId}
+          patientName={detail.patient.name}
+          locale={locale}
+          readOnly={clinicalReadOnly}
+        />
       </div>
     </DoctorCaseLayout>
   )

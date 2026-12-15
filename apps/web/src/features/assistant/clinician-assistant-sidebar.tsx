@@ -1,4 +1,3 @@
-import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@clinmesh/ui/components/dropdown-menu'
 import { highlightAgentTarget } from '@clinmesh/ui/lib/agent-responsibility'
 import { isNonClinicalApproval, type AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
@@ -488,11 +487,11 @@ export function ClinicianAssistantSidebar({
   const [activeArtifact, setActiveArtifact] = useState<{ artifactId: string; versionId: string; title: string } | null>(null)
   const scopeKey = JSON.stringify([session.user.id, session.actor.workspaceId, session.actor.epoch,
     session.actor.practitionerRoleId, activeEncounter.encounterId, activeEncounter.caseId, activeEncounter.patientId])
-  const [past, setPast] = useState<{ scope: string; entry: OutpatientAdviceRevision }>()
-  useEffect(() => { setPast(undefined) }, [scopeKey])
   const controller = useClinicianChatController({
     locale, session, open, listEncounterId: activeEncounter.encounterId,
-    defaultPresentationEnabled: false, clinicalEntitiesMode: 'workbench',
+    defaultPresentationEnabled: activeEncounter.encounterId !== null,
+    defaultGenUiMode: 'auto',
+    clinicalEntitiesMode: 'workbench',
     newSessionScope: activeEncounter, autoSelectMode: 'scope-list', scopeResetKey: scopeKey,
     pollBackgroundRunningSessions: false, focusedArtifact: activeArtifact, anchorContainerRef: sidebarRef,
     onApprovalResolved: variables => variables.approved ? (zh ? '已确认。' : 'Confirmed.') : (zh ? '已拒绝。' : 'Rejected.'),
@@ -525,14 +524,7 @@ export function ClinicianAssistantSidebar({
     if (activeEncounter.caseId !== caseId || isSessionReadOnly || sendMutation.isPending
       || (selectedSessionId !== null && (activeDetail?.session.scope.caseId !== caseId
         || activeDetail.session.scope.encounterId !== activeEncounter.encounterId))) return false
-    // A previous revision cannot enter the live session, whose tools see later results.
-    if (direct && direct !== true) {
-      setPast({ scope: scopeKey, entry: direct })
-      onExpand()
-      return true
-    }
-    if (direct) {
-      setPast(undefined)
+    if (direct === true) {
       if (!quoteReady || isRunning) return false
       sendDirect(prompt, 'reject')
       return true
@@ -600,17 +592,6 @@ export function ClinicianAssistantSidebar({
       <Button className="flex-1 text-muted-foreground" aria-pressed={false} variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
       <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
     </div>}
-    {past?.scope === scopeKey && <section aria-label="历史建议说明" className="mx-3 max-h-80 shrink-0 space-y-2 overflow-auto rounded-lg border border-border bg-muted/40 p-3 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <strong>历史建议 · 第 {past.entry.revision} 版</strong>
-        <Button variant="ghost" size="xs" onClick={() => setPast(undefined)}>关闭</Button>
-      </div>
-      <p>{past.entry.guidance.explanation}</p>
-      <p>{past.entry.guidance.limitation}</p>
-      <p>当时主诉 · {past.entry.complaint.quote}</p>
-      {past.entry.evidence.map(fact => <p key={fact.factId}>{fact.label} · v{fact.version}　{fact.value}</p>)}
-      <p className="text-xs text-muted-foreground">仅回放当时的解释。下方为当前会话。</p>
-    </section>}
     <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
       <span className="truncate text-sm font-semibold" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
       <div className="flex items-center gap-0.5">

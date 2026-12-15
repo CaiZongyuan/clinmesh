@@ -43,6 +43,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
+import { ClinicalSignPaperSheet, type ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -209,6 +210,7 @@ export interface ClinicalSignBarProps {
   readonly center?: ReactNode
   readonly getItemName?: SignItemName
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
+  readonly paperMeta?: ClinicalSignPaperMeta | undefined
   readonly className?: string | undefined
 }
 
@@ -237,6 +239,7 @@ export function ClinicalSignBar({
   ariaLabel,
   getGroupLabel,
   getItemName,
+  paperMeta,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -875,7 +878,7 @@ export function ClinicalSignBar({
           }
         }}
       >
-        <AlertDialogContent className={outpatient ? "data-[size=default]:sm:max-w-xl" : "sm:max-w-lg"}>
+        <AlertDialogContent className={outpatient ? "data-[size=default]:sm:max-w-2xl" : "sm:max-w-lg"}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {outpatient ? (zh ? '签署前核对' : 'Review before signing') : zh
@@ -891,9 +894,9 @@ export function ClinicalSignBar({
 
           {activePreview !== null ? (
             <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
-              {activePreview.reportReview && <section className="rounded-lg border p-3">
-                <h3 className="font-medium">{zh ? '本次签署同时复核以下最新报告' : 'Review these current reports with this signature'}</h3>
-                {activePreview.reportReview.reports.map(report => <p key={report.reportId}>
+              {activePreview.reportReview && <section className="rounded-lg border border-info/40 bg-info/5 p-3">
+                <h3 className="font-semibold text-info">{zh ? '本次签署同时复核以下最新报告' : 'Review these current reports with this signature'}</h3>
+                {activePreview.reportReview.reports.map(report => <p className="mt-0.5 text-xs text-foreground" key={report.reportId}>
                   {report.name} · {zh ? `第 ${report.revision} 版` : `Revision ${report.revision}`}
                 </p>)}
               </section>}
@@ -918,6 +921,41 @@ export function ClinicalSignBar({
                   const { rows, groupIssues } = locateSignIssues(facts, group.issues)
                   const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
                   const warnings = group.issues.filter(issue => issue.severity === 'warning')
+                  const statusBadge = hardBlocks.length > 0 ? (
+                    <Badge variant="destructive">{zh ? '拦截' : 'Blocked'}</Badge>
+                  ) : warnings.length > 0 ? (
+                    <Badge variant="outline" className="border-warning text-warning">
+                      {zh ? '需确认提示' : 'Warning'}
+                    </Badge>
+                  ) : null
+                  if (outpatient && group.groupKind === 'clinical-note') {
+                    return (
+                      <li
+                        key={group.groupId}
+                        data-preview-group-id={group.groupId}
+                        aria-label={label}
+                      >
+                        <ClinicalSignPaperSheet
+                          label={label}
+                          locale={locale}
+                          meta={paperMeta}
+                          statusBadge={statusBadge}
+                        >
+                          {rows.length > 0 ? (
+                            <ul className="space-y-1.5 wrap-anywhere">
+                              {rows.map(row => (
+                                <li key={row.rowId} className="border-b border-border/50 pb-1.5 last:border-b-0 last:pb-0">
+                                  <span className="whitespace-pre-wrap">{row.text}</span>
+                                  <SignIssues issues={row.issues} />
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          <SignIssues issues={groupIssues} />
+                        </ClinicalSignPaperSheet>
+                      </li>
+                    )
+                  }
                   return (
                     <li
                       key={group.groupId}
@@ -927,13 +965,7 @@ export function ClinicalSignBar({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-foreground">{label}</span>
-                        {hardBlocks.length > 0 ? (
-                          <Badge variant="destructive">{zh ? '拦截' : 'Blocked'}</Badge>
-                        ) : warnings.length > 0 ? (
-                          <Badge variant="outline" className="border-warning text-warning">
-                            {zh ? '需确认提示' : 'Warning'}
-                          </Badge>
-                        ) : null}
+                        {statusBadge}
                       </div>
 
                       {rows.length === 0 && (group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge') ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}

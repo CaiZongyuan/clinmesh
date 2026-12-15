@@ -59,6 +59,7 @@ export function VitalSummary({ label, value }: {
 }
 
 export function PatientBanner({
+  headerActions,
   patientActions,
   assistant,
   detail,
@@ -66,6 +67,7 @@ export function PatientBanner({
   statusText,
   workingDocument,
 }: {
+  headerActions?: React.ReactNode
   patientActions?: React.ReactNode
   assistant?: React.ReactNode
   detail: DoctorCaseDetail
@@ -122,12 +124,15 @@ export function PatientBanner({
               <Badge className="border-transparent bg-info/10 text-info" variant="secondary">{statusText}</Badge>
             )}
           </div>
-          {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
-            <details key={detail.caseId} className="ml-auto shrink-0 text-xs">
-              <summary className="cursor-pointer">{messages.patient === '患者' ? '更多' : 'More'}</summary>
-              <div className="flex flex-wrap gap-2 pt-2">{patientActions}</div>
-            </details>
-          )}
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+            {headerActions}
+            {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
+              <details key={detail.caseId} className="shrink-0 text-xs">
+                <summary className="cursor-pointer">{messages.patient === '患者' ? '更多' : 'More'}</summary>
+                <div className="flex flex-wrap gap-2 pt-2">{patientActions}</div>
+              </details>
+            )}
+          </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <RegistrationNumber key={detail.caseId} messages={messages} registrationNumber={detail.registrationNumber} />

@@ -481,6 +481,24 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
+            paperMeta={detail.data === undefined ? undefined : (() => {
+              const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
+              const birthYear = Number(detail.data.patient.birthDate?.slice(0, 4))
+              const ageText = Number.isFinite(birthYear) && birthYear >= 1900
+                ? messages.patientAge.replace('{age}', String(Math.max(0, new Date().getFullYear() - birthYear)))
+                : undefined
+              return {
+                departmentName: activeRole?.locationName ?? (locale === 'zh-CN' ? '心血管内科门诊' : 'Cardiology Outpatient'),
+                practitionerName: activeRole?.practitionerName ?? session.user.name,
+                patientName: detail.data.patient.name,
+                patientGender: messages[`gender_${detail.data.patient.gender}` as 'gender_male'],
+                patientAge: ageText,
+                registrationNumber: detail.data.registrationNumber ?? undefined,
+                visitKind: detail.data.clinicalHistory?.visitKind === 'follow-up'
+                  ? messages.clinicalVisitFollowUp
+                  : messages.clinicalVisitInitial,
+              }
+            })()}
             pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
@@ -570,7 +588,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <CaseDetail
-              previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
+              previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} showDocumentEntry={false} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,

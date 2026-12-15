@@ -94,15 +94,15 @@ it.each([false, true])('auto 问诊提议完成后刷新普通就诊的 doctor-c
   await waitFor(() => expect(caseReads).toBe(1))
   const composer = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '向临床助手提问' })
   fireEvent.change(composer, { target: { value: '保留本地输入' } })
+  // #1013 历史版本严格只读、不开放追问且不覆盖未发送草稿
   act(() => {
     expect(askAdvice(caseId, {
       patientId: patient.id, encounterId, packId: 'pack', packVersion: 'v1', revision: 1,
       recordedAt: '2026-12-15T09:00:00Z', respondent: 'self', sessionId: 'session',
       complaint: { answerId: 'answer', turn: 1, quote: '既往主诉', version: 1 }, evidence: [],
       guidance: { title: '历史判断', explanation: '当时依据有限', limitation: '尚未核验', clause: '1.3.3.1' },
-    }, true)).toBe(true)
+    }, true)).toBe(false)
   })
-  expect(await screen.findByText('当时依据有限')).toBeTruthy()
   expect(composer.value).toBe('保留本地输入')
   const segment = { sessionId: 'session', streamId: 'stream', seq: 2, id: 'seg', finalized: true, speaker: null,
     examLane: true, text: '心律齐', timing: { status: 'known' as const, startMs: 100, endMs: 350 } }

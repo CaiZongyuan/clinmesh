@@ -758,51 +758,69 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
   }
 })
 
-it('问诊完整回复整理入家族史，可暂停、核对原话、撤销，永不覆盖医生编辑', async () => {
+it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，后台整理暂停/恢复与回看依据由真实后端接口驱动', async () => {
   const user = userEvent.setup()
   const { props } = setup()
-  const pair = (sequence: number, messageText: string) => {
-    const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null,
-      recordedAt: '2026-10-20T09:00:00.000Z', reportReference: null }
-    return [
-      { ...base, id: 'q' + sequence, sequence, messageText: '家人有心脏病吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
-      { ...base, id: 'a' + sequence, sequence: sequence + 1, messageText, source: 'patient-channel' as const, speaker: 'patient' as const },
-    ]
-  }
-  const turns = pair(1, '我父亲52岁时得过心梗。')
-  const page = () => <ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, consultation: { turns: [...turns], version: turns.length }, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />
-  const view = render(page())
-  const family = screen.getByLabelText('家族史') as HTMLTextAreaElement
-  expect(family.value).toContain('父亲52岁时得过心梗')
-  await user.click(screen.getByRole('button', { name: '问诊依据 · 家族史' }))
-  expect(screen.getByRole('dialog', { name: '问诊依据 · 家族史' }).textContent).toContain('我父亲52岁时得过心梗')
-  await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: '撤销更新' }))
-  expect(family.value).toBe('')
-  await user.click(screen.getByRole('button', { name: '暂停整理' }))
-  turns.push(...pair(3, '母亲有高血压。'))
-  view.rerender(page())
-  expect(family.value).toBe('')
-  await user.click(screen.getByRole('button', { name: '继续整理' }))
-  expect(family.value).toContain('母亲有高血压')
-  fireEvent.change(family, { target: { value: '医生核对中' } })
-  turns.push(...pair(5, '哥哥也有高血压。'))
-  view.rerender(page())
-  expect(family.value).toBe('医生核对中')
-  expect(screen.getByRole('button', { name: '追加到家族史' })).toBeTruthy()
-  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
-})
-
-it('新回答和已有过敏史极性相反时，保留原文并就地提示核对', () => {
-  const { props } = setup()
+  let paused = false
+  const pauseCalls: boolean[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/his/v1/doctor/cases/synthetic-case/encounter-review') {
+      return Response.json({
+        caseId: 'synthetic-case',
+        encounterId: 'encounter',
+        patientName: '合成患者',
+        paused,
+        activeTriggerStatus: 'idle',
+        timeline: [],
+        recordChanges: [{
+          id: 'chg-family-1',
+          field: 'familyHistory',
+          fieldLabel: '家族史',
+          at: '2026-10-20T09:00:00.000Z',
+          actorLabel: '临床助手',
+          sourceKind: 'ambient-trigger',
+          status: 'pending-review',
+          currentValue: '',
+          proposedValue: '父亲 52 岁曾患急性心肌梗死。',
+          sourceQuote: '我父亲52岁时得过心梗。',
+        }],
+        agentWorkLog: [],
+        adviceHistory: [],
+      })
+    }
+    if (url.pathname === '/api/his/v1/doctor/cases/synthetic-case/ambient-trigger/pause') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { paused: boolean }
+      paused = body.paused
+      pauseCalls.push(paused)
+      return Response.json({ caseId: 'synthetic-case', paused })
+    }
+    return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+  }))
   const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null,
     recordedAt: '2026-10-20T09:00:00.000Z', reportReference: null }
   const turns = [
-    { ...base, id: 'q', sequence: 1, messageText: '有药物过敏吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
-    { ...base, id: 'a', sequence: 2, messageText: '青霉素过敏', source: 'patient-channel' as const, speaker: 'patient' as const },
+    { ...base, id: 'q1', sequence: 1, messageText: '家人有心脏病吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
+    { ...base, id: 'a1', sequence: 2, messageText: '我父亲52岁时得过心梗。', source: 'patient-channel' as const, speaker: 'patient' as const },
+    { ...base, id: 'q2', sequence: 3, messageText: '有药物过敏吗？', source: 'doctor-typed' as const, speaker: 'doctor' as const },
+    { ...base, id: 'a2', sequence: 4, messageText: '青霉素过敏', source: 'patient-channel' as const, speaker: 'patient' as const },
   ]
-  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, consultation: { turns, version: 2 }, clinicalDocument: { signed: [] } }}
-    workingDocument={{ ...blankDocument, allergyHistory: '否认青霉素过敏' }} />)
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, consultation: { turns, version: 4 }, clinicalDocument: { signed: [] } }}
+      workingDocument={{ ...blankDocument, allergyHistory: '否认青霉素过敏' }}
+    />,
+  )
+  // 前端正则已彻底移除：未走服务端 L3 changeset 前绝不凭正则改写表单值
+  expect((screen.getByLabelText('家族史') as HTMLTextAreaElement).value).toBe('')
   expect((screen.getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('否认青霉素过敏')
-  expect(screen.getByRole('button', { name: '追加到过敏史' })).toBeTruthy()
+  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+
+  // 真实后端 recordChanges 渲染字段级「回看依据」并支持暂停/恢复后台整理
+  expect(await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '暂停整理' }))
+  await waitFor(() => expect(pauseCalls).toEqual([true]))
+  await user.click(await screen.findByRole('button', { name: '恢复整理' }))
+  await waitFor(() => expect(pauseCalls).toEqual([true, false]))
 })

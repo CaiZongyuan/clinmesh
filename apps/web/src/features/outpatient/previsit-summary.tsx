@@ -7,7 +7,15 @@ import { useQuery } from '@tanstack/react-query'
 import { apiGet } from '../../shell/api-client.ts'
 import { DocumentEntry } from './doctor-history-panel.tsx'
 
-export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrite }: { session: SessionContext; caseId: string; zh: boolean; scope: string; patientId: string; canWrite: boolean }) {
+export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrite, showDocumentEntry = true }: {
+  session: SessionContext
+  caseId: string
+  zh: boolean
+  scope: string
+  patientId: string
+  canWrite: boolean
+  showDocumentEntry?: boolean | undefined
+}) {
   const { workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId } = session.actor
   const query = useQuery({
     queryKey: ['previsit', workspaceId, epoch, scenarioRunId, actorId, practitionerRoleId, caseId],
@@ -21,7 +29,7 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
   })
   const count = documents.isSuccess ? documents.data.documents.length : 0
   // 最后一份资料归档后隐藏入口，保留已打开的原件窗口，直到关闭或切换病例。
-  const empty = !query.isError && !documents.isError && !query.data?.sessions.length && !count
+  const empty = !query.isError && !documents.isError && !query.data?.sessions.length && (!showDocumentEntry || !count)
   return <section className={empty ? 'hidden' : "flex flex-wrap items-start gap-2 rounded-xl border border-info/20 bg-info/5 px-4 py-3 text-sm"} aria-label={zh ? '诊前小结' : 'Previsit summary'}>
     {documents.isError && <p role="status">{zh ? '外院资料暂不可用' : 'External documents unavailable'}</p>}
     {query.isError ? <p role="status">{zh ? '诊前小结暂不可用，请当面核对。' : 'Previsit summary unavailable. Verify in person.'}</p> :
@@ -41,6 +49,6 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
         </SourceLink>}
       </div>)}
     </div>}
-    <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} />
+    {showDocumentEntry ? <DocumentEntry key={JSON.stringify([scope, caseId])} canWrite={canWrite} patientId={patientId} caseId={caseId} scope={scope} zh={zh} count={count} /> : null}
   </section>
 }

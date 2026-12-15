@@ -7,6 +7,10 @@ import { startPcm16Capture, type Pcm16CaptureHandle } from './audio-capture-engi
 import { buildVoiceSttWebSocketUrl } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
 import { getPagePractitionerRole } from '../../shell/page-practitioner-role.ts'
+import {
+  useMicrophoneStatusStore,
+  type VoiceMicrophoneDestination,
+} from './microphone-status-store.ts'
 
 type MicrophoneLease = { owner: symbol; interrupt?: () => void; yieldInput?: () => void }
 let microphone: MicrophoneLease | null = null
@@ -66,8 +70,10 @@ export interface UseVoiceCaptureOptions {
   policyDisabled?: boolean | undefined
   browserFallbackAllowed?: boolean | undefined
   onFinal: (text: string, segments: VoiceSegment[]) => void
+  destination?: VoiceMicrophoneDestination | undefined
   privateInput?: boolean
   onPrivacyPause?: () => void
+  onResumeAfterWhisper?: (() => void) | undefined
   onSpeechStart?: (() => void) | undefined
 }
 export interface UseVoiceCaptureResult {
@@ -129,7 +135,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     restartMic.current = null
     flushBrowser.current?.()
     flushBrowser.current = null
-    if (microphone?.owner === owner.current) microphone = null
+    if (microphone?.owner === owner.current) {
+      microphone = null
+      const dest = latest.current.destination ?? (latest.current.privateInput ? 'assistant-whisper' : 'consultation')
+      useMicrophoneStatusStore.getState().clearActive(dest)
+    }
     opening.current?.abort()
     opening.current = null
     generation.current += 1
@@ -402,14 +412,29 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       else return
     }
     teardown()
+    const destination: VoiceMicrophoneDestination = latest.current.destination
+      ?? (latest.current.privateInput
+        ? 'assistant-whisper'
+        : binding
+          ? 'ambient-scribe'
+          : mode === 'hold'
+            ? 'field-dictation'
+            : 'consultation')
     microphone = { owner: owner.current }
     if (!latest.current.privateInput && (!binding || latest.current.onPrivacyPause)) {
       microphone.interrupt = () => {
         teardown()
         if (binding) latest.current.onPrivacyPause?.()
+        useMicrophoneStatusStore.getState().markPausedByWhisper(latest.current.onResumeAfterWhisper ?? null)
         setNotice('诊间采集已暂停，请在私语结束后手动恢复。')
       }
     }
+    const providerKind = latest.current.sttProvider === 'server' ? 'server' : 'web-speech'
+    useMicrophoneStatusStore.getState().setActive({
+      destination,
+      provider: providerKind,
+      ...(latest.current.onResumeAfterWhisper ? { onResumeClinical: latest.current.onResumeAfterWhisper } : {}),
+    })
     startedAt.current = Date.now()
     setError(null); setNeedsVoiceConfig(false); setNotice(null); setSegments([])
     if (binding) startServer(mode, { ...binding, browser: latest.current.sttProvider === 'web-speech' })

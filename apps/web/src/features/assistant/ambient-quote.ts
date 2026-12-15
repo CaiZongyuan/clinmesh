@@ -50,6 +50,7 @@ export function quoteAmbientSegment(caseId: string, segment: Segment) {
 }
 
 export function askAdvice(caseId: string, entry: OutpatientAdviceRevision, historical = false) {
+  if (historical) return false
   const active = useActiveEncounterStore.getState()
   if (active.caseId !== caseId || active.patientId !== entry.patientId || active.encounterId !== entry.encounterId) return false
   const prompt = [
@@ -57,7 +58,7 @@ export function askAdvice(caseId: string, entry: OutpatientAdviceRevision, histo
     JSON.stringify({ time: entry.recordedAt, revision: entry.revision, guidance: entry.guidance, complaint: entry.complaint,
       interview: entry.interview, evidence: entry.evidence }),
   ].join('\n')
-  if (!receiver?.(caseId, prompt, historical ? entry : true)) return false
+  if (!receiver?.(caseId, prompt, true)) return false
   deferred?.expand()
   return true
 }

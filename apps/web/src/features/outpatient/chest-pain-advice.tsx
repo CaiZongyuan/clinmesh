@@ -1,4 +1,3 @@
-import { consultationPairs } from './consultation-record.tsx'
 import { chestPainInvestigations, chestPainReportsReviewed } from './chest-pain-reports.ts'
 import type { ChestPainAssessment } from '@clinmesh/contracts/clinical-prompt-cards'
 import { diagnosisGroupItemSchema, serviceIndicationBatchItemSchema, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
@@ -9,8 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { searchReferenceLaboratory } from '../../shell/api-client.ts'
 import { useExaminationServices } from './outpatient-reference-queries.ts'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
-import { useFloatingConsultationStore } from './floating-consultation-store.ts'
-import { CornerDownLeft, FlaskConical, MessagesSquare, Stethoscope } from 'lucide-react'
+import { FlaskConical, Stethoscope } from 'lucide-react'
 import { useState } from 'react'
 import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -55,13 +53,14 @@ export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview,
   return { patientTurns, lipidCorrection, corrected, codes, confirmed, refuted, lipid }
 }
 
-export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onReviewAssessment }: {
+export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onReviewAssessment, hasVersionedAdvice = false }: {
   onReviewAssessment: (() => void) | undefined
   refreshing: boolean
   basis: ChestPainAssessment
   detail: DoctorCaseDetail
   turns: Interview
   catalog: ClinicalCatalog | undefined
+  hasVersionedAdvice?: boolean | undefined
 }) {
   const changes = useOutpatientChangeset()
   const controller = changes?.clinicalProposalEnabled ? changes.controller : undefined
@@ -116,24 +115,6 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
   }
   const reports = [...exams, ...labs].flatMap(item => item.report ?? [])
   const reviewed = chestPainReportsReviewed(detail)
-  const pairs = consultationPairs(turns)
-  const [ignored, ignore] = useState<string[]>([])
-  const prompts = [
-    { label: '家族史', question: '父母或兄弟姐妹中，有人在年轻时得过冠心病吗？',
-      answer: pairs.findLast(item => item.field === 'familyHistory')?.answer },
-    { label: '伴随症状', question: '发作时还会气短、出汗或恶心吗？',
-      answer: pairs.findLast(item => item.field === 'historyOfPresentIllness' && /气短|出汗|冷汗|恶心/.test(item.answer.messageText))?.answer },
-  ].map(item => ({
-    ...item,
-    version: JSON.stringify([item.label, basis.sessionId, basis.complaint.answerId, basis.complaint.version, item.answer?.id]),
-    asked: turns.some(turn => turn.speaker === 'doctor' && turn.messageText.includes(item.question)),
-  })).filter(item => !ignored.includes(item.version))
-  const ask = (question: string) => {
-    const store = useFloatingConsultationStore.getState()
-    const draft = store.draftsByCaseId[detail.caseId] ?? ''
-    if (!draft.includes(question)) store.setDraft(detail.caseId, [draft, question].filter(Boolean).join('\n'))
-    store.setExpanded(true)
-  }
   if (corrected) return <article className={card}>
     <p role="status">请核对更正后的问诊原话，再评估诊前主诉。</p>
     <SourceLink zh label="诊间补问" title="诊间补问">
@@ -172,38 +153,19 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
     {choice.added && <span className="text-xs text-muted-foreground">已加入</span>}
   </label>
   const ordered = exams.length + labs.length
-  const interviewing = !ordered && !confirmed && !refuted && !codes.length
   const stage = reviewed ? '综合评估' : reports.length ? '复核报告' : ordered ? '等待回报'
-    : interviewing && prompts.some(item => !item.answer && !item.asked) ? '补充问诊' : tests.length ? '核对检查' : '诊断复核'
+    : tests.length ? '核对检查' : '诊断复核'
   const progress = reports.length ? reports.filter(report => report.acknowledgement).length + ' 份已阅'
     : ordered ? '已申请 ' + ordered + ' 项' : '诊前第 ' + basis.complaint.turn + ' 轮'
   return <>
-    <header className="flex items-center justify-between gap-2 rounded-lg bg-info/5 px-3 py-2">
+    {!hasVersionedAdvice && <header className="flex items-center justify-between gap-2 rounded-lg bg-info/5 px-3 py-2">
       <h3 className="flex items-center gap-2 font-semibold text-info">
         <span className="size-1.5 rounded-full bg-info" />{stage}
       </h3>
       <span role="status" key={progress} className="cm-evidence-arrival rounded-md px-1.5 py-0.5 text-xs font-medium text-info">
         {reviewed ? '已更新 · ' + progress : progress}
       </span>
-    </header>
-    {interviewing && prompts.length > 0 && <article className={card}>
-      <div className="flex items-center justify-between">
-        <h3 className={heading}><MessagesSquare size={16} />建议补问</h3>
-      </div>
-      {prompts.map(({ label, question, answer, asked, version }) => <div key={label}
-        className={'rounded-lg border-l-2 px-2 py-1 motion-safe:transition-colors ' + (answer ? 'border-info bg-info/5' : 'border-border')}>
-        <div className="flex items-center justify-between gap-1">
-          <span role="status" className={answer ? 'text-xs font-medium text-info' : 'text-xs text-muted-foreground'}>
-            {label}{answer ? '有补充 · 第 ' + answer.sequence + ' 条' : asked ? '已问 · 回答待核对' : '尚不清楚'}
-          </span>
-          <Button size="xs" variant="ghost" className="text-xs text-muted-foreground" aria-label={'忽略本版' + label + '提示'}
-            onClick={() => ignore([...ignored, version])}>忽略本版</Button>
-        </div>
-        {answer ? <blockquote className="cm-evidence-arrival rounded-md" key={answer.id}>{answer.messageText}</blockquote> : !asked && <Button variant="ghost" aria-label={'带入问诊 · ' + question}
-          className="h-auto w-full justify-between px-0 py-1 text-left text-sm font-normal whitespace-normal hover:bg-info/5 hover:text-info"
-          onClick={() => ask(question)}>{question}<CornerDownLeft className="text-muted-foreground" size={14} /></Button>}
-      </div>)}
-    </article>}
+    </header>}
     {ordered > reports.length && <p className="text-xs text-muted-foreground">
       {[exams.some(item => !item.report) && '心电图', labs.some(item => !item.report) && '血脂'].filter(Boolean).join('、')}已申请，等待报告
     </p>}

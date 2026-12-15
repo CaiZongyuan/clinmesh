@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { examinationFixture } from './examination.test-support.ts'
-import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { OutpatientTestChangesetProvider } from './outpatient-changeset.test-support.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
@@ -278,7 +277,7 @@ it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，勾
   }))
 })
 
-it('补问保留已有私稿，心电图开立前可选，回报后仅展示当次客观报告结论而不硬编码冠心病模板文案', async () => {
+it('心电图开立前可选，回报后仅展示当次客观报告结论而不硬编码冠心病模板文案', async () => {
   stubChestPain()
   const user = userEvent.setup()
   const client = new QueryClient()
@@ -288,16 +287,15 @@ it('补问保留已有私稿，心电图开立前可选，回报后仅展示当�
       detail={{ ...visit, examinationRequests: { draftVersion: 0, requests: reported ? [examinationFixture()] : [] } }} />
   </OutpatientTestChangesetProvider></QueryClientProvider>
   const view = render(display(false))
-  useFloatingConsultationStore.getState().setDraft('case-1', '您好')
-  await user.click(await screen.findByRole('button', { name: /带入问诊 · 发作时/ }))
-  expect(useFloatingConsultationStore.getState().draftsByCaseId['case-1']).toContain('您好\n发作时')
+  // #1013 前端正则「建议补问」已移除，仅保留可操作的检查草稿勾选与客观报告结论
+  expect(screen.queryByRole('button', { name: /带入问诊/ })).toBeNull()
   await user.click(await screen.findByRole('checkbox', { name: '静息 12 导联心电图' }))
   await user.click(screen.getByRole('button', { name: '加入草稿 · 1 项' }))
   await screen.findByText('已加入')
   view.rerender(display(true))
   expect(screen.queryByRole('checkbox')).toBeNull()
   expect(await screen.findByText(/窦性心律/)).toBeTruthy()
-  expect(screen.queryByText(/单凭静息心电图不能排除稳定性心绞痛/)).toBeNull()
+  expect(screen.queryByText(/单凭静息心电图不能排除稳定性心电图|单凭静息心电图不能排除稳定性心绞痛/)).toBeNull()
   expect(screen.queryByText('下一步评估')).toBeNull()
 })
 
@@ -321,7 +319,7 @@ it('已确诊心绞痛不再显示待排结论', async () => {
   expect(screen.queryByText('心绞痛待排')).toBeNull()
 })
 
-it('同一患者补问后保留已勾选的心电图，不自动提交', async () => {
+it('同一患者补问后保留已勾选的心电图与焦点，不自动提交且不通过前端正则插入补问提示', async () => {
   stubChestPain()
   const client = new QueryClient()
   clients.push(client)
@@ -338,13 +336,8 @@ it('同一患者补问后保留已勾选的心电图，不自动提交', async (
   ecg.focus()
   view.rerender(display(true))
   expect(document.activeElement).toBe(ecg)
-  expect(screen.getByText('补充问诊')).toBeTruthy()
   await screen.findByRole('button', { name: '诊间补问' })
-  expect(await screen.findByText('家族史有补充 · 第 2 条')).toBeTruthy()
-  expect(screen.getByText('父亲有高血压。')).toBeTruthy()
-  await userEvent.setup().click(screen.getByRole('button', { name: '忽略本版家族史提示' }))
-  view.rerender(display(true))
-  expect(screen.queryByText('家族史有补充 · 第 2 条')).toBeNull()
+  expect(screen.queryByText(/家族史有补充/)).toBeNull()
   expect((await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).getAttribute('aria-checked')).toBe('true')
 })
 
@@ -387,26 +380,21 @@ it('单份已阅不生成下一步评估，两份均已阅才可跳到病历，�
   expect(screen.getByText('心电图 · 第 1 版已阅')).toBeTruthy()
 })
 
-it('原位更新已回答的补问，不把无关话题中的亲属当作家族史，忽略只作用于当前版本', async () => {
+it('诊间补问入口随时可查阅患者原话，不通过前端正则误判亲属或伴随症状', async () => {
   stubChestPain()
   const client = new QueryClient()
   clients.push(client)
   const user = userEvent.setup()
   const base = { actorId: null, kind: 'text' as const, personaRevision: null, practitionerId: null, recordedAt: at, reportReference: null }
-  const display = (question: string, answer: string, id: string) => <QueryClientProvider client={client}>
+  render(<QueryClientProvider client={client}>
     <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" detail={visit}
-      turns={[{ ...base, id: 'q', sequence: 1, messageText: question, source: 'doctor-typed', speaker: 'doctor' },
-        { ...base, id, sequence: 2, messageText: answer, source: 'patient-channel', speaker: 'patient' }]} />
-  </QueryClientProvider>
-  const view = render(display('谁陪同你？', '我父亲。', 'a1'))
-  await screen.findByRole('button', { name: /带入问诊 · 父母/ })
+      turns={[{ ...base, id: 'q', sequence: 1, messageText: '谁陪同你？', source: 'doctor-typed', speaker: 'doctor' },
+        { ...base, id: 'a1', sequence: 2, messageText: '我父亲。', source: 'patient-channel', speaker: 'patient' }]} />
+  </QueryClientProvider>)
+  const sourceBtn = await screen.findByRole('button', { name: '诊间补问' })
   expect(screen.queryByText(/家族史有补充/)).toBeNull()
-  await user.click(screen.getByRole('button', { name: '忽略本版家族史提示' }))
-  expect(screen.queryByRole('button', { name: /带入问诊 · 父母/ })).toBeNull()
-  view.rerender(display('家里人有心脏病吗？', '我父亲52岁时得过心梗。', 'a2'))
-  expect(screen.getByText('我父亲52岁时得过心梗。')).toBeTruthy()
-  expect(screen.getByText('家族史有补充 · 第 2 条')).toBeTruthy()
-  expect(screen.getByRole('button', { name: /带入问诊 · 发作时/ })).toBeTruthy()
+  await user.click(sourceBtn)
+  expect(screen.getByRole('dialog', { name: '诊间补问' }).textContent).toContain('我父亲。')
 })
 
 it('分轮体检自述支持血脂候选，依据更正后只撤回相关勾选，心电图仍可用', async () => {

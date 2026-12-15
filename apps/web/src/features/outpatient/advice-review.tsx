@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Button } from '@clinmesh/ui/components/button'
-import { SourceWindow } from './source-window.tsx'
+import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
+import { useEncounterReviewStore } from './encounter-review-store.ts'
+import { captureEditableFocusSnapshot, SourceWindow, type FocusRestoreSnapshot } from './source-window.tsx'
 
 function EvidenceLine({ fact }: { fact: OutpatientAdviceRevision['evidence'][number] }) {
   const source = fact.sourceLabel ?? (fact.external ? '外院已采信资料' : '本院资料')
@@ -37,17 +39,46 @@ function LocalGuidelineList({ entry }: { entry: OutpatientAdviceRevision }) {
 }
 
 export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdviceRevision[]; caseId: string }) {
-  const [selected, select] = useState<number>()
+  const [selectedStandalone, setSelectedStandalone] = useState<number>()
   const [failed, setFailed] = useState(false)
+  const railControls = useAssistantRailControls()
+  const openReview = useEncounterReviewStore(state => state.openReview)
+  const mountedCaseId = useEncounterReviewStore(state => state.mountedCaseId)
+  const restoreSnapshotRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
+
   const current = revisions[0]
   if (!current) return null
-  const item = revisions.find(entry => entry.revision === selected)
   const isDegraded = current.guidance.generationMode === 'degraded'
+  const standaloneItem = revisions.find(entry => entry.revision === selectedStandalone)
+
+  const captureFocus = () => {
+    restoreSnapshotRef.current = captureEditableFocusSnapshot()
+  }
+
+  function openAdviceRevision(revision: number) {
+    const restoreTarget = restoreSnapshotRef.current
+    restoreSnapshotRef.current = undefined
+    if (mountedCaseId === caseId) {
+      openReview({
+        caseId,
+        tab: 'advice',
+        focusAdviceRevision: revision,
+        restoreTarget,
+      })
+      return
+    }
+    setSelectedStandalone(revision)
+  }
 
   function askCurrent() {
-    if (!current || !askAdvice(caseId, current, false)) return setFailed(true)
+    if (!current) return
+    railControls?.openRail('chat')
+    if (!askAdvice(caseId, current, false)) {
+      setFailed(true)
+      return
+    }
     setFailed(false)
-    select(undefined)
+    setSelectedStandalone(undefined)
   }
 
   return <section className="space-y-2.5 rounded-xl border border-border bg-card p-3">
@@ -56,7 +87,13 @@ export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdvic
         <span className="text-xs font-medium text-muted-foreground">循证建议 · 第 {current.revision} 版</span>
         {isDegraded && <span className="rounded-md bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning">降级模式</span>}
       </div>
-      <Button size="xs" variant="outline" onClick={() => select(current.revision)}>诊疗回顾</Button>
+      <Button
+        size="xs"
+        variant="outline"
+        onMouseDown={captureFocus}
+        onPointerDown={captureFocus}
+        onClick={() => openAdviceRevision(current.revision)}
+      >诊疗回顾</Button>
     </div>
 
     {isDegraded && current.guidance.degradedReason && (
@@ -90,7 +127,13 @@ export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdvic
 
     <div className="flex flex-wrap gap-1.5 pt-1">
       <Button variant="outline" size="xs" onClick={askCurrent}>为什么这样建议？</Button>
-      <Button variant="ghost" size="xs" onClick={() => select(current.revision)}>查证完整快照</Button>
+      <Button
+        variant="ghost"
+        size="xs"
+        onMouseDown={captureFocus}
+        onPointerDown={captureFocus}
+        onClick={() => openAdviceRevision(current.revision)}
+      >查证完整快照</Button>
     </div>
     {failed && <p role="status" className="text-xs text-warning">当前助手会话不可用，请核对患者及连接。</p>}
 
@@ -104,7 +147,13 @@ export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdvic
             <span className="font-medium text-foreground">
               第 {entry.revision} 版{entry.revision === current.revision ? ' · 当前' : ''}
             </span>
-            <Button size="xs" variant="ghost" onClick={() => select(entry.revision)}>
+            <Button
+              size="xs"
+              variant="ghost"
+              onMouseDown={captureFocus}
+              onPointerDown={captureFocus}
+              onClick={() => openAdviceRevision(entry.revision)}
+            >
               查看第 {entry.revision} 版依据
             </Button>
           </div>
@@ -121,55 +170,48 @@ export function AdviceReview({ revisions, caseId }: { revisions: OutpatientAdvic
       </ol>
     </div>
 
-    {item && <SourceWindow title="诊疗回顾" close={() => select(undefined)} wide>
-      <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
+    {standaloneItem && <SourceWindow title="诊疗回顾" close={() => setSelectedStandalone(undefined)} wide maximizable>
+      <div className="grid gap-4 p-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-1" aria-label="建议版本">
-          {revisions.map(entry => <Button key={entry.revision} variant={entry === item ? 'secondary' : 'ghost'}
-            aria-pressed={entry === item} onClick={() => select(entry.revision)}>
+          {revisions.map(entry => <Button key={entry.revision} variant={entry === standaloneItem ? 'secondary' : 'ghost'}
+            aria-pressed={entry === standaloneItem} onClick={() => setSelectedStandalone(entry.revision)}>
             {entry === current ? `第 ${entry.revision} 版 · 当前` : `第 ${entry.revision} 版`}
           </Button>)}
         </div>
-        <div className="space-y-3" key={item.revision}>
+        <div className="space-y-3" key={standaloneItem.revision}>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{item.recordedAt}</span>
+            <span>{standaloneItem.recordedAt}</span>
             <span>·</span>
-            <span>{item.packId} {item.packVersion}</span>
-            {item.guidance.generationMode === 'degraded' && (
-              <span className="rounded-md bg-warning/15 px-1.5 py-0.5 font-medium text-warning">降级模式</span>
-            )}
+            <span>{standaloneItem.packId} {standaloneItem.packVersion}</span>
           </div>
-          <h3 className="font-semibold">{item.guidance.title}</h3>
-          <p>{item.guidance.explanation}</p>
-          <p className="text-warning">{item.guidance.limitation}</p>
-          {item.guidance.changeReason && (
+          <h3 className="font-semibold">{standaloneItem.guidance.title}</h3>
+          <p>{standaloneItem.guidance.explanation}</p>
+          <p className="text-warning">{standaloneItem.guidance.limitation}</p>
+          {standaloneItem.guidance.changeReason && (
             <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
-              {item.guidance.previousVersion
-                ? `较第 ${item.guidance.previousVersion} 版变化原因：${item.guidance.changeReason}`
-                : `版本说明：${item.guidance.changeReason}`}
+              {standaloneItem.guidance.previousVersion
+                ? `较第 ${standaloneItem.guidance.previousVersion} 版变化原因：${standaloneItem.guidance.changeReason}`
+                : `版本说明：${standaloneItem.guidance.changeReason}`}
             </p>
           )}
           <div className="space-y-1.5">
             <h4 className="font-medium">当时的依据</h4>
-            {(item.complaint.facts?.length ? item.complaint.facts : [item.complaint]).map((fact, index) =>
+            {(standaloneItem.complaint.facts?.length ? standaloneItem.complaint.facts : [standaloneItem.complaint]).map((fact, index) =>
               <p key={index} className="text-xs">诊前第 {fact.turn} 轮 · v{fact.version}　{fact.quote}</p>)}
-            {item.interview?.map(turn => <p key={turn.turnId} className="text-xs">
-              {turn.speaker === 'patient' ? '患者' : '医生'}　{turn.text}
-            </p>)}
-            {item.evidence.length > 0 ? (
+            {standaloneItem.evidence.length > 0 ? (
               <ul className="space-y-1">
-                {item.evidence.map(fact => <EvidenceLine key={`${fact.factId}@${fact.version}`} fact={fact} />)}
+                {standaloneItem.evidence.map(fact => <EvidenceLine key={`${fact.factId}@${fact.version}`} fact={fact} />)}
               </ul>
             ) : (
               <p className="text-xs text-muted-foreground">当时尚无已采信的外院报告或本院已回报客观结果。</p>
             )}
           </div>
-          <LocalGuidelineList entry={item} />
-          {item.revision === current.revision && (
+          <LocalGuidelineList entry={standaloneItem} />
+          {standaloneItem.revision === current.revision && (
             <div className="pt-1">
               <Button size="sm" variant="outline" onClick={askCurrent}>为什么这样建议？</Button>
             </div>
           )}
-          {failed && <p role="status" className="text-xs text-warning">未发送，请先核对当前助手会话。</p>}
         </div>
       </div>
     </SourceWindow>}

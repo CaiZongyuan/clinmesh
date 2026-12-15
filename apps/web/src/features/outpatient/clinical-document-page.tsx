@@ -1,5 +1,5 @@
 import { ReportFieldReview } from './report-draft-feedback.tsx'
-import { useConsultationRecord } from './consultation-record.tsx'
+import { useAmbientRecordControls } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
@@ -442,17 +442,11 @@ function ClinicalDocumentPageContent({
     }
   }, [controller, flushEdits, onDocumentChange, scheduleDebouncedFlush, workingDocument])
 
-  const editedFields = useRef(new Set<keyof ClinicalDocumentContent>())
-  const notes = useConsultationRecord(detail.consultation?.turns ?? [], mergedDocument, {
-    enabled: !readOnly && !latestSignedDocument && !!detail.consultation,
+  const ambient = useAmbientRecordControls(detail.caseId, {
+    enabled: !readOnly && !!detail.consultation,
     zh: locale === 'zh-CN',
-    append: handleFieldChange,
-    protectedField: field => editedFields.current.has(field) || localEdits[field] !== undefined
-      || !!detail.clinicalDocument?.draft || workingDocument[field] !== baseDocument[field]
-      || noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]] !== undefined
-      || resolutions.get(field)?.mode === 'fill',
   })
-  latestMergedRef.current = notes.content
+  latestMergedRef.current = mergedDocument
   const handleFieldBlur = useCallback(() => {
     if (pendingEditsRef.current.size > 0) {
       void flushEdits(false).catch(() => {})
@@ -561,14 +555,14 @@ function ClinicalDocumentPageContent({
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
   const reportReview = (field: keyof ClinicalDocumentContent, label: string) => {
-    if (!reportSummary) return notes.fieldSource(field, label)
+    if (!reportSummary) return ambient.fieldSource(field, label)
     const zh = locale === 'zh-CN'
-    const value = notes.content[field] ?? ''
+    const value = mergedDocument[field] ?? ''
     const update = (next: string) => handleFieldChange(field, next)
     if (field === 'auxiliaryExamination') {
       return <ReportFieldReview summary={reportSummary} zh={zh} value={value} onChange={update} />
     }
-    if (field !== 'assessment' && field !== 'disposition') return notes.fieldSource(field, label)
+    if (field !== 'assessment' && field !== 'disposition') return ambient.fieldSource(field, label)
     if (reportSummary.status !== 'stale' && reportSummary.reviewFields?.includes(field)) {
       return <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/5 p-2 text-sm" role="alert">
         <span>{zh ? `报告已修订，请核对原${label}` : `Review ${label} against the revised report`}</span>
@@ -576,7 +570,7 @@ function ClinicalDocumentPageContent({
           onClick={() => update(value)}>{zh ? `已核对，保留${label}` : 'Keep after review'}</Button>
       </div>
     }
-    return null
+    return ambient.fieldSource(field, label)
   }
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">
@@ -594,7 +588,7 @@ function ClinicalDocumentPageContent({
       ) : null}
 
       <ClinicalRecordEditor
-        content={notes.content}
+        content={mergedDocument}
         fieldSource={reportReview}
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
@@ -608,8 +602,6 @@ function ClinicalDocumentPageContent({
         onApplySuggestion={handleApplySuggestion}
         onBlur={handleFieldBlur}
         onChange={(field, value, fromDraft) => {
-          editedFields.current.add(field)
-          notes.protectField(field)
           handleFieldChange(field, value, fromDraft)
         }}
         onDismissDraft={handleDismissDraft}
@@ -651,7 +643,7 @@ function ClinicalDocumentPageContent({
       <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>
-        {notes.toolbar}
+        {ambient.toolbar}
         {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
           <Button
             agentResponsibility
@@ -690,7 +682,21 @@ function ClinicalDocumentPageContent({
             </Alert>
           ) : null}
 
-          {!allowRevision && latestSignedDocument !== undefined ? <div className="rounded-lg border bg-card p-3"><ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} /></div> : null}
+          {!allowRevision && latestSignedDocument !== undefined ? (
+            <article className="rounded-xl border border-border bg-card p-5 shadow-xs" data-clinical-document-signed-paper="">
+              <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
+                <div>
+                  <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
+                  <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
+                  <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
+                </div>
+              </header>
+              <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
+            </article>
+          ) : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -728,9 +734,19 @@ function ClinicalDocumentPageContent({
               </div>
 
               {!revisionOpen ? (
-                <div className="rounded-lg border bg-card p-3">
+                <article className="rounded-xl border border-border bg-card p-5 shadow-xs" data-clinical-document-signed-paper="">
+                  <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
+                    <div>
+                      <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
+                      <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
+                      <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
+                    </div>
+                  </header>
                   <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
-                </div>
+                </article>
               ) : isInProgress && !formalCorrectionMode ? (
                 renderSingleTrackEditor()
               ) : (

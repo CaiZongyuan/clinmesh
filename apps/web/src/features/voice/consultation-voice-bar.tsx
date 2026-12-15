@@ -115,6 +115,7 @@ export function ConsultationVoiceBar({
   const capture = useVoiceCapture({
     sttProvider,
     locale,
+    destination: 'consultation',
     resetKey: caseId,
     deviceId: settings.selectedDeviceId,
     disabled,

@@ -1,0 +1,532 @@
+// @vitest-environment jsdom
+import type {
+  ClinicalChangesetGroupView,
+  ClinicalChangesetSignPreviewResult,
+  ClinicalChangesetView,
+} from '@clinmesh/contracts/clinical-proposal'
+import type { EncounterReviewResponse } from '@clinmesh/contracts/encounter-review'
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ClinicalSignBar } from '../clinical-proposal/index.ts'
+import { useEncounterReviewStore } from './encounter-review-store.ts'
+import { EncounterReviewWindow } from './encounter-review-window.tsx'
+import { FaceToFaceScribePanel } from './face-to-face-scribe-panel.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
+import { captureEditableFocusSnapshot } from './source-window.tsx'
+
+const NOW = '2026-12-15T09:15:00+08:00'
+const DIGEST = 'a'.repeat(64)
+const SESSION_UUID = '00000000-0000-4000-8000-000000001013'
+const clients: QueryClient[] = []
+
+function wrap(ui: React.ReactElement, options?: {
+  initialChangeset?: ClinicalChangesetView | null
+  recorder?: { current: OutpatientChangesetTestRecorder | null }
+}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <OutpatientTestChangesetProvider
+          initialChangeset={options?.initialChangeset ?? null}
+          recorder={options?.recorder}
+          subjectId="case-1013"
+        >
+          {ui}
+        </OutpatientTestChangesetProvider>
+      </QueryClientProvider>,
+    ),
+  }
+}
+
+function makeNoteGroup(overrides: Partial<ClinicalChangesetGroupView> = {}): ClinicalChangesetGroupView {
+  return {
+    groupId: 'grp-note-1',
+    groupKind: 'clinical-note',
+    investigationKind: null,
+    orderAction: null,
+    stepNo: 1,
+    createdSeq: 1,
+    status: 'draft',
+    executionBinding: 'internal-command',
+    payload: {},
+    lockedFieldPaths: [],
+    agentDrafts: [],
+    executionIdempotencyKey: null,
+    attemptActorId: null,
+    attemptPractitionerRoleId: null,
+    leaseVersion: 0,
+    reconciliationState: null,
+    supersededByGroupId: null,
+    directiveReceipt: null,
+    error: null,
+    downstreamStatus: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  }
+}
+
+function makeChangeset(groups: ClinicalChangesetGroupView[], rev = 2): ClinicalChangesetView {
+  return {
+    changesetId: 'cs-1013',
+    patientId: 'pat-1013',
+    subjectKind: 'outpatient',
+    subjectId: 'case-1013',
+    rev,
+    status: 'open',
+    attentionReason: null,
+    lastPreviewRev: null,
+    lastPreviewAt: null,
+    openedByActorId: 'doc-1',
+    closedReason: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    closedAt: null,
+    groups,
+  }
+}
+
+beforeEach(() => {
+  useEncounterReviewStore.getState().reset()
+})
+
+afterEach(() => {
+  cleanup()
+  useEncounterReviewStore.getState().reset()
+  for (const client of clients.splice(0)) client.clear()
+  vi.unstubAllGlobals()
+})
+
+function sampleEncounterReview(): EncounterReviewResponse {
+  return {
+    caseId: 'case-1013',
+    encounterId: 'enc-1013',
+    patientName: '沈明辉',
+    paused: false,
+    activeTriggerStatus: 'idle',
+    timeline: [
+      {
+        id: 'tl-1',
+        at: '2026-12-15T09:00:00+08:00',
+        actorKind: 'patient',
+        actorLabel: '沈明辉（患者）',
+        category: 'previsit',
+        title: '诊前预问诊主诉',
+        body: '近 3 周快走或爬两层楼时胸骨后发紧，停下休息 5 分钟缓解。',
+        sourceRef: 'PrevisitSession/pv-1',
+      },
+      {
+        id: 'tl-2',
+        at: '2026-12-15T09:05:00+08:00',
+        actorKind: 'doctor',
+        actorLabel: '接诊医生',
+        category: 'ambient-scribe',
+        title: '面诊口述查体记录',
+        body: '双肺呼吸音清，心律齐，未闻及病理性杂音。',
+        speaker: 'doctor',
+        examLane: true,
+        sourceRef: 'AmbientScribeSegment/amb-1:1',
+      },
+    ],
+    recordChanges: [
+      {
+        id: 'chg-hpi',
+        field: 'presentIllness',
+        fieldLabel: '现病史',
+        at: '2026-12-15T09:06:00+08:00',
+        actorLabel: '临床助手',
+        sourceKind: 'ambient-trigger',
+        status: 'pending-review',
+        currentValue: '近 3 周活动后胸闷。',
+        proposedValue: '近 3 周快走或爬两层楼时胸骨后发紧伴轻度气短，休息 5 分钟缓解。',
+        rationale: '结合诊间补问更新劳力诱因与持续时间',
+        sourceQuote: '每次快走或者爬两层楼胸口发紧，休息五分钟好转。',
+        sourceReferences: ['ConsultationTurn/t-2'],
+        draftId: 'draft-hpi-1',
+        groupId: 'grp-note-1',
+      },
+    ],
+    agentWorkLog: [
+      {
+        runId: 'run-1',
+        caseId: 'case-1013',
+        source: 'ambient-trigger',
+        triggerKind: 'consultation-answer',
+        triggerLabel: '诊间新问答',
+        status: 'failed',
+        startedAt: '2026-12-15T09:06:00+08:00',
+        finishedAt: '2026-12-15T09:06:04+08:00',
+        toolCalls: [{ name: 'clinical_changeset_propose', status: 'error', summary: '模型响应超时' }],
+        affectedFields: ['clinicalNote.presentIllness'],
+        summary: '后台整理失败，可一键重试。',
+        errorMessage: '上游模型调用超时',
+        canRetry: true,
+      },
+    ],
+    adviceHistory: [
+      {
+        patientId: 'pat-1013',
+        encounterId: 'enc-1013',
+        packId: 'coronary-chest-pain',
+        packVersion: '2026.1',
+        revision: 2,
+        recordedAt: '2026-12-15T09:10:00+08:00',
+        respondent: 'self',
+        sessionId: SESSION_UUID,
+        complaint: { answerId: 'a-1', turn: 1, quote: '快走时胸骨后发紧', version: 1 },
+        evidence: [{
+          factId: 'f-cta',
+          recordId: 'rec-cta-1',
+          label: '外院冠脉 CTA',
+          value: 'LAD 近段中重度狭窄约 75–80%',
+          version: '1',
+          external: true,
+          sourceLabel: '外院已采信资料',
+        }],
+        guidance: {
+          title: '结合已采信外院冠脉 CTA 与劳力性胸痛表现，优先评估功能学缺血并完善血脂及心电图',
+          explanation: '最新已核实外院 CTA 显示 LAD 近段 75–80% 狭窄。',
+          limitation: '仍需结合本院静息心电图及实验室血脂结果综合决策。',
+          clause: 'ESC 2024 CCS §4.2',
+          changeReason: '采信外院冠脉 CTA 报告后由初诊风险评估升级为狭窄分层评估',
+          previousVersion: 1,
+          guidelineRefs: [{
+            sourceId: 'esc-ccs-2024',
+            title: '2024 ESC 慢性冠脉综合征管理指南',
+            version: '2024',
+            section: '4.2 诊断与风险分层',
+            clause: 'Class I, Level B',
+            quote: '对典型劳力性胸痛合并冠脉近段显著狭窄患者应完成客观缺血及危险因素评估。',
+          }],
+        },
+      },
+      {
+        patientId: 'pat-1013',
+        encounterId: 'enc-1013',
+        packId: 'coronary-chest-pain',
+        packVersion: '2026.1',
+        revision: 1,
+        recordedAt: '2026-12-15T09:01:00+08:00',
+        respondent: 'self',
+        sessionId: SESSION_UUID,
+        complaint: { answerId: 'a-1', turn: 1, quote: '快走时胸骨后发紧', version: 1 },
+        evidence: [],
+        guidance: {
+          title: '初诊劳力性胸痛风险评估',
+          explanation: '依据诊前自述，先安排基础静息心电图与血脂。',
+          limitation: '尚无已采信外院影像或本院报告。',
+          clause: 'ESC 2024 CCS §3.1',
+        },
+      },
+    ],
+  }
+}
+
+describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => {
+  it('四视图诊疗回顾支持切换、diff 采纳/保留、失败重试、仅当前建议追问、放大还原及关闭恢复中栏光标', async () => {
+    const user = userEvent.setup()
+    let retried = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/doctor/cases/case-1013/encounter-review') {
+        return Response.json(sampleEncounterReview())
+      }
+      if (url.pathname === '/api/his/v1/doctor/cases/case-1013/ambient-trigger/retry') {
+        retried += 1
+        return Response.json({ caseId: 'case-1013', paused: false })
+      }
+      return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+    }))
+
+    const noteEditor = document.createElement('textarea')
+    noteEditor.value = '医生正在书写现病史文本'
+    document.body.append(noteEditor)
+    noteEditor.focus()
+    noteEditor.setSelectionRange(3, 7)
+    const restoreTarget = captureEditableFocusSnapshot(noteEditor)
+
+    const initialChangeset = makeChangeset([makeNoteGroup({
+      payload: { presentIllness: '近 3 周活动后胸闷。' },
+      lockedFieldPaths: ['clinicalNote.presentIllness'],
+      agentDrafts: [{
+        draftId: 'draft-hpi-1',
+        fieldPath: 'clinicalNote.presentIllness',
+        kind: 'suggestion',
+        value: '近 3 周快走或爬两层楼时胸骨后发紧伴轻度气短，休息 5 分钟缓解。',
+        proposedByActorId: 'actor-clinician-assistant',
+        proposedByPractitionerRoleId: null,
+        turnId: 'turn-amb-1',
+        proposedAt: '2026-12-15T09:06:00+08:00',
+        sourceReferences: [],
+        stale: false,
+        staleReason: null,
+        staleDetectedAt: null,
+        precheck: {
+          status: 'passed',
+          cdsEvaluated: true,
+          checkedAt: NOW,
+          issues: [],
+        },
+      }],
+    })])
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+
+    try {
+      wrap(
+        <EncounterReviewWindow caseId="case-1013" patientName="沈明辉" locale="zh-CN" />,
+        { initialChangeset, recorder },
+      )
+      act(() => {
+        useEncounterReviewStore.getState().openReview({
+          caseId: 'case-1013',
+          tab: 'timeline',
+          restoreTarget,
+        })
+      })
+
+      const dialog = await screen.findByRole('dialog', { name: '诊疗回顾' })
+      expect((await within(dialog).findAllByText('面诊口述查体记录')).length).toBeGreaterThanOrEqual(1)
+      expect(within(dialog).getByText('口述查体通道')).toBeTruthy()
+
+      // 放大 / 还原窗口
+      await user.click(within(dialog).getByRole('button', { name: '放大窗口' }))
+      expect(dialog.getAttribute('data-maximized')).toBe('true')
+      await user.click(within(dialog).getByRole('button', { name: '还原窗口' }))
+      expect(dialog.getAttribute('data-maximized')).toBe('false')
+
+      // 切换到「病历变化」核对 diff 并一键采纳助手建议
+      await user.click(within(dialog).getByRole('tab', { name: /病历变化/ }))
+      const changeDetail = await within(dialog).findByTestId('encounter-review-change-detail')
+      expect(changeDetail.textContent).toContain('医生当前内容')
+      expect(changeDetail.textContent).toContain('助手新建议')
+      await user.click(within(changeDetail).getByRole('button', { name: '采纳助手建议' }))
+      await waitFor(() => {
+        expect(recorder.current?.edits.some(batch => batch.some(edit =>
+          edit.groupKind === 'clinical-note'
+          && edit.operations?.some(op => op.kind === 'set' && op.adoptedFromDraftId === 'draft-hpi-1'),
+        ))).toBe(true)
+      })
+
+      // 切换到「Agent 工作记录」一键重试失败任务
+      await user.click(within(dialog).getByRole('tab', { name: /Agent 工作记录/ }))
+      const runDetail = await within(dialog).findByTestId('encounter-review-agent-run-detail')
+      expect(runDetail.textContent).toContain('上游模型调用超时')
+      await user.click(within(runDetail).getByRole('button', { name: '重试整理' }))
+      await waitFor(() => expect(retried).toBe(1))
+
+      // 切换到「建议与依据」：当前第 2 版开放「为什么这样建议？」，历史第 1 版仅只读展示
+      await user.click(within(dialog).getByRole('tab', { name: /建议与依据/ }))
+      const adviceDetail = await within(dialog).findByTestId('encounter-review-advice-detail')
+      expect(adviceDetail.textContent).toContain('2024 ESC 慢性冠脉综合征管理指南')
+      expect(within(adviceDetail).getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()
+
+      await user.click(within(dialog).getByRole('button', { name: /第 1 版/ }))
+      expect(within(adviceDetail).queryByRole('button', { name: '为什么这样建议？' })).toBeNull()
+      expect(adviceDetail.textContent).toContain('历史版本为只读快照')
+
+      // 点击「返回工作台」关闭弹窗并恢复中栏 textarea 光标与选区
+      await user.click(within(dialog).getByRole('button', { name: '返回工作台' }))
+      expect(screen.queryByRole('dialog', { name: '诊疗回顾' })).toBeNull()
+      expect(document.activeElement).toBe(noteEditor)
+      expect(noteEditor.selectionStart).toBe(3)
+      expect(noteEditor.selectionEnd).toBe(7)
+    } finally {
+      noteEditor.remove()
+    }
+  })
+
+  it('FaceToFaceScribePanel 支持连续双说话人原话录入、口述查体仅限医生勾选，且不含音频文件上传 UI', async () => {
+    const user = userEvent.setup()
+    const savedSegments: Array<{ caseId: string; speaker: string; text: string; examLane: boolean }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({
+          sttProvider: 'unavailable',
+          ttsProvider: 'unavailable',
+          sttAvailable: false,
+          ttsAvailable: false,
+          browserFallbackAllowed: false,
+          ttsOptions: [],
+          serverTokenConfigured: false,
+          policyDisabled: false,
+          defaultVoice: null,
+          sampleRate: 16_000,
+          voices: [],
+        })
+      }
+      if (url.pathname === '/api/his/v1/voice/ambient-scribe') {
+        return Response.json({
+          session: null,
+          segments: savedSegments.map((seg, idx) => ({
+            id: `seg-${idx + 1}`,
+            sessionId: 'amb-manual',
+            seq: idx + 1,
+            streamId: 'manual',
+            text: seg.text,
+            finalized: true,
+            speaker: seg.speaker,
+            examLane: seg.examLane,
+            timing: { status: 'unknown' },
+          })),
+        })
+      }
+      if (url.pathname === '/api/his/v1/voice/ambient-scribe/manual-segment') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { input: { caseId: string; speaker: string; text: string; examLane: boolean } }
+        savedSegments.push(body.input)
+        return Response.json({
+          auditId: 'aud-1',
+          requestId: 'req-1',
+          effects: [],
+          warnings: [],
+          data: {
+            session: null,
+            segments: savedSegments.map((seg, idx) => ({
+              id: `seg-${idx + 1}`,
+              sessionId: 'amb-manual',
+              seq: idx + 1,
+              streamId: 'manual',
+              text: seg.text,
+              finalized: true,
+              speaker: seg.speaker,
+              examLane: seg.examLane,
+              timing: { status: 'unknown' },
+            })),
+          },
+        })
+      }
+      return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+    }))
+
+    const consultation: NonNullable<DoctorCaseDetail['consultation']> = {
+      mode: 'face-to-face',
+      turns: [],
+      version: 1,
+    }
+
+    wrap(
+      <FaceToFaceScribePanel
+        caseId="case-1013"
+        consultation={consultation}
+        locale="zh-CN"
+        patientName="沈明辉"
+        readOnly={false}
+      />,
+    )
+
+    // 严禁出现音频文件上传入口
+    expect(document.querySelector('input[type="file"]')).toBeNull()
+    expect(screen.queryByText(/上传百炼/)).toBeNull()
+
+    // 患者说话人时，「口述查体」复选框禁用
+    const examCheckbox = screen.getByRole('checkbox', { name: '标记为医生口述查体' })
+    expect(examCheckbox.getAttribute('aria-disabled') === 'true' || (examCheckbox as HTMLInputElement).disabled).toBe(true)
+
+    const textarea = screen.getByRole('textbox', { name: '输入面对面原话' })
+    await user.type(textarea, '最近爬三楼胸口发闷。')
+    await user.click(screen.getByRole('button', { name: '记录' }))
+    await waitFor(() => expect(savedSegments).toHaveLength(1))
+    expect(savedSegments[0]).toMatchObject({ caseId: 'case-1013', speaker: 'patient', text: '最近爬三楼胸口发闷。', examLane: false })
+
+    // 切换医生并勾选口述查体，连续录入两条医生发言不被交替限制阻塞
+    await user.click(screen.getByRole('button', { name: '医生发言' }))
+    await user.click(examCheckbox)
+    await user.type(textarea, '听诊双肺呼吸音清，心律齐。')
+    await user.click(screen.getByRole('button', { name: '记录' }))
+    await waitFor(() => expect(savedSegments).toHaveLength(2))
+    expect(savedSegments[1]).toMatchObject({ caseId: 'case-1013', speaker: 'doctor', text: '听诊双肺呼吸音清，心律齐。', examLane: true })
+  })
+
+  it('ClinicalSignBar 门诊签批预览采用 A4 纸面病历排版并保留报告合并复核确认', async () => {
+    const user = userEvent.setup()
+    const changeset = makeChangeset([makeNoteGroup({
+      groupId: 'grp-note-paper',
+      payload: { chiefComplaint: '反复劳力性胸骨后发紧 3 周', presentIllness: '快走及上楼诱发，休息 5 分钟缓解。' },
+      lockedFieldPaths: ['clinicalNote.chiefComplaint'],
+    })], 3)
+
+    const previewResult: ClinicalChangesetSignPreviewResult = {
+      changesetId: 'cs-1013',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1013',
+      rev: 3,
+      selectedGroupIds: ['grp-note-paper'],
+      payloadDigest: DIGEST,
+      checkedAt: NOW,
+      canSign: true,
+      degraded: false,
+      degradedMessage: null,
+      requiresSummaryConfirmation: true,
+      unadoptedAgentDraftCount: 0,
+      expectedVersions: { 'Encounter/enc-1013': '1' },
+      reportReview: {
+        groupId: 'grp-note-paper',
+        reports: [{ reportId: 'rep-ecg-1', version: '1', name: '静息 12 导联心电图', revision: 1 }],
+      },
+      groups: [{
+        groupId: 'grp-note-paper',
+        groupKind: 'clinical-note',
+        investigationKind: null,
+        orderAction: null,
+        stepNo: 1,
+        executionBinding: 'internal-command',
+        catalogOperationId: 'outpatient.record.sign',
+        commandOperation: 'outpatient.clinical-document.sign',
+        payloadSha256: DIGEST,
+        status: 'ready',
+        issues: [],
+        unadoptedAgentDraftCount: 0,
+      }],
+    }
+    const onPreviewSign = vi.fn(async () => previewResult)
+    const onSign = vi.fn(async () => ({}))
+
+    wrap(
+      <ClinicalSignBar
+        changeset={changeset}
+        locale="zh-CN"
+        onApproveActionProposals={vi.fn(async () => ({ results: [] }))}
+        onPreviewSign={onPreviewSign}
+        onRejectActionProposal={vi.fn(() => Promise.reject(new Error('not used')))}
+        onSign={onSign}
+        paperMeta={{
+          departmentName: '心血管内科门诊',
+          practitionerName: '林医生',
+          patientName: '沈明辉',
+          patientGender: '男',
+          patientAge: '56 岁',
+          registrationNumber: 'MZ-20261215-001',
+          visitKind: '初诊',
+        }}
+        pendingActionProposals={[]}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '签署前核对' })
+    const paper = dialog.querySelector('[data-clinical-sign-paper="true"]')
+    expect(paper).not.toBeNull()
+    expect(paper?.textContent).toContain('ClinMesh 医疗中心')
+    expect(paper?.textContent).toContain('沈明辉')
+    expect(paper?.textContent).toContain('心血管内科门诊')
+    expect(paper?.textContent).toContain('医生签字：[待签署 · 林医生]')
+    expect(dialog.textContent).toContain('本次签署同时复核以下最新报告')
+    expect(dialog.textContent).toContain('静息 12 导联心电图')
+
+    const signBtn = within(dialog).getByRole('button', { name: /复核 1 份报告并签署/ })
+    await user.click(signBtn)
+    await waitFor(() => expect(onSign).toHaveBeenCalledWith(expect.objectContaining({
+      confirmReportReview: true,
+      selectedGroupIds: ['grp-note-paper'],
+    })))
+  })
+})
