@@ -133,21 +133,28 @@ export type IdentityErrorCode =
   | 'AUTHENTICATION_REQUIRED'
   | 'CSRF_REJECTED'
   | 'OPERATION_NOT_ALLOWED'
+  | 'PATIENT_CHANNEL_ENTRY_INVALID'
+  | 'PATIENT_CHANNEL_RATE_LIMITED'
+  | 'PATIENT_CHANNEL_SCOPE_DENIED'
   | 'ROLE_NOT_ALLOWED'
 
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode
-  readonly status: 401 | 403 | 404
+  readonly status: 401 | 403 | 404 | 429
 
   constructor(code: IdentityErrorCode, message: string) {
     super(message)
     this.name = 'IdentityError'
     this.code = code
-    this.status = code === 'AUTHENTICATION_REQUIRED' || code === 'AGENT_TOKEN_INVALID'
+    this.status = code === 'AUTHENTICATION_REQUIRED'
+      || code === 'AGENT_TOKEN_INVALID'
+      || code === 'PATIENT_CHANNEL_ENTRY_INVALID'
       ? 401
       : code === 'AGENT_CLIENT_NOT_FOUND' || code === 'AGENT_GRANT_NOT_FOUND'
         ? 404
-        : 403
+        : code === 'PATIENT_CHANNEL_RATE_LIMITED'
+          ? 429
+          : 403
   }
 }
 

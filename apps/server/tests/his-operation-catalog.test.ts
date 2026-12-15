@@ -41,7 +41,7 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(249)
+    expect(operations).toHaveLength(253)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/doctor/cases/:caseId/clinical-prompts',
       'POST /api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss',
@@ -94,8 +94,10 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/inpatient/admissions/:admissionId/pci-selection/save',
       'GET /api/his/v1/inpatient/admissions/:admissionId/guideline-topics',
     ]))
-    expect(excludedHisRoutes).toHaveLength(21)
+    expect(excludedHisRoutes).toHaveLength(23)
     expect(excludedRoutes).toEqual(expect.arrayContaining([
+      'POST /api/his/v1/identity/patient-channel/entries',
+      'GET /api/his/v1/doctor/cases/:caseId/previsit',
       'GET /api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
       'POST /api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
       'GET /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',

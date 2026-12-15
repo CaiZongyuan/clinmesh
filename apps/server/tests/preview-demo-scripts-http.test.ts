@@ -147,6 +147,25 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(chenTopics.items.length).toBeGreaterThan(0)
 
     const zhouMingyuanItem = cardioQueue.items.find(item => item.patient.name === '周明远')!
+    expect(zhouMingyuanItem.status).toBe('awaiting-doctor')
+    expect(zhouMingyuanItem.registrationId).toBeTruthy()
+    const zhouStartRes = await runtime.app.request(`/api/his/v1/encounters/${zhouMingyuanItem.encounterId}/actions/start-first-visit`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: linhaiCookie,
+        'idempotency-key': randomUUID(),
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${zhouMingyuanItem.encounterId}`]: zhouMingyuanItem.encounterVersion,
+          [`Task/${zhouMingyuanItem.taskId}`]: zhouMingyuanItem.taskVersion,
+        },
+        input: {},
+      }),
+    })
+    expect(zhouStartRes.status).toBe(200)
     const zhouPacks = diseasePackRuntimeBundleSchema.parse(
       await (await runtime.app.request(`/api/his/v1/outpatient/cases/${zhouMingyuanItem.caseId}/disease-packs`, {
         headers: { cookie: linhaiCookie },
@@ -761,7 +780,15 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       return issuedReq.id
     }
 
-    // 周明远：直接开 TSH (1200604A) 与 LDL-C (2000404A)，跳过收费直接收到确定性报告
+    // 周明远：默认停在待首诊以支持诊前预问诊演示，接诊后直接开 TSH (1200604A) 与 LDL-C (2000404A)，跳过收费直接收到确定性报告
+    expect(zhou.status).toBe('awaiting-doctor')
+    await postJson(`/api/his/v1/encounters/${zhou.encounterId}/actions/start-first-visit`, {
+      expectedVersions: {
+        [`Encounter/${zhou.encounterId}`]: zhou.encounterVersion,
+        [`Task/${zhou.taskId}`]: zhou.taskVersion,
+      },
+      input: {},
+    })
     await signAndConfirm(zhou.caseId, '快走胸骨后紧缩感 3 周，多年外院血脂升高。')
     const zhouTshId = await issueLabDirect(zhou.caseId, '3016-3', '1200604A')
     const zhouLdlId = await issueLabDirect(zhou.caseId, '13457-7', '2000404A')

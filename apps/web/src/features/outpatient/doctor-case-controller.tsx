@@ -31,8 +31,19 @@ import { formatFen, stableViewKey } from '../../shell/workspace-format.ts'
 import { outpatientCaseFlowState } from '../../shell/workspace-flow.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import {
+  PREVISIT_IMPORTABLE_DOCUMENT_FIELDS,
+  type PrevisitImportableDocumentField,
+} from '@clinmesh/contracts/patient-channel'
+import type { PrevisitSummarySession } from '@clinmesh/contracts/previsit-summary'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
+import {
+  applyPrevisitDraftImport,
+  revertPrevisitDraftImport,
+} from './previsit-draft-import.ts'
+import { PrevisitEntry, PrevisitStatusBadge } from './previsit-entry.tsx'
+import { PrevisitSummary, type PrevisitImportFeedback } from './previsit-summary.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions, usesStructuredClinicalDocument } from './doctor-case-support.tsx'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
@@ -75,7 +86,13 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
   >()
   const scope = [session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId]
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
-  const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
+  const waitingQueue = useQuery({
+    queryKey: ['doctor-queue', ...scope, 'waiting', 1],
+    queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting'),
+    refetchInterval: query => ((query.state.data?.total ?? 0) > 0 ? 5_000 : false),
+    refetchIntervalInBackground: false,
+  })
+  const waitingHasRedFlags = waitingQueue.data?.items.some(item => item.previsit?.hasRedFlags === true) === true
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
   const queueTabClassName = cn(
     'min-w-0 gap-1 px-1 dark:data-selected:bg-background dark:data-selected:text-foreground dark:data-selected:shadow-xs',
@@ -85,7 +102,7 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
   const navigation = (
     <TabsList data-view-switch="" aria-label={messages.consultation} className="grid h-auto! w-full grid-cols-3">
       <TabsTrigger aria-describedby="doctor-queue-count-active" aria-label={messages.doctorActiveQueue} className={queueTabClassName} value="active"><span className={queueLabelClassName}>{messages.doctorActiveQueue}</span><Badge aria-label={messages.doctorQueueCount.replace('{count}', String(activeQueue.data?.total ?? '—'))} id="doctor-queue-count-active" className="px-1 tabular-nums" variant="secondary">{activeQueue.data?.total ?? '—'}</Badge></TabsTrigger>
-      <TabsTrigger aria-describedby="doctor-queue-count-waiting" aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span><Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge></TabsTrigger>
+      <TabsTrigger aria-describedby="doctor-queue-count-waiting" aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span><Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant={waitingHasRedFlags ? 'destructive' : 'secondary'}>{waitingQueue.data?.total ?? '—'}</Badge></TabsTrigger>
       <TabsTrigger aria-describedby="doctor-queue-count-completed" aria-label={messages.doctorCompletedQueue} className={queueTabClassName} value="completed"><span className={queueLabelClassName}>{messages.doctorCompletedQueue}</span><Badge aria-label={messages.doctorQueueCount.replace('{count}', String(completedQueue.data?.total ?? '—'))} id="doctor-queue-count-completed" className="px-1 tabular-nums" variant="secondary">{completedQueue.data?.total ?? '—'}</Badge></TabsTrigger>
     </TabsList>
   )
@@ -203,6 +220,15 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   } = model
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
+  const [manualPrevisitFieldsByCase, setManualPrevisitFieldsByCase] = useState<
+    Record<string, ReadonlySet<PrevisitImportableDocumentField>>
+  >({})
+  const [previsitImportByCase, setPrevisitImportByCase] = useState<
+    Record<string, PrevisitImportFeedback & {
+      readonly previousValues: Partial<Record<PrevisitImportableDocumentField, string>>
+      readonly importedValues: Partial<Record<PrevisitImportableDocumentField, string>>
+    }>
+  >({})
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const queryClient = useQueryClient()
@@ -356,10 +382,22 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}
             reason={locale === 'zh-CN' ? '轮到你：查看分诊摘要与主诉，点击开始首诊进入问诊与病历书写' : 'Next: review triage summary and start the first visit'}
-            action={<Button disabled={start.isPending && start.variables?.caseId === detail.data.caseId} onClick={() => start.mutate({ caseId: detail.data.caseId })} type="button">
-              <StethoscopeIcon data-icon="inline-start" />
-              {messages.startFirstVisit}
-            </Button>}
+            action={<div className="flex flex-wrap items-center gap-2">
+              {detail.data.registrationId === undefined ? null : <>
+                <PrevisitStatusBadge locale={locale} previsit={detail.data.previsit} />
+                <PrevisitEntry
+                  locale={locale}
+                  onIssued={() => { void refreshCaseById(detail.data.caseId) }}
+                  patientName={detail.data.patient.name}
+                  previsit={detail.data.previsit}
+                  registrationId={detail.data.registrationId}
+                />
+              </>}
+              <Button disabled={start.isPending && start.variables?.caseId === detail.data.caseId} onClick={() => start.mutate({ caseId: detail.data.caseId })} type="button">
+                <StethoscopeIcon data-icon="inline-start" />
+                {messages.startFirstVisit}
+              </Button>
+            </div>}
           />
         ) : !detailUnavailable && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-revisit' ? (
           <WorkspaceActionBar
@@ -423,8 +461,107 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               <Button onClick={() => { void detail.refetch() }} type="button" variant="outline">{messages.suggestionRetry}</Button></>
           ) : detail.data === undefined ? (
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
-          ) : (
-            <CaseDetail
+          ) : (() => {
+            const activeCase = detail.data
+            const signedCount = activeCase.clinicalDocument?.signed.length ?? 0
+            const canImportPrevisitDraft = activeCase.encounter.status === 'in-progress'
+              && usesStructuredClinicalDocument(activeCase)
+              && signedCount === 0
+            const previsitImportDisabledReason = signedCount > 0
+              ? (locale === 'zh-CN' ? '病历已签署，请在修订时人工核对诊前自述' : 'Record already signed; review manually during revision')
+              : activeCase.encounter.status !== 'in-progress'
+                ? (locale === 'zh-CN' ? '就诊未处于进行中，无法写入病历草稿' : 'Encounter is not in progress')
+                : undefined
+            const activeImportRecord = previsitImportByCase[activeCase.caseId]
+            const handleImportPrevisitDraft = (previsitSession: PrevisitSummarySession) => {
+              if (activeImportRecord?.sessionId === previsitSession.sessionId && activeImportRecord.importedFields.length > 0) {
+                return
+              }
+              const baseline = createWorkingClinicalDocument(activeCase)
+              const current = workingClinicalDocuments[activeCase.caseId] ?? baseline
+              const result = applyPrevisitDraftImport({
+                current,
+                baseline,
+                persistedDraft: activeCase.clinicalDocument?.draft,
+                manualFields: manualPrevisitFieldsByCase[activeCase.caseId],
+                draft: previsitSession.clinicalDraft,
+              })
+              if (result.importedFields.length > 0) {
+                clinicalDocumentUpdates.onEdit(activeCase.caseId, result.nextDocument)
+                setWorkingClinicalDocuments(docs => ({
+                  ...docs,
+                  [activeCase.caseId]: result.nextDocument,
+                }))
+                setActiveCaseSection('record')
+              }
+              setPrevisitImportByCase(records => {
+                const existing = records[activeCase.caseId]
+                if (
+                  result.importedFields.length === 0
+                  && existing?.sessionId === previsitSession.sessionId
+                  && existing.importedFields.length > 0
+                ) {
+                  return records
+                }
+                return {
+                  ...records,
+                  [activeCase.caseId]: {
+                    sessionId: previsitSession.sessionId,
+                    importedFields: result.importedFields,
+                    skippedFields: result.skippedFields,
+                    previousValues: result.previousValues,
+                    importedValues: result.importedValues,
+                  },
+                }
+              })
+            }
+            const handleUndoPrevisitImport = () => {
+              if (activeImportRecord === undefined || activeImportRecord.importedFields.length === 0) return
+              const current = workingClinicalDocuments[activeCase.caseId] ?? createWorkingClinicalDocument(activeCase)
+              const reverted = revertPrevisitDraftImport(current, {
+                previousValues: activeImportRecord.previousValues,
+                importedValues: activeImportRecord.importedValues,
+              })
+              if (reverted.revertedFields.length > 0) {
+                clinicalDocumentUpdates.onEdit(activeCase.caseId, reverted.nextDocument)
+                setWorkingClinicalDocuments(docs => ({
+                  ...docs,
+                  [activeCase.caseId]: reverted.nextDocument,
+                }))
+              }
+              setPrevisitImportByCase(records => {
+                if (reverted.preservedEditedFields.length > 0) {
+                  return {
+                    ...records,
+                    [activeCase.caseId]: {
+                      sessionId: activeImportRecord.sessionId,
+                      importedFields: [],
+                      skippedFields: [],
+                      preservedEditedFields: reverted.preservedEditedFields,
+                      previousValues: {},
+                      importedValues: {},
+                    },
+                  }
+                }
+                const next = { ...records }
+                delete next[activeCase.caseId]
+                return next
+              })
+            }
+            return <>
+              {activeCase.status !== 'awaiting-triage' && activeCase.status !== 'awaiting-doctor' ? (
+                <PrevisitSummary
+                  canImportDraft={canImportPrevisitDraft}
+                  caseId={activeCase.caseId}
+                  importDisabledReason={previsitImportDisabledReason}
+                  importFeedback={activeImportRecord}
+                  locale={locale}
+                  onImportDraft={handleImportPrevisitDraft}
+                  onUndoImport={handleUndoPrevisitImport}
+                  scope={[session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId]}
+                />
+              ) : null}
+              <CaseDetail
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
@@ -704,6 +841,15 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                     }
                   }
                 }
+                for (const field of PREVISIT_IMPORTABLE_DOCUMENT_FIELDS) {
+                  if ((previousDoc[field] ?? '') !== (document[field] ?? '')) {
+                    setManualPrevisitFieldsByCase(current => {
+                      const nextSet = new Set(current[detail.data.caseId])
+                      nextSet.add(field)
+                      return { ...current, [detail.data.caseId]: nextSet }
+                    })
+                  }
+                }
                 clinicalDocumentUpdates.onEdit(detail.data.caseId, document)
                 setWorkingClinicalDocuments(current => ({
                   ...current,
@@ -843,7 +989,8 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               workingClinicalDocument={workingClinicalDocuments[detail.data.caseId]
                 ?? createWorkingClinicalDocument(detail.data)}
             />
-          )}
+            </>
+          })()}
         </DoctorCaseDetailRegion>
       </DoctorWorkspaceLayout>
     </DoctorPreparationProvider></DoctorDraftMarksProvider>

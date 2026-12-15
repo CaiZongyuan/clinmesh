@@ -223,10 +223,11 @@ describe('M3.5 Outpatient module', () => {
     expect(legacyWorkflowSource.split('\n').length).toBeLessThan(1_000)
     expect(legacyWorkflowSource).not.toMatch(/\.prepare\s*\(/)
 
-    // Strict 37-table ownership
+    // Strict 38-table ownership
     const ownedTables = getTablesByOwner('outpatient')
-    expect(ownedTables).toHaveLength(37)
+    expect(ownedTables).toHaveLength(38)
     expect(ownedTables).toContain('outpatient_consultation_clue_state')
+    expect(ownedTables).toContain('previsit_intake_session')
     const ownedTableSet = new Set(ownedTables)
 
     const sqlTableRegex = /(?<!\bDO\s)\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
@@ -501,7 +502,7 @@ describe('M3.5 Outpatient module', () => {
     expect(health.checks['outpatient']).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 37,
+        ownedTableCount: 38,
         domainEventCount: 6,
       },
     })

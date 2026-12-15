@@ -8,6 +8,12 @@ import type {
   agentClientSchema,
   revokedAgentCapabilityGrantSchema,
 } from '@clinmesh/contracts/agent'
+import type {
+  PatientChannelScope,
+  PatientChannelScopeKind,
+  PatientSession,
+} from '@clinmesh/contracts/patient-channel'
+import type { IssueEntryResponse } from '@clinmesh/contracts/patient-channel-issue'
 import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import {
@@ -80,7 +86,76 @@ export interface IdentityPort {
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
 }
 
+export interface PatientChannelTarget {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scopeKind: PatientChannelScopeKind
+  readonly scopeId: string
+}
+
+export interface PatientChannelResolvedSubject {
+  readonly patientId: string
+  readonly departmentId: string
+  readonly visitDate: string
+  readonly canIssue: boolean
+}
+
+export type PatientChannelResolver = (
+  target: PatientChannelTarget,
+  issuer?: ActorContext,
+) => PatientChannelResolvedSubject | undefined
+
+export interface PatientChannelSession {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly patientId: string
+  readonly scopeKind: PatientChannelScopeKind
+  readonly scopeId: string
+  readonly sessionId: string
+  readonly expiresAt: string
+  readonly departmentId: string
+  readonly visitDate: string
+  readonly now: string
+}
+
+export interface PatientChannelExchangeResult {
+  readonly cookie: string
+  readonly pageId: string
+  readonly data: PatientSession
+}
+
+export function createPatientChannelAuditActor(scope: {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+}): ActorContext {
+  return {
+    actorId: 'system:patient-channel',
+    workspaceId: scope.workspaceId,
+    epoch: scope.epoch,
+    scenarioRunId: scope.scenarioRunId,
+    roleCode: 'administrator',
+    practitionerId: 'system-patient-channel',
+    practitionerRoleId: 'system-patient-channel',
+    organizationId: 'organization-clinmesh',
+    locationId: 'location-patient-channel',
+  }
+}
+
+export interface PatientChannelPort {
+  registerResolver(kind: PatientChannelScopeKind, resolve: PatientChannelResolver): void
+  issue(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string): IssueEntryResponse
+  exchange(entryToken: string, source: string): PatientChannelExchangeResult
+  authenticate(cookie: string, pageId: string, usage?: 'write'): PatientChannelSession
+}
+
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
   owner: 'identity',
   description: 'Authentication, session context, RBAC, and Agent Capability Grants',
+})
+
+export const PATIENT_CHANNEL_PORT = createPortToken<PatientChannelPort>('identity.patient-channel', {
+  owner: 'identity',
+  description: 'One-time QR entry issuance, exchange, and isolated patient channel sessions',
 })

@@ -150,6 +150,7 @@ import {
 import {
   createIdentityModule,
   IdentityService,
+  PatientChannelService,
   type BetterAuthPasswordHasher,
 } from './modules/identity/index.ts'
 import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
@@ -257,6 +258,8 @@ export interface CreateClinMeshRuntimeOptions {
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
   voiceConnectUpstream?: ConnectVoiceUpstream
+  patientPublicOrigin?: string
+  patientRoot?: string
   webRoot?: string
 }
 
@@ -821,6 +824,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     workflow.imaging.ensureServices()
     workflow.pathology.ensureServices()
 
+    const effectiveTrustedOrigins = options.patientPublicOrigin === undefined
+      ? options.trustedOrigins
+      : [...new Set([...options.trustedOrigins, new URL(options.patientPublicOrigin).origin])]
+
     identity = new IdentityService(database, {
       authBaseUrl: options.authBaseUrl,
       authSecret: options.authSecret,
@@ -828,7 +835,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(previewMode ? { hospitalName: hospitalCatalog.getActivePack().raw.hospital.name, previewMode: true } : {}),
       ...clockOptions,
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
-      trustedOrigins: options.trustedOrigins,
+      trustedOrigins: effectiveTrustedOrigins,
     })
     await identity.seedSyntheticAccounts({
       password: options.demoPassword,
@@ -1358,9 +1365,33 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       runExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
     })
 
+    const isLoopbackOrigin = (origin: string): boolean => {
+      try {
+        const host = new URL(origin).hostname.toLowerCase()
+        return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+      } catch {
+        return true
+      }
+    }
+    const resolvedPatientPublicOrigin = options.patientPublicOrigin
+      ?? options.trustedOrigins?.find(origin => !isLoopbackOrigin(origin))
+
+    const patientChannel = new PatientChannelService({
+      unit: unitOfWork,
+      ...(resolvedPatientPublicOrigin === undefined ? {} : { publicOrigin: resolvedPatientPublicOrigin }),
+      ...clockOptions,
+      virtualTimeForEpoch: (scope) => {
+        try {
+          return scenario.virtualTime(scope)
+        } catch {
+          return undefined
+        }
+      },
+    })
+
     moduleHost = await ModuleHost.boot({
       modules: [
-        createIdentityModule({ identity }),
+        createIdentityModule({ identity, channel: patientChannel }),
         createHospitalCatalogModule({
           hospitalPackService: hospitalCatalog,
           referenceData,
@@ -1510,6 +1541,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       identity,
       moduleHost,
       voice,
+      ...(options.patientRoot === undefined ? {} : { patientRoot: options.patientRoot }),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
     if (previewMode && options.skipPreviewDemoBootstrap !== true) {

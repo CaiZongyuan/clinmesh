@@ -1,7 +1,9 @@
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { serve } from '@hono/node-server'
 import { type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
@@ -13,6 +15,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
   | 'mockResponder' | 'mockTokensPerSecond' | 'previewMode' | 'hospitalPackId'
+  | 'patientRoot' | 'patientPublicOrigin'
   | 'diseasePackDirs' | 'diseasePacks' | 'diseasePackVerifyFingerprint' | 'registeredClinicianReviewers' | 'skipStartupExamVerification'
 >> & { qualityCompletions?: NonNullable<CreateClinMeshRuntimeOptions['chatCompletionsProvider']>['completeJson'] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))
@@ -60,6 +63,11 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
       pathologyCatalogDirectory: options.pathologyCatalogDirectory ?? join(directory, 'pathology-catalog'),
       migrationMode: 'apply',
       trustedOrigins: [origin, ...(options.trustedOrigins ?? [])],
+      ...(() => {
+        const defaultPatientRoot = fileURLToPath(new URL('../../patient-h5/dist', import.meta.url))
+        const resolvedPatientRoot = options.patientRoot ?? (existsSync(defaultPatientRoot) ? defaultPatientRoot : undefined)
+        return resolvedPatientRoot === undefined ? {} : { patientRoot: resolvedPatientRoot }
+      })(),
       webRoot,
     }
     runtime = await createTestClinMeshRuntime(runtimeOptions)

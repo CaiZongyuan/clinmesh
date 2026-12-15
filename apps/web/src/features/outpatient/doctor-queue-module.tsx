@@ -11,9 +11,10 @@ import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { QueuePatientRow } from '../../shell/queue-patient-row.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { doctorQueueStatusLabel } from './doctor-case-status.ts'
 import { patientAge } from './patient-summary.tsx'
+import { PrevisitStatusBadge } from './previsit-entry.tsx'
 
 type WorkspaceMessages = ReturnType<typeof getWorkspaceMessages>
 
@@ -61,6 +62,7 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
       {arrivedShortDateTime}
     </time>
   )
+  const locale: WorkspaceLocale = messages.selectCase === '选择病例' ? 'zh-CN' : 'en-US'
   const statusBadge = (
     <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="outline">{doctorQueueStatusLabel(item.status, messages)}</Badge>
   )
@@ -78,6 +80,7 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
           <>
             {demographics ? <span className="min-w-0 shrink-0">{demographics}</span> : null}
             <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+              <PrevisitStatusBadge compact locale={locale} previsit={item.previsit} />
               {payerBadge}
               {statusBadge}
             </span>

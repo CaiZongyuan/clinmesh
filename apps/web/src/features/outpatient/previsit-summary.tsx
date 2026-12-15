@@ -1,0 +1,305 @@
+import type { PrevisitFollowUpItem, PrevisitImportableDocumentField } from '@clinmesh/contracts/patient-channel'
+import type { PrevisitSummarySession } from '@clinmesh/contracts/previsit-summary'
+import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
+import { Card, CardContent, CardHeader } from '@clinmesh/ui/components/card'
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from '@clinmesh/ui/components/collapsible'
+import { useQuery } from '@tanstack/react-query'
+import {
+  ChevronDownIcon,
+  ClipboardListIcon,
+  FilePlus2Icon,
+  HelpCircleIcon,
+  MessageSquareQuoteIcon,
+  PaperclipIcon,
+  ShieldAlertIcon,
+  Undo2Icon,
+} from 'lucide-react'
+import type { ReactNode } from 'react'
+import { getDoctorCasePrevisit } from '../../shell/api-client.ts'
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import {
+  PREVISIT_FIELD_LABELS_EN,
+  PREVISIT_FIELD_LABELS_ZH,
+  countAvailablePrevisitDraftFields,
+} from './previsit-draft-import.ts'
+
+export interface PrevisitImportFeedback {
+  readonly sessionId: string
+  readonly importedFields: readonly PrevisitImportableDocumentField[]
+  readonly skippedFields: readonly PrevisitImportableDocumentField[]
+  readonly preservedEditedFields?: readonly PrevisitImportableDocumentField[] | undefined
+}
+
+function respondentLabel(respondent: PrevisitSummarySession['respondent'], locale: WorkspaceLocale): string {
+  if (respondent === 'family') return locale === 'zh-CN' ? '家属代填' : 'Family'
+  return locale === 'zh-CN' ? '患者本人' : 'Self'
+}
+
+function statusBadgeLabel(status: PrevisitSummarySession['status'], locale: WorkspaceLocale): string {
+  switch (status) {
+    case 'submitted': return locale === 'zh-CN' ? '已提交' : 'Submitted'
+    case 'bound': return locale === 'zh-CN' ? '已绑定病例' : 'Bound to case'
+    case 'active': return locale === 'zh-CN' ? '填写中（草稿）' : 'In progress (draft)'
+    case 'expired': return locale === 'zh-CN' ? '已过期' : 'Expired'
+  }
+}
+
+function followUpReasonLabel(reason: PrevisitFollowUpItem['reason'], locale: WorkspaceLocale): string {
+  switch (reason) {
+    case 'submitted-early': return locale === 'zh-CN' ? '提前提交' : 'Submitted early'
+    case 'uncertain': return locale === 'zh-CN' ? '患者不清楚' : 'Uncertain'
+    case 'not-asked': return locale === 'zh-CN' ? '尚未询问' : 'Not yet asked'
+  }
+}
+
+function renderContentFields(content: PrevisitSummarySession['content'], locale: WorkspaceLocale): ReactNode {
+  const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
+  if (typeof content === 'object' && content !== null && 'kind' in content && content.kind === 'placeholder-v1') {
+    const chiefComplaint = 'chiefComplaint' in content && typeof content.chiefComplaint === 'string'
+      ? content.chiefComplaint.trim()
+      : ''
+    const supplementalNotes = 'supplementalNotes' in content && typeof content.supplementalNotes === 'string'
+      ? content.supplementalNotes.trim()
+      : ''
+    return (
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        <div className="rounded-md border bg-muted/30 p-2.5">
+          <dt className="text-xs text-muted-foreground">{text('患者主诉原文', 'Patient chief complaint')}</dt>
+          <dd className="mt-1 whitespace-pre-wrap text-foreground">
+            {chiefComplaint.length > 0 ? chiefComplaint : text('患者选择进诊室当面说明', 'To be discussed in person')}
+          </dd>
+        </div>
+        <div className="rounded-md border bg-muted/30 p-2.5">
+          <dt className="text-xs text-muted-foreground">{text('补充说明原文', 'Supplemental notes')}</dt>
+          <dd className="mt-1 whitespace-pre-wrap text-foreground">
+            {supplementalNotes.length > 0 ? supplementalNotes : text('未填写', 'None provided')}
+          </dd>
+        </div>
+      </dl>
+    )
+  }
+
+  return (
+    <pre className="overflow-x-auto rounded-md border bg-muted/30 p-2.5 text-xs text-foreground">
+      {JSON.stringify(content, null, 2)}
+    </pre>
+  )
+}
+
+export function PrevisitSummary({
+  canImportDraft = false,
+  caseId,
+  importDisabledReason,
+  importFeedback,
+  locale,
+  onImportDraft,
+  onUndoImport,
+  scope,
+}: {
+  canImportDraft?: boolean | undefined
+  caseId: string
+  importDisabledReason?: string | undefined
+  importFeedback?: PrevisitImportFeedback | undefined
+  locale: WorkspaceLocale
+  onImportDraft?: ((session: PrevisitSummarySession) => void) | undefined
+  onUndoImport?: (() => void) | undefined
+  scope: readonly unknown[]
+}): React.JSX.Element | null {
+  const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
+  const fieldLabels = locale === 'zh-CN' ? PREVISIT_FIELD_LABELS_ZH : PREVISIT_FIELD_LABELS_EN
+  const previsitQuery = useQuery({
+    queryFn: ({ signal }) => getDoctorCasePrevisit(caseId, signal),
+    queryKey: ['doctor-previsit', ...scope, caseId],
+    retry: false,
+  })
+
+  if (previsitQuery.isPending || previsitQuery.isError) return null
+  const sessions = previsitQuery.data?.sessions ?? []
+  if (sessions.length === 0) return null
+
+  const latest = sessions[0]!
+  const timestamp = latest.submittedAt ?? latest.updatedAt
+  const hasRedFlags = latest.redFlags.length > 0
+  const availableDraftFields = countAvailablePrevisitDraftFields(latest.clinicalDraft)
+  const activeFeedback = importFeedback?.sessionId === latest.sessionId ? importFeedback : undefined
+  const canUndo = activeFeedback !== undefined && activeFeedback.importedFields.length > 0 && onUndoImport !== undefined
+  const importConfirmPrompt = text(
+    '确认将患者诊前自述（仅 7 项白名单字段）导入当前未签署病历草稿？',
+    'Confirm importing patient self-reported previsit draft (7 whitelist fields only) into the unsigned clinical record?',
+  )
+
+  const importActionsNode = onImportDraft === undefined ? null : (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {canUndo ? (
+        <Button
+          onClick={onUndoImport}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <Undo2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+          {text('撤回导入', 'Undo import')}
+        </Button>
+      ) : null}
+      <Button
+        data-agent-confirm={importConfirmPrompt}
+        disabled={!canImportDraft || availableDraftFields === 0 || canUndo}
+        onClick={() => onImportDraft(latest)}
+        size="sm"
+        title={canUndo
+          ? text('本次诊前草稿已导入，如需恢复请点击「撤回导入」', 'Already imported; use Undo import to restore previous draft')
+          : (importDisabledReason ?? (availableDraftFields === 0
+            ? text('本次预问诊暂无可导入的结构化文本字段', 'No importable text fields in this previsit session')
+            : text('仅导入患者白名单 7 项（跳过已手改字段，绝不覆盖临床判断 5 项）', 'Imports only patient whitelist fields without overwriting doctor edits')))}
+        type="button"
+        variant="secondary"
+      >
+        <FilePlus2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+        {canUndo ? text('已导入病历草稿', 'Imported to draft') : text('一键导入病历草稿', 'Import to record draft')}
+      </Button>
+    </div>
+  )
+
+  return (
+    <section
+      aria-label={text('诊前预问诊小结（待核实）', 'Previsit intake summary (unverified)')}
+      className="shrink-0"
+      data-agent-hidden=""
+    >
+      <Collapsible defaultOpen={hasRedFlags} key={`${caseId}:${latest.sessionId}:${hasRedFlags ? 'rf' : 'std'}`}>
+        <Card className="gap-2 py-3" size="sm">
+          <CardHeader className="py-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CollapsibleTrigger className="group flex flex-1 flex-wrap items-center gap-2 text-sm font-medium text-foreground">
+                <ClipboardListIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                <span>{text('诊前预问诊小结（待核实）', 'Previsit Intake Summary (Unverified)')}</span>
+                <Badge variant="outline">{respondentLabel(latest.respondent, locale)}</Badge>
+                <Badge variant={latest.status === 'submitted' || latest.status === 'bound' ? 'secondary' : 'outline'}>
+                  {statusBadgeLabel(latest.status, locale)}
+                </Badge>
+                {hasRedFlags ? (
+                  <Badge variant="destructive">
+                    {text(`红旗 ${latest.redFlags.length} 项`, `${latest.redFlags.length} red flag(s)`)}
+                  </Badge>
+                ) : null}
+                <time className="text-xs font-normal text-muted-foreground tabular-nums" dateTime={timestamp}>
+                  {formatShanghaiMinute(timestamp)}
+                </time>
+                <ChevronDownIcon
+                  aria-hidden="true"
+                  className="ml-auto size-4 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
+                />
+              </CollapsibleTrigger>
+              {importActionsNode}
+            </div>
+          </CardHeader>
+          <CollapsiblePanel>
+            <CardContent className="flex flex-col gap-3 pt-1">
+              {hasRedFlags ? (
+                <Alert variant="destructive">
+                  <ShieldAlertIcon aria-hidden="true" />
+                  <AlertTitle>{text('候诊自述警示线索（请优先核实）', 'Self-reported warning signs (verify promptly)')}</AlertTitle>
+                  <AlertDescription>{latest.redFlags.join('、')}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              {activeFeedback !== undefined ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-foreground" role="status">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeFeedback.importedFields.length > 0 ? (
+                      <span>
+                        {text('已导入病历草稿：', 'Imported to draft: ')}
+                        <strong>{activeFeedback.importedFields.map(field => fieldLabels[field]).join('、')}</strong>
+                      </span>
+                    ) : (activeFeedback.preservedEditedFields?.length ?? 0) > 0 ? (
+                      <span>
+                        {text('已撤回未改动导入字段，并保留医生后续手改字段：', 'Reverted untouched imported fields; preserved doctor edits: ')}
+                        <strong>{activeFeedback.preservedEditedFields!.map(field => fieldLabels[field]).join('、')}</strong>
+                      </span>
+                    ) : (
+                      <span>{text('未覆写任何字段（对应字段已由医生手改或已有内容）。', 'No fields overwritten (already edited by doctor).')}</span>
+                    )}
+                    {activeFeedback.skippedFields.length > 0 ? (
+                      <span className="text-muted-foreground">
+                        {text('已保护并跳过医生手改字段：', 'Skipped doctor-edited fields: ')}
+                        {activeFeedback.skippedFields.map(field => fieldLabels[field]).join('、')}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {latest.openingPrompt !== '' ? (
+                <div className="rounded-md border bg-muted/20 p-2.5 text-sm">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <MessageSquareQuoteIcon aria-hidden="true" className="size-3.5" />
+                    <span>{text('推荐接诊开场白', 'Suggested opening question')}</span>
+                  </div>
+                  <p className="mt-1 text-foreground">“{latest.openingPrompt}”</p>
+                </div>
+              ) : null}
+
+              {latest.summary !== '' ? (
+                <div className="rounded-md border bg-background p-2.5 text-sm">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {text('诊前小结', 'Summary')}
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap text-foreground">{latest.summary}</p>
+                </div>
+              ) : null}
+
+              {renderContentFields(latest.content, locale)}
+
+              {latest.pendingFollowUps.length > 0 ? (
+                <div className="rounded-md border bg-muted/20 p-2.5 text-sm">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <HelpCircleIcon aria-hidden="true" className="size-3.5" />
+                    <span>{text('诊中待补问清单', 'Pending follow-up questions')}</span>
+                  </div>
+                  <ul className="mt-1.5 flex flex-col gap-1.5">
+                    {latest.pendingFollowUps.map(item => (
+                      <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                        <span>• {item.question}</span>
+                        <Badge className="h-4.5 px-1.5 py-0 text-[10px]" variant="outline">
+                          {followUpReasonLabel(item.reason, locale)}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {latest.attachments.length > 0 ? (
+                <div className="rounded-md border bg-muted/20 p-2.5 text-sm">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <PaperclipIcon aria-hidden="true" className="size-3.5" />
+                    <span>{text('患者上传外院资料', 'Patient uploaded records')}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {latest.attachments.map(item => (
+                      <Badge key={item.attachmentId} variant="outline">{item.label}</Badge>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              <p className="text-xs text-muted-foreground">
+                {text(
+                  '安全提示：以上内容均标注「患者诊前自述」，一键导入仅填写白名单 7 项且跳过医生手改字段，需经您当面核实并签署后生效。',
+                  'Safety note: Patient-reported previsit notes only populate the 7 whitelist fields without overwriting doctor edits and require clinician verification before signing.',
+                )}
+              </p>
+            </CardContent>
+          </CollapsiblePanel>
+        </Card>
+      </Collapsible>
+    </section>
+  )
+}

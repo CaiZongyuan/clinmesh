@@ -22,6 +22,7 @@ import { CheckIcon, CircleAlertIcon, ClipboardListIcon, ClipboardPlusIcon, Searc
 import { useRef, useState } from 'react'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { patientAge } from './patient-summary.tsx'
+import { PrevisitEntry, PrevisitStatusBadge } from './previsit-entry.tsx'
 import {
   createSyntheticPatient,
   getRegistrationCatalog,
@@ -474,6 +475,19 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
             <dd className="font-semibold">{messages.awaitingTriage}（{completedReceipt.visitTypeName}）</dd>
           </div>
         </dl>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>{text('患者可用手机扫码填写诊前预问诊，分诊与医生端将同步可见：', 'Patient can scan a mobile QR to submit previsit notes before consultation:')}</span>
+            <PrevisitStatusBadge locale={locale} previsit={matchedRegistration?.previsit} />
+          </div>
+          <PrevisitEntry
+            locale={locale}
+            onIssued={() => { void queryClient.invalidateQueries({ queryKey: registrationsRootKey }) }}
+            patientName={completedReceipt.patientName}
+            previsit={matchedRegistration?.previsit}
+            registrationId={completedReceipt.registrationId}
+          />
+        </div>
       </div> : selection === undefined ? <Empty><EmptyHeader><EmptyTitle>{messages.selectPatientFirst}</EmptyTitle>
         <EmptyDescription>{text('从左侧待挂号或检索中选择患者；新患者请先建档。', 'Choose a patient from the queue or search. Create a record for a new patient.')}</EmptyDescription>
       </EmptyHeader></Empty> : <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -528,7 +542,19 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
         <TableBody>{recordItems.map(item => <TableRow key={item.registrationId}><TableCell className="whitespace-normal">
           <div className="flex min-w-0 flex-col gap-2"><strong>{item.patient.name}</strong><RegistrationNumber messages={messages} registrationNumber={item.registrationNumber} />
             <time className="tabular-nums text-xs text-muted-foreground" dateTime={item.arrivedAt}>{formatShanghaiMinute(item.arrivedAt)}</time>
-            <Badge className="w-fit" variant="outline">{item.status === 'awaiting-triage' ? messages.awaitingTriage : item.status}</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge className="w-fit" variant="outline">{item.status === 'awaiting-triage' ? messages.awaitingTriage : item.status}</Badge>
+              <PrevisitStatusBadge locale={locale} previsit={item.previsit} />
+              {item.status === 'awaiting-triage' || item.status === 'awaiting-doctor' ? (
+                <PrevisitEntry
+                  locale={locale}
+                  onIssued={() => { void queryClient.invalidateQueries({ queryKey: registrationsRootKey }) }}
+                  patientName={item.patient.name}
+                  previsit={item.previsit}
+                  registrationId={item.registrationId}
+                />
+              ) : null}
+            </div>
           </div>
         </TableCell></TableRow>)}</TableBody>
       </Table>}

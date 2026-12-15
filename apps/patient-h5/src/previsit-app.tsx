@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { z } from 'zod'
+import {
+  patientSessionSchema,
+  previsitIntakeSubmitInputSchema,
+  previsitIntakeViewSchema,
+  type PrevisitIntakeSubmitInput,
+  type PrevisitIntakeView,
+} from '@clinmesh/contracts/patient-channel'
+import { PrevisitContent } from './previsit-content.tsx'
+
+const RESTORE_KEY = 'clinmesh-previsit-page'
+
+const restoredBindingSchema = z.strictObject({
+  page: z.uuid(),
+  nonce: z.string().min(1),
+})
+
+type ExchangeOutcome =
+  | { readonly ok: true; readonly pageId: string }
+  | { readonly ok: false; readonly retryable: boolean }
+
+// Deduplicates one-time token exchange across React StrictMode double-effects so the
+// single-use entry token is never aborted mid-flight and consumed twice.
+const inFlightExchanges = new Map<string, Promise<ExchangeOutcome>>()
+
+function readRestoredPage(): string {
+  const parsed = restoredBindingSchema.safeParse(history.state)
+  if (!parsed.success) return ''
+  try {
+    return sessionStorage.getItem(RESTORE_KEY) === parsed.data.nonce ? parsed.data.page : ''
+  } catch {
+    return ''
+  }
+}
+
+function persistPageBinding(page: string): void {
+  const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+  try {
+    sessionStorage.setItem(RESTORE_KEY, nonce)
+  } catch {
+    history.replaceState(null, '', location.pathname)
+    return
+  }
+  history.replaceState({ page, nonce }, '', location.pathname)
+}
+
+function clearPageBinding(): void {
+  try {
+    sessionStorage.removeItem(RESTORE_KEY)
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  history.replaceState(null, '', location.pathname)
+}
+
+function consumeFragmentToken(): string {
+  const token = location.hash.slice(1).trim()
+  if (token) {
+    // Scrub single-use token from URL bar and history immediately before network exchange.
+    clearPageBinding()
+  }
+  return token
+}
+
+function performSingleExchange(token: string): Promise<ExchangeOutcome> {
+  const existing = inFlightExchanges.get(token)
+  if (existing !== undefined) return existing
+
+  const promise = (async (): Promise<ExchangeOutcome> => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const response = await fetch('/api/patient-channel/exchange', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entryToken: token }),
+      })
+      if (!response.ok) {
+        return { ok: false, retryable: response.status >= 500 || response.status === 429 }
+      }
+      const session = patientSessionSchema.parse(await response.json())
+      if (session.scopeKind !== 'previsit') {
+        return { ok: false, retryable: false }
+      }
+      const pageId = z.uuid().parse(response.headers.get('x-patient-page'))
+      persistPageBinding(pageId)
+      return { ok: true, pageId }
+    } catch {
+      return { ok: false, retryable: true }
+    } finally {
+      clearTimeout(timeout)
+      inFlightExchanges.delete(token)
+    }
+  })()
+
+  inFlightExchanges.set(token, promise)
+  return promise
+}
+
+export function PrevisitApp() {
+  const mountedRef = useRef(true)
+  const entryTokenRef = useRef<string>('')
+  const pageRef = useRef<string>('')
+  const viewRef = useRef<PrevisitIntakeView | undefined>(undefined)
+  const requestRef = useRef<AbortController | undefined>(undefined)
+
+  const [view, setView] = useState<PrevisitIntakeView | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [statusMessage, setStatusMessage] = useState('')
+  const [contentError, setContentError] = useState('')
+  const [canRetryExchange, setCanRetryExchange] = useState(false)
+  const [canRetryLoad, setCanRetryLoad] = useState(false)
+  const [privacyHidden, setPrivacyHidden] = useState(() => document.hidden)
+
+  const updateView = useCallback((next: PrevisitIntakeView | undefined) => {
+    viewRef.current = next
+    setView(next)
+  }, [])
+
+  const abortInFlight = useCallback(() => {
+    requestRef.current?.abort()
+    requestRef.current = undefined
+  }, [])
+
+  const loadView = useCallback(async () => {
+    const page = pageRef.current
+    if (!page || document.hidden) return
+    abortInFlight()
+    const controller = new AbortController()
+    requestRef.current = controller
+    setBusy(true)
+    setStatusMessage('')
+    setCanRetryLoad(false)
+    const timeout = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const response = await fetch('/api/patient-channel/previsit', {
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'X-Patient-Page': page },
+      })
+      if (!mountedRef.current || controller !== requestRef.current) return
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return
+      }
+      if (!response.ok) throw new Error('Failed to load previsit intake')
+      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      if (!mountedRef.current || controller !== requestRef.current) return
+      updateView(nextView)
+      setContentError('')
+    } catch {
+      if (!mountedRef.current || controller !== requestRef.current) return
+      setCanRetryLoad(true)
+      setStatusMessage('未能加载预问诊信息，请检查网络后重试。')
+    } finally {
+      clearTimeout(timeout)
+      if (controller === requestRef.current) {
+        requestRef.current = undefined
+        if (mountedRef.current) setBusy(false)
+      }
+    }
+  }, [abortInFlight, updateView])
+
+  const exchangeToken = useCallback(async () => {
+    const token = entryTokenRef.current
+    if (!token || document.hidden) return
+    abortInFlight()
+    setBusy(true)
+    setStatusMessage('')
+    setCanRetryExchange(false)
+    const outcome = await performSingleExchange(token)
+    if (!mountedRef.current) return
+    if (!outcome.ok) {
+      if (!outcome.retryable) {
+        entryTokenRef.current = ''
+      }
+      setCanRetryExchange(outcome.retryable)
+      setStatusMessage(
+        outcome.retryable
+          ? '暂时无法完成进入，请检查网络后重试。'
+          : '链接已失效或已过期，请联系医院重新获取。',
+      )
+      setBusy(false)
+      return
+    }
+    entryTokenRef.current = ''
+    pageRef.current = outcome.pageId
+    await loadView()
+  }, [abortInFlight, loadView])
+
+  const submitPrevisit = useCallback(async (input: PrevisitIntakeSubmitInput): Promise<boolean> => {
+    const page = pageRef.current
+    if (!page || document.hidden) return false
+    abortInFlight()
+    const controller = new AbortController()
+    requestRef.current = controller
+    setBusy(true)
+    setContentError('')
+    const timeout = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const validated = previsitIntakeSubmitInputSchema.parse(input)
+      const response = await fetch('/api/patient-channel/previsit', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Patient-Page': page,
+        },
+        body: JSON.stringify(validated),
+      })
+      if (!mountedRef.current || controller !== requestRef.current) return false
+      if (response.status === 401 || response.status === 403) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        return false
+      }
+      if (response.status === 409) {
+        setContentError('内容状态已更新，正在刷新最新记录，请核对后重试。')
+        if (controller === requestRef.current) requestRef.current = undefined
+        await loadView()
+        return false
+      }
+      if (!response.ok) {
+        setContentError('提交未成功，请检查输入或网络后重试。')
+        return false
+      }
+      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      if (!mountedRef.current || controller !== requestRef.current) return false
+      updateView(nextView)
+      setContentError('')
+      window.scrollTo?.(0, 0)
+      return true
+    } catch {
+      if (!mountedRef.current || controller !== requestRef.current) return false
+      setContentError('提交未成功，请检查网络后重试。')
+      return false
+    } finally {
+      clearTimeout(timeout)
+      if (controller === requestRef.current) {
+        requestRef.current = undefined
+        if (mountedRef.current) setBusy(false)
+      }
+    }
+  }, [abortInFlight, loadView, updateView])
+
+  useEffect(() => {
+    mountedRef.current = true
+    const token = consumeFragmentToken()
+    if (token) {
+      entryTokenRef.current = token
+      pageRef.current = ''
+    } else if (!entryTokenRef.current) {
+      pageRef.current = readRestoredPage()
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        // Mask the screen for privacy without unmounting PrevisitContent so unsaved form input survives app switching.
+        abortInFlight()
+        setBusy(false)
+        setPrivacyHidden(true)
+        return
+      }
+      setPrivacyHidden(false)
+      if (entryTokenRef.current) {
+        void exchangeToken()
+        return
+      }
+      if (pageRef.current) {
+        if (viewRef.current === undefined) {
+          void loadView()
+        }
+        return
+      }
+      setStatusMessage('请使用医院提供的有效二维码或链接进入诊前预问诊。')
+    }
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && pageRef.current && !document.hidden) {
+        void loadView()
+      }
+    }
+
+    handleVisibilityChange()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('pageshow', handlePageShow)
+    return () => {
+      mountedRef.current = false
+      abortInFlight()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('pageshow', handlePageShow)
+    }
+  }, [abortInFlight, exchangeToken, loadView])
+
+  return (
+    <>
+      {privacyHidden && (
+        <section className="card privacy-shield" aria-label="隐私保护遮罩">
+          <h1>隐私保护中</h1>
+          <p className="hint">页面处于后台时已自动隐藏内容，返回后可继续填写，不会丢失已输入信息。</p>
+        </section>
+      )}
+      <div hidden={privacyHidden}>
+        {view !== undefined ? (
+          <PrevisitContent
+            view={view}
+            busy={busy}
+            error={contentError}
+            onSubmit={submitPrevisit}
+          />
+        ) : (
+          <section className="card" aria-label="诊前预问诊">
+            <h1>诊前预问诊</h1>
+            <p className="hint" role={statusMessage ? 'alert' : 'status'}>
+              {busy ? '正在核验安全入口…' : statusMessage || '正在准备诊前预问诊…'}
+            </p>
+            {(canRetryExchange || canRetryLoad) && !busy && (
+              <div className="actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (canRetryExchange) {
+                      void exchangeToken()
+                    } else {
+                      void loadView()
+                    }
+                  }}
+                >
+                  重新尝试
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </>
+  )
+}

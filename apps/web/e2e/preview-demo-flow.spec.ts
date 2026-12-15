@@ -90,6 +90,11 @@ test('Preview FH：已开检验退出待开清单，外院 LDL-C 仍可核实', 
   await page.getByLabel('密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
+  await page.getByRole('tab', { name: /待诊/ }).click()
+  await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
+  await expect(page.getByRole('button', { name: /预问诊码/ })).toBeVisible()
+  await page.getByRole('button', { name: '开始首诊' }).click()
   await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
   const response = await page.request.get(`${origin}/api/his/v1/doctor/queue`)
   expect(response.ok()).toBe(true)
@@ -157,14 +162,16 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   const portalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
   expect(portalOverflow).toBe(false)
 
-  // 3. 进入心血管内科门诊 -> 队列仅含心内患者（陈志远、周明远），不含内分泌科王淑芬
+  // 3. 进入心血管内科门诊 -> 接诊中含陈志远、待诊含周明远（支持开箱扫码预问诊），不含内分泌科王淑芬
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   const deptSwitcher = page.locator('[data-cm="header-department-switcher"]')
   await expect(deptSwitcher).toBeVisible()
   await expect(deptSwitcher).toContainText('心血管内科')
   await expect(page.getByRole('button', { name: '选择病例 陈志远', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '选择病例 王淑芬', exact: true })).toHaveCount(0)
+  await page.getByRole('tab', { name: /待诊/ }).click()
+  await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /在诊/ }).click()
 
   // 4. 选中陈志远 -> 展开右侧临床助手 -> 验证急性胸痛指南原文只读抽屉；切换周明远 -> 自动命中早筛专病包与快捷协助
   await page.getByRole('button', { name: '选择病例 陈志远', exact: true }).click()
@@ -199,8 +206,11 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await referralDialog.getByRole('button', { name: '取消' }).click()
   await expect(referralDialog).toBeHidden()
 
-  // 选中周明远 -> 自动命中 FH 早筛识别包，右侧助手出现专病徽章与动态快捷协助
+  // 切换待诊选中周明远 -> 确认预问诊码入口并点击开始首诊 -> 自动命中 FH 早筛识别包，右侧助手出现专病徽章与动态快捷协助
+  await page.getByRole('tab', { name: /待诊/ }).click()
   await page.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
+  await expect(page.getByRole('button', { name: /预问诊码/ })).toBeVisible()
+  await page.getByRole('button', { name: '开始首诊' }).click()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
   await expect(specialtyDock).toContainText('早筛')
 
@@ -315,5 +325,6 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   await expect(page.getByRole('button', { name: '选择病例 陈志远', exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: /待诊/ }).click()
   await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
 })

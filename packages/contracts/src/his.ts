@@ -6,6 +6,7 @@ import {
 } from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
+import { previsitQueueBadgeSchema } from './patient-channel.ts'
 import { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export type { CatalogInsuranceCoverage, OutpatientInvestigationBilling, OutpatientInvestigationPrice } from './investigation-billing.ts'
@@ -909,6 +910,7 @@ export const registrationQueueSchema = z.object({
     encounterId: z.string().min(1),
     encounterVersion: z.string().regex(/^\d+$/),
     patient: patientSummarySchema,
+    previsit: previsitQueueBadgeSchema.optional(),
     registrationId: z.string().min(1),
     registrationNumber: z.string().min(1),
     registrationStatus: registrationStatusSchema,
@@ -936,6 +938,8 @@ export const triageQueueSchema = z.object({
       nameZh: z.string().min(1),
     }),
     patient: patientSummarySchema,
+    previsit: previsitQueueBadgeSchema.optional(),
+    registrationId: z.string().min(1).optional(),
     registrationNumber: z.string().min(1),
     riskFlags: z.array(z.object({
       code: z.string().min(1),
@@ -1024,6 +1028,8 @@ export const doctorQueueItemSchema = z.object({
   patient: patientSummarySchema,
   payerType: patientPayerTypeSchema.optional(),
   presentation: clinicalPresentationSchema.nullable(),
+  previsit: previsitQueueBadgeSchema.optional(),
+  registrationId: z.string().min(1).optional(),
   status: doctorQueueStatusSchema,
   taskId: z.string().min(1),
   taskVersion: z.string().regex(/^\d+$/),
@@ -2315,6 +2321,8 @@ export const doctorCompletedCaseDetailSchema = z.object({
 export const doctorCaseDetailSchema = z.object({
   allergies: z.array(allergyWarningSchema),
   caseId: z.string().min(1),
+  previsit: previsitQueueBadgeSchema.optional(),
+  registrationId: z.string().min(1).optional(),
   registrationNumber: z.string().min(1).nullable(),
   clinicalDocument: clinicalDocumentStateSchema.optional(),
   clinicalHistory: clinicalHistoryRequirementsSchema.extend({ classificationEditable: z.boolean() }).optional(),

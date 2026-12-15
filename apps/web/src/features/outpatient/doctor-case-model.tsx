@@ -127,16 +127,22 @@ export function useDoctorCaseModel({
   const queue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page),
     queryKey: queueKey,
-    refetchInterval: query => query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => (query.state.data?.items.some(item => item.status === 'awaiting-report') === true
       ? 1_500
-      : false,
+      : query.state.data?.items.some(item => item.status === 'awaiting-doctor') === true
+        ? 5_000
+        : false),
+    refetchIntervalInBackground: false,
   })
   const visibleQueue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page, queueView),
     queryKey: ['doctor-queue', ...scope, queueView, page],
-    refetchInterval: query => query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => (query.state.data?.items.some(item => item.status === 'awaiting-report') === true
       ? 1_500
-      : false,
+      : queueView === 'waiting' || query.state.data?.items.some(item => item.status === 'awaiting-doctor') === true
+        ? 5_000
+        : false),
+    refetchIntervalInBackground: false,
   })
   const [laboratoryItemId, setLaboratoryItemId] = useState<string>()
   const [indicationCode, setIndicationCode] = useState('')
@@ -215,7 +221,10 @@ export function useDoctorCaseModel({
       || query.state.data?.consultation?.replyAttempt?.status === 'executing'
       || query.state.data?.consultation?.replyAttempt?.status === 'blocked'
       ? 1_500
-      : false,
+      : query.state.data?.status === 'awaiting-doctor'
+        ? 5_000
+        : false,
+    refetchIntervalInBackground: false,
   })
   const investigationView = useMemo<InvestigationView>(() => {
     const view = investigationSelection?.caseId === activeCaseId ? investigationSelection : undefined
@@ -433,6 +442,7 @@ export function useDoctorCaseModel({
           : ['doctor-case', ...scope, caseId],
         refetchType: caseId === undefined ? 'active' : 'all',
       }),
+      queryClient.invalidateQueries({ queryKey: ['doctor-previsit', ...scope] }),
       queryClient.invalidateQueries({ queryKey: encounterCompletionScopeKey }),
     ])
     // 队列拥有分组；移出待诊时，详情的报告 key 可能已经变化。

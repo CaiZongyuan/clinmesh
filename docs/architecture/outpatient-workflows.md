@@ -80,3 +80,10 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 ### 已完诊病例库、业务时间线与受控纠错回跳
 
 `GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、处方／撤回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与处方撤回作为独立逆向事件输出，前端只读按序渲染）。详情标注 `correctionSupported` 与 `withdrawalSupported`：病历修订与未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
+
+## 诊前二维码预问诊外壳与七项白名单导入
+
+- **一次性签发与隔离通道**：挂号员及同科分诊护士／门诊医生在挂号回执、挂号记录、分诊台与医生「待首诊」操作栏可调用 `POST /api/his/v1/identity/patient-channel/entries` 为 `awaiting-triage`／`awaiting-doctor` 挂号签发一次性二维码（`/p/previsit#<token>`，就诊日当晚过期，重发或接诊即立即作废旧会话）；患者扫码后经 `POST /api/patient-channel/exchange` 兑换为 `HttpOnly; SameSite=Strict` 会话并立即擦除地址栏令牌。
+- **零 PHI 回显与可替换外壳**：`/p/*` 由独立包 `apps/patient-h5` 托管并施加严格 CSP 与 `Referrer-Policy: no-referrer`，仅向手机页下发脱敏科室、初复诊、年龄段与性别上下文，不回显患者姓名、出生日期或院内既往病史；支持本人／家属切换与随时提前提交，切后台覆层隐私遮罩但不丢失未提交输入。
+- **红旗置顶与接诊绑定**：患者提交命中高危红旗时，手机端即时提示线下前往分诊台或急诊，分诊待办队列与医生候诊队列自动将该患者置顶并高亮预警；医生点击「开始首诊」时同事务将预问诊会话绑定至病例并锁死患者端写入，接诊后经 `GET /api/his/v1/doctor/cases/:caseId/previsit` 展示可折叠「诊前预问诊小结（待核实）」（红旗预警、推荐接诊开场白、诊前小结、待补问清单与外院资料附件位）。
+- **七项白名单草稿导入**：医生一键导入仅作用于患者自述白名单 7 项（主诉、现病史、既往史、过敏史、家族史、月经史、孕产史），绝不修改体格检查、辅助检查、评估、处置与随访 5 项；未问项不脑补阴性症状，自动跳过医生已手改或已保存草稿字段，统一标注「患者诊前自述」并支持一键撤回，仍由医生当面核实签署生效。设计取舍见[二维码预问诊外壳决策](../decisions/implemented/architecture/2026-12-14-previsit-qr-shell.md)。

@@ -3290,6 +3290,16 @@ export const excludedHisRoutes = [
     path: '/api/his/v1/evaluation/agent-output-score',
     reason: '仅用于离线与仿真基准 Agent 输出双轨评测接口，不暴露为临床 CLI 命令或在线 Agent Grant',
   },
+  {
+    method: 'POST',
+    path: '/api/his/v1/identity/patient-channel/entries',
+    reason: '仅人类职工会话可签发一次性患者诊前入口；不提供独立 CLI 或 Agent Grant 授权。',
+  },
+  {
+    method: 'GET',
+    path: '/api/his/v1/doctor/cases/:caseId/previsit',
+    reason: '负责门诊医生会话接诊后读取诊前预问诊小结、推荐开场白、待补问清单与白名单草稿；不提供独立 CLI 或 Agent Grant 授权。',
+  },
 ] as const satisfies readonly ExcludedHisRoute[]
 
 const operationsById = new Map(hisOperationCatalog.map(operation => [operation.id, operation]))

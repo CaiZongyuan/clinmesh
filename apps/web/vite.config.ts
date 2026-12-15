@@ -158,6 +158,7 @@ export default defineConfig({
         ws: true,
       },
       '/fhir': 'http://127.0.0.1:51868',
+      '^/p(?:/|$)': 'http://127.0.0.1:51868',
     },
   },
 })

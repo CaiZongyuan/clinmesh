@@ -1,0 +1,32 @@
+# Agent Note: Preview 门诊二维码预问诊轻外壳与七项白名单病历导入边界
+
+Status: implemented
+
+## Problem
+
+在 Preview 客户演示与真实门诊候诊场景中，患者需要在挂号后、正式接诊前通过手机扫码免登录完成诊前病情填报，并由医生在接诊时快速核实与复用；同时前端预问诊内容形态后续将演进为多模态可视化 AI 追问（部位图、滑块、标签、拍照/语音），而系统必须在不耦合具体问卷形态的前提下守住以下硬边界：
+
+1. 患者免登录页面严禁泄露院内 PHI（患者姓名、出生日期与既往病史），且一次性二维码须支持重发即作废、就诊日自动过期与接诊即锁死；
+2. 手机端切换后台（如切去微信看药盒或检验单）既要遮蔽屏幕防偷窥，又不能卸载表单导致未提交内容丢失；
+3. 患者诊前自述不得越权写入医生临床判断专属字段、不得脑补未问阴性症状、不得覆写医生已手改文本，且在命中高危红旗时须立即置顶分诊与医生候诊队列。
+
+## Decision
+
+在 `identity`、`outpatient`、独立 `apps/patient-h5` 与 `apps/web` 四层建立内容解耦的二维码预问诊轻外壳（迁移 `0136_patient-channel-session.sql` 与 `0137_previsit-intake-session.sql`）：
+
+1. **隔离的患者一次性通道（`identity`）**：人类职工（挂号员及同科分诊护士／门诊医生）经 `POST /api/his/v1/identity/patient-channel/entries` 签发一次性 URL fragment 令牌（`/p/previsit#<token>`，配置 `CLINMESH_PATIENT_PUBLIC_ORIGIN`、`CLINMESH_PUBLIC_ORIGIN` 或 `dev:lan` 非回环可信来源时同步返回手机可扫的完整 `entryUrl`）；`POST /api/patient-channel/exchange` 一次性兑换为 `HttpOnly; SameSite=Strict` Cookie（`cm_patient`）与 `X-Patient-Page` 绑定头并记录审计，备份恢复（`db:restore`）时自动吊销历史活跃会话，`patient_channel_session` 不计入 `canonicalStateHash`。
+2. **可插拔内容边界与脱敏上下文（`outpatient` + `apps/patient-h5`）**：`GET/POST /api/patient-channel/previsit` 仅向患者页下发脱敏上下文（科室名称、初／复诊标识、年龄段与性别，零姓名与零既往史）；`PrevisitApp` 负责擦除地址栏 `#token`、会话恢复、以及切后台时仅覆层隐私遮罩而不卸载 `PrevisitContent` 表单状态；`previsitContentSchema` 采用按 `kind` 区分的判别联合体，本期以 `placeholder-v1`（支持本人／家属切换与随时「先提交，进诊室当面说」）占位。
+3. **四块标准产出与七项白名单导入（`apps/web`）**：预问诊提交后确定性生成四块院内消费产出——红旗预警、推荐接诊开场白、诊前小结与待补问清单，并生成受 `previsitClinicalDraftSchema` 严格限定的 7 项白名单草稿（主诉、现病史、既往史、过敏史、家族史、月经史、孕产史，均带「患者诊前自述：」标注且严禁脑补未问阴性），结构上排除体格检查、辅助检查、评估、处置与随访 5 项。命中红旗时，分诊待办队列与医生候诊队列自动置顶并高亮预警；医生点击「开始首诊」时同事务绑定会话并锁死患者端写入，顶部展示可折叠「诊前预问诊小结（待核实）」及「一键导入病历草稿／撤回导入」，导入自动跳过医生已手改或已保存草稿字段。
+4. **Preview 演示开箱入口**：Preview 演示剧本③（心血管内科周明远）默认停在 `awaiting-doctor` 待首诊态，登录后即可一镜到底演示签发预问诊码、手机填报红旗置顶、开始首诊、一键导入草稿与 FH 专病早筛。
+
+## Alternatives considered
+
+- **直接复用职工 SPA 与会话体系承载患者页**：会扩大认证与前端包暴露面，也不满足 `/p/*` 独立严格 CSP 与未部署不回退职工页的隔离要求。
+- **在手机端切后台时直接清空并卸载视图**：虽然隐屏简单，但真实候诊场景中患者频繁切去微信查检查单或药盒，卸载会直接丢失已录入症状，故改用遮罩保态。
+- **外壳阶段直接强绑定多轮 AI 对话与复杂题库表结构**：会推迟真机扫码链路与医生端闭环验收；通过 `kind` 判别联合体与四块标准医生端产出解耦后，下一期可视化 AI 问诊组件可直接替换 `PrevisitContent` 与对应领域生成器而不改动通道和医生端导入UI。
+
+## Consequences
+
+- 后续接入极简可视化 AI 预问诊（6 类交互组件、动态追问与拍照／语音上传）时，只需扩展 `previsitContentSchema` 新 `kind` 与替换 `PrevisitContent`，无需改动一次性二维码通道、红旗队列置顶或医生端七项白名单导入逻辑。
+- 若未来页面需在手机端回显患者姓名或院内既往病史，必须在 `PatientChannelService.exchange` 中补齐患者身份二次核验（如出生日期校验与失败锁定），当前零回显外壳不承担患者历史档案读路径。
+- 本外壳路由暂以人类会话专属方式登记于 `excludedHisRoutes`；若后续允许内置临床助手只读参考诊前小结，应作为显式受审计的只读操作补入操作目录并保持「采信前不进确定性评分与临床红线」隔离。
