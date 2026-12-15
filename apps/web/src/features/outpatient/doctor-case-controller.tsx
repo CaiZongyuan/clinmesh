@@ -1,6 +1,6 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { PrevisitEntry } from './previsit-entry.tsx'
-import { GoldenCaseEntry } from '../simulation/index.ts'
+import { loadGoldenCaseEntry } from '../simulation/index.ts'
 import { useSignItemName } from './use-sign-item-name.ts'
 import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
@@ -56,6 +56,7 @@ import {
 } from '../clinical-proposal/index.ts'
 import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
 
+const GoldenCaseEntry = lazyWorkspace(loadGoldenCaseEntry)
 const loadCompletedCases = () => import('./doctor-completed-cases.tsx').then(mod => ({ default: mod.DoctorCompletedCaseLibrary }))
 const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases, props => props.navigation)
 
