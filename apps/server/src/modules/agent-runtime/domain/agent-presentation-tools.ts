@@ -20,6 +20,17 @@ import {
   type ArtifactSource,
   type UiGuidelineModule,
 } from '@clinmesh/contracts/artifacts'
+import {
+  OPENUI_BUDGETS,
+  OPENUI_LIBRARY_VERSION,
+  widgetFormatSchema,
+  type GenUiMode,
+  type WidgetFormat,
+} from '@clinmesh/contracts/openui'
+import {
+  buildClinMeshOpenUiGuideline,
+  validateClinMeshOpenUiProgram,
+} from '@clinmesh/openui/validator'
 import { z } from 'zod'
 import {
   ArtifactServiceError,
@@ -31,6 +42,7 @@ export interface PresentationSessionContext {
   readonly sessionId: string
   readonly kind: 'clinician-assistant' | 'patient-agent'
   readonly presentationEnabled: boolean
+  readonly genUiMode?: GenUiMode | undefined
   readonly workspaceId: string
   readonly epoch: string
   readonly roleCode: string
@@ -49,7 +61,16 @@ export interface PresentationSessionContext {
 export interface PresentationToolsBundle {
   readonly extension: Extension
   readonly tools: readonly ToolRegistration[]
+  readonly htmlGuidelinesExtension: Extension
+  readonly htmlGuidelinesTools: readonly ToolRegistration[]
+  readonly openUiExtension: Extension
+  readonly openUiTools: readonly ToolRegistration[]
   readonly systemPromptGuidance: string
+  readonly openUiSystemPromptGuidance: string
+  readonly buildSystemPromptGuidance: (options: {
+    genUiMode: GenUiMode
+    openArtifactEnabled: boolean
+  }) => string
 }
 
 export interface VerifiedArtifactReceipt {
@@ -69,10 +90,12 @@ export interface VerifiedArtifactReceipt {
 export interface VerifiedWidgetReceipt {
   ok: true
   kind: 'widget'
+  format: WidgetFormat
   callId: string
   title: string
   contentBytes: number
   runtimeVersion: string
+  libraryVersion?: string | undefined
   sources: ArtifactSource[]
 }
 
@@ -115,17 +138,57 @@ const CLINICAL_VIZ_PLAYBOOK_MODULES: Record<UiGuidelineModule, string> = {
     '- 采用自适应 CSS Grid（`grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))`），保证窄屏侧栏与宽屏分屏面板都无横向溢出。',
     '- 顶部 2–4 个关键 KPI 卡片（大号 `tabular-nums` + 参考范围/变化趋势），下方放图表或对比表，底部保留数据口径说明。',
   ].join('\n'),
+  openui: '',
 }
 
-export const PRESENTATION_SYSTEM_PROMPT_GUIDANCE = [
-  '## 可视化小组件与独立产物工作区（当前会话已开启）',
-  '- 当医生需要查看检验趋势图、病程时间轴、多维指标对比、情景推演（如 DRG 权重/分组假设试算）或希望产出可保存、可迭代、可离线导出的报告/看板时，请合理选用以下工具：',
-  '  1. `load_ui_guidelines({ modules })`：首次生成可视化或不确定写法时按需加载对应模块规范（`chart` / `timeline` / `interactive` / `document` / `page`）。',
-  '  2. `show_widget({ title, html, sources })`：在对话流中直接内联渲染轻量交互图表或卡片（单次即看即用，无需落库；医生也可一键保存为产物）。',
-  '  3. `create_artifact({ kind, title, content, language?, sources? })`：生成需要沉淀到「产物工作区」、保留版本历史或离线导出的完整报告/看板/文档/代码。',
-  '  4. `read_artifact({ artifactId, versionId? })` 与 `update_artifact({ artifactId, expectedVersionId, title?, content, sources? })`：当消息附带【当前聚焦产物】或医生要求修改已有产物时，先读（若上下文尚无全文）再以最新 `expectedVersionId` 增量更新，保留完整线性修订历史。',
-  '- **边界红线**：小组件与产物仅为隔离沙箱内的只读临床分析投影，禁止模拟正式签发/开方/完诊按钮，禁止引用外部 CDN，必须如实标注临床数据来源（`sources`）并保留单位与参考范围。普通短问答无需强行生成小组件。',
-].join('\n')
+function buildPresentationGuidanceForSession(options: {
+  genUiMode: GenUiMode
+  openArtifactEnabled: boolean
+}): string {
+  const inlineRoutingLines = options.genUiMode === 'auto'
+    ? [
+        `- **默认首选 \`show_openui_widget\`（智能视图 · ${OPENUI_LIBRARY_VERSION}）**：KPI 卡片、标准趋势/对比图、可筛选检验表、病程时间轴与本地筛选推演（首次前先调 \`load_ui_guidelines({ modules: ["openui"] })\`）。`,
+        '- **定制图形/模拟器改用 `show_widget`（交互画布）**：自定义医学 SVG 示意图、复杂实时公式计算器/仪表盘，或需单文件离线 HTML 导出（首次前按需调 `load_ui_guidelines`）；常规图表与表格勿用 `show_widget` 重复造轮子。',
+      ]
+    : options.genUiMode === 'openui'
+      ? [
+          `- **优先 \`show_openui_widget\`（智能视图 · ${OPENUI_LIBRARY_VERSION}）**：当前会话已偏好原生智能视图，行内可视化均优先用之（首次前先调 \`load_ui_guidelines({ modules: ["openui"] })\`）；仅在自定义 SVG 示意图或复杂 JS 模拟器超出原生组件能力时回退 \`show_widget\`。`,
+        ]
+      : [
+          '- **交互画布（`show_widget`）**：当前会话已锁定沙箱交互画布，遇到多指标对比、趋势图、时间轴、示意图或推演时直接主动调用 `show_widget`（首次前按需调 `load_ui_guidelines`）。',
+        ]
+
+  const heavyDeliverableLine = options.openArtifactEnabled
+    ? '  - 用户已明确指定重型类型（如“做 8 页科会 PPT”、“生成随访 Excel”）时，直接按下方「协作画布」流程执行（目标模糊时先一句话确认大纲）。'
+    : '  - 当前未开启「协作画布」；若用户明确要 PPT/长文档/Excel，先说明可在「设置 → 开发者 → 协作画布」开启，并询问是否先用分析产物生成可离线导出的 HTML 演示稿/文档。'
+
+  const jargonRule = options.genUiMode === 'html'
+    ? '- **自然用语**：面向医生正文与选项中严禁暴露内部工具名或开源框架代号，统一称作「交互画布」「分析产物」「协作画布」。'
+    : '- **自然用语**：面向医生正文与选项中严禁出现 `OpenUI`、`OpenUI Lang` 或内部工具名，统一称作「智能视图」「交互画布」「分析产物」「协作画布」。'
+
+  return [
+    '## 可视化小组件与独立产物工作区（当前会话已开启）',
+    '1. **纯文本**：1–3 句简短问答、单一核对或追问澄清直接文字回复，不强行画图。',
+    '2. **对话内主动可视化（无需等待用户说“可视化”）**：回复涉及多指标检验/体征汇总（≥ 3 项）、时序趋势、病程时间轴、风险评分拆解或交互推演时，主动配合 2–4 行核心结论调用视图工具：',
+    ...inlineRoutingLines,
+    '3. **分析产物与重型交付物**：',
+    '  - 独立完整报告、会诊纪要、出院指导、质控清单或代码/SQL → 主动调用 `create_artifact`（修改已有产物先 `read_artifact` 再带最新 `expectedVersionId` 调 `update_artifact`）。',
+    heavyDeliverableLine,
+    '4. **红线与用语**：',
+    '- **只读与真实性**：所有视图/产物均为隔离只读投影，禁模拟正式签发/开单按钮、禁外部 CDN、禁伪造缺失值（缺项示“暂无记录”），须在 `sources` 标注来源并保留单位与参考区间。',
+    jargonRule,
+  ].join('\n')
+}
+
+export const PRESENTATION_SYSTEM_PROMPT_GUIDANCE = buildPresentationGuidanceForSession({
+  genUiMode: 'html',
+  openArtifactEnabled: false,
+})
+
+export const OPENUI_SYSTEM_PROMPT_GUIDANCE = buildPresentationGuidanceForSession({
+  genUiMode: 'auto',
+  openArtifactEnabled: false,
+})
 
 const ARTIFACT_SOURCE_JSON_SCHEMA = {
   type: 'array',
@@ -148,12 +211,19 @@ const ARTIFACT_SOURCE_JSON_SCHEMA = {
 } as const
 
 const loadUiGuidelinesInputSchema = z.object({
-  modules: z.array(uiGuidelineModuleSchema).min(1).max(5),
+  modules: z.array(uiGuidelineModuleSchema).min(1).max(6),
 }).strict()
 
 const showWidgetInputSchema = z.object({
   title: z.string().trim().min(1).max(ARTIFACT_MAX_TITLE_LENGTH),
   html: z.string().refine(v => v.trim().length > 0, '小组件 HTML 内容不能为空。'),
+  sources: artifactSourcesArraySchema.optional(),
+}).strict()
+
+const showOpenUiWidgetInputSchema = z.object({
+  title: z.string().trim().min(1).max(ARTIFACT_MAX_TITLE_LENGTH),
+  program: z.string().refine(v => v.trim().length > 0, 'OpenUI 程序正文不能为空。'),
+  libraryVersion: z.string().trim().min(1).max(64).optional(),
   sources: artifactSourcesArraySchema.optional(),
 }).strict()
 
@@ -196,10 +266,12 @@ const verifiedArtifactReceiptSchema = z.object({
 const verifiedWidgetReceiptSchema = z.object({
   ok: z.literal(true),
   kind: z.literal('widget'),
+  format: widgetFormatSchema.default('html'),
   callId: z.string().min(1),
   title: z.string().min(1),
   contentBytes: z.number().int().min(0).default(0),
   runtimeVersion: z.string().min(1),
+  libraryVersion: z.string().min(1).optional(),
   sources: artifactSourcesArraySchema.default([]),
 })
 
@@ -233,9 +305,33 @@ export function createPresentationToolsBundle(options: {
     return ctx
   }
 
-  const loadUiGuidelinesTool = defineTool({
+  const executeLoadUiGuidelines = async (raw: unknown, api: ToolExecutionApi) => {
+    try {
+      const ctx = await requirePresentationSession(api)
+      const parsed = loadUiGuidelinesInputSchema.safeParse(raw ?? {})
+      if (!parsed.success) {
+        return asErrorResult(`参数校验失败：${formatZodValidationError(parsed.error)}`)
+      }
+      const uniqueModules: UiGuidelineModule[] = [...new Set(parsed.data.modules)]
+      if (uniqueModules.includes('openui') && ctx.genUiMode === 'html') {
+        return asErrorResult('当前会话已锁定为交互画布（HTML 沙箱）模式，无法加载智能视图原生组件规范。请使用 chart/timeline/interactive/document/page 规范或切换至自动/智能视图模式。')
+      }
+      const text = [
+        CLINICAL_VIZ_PLAYBOOK_COMMON,
+        '',
+        ...uniqueModules.map(mod => (
+          mod === 'openui' ? buildClinMeshOpenUiGuideline() : CLINICAL_VIZ_PLAYBOOK_MODULES[mod]
+        )),
+      ].join('\n\n')
+      return { output: [{ type: 'text' as const, text }] }
+    } catch (error) {
+      return asErrorResult(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const loadUiGuidelinesHtmlTool = defineTool({
     name: 'load_ui_guidelines',
-    description: '按需加载 ClinMesh 临床可视化与隔离沙箱设计规范（chart / timeline / interactive / document / page）。在生成图表、时间轴或交互推演前调用以获取本地 API 与主题变量。',
+    description: '按需加载交互画布可视化规范与主题变量（chart / timeline / interactive / document / page）。',
     parameters: {
       type: 'object',
       properties: {
@@ -255,24 +351,32 @@ export function createPresentationToolsBundle(options: {
     } as const,
     callers: ['model'],
     replay: 'safe',
-    execute: async (raw, api) => {
-      try {
-        await requirePresentationSession(api)
-        const parsed = loadUiGuidelinesInputSchema.safeParse(raw ?? {})
-        if (!parsed.success) {
-          return asErrorResult(`参数校验失败：${formatZodValidationError(parsed.error)}`)
-        }
-        const uniqueModules: UiGuidelineModule[] = [...new Set(parsed.data.modules)]
-        const text = [
-          CLINICAL_VIZ_PLAYBOOK_COMMON,
-          '',
-          ...uniqueModules.map(mod => CLINICAL_VIZ_PLAYBOOK_MODULES[mod]),
-        ].join('\n\n')
-        return { output: [{ type: 'text', text }] }
-      } catch (error) {
-        return asErrorResult(error instanceof Error ? error.message : String(error))
-      }
-    },
+    execute: executeLoadUiGuidelines,
+  })
+
+  const loadUiGuidelinesOpenUiTool = defineTool({
+    name: 'load_ui_guidelines',
+    description: '按需加载临床可视化规范与组件签名（智能视图传 openui；交互画布传 chart / timeline / interactive / document / page）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        modules: {
+          type: 'array',
+          description: '需要加载的规范模块列表（生成智能视图 show_openui_widget 请传 openui）。',
+          items: {
+            type: 'string',
+            enum: ['chart', 'timeline', 'interactive', 'document', 'page', 'openui'],
+          },
+          minItems: 1,
+          maxItems: 6,
+        },
+      },
+      required: ['modules'],
+      additionalProperties: false,
+    } as const,
+    callers: ['model'],
+    replay: 'safe',
+    execute: executeLoadUiGuidelines,
   })
 
   const showWidgetTool = defineTool({
@@ -310,10 +414,89 @@ export function createPresentationToolsBundle(options: {
         const receipt: VerifiedWidgetReceipt = {
           ok: true,
           kind: 'widget',
+          format: 'html',
           callId: api.callId,
           title: parsed.data.title,
           contentBytes,
           runtimeVersion: WIDGET_RUNTIME_VERSION,
+          sources: parsed.data.sources ?? [],
+        }
+        return {
+          output: [{ type: 'text', text: JSON.stringify(receipt) }],
+        }
+      } catch (error) {
+        return asErrorResult(error instanceof Error ? error.message : String(error))
+      }
+    },
+  })
+
+  const showOpenUiWidgetTool = defineTool({
+    name: 'show_openui_widget',
+    description: `渲染原生流式智能视图（${OPENUI_LIBRARY_VERSION}，上限 64 KiB；首次前调 load_ui_guidelines(["openui"]) 获取白名单组件签名，仅允许 @Set/@Reset 本地只读交互）。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: '简洁清晰的中文智能视图标题（1–160 字符）。',
+        },
+        program: {
+          type: 'string',
+          description: `声明式组件源码（必须包含 root = Col(...)，首次使用前调用 load_ui_guidelines({ modules: ["openui"] }) 获取组件签名；禁止外部 URL/脚本/Query/Mutation/OpenUrl，UTF-8 不超过 ${OPENUI_BUDGETS.maxProgramBytes} 字节）。`,
+        },
+        libraryVersion: {
+          type: 'string',
+          description: `可选组件库版本号，默认 "${OPENUI_LIBRARY_VERSION}"。`,
+        },
+        sources: ARTIFACT_SOURCE_JSON_SCHEMA,
+      },
+      required: ['title', 'program'],
+      additionalProperties: false,
+    } as const,
+    callers: ['model'],
+    replay: 'safe',
+    execute: async (raw, api) => {
+      try {
+        const ctx = await requirePresentationSession(api)
+        if (ctx.genUiMode === 'html') {
+          return asErrorResult('当前会话已锁定为交互画布（HTML 沙箱）模式，无法调用 show_openui_widget。')
+        }
+        const parsed = showOpenUiWidgetInputSchema.safeParse(raw ?? {})
+        if (!parsed.success) {
+          return asErrorResult(`OpenUI 小组件参数校验失败：${formatZodValidationError(parsed.error)}`)
+        }
+        const validation = validateClinMeshOpenUiProgram(parsed.data.program, {
+          mode: 'final',
+          profile: 'clinical',
+          ...(parsed.data.libraryVersion !== undefined ? { libraryVersion: parsed.data.libraryVersion } : {}),
+        })
+        if (!validation.ok) {
+          const topIssues = validation.issues.slice(0, 6)
+          const detail = topIssues
+            .map(item => `[${item.code}${item.line ? `:L${item.line}` : ''}${item.component ? `:${item.component}` : ''}] ${item.message}${item.expectedSignature ? ` (期望签名: ${item.expectedSignature})` : ''}${item.suggestion ? ` 建议: ${item.suggestion}` : ''}`)
+            .join('; ')
+          return {
+            output: [{
+              type: 'text' as const,
+              text: JSON.stringify({
+                ok: false,
+                error: `OpenUI 安全或语法校验未通过：${detail}`,
+                issues: topIssues,
+                hint: '请按上述 line / expectedSignature / suggestion 修复后重新调用 show_openui_widget，或先调用 load_ui_guidelines({ modules: ["openui"] }) 核对白名单组件签名。',
+              }),
+            }],
+            isError: true,
+          }
+        }
+        const receipt: VerifiedWidgetReceipt = {
+          ok: true,
+          kind: 'widget',
+          format: 'openui',
+          callId: api.callId,
+          title: parsed.data.title,
+          contentBytes: validation.metrics.contentBytes,
+          runtimeVersion: validation.libraryVersion,
+          libraryVersion: validation.libraryVersion,
           sources: parsed.data.sources ?? [],
         }
         return {
@@ -602,7 +785,6 @@ export function createPresentationToolsBundle(options: {
   })
 
   const tools: readonly ToolRegistration[] = [
-    loadUiGuidelinesTool,
     showWidgetTool,
     createArtifactTool,
     readArtifactTool,
@@ -614,10 +796,31 @@ export function createPresentationToolsBundle(options: {
     tools,
   })
 
+  const htmlGuidelinesTools: readonly ToolRegistration[] = [loadUiGuidelinesHtmlTool]
+  const htmlGuidelinesExtension = defineExtension({
+    name: 'clinmesh-presentation-guidelines-html',
+    tools: htmlGuidelinesTools,
+  })
+
+  const openUiTools: readonly ToolRegistration[] = [
+    loadUiGuidelinesOpenUiTool,
+    showOpenUiWidgetTool,
+  ]
+  const openUiExtension = defineExtension({
+    name: 'clinmesh-presentation-openui',
+    tools: openUiTools,
+  })
+
   return {
     extension,
     tools,
+    htmlGuidelinesExtension,
+    htmlGuidelinesTools,
+    openUiExtension,
+    openUiTools,
     systemPromptGuidance: PRESENTATION_SYSTEM_PROMPT_GUIDANCE,
+    openUiSystemPromptGuidance: OPENUI_SYSTEM_PROMPT_GUIDANCE,
+    buildSystemPromptGuidance: buildPresentationGuidanceForSession,
   }
 }
 
@@ -627,6 +830,7 @@ export function foldPresentationToolArgumentsForTrace(
 ): string {
   if (
     toolName !== 'show_widget'
+    && toolName !== 'show_openui_widget'
     && toolName !== 'create_artifact'
     && toolName !== 'update_artifact'
   ) {
@@ -637,7 +841,7 @@ export function foldPresentationToolArgumentsForTrace(
   }
   const copy: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rawArgs as Record<string, unknown>)) {
-    if ((key === 'html' || key === 'content') && typeof value === 'string') {
+    if ((key === 'html' || key === 'content' || key === 'program') && typeof value === 'string') {
       const bytes = utf8ByteLength(value)
       copy[key] = `[已折叠 ${key.toUpperCase()} 正文 · ${bytes} 字节]`
     } else {

@@ -1,0 +1,43 @@
+{
+  "name": "@clinmesh/openui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./validator": "./src/validator/index.ts",
+    "./clinical": "./src/clinical/index.tsx",
+    "./patient": "./src/patient/index.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --environment jsdom --passWithNoTests",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "@clinmesh/ui": "workspace:*",
+    "@openuidev/lang-core": "catalog:",
+    "@openuidev/react-lang": "catalog:",
+    "chart.js": "catalog:",
+    "lucide-react": "catalog:",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true },
+    "react-dom": { "optional": true }
+  },
+  "devDependencies": {
+    "@testing-library/react": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

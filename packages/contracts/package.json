@@ -11,6 +11,7 @@
     "./agent-sessions": "./src/agent-sessions.ts",
     "./llm-runtime": "./src/llm-runtime.ts",
     "./artifacts": "./src/artifacts.ts",
+    "./openui": "./src/openui.ts",
     "./open-artifact": "./src/open-artifact.ts",
     "./fhir": "./src/fhir.ts",
     "./health": "./src/health.ts",

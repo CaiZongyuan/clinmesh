@@ -1778,3 +1778,33 @@ export { useState, createRoot, Badge, Sparkles, LazyPatientOpenUiRenderer }
   })
   expect(verifyPackageBoundaries(root).errors.filter(e => e.includes('patient-h5'))).toEqual([])
 })
+
+it('enforces 3-subpath isolation for packages/openui and server validator-only access', () => {
+  const root = createFixture({
+    'packages/openui/src/validator/bad.ts': `
+import React from 'react'
+import { Chart } from 'chart.js'
+export { React, Chart }
+`,
+    'packages/openui/src/patient/bad.tsx': `
+import { Chart } from 'chart.js'
+import { LazyOpenUiWidgetRenderer } from '../clinical/lazy-openui-renderer.tsx'
+export { Chart, LazyOpenUiWidgetRenderer }
+`,
+    'apps/server/src/modules/outpatient/application/good.ts': `
+import { validateClinMeshOpenUiProgram } from '@clinmesh/openui/validator'
+export { validateClinMeshOpenUiProgram }
+`,
+    'apps/server/src/modules/outpatient/application/bad.ts': `
+import { LazyPatientOpenUiRenderer } from '@clinmesh/openui/patient'
+export { LazyPatientOpenUiRenderer }
+`,
+  })
+  const errors = verifyPackageBoundaries(root).errors
+  expect(errors.some(e => e.includes('packages/openui/src/validator/bad.ts') && e.includes('react'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/validator/bad.ts') && e.includes('chart.js'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/patient/bad.tsx') && e.includes('chart.js'))).toBe(true)
+  expect(errors.some(e => e.includes('packages/openui/src/patient/bad.tsx') && e.includes('clinical'))).toBe(true)
+  expect(errors.some(e => e.includes('apps/server/src/modules/outpatient/application/bad.ts') && e.includes('@clinmesh/openui/patient'))).toBe(true)
+  expect(errors.some(e => e.includes('apps/server/src/modules/outpatient/application/good.ts'))).toBe(false)
+})
