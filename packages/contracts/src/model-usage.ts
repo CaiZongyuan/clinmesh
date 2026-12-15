@@ -30,7 +30,8 @@ export const modelUsageFeatureSchema = z.enum(['patient_persona', 'patient_dialo
   'doctor_recommendation_history_selection', 'doctor_recommendation_history_consolidation',
   'doctor_recommendation_catalog_selection', 'doctor_recommendation_verification',
   'inpatient_drg_recommendation', 'inpatient_drg_verification',
-  'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation'])
+  'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation',
+  'previsit_intake_assist'])
 export const modelUsageSourceSchema = z.object({
   kind: z.enum(['case', 'turn', 'recording-source', 'batch', 'report', 'job', 'document', 'unknown']),
   id: identifier,

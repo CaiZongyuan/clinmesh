@@ -1,4 +1,16 @@
-import type { PrevisitFollowUpItem, PrevisitImportableDocumentField } from '@clinmesh/contracts/patient-channel'
+import {
+  previsitVisualContentSchema,
+  type PrevisitAttachmentKind,
+  type PrevisitFollowUpItem,
+  type PrevisitImportableDocumentField,
+} from '@clinmesh/contracts/patient-channel'
+import {
+  findPrevisitFollowUpGroup,
+  resolvePrevisitBodyPartLabels,
+  resolvePrevisitComplaintLabels,
+  resolvePrevisitFollowUpLabels,
+  resolvePrevisitQualityLabels,
+} from '@clinmesh/contracts/previsit-visual-catalog'
 import type { PrevisitSummarySession } from '@clinmesh/contracts/previsit-summary'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -13,14 +25,18 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ChevronDownIcon,
   ClipboardListIcon,
+  ExternalLinkIcon,
+  EyeIcon,
   FilePlus2Icon,
+  FileTextIcon,
   HelpCircleIcon,
+  ImageIcon,
   MessageSquareQuoteIcon,
   PaperclipIcon,
   ShieldAlertIcon,
   Undo2Icon,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { getDoctorCasePrevisit } from '../../shell/api-client.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -59,6 +75,22 @@ function followUpReasonLabel(reason: PrevisitFollowUpItem['reason'], locale: Wor
   }
 }
 
+function attachmentKindLabel(kind: PrevisitAttachmentKind, locale: WorkspaceLocale): string {
+  switch (kind) {
+    case 'lab-report': return locale === 'zh-CN' ? '外院报告' : 'Lab report'
+    case 'medication-box': return locale === 'zh-CN' ? '药盒照片' : 'Medication'
+    case 'symptom-photo': return locale === 'zh-CN' ? '患处照片' : 'Symptom'
+    case 'other': return locale === 'zh-CN' ? '补充资料' : 'Record'
+  }
+}
+
+function formatAttachmentBytes(sizeBytes: number | undefined): string {
+  if (sizeBytes === undefined || sizeBytes <= 0) return ''
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  if (sizeBytes < 1024 * 1024) return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function renderContentFields(content: PrevisitSummarySession['content'], locale: WorkspaceLocale): ReactNode {
   const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
   if (typeof content === 'object' && content !== null && 'kind' in content && content.kind === 'placeholder-v1') {
@@ -82,6 +114,117 @@ function renderContentFields(content: PrevisitSummarySession['content'], locale:
             {supplementalNotes.length > 0 ? supplementalNotes : text('未填写', 'None provided')}
           </dd>
         </div>
+      </dl>
+    )
+  }
+
+  const visualParsed = previsitVisualContentSchema.safeParse(content)
+  if (visualParsed.success) {
+    const v = visualParsed.data
+    const complaints = resolvePrevisitComplaintLabels(v.selectedComplaints)
+    const parts = resolvePrevisitBodyPartLabels(v.selectedBodyParts)
+    const qualities = resolvePrevisitQualityLabels(v.selectedQualities)
+    const followUps = [
+      ...resolvePrevisitFollowUpLabels(v.selectedFollowUps),
+      ...v.dynamicFollowUpAnswers.map(item => item.label),
+    ]
+    const denied = [
+      ...v.deniedFollowUpGroups
+        .map(id => findPrevisitFollowUpGroup(id)?.deniedSummary)
+        .filter((entry): entry is string => entry !== undefined && entry.length > 0),
+      ...v.dynamicDeniedSummaries,
+    ]
+    const revisitRedFlags = resolvePrevisitFollowUpLabels(v.revisitRedFlags)
+    const safetyLines: string[] = []
+    if (v.allergyStatus === 'none-known') safetyLines.push(text('过敏：无已知药物过敏', 'Allergies: None known'))
+    else if (v.allergyStatus === 'reported' && v.selectedAllergies.length > 0) {
+      safetyLines.push(text(`过敏：${v.selectedAllergies.join('、')}`, `Allergies: ${v.selectedAllergies.join(', ')}`))
+    }
+    if (v.chronicStatus === 'none') safetyLines.push(text('慢病：否认常见慢病史', 'Chronic: None reported'))
+    else if (v.chronicStatus === 'reported' && v.selectedChronic.length > 0) {
+      safetyLines.push(text(`慢病：${v.selectedChronic.join('、')}`, `Chronic: ${v.selectedChronic.join(', ')}`))
+    }
+    if (v.preVisitMedication) safetyLines.push(text(`院前用药：${v.preVisitMedication}`, `Pre-visit meds: ${v.preVisitMedication}`))
+
+    const cells: Array<{ readonly key: string; readonly label: string; readonly value: string }> = []
+    if (v.revisitChange || v.revisitAdherence || v.revisitNeeds.length > 0 || revisitRedFlags.length > 0) {
+      if (v.revisitChange) cells.push({ key: 'revisitChange', label: text('复诊症状变化', 'Revisit status'), value: v.revisitChange })
+      if (v.revisitAdherence) cells.push({ key: 'revisitAdherence', label: text('服药依从性', 'Adherence'), value: v.revisitAdherence })
+      if (v.revisitNeeds.length > 0) cells.push({ key: 'revisitNeeds', label: text('本次诉求', 'Visit needs'), value: v.revisitNeeds.join('、') })
+      if (revisitRedFlags.length > 0) cells.push({ key: 'revisitRedFlags', label: text('新发警示', 'New warning signs'), value: revisitRedFlags.join('、') })
+    } else {
+      if (complaints.length > 0) cells.push({ key: 'complaints', label: text('自选主诉', 'Selected complaints'), value: complaints.join('、') })
+      if (parts.length > 0 || v.bodyPartUnsure) {
+        cells.push({
+          key: 'parts',
+          label: text('定位部位', 'Anatomical sites'),
+          value: v.bodyPartUnsure ? text('患者自报位置不固定', 'Uncertain site') : parts.join('、'),
+        })
+      }
+      const courseParts = [
+        v.severityScore !== undefined ? `${v.severityScore}/10 分` : '',
+        v.duration ?? '',
+        v.timing ?? '',
+        qualities.join('、'),
+      ].filter(item => item.length > 0)
+      if (courseParts.length > 0) {
+        cells.push({ key: 'course', label: text('程度、时程与性质', 'Severity, duration & quality'), value: courseParts.join(' · ') })
+      }
+      if (v.agentFindings.length > 0) {
+        cells.push({
+          key: 'agentFindings',
+          label: text('AI 专项核对记录', 'AI-guided intake findings'),
+          value: v.agentFindings.map(item => `${item.label}：${item.value}`).join('；'),
+        })
+      }
+      if (v.matchedDiseasePacks.length > 0) {
+        const sourceTag = (src: 'prior-history' | 'chief-complaint' | 'department') => (
+          src === 'prior-history'
+            ? text('既往史协同', 'Prior history')
+            : src === 'chief-complaint'
+              ? text('主诉触发', 'Chief complaint')
+              : text('科室默认', 'Department')
+        )
+        cells.push({
+          key: 'matchedDiseasePacks',
+          label: text('已协同专病包', 'Coordinated disease packs'),
+          value: v.matchedDiseasePacks.map(p => `${p.titleZh}（${sourceTag(p.matchSource)}）`).join('、'),
+        })
+      }
+      if (followUps.length > 0) {
+        cells.push({ key: 'followUps', label: text('鉴别追问肯定项', 'Affirmative follow-ups'), value: followUps.join('、') })
+      }
+      if (denied.length > 0) {
+        cells.push({ key: 'denied', label: text('患者明确否认', 'Explicitly denied'), value: denied.join('、') })
+      }
+      if (safetyLines.length > 0) {
+        cells.push({ key: 'safety', label: text('过敏、慢病与院前用药', 'Allergies, chronic & meds'), value: safetyLines.join('；') })
+      }
+      if (v.menstrualNote) {
+        cells.push({ key: 'menstrual', label: text('月经史', 'Menstrual history'), value: v.menstrualNote })
+      }
+      if (v.obstetricNote) {
+        cells.push({ key: 'obstetric', label: text('孕产史', 'Obstetric history'), value: v.obstetricNote })
+      }
+    }
+    if (v.freeNote) {
+      cells.push({ key: 'freeNote', label: text('补充说明原文', 'Supplemental notes'), value: v.freeNote })
+    }
+    if (cells.length === 0) {
+      cells.push({
+        key: 'empty',
+        label: text('填报说明', 'Intake note'),
+        value: text('患者选择进诊室当面说明', 'Patient chose to discuss in person'),
+      })
+    }
+    return (
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        {cells.map(cell => (
+          <div key={cell.key} className="rounded-md border bg-muted/30 p-2.5">
+            <dt className="text-xs text-muted-foreground">{cell.label}</dt>
+            <dd className="mt-1 whitespace-pre-wrap text-foreground">{cell.value}</dd>
+          </div>
+        ))}
       </dl>
     )
   }
@@ -114,6 +257,7 @@ export function PrevisitSummary({
 }): React.JSX.Element | null {
   const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
   const fieldLabels = locale === 'zh-CN' ? PREVISIT_FIELD_LABELS_ZH : PREVISIT_FIELD_LABELS_EN
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null)
   const previsitQuery = useQuery({
     queryFn: ({ signal }) => getDoctorCasePrevisit(caseId, signal),
     queryKey: ['doctor-previsit', ...scope, caseId],
@@ -280,13 +424,70 @@ export function PrevisitSummary({
                 <div className="rounded-md border bg-muted/20 p-2.5 text-sm">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <PaperclipIcon aria-hidden="true" className="size-3.5" />
-                    <span>{text('患者上传外院资料', 'Patient uploaded records')}</span>
+                    <span>
+                      {text(
+                        `患者上传外院资料（${latest.attachments.length} 份）`,
+                        `Patient uploaded records (${latest.attachments.length})`,
+                      )}
+                    </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {latest.attachments.map(item => (
-                      <Badge key={item.attachmentId} variant="outline">{item.label}</Badge>
-                    ))}
-                  </div>
+                  <ul className="mt-2 flex flex-col gap-2">
+                    {latest.attachments.map((item) => {
+                      const attachmentUrl = `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/previsit/attachments/${encodeURIComponent(item.attachmentId)}`
+                      const isImage = item.mimeType !== undefined && item.mimeType.startsWith('image/')
+                      const isExpanded = previewAttachmentId === item.attachmentId
+                      const sizeLabel = formatAttachmentBytes(item.sizeBytes)
+                      return (
+                        <li key={item.attachmentId} className="rounded-md border bg-background p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {isImage
+                                ? <ImageIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                                : <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+                              <Badge className="h-4.5 px-1.5 py-0 text-[10px]" variant="secondary">
+                                {attachmentKindLabel(item.kind, locale)}
+                              </Badge>
+                              <span className="truncate text-xs font-medium text-foreground">{item.label}</span>
+                              {sizeLabel !== '' ? (
+                                <span className="text-[11px] text-muted-foreground tabular-nums">{sizeLabel}</span>
+                              ) : null}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {isImage ? (
+                                <Button
+                                  onClick={() => setPreviewAttachmentId(prev => (prev === item.attachmentId ? null : item.attachmentId))}
+                                  size="sm"
+                                  type="button"
+                                  variant="outline"
+                                >
+                                  <EyeIcon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+                                  {isExpanded ? text('收起', 'Hide') : text('预览', 'Preview')}
+                                </Button>
+                              ) : null}
+                              <a
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                                href={attachmentUrl}
+                                rel="noopener noreferrer"
+                                target="_blank"
+                              >
+                                <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                                <span>{text('新窗口打开', 'Open')}</span>
+                              </a>
+                            </div>
+                          </div>
+                          {isImage && isExpanded ? (
+                            <div className="mt-2 overflow-hidden rounded-md border bg-muted/30 p-2">
+                              <img
+                                alt={item.label}
+                                className="max-h-72 max-w-full rounded object-contain"
+                                src={attachmentUrl}
+                              />
+                            </div>
+                          ) : null}
+                        </li>
+                      )
+                    })}
+                  </ul>
                 </div>
               ) : null}
 

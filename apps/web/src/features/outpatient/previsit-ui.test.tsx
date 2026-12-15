@@ -237,4 +237,93 @@ describe('预问诊院内端 UI 组件', () => {
     const triggerB = screen.getByRole('button', { name: /诊前预问诊小结（待核实）/ })
     expect(triggerB.getAttribute('aria-expanded')).toBe('true')
   })
+
+  it('医生端 PrevisitSummary 针对 visual-v1 渲染结构化临床分栏卡片而非原始 JSON', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      sessions: [{
+        sessionId: '01950000-0000-7000-8000-000000000022',
+        registrationId: 'reg-visual',
+        status: 'bound',
+        respondent: 'family',
+        summary: '家属代填 · 心血管内科；主诉线索：胸骨后 / 心前区 胸痛 / 胸口发紧（2 ~ 3 天）',
+        openingPrompt: '我看候诊时填了「胸骨后 / 心前区 胸痛 / 胸口发紧」，今天主要是这个情况吗？',
+        redFlags: ['伴大汗淋漓/恶心或濒死感'],
+        pendingFollowUps: [],
+        clinicalDraft: {
+          chiefComplaint: '患者诊前自述：胸骨后 / 心前区 胸痛 / 胸口发紧（2 ~ 3 天）',
+          allergyHistory: '患者诊前自述：无已知药物过敏',
+        },
+        attachments: [
+          {
+            attachmentId: '01950000-0000-7000-8000-0000000000a1',
+            kind: 'lab-report',
+            label: '报告 · 血脂化验单.png',
+            mimeType: 'image/png',
+            sizeBytes: 128_000,
+            uploadedAt: '2026-08-24T09:12:00.000Z',
+          },
+          {
+            attachmentId: '01950000-0000-7000-8000-0000000000a2',
+            kind: 'medication-box',
+            label: '药盒 · 处方单.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 256_000,
+            uploadedAt: '2026-08-24T09:13:00.000Z',
+          },
+        ],
+        content: {
+          kind: 'visual-v1',
+          selectedComplaints: ['chest_pain'],
+          selectedBodyParts: ['chest_center', 'right_arm'],
+          severityScore: 7,
+          duration: '2 ~ 3 天',
+          timing: '活动/走路后加重',
+          selectedQualities: ['squeezing'],
+          selectedFollowUps: ['sweat'],
+          deniedFollowUpGroups: ['cardio_trigger'],
+          dynamicFollowUpAnswers: [{ id: 'ai_orthopnea', label: '平躺胸闷加重' }],
+          dynamicDeniedSummaries: [],
+          allergyStatus: 'none-known',
+          selectedAllergies: [],
+          chronicStatus: 'reported',
+          selectedChronic: ['高血压'],
+          preVisitMedication: '已按时服降压/降脂药',
+          menstrualNote: '月经规律，末次 8 月 10 日',
+          revisitNeeds: [],
+          revisitRedFlags: [],
+          freeNote: '外院血脂升高',
+        },
+        submittedAt: '2026-08-24T09:15:00.000Z',
+        boundAt: '2026-08-24T09:16:00.000Z',
+        updatedAt: '2026-08-24T09:16:00.000Z',
+      }],
+    }))
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary caseId="case-visual" locale="zh-CN" scope={['ws-1', 'ep-1']} />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('定位部位')).toBeTruthy()
+    })
+    expect(screen.getByText('胸骨后 / 心前区、右肩 / 右臂 / 右手')).toBeTruthy()
+    expect(screen.getByText('患者明确否认')).toBeTruthy()
+    expect(screen.getByText('劳累诱发、向左肩臂放射及静息持续剧痛')).toBeTruthy()
+    expect(screen.getByText(/平躺胸闷加重/)).toBeTruthy()
+    expect(screen.getByText(/过敏：无已知药物过敏/)).toBeTruthy()
+    expect(screen.getByText('月经规律，末次 8 月 10 日')).toBeTruthy()
+    expect(screen.getByText('患者上传外院资料（2 份）')).toBeTruthy()
+    expect(screen.getByText('外院报告')).toBeTruthy()
+    expect(screen.getByText('药盒照片')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '预览' }))
+    expect(screen.getByRole('img', { name: '报告 · 血脂化验单.png' }).getAttribute('src')).toBe(
+      '/api/his/v1/doctor/cases/case-visual/previsit/attachments/01950000-0000-7000-8000-0000000000a1',
+    )
+    expect(screen.queryByText(/"kind":\s*"visual-v1"/)).toBeNull()
+  })
 })

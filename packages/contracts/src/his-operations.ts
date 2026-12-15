@@ -3300,6 +3300,11 @@ export const excludedHisRoutes = [
     path: '/api/his/v1/doctor/cases/:caseId/previsit',
     reason: '负责门诊医生会话接诊后读取诊前预问诊小结、推荐开场白、待补问清单与白名单草稿；不提供独立 CLI 或 Agent Grant 授权。',
   },
+  {
+    method: 'GET',
+    path: '/api/his/v1/doctor/cases/:caseId/previsit/attachments/:attachmentId',
+    reason: '仅负责门诊医生会话接诊后以安全沙箱头预览患者上传的外院报告或药盒附件原件；严禁向 Agent 暴露像素，不提供独立 CLI 或 Agent Grant 授权。',
+  },
 ] as const satisfies readonly ExcludedHisRoute[]
 
 const operationsById = new Map(hisOperationCatalog.map(operation => [operation.id, operation]))

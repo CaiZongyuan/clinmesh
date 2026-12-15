@@ -74,9 +74,15 @@ import {
   type RepositoryContext,
 } from '../../kernel/index.ts'
 import type {
+  PrevisitAssistInput,
+  PrevisitAssistResponse,
+  PrevisitAttachmentKind,
+  PrevisitAttachmentMimeType,
+  PrevisitAttachmentRef,
   PrevisitIntakeSubmitInput,
   PrevisitIntakeView,
 } from '@clinmesh/contracts/patient-channel'
+import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
 import type {
   PatientChannelResolvedSubject,
   PatientChannelSession,
@@ -664,6 +670,7 @@ export interface OutpatientPort {
   ): z.infer<typeof doctorCompletedHistoryDetailSchema> | z.infer<typeof doctorVisibleHistoryDetailSchema>
   doctorRecommendationHistory(context: ActorContext, currentCaseId: string): DoctorCaseHistoryDetail[]
   previsitSummary(context: ActorContext, caseId: string): PrevisitSummary
+  previsitAttachment?(context: ActorContext, caseId: string, attachmentId: string): PrevisitAttachmentBinary
   startFirstVisit(input: {
     context: ActorContext
     encounterId: string
@@ -889,9 +896,95 @@ export interface OutpatientPort {
   ): Omit<PatientChannelResolvedSubject, 'canIssue'> | undefined
 }
 
+export interface PrevisitPackQuestionSpec {
+  readonly code: string
+  readonly labelZh: string
+  readonly valueType: 'boolean' | 'number' | 'enum' | 'text'
+  readonly options?: readonly string[]
+  readonly unit?: string
+}
+
+export interface PrevisitDiseasePackContextItem {
+  readonly packId: string
+  readonly titleZh: string
+  readonly specialty: string
+  readonly packType: 'full' | 'recognition'
+  readonly matchSource: 'prior-history' | 'chief-complaint' | 'department'
+  readonly matchReasonZh: string
+  readonly preloadConceptCodes: readonly string[]
+  readonly questionnaireItems: readonly PrevisitPackQuestionSpec[]
+  readonly redFlagHints: readonly string[]
+}
+
+export interface PrevisitClinicalContextSnapshot {
+  readonly hasPriorVisits: boolean
+  readonly priorVisitCount: number
+  readonly priorSignalTags: readonly string[]
+  readonly triageChiefComplaint?: string
+  readonly activePacks: readonly PrevisitDiseasePackContextItem[]
+}
+
+export interface PrevisitClinicalContextPort {
+  resolveContext(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly patientId: string
+    readonly caseId: string
+    readonly departmentId: string
+    readonly complaintText: string
+  }): PrevisitClinicalContextSnapshot
+}
+
+export interface PrevisitAiPort {
+  completeJson(input: {
+    readonly jsonSchema: Record<string, unknown>
+    readonly schemaName: 'previsit_intake_assist'
+    readonly systemPrompt: string
+    readonly userPayload: unknown
+    readonly signal?: AbortSignal
+    readonly validate: (value: unknown) => boolean
+    readonly usageContext: ModelUsageContext
+  }): Promise<{ readonly content: string; readonly model: string }>
+}
+
+export interface PrevisitAttachmentBinary {
+  readonly ref: PrevisitAttachmentRef
+  readonly mimeType: PrevisitAttachmentMimeType
+  readonly bytes: Uint8Array
+}
+
+export interface PrevisitAttachmentUploadInput {
+  readonly kind: PrevisitAttachmentKind
+  readonly label?: string | undefined
+  readonly bytes: Uint8Array
+}
+
+export interface PrevisitAttachmentStorePort {
+  save(input: {
+    readonly sessionId: string
+    readonly attachmentId: string
+    readonly mimeType: PrevisitAttachmentMimeType
+    readonly bytes: Uint8Array
+  }): void
+  read(input: {
+    readonly sessionId: string
+    readonly attachmentId: string
+    readonly mimeType: PrevisitAttachmentMimeType
+  }): Uint8Array | undefined
+  remove(input: {
+    readonly sessionId: string
+    readonly attachmentId: string
+    readonly mimeType: PrevisitAttachmentMimeType
+  }): void
+}
+
 export interface OutpatientPrevisitChannelPort {
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
+  assist(session: PatientChannelSession, input: PrevisitAssistInput): Promise<PrevisitAssistResponse>
+  uploadAttachment(session: PatientChannelSession, input: PrevisitAttachmentUploadInput): PrevisitIntakeView
+  readAttachment(session: PatientChannelSession, attachmentId: string): PrevisitAttachmentBinary
+  deleteAttachment(session: PatientChannelSession, attachmentId: string): PrevisitIntakeView
 }
 
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {

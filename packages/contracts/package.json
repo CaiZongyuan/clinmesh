@@ -18,6 +18,7 @@
     "./patient-channel": "./src/patient-channel.ts",
     "./patient-channel-issue": "./src/patient-channel-issue.ts",
     "./previsit-summary": "./src/previsit-summary.ts",
+    "./previsit-visual-catalog": "./src/previsit-visual-catalog.ts",
     "./insurance": "./src/insurance.ts",
     "./investigation-billing": "./src/investigation-billing.ts",
     "./refunds": "./src/refunds.ts",

@@ -181,6 +181,7 @@ const features: Record<ModelUsageAttempt['feature'], readonly [string, string]> 
   inpatient_drg_verification: ['住院 DRG 建议核验', 'Inpatient DRG recommendation verification'],
   clinical_document_quality: ['病历质控', 'Document quality check'],
   clinical_document_quality_verification: ['病历质控核验', 'Document quality verification'],
+  previsit_intake_assist: ['诊前预问诊智能追问', 'Previsit AI intake assist'],
 }
 const statuses: Record<ModelUsageAttempt['status'], readonly [string, string]> = {
   'in-flight': ['在途', 'In flight'], succeeded: ['成功', 'Succeeded'], failed: ['失败', 'Failed'],

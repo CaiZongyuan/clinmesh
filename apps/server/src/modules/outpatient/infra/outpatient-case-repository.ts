@@ -908,4 +908,96 @@ export class OutpatientCaseRepository {
       `).get(context.workspaceId, context.epoch, caseId),
     )
   }
+
+  readPrevisitQueueContext(
+    context: RepositoryContext,
+    registrationId: string,
+  ): {
+    readonly caseId: string
+    readonly registrationId: string
+    readonly registrationNumber: string
+    readonly departmentId: string
+    readonly locationId: string | null
+    readonly stage: 'awaiting-triage' | 'awaiting-doctor'
+    readonly arrivedAt: string
+    readonly acuityCode: string | null
+    readonly triageChiefComplaint: string | null
+    readonly peers: readonly {
+      readonly caseId: string
+      readonly registrationId: string
+      readonly arrivedAt: string
+      readonly acuityCode: string | null
+    }[]
+    readonly inConsultationCount: number
+  } | undefined {
+    const current = z.object({
+      caseId: z.string(),
+      registrationId: z.string(),
+      registrationNumber: z.string(),
+      departmentId: z.string(),
+      locationId: z.string().nullable(),
+      stage: z.enum(['awaiting-triage', 'awaiting-doctor']),
+      arrivedAt: z.string(),
+      acuityCode: z.string().nullable(),
+      triageChiefComplaint: z.string().nullable(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT r.case_id AS caseId, r.registration_id AS registrationId,
+          r.registration_number AS registrationNumber,
+          c.department_id AS departmentId, c.location_id AS locationId,
+          c.status AS stage, c.arrived_at AS arrivedAt,
+          t.acuity_code AS acuityCode, t.chief_complaint AS triageChiefComplaint
+        FROM registration AS r
+        JOIN outpatient_case AS c
+          ON c.workspace_id = r.workspace_id
+         AND c.epoch = r.epoch
+         AND c.registration_id = r.registration_id
+         AND c.case_id = r.case_id
+        LEFT JOIN triage_record AS t
+          ON t.workspace_id = c.workspace_id
+         AND t.epoch = c.epoch
+         AND t.case_id = c.case_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.registration_id = ?
+          AND c.status IN ('awaiting-triage', 'awaiting-doctor')
+      `).get(context.workspaceId, context.epoch, registrationId),
+    )
+    if (current === undefined) return undefined
+
+    const peers = z.array(z.object({
+      caseId: z.string(),
+      registrationId: z.string(),
+      arrivedAt: z.string(),
+      acuityCode: z.string().nullable(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT c.case_id AS caseId, c.registration_id AS registrationId,
+          c.arrived_at AS arrivedAt, t.acuity_code AS acuityCode
+        FROM outpatient_case AS c
+        LEFT JOIN triage_record AS t
+          ON t.workspace_id = c.workspace_id
+         AND t.epoch = c.epoch
+         AND t.case_id = c.case_id
+        WHERE c.workspace_id = ? AND c.epoch = ?
+          AND c.department_id = ?
+          AND c.status = ?
+        ORDER BY c.arrived_at ASC, c.case_id ASC
+      `).all(context.workspaceId, context.epoch, current.departmentId, current.stage),
+    )
+
+    const activeRow = z.object({ cnt: z.number().int().nonnegative() }).parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ?
+          AND department_id = ?
+          AND status IN ('first-visit', 'revisit')
+      `).get(context.workspaceId, context.epoch, current.departmentId),
+    )
+
+    return {
+      ...current,
+      peers,
+      inConsultationCount: activeRow.cnt,
+    }
+  }
 }

@@ -38,7 +38,7 @@ export {
   type OutpatientWorkflowContextOptions,
 } from './application/outpatient-workflow-context.ts'
 export * from './domain/outpatient-rules.ts'
-export { PrevisitConflictError } from './domain/previsit.ts'
+export { PrevisitAttachmentError, PrevisitConflictError } from './domain/previsit.ts'
 export { WorkflowError, type WorkflowErrorCode } from './domain/workflow-error.ts'
 export { createPrevisitRouter } from './http/previsit-routes.ts'
 export {
@@ -47,6 +47,7 @@ export {
 } from './http/routes.ts'
 export { OutpatientCaseRepository } from './infra/outpatient-case-repository.ts'
 export { PrevisitRepository } from './infra/previsit-repository.ts'
+export { DiskPrevisitAttachmentStore } from './infra/previsit-attachment-store.ts'
 export {
   OutpatientConsultationRepository,
   type ConsultationReplyAttemptRow,
