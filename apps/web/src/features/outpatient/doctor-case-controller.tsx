@@ -1,5 +1,5 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
-import { GoldenCaseEntry } from '../simulation/golden-case-entry.tsx'
+import { GoldenCaseEntry } from '../simulation/index.ts'
 import { useSignItemName } from './use-sign-item-name.ts'
 import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
