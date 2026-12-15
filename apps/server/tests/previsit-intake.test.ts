@@ -78,7 +78,19 @@ async function setup(context: TestContext, options: { provider?: JsonChatComplet
 it('未核对家属仅见当前挂号的首张卡，错页拒绝，身份不计轮次', async context => {
   const { request } = await setup(context)
   expect((await request(undefined, 'other')).status).toBe(403)
-  expect(await (await request()).json()).toEqual({ status: 'identity', revision: 0 })
+  expect(await (await request()).json()).toMatchObject({
+    status: 'identity',
+    revision: 0,
+    registration: expect.objectContaining({
+      hospital: expect.any(String),
+      department: expect.any(String),
+      visitDate: expect.any(String),
+    }),
+    queue: expect.objectContaining({
+      aheadCount: expect.any(Number),
+      statusLabel: expect.any(String),
+    }),
+  })
   const start = { action: 'start', revision: 0, respondent: 'family' }
   const denied = await request(start, 'other')
   expect(denied.status).toBe(403)

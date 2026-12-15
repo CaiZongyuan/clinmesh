@@ -1,6 +1,8 @@
-import { Camera, Mic, Paperclip } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Camera, ClipboardList, Mic, Paperclip } from 'lucide-react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { intakeControls, intakeInputSchema, type IntakeInput, type IntakeView, type ReviewItem } from '@clinmesh/contracts/patient-channel'
+import { LazyPatientOpenUiRenderer, type PrevisitIntakeAction } from '@clinmesh/openui/patient'
+import { CompactRegistrationBar } from './registration-header.tsx'
 import { RoleCard } from './role-card.tsx'
 
 export interface ReplyDraft {
@@ -46,7 +48,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const draft = editing ? correction : text
   const target = selected?.item
   const control = editing ? target === 'duration' || target === 'severity' || target === 'onset' ? intakeControls[target] : undefined
-    : !review && card.control?.item === card.id && card.control.version === card.version ? card.control : undefined
+    : !review && !view.openuiProgram && card.control?.item === card.id && card.control.version === card.version ? card.control : undefined
   function update(value: string) {
     if (editing) {
       reply.correction = value
@@ -96,8 +98,55 @@ export function Conversation({ view, busy, reply, send, upload }: {
     const score = card.kind === 'number' && /^(?:10|[0-9])\s*分?$/.test(clean)
     deliver({ action: 'answer', revision, cardId: card.id, version: card.version, value: score ? Number.parseInt(clean, 10) : clean })
   }
+  function handleOpenUiAction(action: PrevisitIntakeAction) {
+    if (busy || listening) return
+    switch (action.kind) {
+      case 'body-regions': {
+        if (action.unclear) {
+          answer('说不清 / 其他位置')
+          return
+        }
+        const primaryText = action.labels.join('、')
+        const radiationText = action.radiationLabels && action.radiationLabels.length > 0
+          ? `，放射至${action.radiationLabels.join('、')}`
+          : ''
+        answer(`${primaryText}${radiationText}`)
+        return
+      }
+      case 'choice': {
+        if (action.labels.length > 0) answer(action.labels.join('、'))
+        return
+      }
+      case 'timeline': {
+        if (action.label.trim()) answer(action.label)
+        return
+      }
+      case 'scale': {
+        if (card.kind === 'number') {
+          deliver({ action: 'answer', revision, cardId: card.id, version: card.version, value: action.value })
+        } else {
+          answer(`${action.value}${action.unit}`)
+        }
+        return
+      }
+      case 'confirm': {
+        if (draft.trim()) {
+          setNotice('输入框还有未发送的内容，请先发送或清空后再提交。')
+          return
+        }
+        deliver({ action: 'submit', revision })
+        return
+      }
+      case 'edit': {
+        verify(true)
+        setEditing(true)
+        return
+      }
+    }
+  }
   const locked = busy || listening
   const atTurnCap = history.length >= MAX_CLIENT_CONVERSATION_TURNS
+  const summaryCount = Math.max(view.phrases?.length ?? 0, history.length)
   function submit() {
     if (!draft.trim()) return
     if (!review) return answer(draft)
@@ -125,21 +174,24 @@ export function Conversation({ view, busy, reply, send, upload }: {
     }
     return [...parts, content.slice(offset)]
   }
+  const hospitalLabel = view.registration?.hospital ?? 'ClinMesh 医院'
+  const departmentLabel = view.registration?.department ?? view.department ?? '门诊'
   return <div className="dialogue">
     <header>
       <span aria-hidden="true" className="spark">✦</span>
-      <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · {view.department}</small></div>
+      <div><h1>AI 预问诊助手</h1><small>{hospitalLabel} · {departmentLabel}</small></div>
       {!review && <button disabled={locked} onClick={() => verify(true)}>先结束</button>}
     </header>
+    <CompactRegistrationBar queue={view.queue} registration={view.registration} />
     <RoleCard card={view.roleCard} />
     <div className="thread" ref={thread} aria-live="polite">
       {review ? <article>
         <h2>我整理了一下，您看对吗？</h2>
-        {!!view.phrases?.length && <small>点下划线处可以单独修改，原话会留给医生核对。</small>}
+        {!!view.phrases?.length && <small>点下划线处可以单独修改，或在下方输入框直接用自然语言一次更正多处；原话会完整留给医生核对。</small>}
         <p className="digest">{digest()}</p>
         {!!history.length && <details onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary>查看原话（{history.length} 条）</summary>
-          {expanded && history.map(({ question, answer }, index) => <p key={index}><small>{question}</small>{answer}</p>)}
+          {expanded && history.map(({ question, answer: replyText }, index) => <p key={index}><small>{question}</small>{replyText}</p>)}
         </details>}
         {!!reply.attachments && <p>资料已上传 {reply.attachments} 份，交给医生核对原件。</p>}
         {text.trim() && <small>输入框还有未发送的内容，可返回补充。</small>}
@@ -154,18 +206,30 @@ export function Conversation({ view, busy, reply, send, upload }: {
           {!atTurnCap && <button disabled={locked} className="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
       </article> : <>
-        <div className="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · 候诊中</div>
+        <div className="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · {view.queue?.statusLabel ?? '候诊中'}</div>
         {history.map((entry, index) => <div key={index}>
           <p className="bubble">{entry.question}</p><p className="bubble mine">{entry.answer}</p>
         </div>)}
         <p className="bubble">{card.question}</p>
-        {card.id !== 'complaint' && <div className="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
+        {view.openuiProgram ? (
+          <div className="mb-3" data-slot="previsit-openui-widget">
+            <Suspense fallback={<p className="text-xs text-muted-foreground">正在加载交互卡片…</p>}>
+              <LazyPatientOpenUiRenderer
+                fallbackText={card.question}
+                libraryVersion={view.openuiLibraryVersion}
+                onIntakeAction={handleOpenUiAction}
+                program={view.openuiProgram}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+        {card.id !== 'complaint' && !view.openuiProgram && <div className="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
           <button key={option.id} disabled={locked || !!text.trim()} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
         {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}
-      {control?.kind === 'scale' && <div className="scale">不适程度　<strong>{draft || '请选择'}</strong>
-        <input aria-label="不适程度" type="range" min={control.min} max={control.max} disabled={locked} value={Number.parseInt(draft, 10) || 0}
+      {control?.kind === 'scale' && <div className="scale">不适程度　<strong>{draft || '未选择（请拖动滑块选择）'}</strong>
+        <input aria-label="不适程度" type="range" min={control.min} max={control.max} disabled={locked} value={draft ? (Number.parseInt(draft, 10) || 0) : 0}
           onChange={event => choose(event.currentTarget.value + control.unit)} />
         <div className="row"><small>0 没有不适</small><small>10 非常难受</small></div>
       </div>}
@@ -181,6 +245,22 @@ export function Conversation({ view, busy, reply, send, upload }: {
       </label>}
       {notice && <p role="alert">{notice}</p>}
     </div>
+    {!review && summaryCount > 0 ? (
+      <div className="summary-strip border-t border-border bg-card px-3 py-1.5">
+        <button
+          className="reg-toggle flex w-full items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-1.5 text-xs font-medium text-primary"
+          disabled={locked}
+          onClick={() => verify(true)}
+          type="button"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <ClipboardList aria-hidden="true" className="size-3.5" />
+            <span>已整理 {summaryCount} 项情况 · 查看</span>
+          </span>
+          <span className="text-muted-foreground">可随时核对修改</span>
+        </button>
+      </div>
+    ) : null}
     <form autoComplete="off" onSubmit={event => { event.preventDefault(); submit() }}>
       <div className="compose">
         <textarea required aria-label={editing ? '更正内容' : '回复'} placeholder="说说您的情况…" rows={2} value={draft} maxLength={500} disabled={busy}

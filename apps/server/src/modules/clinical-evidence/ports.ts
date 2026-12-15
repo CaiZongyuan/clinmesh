@@ -397,6 +397,49 @@ export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectR
   },
 )
 
+// ── Previsit Clinical Context Port (provided by clinical-evidence, consumed by outpatient) ─
+
+export interface PrevisitPackQuestionHint {
+  readonly itemId: string
+  readonly promptZh: string
+  readonly category: 'symptom' | 'risk' | 'medication' | 'red-flag' | 'history'
+  readonly priority: 'high' | 'normal'
+}
+
+export interface PrevisitMatchedPackContext {
+  readonly packId: string
+  readonly displayNameZh: string
+  readonly questionHints: readonly PrevisitPackQuestionHint[]
+  readonly ruleOutChecklist: readonly string[]
+}
+
+export interface PrevisitClinicalContextSnapshot {
+  /** Server-only silent guidance; NEVER echo matched pack names or prior diagnoses to unverified mobile clients. */
+  readonly matchedPacks: readonly PrevisitMatchedPackContext[]
+  readonly visiblePriorConditions: readonly string[]
+  readonly visiblePriorMedications: readonly string[]
+  readonly visibleAllergies: readonly string[]
+  readonly priorVisitCount: number
+}
+
+export interface PrevisitClinicalContextPort {
+  resolveContext(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly departmentId: string
+    readonly departmentCode?: string | undefined
+    readonly chiefComplaintText?: string | undefined
+  }): PrevisitClinicalContextSnapshot
+}
+
+export const PREVISIT_CLINICAL_CONTEXT_PORT = createPortToken<PrevisitClinicalContextPort>(
+  'outpatient.previsit-clinical-context',
+  {
+    owner: 'clinical-evidence',
+    description: 'Data-driven silent disease-pack and visible patient history context port for Previsit Assistant (zero hardcoded pack IDs; stripped before reaching unverified mobile clients)',
+  },
+)
+
 // ── Re-exported Kernel Narrow Port: external-evidence-source (synchronous query) ─
 
 export type ExternalVisibleHistoryRecord = ExternalVisibleHistoryRecordContract

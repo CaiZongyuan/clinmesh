@@ -625,15 +625,33 @@ export const openUiPatientChoiceOptionSchema = z.object({
 export type OpenUiPatientChoiceOption = z.infer<typeof openUiPatientChoiceOptionSchema>
 
 export const openUiPatientBodyRegionIdSchema = z.enum([
+  'head',
+  'neck-jaw',
   'chest-center',
   'chest-left',
   'chest-right',
-  'epigastric',
-  'neck-jaw',
   'left-arm-shoulder',
-  'back-interscapular',
+  'right-arm-shoulder',
+  'epigastric',
   'abdomen',
-  'head',
+  'pelvis-groin',
+  'lower-limbs',
+  'abd-ruq',
+  'abd-epigastric',
+  'abd-luq',
+  'abd-right-flank',
+  'abd-umbilical',
+  'abd-left-flank',
+  'abd-rlq',
+  'abd-suprapubic',
+  'abd-llq',
+  'back-neck',
+  'back-interscapular',
+  'back-left-scapula',
+  'back-right-scapula',
+  'back-lumbar',
+  'back-sacral',
+  'unclear-or-other',
 ])
 export type OpenUiPatientBodyRegionId = z.infer<typeof openUiPatientBodyRegionIdSchema>
 

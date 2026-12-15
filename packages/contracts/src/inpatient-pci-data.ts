@@ -142,7 +142,9 @@ export const authoredCasePackSummarySchema = z.object({
   readyCount: z.number().int().nonnegative(), totalCount: z.number().int().positive(),
   cases: z.array(authoredCasePackEntrySchema).min(1),
 }).strict()
-export const authoredCasePackPrepareResponseSchema = commandResponseSchema(authoredCasePackSummarySchema)
+export const authoredCasePackPrepareResponseSchema = commandResponseSchema(authoredCasePackSummarySchema).extend({
+  previsitEntryPath: z.string().regex(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/).optional(),
+})
 export const startSyntheticInpatientCaseRequestSchema = z.object({
   activeBriefRevision: z.number().int().positive(), expectedCaseRevision: z.number().int().positive(),
   expectedEpoch: id, wardId: id,

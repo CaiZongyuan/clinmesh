@@ -658,9 +658,8 @@ export function createCaseSimulationModule(
       })
 
       const outpatientSimulation: OutpatientSimulationPort = {
-        ownsHumanRegistration: (actor, registrationId) => scenarioData.unfinishedGoldenCases(actor)
-          .some(selection => ((selection.previsitMode ?? selection.participation) === 'human' || selection.participation === 'human')
-            && scenarioData.readGoldenCasePack(actor, selection).handoff?.registrationId === registrationId),
+        ownsHumanRegistration: (actor, registrationId) =>
+          scenarioData.handoff?.repository.ownsHumanRegistration(actor, registrationId) ?? false,
         listArchivedDoctorQueueCaseIds: actor => scenarioData.handoff?.repository.archivedOutpatientCaseIds(actor) ?? [],
         readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
         resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
@@ -731,7 +730,8 @@ export function createCaseSimulationModule(
             scenarioData.handoff = new CoronaryHandoff(database, identity, caseVisits, attachableOutpatient.port,
               linkContext.ports.tryResolve(BILLING_PORT), linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
               scope => workspaceRepo.getWorkspaceState(scope.workspaceId)?.worldMode === 'sandbox'
-                && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId)
+                && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId,
+              linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT))
           }
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')

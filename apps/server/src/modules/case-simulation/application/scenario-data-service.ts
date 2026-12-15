@@ -202,6 +202,7 @@ export class ScenarioDataService {
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
     const pack = input.journey ? coronaryPack(context, input.selection) : compiledDsapExtraGoldenCasePack
+    let previsitEntryPath: string | undefined
     const result = new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
@@ -215,29 +216,30 @@ export class ScenarioDataService {
             if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
               throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')
             }
-            this.handoff.select(context, current, input.selection)
+            previsitEntryPath = this.handoff.select(context, current, input.selection)?.previsitEntryPath
           }
         },
         prepareOperation: 'synthetic-case.golden-pack.prepare',
         prepareCatalog: input.journey ? this.#prepareCoronaryClinic : undefined,
       },
     ).prepare(context, input, idempotencyKey)
-
     const selectedCaseId = result.data.cases[0]?.case?.caseId
     if (!input.journey || !input.selection?.handoff || !selectedCaseId || !this.handoff) {
-      return result
+      return previsitEntryPath ? { ...result, previsitEntryPath } : result
     }
     const handoff = this.handoff.repository.read(context, selectedCaseId)
-    if (!handoff) return result
+    if (!handoff) {
+      return previsitEntryPath ? { ...result, previsitEntryPath } : result
+    }
 
     const effectivePrevisitMode = input.selection.previsitMode ?? input.selection.participation
-    let patientEntryPath: string | undefined
-    if (effectivePrevisitMode === 'human' && handoff.registrationId && this.#patientChannel?.issue !== undefined) {
+    let patientEntryPath = previsitEntryPath
+    if (!patientEntryPath && effectivePrevisitMode === 'human' && handoff.registrationId && this.#patientChannel?.issue !== undefined) {
       try {
         const issued = this.#patientChannel.issue(
           context,
           { scopeKind: 'previsit', scopeId: handoff.registrationId },
-          `golden-previsit-${idempotencyKey}`,
+          'coronary-previsit-entry-' + selectedCaseId,
         )
         if (issued.entryPath?.startsWith('/p/previsit#')) {
           patientEntryPath = issued.entryPath
@@ -248,6 +250,7 @@ export class ScenarioDataService {
     }
     return {
       ...result,
+      ...(patientEntryPath === undefined ? {} : { previsitEntryPath: patientEntryPath }),
       data: {
         ...result.data,
         handoff: {

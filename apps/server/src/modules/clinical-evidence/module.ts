@@ -82,6 +82,7 @@ import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
 import { DiseasePackVersionRepository } from './infra/disease-pack-version-repository.ts'
 import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
+import { createPrevisitClinicalContextAdapter } from './application/previsit-clinical-context.ts'
 import {
   CLINICAL_REPORTED_FACTS_PORT,
   LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT,
@@ -101,6 +102,7 @@ import {
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  PREVISIT_CLINICAL_CONTEXT_PORT,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   type ClinicalEvidenceCdsReadPort,
   type ClinicalEvidenceDiagnosticsReadPort,
@@ -281,7 +283,7 @@ export function createClinicalEvidenceModule(
     providesPorts: isInjectedClinicalEvidenceOptions(options) && options.clinicalEvidence.reportedFacts === undefined
       ? CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts
       : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT,
-          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT])],
+          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT, PREVISIT_CLINICAL_CONTEXT_PORT])],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -727,6 +729,23 @@ export function createClinicalEvidenceModule(
           externalDocumentChangeListeners.add(listener)
           return () => { externalDocumentChangeListeners.delete(listener) }
         }
+        context.ports.register(
+          PREVISIT_CLINICAL_CONTEXT_PORT,
+          createPrevisitClinicalContextAdapter({
+            packDeclarations: selfAssembledService.packDeclarations,
+            fhir,
+            externalEvidenceSource: () => selfAssembledService!.externalEvidenceSource,
+            outpatientResolver: () => outpatientResolverRef,
+            resolveDepartmentCode: (scope, departmentId) => {
+              const code = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
+              if (code !== undefined) return code
+              return hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization.departments.find(
+                department => department.id === departmentId,
+              )?.code
+            },
+          }),
+          { providerModuleId: 'clinical-evidence' },
+        )
         clinicalEvidence = selfAssembledService
       }
 

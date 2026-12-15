@@ -94,10 +94,24 @@ export class OutpatientCaseRepository {
   }
 
   previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
-    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
-      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+    const row = z.object({
+      patientId: z.string(),
+      departmentId: z.string(),
+      locationId: z.string().nullable(),
+      registrationNumber: z.string().nullable(),
+      arrivedAt: z.string().nullable(),
+      caseStatus: z.string(),
+      scenarioRunId: z.string(),
+      visitDate: z.iso.date(),
+      caseId: z.string(),
+      slot: z.string(),
+      prior: z.number(),
+    }).optional().parse(this.#database.driver.prepare(`
       SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
-        c.department_id AS departmentId, r.visit_date AS visitDate,
+        r.registration_number AS registrationNumber,
+        c.department_id AS departmentId, c.location_id AS locationId,
+        c.arrived_at AS arrivedAt, c.status AS caseStatus, c.scenario_run_id AS scenarioRunId,
+        r.visit_date AS visitDate,
         EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
       FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
@@ -122,6 +136,40 @@ export class OutpatientCaseRepository {
         AND c.status NOT IN ('completed','cancelled')
     `).get(target.workspaceId, target.epoch, target.scopeId))
     return row && { ...row, revisit: row.prior === 1 }
+  }
+
+  countPrevisitQueueAhead(
+    scope: RepositoryContext,
+    input: {
+      readonly scenarioRunId: string
+      readonly departmentId: string
+      readonly arrivedAt: string
+      readonly caseId: string
+      readonly excludedCaseIds?: readonly string[] | undefined
+    },
+  ): number {
+    const excluded = input.excludedCaseIds ?? []
+    const row = z.object({ count: z.number().int().nonnegative() }).parse(this.#database.driver.prepare(`
+      SELECT COUNT(*) AS count
+      FROM outpatient_case
+      WHERE workspace_id=? AND epoch=? AND scenario_run_id=? AND department_id=?
+        AND status IN ('awaiting-triage','awaiting-doctor')
+        AND case_id<>?
+        AND (arrived_at < ? OR (arrived_at = ? AND case_id < ?))
+        AND (? = '[]' OR case_id NOT IN (SELECT value FROM json_each(?)))
+    `).get(
+      scope.workspaceId,
+      scope.epoch,
+      input.scenarioRunId,
+      input.departmentId,
+      input.caseId,
+      input.arrivedAt,
+      input.arrivedAt,
+      input.caseId,
+      JSON.stringify(excluded),
+      JSON.stringify(excluded),
+    ))
+    return row.count
   }
 
   bindPrevisit(context: RepositoryContext, caseId: string, now: string) {
