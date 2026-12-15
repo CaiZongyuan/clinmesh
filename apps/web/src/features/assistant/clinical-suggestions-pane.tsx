@@ -1462,15 +1462,7 @@ export function ClinicalSuggestionsPane({
                   type="button"
                   variant="outline"
                 >
-                  {item.domain === 'record'
-                    ? (reconciled.revisionDraft
-                        ? (zh ? '去病历页签署修订' : 'Sign revision in EMR')
-                        : (zh ? '去病历页核对签署' : 'Sign in EMR'))
-                    : item.domain === 'diagnosis'
-                      ? (zh ? '去诊断页核对确认' : 'Confirm in Diagnosis')
-                      : item.domain === 'investigation'
-                        ? (zh ? '去检验检查页开具' : 'Order in Investigations')
-                        : (zh ? '去处方页签发' : 'Issue in Prescription')}
+                  {zh ? '去核对' : 'Inspect'}
                   <ArrowRightIcon aria-hidden="true" className="size-3" />
                 </Button>
               </>

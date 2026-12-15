@@ -50,6 +50,7 @@ import { DiagnosisPage, type DiagnosisPageActions } from './diagnosis-page.tsx'
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import {
+  scheduleConfirmTargetHighlight,
   scheduleTransientDomHighlight,
   useConsultationAmbientStore,
 } from '../../shell/consultation-ambient-store.ts'
@@ -269,6 +270,7 @@ export function CaseDetail({
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
   const flashFieldTimerRef = useRef<number | null>(null)
+  const confirmHighlightCleanupRef = useRef<(() => void) | null>(null)
   const locateTargetRequest = useConsultationAmbientStore(state => state.locateTargetRequest)
   useEffect(() => {
     if (locateTargetRequest === null || locateTargetRequest.caseId !== detail.caseId) return
@@ -280,7 +282,8 @@ export function CaseDetail({
       ? 'record'
       : locateTargetRequest.target
     setActiveSection(targetSection)
-    if (targetSection === 'record' && !clinicalReadOnly && (detail.clinicalDocument?.signed.length ?? 0) > 0) {
+    const hasSignedRecord = (detail.clinicalDocument?.signed.length ?? 0) > 0
+    if (targetSection === 'record' && !clinicalReadOnly && hasSignedRecord) {
       setOpenRecordRevisionNonce(current => current + 1)
     }
     const targetField = locateTargetRequest.field
@@ -293,6 +296,40 @@ export function CaseDetail({
           `[data-clinical-document-field="${targetField}"]`,
         ),
       })
+      return
+    }
+    if (locateTargetRequest.highlightConfirm) {
+      const findVisible = (selector: string): HTMLElement | null => {
+        const root = detailRoot.current ?? document
+        const candidates = root.querySelectorAll<HTMLElement>(selector)
+        for (const el of candidates) {
+          if (el.closest('[hidden]') === null) return el
+        }
+        return null
+      }
+      scheduleConfirmTargetHighlight({
+        cleanupRef: confirmHighlightCleanupRef,
+        resolveElement: () => {
+          if (targetSection === 'record') {
+            return hasSignedRecord
+              ? (document.querySelector<HTMLElement>('[data-clinical-confirm-target="sign-emr-revision"]')
+                ?? document.querySelector<HTMLElement>('[data-clinical-confirm-target="sign-emr"]'))
+              : document.querySelector<HTMLElement>('[data-clinical-confirm-target="sign-emr"]')
+          }
+          if (targetSection === 'diagnosis') {
+            return findVisible('[data-clinical-confirm-target="confirm-diagnosis"]')
+              ?? detailRoot.current?.querySelector<HTMLElement>(`#${encounterCompletionTargetElementIds.diagnosis}`)
+          }
+          if (targetSection === 'laboratory') {
+            return findVisible('[data-clinical-confirm-target="issue-investigations"]')
+          }
+          if (targetSection === 'prescription') {
+            return findVisible('[data-clinical-confirm-target="issue-prescription"]')
+              ?? detailRoot.current?.querySelector<HTMLElement>(`#${encounterCompletionTargetElementIds['medication-conclusion']}`)
+          }
+          return null
+        },
+      })
     }
   }, [clinicalReadOnly, detail.caseId, detail.clinicalDocument?.signed.length, locateTargetRequest, setActiveSection])
   useEffect(() => () => {
@@ -300,6 +337,8 @@ export function CaseDetail({
       window.clearTimeout(flashFieldTimerRef.current)
       flashFieldTimerRef.current = null
     }
+    confirmHighlightCleanupRef.current?.()
+    confirmHighlightCleanupRef.current = null
   }, [])
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   const navigateInvestigationTarget = useCallback((target: EncounterCompletionTarget): void => {

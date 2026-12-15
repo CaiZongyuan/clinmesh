@@ -680,7 +680,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       {footerLeading}
       {pureManualStreamlined ? null : <p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p>}
     </div>
-    <Button data-agent-confirm={kind === 'diagnosis' ? resolvedConfirmLabel : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant={confirmVariant}>{resolvedConfirmLabel}（{available.length}）</Button>
+    <Button data-agent-confirm={kind === 'diagnosis' ? resolvedConfirmLabel : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-clinical-confirm-target={kind === 'diagnosis' ? 'confirm-diagnosis' : kind === 'prescription' ? 'issue-prescription' : 'issue-investigations'} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant={confirmVariant}>{resolvedConfirmLabel}（{available.length}）</Button>
   </CardFooter>)
   if (!enabled) return null
   const isDegraded = failed

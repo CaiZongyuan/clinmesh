@@ -4,6 +4,7 @@ import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
+import { scheduleConfirmTargetHighlight } from '../../shell/consultation-ambient-store.ts'
 import type { AssistantSpecialtyContextData } from './assistant-specialty-dock.tsx'
 import {
   buildDiagnosisLifecycleSuggestions,
@@ -812,22 +813,28 @@ describe('ClinicalSuggestionsPane', () => {
     expect(screen.queryByTestId('suggestion-commit-dx-confirm-1')).toBeNull()
     expect(screen.queryByTestId('suggestion-commit-rx-aspirin')).toBeNull()
 
-    // Direct workspace jump buttons navigate cleanly to EMR revision, Diagnosis, Investigation, and Prescription
-    fireEvent.click(screen.getByTestId('suggestion-locate-post-report:auxiliaryExamination'))
+    // Accepted cards keep the clean unified "去核对" button and navigate cleanly to EMR, Diagnosis, Investigation, and Prescription
+    const locateEmrBtn = screen.getByTestId('suggestion-locate-post-report:auxiliaryExamination')
+    expect(locateEmrBtn.textContent).toContain('去核对')
+    fireEvent.click(locateEmrBtn)
     expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
       caseId: 'case-1',
       domain: 'record',
       field: 'auxiliaryExamination',
     })
 
-    fireEvent.click(screen.getByTestId('suggestion-locate-dx-confirm-1'))
+    const locateDxBtn = screen.getByTestId('suggestion-locate-dx-confirm-1')
+    expect(locateDxBtn.textContent).toContain('去核对')
+    fireEvent.click(locateDxBtn)
     expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
       caseId: 'case-1',
       domain: 'diagnosis',
       targetId: 'dx-nstemi',
     })
 
-    fireEvent.click(screen.getByTestId('suggestion-locate-lab-trop'))
+    const locateLabBtn = screen.getByTestId('suggestion-locate-lab-trop')
+    expect(locateLabBtn.textContent).toContain('去核对')
+    fireEvent.click(locateLabBtn)
     expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
       caseId: 'case-1',
       domain: 'investigation',
@@ -835,13 +842,63 @@ describe('ClinicalSuggestionsPane', () => {
       targetId: 'lab-trop-1',
     })
 
-    fireEvent.click(screen.getByTestId('suggestion-locate-rx-aspirin'))
+    const locateRxBtn = screen.getByTestId('suggestion-locate-rx-aspirin')
+    expect(locateRxBtn.textContent).toContain('去核对')
+    fireEvent.click(locateRxBtn)
     expect(useClinicalSuggestionsBridgeStore.getState().pendingLocateRequest).toMatchObject({
       caseId: 'case-1',
       domain: 'prescription',
       targetId: 'med-aspirin',
     })
     expect(onAmbientAction).not.toHaveBeenCalled()
+  })
+
+  it('highlights and cleans up target confirm buttons via scheduleConfirmTargetHighlight', () => {
+    vi.useFakeTimers()
+    try {
+      const btn = document.createElement('button')
+      btn.setAttribute('data-clinical-confirm-target', 'confirm-diagnosis')
+      const scrollSpy = vi.fn()
+      btn.scrollIntoView = scrollSpy
+      document.body.appendChild(btn)
+
+      const cleanupRef: { current: (() => void) | null } = { current: null }
+      scheduleConfirmTargetHighlight({
+        cleanupRef,
+        resolveElement: () => btn,
+        durationMs: 1_000,
+      })
+
+      vi.runAllTimers()
+      // After rAF + 1000ms clear timer, highlight was applied (scroll called) and cleanly cleared
+      expect(scrollSpy).toHaveBeenCalledTimes(1)
+      expect(btn.dataset.clinicalConfirmHighlight).toBeUndefined()
+
+      // Verify highlight is active right after rAF before duration elapses
+      const rafCallbacks: FrameRequestCallback[] = []
+      const origRaf = window.requestAnimationFrame
+      window.requestAnimationFrame = (cb) => {
+        rafCallbacks.push(cb)
+        return rafCallbacks.length
+      }
+      try {
+        scheduleConfirmTargetHighlight({
+          cleanupRef,
+          resolveElement: () => btn,
+          durationMs: 2_800,
+        })
+        rafCallbacks.shift()?.(0)
+        rafCallbacks.shift()?.(16)
+        expect(btn.dataset.clinicalConfirmHighlight).toBe('true')
+        cleanupRef.current?.()
+        expect(btn.dataset.clinicalConfirmHighlight).toBeUndefined()
+      } finally {
+        window.requestAnimationFrame = origRaf
+      }
+      btn.remove()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('selectAutoAcceptableSuggestions selects safe new suggestions across domains while gating blocked, conflicted, undone, already-auto-accepted, CDS/ambient, and mixed-track Rx items', () => {

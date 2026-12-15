@@ -85,6 +85,72 @@ export function scheduleTransientDomHighlight(options: {
   }
 }
 
+/**
+ * Scrolls to and briefly highlights a target confirmation button in the center workspace
+ * after tab switches / action bar mounts settle.
+ */
+export function scheduleConfirmTargetHighlight(options: {
+  readonly cleanupRef: MutableRefObject<(() => void) | null>
+  readonly resolveElement: () => HTMLElement | null | undefined
+  readonly durationMs?: number | undefined
+}): void {
+  options.cleanupRef.current?.()
+  options.cleanupRef.current = null
+  if (typeof window === 'undefined') return
+
+  let cancelled = false
+  let clearTimer: number | null = null
+  let retryTimer: number | null = null
+  let highlightedEl: HTMLElement | null = null
+
+  const clearHighlight = () => {
+    cancelled = true
+    if (clearTimer !== null) {
+      window.clearTimeout(clearTimer)
+      clearTimer = null
+    }
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    if (highlightedEl !== null) {
+      delete highlightedEl.dataset.clinicalConfirmHighlight
+      highlightedEl = null
+    }
+  }
+  options.cleanupRef.current = clearHighlight
+
+  const applyHighlight = (allowRetry: boolean) => {
+    if (cancelled) return
+    const target = options.resolveElement()
+    if (target === null || target === undefined) {
+      if (allowRetry) {
+        retryTimer = window.setTimeout(() => applyHighlight(false), 120)
+      }
+      return
+    }
+    highlightedEl = target
+    target.dataset.clinicalConfirmHighlight = 'true'
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    if (!(target instanceof HTMLButtonElement && target.disabled)) {
+      target.focus?.({ preventScroll: true })
+    }
+    clearTimer = window.setTimeout(() => {
+      if (highlightedEl !== null) {
+        delete highlightedEl.dataset.clinicalConfirmHighlight
+        highlightedEl = null
+      }
+      clearTimer = null
+    }, options.durationMs ?? 2_800)
+  }
+
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => applyHighlight(true)))
+  } else {
+    applyHighlight(true)
+  }
+}
+
 export interface PendingAmbientAskRequest {
   readonly caseId: string
   readonly question: string
@@ -108,6 +174,7 @@ export interface LocateTargetRequest {
     | 'complete-encounter'
     | 'guidelines'
   readonly field?: AmbientClinicalDocumentFieldKey | undefined
+  readonly highlightConfirm?: boolean | undefined
   readonly nonce: number
 }
 
@@ -170,6 +237,7 @@ interface ConsultationAmbientStore {
     caseId: string,
     target: LocateTargetRequest['target'],
     field?: AmbientClinicalDocumentFieldKey,
+    options?: { readonly highlightConfirm?: boolean | undefined },
   ) => void
   clearLocateTargetRequest: (nonce: number) => void
   setFlashingField: (caseId: string, field: AmbientClinicalDocumentFieldKey | null) => void
@@ -330,8 +398,14 @@ export const useConsultationAmbientStore = create<ConsultationAmbientStore>((set
     state.locateTurnRequest?.nonce === nonce ? { locateTurnRequest: null } : state
   )),
 
-  requestLocateTarget: (caseId, target, field) => set({
-    locateTargetRequest: { caseId, target, field, nonce: nextNonce() },
+  requestLocateTarget: (caseId, target, field, options) => set({
+    locateTargetRequest: {
+      caseId,
+      target,
+      field,
+      ...(options?.highlightConfirm !== undefined ? { highlightConfirm: options.highlightConfirm } : {}),
+      nonce: nextNonce(),
+    },
   }),
 
   clearLocateTargetRequest: (nonce) => set((state) => (

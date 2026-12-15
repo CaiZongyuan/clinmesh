@@ -1123,6 +1123,7 @@ export function ExaminationPage({
           </div>
           <Button
             data-agent-confirm={zh ? '开具选中项目' : 'Issue selected orders'}
+            data-clinical-confirm-target="issue-investigations"
             data-unavailable={confirmDisabled ? '' : undefined}
             disabled={confirmDisabled}
             onClick={() => issueSelectedMutation.mutate({ rowsToIssue: selectedRows })}

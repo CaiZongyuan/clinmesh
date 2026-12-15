@@ -912,7 +912,12 @@ export function ClinicianAssistantSidebar({
         return
       }
       if (targetCaseId !== null) {
-        useConsultationAmbientStore.getState().requestLocateTarget(targetCaseId, action.target, action.field)
+        useConsultationAmbientStore.getState().requestLocateTarget(
+          targetCaseId,
+          action.target,
+          action.field,
+          { highlightConfirm: true },
+        )
       }
     }
   }, [activeEncounter.caseId, flashNotice, queryClient, sendDirect, session.actor, zh])

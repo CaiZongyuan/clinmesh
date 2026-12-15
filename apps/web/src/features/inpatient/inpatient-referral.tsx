@@ -1,10 +1,12 @@
 import { inpatientCatalogSchema, inpatientReferralResponseSchema } from '@clinmesh/contracts/inpatient'
 import { Button } from '@clinmesh/ui/components/button'
 import { Spinner } from '@clinmesh/ui/components/spinner'
+import { toast } from '@clinmesh/ui/components/toast'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { Field, FieldGroup, FieldLabel, FieldSet } from '@clinmesh/ui/components/field'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { apiGet, sessionQueryKey } from '../../shell/api-client.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
@@ -38,9 +40,27 @@ export function InpatientReferral({ diagnosisConfirmation, encounterId, encounte
   const wards = (catalog.data?.wards ?? []).filter(ward => ward.acceptingAdmissions !== false)
   const receivingWardId = wardId ?? (wards.length === 1 ? wards[0]!.id : null)
   const receivingWardName = wards.find(ward => ward.id === receivingWardId)?.name ?? (zh ? '目标病区' : 'the receiving ward')
-  const write = useInpatientWriteIntent(session, () => {
+  const formatHandoff = (autoAdmitted: boolean, wardLabel: string) => autoAdmitted
+    ? (zh
+        ? `住院证已开具，绿色通道已自动完成入院登记并分配病区床位。请点击顶栏科室切换进入「${wardLabel}」直接接诊查房。`
+        : `Referral issued. Fast-track admission has automatically registered the patient and assigned a bed in ${wardLabel}. Switch to that ward from the top bar to continue inpatient care.`)
+    : (zh
+        ? '住院证已开具。下一步：登记员 → 住院登记 → 门诊住院证转收，选择本患者住院证并办理住院；完成后由病区护士接诊分床。'
+        : 'Referral issued. Next: registrar → Admission registration → Outpatient referral. Select this patient’s referral and register the admission, then the ward nurse receives and assigns a bed.')
+  const write = useInpatientWriteIntent(session, (command, response) => {
     void queryClient.invalidateQueries({ queryKey: ['inpatient'] })
     void queryClient.invalidateQueries({ queryKey: sessionQueryKey })
+    if (command.operation === 'inpatient.referral.issue' && command.input.encounterId === encounterId) {
+      const parsed = inpatientReferralResponseSchema.safeParse(response)
+      const autoAdmitted = session.previewMode === true && parsed.success && parsed.data.data.referral.status === 'received'
+      const targetWardName = wards.find(ward => ward.id === command.input.wardId)?.name ?? receivingWardName
+      setOpen(false)
+      toast.add({
+        type: 'success',
+        title: zh ? '住院证已开具' : 'Admission referral issued',
+        description: formatHandoff(autoAdmitted, targetWardName),
+      })
+    }
   })
   const messages = getWorkspaceMessages(locale)
   const error = catalog.error ?? write.storageFailure ?? write.mutation.error
@@ -51,13 +71,7 @@ export function InpatientReferral({ diagnosisConfirmation, encounterId, encounte
   const hint = issued ? (zh ? '住院证已开具' : 'Referral issued') : write.mutation.isPending ? (zh ? '正在办理，请稍候' : 'Processing, please wait') : write.blocked ? (zh ? '请先恢复原住院操作' : 'Recover the original operation first')
     : receivingWardId === null ? (zh ? '请选择收治病区' : 'Choose a receiving ward') : !reason.trim() ? (zh ? '还差：住院原因' : 'Enter the admission reason')
       : (zh ? '核对后确认开具' : 'Review before issuing')
-  const handoff = previewAutoAdmitted
-    ? (zh
-        ? `住院证已开具，绿色通道已自动完成入院登记并分配病区床位。请点击顶栏科室切换进入「${receivingWardName}」直接接诊查房。`
-        : `Referral issued. Fast-track admission has automatically registered the patient and assigned a bed in ${receivingWardName}. Switch to that ward from the top bar to continue inpatient care.`)
-    : (zh
-        ? '住院证已开具。下一步：登记员 → 住院登记 → 门诊住院证转收，选择本患者住院证并办理住院；完成后由病区护士接诊分床。'
-        : 'Referral issued. Next: registrar → Admission registration → Outpatient referral. Select this patient’s referral and register the admission, then the ward nurse receives and assigns a bed.')
+  const handoff = formatHandoff(previewAutoAdmitted, receivingWardName)
   const description = session.previewMode === true
     ? (zh
         ? '选择收治病区并说明住院原因；开具后将通过演示绿色通道自动完成入院登记与病区分配。'
@@ -66,7 +80,10 @@ export function InpatientReferral({ diagnosisConfirmation, encounterId, encounte
         ? '选择收治病区，说明住院原因；开具后交登记处办理住院。'
         : 'Select the receiving ward and admission reason, then hand the referral to registration.')
   return <>{issued && !open ? <p role="status" aria-label={zh ? '住院证交接' : 'Admission referral handoff'} className="text-sm">{handoff}</p> : null}<Dialog open={open} pending={write.mutation.isPending} onOpenChange={setOpen}>
-    <DialogTrigger render={<Button className="self-end" size="sm" variant="outline" />}>{zh ? '开具住院证' : 'Issue admission referral'}</DialogTrigger>
+    <DialogTrigger render={<Button className="self-end" size="sm" variant={issued ? 'secondary' : 'outline'} />}>
+      {issued ? <CheckIcon aria-hidden="true" data-icon="inline-start" /> : null}
+      {issued ? (zh ? '已开具住院证' : 'Admission referral issued') : (zh ? '开具住院证' : 'Issue admission referral')}
+    </DialogTrigger>
     <DialogContent className="sm:max-w-[600px]"><DialogHeader><DialogTitle>{zh ? '开具住院证' : 'Admission referral'}</DialogTitle>
       <DialogDescription>{description}</DialogDescription></DialogHeader>
       <form className="flex min-h-0 flex-col p-0" onSubmit={event => { event.preventDefault(); if (receivingWardId !== null && reason.trim() && !write.blocked && !issued) write.mutation.mutate({ operation: 'inpatient.referral.issue', input: { encounterId, encounterVersion, wardId: receivingWardId, reason } }) }}>

@@ -46,6 +46,7 @@ import { useClinicalSuggestionsLinkage } from './use-clinical-suggestions-linkag
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import {
   agentSessionDetailQueryKey,
+  scheduleConfirmTargetHighlight,
   useConsultationAmbientStore,
 } from '../../shell/consultation-ambient-store.ts'
 
@@ -266,6 +267,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   }
   const completionSignature = stableViewKey(completion.data ?? {})
   const [openReferralNonce, setOpenReferralNonce] = useState(0)
+  const confirmHighlightCleanupRef = useRef<(() => void) | null>(null)
   const locateTargetRequest = useConsultationAmbientStore(state => state.locateTargetRequest)
   useEffect(() => {
     if (locateTargetRequest === null || activeCaseId === undefined || locateTargetRequest.caseId !== activeCaseId) return
@@ -278,6 +280,15 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       useConsultationAmbientStore.getState().clearLocateTargetRequest(locateTargetRequest.nonce)
       if (completion.data !== undefined) {
         setCompletionReview({ caseId: activeCaseId, signature: completionSignature })
+        if (locateTargetRequest.highlightConfirm) {
+          scheduleConfirmTargetHighlight({
+            cleanupRef: confirmHighlightCleanupRef,
+            resolveElement: () => (
+              document.querySelector<HTMLElement>('[data-clinical-confirm-target="complete-encounter"]')
+              ?? document.querySelector<HTMLElement>('section[aria-label="完诊操作"] button:last-of-type, section[aria-label="Encounter completion action"] button:last-of-type')
+            ),
+          })
+        }
       } else {
         const trigger = document.querySelector<HTMLButtonElement>('[data-completion-trigger]')
         trigger?.focus()
@@ -285,6 +296,10 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       }
     }
   }, [activeCaseId, completion.data, completionSignature, locateTargetRequest, setCompletionReview])
+  useEffect(() => () => {
+    confirmHighlightCleanupRef.current?.()
+    confirmHighlightCleanupRef.current = null
+  }, [])
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
@@ -372,6 +387,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                   {messages.saveClinicalDocumentDraft}
                 </Button>
                 <Button
+                  data-clinical-confirm-target="sign-emr"
                   disabled={signPreparing || cancelSignPending}
                   onClick={() => {
                     const form = caseDetailRoot.current?.querySelector<HTMLFormElement>(`form[aria-label="${messages.structuredClinicalDocument}"]`)
@@ -401,6 +417,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                   {locale === 'zh-CN' ? '保存修订草稿' : 'Save revision draft'}
                 </Button>
                 <Button
+                  data-clinical-confirm-target="sign-emr-revision"
                   disabled={revisePendingForCase}
                   onClick={() => {
                     const form = caseDetailRoot.current?.querySelector<HTMLFormElement>(`form[aria-label="${messages.clinicalDocumentRevisionForm}"]`)

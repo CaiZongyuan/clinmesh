@@ -109,12 +109,12 @@ it('keeps the dialog open while issuing, then allows leaving an unknown outcome 
   await user.click(screen.getByRole('button', { name: '开具住院证' }))
   await user.click(screen.getByRole('button', { name: '恢复原住院操作' }))
   await screen.findByRole('status', { name: '住院证交接' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: '已开具住院证' })).toBeTruthy()
   expect(posts).toEqual([{ key: receiptKey, body: { input: {
     encounterId: 'synthetic-encounter', encounterVersion: '3', wardId: 'ward-general', reason: '持续发热需住院观察',
   } } }])
   expect(receiptKey).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: '取消' }))
-  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('shows the Preview green-channel admission handoff and refreshes session & inpatient queries when previewMode is enabled', async () => {
@@ -159,7 +159,9 @@ it('shows the Preview green-channel admission handoff and refreshes session & in
   await user.type(dialog.getByLabelText('住院原因'), '急性胸痛需收入心内一病区监护')
   await user.click(dialog.getByRole('button', { name: '确认开具住院证' }))
 
-  const handoff = await dialog.findByRole('status', { name: '住院证交接' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: '已开具住院证' })).toBeTruthy()
+  const handoff = await screen.findByRole('status', { name: '住院证交接' })
   expect(handoff.textContent).toContain('绿色通道已自动完成入院登记并分配病区床位')
   expect(handoff.textContent).toContain('心内一病区')
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inpatient'] })

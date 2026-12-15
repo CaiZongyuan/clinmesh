@@ -46,3 +46,28 @@
     outline-offset: -1px;
   }
 }
+
+@keyframes clinmesh-confirm-highlight-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 65%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--info) 28%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 0%, transparent);
+  }
+}
+
+[data-clinical-confirm-highlight="true"] {
+  position: relative;
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+  border-color: var(--info);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-clinical-confirm-highlight="true"] {
+    animation: clinmesh-confirm-highlight-ring 0.9s ease-out 3;
+  }
+}
