@@ -122,6 +122,7 @@ export class ConsultationDialogueService {
   readonly #agentSessions: AgentSessionService | undefined
   readonly #workflow: ConsultationDialogueOutpatientPort
   readonly #patientSessions = new Map<string, Promise<void>>()
+  readonly #cancellations = new Map<string, AbortController>()
   readonly #inflight = new Map<string, Promise<ReturnType<ConsultationDialogueOutpatientPort['appendPatientConsultationTurn']>['data']>>()
   readonly #waits: ModelReplyWaitRepository
   readonly #shutdown = new AbortController()
@@ -258,6 +259,10 @@ export class ConsultationDialogueService {
       if (error instanceof CommandReceiptNotFoundError) return false
       throw error
     }
+  }
+
+  cancelAttempt(attemptId: string) {
+    this.#cancellations.get(attemptId)?.abort()
   }
 
   async ask(input: {
@@ -436,8 +441,10 @@ export class ConsultationDialogueService {
     attempt: ConsultationReplyAttempt,
     llmHeaders: Headers | undefined,
   ) {
+    const cancellation = new AbortController()
+    this.#cancellations.set(attempt.attempt_id, cancellation)
     const signal = AbortSignal.any([
-      this.#shutdown.signal, AbortSignal.timeout(Math.max(0, Date.parse(attempt.deadline_at) - Date.now())),
+      cancellation.signal, this.#shutdown.signal, AbortSignal.timeout(Math.max(0, Date.parse(attempt.deadline_at) - Date.now())),
     ])
     // pi-durable rejects overlapping submissions for the same encounter. A switch
     // retires the old attempt immediately but its provider can still be unwinding.
@@ -494,7 +501,10 @@ export class ConsultationDialogueService {
         const unknown = signal.aborted || !(error instanceof ConsultationDialogueError) || error.replyOutcome === 'unknown'
         this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, unknown ? 'unknown' : 'failed', safeCode)
         throw error instanceof ConsultationDialogueError ? error : this.#attemptError(safeCode)
-      }).finally(() => this.#inflight.delete(attempt.attempt_id))
+      }).finally(() => {
+        this.#cancellations.delete(attempt.attempt_id)
+        this.#inflight.delete(attempt.attempt_id)
+      })
     const settled = execution.then(() => undefined, () => undefined)
     this.#patientSessions.set(key, settled)
     void settled.then(() => {

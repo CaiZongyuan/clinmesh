@@ -25,6 +25,7 @@ export function useAssistantDictation({
   const capture = useVoiceCapture({
     sttProvider: config.sttProvider,
     resetKey,
+    privateInput: true,
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
     disabled: disabled || moduleDisabled,

@@ -8,9 +8,13 @@ import { buildVoiceSttWebSocketUrl } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
 import { getPagePractitionerRole } from '../../shell/page-practitioner-role.ts'
 
-type MicrophoneLease = { owner: symbol; yieldInput?: () => void }
+type MicrophoneLease = { owner: symbol; interrupt?: () => void; yieldInput?: () => void }
 let microphone: MicrophoneLease | null = null
 let openingMicrophone = false
+
+export function interruptClinicalCapture() {
+  microphone?.interrupt?.()
+}
 
 export const HOLD_MIN_DURATION_MS = 600
 export type VoiceCaptureStatus = 'idle' | 'connecting' | 'listening' | 'holding' | 'committing' | 'paused'
@@ -62,6 +66,8 @@ export interface UseVoiceCaptureOptions {
   policyDisabled?: boolean | undefined
   browserFallbackAllowed?: boolean | undefined
   onFinal: (text: string, segments: VoiceSegment[]) => void
+  privateInput?: boolean
+  onPrivacyPause?: () => void
   onSpeechStart?: (() => void) | undefined
 }
 export interface UseVoiceCaptureResult {
@@ -361,7 +367,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       if (message.type === 'error') {
         if (!ambient && microphone?.owner === owner.current && !stopping.current && message.code === 'VOICE_PROVIDER_UNCONFIGURED' && browserAllowed() && !pending.current.length) {
           teardown()
-          microphone = { owner: owner.current }
+          microphone = { owner: owner.current, interrupt: () => teardown() }
           startBrowser(mode)
           return
         }
@@ -390,11 +396,21 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     }
     if (latest.current.sttProvider === 'unavailable') return
     if (microphone && microphone.owner !== owner.current) {
-      if (mode !== 'continuous' || binding || !microphone.yieldInput) return
-      microphone.yieldInput()
+      if (latest.current.privateInput && microphone.interrupt) microphone.interrupt()
+      else {
+        if (mode !== 'continuous' || binding || !microphone.yieldInput) return
+        microphone.yieldInput()
+      }
     }
     teardown()
     microphone = { owner: owner.current }
+    if (!latest.current.privateInput && (!binding || latest.current.onPrivacyPause)) {
+      microphone.interrupt = () => {
+        teardown()
+        if (binding) latest.current.onPrivacyPause?.()
+        setNotice('诊间采集已暂停，请在私语结束后手动恢复。')
+      }
+    }
     startedAt.current = Date.now()
     setError(null); setNeedsVoiceConfig(false); setNotice(null); setSegments([])
     if (binding) startServer(mode, { ...binding, browser: latest.current.sttProvider === 'web-speech' })

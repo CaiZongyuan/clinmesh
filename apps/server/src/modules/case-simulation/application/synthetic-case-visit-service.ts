@@ -22,7 +22,7 @@ import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 
-import { coronaryMaterial, simulatedPatientPackage } from './coronary-journey.ts'
+import { coronaryMaterial, humanPatientPackage, simulatedPatientPackage } from './coronary-journey.ts'
 
 export { SyntheticCaseVisitError }
 
@@ -118,6 +118,7 @@ export class SyntheticCaseVisitService {
         profile,
         syntheticCase,
       }, () => this.#outpatient.applyMaterializeSyntheticOutpatientVisit(transaction, {
+        faceToFace: profile.source.authoring?.packageId === humanPatientPackage,
         brief,
         context: input.context,
         departmentId: input.request.departmentId,

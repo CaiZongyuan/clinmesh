@@ -10,6 +10,7 @@ const clinic = 'CLINIC-CARD-CAD'
 const visitTypeId = 'visit-specialist-cad'
 
 const packages = { ai: 'chest-outpatient-ai', human: 'chest-outpatient-human' }
+export const humanPatientPackage = packages.human
 export const simulatedPatientPackage = packages.ai
 const findings: Record<CoronarySelection['draftId'], string | null> = {
   'chest-a': '左前降支近段混合斑块，局部管腔中度狭窄。左主干、回旋支及右冠状动脉未见明显狭窄。建议结合症状及功能评估。',

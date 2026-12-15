@@ -1339,7 +1339,7 @@ it('真人对讲只绑定一次性事项，医生等待期间不调用模型，�
   expect.soft(runtime.database.driver.prepare('SELECT writes FROM patient_channel_session WHERE session_id=?').get(page)).toEqual({ writes: 1 })
   runtime.database.driver.prepare('UPDATE patient_channel_session SET writes=300 WHERE session_id=?').run(page)
   expect.soft((await post(path, cookie, answer, page)).status).toBe(200)
-  expect(await (await read()).json()).toEqual({ version: 5, question: null })
+  expect(await (await read()).json()).toEqual({ version: 5, question: null, roleCard: snapshot.roleCard })
   expect(await (await ask(3, key)).json()).toMatchObject({ data: { pending: true, consultationVersion: 4 } })
   expect(provider.requests).toHaveLength(calls)
   const detail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
@@ -1385,11 +1385,13 @@ it.each(['human', 'simulation'])('迟到模型不能抢答，切换后只接纳�
   let finish!: () => void
   const started = new Promise<void>(resolve => { entered = resolve })
   const release = new Promise<void>(resolve => { finish = resolve })
+  let signal: AbortSignal | undefined
   let calls = 0
   const runtime = await createRuntimeWithProvider({ completeJson: async request => {
     if (request.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: request.model }
     const count = ++calls
     if (count === 1) {
+      signal = request.signal
       entered()
       await release
     }
@@ -1412,6 +1414,7 @@ it.each(['human', 'simulation'])('迟到模型不能抢答，切换后只接纳�
   const switchMode = (mode: string, expectedConsultationVersion: number, key = randomUUID()) =>
     post('/api/his/v1/admin/consultation-mode', admin, { input: { caseId, mode, expectedConsultationVersion } }, '', key)
   expect((await switchMode('human-roleplay', 3)).status).toBe(200)
+  expect.soft(signal?.aborted).toBe(true)
   expect.soft((await askOriginal()).ok).toBe(false)
   const issue = await post('/api/his/v1/identity/patient-channel/entries', admin, { input: { scopeKind: 'roleplay', scopeId: caseId } })
   const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
@@ -1673,4 +1676,48 @@ it('仿真提问或补答失败及未知后经真人答复再切回仿真，同�
   const replayHumanPending = await post(askPath, doctor, humanPendingBody, '', humanPendingKey)
   expect(replayHumanPending.status).toBe(200)
   expect(await replayHumanPending.json()).toEqual(humanPendingReceipt)
+})
+
+it('责任医生切换需本人确认，按版本交接并幂等保留原问诊', async () => {
+  const provider = new ScriptedDialogueProvider([persona])
+  const runtime = await createRuntimeWithProvider(provider)
+  const visit = await startConsultationCase(runtime)
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const { encounterId, outpatientCaseId: caseId } = visit
+  const post = (path: string, body: unknown, cookie = doctor, key = randomUUID()) =>
+    runtime.app.request('/api/his/v1/' + path, { method: 'POST', body: JSON.stringify(body),
+      headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': key } })
+  const path = 'doctor/consultation-participation'
+  const key = randomUUID()
+  const input = { caseId, encounterId, mode: 'face-to-face', expectedConsultationVersion: 2, confirmed: true }
+  expect((await post(path, { input })).ok).toBe(false)
+  const actions = 'encounters/' + encounterId + '/actions/'
+  const expectedVersions = { ['Encounter/' + encounterId]: visit.encounterVersion, ['Task/' + visit.doctorTaskId]: '1' }
+  expect((await post(actions + 'start-first-visit', { expectedVersions, input: {} })).status).toBe(200)
+  expect((await post(path, { input: { ...input, confirmed: false } })).ok).toBe(false)
+  expect((await post(path, { input }, visit.adminCookie)).ok).toBe(false)
+  const switched = await post(path, { input }, doctor, key)
+  expect(switched.status).toBe(200)
+  expect(await switched.json()).toMatchObject({ data: { previousMode: 'simulated-agent', mode: 'face-to-face', version: 3 } })
+  expect((await post(path, { input }, doctor, key)).status).toBe(200)
+  expect((await post(path, { input })).status).toBe(409)
+  const read = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+    '/api/his/v1/doctor/cases/' + caseId, { headers: { cookie: doctor } },
+  )).json())
+  expect((await read()).consultation).toMatchObject({ mode: 'face-to-face', awaitingHuman: true, version: 3 })
+
+  const current = await read()
+  const calls = provider.requests.length
+  expect((await post(actions + 'ask-consultation-question', {
+    expectedVersions: { ['Encounter/' + encounterId]: current.encounter.versionId, ['Task/' + current.taskId]: current.taskVersion },
+    input: { message: '哪里疼？', expectedConsultationVersion: 3 },
+  })).status).toBe(200)
+  expect(provider.requests.length).toBe(calls)
+  const question = (await read()).consultation!.turns.at(-1)!
+  const answer = { input: { ...input, expectedConsultationVersion: 4, answer: { doctorTurnId: question.id, message: '右边疼。' } } }
+  const results = await Promise.all([post(path, answer), post(path, answer)])
+  expect(results.map(response => response.status).sort()).toEqual([200, 409])
+  expect((await read()).consultation?.turns.at(-1)).toMatchObject({ source: 'patient-in-person', messageText: '右边疼。', speaker: 'patient' })
+  expect((await post(path, { input: { ...input, mode: 'simulated-agent', expectedConsultationVersion: 5 } })).status).toBe(200)
+  expect(provider.requests.length).toBe(calls)
 })

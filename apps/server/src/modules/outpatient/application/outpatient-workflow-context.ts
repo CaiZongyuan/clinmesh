@@ -695,13 +695,14 @@ export class OutpatientWorkflowContext {
     if (consultation === undefined) return undefined
     const turns = this.consultations.listConsultationTurns(context, caseId).map(consultationTurnDto)
     const lastDoctorTurn = turns.findLast(turn => turn.kind === 'text' && turn.speaker === 'doctor')
-    const human = consultation.mode === 'human-roleplay'
+    const human = consultation.mode !== 'simulated-agent'
     const replyAttempt = human || lastDoctorTurn === undefined
       ? undefined
       : consultationReplyProjectionFromRepo(this.consultations, context, lastDoctorTurn.id)
     return {
       turns,
       version: consultation.version,
+      mode: consultation.mode,
       ...(human ? { awaitingHuman: true as const } : {}),
       ...(replyAttempt === undefined ? {} : { replyAttempt }),
     }

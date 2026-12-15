@@ -591,6 +591,7 @@ export function createAgentRuntimeModule(
 
       const consultationDialoguePort: OutpatientConsultationDialoguePort = {
         ask: input => consultationDialogue.ask(input),
+        cancelAttempt: id => consultationDialogue.cancelAttempt(id),
         retryReply: input => consultationDialogue.retryReply(input),
       }
 

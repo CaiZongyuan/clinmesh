@@ -1296,6 +1296,7 @@ export const consultationTurnSchema = z.object({
     'report-card',
     'legacy-question-answer',
     'patient-channel',
+    'patient-in-person',
     'asr-import',
     'external-sync',
   ]),
@@ -2407,6 +2408,7 @@ export const doctorCaseDetailSchema = z.object({
   consultation: z.object({
     turns: z.array(consultationTurnSchema),
     version: z.number().int().positive(),
+    mode: z.enum(['human-roleplay', 'simulated-agent', 'face-to-face']).optional(),
     awaitingHuman: z.literal(true).optional(),
     replyAttempt: consultationReplyAttemptSchema.optional(),
   }).strict().optional(),

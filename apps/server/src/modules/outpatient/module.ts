@@ -1105,7 +1105,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       if (context.worldMode === 'sandbox' && channel) {
         channel.registerResolver('roleplay', (target, issuer) => consultation.roleplaySubject(target, issuer))
-        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient, roleCard))
+        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient, context.capabilityScope === 'full-hospital', roleCard))
       }
       context.mountRoutes('/', createOutpatientRouter({
         identity,

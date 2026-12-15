@@ -10,7 +10,7 @@ import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
-import { consultationModeInputSchema, consultationModeResponseSchema, issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
+import { clinicianParticipationInputSchema, consultationModeInputSchema, consultationModeResponseSchema, issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { previsitSummarySchema } from './previsit-summary.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
@@ -1797,6 +1797,12 @@ const rawOperationRuntimeDefinitions = [
       return { input: { documentId, version } }
     } },
     input: archiveDocumentInputSchema, output: archiveDocumentResponseSchema,
+  },
+  {
+    id: 'doctor.consultation.participate',
+    http: { method: 'POST', path: '/api/his/v1/doctor/consultation-participation', encodeBody: raw => ({ input: clinicianParticipationInputSchema.parse(raw) }) },
+    input: clinicianParticipationInputSchema,
+    output: consultationModeResponseSchema,
   },
   {
     id: 'admin.consultation-mode.set',

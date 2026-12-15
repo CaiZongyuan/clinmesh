@@ -90,6 +90,7 @@ export class OutpatientService implements OutpatientPort {
   }
 
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {
+    this.consultation.cancelAttempt = dialogue.cancelAttempt
     this.#consultationDialogue = dialogue
   }
 

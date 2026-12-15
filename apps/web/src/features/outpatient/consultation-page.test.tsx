@@ -157,3 +157,21 @@ it('手动文字提问与语音听写发送后均立即滚动对话区至最底�
   expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' })
   expect(viewport.scrollTop).toBe(1200)
 })
+
+it('真人面对面仅由医生确认回答，切换到独立设备需再次确认', async () => {
+  const submit = vi.fn().mockResolvedValue(undefined)
+  const user = userEvent.setup()
+  renderConsultation(<ConsultationPage action={{ error: null, pending: false, onAsk: vi.fn(), onRetry: vi.fn(), participate: submit }}
+    consultation={{ mode: 'face-to-face', awaitingHuman: true, version: 4, turns: [{
+      actorId: 'doctor', practitionerId: 'practitioner', id: 'doctor-turn',
+      kind: 'text', speaker: 'doctor', source: 'doctor-typed', messageText: '什么时候晕？', sequence: 3,
+      personaRevision: null, reportReference: null, recordedAt: '2026-10-20T00:00:00.000Z',
+    }] }} locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} patientName="合成患者" readOnly={false} />)
+  await user.type(screen.getByRole('textbox', { name: '患者原话' }), '昨天开始')
+  await user.click(screen.getByRole('button', { name: '确认记录回答' }))
+  expect(submit).toHaveBeenCalledWith('face-to-face', 4, { doctorTurnId: 'doctor-turn', message: '昨天开始' })
+  await user.click(screen.getByRole('button', { name: '独立设备' }))
+  expect(submit).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: '确认切换' }))
+  expect(submit).toHaveBeenLastCalledWith('human-roleplay', 4, undefined)
+})

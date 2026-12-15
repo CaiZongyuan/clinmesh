@@ -1,7 +1,7 @@
 import { medicalSummary } from '../domain/previsit-plan.ts'
 import { rowSchema } from './previsit.ts'
 import { createHash } from 'node:crypto'
-import { consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { type ClinicianParticipationInput, consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { type RoleplayAnswer } from '@clinmesh/contracts/patient-channel'
 import type { PatientChannelPort, PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import {
@@ -56,6 +56,7 @@ import {
   triageRecordContentSchema,
   type ConsultationTurnDto,
 } from '../domain/outpatient-rules.ts'
+import { resolveActorKind } from '../../../kernel/index.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
@@ -1137,28 +1138,56 @@ export class OutpatientConsultationService {
     }).data
   }
 
-  switchMode(context: ActorContext, input: z.infer<typeof consultationModeInputSchema>, idempotencyKey: string,
+  cancelAttempt: ((id: string) => void) | undefined
+
+  switchMode(context: ActorContext, input: z.infer<typeof consultationModeInputSchema> | ClinicianParticipationInput, idempotencyKey: string,
     channel: PatientChannelPort, doctorForRole: (roleId: string, previousActor: string | null) => ActorContext | undefined, resume: (actor: ActorContext, encounterId: string, version: number) => void) {
     const { caseId, mode, expectedConsultationVersion } = input
+    let cancelled: string | undefined
     let pending: { actor: ActorContext; encounterId: string } | undefined
     const result = this.#context.commands.execute({
-      context, operation: 'admin.consultation-mode.set', input, idempotencyKey, expectedVersions: {},
+      context, operation: 'encounterId' in input ? 'doctor.consultation.participate' : 'admin.consultation-mode.set', input, idempotencyKey, expectedVersions: {},
       dataSchema: consultationModeResponseSchema.shape.data,
-      authorize: () => this.#context.assertRole(context, ['administrator']),
+      authorize: () => {
+        if (!('encounterId' in input)) return this.#context.assertRole(context, ['administrator'])
+        this.#context.assertRole(context, ['outpatient-doctor'])
+        if (resolveActorKind(context) !== 'human' || context.agentGrantId !== undefined || !input.confirmed
+          || this.#context.cases.findCaseResponsibility(context, caseId)?.practitioner_role_id !== this.#context.requiredPractitionerRoleId(context)) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '仅限本次责任医生本人确认')
+        }
+        this.#context.assertCaseResponsibility(context, caseId)
+      },
     }, () => {
       const visit = this.#context.cases.findCaseById(context, caseId)
       const state = this.#context.consultationState(context, caseId)
-      if (!visit?.doctor_task_id || visit.status === 'completed' || state?.version !== expectedConsultationVersion
+      if (!visit?.doctor_task_id || visit.status === 'completed' || ('encounterId' in input && input.encounterId !== visit.encounter_id)
+        || state?.version !== expectedConsultationVersion
         || this.#context.fhir.read(context, 'Encounter', visit.encounter_id).status !== 'in-progress') {
         throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化，请刷新')
       }
-      if (state.mode === mode) return { data: { caseId, mode, version: state.version }, effects: [] }
+      if ('answer' in input && input.answer) {
+        const last = this.#context.consultations.findLastTextTurn(context, caseId)
+        if (mode !== 'face-to-face' || state.mode !== mode || last?.speaker !== 'doctor'
+          || last.turn_id !== input.answer.doctorTurnId) {
+          throw new WorkflowError('WORKFLOW_CONFLICT', '应答方或待答问题已变化，请核对')
+        }
+        const { turn, consultationVersion: version } = this.#insertConsultationTurn(context, caseId, {
+          expectedVersion: state.version, kind: 'text', message: input.answer.message,
+          source: 'patient-in-person', speaker: 'patient',
+        })
+        return { data: { caseId, previousMode: state.mode, mode, version }, effects: [
+          { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
+          { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) },
+        ] }
+      }
+      if (state.mode === mode) return { data: { caseId, previousMode: state.mode, mode, version: state.version }, effects: [] }
       const repo = this.#context.consultations
       if (!repo.switchMode(context, caseId, state.version, mode)) throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化')
       channel.revokeRoleplay({ ...context, scopeId: caseId, scopeKind: 'roleplay' })
       const last = repo.findLastTextTurn(context, caseId)
       if (last?.speaker === 'doctor') {
         const executing = repo.findExecutingReplyAttemptForTurn(context, last.turn_id)
+        cancelled = executing?.attempt_id
         if (executing) repo.finishReplyAttempt(context, executing.attempt_id, 'failed', 'CONSULTATION_REPLY_UNAVAILABLE')
         const role = this.#context.cases.findCaseResponsibility(context, caseId)
         if (mode === 'simulated-agent') {
@@ -1168,15 +1197,17 @@ export class OutpatientConsultationService {
         }
       }
       const version = state.version + 1
-      return { data: { caseId, mode, version },
+      return { data: { caseId, previousMode: state.mode, mode, version },
         effects: [{ kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) }] }
     })
+    if (cancelled) this.cancelAttempt?.(cancelled)
     if (pending) resume(pending.actor, pending.encounterId, result.data.version)
     return result
   }
 
   humanRoleplay(context: ActorContext, caseId: string) {
-    return this.#context.consultationState(context, caseId)?.mode === 'human-roleplay'
+    const state = this.#context.consultationState(context, caseId)
+    return state !== undefined && state.mode !== 'simulated-agent'
   }
 
   appendDoctorConsultationTurn(input: {

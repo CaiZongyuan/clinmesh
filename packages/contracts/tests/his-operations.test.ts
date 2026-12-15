@@ -922,7 +922,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 131,
+      'clinmesh-doctor': 132,
       'clinmesh-fhir': 5,
       'clinmesh-followup': 7,
       'clinmesh-inpatient': 130,
@@ -1063,6 +1063,7 @@ describe('HIS operation catalog', () => {
       'admin.consultation-mode.set',
       'admin.disease-packs.dev-reload',
       'admin.pci-case.prepare',
+      'doctor.consultation.participate',
       'encounter.consultation.ask',
       'encounter.consultation.reply.retry',
       'registration.synthetic-case.list',

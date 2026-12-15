@@ -3250,3 +3250,15 @@ it('医生问诊示例区分待答与已答，真人待答禁用新补答', asyn
   expect(skill).toContain('awaitingHuman')
   expect(skill).toContain('pending: true')
 })
+
+it('问诊参与方式仅限责任医生本人明确确认', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('doctor.consultation.participate')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  expect(operation.input.safeParse({ mode: 'face-to-face', caseId: 'case', encounterId: 'visit', expectedConsultationVersion: 2 }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})

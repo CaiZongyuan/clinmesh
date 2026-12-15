@@ -29,6 +29,7 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
   const releaseField = useCallback(() => { field.current?.dispose(); field.current = undefined }, [])
   const generation = useRef(0)
   const capture = useVoiceCapture({ ...config, disabled: !enabled, locale, resetKey: caseId,
+    onPrivacyPause: () => { void control('pause') },
     onFinal: text => { field.current?.commit(text); releaseField() },
   })
   const recording = capture.activeMode === 'continuous'
@@ -118,6 +119,7 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
       setHold(personal)
     }}>{personal ? '按住口述' : '环境听写'}</Button>
   const controls = enabled ? <div className="flex shrink-0 items-center gap-1" data-agent-hidden="">
+    {capture.notice && <span role="status" className="max-w-36 text-xs text-warning">{capture.notice}</span>}
     <Popover>
     <PopoverTrigger render={<Button type="button" variant={capture.isListening ? 'secondary' : 'ghost'} size="sm"
       aria-label="听写与口述" title={hold ? '按住口述 · Alt + Space' : '听写与口述'} />}>

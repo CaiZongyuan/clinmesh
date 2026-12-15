@@ -744,6 +744,7 @@ export const consultationTurnRowSchema = z.object({
     'report-card',
     'legacy-question-answer',
     'patient-channel',
+    'patient-in-person',
     'asr-import',
     'external-sync',
   ]),

@@ -1,4 +1,4 @@
-import { consultationModeInputSchema, type consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { clinicianParticipationInputSchema, type ClinicianParticipationInput, consultationModeInputSchema, type consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import {
   roleplayAnswerSchema,
   roleplayReceiptSchema,
@@ -25,7 +25,7 @@ export interface OutpatientRoleplayService extends Pick<OutpatientPort, 'retryCo
     ): z.infer<typeof roleplayReceiptSchema>
     switchMode(
       context: ActorContext,
-      input: z.infer<typeof consultationModeInputSchema>,
+      input: z.infer<typeof consultationModeInputSchema> | ClinicianParticipationInput,
       idempotencyKey: string,
       channel: PatientChannelPort,
       doctorForRole: (roleId: string, previousActor: string | null) => ActorContext | undefined,
@@ -34,7 +34,7 @@ export interface OutpatientRoleplayService extends Pick<OutpatientPort, 'retryCo
   }
 }
 
-export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientRoleplayService,
+export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientRoleplayService, fullHospital: boolean,
   roleCard: (session: PatientChannelSession) => import('@clinmesh/contracts/patient-channel').PatientRoleCard | undefined) {
   const router = new Hono()
   const service = outpatient.consultation
@@ -49,6 +49,20 @@ export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPo
         void outpatient.retryConsultationReply({
           context: doctor, encounterId, expectedConsultationVersion: version,
           idempotencyKey: 'roleplay-resume:' + input.caseId + ':' + version, llmHeaders: new Headers(),
+        }).catch(() => undefined)
+      }))
+  })
+  if (fullHospital) router.post('/api/his/v1/doctor/consultation-participation', async context => {
+    identity.assertTrustedMutation(context.req.raw.headers)
+    const actor = await identity.resolveRequestActor(context.req.raw.headers, context.req.method, context.req.path)
+    const parsed = z.strictObject({ input: clinicianParticipationInputSchema }).safeParse(await context.req.json())
+    if (!parsed.success) return invalidInputResponse(context)
+    const { input } = parsed.data
+    return context.json(service.switchMode(actor, input, requestIdempotencyKey(context), channel,
+      () => actor, (doctor, encounterId, version) => {
+        void outpatient.retryConsultationReply({
+          context: doctor, encounterId, expectedConsultationVersion: version,
+          idempotencyKey: 'roleplay-resume:' + input.caseId + ':' + version, llmHeaders: context.req.raw.headers,
         }).catch(() => undefined)
       }))
   })

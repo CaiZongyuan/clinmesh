@@ -237,6 +237,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
       'admin.consultation-mode.set',
+      'doctor.consultation.participate',
       'identity.patient-channel.entry.issue',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',

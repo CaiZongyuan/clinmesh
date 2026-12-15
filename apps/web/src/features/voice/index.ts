@@ -9,3 +9,4 @@ export {
   purgeLegacyVoiceCredentialsFromStorage,
   useVoiceSettings,
 } from './voice-settings-storage.ts'
+export { interruptClinicalCapture } from './use-voice-capture.ts'

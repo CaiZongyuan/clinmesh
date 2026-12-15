@@ -19,9 +19,12 @@ clinmesh outpatient case direct-intake --input @direct-intake.json --idempotency
 clinmesh doctor case get --case-id <case-id>
 clinmesh doctor case history search --case-id <case-id> --source local-completed --page 1 --page-size 10
 clinmesh doctor case history read --case-id <case-id> --source local-completed --entry-id <entry-id>
+clinmesh doctor consultation participate --input @participation.json --idempotency-key <key> --yes
 clinmesh encounter consultation ask --input @question.json --idempotency-key <key>
 clinmesh encounter consultation retry-reply --input @reply-retry.json --idempotency-key <retry-intent-key>
 ```
+
+全院沙盒中，责任医生本人可用 `doctor.consultation.participate` 确认当前就诊的参与方式。仅在本人明确确认后提交 `participation.json`，包含 `caseId`、`encounterId`、`expectedConsultationVersion`、`confirmed: true` 和 `mode`（`simulated-agent`、`face-to-face` 或 `human-roleplay`）。面对面模式下记录真人回答时同时提供 `answer.doctorTurnId` 和 `answer.message`。版本冲突时先重读个案核对待答问题。独立设备仍需管理员本人签发入口。Agent 不得代办。
 
 门诊直入接诊（`outpatient.case.direct-intake`，`risk: 'write'`，`identities: ['human', 'system']`）供授权门诊医生（`outpatient-doctor`）或受控入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 `intakeSource`）、`Encounter`、`Account`、初始任务、动态绑定目标责任执业角色（`targetPractitionerRoleId`）的医生任务、内核 `clinical_request_context` 与初始问诊记录，直接进入 `awaiting-doctor` 或 `first-visit` 状态且绝不写收费表。该操作禁止向任何外部 Agent Grant（含 `sandbox evaluation`）或内置临床助手开放（返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`）；人类门诊医生仅可为本人岗位创建直入病例，指定他人 `targetPractitionerRoleId` 或提交 `intakeSource: "external-sync"` 均返回 `403 ROLE_NOT_ALLOWED`；`direct-intake.json` 合成示例：
 

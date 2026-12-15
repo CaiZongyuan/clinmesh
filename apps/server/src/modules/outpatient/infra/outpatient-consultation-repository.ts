@@ -36,14 +36,14 @@ export class OutpatientConsultationRepository {
 
   // ── Consultation & Turns ───────────────────────────────────────────────────
 
-  switchMode(context: RepositoryContext, caseId: string, version: number, mode: 'human-roleplay' | 'simulated-agent') {
+  switchMode(context: RepositoryContext, caseId: string, version: number, mode: 'human-roleplay' | 'simulated-agent' | 'face-to-face') {
     return this.#database.driver.prepare(`UPDATE consultation SET mode=?,version=version+1
       WHERE workspace_id=? AND epoch=? AND case_id=? AND version=?`)
       .run(mode, context.workspaceId, context.epoch, caseId, version).changes === 1
   }
 
   findConsultationState(context: RepositoryContext, caseId: string) {
-    return z.object({ version: z.number().int().positive(), mode: z.enum(['human-roleplay','simulated-agent']) }).optional().parse(
+    return z.object({ version: z.number().int().positive(), mode: z.enum(['human-roleplay', 'simulated-agent', 'face-to-face']) }).optional().parse(
       this.#database.driver.prepare(`
         SELECT version, mode FROM consultation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
@@ -55,11 +55,11 @@ export class OutpatientConsultationRepository {
     return this.findConsultationState(context, caseId) !== undefined
   }
 
-  insertConsultation(context: RepositoryContext, caseId: string): void {
+  insertConsultation(context: RepositoryContext, caseId: string, faceToFace = false): void {
     this.#database.driver.prepare(`
-      INSERT INTO consultation (workspace_id, epoch, case_id, version)
-      VALUES (?, ?, ?, 1)
-    `).run(context.workspaceId, context.epoch, caseId)
+      INSERT INTO consultation (workspace_id, epoch, case_id, version, mode)
+      VALUES (?, ?, ?, 1, ?)
+    `).run(context.workspaceId, context.epoch, caseId, faceToFace ? 'face-to-face' : 'simulated-agent')
   }
 
   updateConsultationVersionOptimistic(

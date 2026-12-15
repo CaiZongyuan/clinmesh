@@ -24,7 +24,10 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 
+import { ConsultationParticipation, type Participate } from './consultation-participation.tsx'
+
 export interface ConsultationPageAction {
+  participate?: Participate
   error: Error | null
   onAsk: (message: string) => void
   onRetry: () => void
@@ -132,6 +135,8 @@ export function ConsultationPage({
 
   return (
     <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
+      {!readOnly && action.participate && <ConsultationParticipation key={caseId + ':' + consultation.version} consultation={consultation}
+        participate={action.participate} interrupt={speech.interrupt} />}
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
         <ConsultationScrollToBottomController followBottomNonce={followBottomNonce} />
         <MessageScroller data-agent-consultation="" className="min-h-0 flex-1">
@@ -153,7 +158,7 @@ export function ConsultationPage({
                     <Message align={turn.speaker === 'doctor' ? 'end' : 'start'}>
                       <MessageContent>
                         <MessageHeader className="flex flex-wrap items-center gap-2">
-                          <span>{turn.speaker === 'doctor' ? messages.doctorQuestion : patientName}</span>
+                          <span>{turn.speaker === 'doctor' ? messages.doctorQuestion : patientName}{turn.source === 'patient-in-person' ? ' · 面对面' : turn.source === 'patient-channel' ? ' · 独立设备' : turn.source === 'patient-agent' ? ' · AI' : ''}</span>
                           <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale)}</time>
                           {!voiceModuleDisabled && turn.speaker === 'patient' && turn.kind === 'text' ? (
                             <Button
@@ -203,7 +208,7 @@ export function ConsultationPage({
                   </MessageContent></Message>
                 </MessageScrollerItem>
               )}
-              {action.pending || replyExecuting ? (
+              {!consultation.awaitingHuman && (action.pending || replyExecuting) ? (
                 <MessageScrollerItem messageId="patient-typing">
                   <Message><MessageContent><Bubble data-agent-consultation-pending="" variant="muted"><BubbleContent>
                     <span role="status">{locale === 'zh-CN' ? '患者正在输入…' : 'The patient is typing…'}</span>
@@ -234,7 +239,7 @@ export function ConsultationPage({
               ttsProvider={voiceConfig.ttsProvider}
             />
           )}
-          <form
+          {!(unanswered && consultation.awaitingHuman) && <form
             className="shrink-0"
             onSubmit={event => {
               event.preventDefault()
@@ -335,7 +340,7 @@ export function ConsultationPage({
                 </Alert>
               )}
             </FieldGroup>
-          </form>
+          </form>}
         </div>
       )}
     </section>

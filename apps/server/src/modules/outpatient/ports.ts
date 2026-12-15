@@ -335,6 +335,7 @@ export interface OutpatientInvestigationCatalogOfferings {
 }
 
 export interface OutpatientConsultationDialoguePort {
+  cancelAttempt?(attemptId: string): void
   ask(input: {
     context: ActorContext
     encounterId: string
@@ -565,6 +566,7 @@ export interface OutpatientPort {
   applyMaterializeSyntheticOutpatientVisit(
     transaction: CommandTransaction,
     input: {
+      faceToFace?: boolean
       brief: PatientPersonaRevision
       context: ActorContext
       departmentId: string

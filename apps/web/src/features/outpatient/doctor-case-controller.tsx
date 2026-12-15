@@ -10,7 +10,8 @@ import { PrevisitSummary } from './previsit-summary.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
+import { consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { apiMutation, getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
 import {
   type DoctorQueueView
 } from '@clinmesh/contracts/his'
@@ -641,6 +642,18 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
                 ? correctionNavigation.target
                 : undefined}
               consultationAction={{
+                ...(canWrite && session.worldMode === 'sandbox' && detail.data.status !== 'awaiting-doctor' && {
+                  participate: async (mode, expectedConsultationVersion, answer) => {
+                    const { caseId, encounter } = detail.data
+                    try {
+                      await apiMutation('/api/his/v1/doctor/consultation-participation', consultationModeResponseSchema,
+                        { input: { mode, expectedConsultationVersion, caseId, encounterId: encounter.id, confirmed: true, answer } },
+                        { idempotencyKey: crypto.randomUUID() })
+                      askQuestion.reset()
+                      retryPatientReply.reset()
+                    } finally { await refreshCaseById(caseId) }
+                  },
+                }),
                 error: retryPatientReply.variables?.caseId === detail.data.caseId && retryPatientReply.error !== null
                   ? retryPatientReply.error
                   : askQuestion.variables?.caseId === detail.data.caseId ? askQuestion.error : null,

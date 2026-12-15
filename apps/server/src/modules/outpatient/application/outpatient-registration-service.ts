@@ -632,6 +632,7 @@ export class OutpatientRegistrationService {
   applyMaterializeSyntheticOutpatientVisit(
     transaction: CommandTransaction,
     input: {
+      faceToFace?: boolean
       brief: PatientPersonaRevision
       context: ActorContext
       departmentId: string
@@ -644,6 +645,7 @@ export class OutpatientRegistrationService {
     },
   ) {
     const materialized = this.#materializeSyntheticCaseVisit({
+      faceToFace: input.faceToFace === true,
       brief: input.brief,
       caseId: input.syntheticCase.caseId,
       caseRevision: input.expectedCaseRevision,
@@ -733,6 +735,7 @@ export class OutpatientRegistrationService {
   }
 
   #materializeSyntheticCaseVisit(input: {
+    faceToFace?: boolean
     brief: Pick<PatientPersonaRevision, 'content' | 'revision'>
     caseId: string
     caseRevision: number
@@ -748,6 +751,7 @@ export class OutpatientRegistrationService {
     const now = this.#context.virtualTime(input.context)
     const registered = this.#registerPatient(input.transaction, input.context, {
       materializingSyntheticCase: true,
+      faceToFace: input.faceToFace === true,
       departmentId: input.departmentId,
       locationId: input.locationId,
       patientId: patient.id,
@@ -793,6 +797,7 @@ export class OutpatientRegistrationService {
     context: ActorContext,
     registration: {
       materializingSyntheticCase?: boolean
+      faceToFace?: boolean
       departmentId: string
       locationId: string
       patientId: string
@@ -895,7 +900,7 @@ export class OutpatientRegistrationService {
       this.#context.cases.insertOutpatientCaseSource(context, caseId, source.case_id)
     }
     if (registration.materializingSyntheticCase === true || source !== undefined) {
-      this.#context.consultations.insertConsultation(context, caseId)
+      this.#context.consultations.insertConsultation(context, caseId, registration.faceToFace)
     }
     this.#context.cases.insertRegistration(context, {
       registrationId,

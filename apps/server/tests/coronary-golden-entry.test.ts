@@ -100,6 +100,7 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     expectedVersions: { [`Encounter/${visit.encounterId}`]: '2', [`Task/${doctorTaskId}`]: '1' }, input: {},
   })
   expect(first.status).toBe(200)
+  expect(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId, doctor)).toMatchObject({ consultation: { mode: 'face-to-face', awaitingHuman: true } })
   if (changeSubject) {
     const base = '/api/sim/v1/synthetic-cases/golden-pack'
     expect((await runtime.app.request(base, { headers: { cookie: doctor } })).status).toBe(403)

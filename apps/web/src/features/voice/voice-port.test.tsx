@@ -140,6 +140,22 @@ describe('provider-neutral browser capture', () => {
     expect(stopTrack).toHaveBeenCalledOnce()
     expect(opened).toBe(socket)
   })
+  it('助手私语先暂停诊间采集，释放设备后仍须手动恢复', async () => {
+    const pause = vi.fn()
+    const record = renderHook(() => useVoiceCapture({ sttProvider: 'server', locale: 'zh-CN', onFinal: vi.fn(), onPrivacyPause: pause }))
+    await act(async () => record.result.current.startContinuous({ caseId: 'c', sessionId: 's', revision: 1 }))
+    const socket = ControlledSocket.latest
+    await act(async () => socket.onopen?.())
+    await act(async () => socket.emit({ type: 'ready', provider: 'server', mode: 'continuous', sampleRate: 16000 }))
+    const assistant = renderHook(() => useVoiceCapture({ sttProvider: 'server', locale: 'zh-CN', onFinal: vi.fn(), privateInput: true }))
+    await act(async () => assistant.result.current.startContinuous())
+    expect(pause).toHaveBeenCalledOnce()
+    expect(socket.closed).toBe(true)
+    expect(ControlledSocket.latest).not.toBe(socket)
+    act(() => assistant.result.current.cancel())
+    expect(record.result.current.isListening).toBe(false)
+    expect(record.result.current.notice).toContain('手动恢复')
+  })
   it('waits for ambient admission before opening the single page microphone and releases it synchronously', async () => {
     const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
     await act(async () => { await hook.result.current.startContinuous({ caseId:'c',sessionId:'s',revision:1 }) })

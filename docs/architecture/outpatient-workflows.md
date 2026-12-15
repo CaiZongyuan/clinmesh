@@ -139,6 +139,8 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ## 沙盘真人问诊
 
-管理员本人通过 `admin.consultation-mode.set` 按个案 ID 和问诊版本切换模式。切换会递增版本、终止旧仿真尝试并撤销该问诊的旧入口。真人模式下通过 `identity.patient-channel.entry.issue` 签发 roleplay 事项，scopeId 为门诊个案 ID。首次签发返回带一次性片段的 `/p/roleplay` 链接。正式工作区不提供对讲页、操作或事项解析。
+选例的 AI 或真人设置仅决定问诊初值，真人默认面对面。接诊后，全院沙盒责任医生本人在医患浮窗确认 `doctor.consultation.participate`，提交当前个案、就诊与问诊版本，可切换 AI 患者、面对面或独立设备。浮窗确认切换时丢弃未提交录音尾段。助手私语取得麦克风前暂停诊间采集，结束后由医生手动恢复。面对面回答须核对末条未答问题并确认患者原话，记录为 `patient-in-person`，保留医生身份和时间。切换与回答共用版本门禁，冲突须重读核对。
 
-医生提问返回含 `pending: true` 的回执。手机持独立 Cookie 和页面绑定轮询当前问题，提交时按事项、问题和版本复核，以受限患者通道身份写入 `patient-channel` 轮次。医生端从原问诊窗刷新查看。切回仿真仅对末条未答医生提问发起一次重答。详见[问诊应答互斥决策](../decisions/implemented/feature/2026-12-13-consultation-roleplay.md)。
+管理员本人通过 `admin.consultation-mode.set` 按个案 ID 和问诊版本切换模式。切换会递增版本、终止旧仿真尝试并撤销该问诊的旧入口。独立设备模式下仅管理员本人通过 `identity.patient-channel.entry.issue` 签发 roleplay 事项，scopeId 为门诊个案 ID。首次签发返回带一次性片段的 `/p/roleplay` 链接。正式工作区不提供对讲页、操作或事项解析。
+
+真人模式中医生提问返回含 `pending: true` 的回执。手机持独立 Cookie 和页面绑定轮询当前问题，提交时按事项、问题和版本复核，以受限患者通道身份写入 `patient-channel` 轮次。医生端从原问诊窗刷新查看。切回仿真仅对末条未答医生提问发起一次重答。详见[问诊应答互斥决策](../decisions/implemented/feature/2026-12-13-consultation-roleplay.md)。
