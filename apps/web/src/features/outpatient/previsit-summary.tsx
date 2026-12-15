@@ -29,7 +29,7 @@ export function PrevisitSummary({ session, caseId, zh, scope, patientId, canWrit
       {query.data?.sessions.map(item => <div key={item.sessionId}>
         <div>
           <span className="inline-flex items-center gap-1.5 font-semibold text-info"><SparklesIcon className="size-4" aria-hidden="true" />{zh ? '诊前小结 · 待采信' : 'Previsit · unverified'}</span>
-          <span className="text-muted-foreground"> · {item.respondent === 'family'
+          <span className="text-muted-foreground"> · {item.roleplayMode === 'simulated-agent' ? (zh ? 'AI 患者 · 合成原答' : 'Simulated patient') : item.respondent === 'family'
             ? (zh ? '家属代填' : 'Family') : (zh ? '本人填写' : 'Patient')}</span>
           {item.flags.length > 0 && <strong className="text-destructive"> · {item.flags.join('、')}</strong>}
         </div>

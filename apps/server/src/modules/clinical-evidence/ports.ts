@@ -873,6 +873,7 @@ export interface ExternalOrderTracking {
 }
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined
   registerOrphanClaims(reader: OrphanClaims): () => void
   reconcileOrder(actor: ActorContext, patient: string, no: string): void

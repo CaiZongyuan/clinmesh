@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { resolveClinicalHistoryRequirements } from '@clinmesh/core/clinical-document'
 import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
 import { IntakeConflict, conversation, InvalidAnswer, extract, screen, turnSchema, unasked, type IntakeSuggestion, type Extraction, type Turn } from '../domain/previsit.ts'
-import { cardSchema, intakeViewSchema, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+import { cardSchema, intakeInputSchema, intakeViewSchema, type IntakeInput, type IntakeView, type PatientRoleCard } from '@clinmesh/contracts/patient-channel'
 import type { ActorContext, KernelModelExecutionPort, UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession } from '../../identity/ports.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
@@ -39,7 +39,8 @@ export class IntakeService implements PrevisitIntakePort {
     private readonly facts: ClinicalReportedFactsPort, private readonly duty: DutyRosterPort | undefined,
     private readonly departmentCode: (session: PatientChannelSession, departmentId: string) => string | undefined,
     private readonly context: (session: PatientChannelSession, departmentId: string) => { department: string; voiceAllowed: boolean },
-    private readonly model: () => KernelModelExecutionPort | undefined) {
+    private readonly model: () => KernelModelExecutionPort | undefined,
+    private readonly role: (session: PatientChannelSession) => PatientRoleCard | undefined) {
     this.repository = new IntakeRepository(unit.database)
   }
 
@@ -107,12 +108,13 @@ export class IntakeService implements PrevisitIntakePort {
 
   read(session: PatientChannelSession, includeHistory = true): IntakeView {
     const { row } = this.load(session)
-    if (!row) return { status: 'identity', revision: 0 }
+    const roleCard = includeHistory ? this.role(session) : undefined
+    if (!row) return { status: 'identity', revision: 0, roleCard }
     if (!row.pending_card_json) return { status: 'submitted', urgent: !!row.flags_json.length }
     const review = includeHistory && row.packs_json.includes('conversation') ? medicalSummary(row.turns_json, row.respondent) : undefined
     return { status: 'active', rounds: row.rounds, revision: row.revision, card: row.pending_card_json,
       ...(review ? {
-        history: conversation(row.turns_json), digest: review.digest, phrases: review.phrases, respondent: row.respondent, ...this.context(session, row.department_id),
+        roleCard, history: conversation(row.turns_json), digest: review.digest, phrases: review.phrases, respondent: row.respondent, ...this.context(session, row.department_id),
         guidance: row.pending_card_json.modelSelected ? 'model' as const : 'controlled' as const,
       } : {}) }
   }
@@ -145,7 +147,18 @@ export class IntakeService implements PrevisitIntakePort {
     try { return await choice } finally { this.suggestions.delete(answerId) }
   }
 
-  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion) {
+  simulate(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, role: PatientRoleCard) {
+    if (this.repository.hasVisit(session)) throw new IntakeConflict()
+    const first = this.write(raw, recorder, session, { action: 'start', respondent: 'self', conversation: true, revision: 0 }, undefined, true)
+    if (first.status !== 'active') throw new IntakeConflict()
+    // Replay the approved patient utterance verbatim. Leave unanswered items open.
+    const answer = intakeInputSchema.parse({ action: 'answer', cardId: first.card.id, version: first.card.version,
+      value: role.openingStatement.replace(/\s+/g, ' ').trim(), revision: first.revision })
+    const next = this.write(raw, recorder, session, answer, undefined, true)
+    if (next.status === 'active') this.write(raw, recorder, session, { action: 'submit', revision: next.revision }, undefined, true)
+  }
+
+  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput, suggestion?: IntakeSuggestion, simulated = false) {
     const { sessionId, patientId } = session
     const key = `previsit-${sessionId}-${input.revision}`
     const command = { input: { sessionId, input }, expectedVersions: {}, sourceModule: 'outpatient' as const }
@@ -215,7 +228,8 @@ export class IntakeService implements PrevisitIntakePort {
         if (/^(?:CARD|SURG|ORTH|PAIN)/i.test(departmentCode ?? '') || /cardio|surgery|orthop/.test(visit.departmentId)) packs.push('detailed')
       }
       const plan = remainingQuestions(input.respondent, packs, [])
-      this.repository.create(session, { ...visit, packs, respondent: input.respondent, card: plan[0]!, now,
+      this.repository.create(session, { ...visit, packs,
+        roleplayMode: simulated ? 'simulated-agent' : this.role(session) ? 'human-roleplay' : null, respondent: input.respondent, card: plan[0]!, now,
         unresolved: plan.flatMap(unasked).map(item => item.label) })
       return { data: this.read(session, false), effects: [{ kind: 'created' as const, reference: `PrevisitIntake/${sessionId}`, versionId: '1' }] }
     })

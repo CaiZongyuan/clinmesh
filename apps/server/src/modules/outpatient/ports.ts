@@ -212,7 +212,7 @@ export interface OutpatientExternalContextPort {
   markScenarioRunCompleted(context: ActorContext, now: string): boolean
   hasActiveInpatientAdmission(context: RepositoryContext, patientId: string): boolean
   readCasePersonaBinding(
-    context: ActorContext,
+    context: RepositoryContext,
     sourceCaseId: string,
   ): {
     readonly content: PatientPersonaRevisionContent
@@ -231,7 +231,7 @@ export interface OutpatientExternalContextPort {
     readonly virtual_timestamp: string
   }>
   readOutpatientCaseSource(
-    context: ActorContext,
+    context: RepositoryContext,
     caseId: string,
     patientId?: string,
   ): OutpatientCaseSourceBinding | undefined
@@ -463,6 +463,7 @@ export interface PrevisitIntakePort {
 }
 
 export interface OutpatientPort {
+  simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void
   previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
@@ -925,7 +926,7 @@ export interface PatientPersonaResponderPort {
 
 export interface OutpatientSimulationPort {
   readCasePersonaBinding(
-    context: ActorContext,
+    context: RepositoryContext,
     sourceCaseId: string,
   ): {
     readonly content: PatientPersonaRevisionContent
@@ -933,7 +934,7 @@ export interface OutpatientSimulationPort {
     readonly syntheticCaseId: string
   } | undefined
   resolveMaterializedCaseSource(
-    context: ActorContext,
+    context: RepositoryContext,
     input: {
       readonly outpatientCaseId: string
       readonly encounterId: string

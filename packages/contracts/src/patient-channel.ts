@@ -216,7 +216,15 @@ export const patientDocumentsSchema = z.strictObject({
 })
 export type PatientDocuments = z.infer<typeof patientDocumentsSchema>
 
+export const patientRoleCardSchema = z.strictObject({
+  openingStatement: z.string().check(z.minLength(1), z.maxLength(1000)),
+  symptomExperience: z.string().check(z.minLength(1), z.maxLength(4000)),
+  knownHistorySummary: z.string().check(z.minLength(1), z.maxLength(2000)),
+  medicationMemory: z.string().check(z.minLength(1), z.maxLength(1000)),
+})
+export type PatientRoleCard = z.infer<typeof patientRoleCardSchema>
 export const roleplaySnapshotSchema = z.strictObject({
+  roleCard: z.optional(patientRoleCardSchema),
   version: z.int().check(z.positive()),
   question: z.nullable(z.strictObject({ id: label, message: label })),
 })
@@ -240,8 +248,18 @@ const text = z.string().check(z.minLength(1), z.maxLength(500), z.regex(/^[^<>`{
 const version = z.int().check(z.positive())
 const option = z.strictObject({ id: key, label: text })
 const group = z.strictObject({ id: key, label: text, options: z.array(option) })
+export const intakeControls = {
+  duration: { kind: 'duration', item: 'duration', version: 1, min: 1, max: 1440, unit: '分钟' },
+  severity: { kind: 'scale', item: 'severity', version: 1, min: 0, max: 10, unit: '分' },
+  onset: { kind: 'datetime', item: 'onset', version: 1 },
+} as const
+export const intakeControlSchema = z.union([
+  z.strictObject({ kind: z.literal('duration'), item: z.literal('duration'), version: z.literal(1), min: z.literal(1), max: z.literal(1440), unit: z.literal('分钟') }),
+  z.strictObject({ kind: z.literal('scale'), item: z.literal('severity'), version: z.literal(1), min: z.literal(0), max: z.literal(10), unit: z.literal('分') }),
+  z.strictObject({ kind: z.literal('datetime'), item: z.literal('onset'), version: z.literal(1) }),
+])
 export const cardSchema = z.strictObject({
-  id: key, version, item: key, question: text, modelSelected: z.optional(z.boolean()), allowText: z.optional(z.boolean()), kind: z.enum(['text', 'number', 'time', 'single', 'multiple', 'history']),
+  control: z.catch(z.optional(intakeControlSchema), undefined), id: key, version, item: key, question: text, modelSelected: z.optional(z.boolean()), allowText: z.optional(z.boolean()), kind: z.enum(['text', 'number', 'time', 'single', 'multiple', 'history']),
   options: z.array(option).check(z.maxLength(16)), groups: z.array(group).check(z.maxLength(7)), unit: z.optional(text),
 }).check(z.refine(card => (card.kind === 'number') === !!card.unit && (card.kind === 'history') === !!card.groups.length
   && card.id === card.item && /^[^？?。！!]+？$/u.test(card.question)
@@ -254,7 +272,7 @@ export const answerSchema = z.strictObject({
   action: z.literal('answer'), revision: version, cardId: key, version,
   value: z.union([text, z.number().check(z.gte(0), z.lte(10)), selections, z.record(key, selections)]),
 })
-export const reviewItemSchema = z.enum(['complaint', 'trigger', 'onset', 'relief', 'report'])
+export const reviewItemSchema = z.enum(['complaint', 'trigger', 'onset', 'relief', 'report', 'severity', 'duration'])
 export type ReviewItem = z.infer<typeof reviewItemSchema>
 export const intakeInputSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start'), revision: z.literal(0), respondent: respondentSchema, conversation: z.optional(z.literal(true)) }),
@@ -263,10 +281,10 @@ export const intakeInputSchema = z.discriminatedUnion('action', [
 ])
 export type IntakeInput = z.infer<typeof intakeInputSchema>
 export const intakeViewSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('identity'), revision: z.literal(0) }),
-  z.strictObject({ status: z.literal('active'), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema,
+  z.strictObject({ status: z.literal('identity'), roleCard: z.optional(patientRoleCardSchema), revision: z.literal(0) }),
+  z.strictObject({ status: z.literal('active'), roleCard: z.optional(patientRoleCardSchema), revision: version, rounds: z.int().check(z.gte(0), z.lte(7)), card: cardSchema,
     voiceAllowed: z.optional(z.boolean()), department: z.optional(label), respondent: z.optional(respondentSchema), guidance: z.optional(z.enum(['controlled', 'model'])),
-    phrases: z.optional(z.array(z.strictObject({ item: reviewItemSchema, quote: text })).check(z.maxLength(5))),
+    phrases: z.optional(z.array(z.strictObject({ item: reviewItemSchema, quote: text })).check(z.maxLength(7))),
     digest: z.optional(z.string().check(z.maxLength(8192))),
     history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text })).check(z.maxLength(7))) }),
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean() }),

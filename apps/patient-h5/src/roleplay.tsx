@@ -1,3 +1,4 @@
+import { RoleCard } from './role-card.tsx'
 import { render } from 'preact'
 import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
@@ -96,6 +97,7 @@ export function startRoleplay(main: HTMLElement) {
     const question = state.value?.question
     return <>
       <h1>问诊对讲</h1>
+      <RoleCard card={state.value?.roleCard} />
       <div aria-live="polite">{question && <article><h2>医生提问</h2><p>{question.message}</p></article>}</div>
       {question && <form key={question.id} autoComplete="off" onSubmit={event => {
         event.preventDefault()

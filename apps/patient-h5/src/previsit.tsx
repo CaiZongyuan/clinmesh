@@ -1,3 +1,4 @@
+import { RoleCard } from './role-card.tsx'
 import { Conversation, type ReplyDraft } from './conversation.tsx'
 export type { ReplyDraft }
 import { useState } from 'preact/hooks'
@@ -58,6 +59,7 @@ export function Previsit({ view, send, busy, reply, upload }: {
       : <p>请留意现场叫号。需要补充的情况，可以直接告诉接诊医生。</p>}<h2>已收到</h2></article>
   if (view.status === 'identity') return <div class="welcome">
     <div class="stamp">候诊中 · 本次门诊</div>
+    <RoleCard card={view.roleCard} />
     <p class="bubble">您好，我是 AI 预问诊助手。候诊时可以先跟我说说这次哪里不舒服，我会整理好交给医生核对。</p>
     <h2>今天由谁来说明情况？</h2>
     <div class="row">

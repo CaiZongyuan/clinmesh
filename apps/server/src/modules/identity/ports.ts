@@ -359,6 +359,8 @@ export interface PatientChannelPort {
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withFollowup<T>(cookie: string, operation: FollowupChannelOperation, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
+  withSimulatedPrevisit(actor: ActorContext, binding: PatientChannelBinding,
+    execute: (raw: ActorContext, recorder: ActorContext, uploader: ActorContext, session: PatientChannelSession) => void): void
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
   activeEntrySessionId(target: PatientChannelBinding): string | undefined

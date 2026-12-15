@@ -83,6 +83,8 @@ for (const changeSubject of [false, true]) it(changeSubject ? '主体更正后�
     method: 'POST', headers, body: JSON.stringify(body),
   })).json())
   let view = await reply({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(view).toMatchObject({ roleCard: { openingStatement: expect.any(String), symptomExperience: expect.any(String) } })
+  expect(JSON.stringify(view)).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|personaRevision/i)
   for (const value of [complaint, '现在没有不舒服', '5']) {
     if (view.status !== 'active') throw new Error('未进入答题')
     view = await reply({ action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value })

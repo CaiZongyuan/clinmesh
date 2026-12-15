@@ -62,6 +62,7 @@ export interface OutpatientServiceOptions {
  * diagnosis, clinical documents, case-sources, and doctor recommendations).
  */
 export class OutpatientService implements OutpatientPort {
+  simulatePrevisit: OutpatientPort['simulatePrevisit'] = () => { throw new WorkflowError('WORKFLOW_CONFLICT', '当前未开启诊前仿真') }
   previsitItems?: OutpatientPort['previsitItems']
   readonly context: OutpatientWorkflowContext
   readonly caseSources: OutpatientCaseSourceService
@@ -268,7 +269,7 @@ export class OutpatientService implements OutpatientPort {
     if (!visit || ['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) throw new WorkflowError('WORKFLOW_CONFLICT', '请先接诊')
     const sessions = this.context.cases.boundPrevisit(context, caseId, visit.patient_id).map(raw => {
       const row = rowSchema.parse(raw)
-      return { sessionId: row.session_id, respondent: row.respondent, flags: row.flags_json, summary: row.summary,
+      return { roleplayMode: row.roleplay_mode ?? undefined, sessionId: row.session_id, respondent: row.respondent, flags: row.flags_json, summary: row.summary,
         rounds: row.rounds, unresolved: row.unresolved_json,
         sources: row.turns_json.flatMap((turn, index) => turn.extracted.filter(item => item.quote).map(item => ({
           answerId: turn.answerId, turn: index + 1, version: turn.card.version, question: turn.card.question,

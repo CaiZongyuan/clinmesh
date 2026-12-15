@@ -97,3 +97,4 @@ main:has(.dialogue, .welcome) { padding: 0; background: #f3f7f8; min-height: 100
   color: #055d55; background: #e3f4f1; text-decoration: underline; text-underline-offset: .2em;
   font-size: inherit; line-height: 1.55; overflow-wrap: anywhere;
 }
+.role-card { flex: none; max-height: 38dvh; overflow: auto; padding: 0 1rem; background: white; overflow-wrap: anywhere; }

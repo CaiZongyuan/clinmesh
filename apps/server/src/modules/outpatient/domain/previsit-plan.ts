@@ -1,5 +1,5 @@
 import { intakeFacts, relief } from './previsit-facts.ts'
-import type { Card } from '@clinmesh/contracts/patient-channel'
+import { intakeControls, type Card } from '@clinmesh/contracts/patient-channel'
 import { cards, chestStatus, conversation, type Turn } from './previsit.ts'
 
 const chest = /胸|心口|心前区/
@@ -13,7 +13,8 @@ const labels: Record<string, string> = {
 }
 
 function prompt(id: string, question: string, kind: Card['kind'] = 'text', hints: string[] = []): Card {
-  return { id, item: id, version: 1, question, kind, allowText: true, groups: [],
+  const control = id === 'severity' || id === 'duration' || id === 'onset' ? intakeControls[id] : undefined
+  return { ...(control && { control }), id, item: id, version: 1, question, kind, allowText: true, groups: [],
     ...(kind === 'number' && { unit: '分' }),
     options: [...hints.map((label, index) => ({ id: 'hint-' + index, label })),
       { id: 'unsure', label: '记不清' }, { id: 'unchecked', label: '没查过' }] }
@@ -94,14 +95,20 @@ export function medicalSummary(sourceTurns: Turn[], respondent: 'self' | 'family
   const details: string[] = []
   const history = { allergy: new Set<string>(), medication: new Set<string>() }
   let current: string | undefined
+  for (const item of ['duration', 'severity'] as const) {
+    const value = facts.get(item)
+    if (value) details.push((item === 'severity' ? '发作程度' : '持续时间') + value.quote)
+  }
   for (const part of parts) {
     if (presentation ? presentation.covered.has(part) : part === first) continue
     const item = topic(part)
+    if ((item === 'duration' || item === 'severity') && facts.has(item)) continue
     if (item === 'report') { if (!revisedReport) reports.push(part) }
     else if (item === 'medication' || item === 'allergy') history[item].add(part)
     else course.push(part.replace(relief, '$1后$2缓解').replace('停下来后', '停下后'))
   }
   for (const { item, answer } of answers) {
+    if ((item === 'duration' || item === 'severity') && facts.has(item)) continue
     if (item === 'complaint' || item === 'correction' || (item === 'onset' && presentation && facts.has('onset'))) continue
     if (item === 'allergy' || item === 'medication') history[item].add(answer)
     else if (item === 'now') current = answer

@@ -34,7 +34,8 @@ export interface OutpatientRoleplayService extends Pick<OutpatientPort, 'retryCo
   }
 }
 
-export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientRoleplayService) {
+export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientRoleplayService,
+  roleCard: (session: PatientChannelSession) => import('@clinmesh/contracts/patient-channel').PatientRoleCard | undefined) {
   const router = new Hono()
   const service = outpatient.consultation
   router.onError((error, context) => outpatientErrorResponse(context, error))
@@ -57,7 +58,7 @@ export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPo
     if (session.scopeKind !== 'roleplay' || session.sessionId !== context.req.header('x-patient-page')) {
       throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '对讲入口失效')
     }
-    return context.json(roleplaySnapshotSchema.parse(service.roleplayQuestion(session)))
+    return context.json(roleplaySnapshotSchema.parse({ ...service.roleplayQuestion(session), roleCard: roleCard(session) }))
   })
   router.post('/api/patient-channel/roleplay', async context => {
     context.header('Cache-Control', 'no-store')

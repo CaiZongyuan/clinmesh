@@ -1,3 +1,5 @@
+import type { PatientChannelSession } from '../identity/ports.ts'
+import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
 import { intakeFacts } from './domain/previsit-facts.ts'
 import { IntakeService, rowSchema } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
@@ -277,6 +279,18 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       const cases = new OutpatientCaseRepository(database)
       const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      function roleCard(session: PatientChannelSession): PatientRoleCard | undefined {
+        if (context.worldMode !== 'sandbox' || context.capabilityScope !== 'full-hospital') return
+        const outpatientCaseId = session.scopeKind === 'previsit' ? cases.previsitRegistration(session)?.caseId
+          : session.scopeKind === 'roleplay' ? session.scopeId : undefined
+        if (!outpatientCaseId) return
+        const binding = externalContext.readOutpatientCaseSource(session, outpatientCaseId, session.patientId)
+        if (!binding) return
+        const persona = simulationPort?.readCasePersonaBinding(session, binding.case_id)?.content
+        if (!persona || !('symptomExperience' in persona)) return
+        const { openingStatement, symptomExperience, knownHistorySummary, medicationMemory } = persona
+        return { openingStatement, symptomExperience, knownHistorySummary, medicationMemory }
+      }
       const facts = context.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
       let modelExecution: KernelModelExecutionPort | undefined
       const intake = facts && new IntakeService(context.unitOfWork, cases, facts, context.ports.tryResolve(DUTY_ROSTER_PORT),
@@ -284,7 +298,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         (scope, departmentId) => ({
           department: hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, departmentId, 'department')?.name_zh ?? '门诊',
           voiceAllowed: context.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? false,
-        }), () => modelExecution)
+        }), () => modelExecution, roleCard)
       if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
       patientChannel?.registerResolver('previsit', (target, issuer) => {
         const visit = cases.previsitRegistration(target)
@@ -573,6 +587,24 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       })
 
       if (intake) outpatient.previsitItems = intake.items
+      if (intake && patientChannel && context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital') {
+        const evidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+        outpatient.simulatePrevisit = (actor, { registrationId, runId }) => {
+          const { workspaceId, epoch } = actor
+          const target = { workspaceId, epoch, scopeId: registrationId, scopeKind: 'previsit' as const }
+          const visit = cases.previsitRegistration(target)
+          const source = visit && externalContext.readOutpatientCaseSource(actor, visit.caseId, visit.patientId)
+          if (!source || !visit || source.case_id !== runId || !cases.findCaseInScenarioRun(actor, visit.caseId)) {
+            throw new WorkflowError('WORKFLOW_CONFLICT', '当前挂号不属于本次仿真')
+          }
+          patientChannel.withSimulatedPrevisit(actor, { ...target, patientId: visit.patientId }, (raw, recorder, uploader, session) => {
+            const card = roleCard(session)
+            if (!card) throw new WorkflowError('WORKFLOW_CONFLICT', '当前患者角色卡不可用')
+            intake.simulate(raw, recorder, session, card)
+            evidence.submitMaterial?.(uploader, session)
+          })
+        }
+      }
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
       context.ports.register(OUTPATIENT_RETURN_VISIT_PORT, {
         start: (actor, patientId, encounterId) => registration.returnVisit(actor, patientId, encounterId),
@@ -1073,7 +1105,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       if (context.worldMode === 'sandbox' && channel) {
         channel.registerResolver('roleplay', (target, issuer) => consultation.roleplaySubject(target, issuer))
-        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient))
+        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient, roleCard))
       }
       context.mountRoutes('/', createOutpatientRouter({
         identity,

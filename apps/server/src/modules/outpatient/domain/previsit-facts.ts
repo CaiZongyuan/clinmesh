@@ -8,7 +8,9 @@ const symptomPhrase = /胸口?痛|头痛|头疼|膝痛|腿痛|腹痛|肚子疼|�
 const ambiguous = /不|未|没|否认|无|疑|吗|可能|[?？]|好像|也许/
 const relative = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|哥哥|姐姐|兄弟|朋友|别人|他人|她人|家族/
 const competing = /头痛|头疼|膝|腿|肚|胃|腰|背痛|咳嗽|气短|心慌/
-type Item = 'complaint' | 'onset' | 'trigger' | 'relief' | 'report'
+const duration = /[数几半一二两三四五六七八九十百\d]+(?:分钟|小时|秒钟)(?!前)/
+const severity = /(?<!\d)(?:10|[0-9一二三四五六七八九十])\s*分(?!钟)/
+type Item = 'duration' | 'severity' | 'complaint' | 'onset' | 'trigger' | 'relief' | 'report'
 type Fact = { item: Item; quote: string; answerId: string; version: number; turn: number }
 
 export function intakeFacts(turns: Turn[]) {
@@ -32,7 +34,9 @@ export function intakeFacts(turns: Turn[]) {
       facts.delete(turn.target)
       if (!relative.test(answer) && !ambiguous.test(answer)) {
         const options = {
-          onset: answer.match(period)?.[0],
+          duration: answer.match(duration)?.[0],
+          severity: answer.match(severity)?.[0],
+          onset: answer.match(period)?.[0] ?? answer.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)?.[0],
           complaint: answer.match(tightness)?.[0] ?? answer.match(symptomPhrase)?.[0],
           trigger: answer.match(exertion) ? answer : undefined,
           relief: relief.test(answer) ? answer : undefined,
@@ -73,6 +77,12 @@ export function intakeFacts(turns: Turn[]) {
         if (time && related) conflicts.add('onset')
         continue
       }
+      if (!/休息|停下|缓解|歇/.test(part)) {
+        const length = part.match(duration)?.[0]
+        if (length) add('duration', length)
+      }
+      const score = part.match(severity)?.[0]
+      if (score) add('severity', score)
       if (general && !symptom && item === 'complaint' && !facts.has('complaint') && part === general) {
         add('complaint', general)
         covered.add(part)

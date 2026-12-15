@@ -1,5 +1,6 @@
+import { RoleCard } from './role-card.tsx'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { intakeInputSchema, type IntakeInput, type IntakeView, type ReviewItem } from '@clinmesh/contracts/patient-channel'
+import { intakeControls, intakeInputSchema, type IntakeInput, type IntakeView, type ReviewItem } from '@clinmesh/contracts/patient-channel'
 
 export interface ReplyDraft {
   revision?: number
@@ -48,7 +49,17 @@ export function Conversation({ view, busy, reply, send, upload }: {
     const panel = thread.current
     if (panel) panel.scrollTop = review && !editing ? 0 : panel.scrollHeight
   }, [review, editing])
+  const draft = editing ? correction : text
+  const target = selected?.item
+  const control = editing ? target === 'duration' || target === 'severity' || target === 'onset' ? intakeControls[target] : undefined
+    : !review && card.control?.item === card.id && card.control.version === card.version ? card.control : undefined
   function update(value: string) {
+    if (editing) {
+      reply.correction = value
+      setCorrection(value)
+      setNotice('')
+      return
+    }
     reply.text = value
     setText(value)
     setNotice('')
@@ -70,7 +81,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
       voice.lang = 'zh-CN'
       voice.onresult = event => {
         if (voice !== recognition.current) return
-        update((reply.text ?? '') + (event.results[0]?.[0]?.transcript ?? ''))
+        update(((editing ? reply.correction : reply.text) ?? '') + (event.results[0]?.[0]?.transcript ?? ''))
       }
       voice.onerror = () => setNotice('语音识别未完成，请用文字回复。')
       voice.onend = () => { recognition.current = undefined; setListening(false) }
@@ -92,6 +103,19 @@ export function Conversation({ view, busy, reply, send, upload }: {
     deliver({ action: 'answer', revision, cardId: card.id, version: card.version, value: score ? Number.parseInt(clean, 10) : clean })
   }
   const locked = busy || listening
+  function submit() {
+    if (!draft.trim()) return
+    if (!review) return answer(draft)
+    if (!editing) reply.text = ''
+    deliver({ action: history.length >= 7 ? 'submit' : 'correct', revision, target, correction: draft.replace(/\s+/g, ' ').trim() })
+  }
+  function choose(value: string) {
+    if (draft.trim() && !/^\d+(?:分钟|分)$|^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(draft)) {
+      setNotice('请先发送或清空输入框里的文字，再使用控件。')
+      return
+    }
+    update(value)
+  }
   function digest() {
     const content = view.digest || history.map(entry => entry.answer).join('。') || '其他情况到诊室当面说。'
     const phrases = (view.phrases ?? []).map(phrase => ({ ...phrase, start: content.indexOf(phrase.quote) }))
@@ -100,7 +124,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
     let offset = 0
     for (const { item, quote, start } of phrases) {
       if (start < offset) continue
-      parts.push(content.slice(offset, start), <button key={item} disabled={editing || busy}
+      parts.push(content.slice(offset, start), <button key={item} disabled={editing || locked || !!text.trim()}
         onClick={() => { reply.target = item; setEditing(true) }}>{quote}</button>)
       offset = start + quote.length
     }
@@ -112,6 +136,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
       <div><h1>AI 预问诊助手</h1><small>ClinMesh 医院 · {view.department}</small></div>
       {!review && <button disabled={locked} onClick={() => verify(true)}>先结束</button>}
     </header>
+    <RoleCard card={view.roleCard} />
     <div class="thread" ref={thread} aria-live="polite">
       {review ? <article>
         <h2>我整理了一下，您看对吗？</h2>
@@ -125,17 +150,13 @@ export function Conversation({ view, busy, reply, send, upload }: {
         {text.trim() && <small>输入框还有未发送的内容，可返回补充。</small>}
         {editing ? <>
           {selected && <p>把“{selected.quote}”改成什么？</p>}
-          <label>更正内容<textarea disabled={busy} value={correction} maxLength={500} placeholder="请写下需要改正或补充的地方，原话会留给医生核对。"
-            onInput={event => { reply.correction = event.currentTarget.value; setCorrection(reply.correction) }} /></label>
-          <button disabled={busy || !correction.trim() || (history.length >= 7 && !!text.trim())} onClick={() => deliver({ action: history.length >= 7 ? 'submit' : 'correct',
-            revision, target: selected?.item, correction: correction.replace(/\s+/g, ' ').trim() })}>{history.length >= 7 ? '确认更正并交给医生' : '保存更正'}</button>
-          <button disabled={busy} class="secondary" onClick={() => { setCorrection(''); delete reply.target; reply.correction = ''; setEditing(false) }}>取消</button>
+          <button disabled={locked} class="secondary" onClick={() => { setCorrection(''); delete reply.target; reply.correction = ''; setEditing(false) }}>取消</button>
         </> : <>
           <div class="row">
-            <button disabled={busy} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
-            <button disabled={busy || !!text.trim()} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
+            <button disabled={locked || !!text.trim()} class="secondary" onClick={() => setEditing(true)}>修改内容</button>
+            <button disabled={locked || !!text.trim()} onClick={() => deliver({ action: 'submit', revision })}>确认交给医生</button>
           </div>
-          {history.length < 7 && <button disabled={busy} class="again" onClick={() => verify(false)}>再补充几句</button>}
+          {history.length < 7 && <button disabled={locked} class="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
       </article> : <>
         <div class="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · 候诊中</div>
@@ -143,32 +164,41 @@ export function Conversation({ view, busy, reply, send, upload }: {
           <p class="bubble">{entry.question}</p><p class="bubble mine">{entry.answer}</p>
         </div>)}
         <p class="bubble">{card.question}</p>
-        {card.kind === 'number' && <div class="scale">不适程度　<strong>{text || '请选择'}</strong>
-          <input aria-label="不适程度" type="range" min="0" max="10" value={Number.parseInt(text, 10) || 0}
-            onInput={event => update(event.currentTarget.value + '分')} />
-          <div class="row"><small>0 没有不适</small><small>10 非常难受</small></div>
-        </div>}
-        {card.kind === 'time' && <input aria-label="起病时间" type="datetime-local" onInput={event => update(event.currentTarget.value)} />}
         {card.id !== 'complaint' && <div class="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
           <button key={option.id} disabled={locked || !!text.trim()} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
         {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}
+      {control?.kind === 'scale' && <div class="scale">不适程度　<strong>{draft || '请选择'}</strong>
+        <input aria-label="不适程度" type="range" min={control.min} max={control.max} disabled={locked} value={Number.parseInt(draft, 10) || 0}
+          onInput={event => choose(event.currentTarget.value + control.unit)} />
+        <div class="row"><small>0 没有不适</small><small>10 非常难受</small></div>
+      </div>}
+      {control?.kind === 'datetime' && <input disabled={locked} aria-label="起病时间" type="datetime-local" onInput={event => choose(event.currentTarget.value)} />}
+      {control?.kind === 'duration' && <label class="scale">持续时间（分钟）
+        <input disabled={locked} type="number" inputMode="numeric" min={control.min} max={control.max}
+          onInput={event => {
+            const node = event.currentTarget
+            if (node.value && node.validity.valid) choose(node.value + control.unit)
+            else if (node.value) setNotice('请选择 1 至 1440 分钟，或直接用文字描述。')
+            else if (draft.endsWith(control.unit)) update('')
+          }} />
+      </label>}
       {notice && <p role="alert">{notice}</p>}
     </div>
-    {!review && <form autoComplete="off" onSubmit={event => { event.preventDefault(); answer(text) }}>
+    <form autoComplete="off" onSubmit={event => { event.preventDefault(); submit() }}>
       <div class="compose">
-        <textarea required aria-label="回复" placeholder="说说您的情况…" rows={2} value={text} maxLength={500} disabled={busy}
+        <textarea required aria-label={editing ? '更正内容' : '回复'} placeholder="说说您的情况…" rows={2} value={draft} maxLength={500} disabled={busy}
           onInput={event => update(event.currentTarget.value)}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) { event.preventDefault(); answer(text) } }} />
-        <button disabled={locked || !text.trim()}>发送</button>
+          onKeyDown={event => { if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) { event.preventDefault(); submit() } }} />
+        <button disabled={locked || !draft.trim()}>{history.length >= 7 ? '补充并提交' : editing ? '保存更正' : '发送'}</button>
       </div>
       <div class="tools">
         <button disabled={busy} type="button" onClick={dictate}><Icon name="voice" />{listening ? '停止' : '语音'}</button>
         <button disabled={locked} type="button" onClick={() => upload(true)}><Icon name="camera" />拍照</button>
         <button disabled={locked} type="button" onClick={() => upload(false)}><Icon name="file" />资料</button>
-        <button disabled={locked} type="button" onClick={() => verify(true)}>当面补充</button>
+        {!review && <button disabled={locked} type="button" onClick={() => verify(true)}>当面补充</button>}
       </div>
-    </form>}
+    </form>
   </div>
 }
