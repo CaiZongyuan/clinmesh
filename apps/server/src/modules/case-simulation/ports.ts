@@ -124,18 +124,7 @@ export {
   type ResolvedInstalledCasePack,
 }
 
-export interface ScenarioState {
-  clinicalReview: null | Record<string, unknown>
-  epoch: string
-  initialStateHash: string
-  kind: 'candidate' | 'density' | 'golden'
-  scenarioId: string
-  scenarioRunId: string
-  seed: number
-  status: 'active' | 'closed' | 'completed'
-  virtualTime: string
-  workspaceId: string
-}
+export type ScenarioState = import('@clinmesh/contracts/his').ScenarioState
 
 // ── Narrow Injected AI / Model Governance Port ──────────────────────────────
 

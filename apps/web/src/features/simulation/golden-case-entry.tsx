@@ -1,3 +1,4 @@
+import type { z } from 'zod'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import {
   authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema,
@@ -48,10 +49,10 @@ function CaseSelection({ locale, session, scope, onContinue }: Props & { scope: 
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId && run.participation === participation && run.payment === (mode === 'automatic' ? payment : undefined) && mode === (run.handoff ?? 'manual') ? run : undefined
   const queryKey = ['golden-case-pack', scope, selected]
-  const pack = useQuery({
+  const pack = useQuery<z.infer<typeof authoredCasePackSummarySchema>>({
     queryKey, retry: false, enabled: !!selected,
     refetchInterval: query => query.state.data?.handoff && !['finished', 'ended'].includes(query.state.data.handoff.stage) ? 5000 : false,
-    queryFn: ({ signal }) => apiGet(path + '?' + new URLSearchParams(selected), authoredCasePackSummarySchema, signal),
+    queryFn: ({ signal }) => apiGet(path + '?' + new URLSearchParams(Object.entries(selected ?? {}).flatMap(([key, value]) => typeof value === 'string' ? [[key, value]] : [])), authoredCasePackSummarySchema, signal),
   })
   const status = pack.data?.cases[0]?.case?.status
   const catalog = useQuery({
