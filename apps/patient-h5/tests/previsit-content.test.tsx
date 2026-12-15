@@ -47,7 +47,7 @@ afterEach(() => {
 })
 
 describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
-  it('胸痛患者：Agent 按轮次自主下发人体图+时程 → 疼痛滑块+鉴别卡（支持中途插话不丢卡片与红旗实时预警）→ 安全底线 → 提交', async () => {
+  it('胸痛患者：Agent 按轮次自主下发人体图+时程 → 疼痛滑块+鉴别卡（支持中途插话不丢卡片且无红旗拦截）→ 安全底线 → 提交', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true)
     const onAssist = vi.fn().mockImplementation(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse> => {
       if (input.mode !== 'turn') {
@@ -98,8 +98,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
               unit: '分',
               defaultValue: 5,
               ticks: [{ value: 0, label: '0 无痛' }, { value: 10, label: '10 剧痛' }],
-              redFlagAtOrAbove: 9,
-              redFlagLabel: '极剧烈疼痛（≥9/10分）',
             },
             {
               kind: 'choice_cards',
@@ -109,7 +107,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
               layout: 'cards',
               options: [
                 { id: 'ai_orthopnea', title: '平躺时胸闷加重', desc: '心功能线索' },
-                { id: 'ai_sweat', title: '伴大汗淋漓、恶心或濒死感', desc: '高危信号', redFlag: true, redFlagLabel: '伴大汗淋漓/恶心或濒死感' },
+                { id: 'ai_sweat', title: '伴大汗淋漓、恶心或明显不适', desc: '伴随线索' },
               ],
               denyLabel: '以上都没有（明确否认）',
               deniedSummary: '大汗淋漓与平躺加重',
@@ -186,7 +184,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     fireEvent.change(screen.getByLabelText('不适严重程度评分（0到10分）'), { target: { value: '7' } })
     fireEvent.click(screen.getByRole('button', { name: /平躺时胸闷加重/ }))
     fireEvent.click(screen.getByRole('button', { name: /伴大汗淋漓/ }))
-    expect(screen.getByRole('alert').textContent).toContain('急危红旗熔断')
+    expect(screen.queryByRole('alert')).toBeNull()
 
     // 中途底部对话栏插话 -> 解答并记入病情，且当前卡片不丢失
     fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
@@ -300,7 +298,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(payload.content.agentFindings).toEqual([{ label: '近期最高收缩压', value: '160～179 mmHg' }])
   })
 
-  it('发烧腹泻患者：Agent 动态下发体温滑块与大便色卡，点选黑便即刻触发红旗预警并写入专项记录', async () => {
+  it('发烧腹泻患者：Agent 动态下发体温滑块与大便色卡，且全程不触发红旗警示横幅', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true)
     const onAssist = vi.fn().mockResolvedValue({
       mode: 'turn',
@@ -320,8 +318,6 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
           unit: '℃',
           defaultValue: 38,
           ticks: [{ value: 36, label: '36℃' }, { value: 40, label: '40℃' }],
-          redFlagAtOrAbove: 40,
-          redFlagLabel: '超高热（≥40℃）',
         },
         {
           kind: 'swatch_select',
@@ -330,7 +326,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
           multi: false,
           options: [
             { id: 'sw_brown', title: '黄褐色稀便', swatch: 'brown' },
-            { id: 'sw_black', title: '柏油样黑便', desc: '警惕出血', swatch: 'black', redFlag: true, redFlagLabel: '柏油样黑便' },
+            { id: 'sw_black', title: '柏油样黑便', desc: '提示上消化道线索', swatch: 'black' },
           ],
         },
       ],
@@ -357,7 +353,91 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     })
     fireEvent.change(screen.getByLabelText('最高体温是多少？'), { target: { value: '39' } })
     fireEvent.click(screen.getByRole('button', { name: /柏油样黑便/ }))
-    expect(screen.getByRole('alert').textContent).toContain('柏油样黑便')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('填报中途提问「慢病有哪些」时给出通俗解释且不把问题文本污染进病情摘要', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn()
+      .mockResolvedValueOnce({
+        mode: 'turn',
+        source: 'rules',
+        action: 'ask',
+        assistantMessage: '请顺手核对一下过敏史和既往慢病：',
+        widgets: [{ kind: 'safety_confirm', id: 'w_safe', title: '用药安全核对' }],
+        redFlags: [],
+      } satisfies PrevisitAssistResponse)
+      .mockResolvedValueOnce(undefined)
+
+    render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onSubmit={onSubmit}
+        view={INITIAL_CARDIO_VIEW}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '最近偶发头晕' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '无上述慢病' })).toBeTruthy()
+    })
+
+    // 中途在卡片页提问“慢病有哪些” -> 即使离线兜底也返回通俗慢性病释义，不显示“已顺手记入病情摘要”
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '慢病有哪些' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/高血压、糖尿病、高血脂、冠心病/)).toBeTruthy()
+    })
+    expect(screen.queryByText('已顺手记入病情摘要')).toBeNull()
+    expect(screen.getByRole('button', { name: '无上述慢病' })).toBeTruthy()
+  })
+
+  it('首屏直接提问「气短是什么意思」不提前结束对话、保留快捷症状胶囊，且网络中断时绝不自动跳到最终提交页', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockResolvedValue(undefined)
+
+    render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onSubmit={onSubmit}
+        view={INITIAL_CARDIO_VIEW}
+      />,
+    )
+
+    // 1. 首屏问名词“气短是什么意思” -> 走插话问答，直接解释气短，保留首屏快捷胶囊且不跳最终提交页
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+      target: { value: '气短是什么意思' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/气不够用、呼吸比平时费力/)).toBeTruthy()
+    })
+    expect(onAssist).toHaveBeenLastCalledWith(expect.objectContaining({
+      isInterjection: true,
+      latestUserMessage: '气短是什么意思',
+    }))
+    expect(screen.queryByRole('button', { name: '确认提交给医生' })).toBeNull()
+    expect(screen.getByRole('button', { name: /气短 \/ 喘不上气/ })).toBeTruthy()
+
+    // 2. 选症状发送时若遇网络异常（onAssist 返回 undefined）-> 绝不自动跳到最终摘要提交页
+    fireEvent.click(screen.getByRole('button', { name: /气短 \/ 喘不上气/ }))
+    fireEvent.click(screen.getByRole('button', { name: /告诉 AI 医助/ }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/刚才网络开小差/)).toBeTruthy()
+    })
+    expect(screen.queryByRole('button', { name: '确认提交给医生' })).toBeNull()
   })
 
   it('慢病复诊支持随时提前提交，且已提交回执可点修改后重新提交并保留已记录说明', async () => {
@@ -408,13 +488,13 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
             freeNote: '持续胸痛 2 小时',
           },
           summary: '本人填写 · 心血管内科',
-          redFlags: ['伴大汗淋漓/恶心或濒死感'],
+          redFlags: [],
           submittedAt: '2026-08-24T09:00:00.000Z',
         }}
       />,
     )
 
-    expect(screen.getByRole('alert').textContent).toContain('请立即前往分诊台或急诊就医')
+    expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '修改后重新提交' }))
     expect(screen.getByText('持续胸痛 2 小时')).toBeTruthy()
   })

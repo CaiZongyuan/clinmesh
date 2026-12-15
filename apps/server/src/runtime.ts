@@ -886,7 +886,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workflow.outpatientService.previsit?.attachAi({
         completeJson: input => recoverableChatCompletions.completeJson({
           jsonSchema: input.jsonSchema,
-          maxAttempts: 1,
+          maxAttempts: 2,
           model: previsitAssistModel,
           schemaName: input.schemaName,
           ...(input.signal === undefined ? {} : { signal: input.signal }),

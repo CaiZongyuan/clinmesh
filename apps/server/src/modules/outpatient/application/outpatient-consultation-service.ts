@@ -387,13 +387,8 @@ export class OutpatientConsultationService {
       context,
       matched.map(row => row.registration_id),
     )
-    const prioritized = matched.toSorted((left, right) => {
-      const leftUrgent = left.status === 'awaiting-doctor' && previsitBadges?.get(left.registration_id)?.hasRedFlags === true ? 0 : 1
-      const rightUrgent = right.status === 'awaiting-doctor' && previsitBadges?.get(right.registration_id)?.hasRedFlags === true ? 0 : 1
-      return leftUrgent - rightUrgent
-    })
-    const total = prioritized.length
-    const paged = prioritized.slice((page - 1) * pageSize, page * pageSize)
+    const total = matched.length
+    const paged = matched.slice((page - 1) * pageSize, page * pageSize)
     const pagedPatientIds = paged.map(row => row.patient_id)
     const insuredPatientIds = this.#context.billing.listInsuredPatientIds(context, pagedPatientIds)
     const missingExtensionPatientIds = pagedPatientIds.filter(patientId => (

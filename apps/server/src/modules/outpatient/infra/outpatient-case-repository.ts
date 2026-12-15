@@ -596,20 +596,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
-        ORDER BY
-          ${status === 'pending'
-            ? `CASE WHEN COALESCE((
-              SELECT json_array_length(previsit.red_flags_json)
-              FROM previsit_intake_session AS previsit
-              WHERE previsit.workspace_id = outpatient_case.workspace_id
-                AND previsit.epoch = outpatient_case.epoch
-                AND previsit.registration_id = outpatient_case.registration_id
-                AND previsit.status <> 'expired'
-              ORDER BY previsit.updated_at DESC, previsit.rowid DESC
-              LIMIT 1
-            ), 0) > 0 THEN 0 ELSE 1 END,`
-            : ''}
-          outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(context.workspaceId, context.epoch, pageSize, (page - 1) * pageSize),
     )

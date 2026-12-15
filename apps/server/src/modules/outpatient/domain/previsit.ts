@@ -10,7 +10,6 @@ import {
   type PrevisitVisualContent,
 } from '@clinmesh/contracts/patient-channel'
 import {
-  findPrevisitComplaintOption,
   findPrevisitFollowUpGroup,
   findPrevisitFollowUpOption,
   resolvePrevisitBodyPartLabels,
@@ -19,7 +18,6 @@ import {
   resolvePrevisitFollowUpGroups,
   resolvePrevisitFollowUpLabels,
   resolvePrevisitQualityLabels,
-  screenPrevisitFreeTextRedFlags,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 
 export const PREVISIT_SELF_REPORTED_PREFIX = '患者诊前自述：'
@@ -77,52 +75,13 @@ export function containsForbiddenScopeOverride(value: unknown): boolean {
   return false
 }
 
-export function screenVisualRedFlags(content: PrevisitVisualContent): string[] {
-  const found = new Set<string>()
-  for (const id of content.selectedComplaints) {
-    const option = findPrevisitComplaintOption(id)
-    if (option?.redFlag === true) {
-      found.add(option.redFlagLabel ?? option.title)
-    }
-  }
-  for (const id of [...content.selectedFollowUps, ...content.revisitRedFlags]) {
-    const option = findPrevisitFollowUpOption(id)
-    if (option?.redFlag === true) {
-      found.add(option.redFlagLabel ?? option.title)
-    }
-  }
-  for (const dynamicAnswer of content.dynamicFollowUpAnswers) {
-    if (dynamicAnswer.redFlag === true) {
-      found.add(dynamicAnswer.label)
-    }
-    for (const keywordLabel of screenPrevisitFreeTextRedFlags(dynamicAnswer.label)) {
-      found.add(keywordLabel)
-    }
-  }
-  for (const finding of content.agentFindings ?? []) {
-    if (finding.redFlag === true) {
-      found.add(`${finding.label}：${finding.value}`.slice(0, 80))
-    }
-    for (const keywordLabel of screenPrevisitFreeTextRedFlags(`${finding.label} ${finding.value}`)) {
-      found.add(keywordLabel)
-    }
-  }
-  if (content.severityScore !== undefined && content.severityScore >= 9) {
-    found.add('极剧烈疼痛（≥9/10分）')
-  }
-  if (content.freeNote !== undefined && content.freeNote.trim().length > 0) {
-    for (const label of screenPrevisitFreeTextRedFlags(content.freeNote)) {
-      found.add(label)
-    }
-  }
-  return [...found]
+// Previsit red-flag screening is disabled; triage urgency is strictly clinician-graded.
+export function screenVisualRedFlags(_content: PrevisitVisualContent): string[] {
+  return []
 }
 
-export function screenPlaceholderRedFlags(content: PrevisitContent): string[] {
-  if (content.kind === 'visual-v1') {
-    return screenVisualRedFlags(content)
-  }
-  return screenPrevisitFreeTextRedFlags(`${content.chiefComplaint}\n${content.supplementalNotes ?? ''}`)
+export function screenPlaceholderRedFlags(_content: PrevisitContent): string[] {
+  return []
 }
 
 export function classifyPrevisitAgeBand(
@@ -266,13 +225,6 @@ function buildVisualPrevisitArtifacts(
       : `我看到${respondent === 'family' ? '家属' : '您'}选择了进诊室当面沟通复诊情况，请问${subjectPronoun}近期症状和服药都还稳定吗？`
 
     const pendingFollowUps: PrevisitFollowUpItem[] = []
-    if (redFlags.length > 0) {
-      pendingFollowUps.push({
-        id: 'red-flag-verify',
-        question: `高危红旗优先核实：${redFlags.join('、')}`,
-        reason: 'not-asked',
-      })
-    }
     if (!content.revisitChange) {
       pendingFollowUps.push({
         id: 'revisit-change',
@@ -386,9 +338,7 @@ function buildVisualPrevisitArtifacts(
 
   const openingPrompt = chiefComplaintText.length === 0
     ? `我看到${respondent === 'family' ? '家属' : '您'}选择了进诊室当面说明，请问${subjectPronoun}今天最不舒服的是哪里？`
-    : redFlags.length > 0
-      ? `我看候诊时填了「${chiefComplaintText}」，还提到「${redFlags[0]}」，我们先重点核实一下这些症状，现在还难受吗？`
-      : `我看候诊时填了「${chiefComplaintText}」${content.timing ? `、${content.timing}` : ''}，今天主要是这个情况吗？`
+    : `我看候诊时填了「${chiefComplaintText}」${content.timing ? `、${content.timing}` : ''}，今天主要是这个情况吗？`
 
   const followUpGroups = resolvePrevisitFollowUpGroups(
     blueprint,
@@ -397,37 +347,19 @@ function buildVisualPrevisitArtifacts(
   )
   const selectedFollowUpSet = new Set(content.selectedFollowUps)
   const deniedGroupSet = new Set(content.deniedFollowUpGroups)
-  const ruleRedFlagOptionIds = followUpGroups.flatMap(group => (
-    group.options.filter(opt => opt.redFlag === true).map(opt => opt.id)
-  ))
-  const redFlagScreeningAddressed = ruleRedFlagOptionIds.length === 0
-    || ruleRedFlagOptionIds.some(id => selectedFollowUpSet.has(id))
-    || deniedGroupSet.has('rule_redflag_guard')
-    || followUpGroups
-      .filter(group => group.options.some(opt => opt.redFlag === true))
-      .every(group => deniedGroupSet.has(group.id) || group.options.some(opt => selectedFollowUpSet.has(opt.id)))
   const hasAnyDynamicResponse = content.dynamicFollowUpAnswers.length > 0
     || content.dynamicDeniedSummaries.length > 0
     || (content.agentFindings ?? []).length > 0
   const hasLocalizedSymptomHint = /(?:痛|疼|发紧|压迫|闷|皮疹|肿|麻)/u.test(
     `${complaintLabels.join(' ')} ${freeNote}`,
   )
-  const unansweredFollowUpGroup = !redFlagScreeningAddressed || (
-    !hasAnyDynamicResponse
+  const unansweredFollowUpGroup = !hasAnyDynamicResponse
     && followUpGroups.some(group => (
       !deniedGroupSet.has(group.id)
       && !group.options.some(opt => selectedFollowUpSet.has(opt.id))
     ))
-  )
 
   const pendingFollowUps: PrevisitFollowUpItem[] = []
-  if (redFlags.length > 0) {
-    pendingFollowUps.push({
-      id: 'red-flag-verify',
-      question: `高危红旗优先核实：${redFlags.join('、')}`,
-      reason: 'not-asked',
-    })
-  }
   if (complaintLabels.length === 0 && freeNote.length === 0 && agentFindingClauses.length === 0) {
     pendingFollowUps.push({
       id: 'chief-complaint',

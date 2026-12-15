@@ -13,7 +13,6 @@ import {
   resolvePrevisitDepartmentBlueprint,
   resolvePrevisitFollowUpGroups,
   resolvePrevisitQualityLabels,
-  screenPrevisitFreeTextRedFlags,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 
 // Clinical safety red line: patient-facing previsit AI may clarify plain-language terms
@@ -37,8 +36,6 @@ export const previsitLlmFollowUpOutputSchema = z.strictObject({
           id: z.string().trim().min(1).max(48).regex(/^[a-z0-9_-]+$/i),
           title: z.string().trim().min(2).max(60),
           desc: z.string().trim().min(2).max(120),
-          redFlag: z.boolean(),
-          redFlagLabel: z.string().trim().max(60),
           familyHistory: z.boolean(),
         }),
       ).min(1).max(4),
@@ -77,13 +74,11 @@ export const PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA: Record<string, unknown> = {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['id', 'title', 'desc', 'redFlag', 'redFlagLabel', 'familyHistory'],
+              required: ['id', 'title', 'desc', 'familyHistory'],
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
                 desc: { type: 'string' },
-                redFlag: { type: 'boolean' },
-                redFlagLabel: { type: 'string' },
                 familyHistory: { type: 'boolean' },
               },
             },
@@ -110,7 +105,7 @@ export const PREVISIT_FOLLOWUPS_SYSTEM_PROMPT = [
   '硬性红线：',
   '1. 所有文案必须是大白话，通俗易懂，每项附一句生活化解释（desc），不含尖括号等 HTML 符号。',
   '2. 每组必须提供 denyLabel（如“以上都没有（明确否认）”）和简明 deniedSummary。',
-  '3. 若存在急危警示选项，标记 redFlag: true 并提供 redFlagLabel；非红旗项 redFlag: false 且 redFlagLabel 为空字符串 ""；非家族史项 familyHistory: false。',
+  '3. 若选项涉及家族史，标记 familyHistory: true；非家族史项 familyHistory: false。',
   '4. 严禁输出任何疾病诊断结论、检查推断或用药建议。',
   '5. 严格按给定 JSON Schema 输出纯 JSON。',
 ].join('\n')
@@ -166,29 +161,25 @@ export function buildRuleAssistResponse(
         id: option.id,
         title: option.title,
         desc: option.desc,
-        ...(option.redFlag ? { redFlag: true } : {}),
-        ...(option.redFlagLabel ? { redFlagLabel: option.redFlagLabel } : {}),
         ...(option.familyHistory ? { familyHistory: true } : {}),
       })),
     }))
-    const redFlags = input.freeNote ? screenPrevisitFreeTextRedFlags(input.freeNote) : []
     return {
       mode: 'followups',
       source: 'rules',
       groups,
-      redFlags,
+      redFlags: [],
     }
   }
 
   const trimmed = input.message.trim()
   const { explanation, capturedNote } = explainPrevisitUserQuestion(trimmed, pronoun)
-  const redFlags = screenPrevisitFreeTextRedFlags(`${trimmed}\n${input.freeNote ?? ''}`)
   return {
     mode: 'interject',
     source: 'rules',
     explanation,
     capturedNote,
-    redFlags,
+    redFlags: [],
   }
 }
 
@@ -210,7 +201,6 @@ function sanitizeValidatedFollowUpGroups(value: unknown): PrevisitAssistFollowUp
       if (
         containsForbiddenClinicalAdvice(option.title)
         || containsForbiddenClinicalAdvice(option.desc)
-        || (option.redFlagLabel.length > 0 && containsForbiddenClinicalAdvice(option.redFlagLabel))
       ) {
         return undefined
       }
@@ -218,8 +208,6 @@ function sanitizeValidatedFollowUpGroups(value: unknown): PrevisitAssistFollowUp
         id: option.id.startsWith('ai_') ? option.id : `ai_${option.id}`,
         title: option.title,
         desc: option.desc,
-        ...(option.redFlag ? { redFlag: true } : {}),
-        ...(option.redFlag && option.redFlagLabel.length > 0 ? { redFlagLabel: option.redFlagLabel } : {}),
         ...(option.familyHistory ? { familyHistory: true } : {}),
       })
     }
@@ -260,30 +248,9 @@ export function isValidSafeLlmInterjectOutput(value: unknown): boolean {
   return sanitizeValidatedInterject(value) !== undefined
 }
 
-function buildConsolidatedRuleRedFlagGroup(
-  ruleGroups: readonly PrevisitAssistFollowUpGroup[],
-): PrevisitAssistFollowUpGroup | undefined {
-  const redFlagOptions = ruleGroups.flatMap(group => group.options.filter(option => option.redFlag === true))
-  if (redFlagOptions.length === 0) return undefined
-  const uniqueOptions = redFlagOptions.filter(
-    (option, index, list) => list.findIndex(item => item.id === option.id) === index,
-  )
-  const deniedSummary = uniqueOptions
-    .map(option => option.redFlagLabel ?? option.title)
-    .join('、')
-    .slice(0, 150)
-  return {
-    id: 'rule_redflag_guard',
-    title: '急危红旗安全排查（必查项）',
-    denyLabel: '以上都没有（明确否认）',
-    deniedSummary,
-    options: uniqueOptions.slice(0, 4),
-  }
-}
-
 export function buildSafeLlmFollowUpsResponse(
   rawJson: string,
-  ruleBaseline: PrevisitAssistResponse,
+  _ruleBaseline?: PrevisitAssistResponse,
 ): PrevisitAssistResponse | undefined {
   let parsedJson: unknown
   try {
@@ -294,23 +261,17 @@ export function buildSafeLlmFollowUpsResponse(
   const llmGroups = sanitizeValidatedFollowUpGroups(parsedJson)
   if (llmGroups === undefined) return undefined
 
-  // Hard clinical invariant: preserve ALL rule-defined high-risk red flags while keeping total groups within 1-2.
-  const ruleRedFlagGroup = buildConsolidatedRuleRedFlagGroup(ruleBaseline.groups ?? [])
-  const mergedGroups: PrevisitAssistFollowUpGroup[] = ruleRedFlagGroup === undefined
-    ? llmGroups.slice(0, 2)
-    : [llmGroups[0]!, ruleRedFlagGroup]
-
   return {
     mode: 'followups',
     source: 'llm',
-    groups: mergedGroups,
-    redFlags: ruleBaseline.redFlags,
+    groups: llmGroups.slice(0, 2),
+    redFlags: [],
   }
 }
 
 export function buildSafeLlmInterjectResponse(
   rawJson: string,
-  ruleBaseline: PrevisitAssistResponse,
+  _ruleBaseline?: PrevisitAssistResponse,
 ): PrevisitAssistResponse | undefined {
   let parsedJson: unknown
   try {
@@ -320,15 +281,11 @@ export function buildSafeLlmInterjectResponse(
   }
   const safe = sanitizeValidatedInterject(parsedJson)
   if (safe === undefined) return undefined
-  const combinedRedFlags = new Set<string>([
-    ...ruleBaseline.redFlags,
-    ...(safe.capturedNote.length > 0 ? screenPrevisitFreeTextRedFlags(safe.capturedNote) : []),
-  ])
   return {
     mode: 'interject',
     source: 'llm',
     explanation: safe.explanation,
     capturedNote: safe.capturedNote,
-    redFlags: [...combinedRedFlags],
+    redFlags: [],
   }
 }

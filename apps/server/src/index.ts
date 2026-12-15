@@ -1,9 +1,16 @@
 import { mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 import { readServerConfig, readServerEnvironment } from './config.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 import { createSupervisedRestartController, startServer } from './server.ts'
+
+// Importing `undici` (via BYOK SSRF guard) replaces Node's built-in global dispatcher with a plain Agent,
+// which silently drops `NODE_USE_ENV_PROXY=1`. Restore EnvHttpProxyAgent explicitly when enabled.
+if (process.env.NODE_USE_ENV_PROXY === '1') {
+  setGlobalDispatcher(new EnvHttpProxyAgent())
+}
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url))
 const config = readServerConfig(readServerEnvironment(process.env))

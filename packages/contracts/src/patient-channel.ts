@@ -418,7 +418,7 @@ export const previsitAssistResponseSchema = z.strictObject({
   groups: z.array(previsitAssistFollowUpGroupSchema).max(3).optional(),
   explanation: z.string().max(400).optional(),
   capturedNote: z.string().max(200).optional(),
-  action: z.enum(['ask', 'complete', 'red_flag_stop']).optional(),
+  action: z.enum(['ask', 'complete']).optional(),
   assistantMessage: z.string().max(500).optional(),
   clinicalFocus: z.string().max(120).optional(),
   widgets: z.array(previsitWidgetSchema).max(2).optional(),

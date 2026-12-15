@@ -46,10 +46,15 @@ import {
 import {
   PREVISIT_AGENT_TURN_JSON_SCHEMA,
   PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
+  PREVISIT_INTERJECT_TURN_JSON_SCHEMA,
+  PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT,
   buildDesensitizedAgentTurnPayload,
+  buildDesensitizedInterjectTurnPayload,
   buildSafeLlmAgentTurnResponse,
+  buildSafeLlmInterjectTurnResponse,
   buildSmartRuleAgentTurn,
   isValidSafeAgentTurnLlmOutput,
+  isValidSafeInterjectTurnLlmOutput,
 } from '../domain/previsit-agent.ts'
 import {
   PREVISIT_FOLLOWUPS_SYSTEM_PROMPT,
@@ -79,7 +84,6 @@ import {
   parsePrevisitClinicalDraftJson,
   parsePrevisitContentJson,
   parsePrevisitFollowUpsJson,
-  parsePrevisitRedFlagsJson,
   type PrevisitIntakeRow,
 } from '../infra/previsit-repository.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
@@ -139,14 +143,13 @@ function formatShortQueueNumber(registrationNumber: string): string {
 
 function toQueueBadge(row: PrevisitIntakeRow): PrevisitQueueBadge {
   const preview = row.summary.trim()
-  const redFlags = parsePrevisitRedFlagsJson(row.red_flags_json)
   return previsitQueueBadgeSchema.parse({
     status: row.status,
     respondent: row.respondent,
     submittedAt: row.submitted_at,
     summaryPreview: preview.length > 0 ? preview.slice(0, 64) : null,
-    redFlags,
-    hasRedFlags: redFlags.length > 0,
+    redFlags: [],
+    hasRedFlags: false,
   })
 }
 
@@ -173,8 +176,8 @@ export class PrevisitService {
     this.#ai = options.ai
     this.#clinicalContext = options.clinicalContext
     this.#attachmentStore = options.attachmentStore
-    this.#aiTimeoutMs = options.aiTimeoutMs ?? 2_500
-    this.#turnAiTimeoutMs = options.aiTimeoutMs ?? 6_500
+    this.#aiTimeoutMs = options.aiTimeoutMs ?? 20_000
+    this.#turnAiTimeoutMs = options.aiTimeoutMs ?? 30_000
   }
 
   attachAi(ai: PrevisitAiPort | undefined): void {
@@ -224,20 +227,8 @@ export class PrevisitService {
     const queueCtx = this.#cases.readPrevisitQueueContext(session, session.scopeId)
     if (queueCtx === undefined) return undefined
 
-    const previsitByReg = this.#repository.listLatestByRegistrationIds(
-      session,
-      queueCtx.peers.map(peer => peer.registrationId),
-    )
-    const hasRedFlagsFor = (registrationId: string): boolean => {
-      const row = previsitByReg.get(registrationId)
-      if (row === undefined) return false
-      return parsePrevisitRedFlagsJson(row.red_flags_json).length > 0
-    }
-
+    // Queue order is driven solely by clinician-assigned triage acuity (level-1..4) and arrival time.
     const sortedPeers = [...queueCtx.peers].sort((left, right) => {
-      const leftRf = hasRedFlagsFor(left.registrationId) ? 0 : 1
-      const rightRf = hasRedFlagsFor(right.registrationId) ? 0 : 1
-      if (leftRf !== rightRf) return leftRf - rightRf
       const leftAcuity = left.acuityCode ? (ACUITY_PRIORITY_RANK[left.acuityCode] ?? 5) : 5
       const rightAcuity = right.acuityCode ? (ACUITY_PRIORITY_RANK[right.acuityCode] ?? 5) : 5
       if (leftAcuity !== rightAcuity) return leftAcuity - rightAcuity
@@ -248,8 +239,7 @@ export class PrevisitService {
 
     const myIndex = sortedPeers.findIndex(peer => peer.registrationId === queueCtx.registrationId)
     const aheadCount = myIndex >= 0 ? myIndex : 0
-    const myRedFlag = hasRedFlagsFor(queueCtx.registrationId)
-    const priorityElevated = myRedFlag || queueCtx.acuityCode === 'level-1'
+    const priorityElevated = queueCtx.acuityCode === 'level-1'
     const estimatedWaitMinutes = priorityElevated
       ? 0
       : queueCtx.stage === 'awaiting-triage'
@@ -331,7 +321,7 @@ export class PrevisitService {
       respondent: row.respondent,
       content: phoneSafeContent,
       summary: row.summary,
-      redFlags: parsePrevisitRedFlagsJson(row.red_flags_json),
+      redFlags: [],
       attachments: parsePrevisitAttachmentsJson(row.attachments_json),
       submittedAt: row.submitted_at,
     })
@@ -473,45 +463,74 @@ export class PrevisitService {
       const timeout = setTimeout(() => controller.abort(), timeoutMs)
       try {
         const isFollowUps = input.mode === 'followups'
+        const isTurnInterjection = isTurn && input.isInterjection === true
         const completion = await this.#ai.completeJson({
-          jsonSchema: isTurn
-            ? PREVISIT_AGENT_TURN_JSON_SCHEMA
-            : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
+          jsonSchema: isTurnInterjection
+            ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
+            : isTurn
+              ? PREVISIT_AGENT_TURN_JSON_SCHEMA
+              : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
           schemaName: 'previsit_intake_assist',
-          systemPrompt: isTurn
-            ? PREVISIT_AGENT_TURN_SYSTEM_PROMPT
-            : (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
-          userPayload: isTurn
-            ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext, uploadedAttachments)
-            : buildDesensitizedAssistPayload(context, input),
+          systemPrompt: isTurnInterjection
+            ? PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT
+            : isTurn
+              ? PREVISIT_AGENT_TURN_SYSTEM_PROMPT
+              : (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
+          userPayload: isTurnInterjection
+            ? buildDesensitizedInterjectTurnPayload(context, input)
+            : isTurn
+              ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext, uploadedAttachments)
+              : buildDesensitizedAssistPayload(context, input),
           signal: controller.signal,
           validate: value => (
-            isTurn
-              ? isValidSafeAgentTurnLlmOutput(value)
-              : (isFollowUps
-                  ? isValidSafeLlmFollowUpOutput(value)
-                  : isValidSafeLlmInterjectOutput(value))
+            isTurnInterjection
+              ? isValidSafeInterjectTurnLlmOutput(value)
+              : isTurn
+                ? isValidSafeAgentTurnLlmOutput(value)
+                : (isFollowUps
+                    ? isValidSafeLlmFollowUpOutput(value)
+                    : isValidSafeLlmInterjectOutput(value))
           ),
           usageContext: {
             workspaceId: session.workspaceId,
             epoch: session.epoch,
-            taskId: `previsit-assist:${session.sessionId}:${input.mode}${isTurn ? `:${input.turnNumber}` : ''}`,
+            taskId: `previsit-assist:${session.sessionId}:${input.mode}${isTurn ? `:${input.turnNumber}` : ''}${isTurnInterjection ? ':q' : ''}:${randomUUID()}`,
             caseId: visit.caseId,
             stage: 'previsit',
             trigger: 'manual',
             sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
           },
         })
-        const safeLlm = isTurn
-          ? buildSafeLlmAgentTurnResponse(completion.content, context, input, ruleBaseline)
-          : (isFollowUps
-              ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
-              : buildSafeLlmInterjectResponse(completion.content, ruleBaseline))
+        const safeLlm = isTurnInterjection
+          ? buildSafeLlmInterjectTurnResponse(completion.content)
+          : isTurn
+            ? buildSafeLlmAgentTurnResponse(completion.content, context, input, ruleBaseline)
+            : (isFollowUps
+                ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
+                : buildSafeLlmInterjectResponse(completion.content, ruleBaseline))
         if (safeLlm !== undefined) {
           result = safeLlm
         }
-      } catch {
+      } catch (error) {
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
+        if (process.env.VITEST === undefined) {
+          const chain: Array<{ readonly name?: string; readonly code?: string; readonly httpStatus?: number }> = []
+          let cursor: unknown = error
+          for (let depth = 0; depth < 5 && cursor !== null && typeof cursor === 'object'; depth += 1) {
+            const node = cursor as { readonly name?: string; readonly code?: string; readonly httpStatus?: number; readonly cause?: unknown }
+            chain.push({
+              ...(node.name ? { name: node.name } : {}),
+              ...(node.code ? { code: node.code } : {}),
+              ...(node.httpStatus !== undefined ? { httpStatus: node.httpStatus } : {}),
+            })
+            cursor = node.cause
+          }
+          console.warn('[previsit-assist] fallback to rules', {
+            mode: input.mode,
+            isInterjection: isTurn && input.isInterjection === true,
+            chain,
+          })
+        }
       } finally {
         clearTimeout(timeout)
       }
@@ -583,7 +602,7 @@ export class PrevisitService {
         respondent: row.respondent,
         summary: row.summary,
         openingPrompt: row.opening_prompt,
-        redFlags: parsePrevisitRedFlagsJson(row.red_flags_json),
+        redFlags: [],
         pendingFollowUps: parsePrevisitFollowUpsJson(row.pending_follow_ups_json),
         clinicalDraft: parsePrevisitClinicalDraftJson(row.clinical_draft_json),
         attachments: parsePrevisitAttachmentsJson(row.attachments_json),

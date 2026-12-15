@@ -16,12 +16,10 @@ import {
   PREVISIT_REVISIT_RED_FLAGS,
   PREVISIT_TIMINGS,
   explainPrevisitUserQuestion,
-  findPrevisitComplaintOption,
   resolvePrevisitBodyPartLabels,
   resolvePrevisitComplaintLabels,
   resolvePrevisitDepartmentBlueprint,
   resolvePrevisitQualityLabels,
-  screenPrevisitFreeTextRedFlags,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 import type {
   PrevisitClinicalContextSnapshot,
@@ -72,11 +70,10 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
     'positiveFindings',
     'deniedFindings',
     'inferredDuration',
-    'redFlags',
     'widgets',
   ],
   properties: {
-    action: { type: 'string', enum: ['ask', 'complete', 'red_flag_stop'] },
+    action: { type: 'string', enum: ['ask', 'complete'] },
     assistantMessage: { type: 'string' },
     clinicalFocus: { type: 'string' },
     keepCurrentWidgets: { type: 'boolean' },
@@ -84,7 +81,6 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
     positiveFindings: { type: 'array', items: { type: 'string' } },
     deniedFindings: { type: 'array', items: { type: 'string' } },
     inferredDuration: { type: 'string' },
-    redFlags: { type: 'array', items: { type: 'string' } },
     widgets: {
       type: 'array',
       maxItems: 1,
@@ -103,8 +99,6 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
           'step',
           'unit',
           'defaultValue',
-          'redFlagAtOrAbove',
-          'redFlagLabel',
           'multi',
           'layout',
           'denyLabel',
@@ -135,8 +129,6 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
           step: { type: 'number' },
           unit: { type: 'string' },
           defaultValue: { type: 'number' },
-          redFlagAtOrAbove: { type: 'number' },
-          redFlagLabel: { type: 'string' },
           multi: { type: 'boolean' },
           layout: { type: 'string', enum: ['cards', 'capsules'] },
           denyLabel: { type: 'string' },
@@ -148,14 +140,12 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['id', 'title', 'desc', 'swatch', 'redFlag', 'redFlagLabel', 'familyHistory'],
+              required: ['id', 'title', 'desc', 'swatch', 'familyHistory'],
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
                 desc: { type: 'string' },
                 swatch: { type: 'string' },
-                redFlag: { type: 'boolean' },
-                redFlagLabel: { type: 'string' },
                 familyHistory: { type: 'boolean' },
               },
             },
@@ -163,6 +153,19 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA: Record<string, unknown> = {
         },
       },
     },
+  },
+}
+
+// Ultra-lean 3-field JSON schema dedicated to mid-turn patient questions / interjections
+// (e.g. "慢病有哪些", "什么是绞痛") so LLMs reply quickly and specifically without widget overhead.
+export const PREVISIT_INTERJECT_TURN_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['assistantMessage', 'capturedNote', 'keepCurrentWidgets'],
+  properties: {
+    assistantMessage: { type: 'string' },
+    capturedNote: { type: 'string' },
+    keepCurrentWidgets: { type: 'boolean' },
   },
 }
 
@@ -185,8 +188,6 @@ const rawLlmWidgetSchema = z.strictObject({
   step: z.number(),
   unit: z.string(),
   defaultValue: z.number(),
-  redFlagAtOrAbove: z.number(),
-  redFlagLabel: z.string(),
   multi: z.boolean(),
   layout: z.enum(['cards', 'capsules']),
   denyLabel: z.string(),
@@ -199,15 +200,13 @@ const rawLlmWidgetSchema = z.strictObject({
       title: z.string(),
       desc: z.string(),
       swatch: z.string(),
-      redFlag: z.boolean(),
-      redFlagLabel: z.string(),
       familyHistory: z.boolean(),
     }),
   ),
 })
 
 const rawLlmAgentTurnOutputSchema = z.strictObject({
-  action: z.enum(['ask', 'complete', 'red_flag_stop']),
+  action: z.enum(['ask', 'complete']),
   assistantMessage: z.string().trim().min(4).max(500),
   clinicalFocus: z.string().max(120),
   keepCurrentWidgets: z.boolean(),
@@ -215,9 +214,25 @@ const rawLlmAgentTurnOutputSchema = z.strictObject({
   positiveFindings: z.array(z.string()).max(6),
   deniedFindings: z.array(z.string()).max(6),
   inferredDuration: z.string().max(64),
-  redFlags: z.array(z.string()).max(8),
   widgets: z.array(rawLlmWidgetSchema).max(1),
 })
+
+const rawLlmInterjectTurnOutputSchema = z.strictObject({
+  assistantMessage: z.string().trim().min(4).max(500),
+  capturedNote: z.string().max(200),
+  keepCurrentWidgets: z.boolean(),
+})
+
+export const PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT = [
+  '你是中国公立医院诊前预问诊 AI 医助。患者在填写预问诊卡片的过程中插话提出疑问或补充了一句说明。',
+  '请针对患者的具体输入，用温暖清晰的大白话直接回答（例如问“慢病有哪些”就举例常见慢性病如高血压、糖尿病、冠心病、慢阻肺、高血脂等并引导怎么勾选；问某个医学词就用生活化语言解释清楚），严禁套用千篇一律的模板敷衍。',
+  '硬性红线：',
+  '1) 严禁给出疾病诊断结论、推测病因或开药/加药/停药/检查建议；',
+  '2) 严禁索要姓名、身份证号、电话等隐私信息，也严禁泄露或念出患者院内既往诊断原文；',
+  '3) 若患者是在提问/问名词含义（如“慢病有哪些”“什么是绞痛”“怎么选”），未陈述新的自身症状，capturedNote 必须输出空字符串 ""！只有患者明确说了新的客观症状或服药事实（如“我昨晚还发烧 38.5 度”“吃过降压药”），才把客观事实写入 capturedNote；',
+  '4) keepCurrentWidgets 固定输出 true，方便患者看完回答后继续操作当前卡片；',
+  '5) assistantMessage 简洁温和（不超过 180 字），只输出严格符合 JSON Schema 的纯 JSON。',
+].join('\n')
 
 export const PREVISIT_AGENT_TURN_SYSTEM_PROMPT = [
   '你是中国公立医院诊前预问诊 AI 医助，面向候诊患者通过 3～5 轮轻松自然的对话收集病情并同步给接诊医生。',
@@ -231,18 +246,17 @@ export const PREVISIT_AGENT_TURN_SYSTEM_PROMPT = [
   '3) 严禁索要姓名、身份证号、电话等隐私信息；',
   '4) 只使用简体中文和通俗大白话，医学词必须配大白话释义。',
   '仅在真正帮患者省去打字麻烦时，每轮按需最多挑 1 个轻量组件：',
-  '- choice_cards：最常用的轻量点选组件，优先用 layout="capsules"（简洁小胶囊）或精简 layout="cards"，2～4 个关键鉴别/专病包必问/红旗项即可，配 denyLabel="以上都没有（明确否认）" 与 deniedSummary。',
+  '- choice_cards：最常用的轻量点选组件，优先用 layout="capsules"（简洁小胶囊）或精简 layout="cards"，2～4 个关键鉴别或专病包必问项即可，配 denyLabel="以上都没有（明确否认）" 与 deniedSummary。',
   '- body_atlas：人体部位图谱。仅当患者只说了笼统部位（如“肚子痛”“胸口不舒服”“身上痛”）且还没说清具体区域时偶用一次；血压偏高、血脂高、体检指标异常、头晕、心慌、乏力、慢病复诊或已明确说清位置时绝对不要弹！已用过不要重复出。',
-  '- swatch_select：性状/色卡图。仅当涉及大便颜色/黑便/血便、痰液颜色/咯血或尿色需要直观分辨时用一次；options 2～4 项，swatch 取 clear/white/yellow/green/rust/red/black/brown/pale/amber 之一，黑便/鲜血便/咯血设 redFlag=true。',
-  '- scale_slider：通用量表滑块。仅当量化剧烈疼痛或发烧最高体温且患者未报数字时用一次；未用字段填 0 或 ""。',
+  '- swatch_select：性状/色卡图。仅当涉及大便颜色/黑便/血便、痰液颜色/咯血或尿色需要直观分辨时用一次；options 2～4 项，swatch 取 clear/white/yellow/green/rust/red/black/brown/pale/amber 之一。',
+  '- scale_slider：通用量表滑块。仅当量化疼痛程度或发烧最高体温且患者未报数字时用一次；未用字段填 0 或 ""。',
   '- timeline_pills：起病时长胶囊。仅当患者完全没提持续时间且不好用一句对话带过时偶用一次。',
   '- safety_confirm：过敏史 + 既往慢病 + 来院前服药轻确认卡。在临近收尾且尚未核对过敏/慢病时最多用一次（也可先自然口头问一句）。',
   '交互与控时规则：',
   '- 若输入中的 patientBackground 包含 matchedDiseasePacks（当前医院已启用的专病包）与 priorSignalTags（患者既往就诊静默信号）或 triageChiefComplaint（分诊初录主诉），优先把专病包 requiredQuestions 融入你的追问话术或单个精简 choice_cards 中。',
   '- 若输入中包含 uploadedAttachments（仅含类型与名称，不含画面），请自然确认“看到您已上传相关资料，医生接诊时会直接查看”，无需患者手打药名或化验单数字。',
   '- 严守隐私红线：patientBackground 里的 priorSignalTags 仅用于帮助你精准选题，严禁向手机页面直接回显或念出患者历史化验数值或院内既往诊断原文（须用自然的通用问法，如“最近有没有心慌手抖出冷汗的低血糖表现？”“父母亲属有没有较年轻得过冠心病或血脂偏高？”）。',
-  '- 若患者正在提问医学术语（如“什么是压榨感？”“什么是黑便？”），先在 assistantMessage 用 1～2 句温暖大白话解答；若是纯名词提问，capturedNote 必须为 ""，并设 keepCurrentWidgets=true、widgets=[]。',
-  '- 若命中急危红旗（持续剧烈胸痛伴大汗/放射痛、晕厥、呕血/柏油黑便、咯血、进行性呼吸困难、剧痛≥9分、高热≥40℃、血压≥180伴剧烈头痛/视物模糊、肢体无力或口齿不清），立即设 action="red_flag_stop"、widgets=[]，在 assistantMessage 醒目提醒立刻线下告知分诊台或急诊。',
+  '- 若患者正在提问医学术语或常识（如“慢病有哪些？”“什么是压榨感？”“什么是黑便？”），先在 assistantMessage 用 1～2 句温暖大白话直接回答具体问题；若是纯提问，capturedNote 必须为 ""，并设 keepCurrentWidgets=true、widgets=[]。',
   '- 控时上限 5 轮：若核心病情与安全底线已齐（通常 2～4 轮）或 turnNumber >= 4 且已确认安全底线（或 turnNumber >= 5），设 action="complete"、widgets=[]，用一句话总结已收集重点并请患者点击提交给医生。',
   '只输出严格符合 JSON Schema 的 JSON，不要输出任何额外解释或代码块。',
 ].join('\n')
@@ -325,8 +339,6 @@ function normalizeLlmWidget(
     const defaultValue = raw.defaultValue >= min && raw.defaultValue <= max
       ? raw.defaultValue
       : (scaleType === 'temperature' ? 37.5 : Math.round((min + max) / 2))
-    const rfLabel = sanitizeText(raw.redFlagLabel, 80)
-    const hasRedFlag = raw.redFlagAtOrAbove > min && raw.redFlagAtOrAbove <= max
     const candidate = previsitWidgetSchema.safeParse({
       kind: 'scale_slider',
       id,
@@ -339,10 +351,6 @@ function normalizeLlmWidget(
       unit,
       defaultValue,
       ticks: buildDefaultScaleTicks(scaleType, min, max),
-      ...(hasRedFlag ? {
-        redFlagAtOrAbove: raw.redFlagAtOrAbove,
-        redFlagLabel: rfLabel || (scaleType === 'temperature' ? '高热预警' : '极重度不适'),
-      } : {}),
     })
     return candidate.success ? candidate.data : undefined
   }
@@ -378,13 +386,11 @@ function normalizeLlmWidget(
         const tone: PrevisitSwatchTone = SWATCH_TONES.has(opt.swatch)
           ? (opt.swatch as PrevisitSwatchTone)
           : 'pale'
-        const rfLabel = sanitizeText(opt.redFlagLabel, 80)
         return {
           id: `ai_${sanitizeId(opt.id, `sw_${index}_${optIdx}`)}`.slice(0, 64),
           title: optTitle,
           ...(optDesc.length > 0 ? { desc: optDesc } : {}),
           swatch: tone,
-          ...(opt.redFlag ? { redFlag: true, redFlagLabel: rfLabel || optTitle } : {}),
         }
       })
       .filter((item): item is NonNullable<typeof item> => item !== undefined)
@@ -412,12 +418,10 @@ function normalizeLlmWidget(
       if (optTitle.length === 0 || containsForbiddenClinicalAdvice(optTitle) || containsForbiddenClinicalAdvice(optDesc)) {
         return undefined
       }
-      const rfLabel = sanitizeText(opt.redFlagLabel, 80)
       return {
         id: `ai_${sanitizeId(opt.id, `opt_${index}_${optIdx}`)}`.slice(0, 64),
         title: optTitle,
         ...(optDesc.length > 0 ? { desc: optDesc } : {}),
-        ...(opt.redFlag ? { redFlag: true, redFlagLabel: rfLabel || optTitle } : {}),
         ...(opt.familyHistory ? { familyHistory: true } : {}),
       }
     })
@@ -438,49 +442,6 @@ function normalizeLlmWidget(
   return candidate.success ? candidate.data : undefined
 }
 
-const CRITICAL_AGENT_RED_FLAG_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?:大汗淋漓|濒死感)/u, '伴大汗淋漓/恶心或濒死感'],
-  [/(?:晕厥|晕倒|意识丧失|意识模糊)/u, '晕厥或意识异常'],
-  [/(?:呕血|柏油样黑便|黑便|黏液脓血便|血便)/u, '消化道出血预警（呕血/黑便/血便）'],
-  [/(?:咯血|痰中带血)/u, '咯血或痰中带血'],
-  [/(?:静息呼吸困难|说话费力|喘不上气)/u, '明显呼吸困难'],
-  [/(?:180\s*mmHg|≥\s*180|剧烈头痛.*视物模糊)/u, '高血压急症预警'],
-  [/(?:肢体.*无力|口角歪斜|说话含糊|言语含糊)/u, '急性神经功能缺损预警'],
-  [/(?:超高热|40(?:\.0)?\s*℃|≥\s*40)/u, '超高热（≥40℃）'],
-]
-
-function screenAgentTurnDeterministicRedFlags(input: PrevisitAgentTurnInput): string[] {
-  const found = new Set<string>()
-  for (const id of input.selectedComplaints) {
-    const option = findPrevisitComplaintOption(id)
-    if (option?.redFlag) found.add(option.redFlagLabel ?? option.title)
-  }
-  if (input.severityScore !== undefined && input.severityScore >= 9) {
-    found.add('极剧烈疼痛（≥9/10分）')
-  }
-  for (const finding of input.agentFindings) {
-    if (finding.redFlag) found.add(`${finding.label}：${finding.value}`.slice(0, 80))
-    for (const label of screenPrevisitFreeTextRedFlags(`${finding.label} ${finding.value}`)) {
-      found.add(label)
-    }
-  }
-  const textPool = [
-    input.freeNote ?? '',
-    input.latestUserMessage,
-    ...input.transcript.filter(entry => entry.role === 'user').map(entry => entry.text),
-  ].join('\n')
-  for (const label of screenPrevisitFreeTextRedFlags(textPool)) {
-    found.add(label)
-  }
-  const nonNegatedPool = textPool.replace(/(?:以上都没有|明确否认|否认|无|没有|未见)[^，。；！？\n]{0,24}/gu, ' ')
-  for (const [pattern, label] of CRITICAL_AGENT_RED_FLAG_PATTERNS) {
-    if (pattern.test(nonNegatedPool)) {
-      found.add(label)
-    }
-  }
-  return [...found]
-}
-
 export function isValidSafeAgentTurnLlmOutput(value: unknown): boolean {
   const parsed = rawLlmAgentTurnOutputSchema.safeParse(value)
   if (!parsed.success) return false
@@ -492,6 +453,61 @@ export function isValidSafeAgentTurnLlmOutput(value: unknown): boolean {
     if (containsForbiddenClinicalAdvice(item)) return false
   }
   return true
+}
+
+export function isValidSafeInterjectTurnLlmOutput(value: unknown): boolean {
+  const parsed = rawLlmInterjectTurnOutputSchema.safeParse(value)
+  if (!parsed.success) return false
+  if (containsForbiddenClinicalAdvice(parsed.data.assistantMessage)) return false
+  if (containsForbiddenClinicalAdvice(parsed.data.capturedNote)) return false
+  return true
+}
+
+export function buildDesensitizedInterjectTurnPayload(
+  context: PrevisitIntakeContext,
+  input: PrevisitAgentTurnInput,
+): Record<string, unknown> {
+  return {
+    department: context.departmentNameZh,
+    visitKind: context.visitKind,
+    ageBand: context.ageBand,
+    sex: context.sex,
+    respondent: input.respondent === 'family' ? '家属代填（称呼患者）' : '本人填写（称呼您）',
+    recentTranscript: input.transcript.slice(-4),
+    latestUserMessage: input.latestUserMessage,
+  }
+}
+
+export function buildSafeLlmInterjectTurnResponse(
+  rawJson: string,
+): PrevisitAssistResponse | undefined {
+  let raw: unknown
+  try {
+    raw = JSON.parse(rawJson)
+  } catch {
+    return undefined
+  }
+  const parsed = rawLlmInterjectTurnOutputSchema.safeParse(raw)
+  if (!parsed.success || !isValidSafeInterjectTurnLlmOutput(parsed.data)) {
+    return undefined
+  }
+  const assistantMessage = sanitizeText(parsed.data.assistantMessage, 500)
+  const capturedNote = sanitizeText(parsed.data.capturedNote, 200)
+  const response = previsitAssistResponseSchema.safeParse({
+    mode: 'turn',
+    source: 'llm',
+    action: 'ask',
+    assistantMessage,
+    keepCurrentWidgets: true,
+    widgets: [],
+    factPatch: {
+      ...(capturedNote.length > 0 ? { capturedNote } : {}),
+      positiveFindings: [],
+      deniedFindings: [],
+    },
+    redFlags: [],
+  })
+  return response.success ? response.data : undefined
 }
 
 export function buildDesensitizedAgentTurnPayload(
@@ -529,7 +545,6 @@ export function buildDesensitizedAgentTurnPayload(
           titleZh: pack.titleZh,
           matchSource: pack.matchSource,
           requiredQuestions: pack.questionnaireItems.slice(0, 6),
-          redFlagHints: pack.redFlagHints.slice(0, 3),
         })),
       },
     }),
@@ -572,13 +587,6 @@ export function buildSafeLlmAgentTurnResponse(
   const data = parsed.data
   const askedKinds = new Set<PrevisitWidgetKind>(input.askedWidgetKinds)
   const allergyAnswered = input.allergyStatus !== 'unanswered'
-  const deterministicRedFlags = screenAgentTurnDeterministicRedFlags(input)
-  const mergedRedFlags = [
-    ...new Set([
-      ...deterministicRedFlags,
-      ...data.redFlags.map(item => sanitizeText(item, 80)).filter(item => item.length > 0),
-    ]),
-  ]
 
   const normalizedWidgets = data.widgets
     .map((widget, idx) => normalizeLlmWidget(widget, idx, context, askedKinds, allergyAnswered))
@@ -587,15 +595,12 @@ export function buildSafeLlmAgentTurnResponse(
 
   // Hard server-side turn ceiling & safety enforcement
   const isTurnCeiling = input.turnNumber >= MAX_AGENT_TURNS && !input.isInterjection
-  let action: 'ask' | 'complete' | 'red_flag_stop' = data.action
+  let action: 'ask' | 'complete' = data.action
   let widgets: readonly PrevisitWidget[] = normalizedWidgets
   let assistantMessage = sanitizeText(data.assistantMessage, 500)
   const keepCurrentWidgets = data.keepCurrentWidgets === true && input.isInterjection === true
 
-  if (action === 'red_flag_stop' || (mergedRedFlags.length > 0 && !input.isInterjection && input.turnNumber >= 2 && data.action !== 'ask')) {
-    action = 'red_flag_stop'
-    widgets = []
-  } else if (isTurnCeiling) {
+  if (isTurnCeiling) {
     action = 'complete'
     widgets = []
     if (!assistantMessage.includes('提交')) {
@@ -632,7 +637,7 @@ export function buildSafeLlmAgentTurnResponse(
       deniedFindings,
       ...(inferredDuration.length > 0 ? { inferredDuration } : {}),
     },
-    redFlags: mergedRedFlags,
+    redFlags: [],
   })
   return response.success ? response.data : undefined
 }
@@ -658,11 +663,14 @@ function detectSymptomIntent(
   }
   const blueprint = resolvePrevisitDepartmentBlueprint(context.departmentId, context.departmentNameZh)
   const complaintText = resolvePrevisitComplaintLabels(input.selectedComplaints, blueprint).join(' ')
+  const pureQuestionPattern = /^(?:(?:什么叫|什么是|啥叫|啥是).{1,12}|.{0,12}(?:有哪些|是什么|什么意思|啥意思|指什么|指啥))[？?吗呀呢]*$/u
   const combined = [
     complaintText,
     input.freeNote ?? '',
-    input.latestUserMessage,
-    ...input.transcript.filter(t => t.role === 'user').map(t => t.text),
+    pureQuestionPattern.test(input.latestUserMessage.trim()) ? '' : input.latestUserMessage,
+    ...input.transcript
+      .filter(t => t.role === 'user' && !pureQuestionPattern.test(t.text.trim()))
+      .map(t => t.text),
   ].join(' ')
 
   const nonNegated = combined.replace(/(?:不|无|没有|否认|未见|暂无)[^，。；！？,.;!?\s]{0,6}/gu, ' ')
@@ -707,8 +715,6 @@ interface PlainPackChoiceOption {
   readonly packCode: string
   readonly title: string
   readonly desc: string
-  readonly redFlag?: boolean
-  readonly redFlagLabel?: string
   readonly familyHistory?: boolean
 }
 
@@ -744,9 +750,7 @@ const KNOWN_PACK_QUESTION_COPY: Readonly<Record<string, Omit<PlainPackChoiceOpti
   },
   'heart-failure-decompensation-symptom': {
     title: '近期平躺喘憋、夜间憋醒或双腿浮肿明显加重',
-    desc: '警惕心功能负荷加重，需优先评估',
-    redFlag: true,
-    redFlagLabel: '平躺喘憋或水肿明显加重（心功能预警）',
+    desc: '帮助医生评估近期心功能负荷变化',
   },
 }
 
@@ -791,7 +795,7 @@ export function buildSmartRuleAgentTurn(
   uploadedAttachments?: readonly { readonly kind: string; readonly label: string }[],
 ): PrevisitAssistResponse {
   const subject = input.respondent === 'family' ? '患者' : '您'
-  const redFlags = screenAgentTurnDeterministicRedFlags(input)
+  const redFlags: string[] = []
   const asked = new Set<PrevisitWidgetKind>(input.askedWidgetKinds)
   const safetyDone = asked.has('safety_confirm') || input.allergyStatus !== 'unanswered'
   const activePacks = clinicalContext?.activePacks ?? []
@@ -833,24 +837,7 @@ export function buildSmartRuleAgentTurn(
     }
   }
 
-  // 2. Hard red-flag stop when confirmed high-risk symptoms appear from turn >= 2
-  const criticalRedFlagPresent = redFlags.some(flag => (
-    /(?:大汗|濒死|晕厥|晕倒|呕血|黑便|血便|咯血|呼吸困难|剧烈疼痛|高热|180|高血压急症|意识|肢体无力|口齿不清|神经功能缺损)/u.test(flag)
-  ))
-  if (criticalRedFlagPresent && input.turnNumber >= 2) {
-    return {
-      mode: 'turn',
-      source: 'rules',
-      action: 'red_flag_stop',
-      assistantMessage: `注意：刚才提到的「${redFlags.join('、')}」属于急危预警线索。系统已暂停后续繁琐提问，请立即线下告知分诊台或急诊优先处理，不要干等。`,
-      clinicalFocus: '急危红旗即时熔断',
-      widgets: [],
-      factPatch: { positiveFindings: [], deniedFindings: [] },
-      redFlags,
-    }
-  }
-
-  // 3. Hard ceiling at turn >= 5
+  // 2. Hard ceiling at turn >= 5
   if (input.turnNumber >= MAX_AGENT_TURNS) {
     return {
       mode: 'turn',
@@ -944,12 +931,10 @@ export function buildSmartRuleAgentTurn(
                 id: opt.id,
                 title: opt.title,
                 desc: opt.desc,
-                redFlag: true,
-                redFlagLabel: opt.redFlagLabel ?? opt.title,
               })),
             ],
-            denyLabel: '近期平稳、无新发急危情况',
-            deniedSummary: '新发胸痛、呼吸困难或黑便等急危症状',
+            denyLabel: '近期平稳、无新发不适',
+            deniedSummary: '新发胸痛、呼吸困难或黑便等不适',
           },
         ],
         factPatch: { positiveFindings: [], deniedFindings: [] },
@@ -976,7 +961,7 @@ export function buildSmartRuleAgentTurn(
         source: 'rules',
         action: 'ask',
         assistantMessage: `${attachmentAck}收到，血压／血脂偏高不需要填疼痛图谱。麻烦快速确认一下${subject}近期有没有伴随下面这些信号：`,
-        clinicalFocus: '血压预警排查',
+        clinicalFocus: '血压伴随症状排查',
         widgets: [
           {
             kind: 'choice_cards',
@@ -985,9 +970,9 @@ export function buildSmartRuleAgentTurn(
             multi: true,
             layout: 'cards',
             options: [
-              { id: 'bp_180_plus', title: '在家测到高压 ≥ 180 mmHg', desc: '血压显著升高，需优先评估', redFlag: true, redFlagLabel: '收缩压≥180mmHg' },
-              { id: 'bp_headache', title: '剧烈头痛、看东西模糊或恶心', desc: '高血压急症需优先排查', redFlag: true, redFlagLabel: '血压高伴剧烈头痛/视物模糊' },
-              { id: 'bp_chest', title: '胸闷、胸痛或活动后喘不上气', desc: '排查心脏负荷线索', redFlag: true, redFlagLabel: '血压高伴胸闷胸痛' },
+              { id: 'bp_180_plus', title: '在家测到高压 ≥ 180 mmHg', desc: '血压显著升高，方便医生提前评估' },
+              { id: 'bp_headache', title: '剧烈头痛、看东西模糊或恶心', desc: '帮助医生评估血压波动影响' },
+              { id: 'bp_chest', title: '胸闷、胸痛或活动后喘不上气', desc: '排查心脏负荷线索' },
               ...(hasCardioPack
                 ? collectPackOptions(cardioPacks, 2).filter(opt => opt.packCode === 'family-history-premature-cad')
                 : [{ id: 'bp_dizzy', title: '偶尔头胀、轻度头晕或颈部发紧', desc: '常见血压波动表现' }]),
@@ -1062,8 +1047,8 @@ export function buildSmartRuleAgentTurn(
             layout: 'cards',
             options: [
               { id: 'exertion', title: '快走、上坡或劳累时诱发，休息几分钟缓解', desc: '典型劳力相关胸闷/压榨感' },
-              { id: 'sweat', title: '伴大汗淋漓、恶心或濒死感', desc: '需立即心电图优先评估', redFlag: true, redFlagLabel: '伴大汗淋漓/恶心或濒死感' },
-              { id: 'chest_syncope', title: '伴眼前发黑、晕厥或明显喘不上气', desc: '高危警示信号', redFlag: true, redFlagLabel: '胸痛伴晕厥或呼吸困难' },
+              { id: 'sweat', title: '伴大汗淋漓、恶心或明显不适', desc: '帮助医生判断发作轻重程度' },
+              { id: 'chest_syncope', title: '伴眼前发黑、晕厥或明显喘不上气', desc: '重要伴随心血管线索' },
               ...(hasCardioPack
                 ? collectPackOptions(cardioPacks, 3).filter(
                     opt => opt.packCode === 'family-history-premature-cad'
@@ -1137,13 +1122,13 @@ export function buildSmartRuleAgentTurn(
             kind: 'swatch_select',
             id: 'stool_swatch',
             title: '大便的颜色和性状最接近哪种？',
-            hint: '按色卡直观点选即可，黑便或血便会触发优先提醒',
+            hint: '按色卡直观点选即可，方便医生提前了解',
             multi: false,
             options: [
               { id: 'stool_brown_loose', title: '黄褐色稀糊 / 水样便', desc: '常见消化不良或急性胃肠炎', swatch: 'brown' },
               { id: 'stool_pale', title: '陶土色 / 明显发白', desc: '提示胆道线索', swatch: 'pale' },
-              { id: 'stool_bloody', title: '带鲜血或黏液脓血便', desc: '需尽快评估肠道出血/感染', swatch: 'red', redFlag: true, redFlagLabel: '血便或黏液脓血便' },
-              { id: 'stool_melena', title: '柏油样黑便（发黑发亮）', desc: '警惕上消化道出血', swatch: 'black', redFlag: true, redFlagLabel: '柏油样黑便' },
+              { id: 'stool_bloody', title: '带鲜血或黏液脓血便', desc: '帮助医生评估肠道出血或感染线索', swatch: 'red' },
+              { id: 'stool_melena', title: '柏油样黑便（发黑发亮）', desc: '提示上消化道出血可能线索', swatch: 'black' },
             ],
             denyLabel: '大便正常 / 没注意',
             deniedSummary: '黑便、血便及明显腹泻',
@@ -1158,8 +1143,8 @@ export function buildSmartRuleAgentTurn(
         mode: 'turn',
         source: 'rules',
         action: 'ask',
-        assistantMessage: `好的，再快速排查一下有没有这几个重要的消化道警示信号：`,
-        clinicalFocus: '消化道红旗排查',
+        assistantMessage: `好的，再快速确认一下有没有这几个重要的消化道伴随情况：`,
+        clinicalFocus: '消化道伴随线索',
         widgets: [
           {
             kind: 'choice_cards',
@@ -1168,9 +1153,9 @@ export function buildSmartRuleAgentTurn(
             multi: true,
             layout: 'cards',
             options: [
-              { id: 'gi_bleed', title: '呕血、咖啡样呕吐物或柏油样黑便', desc: '警惕消化道出血', redFlag: true, redFlagLabel: '呕血或黑便' },
-              { id: 'gi_fever_jaundice', title: '高热寒战、眼睛发黄或尿色像浓茶', desc: '排查肝胆急症线索', redFlag: true, redFlagLabel: '高热伴黄疸/浓茶尿' },
-              { id: 'gi_walk_pain', title: '走路震痛、肚脐痛后转移到右下腹', desc: '排查急性阑尾炎线索', redFlag: true, redFlagLabel: '转移性右下腹痛伴震痛' },
+              { id: 'gi_bleed', title: '呕血、咖啡样呕吐物或柏油样黑便', desc: '排查上消化道出血线索' },
+              { id: 'gi_fever_jaundice', title: '高热寒战、眼睛发黄或尿色像浓茶', desc: '排查肝胆相关伴随线索' },
+              { id: 'gi_walk_pain', title: '走路震痛、肚脐痛后转移到右下腹', desc: '排查急性腹痛常见部位特征' },
               { id: 'gi_nausea', title: '反酸烧心、打嗝或轻度恶心', desc: '常见上消化道表现' },
             ],
             denyLabel: '以上都没有（明确否认）',
@@ -1226,8 +1211,6 @@ export function buildSmartRuleAgentTurn(
             unit: '℃',
             defaultValue: 38.5,
             ticks: buildDefaultScaleTicks('temperature', 36, 41),
-            redFlagAtOrAbove: 40,
-            redFlagLabel: '超高热（≥40℃）',
           },
         ],
         factPatch: { positiveFindings: [], deniedFindings: [] },
@@ -1251,7 +1234,7 @@ export function buildSmartRuleAgentTurn(
               { id: 'sp_clear', title: '清稀白痰 / 泡沫痰', desc: '常见上呼吸道刺激或病毒感染', swatch: 'clear' },
               { id: 'sp_yellow', title: '黄痰 / 黄绿浓痰', desc: '提示气道分泌物增多', swatch: 'yellow' },
               { id: 'sp_rust', title: '铁锈色痰', desc: '需医生重点听诊与拍片评估', swatch: 'rust' },
-              { id: 'sp_blood', title: '痰中带血或直接咯血', desc: '高危呼吸道警示信号', swatch: 'red', redFlag: true, redFlagLabel: '痰中带血或咯血' },
+              { id: 'sp_blood', title: '痰中带血或直接咯血', desc: '重要呼吸道伴随线索', swatch: 'red' },
             ],
             denyLabel: '干咳无痰 / 没咳嗽',
             deniedSummary: '黄脓痰及咯血',
@@ -1266,19 +1249,19 @@ export function buildSmartRuleAgentTurn(
         mode: 'turn',
         source: 'rules',
         action: 'ask',
-        assistantMessage: `好的，再快速确认一下有没有喘憋或下面这些需要优先处理的信号：`,
-        clinicalFocus: '呼吸风险排查',
+        assistantMessage: `好的，再快速确认一下有没有喘憋或下面这些伴随情况：`,
+        clinicalFocus: '呼吸伴随线索',
         widgets: [
           {
             kind: 'choice_cards',
             id: 'resp_redflags',
-            title: '有没有以下急危表现？（可多选）',
+            title: '有没有以下伴随表现？（可多选）',
             multi: true,
             layout: 'cards',
             options: [
-              { id: 'resp_dyspnea', title: '安静坐着也明显喘不上气、说话费力', desc: '需尽快测指氧与优先评估', redFlag: true, redFlagLabel: '静息呼吸困难' },
-              { id: 'resp_mental', title: '高热伴精神萎靡、嗜睡或意识模糊', desc: '急危信号请立即告知分诊', redFlag: true, redFlagLabel: '高热伴意识异常' },
-              { id: 'resp_chest', title: '伴明显胸痛或吸气时刺痛', desc: '需排查胸膜或心肺问题', redFlag: true, redFlagLabel: '发热咳嗽伴胸痛' },
+              { id: 'resp_dyspnea', title: '安静坐着也明显喘不上气、说话费力', desc: '帮助医生评估呼吸困难程度' },
+              { id: 'resp_mental', title: '高热伴精神萎靡、嗜睡或意识模糊', desc: '记录全身伴随表现供医生评估' },
+              { id: 'resp_chest', title: '伴明显胸痛或吸气时刺痛', desc: '排查胸膜或心肺伴随线索' },
             ],
             denyLabel: '以上都没有（明确否认）',
             deniedSummary: '静息呼吸困难、意识异常及胸痛',
@@ -1319,8 +1302,8 @@ export function buildSmartRuleAgentTurn(
         mode: 'turn',
         source: 'rules',
         action: 'ask',
-        assistantMessage: `${attachmentAck}明白，头晕或心慌先不用点人体图。麻烦快速确认一下${subject}有没有伴随下面任何一项预警信号：`,
-        clinicalFocus: '神经心血管预警',
+        assistantMessage: `${attachmentAck}明白，头晕或心慌先不用点人体图。麻烦快速确认一下${subject}有没有伴随下面这些情况：`,
+        clinicalFocus: '神经心血管线索',
         widgets: [
           {
             kind: 'choice_cards',
@@ -1329,9 +1312,9 @@ export function buildSmartRuleAgentTurn(
             multi: true,
             layout: 'cards',
             options: [
-              { id: 'nr_syncope', title: '真的晕倒过或短暂失去意识', desc: '需优先心电图与急诊评估', redFlag: true, redFlagLabel: '晕厥/意识丧失' },
-              { id: 'nr_stroke', title: '单侧手脚发麻无力、口角歪斜或说话含糊', desc: '卒中预警请立即告知分诊', redFlag: true, redFlagLabel: '肢体无力或言语含糊' },
-              { id: 'nr_chest', title: '同时伴胸痛、大汗或呼吸困难', desc: '需立即心肺优先评估', redFlag: true, redFlagLabel: '心慌头晕伴胸痛大汗' },
+              { id: 'nr_syncope', title: '真的晕倒过或短暂失去意识', desc: '帮助医生评估晕厥相关线索' },
+              { id: 'nr_stroke', title: '单侧手脚发麻无力、口角歪斜或说话含糊', desc: '帮助医生评估神经系统伴随表现' },
+              { id: 'nr_chest', title: '同时伴胸痛、大汗或呼吸困难', desc: '帮助医生评估心肺伴随线索' },
               { id: 'nr_spin', title: '起身发黑、天旋地转或心跳漏跳', desc: '帮助医生区分体位、前庭或心律原因' },
             ],
             denyLabel: '以上都没有（明确否认）',
@@ -1392,8 +1375,8 @@ export function buildSmartRuleAgentTurn(
         mode: 'turn',
         source: 'rules',
         action: 'ask',
-        assistantMessage: `记下了位置。再快速确认一下有没有活动受限或需要优先处理的信号：`,
-        clinicalFocus: '伴随信号排查',
+        assistantMessage: `记下了位置。再快速确认一下有没有活动受限或下面这些伴随表现：`,
+        clinicalFocus: '伴随表现核对',
         widgets: [
           {
             kind: 'choice_cards',
@@ -1402,8 +1385,8 @@ export function buildSmartRuleAgentTurn(
             multi: true,
             layout: 'cards',
             options: [
-              { id: 'loc_numb', title: '单侧肢体麻木无力或大小便失控', desc: '需尽快排查神经受压', redFlag: true, redFlagLabel: '肢体麻木无力或二便异常' },
-              { id: 'loc_dyspnea', title: '双腿浮肿同时伴平躺喘不上气', desc: '排查心肾负荷线索', redFlag: true, redFlagLabel: '下肢水肿伴平躺气短' },
+              { id: 'loc_numb', title: '单侧肢体麻木无力或大小便异常', desc: '排查神经受压相关线索' },
+              { id: 'loc_dyspnea', title: '双腿浮肿同时伴平躺喘不上气', desc: '排查心肾负荷线索' },
               { id: 'loc_swollen', title: '局部红肿发热或按下去明显有坑', desc: '帮助医生判断是否需要查体/化验' },
             ],
             denyLabel: '以上都没有（明确否认）',
@@ -1456,7 +1439,7 @@ export function buildSmartRuleAgentTurn(
           options: [
             { id: 'gen_weight', title: '近期口渴多饮、尿多或体重明显下降', desc: '常见代谢/内分泌线索' },
             { id: 'gen_fever', title: '伴明显发热、盗汗或持续乏力', desc: '帮助医生排查感染或全身因素' },
-            { id: 'gen_danger', title: '伴明显胸痛、晕厥、黑便或呼吸困难', desc: '急危预警信号', redFlag: true, redFlagLabel: '伴胸痛/晕厥/黑便或呼吸困难' },
+            { id: 'gen_danger', title: '伴明显胸痛、晕厥、黑便或呼吸困难', desc: '重要伴随症状线索' },
           ],
           denyLabel: '以上都没有（明确否认）',
           deniedSummary: '明显体重变化、高热、胸痛、晕厥、黑便及呼吸困难',
