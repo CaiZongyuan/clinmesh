@@ -147,11 +147,11 @@ export const DIAGNOSTICS_REQUEST_CANCELLED_HOOK = createInTransactionHookToken<{
   serviceRequestId: string
 }>('diagnostics.request.cancelled', { publisherModuleId: 'diagnostics', description: '院内检查退单' })
 
-export const DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK = createInTransactionHookToken<{
+export const DIAGNOSTICS_REPORT_VIEWED_HOOK = createInTransactionHookToken<{
   recordAudit: (record: () => void) => void
   context: ActorContext
   caseId: string
-}>('diagnostics.report.acknowledged', { publisherModuleId: 'diagnostics', description: '当前版本的报告首次明确已阅' })
+}>('diagnostics.report.viewed', { publisherModuleId: 'diagnostics', description: '责任医生首次主动查看报告全文' })
 
 export interface DiagnosticsReportPublishedHookPayload {
   readonly kind: ClinicalRequestKind
@@ -319,6 +319,7 @@ export interface DiagnosticsContextPort {
       readonly patientId?: string | undefined
     },
   ): boolean
+  requiresSameVisitReview?(context: ActorContext, caseId: string): boolean
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
   hasMaterializedSyntheticCase(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -379,6 +380,7 @@ export interface DiagnosticsLegacyCompletedLabRefs {
 }
 
 export interface DiagnosticsOutpatientHostPort {
+  requiresSameVisitReview?(context: ActorContext, caseId: string): boolean
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
   assertCaseReadable?(context: ActorContext, caseId: string): void
@@ -537,6 +539,12 @@ export type DiagnosticsUncommittedInvestigationDraft =
 // ── Public DiagnosticsPort ──────────────────────────────────────────────────
 
 export interface DiagnosticsPort {
+  pendingSameVisitReview(context: ActorContext, caseId: string): import('@clinmesh/contracts/clinical-proposal').PendingReportReview[] | undefined
+  prepareSameVisitReview(context: ActorContext, caseId: string, reports: import('@clinmesh/contracts/clinical-proposal').PendingReportReview[]):
+    Promise<(key: string) => readonly CommandEffect[]>
+  sameVisitReportViews(context: ActorContext, caseId: string): Array<{ reportId: string; version: string }>
+  viewReport(context: ActorContext, encounterId: string, input: { reportId: string; version: string }, idempotencyKey: string):
+    CommandResponse<{ reportId: string; version: string }>
   setLegacyDraftOwnershipGuard?(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void
   registerReportReviewAuthorizer?(authorizer: DiagnosticsReportReviewAuthorizer): () => void
   readUncommittedInvestigationDraft?(

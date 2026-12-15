@@ -117,6 +117,8 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     assertDoctorCaseAccessible: unsupported,
     supersededReportId: unsupported,
     readReviewReport: unsupported,
+    pendingSameVisitReview: unsupported, prepareSameVisitReview: unsupported,
+    viewReport: unsupported, sameVisitReportViews: unsupported,
     prepareReportAcknowledgement: unsupported,
     isReportAcknowledged: unsupported,
     pendingServiceRequestIds: unsupported,
@@ -289,7 +291,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     }
 
     const ownedTables = getTablesByOwner('diagnostics')
-    expect(ownedTables).toHaveLength(18)
+    expect(ownedTables).toHaveLength(19)
     const ownedTableSet = new Set(ownedTables)
 
     for (const rel of files) {
@@ -467,7 +469,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(health.checks.diagnostics).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 18,
+        ownedTableCount: 19,
         outboxHandlerCount: 14,
       },
     })

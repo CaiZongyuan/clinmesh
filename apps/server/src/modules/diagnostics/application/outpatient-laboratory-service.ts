@@ -1683,6 +1683,7 @@ export class OutpatientLaboratoryService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>
   }) {
@@ -1707,6 +1708,7 @@ export class OutpatientLaboratoryService {
       {
         assertReportContent: report => { laboratoryDiagnosticReportContentSchema.parse(report) },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#contextPort.virtualTime(input.context),
       },

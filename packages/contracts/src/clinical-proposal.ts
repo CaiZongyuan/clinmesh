@@ -941,7 +941,18 @@ export const changesetSignPreviewGroupResultSchema = z.object({
 }).strict()
 export type ChangesetSignPreviewGroupResult = z.infer<typeof changesetSignPreviewGroupResultSchema>
 
+export const pendingReportReviewSchema = z.object({
+  reportId: z.string().min(1),
+  version: z.string().regex(/^[1-9]\d*$/),
+  revision: z.number().int().positive(),
+  name: z.string().min(1),
+}).strict()
+export type PendingReportReview = z.infer<typeof pendingReportReviewSchema>
+
 export const clinicalChangesetSignPreviewResultSchema = z.object({
+  reportReview: z.object({
+    groupId: z.string().min(1), reports: z.array(pendingReportReviewSchema).min(1),
+  }).strict().optional(),
   changesetId: z.string().min(1),
   subjectKind: clinicalChangesetSubjectKindSchema,
   subjectId: z.string().min(1),
@@ -1020,7 +1031,7 @@ export const clinicalNoteReportSummarySchema = z.object({
     reportId: z.string().min(1),
     version: z.string().regex(/^[1-9]\d*$/),
     line: z.string().min(1),
-  }).strict()).min(2),
+  }).strict()).min(1),
 }).strict()
 export type ClinicalNoteReportSummary = z.infer<typeof clinicalNoteReportSummarySchema>
 
@@ -1346,6 +1357,7 @@ export const changesetGroupClinicalOverrideInputSchema = z.object({
 export type ChangesetGroupClinicalOverrideInput = z.infer<typeof changesetGroupClinicalOverrideInputSchema>
 
 export const signClinicalChangesetInputSchema = z.object({
+  confirmReportReview: z.boolean().optional(),
   subjectKind: clinicalChangesetSubjectKindSchema,
   subjectId: z.string().trim().min(1).max(128),
   expectedRev: z.number().int().positive(),

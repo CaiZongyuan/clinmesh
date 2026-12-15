@@ -115,6 +115,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_investigation: { owner: 'diagnostics' },
   inpatient_postoperative_investigation: { owner: 'diagnostics' },
   laboratory_report_acknowledgement: { owner: 'diagnostics' },
+  same_visit_report_view: { owner: 'diagnostics' },
   laboratory_report_revision: { owner: 'diagnostics' },
   laboratory_request: { owner: 'diagnostics' },
   laboratory_request_state: { owner: 'diagnostics' },

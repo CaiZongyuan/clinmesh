@@ -12,6 +12,7 @@ export interface OutpatientInvestigationActionContext {
   caseId: string
   patientId: string
   encounterId: string
+  sameVisitReview?: boolean
   patientName: string
   onChanged: () => Promise<unknown> | void
 }

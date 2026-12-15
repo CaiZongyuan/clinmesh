@@ -16,5 +16,6 @@ export function chestPainReportsReviewed(detail: DoctorCaseDetail) {
   const { exams, labs } = chestPainInvestigations(detail)
   const requests = [detail.examinationRequests, detail.laboratoryRequests, detail.imagingRequests, detail.pathologyRequests]
   return exams.length > 0 && labs.length > 0 && requests.every(group => !group
-    || group.requests.every(item => item.status === 'cancelled' || item.report?.acknowledgement))
+    || group.requests.every(item => item.status === 'cancelled' || item.report?.acknowledgement
+      || detail.sameVisitReportViews?.some(view => view.reportId === item.report?.diagnosticReportId && view.version === item.report.diagnosticReportVersion)))
 }

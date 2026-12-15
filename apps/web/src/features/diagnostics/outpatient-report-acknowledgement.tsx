@@ -8,6 +8,7 @@ import { useOutpatientReportWriter } from './outpatient-report-writer.ts'
 
 type Props = { context: OutpatientInvestigationActionContext; record: ReportRecord; locale: WorkspaceLocale; readOnly: boolean; ready: boolean }
 export function OutpatientReportAcknowledgement(props: Props) {
+  if (props.context.sameVisitReview) return null
   return <AcknowledgementSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
 function AcknowledgementSession({ context, record, locale, readOnly, ready }: Props) {

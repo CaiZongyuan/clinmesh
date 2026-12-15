@@ -2966,6 +2966,8 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
   expect(preview.summary).toContain('服务端预演基线')
   expect(sign.requirements.expectedVersions).toBe(false)
   for (const text of [sign.summary, doctorSkill]) {
+    expect(text).toContain('confirmReportReview')
+    expect(text).toContain('reportReview')
     expect(text).toContain('服务端预演基线')
     expect(text).toMatch(/expectedVersions.{0,12}省略.{0,8}完整回显/)
     expect(text).toMatch(/空表、缺键、增键或改值.{0,20}CHANGESET_PREVIEW_STALE/)

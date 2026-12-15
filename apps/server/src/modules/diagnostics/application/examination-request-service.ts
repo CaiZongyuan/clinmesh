@@ -889,6 +889,7 @@ export class ExaminationRequestService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>
   }) {
@@ -905,6 +906,7 @@ export class ExaminationRequestService {
           this.#reportContent(input.context, input.diagnosticReportId)
         },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#host.virtualTime(input.context),
       },

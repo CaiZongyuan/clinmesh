@@ -1,7 +1,7 @@
 import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { sameVisitReportViewResponseSchema, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -12,7 +12,7 @@ import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiClientError, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
+import { ApiClientError, apiMutation, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import {
   ImagingViewerSlot,
@@ -34,8 +34,68 @@ interface ReaderProps {
   onReview?: (() => void) | undefined
   context: OutpatientInvestigationActionContext; detail: DoctorCaseDetail; locale: WorkspaceLocale; readOnly: boolean }
 export function OutpatientReportReader(props: ReaderProps) {
+  if (props.detail.sameVisitReportViews) return <SameVisitReader key={reportDraftKey(reportScope(props.context))} {...props} />
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
+function SameVisitReader({ context, detail, locale, readOnly, summary, onReview }: ReaderProps) {
+  const zh = locale === 'zh-CN'
+  const records = reportRecords(detail, locale).filter(record => record.request.report)
+  const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<string>()
+  const [failed, setFailed] = useState<string>()
+  const attempted = useRef<string | undefined>(undefined)
+  const identity = (record: ReportRecord) => reportIdentity(reportSnapshot(record)!)
+  const current = records.find(record => identity(record) === selected)
+  const viewed = (record: ReportRecord) => detail.sameVisitReportViews?.some(view =>
+    view.reportId === record.request.report?.diagnosticReportId && view.version === record.request.report.diagnosticReportVersion)
+  const pending = records.filter(record => record.request.status === 'reported' && !viewed(record))
+  const onReady = useCallback((ready: boolean) => {
+    if (!ready || readOnly || !open || !selected || !current || current.request.status !== 'reported'
+      || attempted.current === selected || viewed(current)) return
+    attempted.current = selected
+    const report = current.request.report!
+    void apiMutation(`/api/his/v1/encounters/${encodeURIComponent(context.encounterId)}/reports/actions/view`,
+      sameVisitReportViewResponseSchema, { input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion } },
+      { idempotencyKey: newIdempotencyKey() }).then(() => context.onChanged()).catch(() => setFailed(selected))
+  }, [context, open, readOnly, selected, current, viewed])
+  if (records.length === 0) return null
+  const label = records.length > 1 ? zh ? '连续阅读报告' : 'Read reports continuously' : zh ? '查看报告' : 'View reports'
+  const close = () => { setOpen(false); setSelected(undefined) }
+  return <>
+    <Button aria-label={label} variant="outline" onClick={() => { setOpen(true); void context.onChanged() }}>{label}
+      {pending.length > 0 && <Badge variant="secondary">{pending.length}{zh ? ' 份未查看' : ' unread'}</Badge>}
+    </Button>
+    <Dialog open={open} onOpenChange={value => { if (!value) close() }}>
+      <DialogContent showCloseButton={false} className="max-w-[min(94vw,72rem)]">
+        <DialogHeader>
+          <div className="flex items-center justify-between">
+            <DialogTitle>{zh ? '本次报告全文' : 'Current visit reports'}</DialogTitle>
+            <DialogClose render={<Button size="sm" variant="ghost" />}>{zh ? '关闭阅读窗口' : 'Close reading window'}</DialogClose>
+          </div>
+          <DialogDescription>{context.patientName} · {zh ? '打开全文记录查看，签署时复核。' : 'Open each report to record a view. Review when signing.'}</DialogDescription>
+        </DialogHeader>
+        {summary && onReview && !readOnly && <ReportDraftFeedback summary={summary} zh={zh} onReview={() => { close(); onReview() }} />}
+        <div className="grid min-h-0 gap-3 overflow-y-auto p-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]">
+          <section className="space-y-2">{records.map(record =>
+            <Button key={identity(record)} variant={selected === identity(record) ? 'secondary' : 'outline'}
+              className="h-auto w-full flex-wrap justify-start whitespace-normal"
+              aria-label={(zh ? '打开报告：' : 'Open report: ') + record.title}
+              onClick={() => { attempted.current = undefined; setFailed(undefined); setSelected(identity(record)) }}>
+              {record.title} · v{record.request.report!.revisionNumber}
+              <Badge variant="secondary">{record.request.status === 'acknowledged' ? zh ? '已复核' : 'Reviewed'
+                : viewed(record) ? zh ? '已查看 · 未复核' : 'Viewed · pending review' : zh ? '未查看' : 'Unread'}</Badge>
+            </Button>)}</section>
+          <div className="min-w-0">
+            {selected && failed === selected && <p role="alert">{zh ? '查看记录未保存，请重新打开最新报告。' : 'View not saved. Reopen the current report.'}</p>}
+            {current ? <ReportPreview key={selected} record={current} locale={locale} onReady={onReady} />
+              : <p>{zh ? '请打开最新报告全文。' : 'Open a current report.'}</p>}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  </>
+}
+
 export function ReportPreview({ record, locale, onReady }: {
   record: { title: string; request: Pick<ReportRecord['request'], 'report'> }; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')

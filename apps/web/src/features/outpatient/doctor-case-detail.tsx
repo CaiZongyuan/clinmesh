@@ -585,7 +585,7 @@ export function CaseDetail({
   }, [activeSection, clearLocateRequest, investigationView.category, locateRequest, onSelectInvestigation, setActiveSection])
 
   // 刷新只跟随报告版本和已阅状态，普通轮询不得触发定位或重复动画。
-  const reportVersion = JSON.stringify([detail.caseId,
+  const reportVersion = JSON.stringify([detail.caseId, detail.sameVisitReportViews,
     ...[detail.examinationRequests, detail.laboratoryRequests].flatMap(items =>
       items?.requests.map(item => [item.id, item.status, item.report?.revisionNumber, item.report?.acknowledgement?.id]) ?? [])])
   const refreshNotes = changesetController?.refreshChangeset

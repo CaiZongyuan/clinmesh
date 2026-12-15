@@ -967,6 +967,8 @@ export class OutpatientConsultationService {
         ? {}
         : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
       ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...(this.#context.hasDiagnostics && this.#context.requiresSameVisitReview(context, row.case_id)
+        ? { sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
       presentation,

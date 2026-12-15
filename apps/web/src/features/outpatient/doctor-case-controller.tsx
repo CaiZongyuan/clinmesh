@@ -473,6 +473,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               expectedRev: input.expectedRev,
               selectedGroupIds: [...input.selectedGroupIds],
               previewDigest: input.previewDigest,
+              ...(input.confirmReportReview ? { confirmReportReview: true } : {}),
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
@@ -567,7 +568,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
             <CaseDetail
               previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
-              investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
+              investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
               patientActions={!canWrite ? null : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}

@@ -250,6 +250,24 @@ class PreviewBudgetExceededError extends Error {
   }
 }
 
+interface InternalGroupInput {
+  readonly context: ActorContext
+  readonly subject: ResolvedSubject
+  readonly outpatientBaseline: OutpatientChangesetSignBaseline | undefined
+  readonly inpatientBaseline: InpatientChangesetSignBaseline | undefined
+  readonly plan: {
+    readonly group: ClinicalChangesetGroupRow
+    readonly groupKind: EnabledChangesetGroupKind
+    readonly payload: Record<string, unknown>
+  }
+  readonly expectedVersions: Readonly<Record<string, string>>
+  readonly idempotencyKey: string
+  readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+  readonly clinicalOverride?: ClinicalOverrideInput | undefined
+  readonly draftingAgentActorIds?: readonly string[] | undefined
+  readonly isPreview: boolean
+}
+
 interface ResolvedSubject {
   readonly subjectKind: EnabledChangesetSubjectKind
   readonly subjectId: string
@@ -439,12 +457,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   #currentReportSources(context: ActorContext, caseId: string) {
     const diagnostics = this.#optional.diagnostics
     if (!diagnostics) return
-    const statuses = diagnostics.openRequestStatuses(context, caseId)
-    if (statuses.length < 2 || statuses.some(status => status !== 'acknowledged')) return
+    if (!diagnostics.pendingSameVisitReview(context, caseId)) return
     const labs = diagnostics.laboratoryState(context, caseId)?.requests ?? []
     const ecgs = diagnostics.examinationState(context, caseId).requests.filter(r => r.service.examCode === 'ecg-12-lead')
     const sources = objectiveReportSources(labs, ecgs)
-    if (sources.length < 2 || !ecgs.some(r => r.status === 'acknowledged') || !labs.some(r => r.status === 'acknowledged')) return
+    if (!sources.length) return
 
     return { sources, historical: objectiveReportSources(labs, ecgs, true) }
   }
@@ -3125,6 +3142,15 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return this.#runPreview(input, 'publish')
   }
 
+  #reportReview(context: ActorContext, subject: ResolvedSubject,
+    plans: readonly { groupKind: string; group: ClinicalChangesetGroupRow }[]) {
+    if (subject.subjectKind !== 'outpatient') return
+    const first = plans.find(plan => ['clinical-note', 'prescription-sheet', 'medication-conclusion'].includes(plan.groupKind))
+    if (!first) return
+    const reports = this.#optional.diagnostics?.pendingSameVisitReview(context, subject.subjectId)
+    if (reports?.length) return { groupId: first.group.group_id, reports }
+  }
+
   async #runPreview(input: {
     readonly context: ActorContext
     readonly body: PreviewClinicalChangesetSignInput
@@ -3187,6 +3213,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           subject,
           orderedPlans,
         )
+        const reportReview = this.#reportReview(input.context, subject, orderedPlans)
+        const review = reportReview && await this.#optional.diagnostics!.prepareSameVisitReview(
+          input.context, subject.subjectId, reportReview.reports)
         const checkedAt = this.#currentTime(input.context)
 
         // 统计本批之外仍未签批的住院医嘱草稿数，用于出院医嘱预演提示
@@ -3338,6 +3367,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               try {
                 const execResult = this.#commands.runInTransaction(() => (
                   this.#executeInternalGroup({
+                    review: reportReview?.groupId === plan.group.group_id ? review : undefined,
                     context: input.context,
                     subject,
                     outpatientBaseline,
@@ -3424,7 +3454,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             canSign: !hasAnyHardBlock,
             degraded,
             degradedMessage: degraded ? CHANGESET_PREVIEW_DEGRADED_MESSAGE : null,
-            requiresSummaryConfirmation: orderedPlans.length > 1 || hasAnyIssue || degraded,
+            ...(reportReview ? { reportReview } : {}),
+            requiresSummaryConfirmation: !!reportReview || orderedPlans.length > 1 || hasAnyIssue || degraded,
             unadoptedAgentDraftCount: totalUnadoptedDrafts,
             checkedAt,
             groups: groupResults,
@@ -3611,6 +3642,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       return preview
     }
     const persistedPreview = validatedPreview(loaded.changeset)
+    const reportReview = this.#reportReview(input.context, subject, orderedPlans)
+    if (!isDeepStrictEqual(reportReview, persistedPreview.reportReview)
+      || Boolean(reportReview) !== Boolean(parsed.confirmReportReview)) throw this.#stalePreview()
+    const review = reportReview && await this.#optional.diagnostics!.prepareSameVisitReview(
+      input.context, subject.subjectId, reportReview.reports)
 
     // 检查是否存在空医生内容（仅未采纳草稿不参与签批）
     for (const plan of orderedPlans) {
@@ -4469,6 +4505,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               const committedResult = this.#commands.runInTransaction(
                 () => {
                   const result = this.#executeInternalGroup({
+                    review: reportReview?.groupId === plan.group.group_id ? review : undefined,
                     context: input.context,
                     subject,
                     outpatientBaseline,
@@ -7088,23 +7125,15 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return prepared
   }
 
-  #executeInternalGroup(input: {
-    readonly context: ActorContext
-    readonly subject: ResolvedSubject
-    readonly outpatientBaseline: OutpatientChangesetSignBaseline | undefined
-    readonly inpatientBaseline: InpatientChangesetSignBaseline | undefined
-    readonly plan: {
-      readonly group: ClinicalChangesetGroupRow
-      readonly groupKind: EnabledChangesetGroupKind
-      readonly payload: Record<string, unknown>
-    }
-    readonly expectedVersions: Readonly<Record<string, string>>
-    readonly idempotencyKey: string
-    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
-    readonly clinicalOverride?: ClinicalOverrideInput | undefined
-    readonly draftingAgentActorIds?: readonly string[] | undefined
-    readonly isPreview: boolean
-  }): {
+  #executeInternalGroup(input: InternalGroupInput & {
+    readonly review?: ((key: string) => readonly CommandEffect[]) | undefined
+  }) {
+    const effects = input.review?.(`${input.idempotencyKey}:review`)
+    const result = this.#executeGroup(input)
+    return effects ? { ...result, effects: [...effects, ...result.effects] } : result
+  }
+
+  #executeGroup(input: InternalGroupInput): {
     readonly catalogOperationId: string
     readonly commandOperation: string
     readonly data: Record<string, unknown>

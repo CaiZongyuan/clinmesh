@@ -248,35 +248,39 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const read = async () => readClinicalChangesetResponseSchema.parse(
       await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${outpatientCaseId}`, { headers })).json(),
     ).changeset
-    async function acknowledge(category: 'laboratory' | 'examination') {
+    async function view(category: 'laboratory' | 'examination') {
       const request = (await detail())[`${category}Requests`]!.requests[0]!
       const report = request.report!
-      const response = await runtime.app.request(`/api/his/v1/${category}-requests/${request.id}/reports/${report.diagnosticReportId}/actions/acknowledge`, mutation(doctor, {
+      const legacy = await runtime.app.request(`/api/his/v1/${category}-requests/${request.id}/reports/${report.diagnosticReportId}/actions/acknowledge`, mutation(doctor, {
         expectedVersions: {
           [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion,
           [`ServiceRequest/${request.serviceRequestId}`]: request.serviceRequestVersion,
           [`Task/${request.taskId}`]: request.taskVersion,
         }, input: { expectedRequestVersion: request.version },
       }))
+      expect(legacy.status).toBe(409)
+      const response = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/reports/actions/view`, mutation(doctor, {
+        input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion },
+      }))
       expect(response.status, await response.clone().text()).toBe(200)
     }
-    return { ...visit, detail, read, acknowledge }
+    return { ...visit, detail, read, view }
   }
 
-  it('正式报告已阅时替换空状态，保留医生手写的外院说明', async () => {
-    const { read, acknowledge } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
-    await acknowledge('laboratory')
-    await acknowledge('examination')
+  it('主动查看报告时替换空状态，保留医生手写的外院说明', async () => {
+    const { read, view } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
+    await view('laboratory')
+    await view('examination')
     const content = (await read())!.groups[0]!.payload.auxiliaryExamination
     expect(content).toContain('院外检查待核实。')
     expect(content).not.toContain('暂无辅助检查结果')
   })
 
-  it('同诊两份最新报告均已阅才整理客观事实，反复已阅不重复生成或代签', async () => {
-    const { read, detail, acknowledge } = await setupCadReports()
-    await acknowledge('laboratory')
+  it('同诊两份最新报告均查看才整理客观事实，反复查看不重复生成或代签', async () => {
+    const { read, detail, view } = await setupCadReports()
+    await view('laboratory')
     expect(await read()).toBeNull()
-    await acknowledge('examination')
+    await view('examination')
     const changeset = await read()
     expect(changeset?.groups).toHaveLength(1)
     const note = changeset!.groups[0]!
@@ -286,15 +290,16 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(note.payload.auxiliaryExamination).not.toContain('建议')
     expect(note.payload.assessment).toBeUndefined()
     expect(note.payload.disposition).toBeUndefined()
-    await acknowledge('examination')
+    await view('examination')
     expect(await read()).toEqual(changeset)
+    expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeUndefined()
     expect((await detail()).clinicalDocument?.signed).toHaveLength(1)
   })
 
-  it.each([true, false])('报告更正使已阅整理与预演失效，重新核对同一草稿再签署（有手改 %s）', async handEdited => {
-    const { read, detail, acknowledge, runtime, doctor, admin, outpatientCaseId } = await setupCadReports()
-    await acknowledge('examination')
-    await acknowledge('laboratory')
+  it.each([true, false])('报告更正使查看整理与预演失效，重新核对同一草稿再签署（有手改 %s）', async handEdited => {
+    const { read, detail, view, runtime, doctor, admin, outpatientCaseId } = await setupCadReports()
+    await view('examination')
+    await view('laboratory')
     const edit = async (expectedRev: number, value: string, field = 'auxiliaryExamination') => {
       const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
         input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev, edits: [{
@@ -314,10 +319,13 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const input = { subjectKind: 'outpatient', subjectId: outpatientCaseId, selectedGroupIds: [groupId] }
     const preview = (expectedRev: number) => runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign',
       mutation(doctor, { input: { ...input, expectedRev } }))
-    const sign = (expectedRev: number, previewDigest: string) => runtime.app.request('/api/his/v1/clinical-changesets/actions/sign',
-      mutation(doctor, { input: { ...input, expectedRev, previewDigest } }))
+    const sign = (expectedRev: number, previewDigest: string, confirmReportReview = true) => runtime.app.request('/api/his/v1/clinical-changesets/actions/sign',
+      mutation(doctor, { input: { ...input, expectedRev, previewDigest, confirmReportReview } }))
     const initial = previewClinicalChangesetSignResponseSchema.parse(await (await preview(before.rev)).json())
+    expect(initial.reportReview?.reports).toHaveLength(2)
+    expect((await sign(before.rev, initial.payloadDigest, false)).status).toBe(409)
     const lab = (await detail()).laboratoryRequests!.requests[0]!
+    expect(lab.report!.acknowledgement).toBeUndefined()
     const report = lab.report!
     const correction = await runtime.app.request(`/api/his/v1/laboratory-requests/${lab.id}/reports/${report.diagnosticReportId}/actions/correct`, mutation(admin, {
       expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
@@ -329,7 +337,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(stale.groups[0]?.reportSummary?.status).toBe('stale')
     expect((await preview(stale.rev)).status).toBe(409)
     expect((await sign(before.rev, initial.payloadDigest)).status).toBe(409)
-    await acknowledge('laboratory')
+    await view('laboratory')
     if (handEdited) {
       const review = (await read())!
       const note = review.groups[0]!
@@ -357,14 +365,16 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(revised.groups[0]!.payload.auxiliaryExamination).toContain('7.7 10^9/L')
     expect(revised.groups[0]!.payload.auxiliaryExamination).not.toContain('6.8')
     const current = previewClinicalChangesetSignResponseSchema.parse(await (await preview(revised.rev)).json())
+    expect(current.reportReview?.reports).toContainEqual(expect.objectContaining({ revision: 2 }))
     const signed = await sign(revised.rev, current.payloadDigest)
     expect(signed.status, await signed.clone().text()).toBe(200)
+    expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
     expect((await detail()).clinicalDocument?.signed.at(-1)?.content.auxiliaryExamination).toContain('7.7 10^9/L')
   })
 
-  it('医生明确清空辅助检查时已阅整理只留建议，同时保留其余手改', async () => {
-    const { read, acknowledge, runtime, doctor, outpatientCaseId } = await setupCadReports()
-    await acknowledge('examination')
+  it('医生明确清空辅助检查时查看整理只留建议，同时保留其余手改', async () => {
+    const { read, view, runtime, doctor, outpatientCaseId } = await setupCadReports()
+    await view('examination')
     const edit = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, {
       input: { subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: 0, edits: [{
         groupKind: 'clinical-note', operations: [
@@ -374,7 +384,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       }] },
     }))
     expect(edit.status).toBe(200)
-    await acknowledge('laboratory')
+    await view('laboratory')
     const note = (await read())!.groups[0]!
     expect(note.payload.auxiliaryExamination).toBeUndefined()
     expect(note.payload.assessment).toBe('本人评估')

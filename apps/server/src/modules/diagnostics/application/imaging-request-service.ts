@@ -894,6 +894,7 @@ export class ImagingRequestService {
   }
 
   applyAcknowledgement(transaction: CommandTransaction, input: {
+    signing?: boolean
     context: ActorContext; requestId: string; diagnosticReportId: string
     expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
   }) {
@@ -919,6 +920,7 @@ export class ImagingRequestService {
           }
         },
         diagnosticReportId: input.diagnosticReportId,
+        signing: input.signing === true,
         expectedRequestVersion: input.expectedRequestVersion,
         now: this.#host.virtualTime(input.context),
       },

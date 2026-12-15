@@ -2396,7 +2396,13 @@ export const careTeamAccessSchema = z.object({
 
 export type CareTeamAccess = z.infer<typeof careTeamAccessSchema>
 
+export const sameVisitReportViewSchema = z.object({
+  reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
+}).strict()
+export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisitReportViewSchema)
+
 export const doctorCaseDetailSchema = z.object({
+  sameVisitReportViews: z.array(sameVisitReportViewSchema).optional(),
   payerType: patientPayerTypeSchema.optional(),
   allergies: z.array(allergyWarningSchema),
   careTeamAccess: careTeamAccessSchema.optional(),

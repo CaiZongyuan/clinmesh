@@ -1,4 +1,4 @@
-import { DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
+import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
@@ -556,6 +556,7 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: {
+      signing?: boolean
       validateExisting?: boolean
       assertReportContent: (report: FhirResource) => void
       diagnosticReportId: string
@@ -564,6 +565,9 @@ export class ClinicalRequestKernel {
     },
   ): ReportAcknowledgement {
     this.assertCanAcknowledge(policy, context, request, input.diagnosticReportId)
+    if (!input.signing && this.#contextPort.requiresSameVisitReview?.(context, request.case_id)) {
+      throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '本次报告须随医生正式签署复核。')
+    }
     const practitionerId = context.practitionerId!
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     if (request.diagnostic_report_id !== input.diagnosticReportId) {
@@ -630,12 +634,6 @@ export class ClinicalRequestKernel {
       acknowledgedAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
-    // 钩子内禁止重入 CommandExecutor，返回后仍在原事务内追加独立的系统审计。
-    const audits: Array<() => void> = []
-    transaction.publishHook(DIAGNOSTICS_REPORT_ACKNOWLEDGED_HOOK, {
-      context, caseId: request.case_id, recordAudit: record => audits.push(record),
-    })
-    for (const record of audits) record()
     return {
       acknowledgedAt: input.now,
       acknowledgedBy: practitionerId,

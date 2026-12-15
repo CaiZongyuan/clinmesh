@@ -4,7 +4,7 @@ import type { ExaminationRequest, LaboratoryRequest } from '@clinmesh/contracts/
 export function objectiveReportSources(labs: LaboratoryRequest[], exams: ExaminationRequest[], historical = false) {
   const sources: ClinicalNoteReportSummary['sources'] = []
   for (const request of [...exams, ...labs]) {
-    if (request.status !== 'acknowledged' || !request.report?.acknowledgement) continue
+    if (request.status === 'cancelled' || !request.report) continue
     for (const report of historical ? request.previousReports : [request.report]) {
       const name = 'service' in request ? request.service.name : request.laboratoryService?.nameZh ?? '检验报告'
       const version = String(report.revisionNumber)

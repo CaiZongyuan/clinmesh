@@ -759,6 +759,8 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 
 冻结前发现资源版本漂移会返回 `409 EXPECTED_VERSION_CONFLICT`。遇到上述任一冻结前冲突，组仍是草稿，无须退回草稿。重新读取变更并重新预演，医生核对后将新结果的 `payloadDigest` 填入 `previewDigest`，用新幂等键执行 `sign commit`。
 
+冠脉门诊须由责任医生在工作台逐份打开最新报告全文。签署预演列出 `reportReview` 时，医生核对名称、数量和版本后才可在签署输入中加入 `"confirmReportReview": true`。取消则不提交。报告修订后重新查看、核对草稿并预演。无待复核项时省略该字段。
+
 `changeset-sign.json` 合成示例（仅限人类医生调用，省略版本表，`previewDigest` 取自最近一次签批前预演结果）：
 
 ```json

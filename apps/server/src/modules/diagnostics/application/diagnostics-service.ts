@@ -1,3 +1,8 @@
+import { pendingReportReviewSchema, type PendingReportReview } from '@clinmesh/contracts/clinical-proposal'
+import { sameVisitReportViewSchema } from '@clinmesh/contracts/his'
+import type { CommandExecutor } from '../../../kernel/index.ts'
+import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
+import { DiagnosticsError, DIAGNOSTICS_REPORT_VIEWED_HOOK, type DiagnosticsContextPort } from '../ports.ts'
 import type { ImagingExamCode, ImagingStudyView } from '@clinmesh/contracts/imaging'
 import { inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
@@ -25,6 +30,9 @@ import type { PathologyRequestService } from './pathology-request-service.ts'
 import type { PathologySlideReader } from './pathology-slide-reader.ts'
 
 export interface DiagnosticsServiceOptions {
+  readonly commands: CommandExecutor
+  readonly contextPort: DiagnosticsContextPort
+  readonly repository: DiagnosticsRepository
   readonly requests: ClinicalRequestKernel
   readonly laboratory: OutpatientLaboratoryService
   readonly examination: ExaminationRequestService
@@ -57,7 +65,9 @@ export class DiagnosticsService implements DiagnosticsPort {
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
   readonly #externalResolvers: DiagnosticsExternalResolversPort
 
+  readonly #options: DiagnosticsServiceOptions
   constructor(options: DiagnosticsServiceOptions) {
+    this.#options = options
     this.#requests = options.requests
     this.#laboratory = options.laboratory
     this.#examination = options.examination
@@ -129,11 +139,105 @@ export class DiagnosticsService implements DiagnosticsPort {
     return report?.diagnosticReportId === reportId && report.diagnosticReportVersion === String(version) ? report : undefined
   }
 
-  async prepareReportAcknowledgement(context: ActorContext, diagnosticReportId: string, version: number) {
+  sameVisitReportViews(context: ActorContext, caseId: string) {
+    return context.practitionerId ? this.#options.repository.sameVisitReportViews(context, caseId, context.practitionerId) : []
+  }
+
+  viewReport(context: ActorContext, encounterId: string, input: { reportId: string; version: string }, idempotencyKey: string) {
+    const authorize = () => {
+      this.#outpatientHost.assertRole(context, ['outpatient-doctor'])
+      const { case_id: caseId } = this.#outpatientHost.caseByEncounter(context, encounterId)
+      this.#outpatientHost.assertCaseResponsibility(context, caseId)
+      if (!context.practitionerId || !this.#outpatientHost.requiresSameVisitReview?.(context, caseId)
+        || this.#outpatientHost.findOutpatientCaseResponsibleRoleId?.(context, caseId) !== context.practitionerRoleId) {
+        throw new DiagnosticsError('ROLE_NOT_ALLOWED', '仅本次门诊责任医生可以记录查看。', 403)
+      }
+    }
+    return this.#options.commands.execute({
+      authorize, beforeReplay: authorize, context, idempotencyKey, input: { encounterId, ...input },
+      operation: 'same-visit-report.view', dataSchema: sameVisitReportViewSchema,
+      expectedVersions: { [`DiagnosticReport/${input.reportId}`]: input.version },
+    }, transaction => {
+      const { case_id: caseId } = this.#outpatientHost.caseByEncounter(context, encounterId)
+      if (this.#requests.currentReportRequest(context, input.reportId)?.caseId !== caseId
+        || !this.readReviewReport(context, input.reportId, Number(input.version))) {
+        throw new DiagnosticsError('WORKFLOW_CONFLICT', '请重新打开本次报告的最新版本。', 409)
+      }
+      const added = this.#options.repository.recordView(context, caseId, encounterId, context.practitionerId!,
+        input, this.#options.contextPort.virtualTime(context))
+      if (added) {
+        const audits: Array<() => void> = []
+        transaction.publishHook(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
+          context, caseId, recordAudit: record => audits.push(record),
+        })
+        for (const record of audits) record()
+      }
+      return { data: input, effects: [] }
+    })
+  }
+
+  pendingSameVisitReview(context: ActorContext, caseId: string) {
+    if (!this.#outpatientHost.requiresSameVisitReview?.(context, caseId)) return
+    const statuses = this.openRequestStatuses(context, caseId)
+    if (!statuses.length) return
+    const views = this.sameVisitReportViews(context, caseId)
+    const requests = [...(this.laboratoryState(context, caseId)?.requests ?? []),
+      ...this.examinationState(context, caseId).requests, ...this.imagingState(context, caseId).requests,
+      ...this.pathologyState(context, caseId).requests].filter(r => r.status !== 'cancelled')
+    if (requests.length !== statuses.length) return
+    const pending: PendingReportReview[] = []
+    for (const request of requests) {
+      const report = request.report
+      if (!report) return
+      if (request.status === 'acknowledged') continue
+      if (request.status !== 'reported' || !views.some(view => view.reportId === report.diagnosticReportId
+        && view.version === report.diagnosticReportVersion)) return
+      pending.push({
+        name: 'service' in request ? request.service.name : request.laboratoryService?.nameZh ?? '检验报告',
+        revision: report.revisionNumber, version: report.diagnosticReportVersion, reportId: report.diagnosticReportId,
+      })
+    }
+    return pending
+  }
+
+  async prepareSameVisitReview(context: ActorContext, caseId: string, reports: PendingReportReview[]) {
+    const apply = await Promise.all(reports.map(report =>
+      this.#prepareAcknowledgement(context, report.reportId, Number(report.version), true)))
+    return (idempotencyKey: string) => {
+      const authorize = () => {
+        this.#outpatientHost.assertCaseResponsibility(context, caseId)
+        if (this.#outpatientHost.findOutpatientCaseResponsibleRoleId?.(context, caseId) !== context.practitionerRoleId) {
+          throw new DiagnosticsError('ROLE_NOT_ALLOWED', '仅本次门诊责任医生可以复核报告。', 403)
+        }
+      }
+      return this.#options.commands.execute({
+        authorize, context, idempotencyKey, input: { caseId, reports }, dataSchema: pendingReportReviewSchema.array(),
+        operation: 'same-visit-report.review',
+        expectedVersions: Object.fromEntries(reports.map(r => [`DiagnosticReport/${r.reportId}`, r.version])),
+      }, transaction => {
+        const current = this.pendingSameVisitReview(context, caseId)
+        if (!current || current.length !== reports.length || reports.some(r => !current.some(c =>
+          c.reportId === r.reportId && c.version === r.version && c.revision === r.revision))) {
+          throw new DiagnosticsError('WORKFLOW_CONFLICT', '请重新查看最新报告并核对关联草稿。', 409)
+        }
+        const effects = apply.flatMap(ack => {
+          if (!ack) throw new DiagnosticsError('WORKFLOW_CONFLICT', '报告已变化，请重新核对。', 409)
+          return ack(transaction)
+        })
+        return { data: reports, effects }
+      }).effects
+    }
+  }
+
+  prepareReportAcknowledgement(context: ActorContext, diagnosticReportId: string, version: number) {
+    return this.#prepareAcknowledgement(context, diagnosticReportId, version, false)
+  }
+
+  async #prepareAcknowledgement(context: ActorContext, diagnosticReportId: string, version: number, signing: boolean) {
     const request = this.#requests.currentReportRequest(context, diagnosticReportId)
     if (!request) return undefined
     const { requestId, kind } = request
-    const input = { context, requestId, diagnosticReportId, expectedRequestVersion: request.version,
+    const input = { context, requestId, diagnosticReportId, signing, expectedRequestVersion: request.version,
       expectedVersions: { [`DiagnosticReport/${diagnosticReportId}`]: String(version) } }
     const studyAvailable = kind === 'imaging'
       ? await this.#externalResolvers.imagingStudyAvailable(context.workspaceId, context.epoch, requestId)

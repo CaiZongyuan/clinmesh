@@ -160,6 +160,8 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     assertDoctorCaseAccessible: unsupported,
     supersededReportId: unsupported,
     readReviewReport: unsupported,
+    pendingSameVisitReview: unsupported, prepareSameVisitReview: unsupported,
+    viewReport: unsupported, sameVisitReportViews: unsupported,
     prepareReportAcknowledgement: unsupported,
     isReportAcknowledged: unsupported,
     pendingServiceRequestIds: unsupported,

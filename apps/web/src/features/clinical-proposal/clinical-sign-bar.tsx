@@ -195,6 +195,7 @@ export interface ClinicalSignBarProps {
   readonly onSign: (input: {
     readonly expectedRev: number
     readonly selectedGroupIds: readonly string[]
+    readonly confirmReportReview?: boolean
     readonly previewDigest: string
     readonly expectedVersions: Record<string, string>
     readonly groupOverrides?: readonly ChangesetGroupClinicalOverrideInput[]
@@ -482,6 +483,7 @@ export function ClinicalSignBar({
         expectedRev: activePreview.rev,
         selectedGroupIds: activePreview.selectedGroupIds,
         previewDigest: activePreview.payloadDigest,
+        ...(activePreview.reportReview ? { confirmReportReview: true } : {}),
         expectedVersions: activePreview.expectedVersions,
         ...(groupOverrides.length > 0 ? { groupOverrides } : {}),
       })
@@ -889,6 +891,12 @@ export function ClinicalSignBar({
 
           {activePreview !== null ? (
             <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
+              {activePreview.reportReview && <section className="rounded-lg border p-3">
+                <h3 className="font-medium">{zh ? '本次签署同时复核以下最新报告' : 'Review these current reports with this signature'}</h3>
+                {activePreview.reportReview.reports.map(report => <p key={report.reportId}>
+                  {report.name} · {zh ? `第 ${report.revision} 版` : `Revision ${report.revision}`}
+                </p>)}
+              </section>}
               {activePreview.degraded ? (
                 <Alert className="border-warning/40 bg-warning/10 py-2">
                   <AlertDescription className="text-xs text-foreground">
@@ -1011,7 +1019,10 @@ export function ClinicalSignBar({
             >
               {signPending
                 ? (zh ? '签批中…' : 'Signing…')
-                : signLabel ?? (zh ? '确认签批' : 'Confirm sign')}
+                : activePreview?.reportReview
+                  ? zh ? `复核 ${activePreview.reportReview.reports.length} 份报告并${signLabel}`
+                    : `Review ${activePreview.reportReview.reports.length} reports and ${signLabel}`
+                  : signLabel ?? (zh ? '确认签批' : 'Confirm sign')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

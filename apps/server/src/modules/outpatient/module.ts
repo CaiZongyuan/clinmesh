@@ -838,6 +838,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           hasReferenceLaboratoryItem: (actor, catalogItemId) => (
             referenceData?.laboratoryById(actor, catalogItemId) !== undefined
           ),
+          requiresSameVisitReview: (actor, caseId) => workflowContext.requiresSameVisitReview(actor, caseId),
           assertOutpatientOrderPrerequisites: (actor, caseId) => {
             if (inpatientPeer?.isInpatientCase(actor, caseId)) return
             workflowContext.assertOutpatientOrderPrerequisites(actor, caseId, 'investigation')

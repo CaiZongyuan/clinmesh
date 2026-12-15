@@ -803,6 +803,7 @@ export function computePreviewPayloadDigest(
     subjectId: preview.subjectId,
     expectedVersions: preview.expectedVersions,
     selectedGroupIds: preview.selectedGroupIds,
+    ...(preview.reportReview ? { reportReview: preview.reportReview } : {}),
     results: preview.groups,
     canSign: preview.canSign,
     degraded: preview.degraded,

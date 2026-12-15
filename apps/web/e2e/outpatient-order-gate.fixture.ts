@@ -277,6 +277,8 @@ export async function satisfyActiveInProgressOutpatientOrderPrerequisitesAndRefr
 export async function signChangesetInWorkspace(
   page: Page,
   options: {
+    readonly expectedReviewCount?: number
+    readonly expectedReportRevision?: number
     readonly expectedGroups?: number | undefined
     readonly onlyGroupLabels?: readonly string[] | undefined
     readonly expectedMedication?: string | RegExp
@@ -332,7 +334,11 @@ export async function signChangesetInWorkspace(
   if (options.overrideNote !== undefined) {
     await summaryDialog.getByLabel('临床放行说明', { exact: true }).fill(options.overrideNote)
   }
-  const confirmButton = summaryDialog.getByRole('button', { name: /^签(?:发|署)/ })
+  if (options.expectedReviewCount) {
+    await expect(summaryDialog.getByText(new RegExp(`第 ${options.expectedReportRevision ?? 1} 版$`))).toHaveCount(options.expectedReviewCount)
+  }
+  const confirmButton = summaryDialog.getByRole('button', { name: options.expectedReviewCount
+    ? new RegExp(`^复核 ${options.expectedReviewCount} 份报告并签`) : /^签(?:发|署)/ })
   await expect(confirmButton).toBeEnabled()
   await confirmButton.click()
   const response = await signResponsePromise

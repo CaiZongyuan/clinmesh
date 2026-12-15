@@ -1,7 +1,7 @@
 import {
   acknowledgeExaminationReportRequestSchema,
   acknowledgeImagingReportRequestSchema,
-  acknowledgeLaboratoryReportRequestSchema,
+  acknowledgeLaboratoryReportRequestSchema, sameVisitReportViewSchema,
   acknowledgePathologyReportRequestSchema,
   cancelExaminationRequestRequestSchema,
   cancelImagingRequestRequestSchema,
@@ -330,6 +330,17 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           requestId,
         }),
       ))
+    } catch (error) {
+      return diagnosticsErrorResponse(context, error)
+    }
+  })
+
+  // Browser presentation receipt only. Agent reads never produce a view.
+  router.post('/api/his/v1/encounters/:encounterId/reports/actions/view', async context => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const input = sameVisitReportViewSchema.parse((await context.req.json())?.input)
+      return context.json(diagnostics.viewReport(await actor(context), context.req.param('encounterId'), input, idempotencyKey(context)))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }

@@ -1026,7 +1026,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
+    summary: '医生签批执行所选待签批变更组。预演列出 reportReview 时，医生核对最新版本并明确复核后传 confirmReportReview=true。沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
     version: 1,
   },
   {
@@ -4920,6 +4920,12 @@ export const excludedHisRoutes = [
   },
   {
     method: 'POST',
+    ownerModule: 'diagnostics',
+    path: '/api/his/v1/encounters/:encounterId/reports/actions/view',
+    reason: '只由责任医生工作台在主动打开并呈现报告全文后记录查看，不向 CLI 或助手授予查看回执写权限。',
+  },
+  {
+    method: 'POST',
     ownerModule: 'agent-runtime',
     path: '/api/his/v1/evaluation/agent-output-score',
     reason: '仅用于离线与仿真基准 Agent 输出双轨评测接口，不暴露为临床 CLI 命令或在线 Agent Grant',
@@ -4944,7 +4950,8 @@ const previewableOperationKeys: ReadonlySet<string> = new Set(
 )
 
 export function isHisOperationPreviewable(operationIdOrCommandOperation: string): boolean {
-  return previewableOperationKeys.has(operationIdOrCommandOperation)
+  // Internal-only subcommand of a signed clinical group. It has no standalone HTTP, CLI or agent operation.
+  return operationIdOrCommandOperation === 'same-visit-report.review' || previewableOperationKeys.has(operationIdOrCommandOperation)
 }
 const operationRoutes = hisOperationCatalog.map(operation => ({
   method: operation.http.method,
