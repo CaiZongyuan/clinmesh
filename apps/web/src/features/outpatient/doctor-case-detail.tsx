@@ -59,7 +59,8 @@ import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fiel
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { RevisitEditor } from './doctor-revisit-editor.tsx'
 import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
-import { useManualInvestigationDrafts } from './investigation-draft-storage.ts'
+import { useManualExaminationDrafts, useManualInvestigationDrafts, useOrderSetExamDraft } from './investigation-draft-storage.ts'
+import { usePackPanelSupport } from './pack-panel-support.tsx'
 import {
   LaboratoryPage,
   type LaboratoryPageActions
@@ -211,11 +212,35 @@ export function CaseDetail({
   const visitNotStarted = detail.status === 'awaiting-doctor'
   const clinicalReadOnly = readOnly || visitNotStarted
   const preparation = useDoctorPreparation()
+  const labDrafts = useManualInvestigationDrafts(JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'laboratory']), 'laboratory')
+  const manualLabIds = new Set(labDrafts.rows.flatMap(({ value }) => value.kind === 'laboratory' ? [value.catalogItemId] : []))
   const imagingDrafts = useManualInvestigationDrafts(JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'imaging']), 'imaging')
   const manualImagingIds = new Set(imagingDrafts.rows.flatMap(({ value }) => value.kind === 'imaging' ? [value.serviceId] : []))
+  const pathologyDrafts = useManualInvestigationDrafts(JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'pathology']), 'pathology')
+  const manualPathologyIds = new Set(pathologyDrafts.rows.flatMap(({ value }) => value.kind === 'pathology' ? [value.serviceId] : []))
+  const examDrafts = useManualExaminationDrafts(JSON.stringify([recommendationScope, detail.caseId, detail.encounter.id, 'examination']))
+  const orderSetExamDraft = useOrderSetExamDraft(detail.caseId, detail.encounter.id)
+  const manualExamIds = new Set([
+    ...examDrafts.rows.map(row => row.value.serviceId),
+    ...(orderSetExamDraft.value !== null ? [orderSetExamDraft.value.serviceId] : []),
+  ])
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
   const activeSection = parsedSection.success && parsedSection.data !== 'consultation' ? parsedSection.data : 'record'
+  const labPack = usePackPanelSupport({
+    caseId: detail.caseId,
+    enabled: !clinicalReadOnly && activeSection === 'laboratory',
+    kind: 'laboratory',
+    revision: recommendationRevision,
+    scope: recommendationScope,
+  })
+  const examPack = usePackPanelSupport({
+    caseId: detail.caseId,
+    enabled: !clinicalReadOnly && activeSection === 'laboratory',
+    kind: 'examination',
+    revision: recommendationRevision,
+    scope: recommendationScope,
+  })
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const showFloatingConsultationPill = detail.consultation !== undefined && !floatingConsultationExpanded && pillContainer === undefined
   useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
@@ -660,15 +685,44 @@ export function CaseDetail({
             <Tabs onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
               {(() => {
                 const labIssued = detail.laboratoryRequests?.requests.filter(r => r.status !== 'cancelled').length ?? (detail.report === undefined ? 0 : 1)
-                const labPending = (detail.laboratoryRequests?.draft !== undefined ? 1 : 0)
-                  + (preparation ? readyRecommendationCount(preparation.jobs.laboratory, detail, preparation.preferences('laboratory')) : 0)
+                const labPackPendingIds = new Set(
+                  labPack.rows.flatMap(row => (
+                    row.state === 'pending'
+                    && !row.tipOnly
+                    && row.value?.kind === 'laboratory'
+                    && !manualLabIds.has(row.value.catalogItemId)
+                      ? [row.value.catalogItemId]
+                      : []
+                  )),
+                )
+                const labCoveredIds = new Set([...manualLabIds, ...labPackPendingIds])
+                const labPending = manualLabIds.size
+                  + labPackPendingIds.size
+                  + (detail.laboratoryRequests?.draft !== undefined && !labCoveredIds.has(detail.laboratoryRequests.draft.catalogItemId) ? 1 : 0)
+                  + (preparation ? readyRecommendationCount(preparation.jobs.laboratory, detail, preparation.preferences('laboratory'), labCoveredIds) : 0)
                 const imgIssued = detail.imagingRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0
                 const imgPending = manualImagingIds.size
                   + (detail.imagingRequests?.draft !== undefined && !manualImagingIds.has(detail.imagingRequests.draft.service.id) ? 1 : 0)
                   + (preparation ? readyRecommendationCount(preparation.jobs.imaging, detail, preparation.preferences('imaging'), manualImagingIds) : 0)
                 const pathIssued = detail.pathologyRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0
-                const pathPending = (detail.pathologyRequests?.draft !== undefined ? 1 : 0)
-                  + (preparation ? readyRecommendationCount(preparation.jobs.pathology, detail, preparation.preferences('pathology')) : 0)
+                const pathPending = manualPathologyIds.size
+                  + (detail.pathologyRequests?.draft !== undefined && !manualPathologyIds.has(detail.pathologyRequests.draft.service.id) ? 1 : 0)
+                  + (preparation ? readyRecommendationCount(preparation.jobs.pathology, detail, preparation.preferences('pathology'), manualPathologyIds) : 0)
+                const examIssued = detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0
+                const examPackPendingIds = new Set(
+                  examPack.rows.flatMap(row => (
+                    row.state === 'pending'
+                    && !row.tipOnly
+                    && row.examinationOrder !== undefined
+                    && !manualExamIds.has(row.examinationOrder.serviceId)
+                      ? [row.examinationOrder.serviceId]
+                      : []
+                  )),
+                )
+                const examCoveredIds = new Set([...manualExamIds, ...examPackPendingIds])
+                const examPending = manualExamIds.size
+                  + examPackPendingIds.size
+                  + (detail.examinationRequests?.draft !== undefined && !examCoveredIds.has(detail.examinationRequests.draft.service.id) ? 1 : 0)
                 const allActiveRequests = [
                   ...(detail.laboratoryRequests?.requests ?? []),
                   ...(detail.examinationRequests?.requests ?? []),
@@ -687,7 +741,7 @@ export function CaseDetail({
                       <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'} ${detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}`} className={categoryTabClassName} value="laboratory">{zh ? '检验' : 'Laboratory'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(labPending, labIssued)}</span><span className="sr-only">{detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}</span></Badge></TabsTrigger>
                       <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'} ${detail.imagingRequests?.requests.length ?? 0}`} className={categoryTabClassName} value="imaging">{zh ? '放射检查' : 'Radiology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(imgPending, imgIssued)}</span><span className="sr-only">{detail.imagingRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
                       <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'} ${detail.pathologyRequests?.requests.length ?? 0}`} className={categoryTabClassName} value="pathology">{zh ? '病理会诊' : 'Pathology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(pathPending, pathIssued)}</span><span className="sr-only">{detail.pathologyRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}`} className={categoryTabClassName} value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(detail.examinationRequests?.draft ? 1 : 0, detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0)}</span><span className="sr-only">{detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}</span></Badge></TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${examIssued}`} className={categoryTabClassName} value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(examPending, examIssued)}</span><span className="sr-only">{examIssued}</span></Badge></TabsTrigger>
                     </TabsList>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span>

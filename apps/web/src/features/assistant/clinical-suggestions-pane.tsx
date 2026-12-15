@@ -157,6 +157,7 @@ function projectCdsPromptSuggestions(
           ? 'clinical-evaluation'
           : allowed[0]!
         const priceText = formatPriceFen(ruleItem.reviewedService?.outpatientBilling?.priceFen)
+        const actionable = ruleItem.reviewedService !== null && ruleItem.reviewedService !== undefined
         items.push({
           id: `cds:${card.cardId}#${ruleItem.id}`,
           domain: 'investigation',
@@ -164,7 +165,8 @@ function projectCdsPromptSuggestions(
           source: 'cds',
           sourceLabel: zh ? '专病规则' : 'CDS Rule',
           title: ruleItem.labelZh,
-          status: 'pending',
+          status: actionable ? 'accepted' : 'pending',
+          autoApplied: actionable,
           catalogItemId: ruleItem.catalogItemId,
           display: ruleItem.labelZh,
           ...(isExamination ? {} : { indicationCode }),
@@ -173,8 +175,8 @@ function projectCdsPromptSuggestions(
           ...(ruleItem.reviewedService !== null && ruleItem.reviewedService !== undefined
             ? { reviewedService: ruleItem.reviewedService }
             : {}),
-          actionable: ruleItem.reviewedService !== null && ruleItem.reviewedService !== undefined,
-          ...(ruleItem.reviewedService === null || ruleItem.reviewedService === undefined
+          actionable,
+          ...(!actionable
             ? { unavailableReason: ruleItem.catalogUnavailableReasonZh ?? (zh ? '当前医院目录暂无对应可开立项目' : 'Not orderable in current catalog') }
             : {}),
           rationale: ruleItem.purposeZh ?? card.summary,
@@ -744,6 +746,8 @@ export function useUnifiedClinicalSuggestions(input: {
   readonly pendingCount: number
   readonly serverPendingCount: number
   readonly postReportNextActions: readonly AmbientSuggestedAction[]
+  readonly canAutoAccept: boolean
+  readonly existingPrescriptionTrack: 'hospital' | 'reference' | undefined
 } {
   const { activeCaseId, session, serverSuggestions, ambientFieldProvenance, specialtyContext, zh } = input
   const promptsQuery = useClinicalPrompts(
@@ -832,7 +836,22 @@ export function useUnifiedClinicalSuggestions(input: {
     const serverPendingCount = rows.filter(
       r => r.item.source !== 'cds' && r.reconciled.status === 'pending',
     ).length
-    return { rows, pendingCount, serverPendingCount, postReportNextActions }
+    const canAutoAccept = caseDetail !== undefined
+      && caseDetail.encounter.status === 'in-progress'
+      && caseDetail.status !== 'awaiting-doctor'
+    const existingPrescriptionTrack: 'hospital' | 'reference' | undefined =
+      centerDraft?.prescriptionItems?.[0]?.sourceTrack
+      ?? (caseDetail?.medicationConclusion?.draft?.items[0] !== undefined
+        ? (caseDetail.medicationConclusion.draft.items[0].referenceProduct !== undefined ? 'reference' : 'hospital')
+        : undefined)
+    return {
+      rows,
+      pendingCount,
+      serverPendingCount,
+      postReportNextActions,
+      canAutoAccept,
+      existingPrescriptionTrack,
+    }
   }, [
     ambientRevertedIds,
     caseDetail,
@@ -862,6 +881,41 @@ function isSafeToBatchAccept(row: UnifiedSuggestionRow): boolean {
   if (row.item.domain === 'investigation' && row.item.actionable === false) return false
   if (isUnhydratedReferencePrescription(row.item)) return false
   return true
+}
+
+/**
+ * Selects newly arrived safe suggestions eligible for automatic staging into center drafts
+ * (matching ambient EMR auto-drafting): skips safety-blocked, human-edit-conflicted, track-conflicted,
+ * unactionable, previously undone/manually resolved (`autoApplied === false`), already auto-accepted,
+ * and already-live ambient/CDS pack items.
+ */
+export function selectAutoAcceptableSuggestions(
+  rows: readonly UnifiedSuggestionRow[],
+  alreadyAutoAccepted?: Readonly<Record<string, boolean>>,
+  existingPrescriptionTrack?: 'hospital' | 'reference',
+): UnifiedSuggestionRow[] {
+  const selected: UnifiedSuggestionRow[] = []
+  let activePrescriptionTrack = existingPrescriptionTrack
+
+  for (const row of rows) {
+    if (!isSafeToBatchAccept(row)) continue
+    if (row.item.autoApplied === false) continue
+    if (alreadyAutoAccepted?.[row.item.id] === true) continue
+    if (row.item.id.startsWith('ambient-prov:') || row.item.id.startsWith('cds:')) continue
+
+    if (row.item.domain === 'prescription') {
+      const suggestionTrack = row.item.sourceTrack
+        ?? (row.item.referenceProduct !== undefined ? 'reference' : 'hospital')
+      if (activePrescriptionTrack !== undefined && activePrescriptionTrack !== suggestionTrack) {
+        continue
+      }
+      activePrescriptionTrack = suggestionTrack
+    }
+
+    selected.push(row)
+  }
+
+  return selected
 }
 
 export interface ClinicalSuggestionsPaneProps {
@@ -914,6 +968,9 @@ export function ClinicalSuggestionsPane({
   const centerDraft = useClinicalSuggestionsBridgeStore(
     state => (activeCaseId !== null ? state.centerDraftByCaseId[activeCaseId] : undefined),
   )
+  const autoAcceptedIds = useClinicalSuggestionsBridgeStore(
+    state => (activeCaseId !== null ? state.autoAcceptedIdsByCaseId[activeCaseId] : undefined),
+  )
 
   const filteredRows = useMemo(
     () => rows.filter(r => filter === 'all' || r.item.domain === filter),
@@ -959,11 +1016,6 @@ export function ClinicalSuggestionsPane({
     }
     return merged
   }, [ambientSuggestedActions, postReportNextActions])
-
-  const safeBatchCandidates = useMemo(
-    () => activeRows.filter(isSafeToBatchAccept),
-    [activeRows],
-  )
 
   const isAmbientProvId = (id: string) => id.startsWith('ambient-prov:')
   const isClientProjectedId = (id: string) => (
@@ -1058,6 +1110,16 @@ export function ClinicalSuggestionsPane({
       })
       return
     }
+    if (item.id.startsWith('cds:') && item.autoApplied === true) {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      bridge.setReverted(activeCaseId, item.id, false)
+      bridge.setOptimisticStatus(activeCaseId, item.id, 'accepted')
+      toast.add({
+        type: 'success',
+        title: zh ? `已复原「${item.title}」` : `Restored "${item.title}"`,
+      })
+      return
+    }
     handleAccept(row)
   }
 
@@ -1113,6 +1175,7 @@ export function ClinicalSuggestionsPane({
     if (activeCaseId === null) return
     const { item } = row
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.markAutoAccepted(activeCaseId, [item.id])
     bridge.setReverted(activeCaseId, item.id, false)
     bridge.setOptimisticStatus(activeCaseId, item.id, 'pending')
     if (!isAmbientProvId(item.id) && !isClientProjectedId(item.id)) {
@@ -1128,27 +1191,6 @@ export function ClinicalSuggestionsPane({
       ...(item.domain === 'record' ? { field: item.field, targetId: item.field } : {}),
       ...(item.domain === 'diagnosis' ? { targetId: item.catalogItemId } : {}),
       ...(item.domain === 'prescription' ? { targetId: item.catalogItemId } : {}),
-    })
-  }
-
-  const handleBatchAccept = (targets: readonly UnifiedSuggestionRow[]) => {
-    if (activeCaseId === null || targets.length === 0) return
-    for (const row of targets) {
-      handleAccept(row, { silentToast: true })
-    }
-    toast.add({
-      type: 'success',
-      title: zh
-        ? `已一键采纳 ${targets.length} 条安全建议进入中间草稿区`
-        : `Accepted ${targets.length} safe suggestions into draft`,
-      action: {
-        label: zh ? '全部撤销' : 'Undo all',
-        onAction: () => {
-          for (const row of targets) {
-            handleUndo(row, true)
-          }
-        },
-      },
     })
   }
 
@@ -1175,7 +1217,9 @@ export function ClinicalSuggestionsPane({
         }
         return (
           <Badge variant="success">
-            {item.autoApplied ? (zh ? '已自动写入草稿' : 'Auto-drafted') : (zh ? '已采纳 · 草稿中' : 'In draft')}
+            {item.autoApplied || autoAcceptedIds?.[item.id]
+              ? (zh ? '已自动写入草稿' : 'Auto-drafted')
+              : (zh ? '已采纳 · 草稿中' : 'In draft')}
           </Badge>
         )
       }
@@ -1532,7 +1576,7 @@ export function ClinicalSuggestionsPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="clinical-suggestions-pane">
-      {/* Filter chips + batch safe accept toolbar */}
+      {/* Filter chips toolbar */}
       <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-3 py-2">
         <div aria-label={zh ? '按临床域筛选智能建议' : 'Filter suggestions by clinical domain'} className="flex flex-wrap gap-1" role="group">
           {filterChips.map((chip) => {
@@ -1561,24 +1605,6 @@ export function ClinicalSuggestionsPane({
               </Button>
             )
           })}
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-[11.5px] text-muted-foreground">
-            {zh ? '采纳仅入草稿 · 随时可一键撤销' : 'Accept stages to draft · reversible anytime'}
-          </span>
-          <Button
-            className="h-6 shrink-0 gap-1 border-info/40 bg-info/10 px-2 text-[11.5px] text-info hover:bg-info/15 hover:text-info"
-            data-testid="suggestions-batch-accept-btn"
-            disabled={safeBatchCandidates.length === 0 || activeCaseId === null}
-            onClick={() => handleBatchAccept(safeBatchCandidates)}
-            size="xs"
-            type="button"
-            variant="outline"
-          >
-            <CheckIcon aria-hidden="true" className="size-3" />
-            {zh ? `一键采纳安全项 (${safeBatchCandidates.length})` : `Accept safe (${safeBatchCandidates.length})`}
-          </Button>
         </div>
       </div>
 
@@ -1670,22 +1696,10 @@ export function ClinicalSuggestionsPane({
             DOMAIN_ORDER.map((domain) => {
               const group = activeRows.filter(r => r.item.domain === domain)
               if (group.length === 0) return null
-              const groupSafe = group.filter(isSafeToBatchAccept)
               return (
                 <section className="flex flex-col gap-2" key={domain}>
                   <div className="flex items-center justify-between gap-2 px-0.5 text-[11.5px] font-semibold text-muted-foreground">
                     <span>{domainLabel(domain, zh)}（{group.length}）</span>
-                    {groupSafe.length > 1 ? (
-                      <Button
-                        className="h-5 px-1.5 text-[11px]"
-                        onClick={() => handleBatchAccept(groupSafe)}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        {zh ? `采纳本组 (${groupSafe.length})` : `Accept group (${groupSafe.length})`}
-                      </Button>
-                    ) : null}
                   </div>
                   {group.map(renderCard)}
                 </section>

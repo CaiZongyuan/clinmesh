@@ -16,6 +16,7 @@ function resetStores() {
     undoSnapshotsByCaseId: {},
     optimisticStatusByCaseId: {},
     revertedIdsByCaseId: {},
+    autoAcceptedIdsByCaseId: {},
     flashingCenterTarget: null,
     pendingApplyQueue: [],
     pendingUndoQueue: [],
@@ -378,5 +379,217 @@ describe('useClinicalSuggestionsLinkage', () => {
 
     expect(savePrescription).not.toHaveBeenCalled()
     expect(removePrescriptionDraft).not.toHaveBeenCalled()
+  })
+
+  it('batches multi-item auto-accept apply requests per domain into single server draft saves without draftVersion collisions', () => {
+    const saveDocumentDraft = vi.fn()
+    const saveCaseDiagnosis = vi.fn()
+    const savePrescription = vi.fn()
+    const removePrescriptionDraft = vi.fn()
+
+    const detail = {
+      caseId: 'case-batch-1',
+      status: 'in-progress',
+      encounter: { id: 'enc-batch-1', status: 'in-progress', versionId: '2' },
+      clinicalDocument: {
+        signed: [],
+        draft: {
+          version: 1,
+          chiefComplaint: '',
+          historyOfPresentIllness: '',
+          priorMedicalHistory: '',
+          menstrualHistory: '',
+          obstetricHistory: '',
+          familyHistory: '',
+          allergyHistory: '',
+          physicalExamination: '',
+          auxiliaryExamination: '',
+          assessment: '',
+          disposition: '',
+          followUp: '',
+        },
+      },
+      diagnosis: { draftVersion: 0 },
+      medicationConclusion: { draftVersion: 0 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-ua', code: 'I20.000', nameZh: '不稳定型心绞痛', nameEn: 'UA', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-htn', code: 'I10', nameZh: '原发性高血压', nameEn: 'HTN', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [
+        { id: 'lab-cbc', nameZh: '血常规', version: 1 },
+        { id: 'lab-trop', nameZh: '高敏肌钙蛋白', version: 1 },
+      ],
+      medications: [
+        { id: 'med-aspirin', nameZh: '阿司匹林肠溶片' },
+        { id: 'med-clopi', nameZh: '硫酸氢氯吡格雷片' },
+      ],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-batch-1',
+        detail,
+        catalog,
+        pageScope: 'test-batch',
+        currentClinicalDocument: detail.clinicalDocument?.draft,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft,
+        saveCaseDiagnosis,
+        savePrescription,
+        removePrescriptionDraft,
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    const items: ClinicalSuggestionItem[] = [
+      {
+        id: 'dx-1',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '不稳定型心绞痛',
+        status: 'pending',
+        catalogItemId: 'dx-ua',
+        code: 'I20.000',
+        display: '不稳定型心绞痛',
+        role: 'primary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'dx-2',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '原发性高血压',
+        status: 'pending',
+        catalogItemId: 'dx-htn',
+        code: 'I10',
+        display: '原发性高血压',
+        role: 'secondary',
+        verificationStatus: 'confirmed',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'lab-1',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '血常规',
+        status: 'pending',
+        catalogItemId: 'lab-cbc',
+        display: '血常规',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'lab-2',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '高敏肌钙蛋白',
+        status: 'pending',
+        catalogItemId: 'lab-trop',
+        display: '高敏肌钙蛋白',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'exam-1',
+        domain: 'investigation',
+        subKind: 'examination',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '常规十二导联心电图',
+        status: 'pending',
+        catalogItemId: 'exam-ecg-12',
+        display: '常规十二导联心电图',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'rx-1',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '阿司匹林肠溶片',
+        status: 'pending',
+        catalogItemId: 'med-aspirin',
+        display: '阿司匹林肠溶片',
+        sourceTrack: 'hospital',
+        doseText: '100mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 1,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'rx-2',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '硫酸氢氯吡格雷片',
+        status: 'pending',
+        catalogItemId: 'med-clopi',
+        display: '硫酸氢氯吡格雷片',
+        sourceTrack: 'hospital',
+        doseText: '75mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 2,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ]
+
+    act(() => {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      for (const item of items) {
+        bridge.requestApplySuggestion('case-batch-1', item, { silentToast: true })
+      }
+    })
+
+    // Single atomic server save per domain (no expectedDraftVersion race)
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(1)
+    expect(saveCaseDiagnosis).toHaveBeenCalledWith(expect.objectContaining({
+      caseId: 'case-batch-1',
+      entries: expect.arrayContaining([
+        expect.objectContaining({ catalogItemId: 'dx-ua', role: 'primary' }),
+        expect.objectContaining({ catalogItemId: 'dx-htn', role: 'secondary' }),
+      ]),
+    }))
+
+    expect(savePrescription).toHaveBeenCalledTimes(1)
+    expect(savePrescription).toHaveBeenCalledWith(expect.objectContaining({
+      caseId: 'case-batch-1',
+      items: expect.arrayContaining([
+        expect.objectContaining({ catalogItemId: 'med-aspirin' }),
+        expect.objectContaining({ catalogItemId: 'med-clopi' }),
+      ]),
+    }))
+
+    const mirror = useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-batch-1']
+    expect(mirror?.investigationIds?.laboratory).toEqual(['lab-cbc', 'lab-trop'])
+    expect(mirror?.investigationIds?.examination).toEqual(['exam-ecg-12'])
+    expect(mirror?.diagnosisEntries).toHaveLength(2)
+    expect(mirror?.prescriptionItems).toHaveLength(2)
   })
 })

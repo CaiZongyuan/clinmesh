@@ -12,6 +12,7 @@ import {
   buildPostReportSuggestions,
   ClinicalSuggestionsPane,
   deriveOutpatientWorkflowStage,
+  selectAutoAcceptableSuggestions,
   type UnifiedSuggestionRow,
 } from './clinical-suggestions-pane.tsx'
 
@@ -150,11 +151,13 @@ describe('ClinicalSuggestionsPane', () => {
       />,
     )
 
-    // Safe batch count should be 2 (dx-cap and lab-cbc), excluding rec-hpi (humanEditConflict) and rx-amox (safetyBlocker)
-    const batchBtn = screen.getByTestId('suggestions-batch-accept-btn')
-    expect(batchBtn.textContent).toContain('2')
+    // Batch-accept toolbar and redundant subtitle are removed now that safe suggestions auto-stage to drafts
+    expect(screen.queryByTestId('suggestions-batch-accept-btn')).toBeNull()
+    expect(screen.queryByText(/采纳仅入草稿/)).toBeNull()
 
-    fireEvent.click(batchBtn)
+    // Manual accept still works for individual pending cards (e.g. after undo/restore)
+    fireEvent.click(screen.getByTestId('suggestion-accept-dx-cap'))
+    fireEvent.click(screen.getByTestId('suggestion-accept-lab-cbc'))
     const applyQueue = useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue
     expect(applyQueue.map(req => req.suggestion.id)).toEqual(['dx-cap', 'lab-cbc'])
     // Server resolve called for server AI item dx-cap, NOT for client-projected cds item lab-cbc
@@ -645,7 +648,7 @@ describe('ClinicalSuggestionsPane', () => {
     )
 
     expect(screen.getByText(/缺少国家参考目录校验快照/)).toBeTruthy()
-    expect(screen.getByTestId('suggestions-batch-accept-btn').hasAttribute('disabled')).toBe(true)
+    expect(selectAutoAcceptableSuggestions(rows)).toHaveLength(0)
     fireEvent.click(screen.getByTestId('suggestion-accept-rx-legacy-broken'))
     expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
   })
@@ -772,5 +775,268 @@ describe('ClinicalSuggestionsPane', () => {
       prompt: expect.stringContaining('issuePrescription: true'),
     }))
     expect(onAmbientAction.mock.calls.at(-1)?.[0]?.prompt).toContain('切勿修改病历')
+  })
+
+  it('selectAutoAcceptableSuggestions selects safe new suggestions across domains while gating blocked, conflicted, undone, already-auto-accepted, CDS/ambient, and mixed-track Rx items', () => {
+    const safeDx: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-dx-1',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '不稳定型心绞痛',
+        status: 'pending',
+        catalogItemId: 'dx-ua',
+        code: 'I20.000',
+        display: '不稳定型心绞痛',
+        role: 'primary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const safeLabItem: Extract<ClinicalSuggestionItem, { domain: 'investigation' }> = {
+      id: 'ai-lab-1',
+      domain: 'investigation',
+      subKind: 'laboratory',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '血常规',
+      status: 'pending',
+      catalogItemId: 'lab-cbc',
+      display: '血常规',
+      actionable: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    const safeLab: UnifiedSuggestionRow = {
+      item: safeLabItem,
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const postReportBackfillItem: Extract<ClinicalSuggestionItem, { domain: 'record' }> = {
+      id: 'post-report:auxiliaryExamination',
+      domain: 'record',
+      source: 'cds',
+      sourceLabel: '检查回报 · 1 项',
+      title: '回填检查结果至「辅助检查」',
+      status: 'pending',
+      field: 'auxiliaryExamination',
+      proposedValue: '心电图：ST 段压低',
+      mode: 'append',
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    const postReportBackfill: UnifiedSuggestionRow = {
+      item: postReportBackfillItem,
+      reconciled: { status: 'pending', humanEditConflict: false, revisionDraft: true },
+    }
+    const dxConfirm: UnifiedSuggestionRow = {
+      item: {
+        id: 'dx-lifecycle:confirm-primary',
+        domain: 'diagnosis',
+        source: 'cds',
+        sourceLabel: '主诊断确证',
+        title: '将主诊断更新为确诊',
+        status: 'pending',
+        catalogItemId: 'dx-ua',
+        code: 'I20.000',
+        display: '不稳定型心绞痛',
+        role: 'primary',
+        verificationStatus: 'confirmed',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const hospitalRx: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-rx-hosp',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '阿司匹林肠溶片',
+        status: 'pending',
+        catalogItemId: 'med-aspirin',
+        display: '阿司匹林肠溶片',
+        sourceTrack: 'hospital',
+        doseText: '100mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 1,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const mixedTrackRefRx: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-rx-ref',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '国家参考目录药品',
+        status: 'pending',
+        catalogItemId: 'nhsa-medication-product:ref-1',
+        display: '国家参考目录药品',
+        sourceTrack: 'reference',
+        referenceProduct: {
+          id: 'nhsa-medication-product:ref-1',
+          code: 'REF001',
+          genericName: '氯吡格雷',
+          brandName: null,
+          dosageForm: '片剂',
+          strength: '75mg',
+          packageDescription: '7片/盒',
+          manufacturer: '测试药企',
+          approvalNumber: 'H0001',
+          sourceLocator: 'nhsa:ref-1',
+          status: 'active',
+          defaultRouteCode: 'PO',
+          allowedRouteCodes: ['PO'],
+          system: 'https://nhsa.gov.cn/drugs',
+          version: '2026-01-09',
+        },
+        doseText: '75mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 7,
+        quantity: 1,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const blockedRx: UnifiedSuggestionRow = {
+      item: {
+        ...hospitalRx.item,
+        id: 'ai-rx-blocked',
+        safetyBlocker: '存在过敏禁忌',
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const humanEditedRecord: UnifiedSuggestionRow = {
+      item: {
+        ...postReportBackfillItem,
+        id: 'ai-rec-conflict',
+        field: 'historyOfPresentIllness',
+      },
+      reconciled: { status: 'pending', humanEditConflict: true },
+    }
+    const previouslyUndone: UnifiedSuggestionRow = {
+      item: {
+        ...safeLabItem,
+        id: 'ai-lab-undone',
+        autoApplied: false,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const alreadyAutoDone: UnifiedSuggestionRow = {
+      item: {
+        ...safeLabItem,
+        id: 'ai-lab-already',
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const cdsPackItem: UnifiedSuggestionRow = {
+      item: {
+        ...safeLabItem,
+        id: 'cds:rule-out-1#troponin',
+        source: 'cds',
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const ambientItem: UnifiedSuggestionRow = {
+      item: {
+        ...postReportBackfillItem,
+        id: 'ambient-prov:chiefComplaint',
+        source: 'ambient',
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const unactionableLab: UnifiedSuggestionRow = {
+      item: {
+        ...safeLabItem,
+        id: 'ai-lab-unactionable',
+        actionable: false,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+
+    const picked = selectAutoAcceptableSuggestions(
+      [
+        safeDx,
+        safeLab,
+        postReportBackfill,
+        dxConfirm,
+        hospitalRx,
+        mixedTrackRefRx,
+        blockedRx,
+        humanEditedRecord,
+        previouslyUndone,
+        alreadyAutoDone,
+        cdsPackItem,
+        ambientItem,
+        unactionableLab,
+      ],
+      { 'ai-lab-already': true },
+    )
+
+    expect(picked.map(r => r.item.id)).toEqual([
+      'ai-dx-1',
+      'ai-lab-1',
+      'post-report:auxiliaryExamination',
+      'dx-lifecycle:confirm-primary',
+      'ai-rx-hosp',
+    ])
+
+    // When center prescription draft already uses reference track, hospital Rx is skipped and reference Rx is accepted
+    const refTrackPicked = selectAutoAcceptableSuggestions(
+      [hospitalRx, mixedTrackRefRx],
+      undefined,
+      'reference',
+    )
+    expect(refTrackPicked.map(r => r.item.id)).toEqual(['ai-rx-ref'])
+  })
+
+  it('displays 已自动写入草稿 badge on auto-accepted cards tracked in the bridge store', () => {
+    useClinicalSuggestionsBridgeStore.getState().markAutoAccepted('case-auto-badge', ['ai-lab-auto'])
+    const row: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-lab-auto',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '高敏心肌肌钙蛋白 I',
+        status: 'accepted',
+        catalogItemId: 'lab-trop',
+        display: '高敏心肌肌钙蛋白 I',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'accepted', humanEditConflict: false },
+    }
+
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-auto-badge"
+        ambientSuggestedActions={[]}
+        isRunning={false}
+        onAmbientAction={vi.fn()}
+        onAskAssistantForSuggestions={vi.fn()}
+        onOpenGuidelineDrawer={vi.fn()}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={vi.fn()}
+        rows={[row]}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        zh
+      />,
+    )
+
+    expect(screen.getByText('已自动写入草稿')).toBeTruthy()
+    expect(screen.getByTestId('suggestion-undo-ai-lab-auto')).toBeTruthy()
   })
 })

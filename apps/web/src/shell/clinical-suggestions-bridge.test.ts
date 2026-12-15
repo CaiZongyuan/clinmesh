@@ -3,6 +3,7 @@ import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { describe, expect, it } from 'vitest'
 import {
   reconcileSuggestionVisualState,
+  useClinicalSuggestionsBridgeStore,
   type CenterDraftSnapshot,
 } from './clinical-suggestions-bridge.ts'
 
@@ -511,5 +512,48 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
         humanEditedFields: [],
       }),
     ).toEqual({ status: 'committed', humanEditConflict: false })
+  })
+
+  it('reconciles autoApplied CDS pack rule-out items as accepted until reverted and tracks autoAcceptedIds per case', () => {
+    const cdsExam: ClinicalSuggestionItem = {
+      ...makeInvestigationSuggestion('examination', 'exam-ecg'),
+      id: 'cds:rule-out-1#ecg',
+      source: 'cds',
+      status: 'accepted',
+      autoApplied: true,
+    }
+
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: cdsExam,
+        caseDetail: undefined,
+        centerDraft: { investigationIds: { examination: [] } },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: cdsExam,
+        caseDetail: undefined,
+        centerDraft: { investigationIds: { examination: [] } },
+        undoSnapshot: undefined,
+        optimisticStatus: 'pending',
+        reverted: true,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'reverted', humanEditConflict: false })
+
+    const store = useClinicalSuggestionsBridgeStore.getState()
+    store.clearCaseBridgeState('case-auto-1')
+    store.markAutoAccepted('case-auto-1', ['sug-1', 'sug-2'])
+    expect(useClinicalSuggestionsBridgeStore.getState().autoAcceptedIdsByCaseId['case-auto-1']).toEqual({
+      'sug-1': true,
+      'sug-2': true,
+    })
+    store.clearCaseBridgeState('case-auto-1')
+    expect(useClinicalSuggestionsBridgeStore.getState().autoAcceptedIdsByCaseId['case-auto-1']).toBeUndefined()
   })
 })

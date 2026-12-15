@@ -124,6 +124,7 @@ interface ClinicalSuggestionsBridgeStore {
   undoSnapshotsByCaseId: Record<string, Record<string, SuggestionUndoSnapshot>>
   optimisticStatusByCaseId: Record<string, Record<string, 'pending' | 'accepted' | 'dismissed'>>
   revertedIdsByCaseId: Record<string, Record<string, boolean>>
+  autoAcceptedIdsByCaseId: Record<string, Record<string, boolean>>
   flashingCenterTarget: {
     readonly caseId: string
     readonly domain: ClinicalSuggestionDomain
@@ -145,6 +146,7 @@ interface ClinicalSuggestionsBridgeStore {
     status: 'pending' | 'accepted' | 'dismissed' | null,
   ) => void
   setReverted: (caseId: string, suggestionId: string, reverted: boolean) => void
+  markAutoAccepted: (caseId: string, suggestionIds: readonly string[]) => void
   requestApplySuggestion: (
     caseId: string,
     suggestion: ClinicalSuggestionItem,
@@ -188,6 +190,7 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
   undoSnapshotsByCaseId: {},
   optimisticStatusByCaseId: {},
   revertedIdsByCaseId: {},
+  autoAcceptedIdsByCaseId: {},
   flashingCenterTarget: null,
   pendingApplyQueue: [],
   pendingUndoQueue: [],
@@ -228,11 +231,13 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
     const { [caseId]: _u, ...restSnapshots } = state.undoSnapshotsByCaseId
     const { [caseId]: _o, ...restOptimistic } = state.optimisticStatusByCaseId
     const { [caseId]: _r, ...restReverted } = state.revertedIdsByCaseId
+    const { [caseId]: _a, ...restAutoAccepted } = state.autoAcceptedIdsByCaseId
     return {
       centerDraftByCaseId: restDrafts,
       undoSnapshotsByCaseId: restSnapshots,
       optimisticStatusByCaseId: restOptimistic,
       revertedIdsByCaseId: restReverted,
+      autoAcceptedIdsByCaseId: restAutoAccepted,
     }
   }),
 
@@ -303,6 +308,26 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
           ...existing,
           [suggestionId]: true,
         },
+      },
+    }
+  }),
+
+  markAutoAccepted: (caseId, suggestionIds) => set((state) => {
+    if (suggestionIds.length === 0) return state
+    const existing = state.autoAcceptedIdsByCaseId[caseId] ?? {}
+    let changed = false
+    const nextCaseMap: Record<string, boolean> = { ...existing }
+    for (const id of suggestionIds) {
+      if (nextCaseMap[id] !== true) {
+        nextCaseMap[id] = true
+        changed = true
+      }
+    }
+    if (!changed) return state
+    return {
+      autoAcceptedIdsByCaseId: {
+        ...state.autoAcceptedIdsByCaseId,
+        [caseId]: nextCaseMap,
       },
     }
   }),
@@ -581,7 +606,7 @@ export function reconcileSuggestionVisualState(input: {
     const presentInDraft = localList !== undefined
       ? localList.includes(suggestion.catalogItemId)
       : serverDraftId === suggestion.catalogItemId
-    if (presentInDraft) {
+    if (presentInDraft || (suggestion.source === 'cds' && suggestion.autoApplied === true && !reverted)) {
       return { status: 'accepted', humanEditConflict: false }
     }
     return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }

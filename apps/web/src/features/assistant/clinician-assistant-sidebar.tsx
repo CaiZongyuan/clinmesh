@@ -81,6 +81,7 @@ import {
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 import {
   ClinicalSuggestionsPane,
+  selectAutoAcceptableSuggestions,
   useUnifiedClinicalSuggestions,
 } from './clinical-suggestions-pane.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
@@ -767,6 +768,8 @@ export function ClinicianAssistantSidebar({
     pendingCount: pendingSuggestionCount,
     serverPendingCount,
     postReportNextActions,
+    canAutoAccept,
+    existingPrescriptionTrack,
   } = useUnifiedClinicalSuggestions({
     activeCaseId: activeOutpatientCaseId,
     session,
@@ -824,6 +827,40 @@ export function ClinicianAssistantSidebar({
     useClinicalSuggestionsBridgeStore.getState().consumeServerResolve(next.nonce)
     handleServerResolveSuggestion(next.suggestionId, next.action)
   }, [handleServerResolveSuggestion, pendingServerResolveQueue])
+
+  useEffect(() => {
+    if (!showSuggestionsTab || !canAutoAccept || activeOutpatientCaseId === null) return
+    const bridge = useClinicalSuggestionsBridgeStore.getState()
+    const alreadyAutoAccepted = bridge.autoAcceptedIdsByCaseId[activeOutpatientCaseId]
+    const targets = selectAutoAcceptableSuggestions(
+      unifiedSuggestionRows,
+      alreadyAutoAccepted,
+      existingPrescriptionTrack,
+    )
+    if (targets.length === 0) return
+
+    bridge.markAutoAccepted(activeOutpatientCaseId, targets.map(row => row.item.id))
+    for (const row of targets) {
+      const { item } = row
+      bridge.setReverted(activeOutpatientCaseId, item.id, false)
+      bridge.setOptimisticStatus(activeOutpatientCaseId, item.id, 'accepted')
+      bridge.requestApplySuggestion(activeOutpatientCaseId, item, { silentToast: true })
+      const isClientProjected = item.id.startsWith('ambient-prov:')
+        || item.id.startsWith('cds:')
+        || item.id.startsWith('post-report:')
+        || item.id.startsWith('dx-lifecycle:')
+      if (!isClientProjected) {
+        handleServerResolveSuggestion(item.id, 'accept')
+      }
+    }
+  }, [
+    activeOutpatientCaseId,
+    canAutoAccept,
+    existingPrescriptionTrack,
+    handleServerResolveSuggestion,
+    showSuggestionsTab,
+    unifiedSuggestionRows,
+  ])
 
   const handleAskAssistantForSuggestions = useCallback(() => {
     setRightSidebarTabPref('chat')

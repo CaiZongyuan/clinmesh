@@ -1795,4 +1795,122 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('CM-RX-20260824-0001')).toBeTruthy()
   })
 
+  it('reflects local manual drafts and disease-pack pending rows in both laboratory and examination category tab badges', async () => {
+    window.history.replaceState(null, '', '/consultation')
+    const patient = {
+      id: 'patient-inv-badge', identifier: 'CM-SYN-BADGE', name: '合成角标患者',
+      birthDate: '1965-04-12', gender: 'male', synthetic: true, versionId: '1',
+    }
+    const examService = {
+      id: 'exam-ecg-12', code: 'EXAM-ECG-12', name: '常规十二导联心电图',
+      bodySite: '心脏', method: '十二导联体表心电图', applicability: '胸痛首诊排查',
+      department: '功能检查科', version: 1, outpatientBilling: syntheticOutpatientPrice,
+    }
+    const ruleOutCard = {
+      basedOnFactVersions: [],
+      blockingTier: 'none',
+      cardId: 'encounter-open:rule-out:coronary-cad:acute-chest-pain',
+      category: 'rule-out-checklist',
+      deliveryMode: 'display',
+      detail: '排查急性心梗',
+      indicator: 'warning',
+      knowledgeSnapshotVersion: '1',
+      knowledgeStatus: 'published',
+      packId: 'coronary-cad',
+      packVersion: '1',
+      ruleOutItems: [
+        {
+          allowedIndicationCodes: ['clinical-evaluation'],
+          catalogItemId: 'lab-trop-pack',
+          catalogItemKind: 'laboratory',
+          id: 'troponin',
+          itemCodes: ['lab-trop-pack'],
+          labelZh: '高敏心肌肌钙蛋白 I',
+          purposeZh: '排查心肌损伤',
+          reviewedService: { id: 'lab-trop-pack', outpatientBilling: syntheticOutpatientPrice, version: 1 },
+          status: 'not-ordered',
+        },
+        {
+          catalogItemId: examService.id,
+          catalogItemKind: 'examination',
+          id: 'ecg-12-lead',
+          itemCodes: [examService.id],
+          labelZh: '12 导联心电图',
+          purposeZh: '排查心梗',
+          reviewedService: { id: examService.id, outpatientBilling: syntheticOutpatientPrice, version: 1 },
+          status: 'not-ordered',
+        },
+      ],
+      source: { label: '冠心病与冠脉介入专病包 · 鉴别排查清单' },
+      summary: '急性胸痛高危病因排查清单',
+      timing: 'encounter-open',
+    }
+    vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const path = url.pathname
+      if (path === '/api/auth/context') return Response.json(doctorSession)
+      if (path.endsWith('/catalogs/clinical')) return Response.json({ laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (path.endsWith('/doctor/queue')) return Response.json({
+        items: [{ registrationNumber: null, caseId: 'case-inv-badge', encounterId: 'encounter-inv-badge', encounterVersion: '1',
+          patient, presentation: doctorPresentation, status: 'first-visit', taskId: 'task-inv-badge', taskVersion: '1' }],
+        ...pagination(1),
+      })
+      if (path.endsWith('/cases/case-inv-badge')) return Response.json({
+        registrationNumber: null,
+        allergies: [], caseId: 'case-inv-badge', consultation: { turns: [], version: 1 },
+        encounter: { id: 'encounter-inv-badge', status: 'in-progress', versionId: '1' },
+        laboratoryRequests: { draftVersion: 0, reportingSupported: true, requests: [] },
+        imagingRequests: { draftVersion: 0, requests: [] },
+        pathologyRequests: { draftVersion: 0, requests: [] },
+        examinationRequests: { draftVersion: 0, requests: [] },
+        patient, presentation: doctorPresentation, priorFacts: [], status: 'first-visit', taskId: 'task-inv-badge', taskVersion: '1',
+      })
+      if (path.endsWith('/disease-packs')) return Response.json({
+        evaluatedAt: '2026-08-24T09:00:00+08:00',
+        packs: [{
+          activationReason: 'trigger-matched', activationStatus: 'active', allowedTools: [], currentStageId: null,
+          forbiddenActions: [], localizations: {}, manualOverride: null, manualOverrideVersion: 0,
+          matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
+          packId: 'coronary-cad', packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'cardiology',
+          stages: [], status: 'active', titleEn: 'CAD', titleZh: '冠心病与冠脉介入专病包', version: '1',
+        }],
+        subjectId: 'case-inv-badge', subjectKind: 'outpatient',
+      })
+      if (path.endsWith('/clinical-prompts')) return Response.json({
+        blockedAuditCount: 0,
+        cards: url.searchParams.get('timing') === 'encounter-open' ? [ruleOutCard] : [],
+        evaluatedAt: '2026-08-24T09:00:00+08:00',
+        historicalReplay: null,
+        llmInvocationCount: 0,
+        sideBySideGroups: [],
+        subjectId: 'case-inv-badge',
+        subjectKind: 'outpatient',
+      })
+      if (path.endsWith('/reference-catalogs/laboratory')) return Response.json(laboratoryTestCatalog)
+      if (path.endsWith('/imaging-services')) return Response.json({ items: [] })
+      if (path.endsWith('/pathology-services')) return Response.json({ items: [] })
+      if (path.endsWith('/examination-services')) return Response.json({ items: [{ available: true, service: examService }] })
+      if (path.endsWith('/completion')) return Response.json(completionPreview('encounter-inv-badge'))
+      throw new Error(`Unexpected request: ${path}`)
+    }))
+    const user = userEvent.setup()
+    render(<WebApp />)
+    await openRoleWorkspaceTab(user, '检验检查')
+    const categories = screen.getByRole('tablist', { name: '检查分类' })
+    const labTab = within(categories).getByRole('tab', { name: '检验 0' })
+    const examTab = within(categories).getByRole('tab', { name: '功能检查 0' })
+    // Disease-pack rule-out items for laboratory and examination are counted immediately (not stuck at 0)
+    await waitFor(() => {
+      expect(labTab.textContent).toContain('待开 1 · 已开 0')
+      expect(examTab.textContent).toContain('待开 1 · 已开 0')
+    })
+    // Adding a local manual laboratory draft increments the laboratory pending badge to 2
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const composer = within(await screen.findByRole('dialog'))
+    await user.click(await composer.findByRole('button', { name: /血常规/ }))
+    await user.click(composer.getByRole('button', { name: '加入检验' }))
+    await user.click(composer.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(labTab.textContent).toContain('待开 2 · 已开 0'))
+  })
+
 })
