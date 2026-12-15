@@ -26,9 +26,10 @@ ClinMesh 默认单病区单账号种子（`cn-renhe-general`）与空候诊队�
 3. **零主内容区侵入的右侧专病感知伴随模式（`apps/web/src/features/assistant/`）**：
    - 仅在 `ActiveEncounterContext` 补充非视觉元数据（`targetKind`、`queryScope`），主内容区 `outpatient` / `inpatient` 布局与中部 `DiseasePackPopover` 保持不变。
    - 在 `clinician-assistant-sidebar.tsx` 48px 顶栏下方挂载可折叠且持久化折叠状态的 `AssistantSpecialtyDock`，与中部 `DiseasePackPopover` 共享完全一致的 `diseasePackKeys` TanStack Query 缓存实现双向同步，提供只读逐字指南原文抽屉（`Sheet`）与纯数据驱动的动态专病快捷指令（零硬编码专病包/专题 ID）。
-4. **管理层《专病管理与上线准入》三标签页与可逆演练覆盖层（`apps/server/src/modules/case-simulation/application/preview-governance-service.ts`、`apps/web/src/features/data-governance/disease-governance-page.tsx`）**：
-   - 在 `/api/sim/v1/admin/governance/*` 提供强校验当前激活角色必须为 `administrator` 的 5 个接口（经 `ModuleHost` 挂载于 `case-simulation` 模块，不污染临床 `/api/his/v1/*` 操作目录）：三层合并 `mergeThreeLayerPack` 纯内存安全底线预检、上线准入考场（支持经真实 `DiseasePackExamService` 的 `injectFault: 'guideline-invalid'` 触发知识层阻断）、锁定指南列表、Preview 内存态可逆模拟撤回覆盖层（`PreviewGuidelineCorpusOverlay` 代理 `readReferences`，绝不修改不可变 `.data/clinmesh-guidelines.sqlite`）以及含时间戳的 `AuditQuery` 脱敏操作留痕。
-   - 路由注册为 `/governance/disease-packs`，由选科门户底栏与左侧应用轨「专病管理」直达。
+4. **《专病管理与上线准入》三标签页与可逆演练覆盖层（`apps/server/src/modules/case-simulation/application/preview-governance-service.ts`、`apps/web/src/features/data-governance/disease-governance-page.tsx`）**：
+   - 在 `/api/sim/v1/admin/governance/*` 提供 5 个专病治理接口（经 `ModuleHost` 挂载于 `case-simulation` 模块，不污染临床 `/api/his/v1/*` 操作目录）：三层合并 `mergeThreeLayerPack` 纯内存安全底线预检、上线准入考场（支持经真实 `DiseasePackExamService` 的 `injectFault: 'guideline-invalid'` 触发知识层阻断）、锁定指南列表、Preview 内存态可逆模拟撤回覆盖层（`PreviewGuidelineCorpusOverlay` 代理 `readReferences`，绝不修改不可变 `.data/clinmesh-guidelines.sqlite`）以及含时间戳的 `AuditQuery` 脱敏操作留痕。
+   - 鉴权按自然人治理授权校验：拥有 `administrator` 治理授权的主任医师（如林海）可在当前临床科室会话中直接调用上述 5 个接口，由路由层桥接其获授的管理员 `PractitionerRole` 构造合规 `ActorContext`（同时保留原 `actorId` 归属留痕），前端不切换会话角色、也不在主任医师角色菜单暴露独立管理员身份；无治理授权的普通临床账号与非管理员 Agent Token 仍被 `403 ROLE_NOT_ALLOWED` 拒绝。
+   - 路由注册为 `/governance/disease-packs`，由选科门户底栏与左侧应用轨「专病管理」直达，且不覆写临床空间上次访问记忆；若尚未选科即从选科门户进入专病管理，点击「工作台」时弹出选科页而非误入旧管理员患者库（`/scenario-data`）。
 
 ## Alternatives considered
 
@@ -40,5 +41,5 @@ ClinMesh 默认单病区单账号种子（`cn-renhe-general`）与空候诊队�
 ## Consequences
 
 - **默认模式零影响**：未设置 `CLINMESH_PREVIEW_MODE=true` 时，医院包、账号种子、会话响应、队列行为、只读指南库及全部临床路由与先前完全一致；`/api/sim/v1/preview/*` 与模拟撤回接口返回 `403 PREVIEW_MODE_DISABLED`。
-- **强角色边界**：即使多角色演示账号同时拥有管理员身份，在其激活角色处于临床科室会话期间访问 `/api/sim/v1/admin/governance/*` 仍返回 `403 ROLE_NOT_ALLOWED`，必须显式切换至管理员身份后方可操作。
+- **强权限边界与零切角临床治理**：无专病治理授权的普通临床账号及非管理员 Agent Token 访问 `/api/sim/v1/admin/governance/*` 仍返回 `403 ROLE_NOT_ALLOWED`；具备治理授权的主任医师可在临床执业会话中直接切换「工作台 ↔ 专病管理」且保持当前临床科室与状态不丢失，旧研发管理员账号（`admin@demo.clinmesh.local`）在非 Preview 模式下仍正常访问 `/scenario-data`。
 - **维护约束**：所有专病感知、动态快捷指令与管理页均由运行时目录与契约驱动，继续受 `verify-no-hardcoded-pack-ids`、`verify:boundaries`、`lint:ui-consistency` 与 `his-operation-catalog.test.ts` 自动门禁约束。

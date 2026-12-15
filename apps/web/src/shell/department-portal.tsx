@@ -37,6 +37,28 @@ export function getClinicalPortalRoles(session: SessionContext): SessionRoleOpti
   return session.availableRoles.filter(role => role.code !== 'administrator')
 }
 
+export function hasGovernancePrivilege(session: SessionContext): boolean {
+  return session.actor.roleCode === 'administrator'
+    || session.availableRoles.some(role => role.code === 'administrator')
+}
+
+/**
+ * 属于同一自然人（与治理授权共用同一 `practitionerId`）的临床执业角色。
+ * - Preview 演示主任医师（林海）：所有 4 个角色共用同一 `practitionerId`，返回 3 个临床科室。
+ * - 默认研发管理员（`admin@demo.clinmesh.local`）：管理员角色与其他代切岗位分属不同 `practitionerId`，返回空数组。
+ */
+export function getClinicalGovernanceRoles(session: SessionContext): SessionRoleOption[] {
+  const adminRole = session.availableRoles.find(role => role.code === 'administrator')
+  if (adminRole === undefined) return []
+  return session.availableRoles.filter(
+    role => role.code !== 'administrator' && role.practitionerId === adminRole.practitionerId,
+  )
+}
+
+export function isClinicalGovernanceChief(session: SessionContext): boolean {
+  return getClinicalGovernanceRoles(session).length > 0
+}
+
 export function shouldShowDepartmentPortal(session: SessionContext): boolean {
   if (session.previewMode !== true) return false
   if (session.roleSelectedExplicitly === true) return false
@@ -252,8 +274,8 @@ export function DepartmentPortal({
             <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
               <ShieldCheckIcon aria-hidden="true" className="size-4 text-info" />
               {zh
-                ? '医务科 / 信息科视角：专病包管理、上线考试与操作留痕'
-                : 'Administration view: disease packs, admission exam, and audit trail'}
+                ? '主任医师 / 科主任临床治理：专病包安全底线、上线准入考试与操作留痕'
+                : 'Chief physician governance: disease packs, admission exam, and audit trail'}
             </span>
             <Button
               disabled={pending}

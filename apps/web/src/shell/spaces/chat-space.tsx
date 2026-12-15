@@ -163,10 +163,12 @@ export function ChatSpace({
   locale,
   session,
   onNavigate,
+  onOpenClinicalWorkbench,
 }: {
   locale: WorkspaceLocale
   session: SessionContext
   onNavigate: (path: string) => void
+  onOpenClinicalWorkbench?: (() => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -1331,7 +1333,13 @@ export function ChatSpace({
               ) : null}
 
               <PendingUiBridgeBanner
-                onJumpToWorkbench={() => onNavigate('/')}
+                onJumpToWorkbench={() => {
+                  if (onOpenClinicalWorkbench !== undefined) {
+                    onOpenClinicalWorkbench()
+                  } else {
+                    onNavigate('/')
+                  }
+                }}
                 requests={pendingUiRequests}
                 zh={zh}
               />

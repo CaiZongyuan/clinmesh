@@ -126,11 +126,13 @@ export function PersonalAgentSpace({
   session,
   clinicalHomePath,
   onNavigate,
+  onOpenClinicalWorkbench,
 }: {
   locale: WorkspaceLocale
   session: SessionContext
   clinicalHomePath: string
   onNavigate: (path: string) => void
+  onOpenClinicalWorkbench?: (() => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
@@ -401,7 +403,18 @@ export function PersonalAgentSpace({
                     </p>
                     <div className="flex items-center justify-between pt-1">
                       <span className="font-mono text-[11px]">{llmSettings.assistant.modelId || 'Default model'}</span>
-                      <Button onClick={() => onNavigate(clinicalHomePath)} size="xs" type="button" variant="outline">
+                      <Button
+                        onClick={() => {
+                          if (onOpenClinicalWorkbench !== undefined) {
+                            onOpenClinicalWorkbench()
+                          } else {
+                            onNavigate(clinicalHomePath)
+                          }
+                        }}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
                         {zh ? '打开工作台' : 'Open Clinic'}
                       </Button>
                     </div>

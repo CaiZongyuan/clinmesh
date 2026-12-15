@@ -129,19 +129,29 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(res.status).toBe(200)
   }
 
-  it('非管理员访问治理接口一律 403；管理员完成安全底线预检、准入考试、可逆撤回指南与脱敏留痕闭环', async () => {
+  it('无专病治理权限的临床账号一律 403；主任医师保持临床身份即可完成安全底线预检、准入考试、可逆撤回指南与脱敏留痕闭环', async () => {
     const { password, runtime } = await createRuntime(true)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
     const linhaiCookie = await signIn(runtime, previewChiefPhysicianAccount.email, password)
 
-    // 1. 临床医生身份（非管理员）访问所有治理接口均被 403 ROLE_NOT_ALLOWED 拦截
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-endo-opd')
+    // 1. 不具备治理权限的普通临床医生访问所有治理接口均被 403 ROLE_NOT_ALLOWED 拦截
     for (const req of [
-      () => runtime.app.request('/api/sim/v1/admin/governance/guidelines', { headers: { cookie: linhaiCookie } }),
-      () => runtime.app.request('/api/sim/v1/admin/governance/audit-trail', { headers: { cookie: linhaiCookie } }),
+      () => runtime.app.request('/api/sim/v1/admin/governance/guidelines', { headers: { cookie: doctorCookie } }),
+      () => runtime.app.request('/api/sim/v1/admin/governance/audit-trail', { headers: { cookie: doctorCookie } }),
       () => runtime.app.request('/api/sim/v1/admin/governance/overlay-dry-run', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: linhaiCookie, origin: 'http://localhost' },
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
         body: JSON.stringify({ mode: 'tighten', packId: 'test-pack' }),
+      }),
+      () => runtime.app.request('/api/sim/v1/admin/governance/exam/run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
+        body: JSON.stringify({ simulateFaultyGuideline: false }),
+      }),
+      () => runtime.app.request('/api/sim/v1/admin/governance/guidelines/simulate-retract', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: doctorCookie, origin: 'http://localhost' },
+        body: JSON.stringify({ retracted: true, sourceId: 'any-source' }),
       }),
     ]) {
       const res = await req()
@@ -149,7 +159,8 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
       expect(apiErrorSchema.parse(await res.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     }
 
-    // 记录内分泌科王淑芬的 caseId，供后续验证撤回指南对临床端的实时联动
+    // 2. 林海主任医师停留在内分泌门诊临床身份（无需切到 administrator），记录王淑芬的 caseId
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-endo-opd')
     const endoQueue = doctorQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: linhaiCookie } })).json(),
     )
@@ -163,8 +174,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     const availableTopicBefore = topicsBefore.items.find(item => item.status === 'available')!
     const targetSourceId = availableTopicBefore.guidelines[0]!.id
 
-    // 2. 切换至管理员身份 → 验证专病包目录与三层合并安全底线（收紧通过 vs 放松拦截）
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-admin')
+    // 3. 保持内分泌门诊临床身份直接验证专病包目录与三层合并安全底线（收紧通过 vs 放松拦截）
     const catalog = diseasePackCatalogListSchema.parse(
       await (await runtime.app.request('/api/his/v1/catalogs/disease-packs', { headers: { cookie: linhaiCookie } })).json(),
     )
@@ -191,7 +201,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(relaxBody.allowed).toBe(false)
     expect(relaxBody.code).toBe('HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN')
 
-    // 3. 上线准入考试：正常通过 vs 模拟注入一条失效指南触发阻断
+    // 4. 上线准入考试：正常通过 vs 模拟注入一条失效指南触发阻断
     const examNormalRes = await runtime.app.request('/api/sim/v1/admin/governance/exam/run', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: linhaiCookie, origin: 'http://localhost' },
@@ -215,7 +225,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(examFault.failedCount).toBeGreaterThanOrEqual(1)
     expect(examFault.rows.some(row => !row.passed && row.detailZh.includes('知识主张校验状态不符'))).toBe(true)
 
-    // 4. 锁定指南库可逆模拟撤回 -> 临床端立即降级为 unavailable -> 恢复后立即还原 available
+    // 5. 锁定指南库可逆模拟撤回 -> 临床端立即降级为 unavailable -> 恢复后立即还原 available（全程未切换临床身份）
     const guideList = governanceGuidelineListResponseSchema.parse(
       await (await runtime.app.request('/api/sim/v1/admin/governance/guidelines', {
         headers: { cookie: linhaiCookie },
@@ -236,8 +246,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     const afterRetractList = governanceGuidelineListResponseSchema.parse(await retractRes.json())
     expect(afterRetractList.items.find(item => item.sourceId === matchedGuide.sourceId)?.status).toBe('retracted-preview')
 
-    // 切回临床内分泌医生，验证同一专题已进入 unavailable 原文保护态
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-endo-opd')
+    // 同一临床会话立即读王淑芬专题，已进入 unavailable 原文保护态
     const topicsRetracted = guidelineTopicBundleSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${wangCaseId}/guideline-topics?topicId=${availableTopicBefore.topic.id}`, {
         headers: { cookie: linhaiCookie },
@@ -246,8 +255,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     expect(topicsRetracted.items[0]?.status).toBe('unavailable')
     expect(topicsRetracted.items[0]?.degradedReason).toContain('不可用')
 
-    // 切回管理员恢复指南 -> 临床端立即恢复 available
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-admin')
+    // 恢复指南 -> 同一临床会话立即恢复 available
     const restoreRes = await runtime.app.request('/api/sim/v1/admin/governance/guidelines/simulate-retract', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: linhaiCookie, origin: 'http://localhost' },
@@ -255,7 +263,6 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     })
     expect(restoreRes.status).toBe(200)
 
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-endo-opd')
     const topicsRestored = guidelineTopicBundleSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${wangCaseId}/guideline-topics?topicId=${availableTopicBefore.topic.id}`, {
         headers: { cookie: linhaiCookie },
@@ -263,8 +270,7 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     )
     expect(topicsRestored.items[0]?.status).toBe('available')
 
-    // 5. 操作留痕分页只读查询（仅返回脱敏元数据）
-    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-admin')
+    // 6. 操作留痕分页只读查询（仅返回脱敏元数据，且保留主任医师身份归属）
     const auditRes = await runtime.app.request('/api/sim/v1/admin/governance/audit-trail?page=1&pageSize=20', {
       headers: { cookie: linhaiCookie },
     })
@@ -272,8 +278,8 @@ describe('Slice 4 (#674): 专病管理与上线准入后台 HTTP 与可逆撤回
     const auditBody = governanceAuditTrailResponseSchema.parse(await auditRes.json())
     expect(auditBody.total).toBeGreaterThan(0)
     expect(auditBody.items[0]?.timestamp).toBeTruthy()
-    expect(auditBody.items.some(item => item.operation === 'admin.governance.overlay-dry-run')).toBe(true)
-    expect(auditBody.items.some(item => item.operation === 'admin.governance.guideline.simulate-retract')).toBe(true)
+    expect(auditBody.items.some(item => item.operation === 'admin.governance.overlay-dry-run' && item.actorLabelZh === previewChiefPhysicianAccount.name)).toBe(true)
+    expect(auditBody.items.some(item => item.operation === 'admin.governance.guideline.simulate-retract' && item.actorLabelZh === previewChiefPhysicianAccount.name)).toBe(true)
   }, 45_000)
 
   it('非 Preview 模式下拒绝模拟撤回指南接口（403 PREVIEW_MODE_DISABLED）', async () => {

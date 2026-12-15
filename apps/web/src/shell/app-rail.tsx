@@ -167,7 +167,7 @@ export function AppRail({
           const shortLabel = zh ? item.shortZh : item.shortEn
           const Icon = item.icon
 
-          const showDot = assistantRunning && item.id === 'clinical' && activeSpace !== 'clinical'
+          const showDot = assistantRunning && item.id === 'clinical' && (activeSpace !== 'clinical' || governanceActive)
 
           const button = (
             <Button

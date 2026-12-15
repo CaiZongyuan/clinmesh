@@ -59,7 +59,12 @@ import {
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { ComponentCatalog } from '../features/settings/index.ts'
-import { DepartmentPortal, shouldShowDepartmentPortal } from './department-portal.tsx'
+import {
+  DepartmentPortal,
+  hasGovernancePrivilege,
+  isClinicalGovernanceChief,
+  shouldShowDepartmentPortal,
+} from './department-portal.tsx'
 import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
@@ -75,6 +80,7 @@ import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-er
 import { getWorkspaceMessages } from './workspace-i18n.ts'
 import {
   type AppSection,
+  type WorkspaceSection,
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
@@ -83,6 +89,14 @@ import {
   WorkspaceShell,
   workspaceRoutes,
 } from './workspace-shell.tsx'
+
+const GOVERNANCE_CATALOG_COMPATIBLE_ROLES = new Set<SessionContext['actor']['roleCode']>([
+  'administrator',
+  'outpatient-doctor',
+  'inpatient-doctor',
+  'ward-nurse',
+  'medical-records',
+])
 
 function getSessionScopeKey(data: SessionContext | undefined): string | null {
   if (data === undefined) return null
@@ -157,7 +171,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         }
         return
       }
-      const nextSection = roleSections[nextSession.actor.roleCode]
+      const nextSection: WorkspaceSection = (
+        isClinicalGovernanceChief(nextSession) && nextSession.actor.roleCode === 'administrator'
+      )
+        ? 'diseaseGovernance'
+        : roleSections[nextSession.actor.roleCode]
       const nextRoute = workspaceRoutes.find(route => route.key === nextSection)
       await navigate({ replace: true, to: nextRoute?.path ?? '/' })
     },
@@ -177,18 +195,24 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       await session.refetch()
     },
   })
-  const roleCode = session.data?.actor.roleCode
+  const sessionData = session.data
+  const roleCode = sessionData?.actor.roleCode
+  const canViewGovernance = sessionData !== undefined && hasGovernancePrivilege(sessionData)
+  const chiefGovernance = sessionData !== undefined && isClinicalGovernanceChief(sessionData)
+  const chiefInAdminRole = chiefGovernance && roleCode === 'administrator'
 
   useEffect(() => {
     if (roleCode === undefined) return
     if (pendingPostRolePath !== null) return
     if (isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)) return
-    if (roleCode === 'administrator' && activeSection === 'diseaseGovernance') return
-    const roleSection = roleSections[roleCode]
+    if (canViewGovernance && activeSection === 'diseaseGovernance') return
+    const roleSection: WorkspaceSection = chiefInAdminRole
+      ? 'diseaseGovernance'
+      : roleSections[roleCode]
     if (activeSection === roleSection) return
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, navigate, pendingPostRolePath, roleCode])
+  }, [activeSection, canViewGovernance, chiefInAdminRole, navigate, pendingPostRolePath, roleCode])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale
@@ -225,9 +249,10 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   }
 
   const adminRole = session.data.availableRoles.find(role => role.code === 'administrator')
-  const canOpenGovernance = session.data.actor.roleCode === 'administrator' || adminRole !== undefined
+  const canOpenGovernance = hasGovernancePrivilege(session.data)
   const handleEnterGovernance = () => {
-    if (session.data.actor.roleCode === 'administrator') {
+    if (!canOpenGovernance) return
+    if (GOVERNANCE_CATALOG_COMPATIBLE_ROLES.has(session.data.actor.roleCode)) {
       setDepartmentPortalOpen(false)
       setDepartmentPortalDismissed(true)
       void navigate({ to: '/governance/disease-packs' })
@@ -240,7 +265,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   }
 
   const showDepartmentPortal = departmentPortalOpen
-    || (!departmentPortalDismissed && shouldShowDepartmentPortal(session.data))
+    || (
+      !departmentPortalDismissed
+      && activeSection !== 'diseaseGovernance'
+      && shouldShowDepartmentPortal(session.data)
+    )
 
   if (showDepartmentPortal) {
     return (
@@ -261,11 +290,22 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     )
   }
 
-  const roleSection = roleSections[session.data.actor.roleCode]
+  const roleSection: WorkspaceSection = chiefInAdminRole
+    ? 'diseaseGovernance'
+    : roleSections[session.data.actor.roleCode]
   const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
+  const needsDepartmentSelection = shouldShowDepartmentPortal(session.data) || chiefInAdminRole
+  const handleOpenClinicalWorkbench = () => {
+    if (needsDepartmentSelection) {
+      setDepartmentPortalOpen(true)
+      return
+    }
+    setDepartmentPortalOpen(false)
+    void navigate({ to: clinicalHomePath })
+  }
   const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
     ? activeSection
-    : session.data.actor.roleCode === 'administrator' && activeSection === 'diseaseGovernance'
+    : canOpenGovernance && activeSection === 'diseaseGovernance'
       ? 'diseaseGovernance'
       : activeSection === roleSection
         ? activeSection
@@ -338,9 +378,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       assistantOpen={assistantOpen}
       headerExtraActions={previewHeaderActions}
       locale={preferences.locale}
+      needsDepartmentSelection={needsDepartmentSelection}
       onAssistantOpenChange={setAssistantOpen}
       onJumpToSettingsAnchor={handleJump}
       onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
+      onOpenClinicalWorkbench={handleOpenClinicalWorkbench}
       onOpenDepartmentPortal={() => setDepartmentPortalOpen(true)}
       onOpenGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
       onRoleChange={practitionerRoleId => {
@@ -384,6 +426,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         <ChatSpace
           locale={preferences.locale}
           onNavigate={path => handleJump(path)}
+          onOpenClinicalWorkbench={handleOpenClinicalWorkbench}
           session={session.data}
         />
       ) : effectiveSection === 'agentsSpace' ? (
@@ -391,6 +434,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           clinicalHomePath={clinicalHomePath}
           locale={preferences.locale}
           onNavigate={path => handleJump(path)}
+          onOpenClinicalWorkbench={handleOpenClinicalWorkbench}
           session={session.data}
         />
       ) : effectiveSection === 'researchSpace' ? (

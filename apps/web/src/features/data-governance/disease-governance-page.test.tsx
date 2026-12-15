@@ -6,19 +6,40 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DiseaseGovernancePage } from './disease-governance-page.tsx'
 
-const ADMIN_SESSION: SessionContext = {
+const CHIEF_PHYSICIAN_SESSION: SessionContext = {
   actor: {
     actorId: 'actor-preview-doctor',
     epoch: 'epoch-1',
-    locationId: 'location-administrator',
-    organizationId: 'organization-clinmesh',
+    locationId: 'location-clinic-cardio-3',
+    organizationId: 'department-cardiology',
     practitionerId: 'practitioner-preview-doctor',
-    practitionerRoleId: 'practitioner-role-preview-admin',
-    roleCode: 'administrator',
+    practitionerRoleId: 'practitioner-role-preview-cardio-opd',
+    roleCode: 'outpatient-doctor',
     scenarioRunId: 'scenario-run-1',
     workspaceId: 'workspace-demo',
   },
-  availableRoles: [],
+  availableRoles: [
+    {
+      code: 'administrator',
+      id: 'practitioner-role-preview-admin',
+      locationId: 'location-administrator',
+      locationName: '专病管理后台',
+      organizationId: 'organization-clinmesh',
+      organizationName: '医务科 / 信息科',
+      practitionerId: 'practitioner-preview-doctor',
+      practitionerName: '林海',
+    },
+    {
+      code: 'outpatient-doctor',
+      id: 'practitioner-role-preview-cardio-opd',
+      locationId: 'location-clinic-cardio-3',
+      locationName: '门诊 3 诊室',
+      organizationId: 'department-cardiology',
+      organizationName: '心血管内科',
+      practitionerId: 'practitioner-preview-doctor',
+      practitionerName: '林海',
+    },
+  ],
   hospitalName: '安康市中心医院',
   previewMode: true,
   roleSelectedExplicitly: true,
@@ -172,7 +193,7 @@ describe('Slice 4 (#674): DiseaseGovernancePage 3-tab management workbench', () 
 
     render(
       <QueryClientProvider client={client}>
-        <DiseaseGovernancePage locale="zh-CN" session={ADMIN_SESSION} />
+        <DiseaseGovernancePage locale="zh-CN" session={CHIEF_PHYSICIAN_SESSION} />
       </QueryClientProvider>,
     )
 

@@ -40,6 +40,7 @@ export function GlobalCommandPalette({
   locale,
   clinicalHomePath,
   onNavigate,
+  onOpenClinicalWorkbench,
   onToggleAssistant,
 }: {
   open: boolean
@@ -47,6 +48,7 @@ export function GlobalCommandPalette({
   locale: WorkspaceLocale
   clinicalHomePath: string
   onNavigate: (path: string, anchor?: string) => void
+  onOpenClinicalWorkbench?: (() => void) | undefined
   onToggleAssistant?: (() => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -103,7 +105,11 @@ export function GlobalCommandPalette({
 
   useShortcut('alt+1', event => {
     event.preventDefault()
-    onNavigate(clinicalHomePath)
+    if (onOpenClinicalWorkbench !== undefined) {
+      onOpenClinicalWorkbench()
+    } else {
+      onNavigate(clinicalHomePath)
+    }
   })
   useShortcut('alt+2', event => {
     event.preventDefault()
@@ -219,7 +225,14 @@ export function GlobalCommandPalette({
                 <CommandItem
                   keywords={['clinical', 'his', 'outpatient', 'inpatient', '工作台', '门诊', '住院']}
                   label={zh ? '前往临床工作台' : 'Go to Clinical Workbench'}
-                  onSelect={() => { onNavigate(clinicalHomePath); closePalette() }}
+                  onSelect={() => {
+                    if (onOpenClinicalWorkbench !== undefined) {
+                      onOpenClinicalWorkbench()
+                    } else {
+                      onNavigate(clinicalHomePath)
+                    }
+                    closePalette()
+                  }}
                   value="space:clinical"
                 >
                   <StethoscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />

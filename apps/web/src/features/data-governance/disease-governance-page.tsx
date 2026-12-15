@@ -189,8 +189,8 @@ export function DiseaseGovernancePage({
           </div>
           <p className="text-xs text-muted-foreground">
             {zh
-              ? '面向医务科与信息科的专病包安全底线预检、上线准入考场、锁定指南库与全链路脱敏留痕。'
-              : 'Hospital governance view for safety overlay verification, admission exam gates, locked guidelines, and sanitized audit trails.'}
+              ? '面向主任医师、科主任及医院管理团队的专病包安全底线预检、上线准入考场、锁定指南库与全链路脱敏留痕。'
+              : 'Clinical governance view for chief physicians and hospital leadership: safety overlay verification, admission exam gates, locked guidelines, and sanitized audit trails.'}
           </p>
         </div>
       </header>

@@ -6,6 +6,7 @@ import {
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { apiErrorBody, invalidInputResponse, requestCorrelationId } from '../../../http/http-helpers.ts'
+import type { ActorContext } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import { PreviewDemoError, type PreviewDemoService } from '../application/preview-demo-service.ts'
 import {
@@ -70,22 +71,36 @@ export function createCaseSimulationPreviewRouter(deps: CaseSimulationPreviewRou
   if (deps.previewGovernance !== undefined) {
     const governance = deps.previewGovernance
 
-    const requireAdmin = async (context: Context) => {
-      const actor = await deps.identity.resolveRequestActor(
-        context.req.raw.headers,
-        context.req.raw.method,
-        context.req.path,
-      )
-      if (actor.roleCode !== 'administrator') {
-        throw new IdentityError('ROLE_NOT_ALLOWED', '当前操作仅限管理员身份在专病管理后台执行。')
+    const requireGovernanceActor = async (context: Context): Promise<ActorContext> => {
+      if (context.req.raw.headers.get('authorization') !== null) {
+        return deps.identity.resolveAdministratorActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
       }
-      return actor
+      const session = await deps.identity.resolveSessionContext(context.req.raw.headers)
+      if (session.actor.roleCode === 'administrator') {
+        return session.actor
+      }
+      const adminRole = session.availableRoles.find(role => role.code === 'administrator')
+      if (adminRole === undefined) {
+        throw new IdentityError('ROLE_NOT_ALLOWED', '当前操作仅限具备专病管理权限的主任医师或管理员执行。')
+      }
+      return {
+        ...session.actor,
+        locationId: adminRole.locationId,
+        organizationId: adminRole.organizationId,
+        practitionerId: adminRole.practitionerId,
+        practitionerRoleId: adminRole.id,
+        roleCode: 'administrator',
+      }
     }
 
     router.post('/api/sim/v1/admin/governance/overlay-dry-run', async (context) => {
       try {
         deps.identity.assertTrustedMutation(context.req.raw.headers)
-        const admin = await requireAdmin(context)
+        const admin = await requireGovernanceActor(context)
         const body = governanceOverlayDryRunRequestSchema.parse(await context.req.json())
         return context.json(governance.runOverlayDryRun(admin, body))
       } catch (error) {
@@ -96,7 +111,7 @@ export function createCaseSimulationPreviewRouter(deps: CaseSimulationPreviewRou
     router.post('/api/sim/v1/admin/governance/exam/run', async (context) => {
       try {
         deps.identity.assertTrustedMutation(context.req.raw.headers)
-        const admin = await requireAdmin(context)
+        const admin = await requireGovernanceActor(context)
         const rawText = await context.req.text()
         const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
         const body = governanceExamRunRequestSchema.parse(rawBody)
@@ -108,7 +123,7 @@ export function createCaseSimulationPreviewRouter(deps: CaseSimulationPreviewRou
 
     router.get('/api/sim/v1/admin/governance/guidelines', async (context) => {
       try {
-        const admin = await requireAdmin(context)
+        const admin = await requireGovernanceActor(context)
         return context.json(governance.listGuidelines(admin))
       } catch (error) {
         return handlePreviewRouteError(context, error)
@@ -118,7 +133,7 @@ export function createCaseSimulationPreviewRouter(deps: CaseSimulationPreviewRou
     router.post('/api/sim/v1/admin/governance/guidelines/simulate-retract', async (context) => {
       try {
         deps.identity.assertTrustedMutation(context.req.raw.headers)
-        const admin = await requireAdmin(context)
+        const admin = await requireGovernanceActor(context)
         const body = governanceGuidelineRetractRequestSchema.parse(await context.req.json())
         return context.json(governance.setGuidelineRetracted(admin, body))
       } catch (error) {
@@ -128,7 +143,7 @@ export function createCaseSimulationPreviewRouter(deps: CaseSimulationPreviewRou
 
     router.get('/api/sim/v1/admin/governance/audit-trail', async (context) => {
       try {
-        const admin = await requireAdmin(context)
+        const admin = await requireGovernanceActor(context)
         const query = z.object({
           page: z.coerce.number().int().min(1).default(1),
           pageSize: z.coerce.number().int().min(1).max(100).default(30),

@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DepartmentPortal,
   formatDepartmentRoleTitle,
+  getClinicalGovernanceRoles,
+  hasGovernancePrivilege,
+  isClinicalGovernanceChief,
   sanitizePreviewLabel,
   shouldShowDepartmentPortal,
 } from './department-portal.tsx'
@@ -122,5 +125,77 @@ describe('DepartmentPortal (#671)', () => {
 
     fireEvent.click(screen.getByText('心内一病区'))
     expect(onSelectRole).toHaveBeenCalledWith('practitioner-role-preview-cardio-ward')
+  })
+
+  it('区分同自然人主任医师治理权限与默认研发管理员账号', () => {
+    expect(hasGovernancePrivilege(previewMultiRoleSession)).toBe(true)
+    expect(isClinicalGovernanceChief(previewMultiRoleSession)).toBe(true)
+    expect(getClinicalGovernanceRoles(previewMultiRoleSession).map(role => role.id)).toEqual([
+      'practitioner-role-preview-cardio-opd',
+      'practitioner-role-preview-cardio-ward',
+      'practitioner-role-preview-endo-opd',
+    ])
+
+    // 即使历史遗留会话停留在 preview-admin 角色，仍稳定识别为主任医师治理模型
+    expect(isClinicalGovernanceChief({
+      ...previewMultiRoleSession,
+      actor: {
+        ...previewMultiRoleSession.actor,
+        locationId: 'location-administrator',
+        organizationId: 'organization-clinmesh',
+        practitionerRoleId: 'practitioner-role-preview-admin',
+        roleCode: 'administrator',
+      },
+    })).toBe(true)
+
+    // 默认研发管理员的代切岗位属于不同 practitionerId，不误判为主任医师治理模型
+    const legacyAdminSession: SessionContext = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        locationId: 'location-administrator',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [
+        {
+          code: 'administrator',
+          id: 'practitioner-role-administrator',
+          locationId: 'location-administrator',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-administrator',
+          practitionerName: '合成管理员',
+        },
+        {
+          code: 'outpatient-doctor',
+          id: 'practitioner-role-outpatient-doctor',
+          locationId: 'location-outpatient-doctor',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-outpatient-doctor',
+          practitionerName: '合成门诊医生',
+        },
+      ],
+      user: {
+        email: 'admin@demo.clinmesh.local',
+        id: 'user-administrator',
+        name: '合成管理员',
+      },
+    }
+    expect(hasGovernancePrivilege(legacyAdminSession)).toBe(true)
+    expect(isClinicalGovernanceChief(legacyAdminSession)).toBe(false)
+    expect(getClinicalGovernanceRoles(legacyAdminSession)).toEqual([])
+
+    // 普通单角色医生无治理权限
+    const plainDoctorSession: SessionContext = {
+      ...previewMultiRoleSession,
+      availableRoles: [previewMultiRoleSession.availableRoles[1]!],
+      previewMode: false,
+    }
+    expect(hasGovernancePrivilege(plainDoctorSession)).toBe(false)
+    expect(isClinicalGovernanceChief(plainDoctorSession)).toBe(false)
   })
 })

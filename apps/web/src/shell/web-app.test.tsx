@@ -7,6 +7,7 @@ import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebApp, type WebRuntimeOptions } from './web-app.tsx'
 import { getRegistrationQueue } from './api-client.ts'
+import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { usageOverview } from '../features/settings/model-usage.test-fixture.ts'
 
 const registrarSession = {
@@ -170,6 +171,13 @@ describe('Web application shell', () => {
     clearTrackedTimers = installTrackedTimers()
     localStorage.clear()
     sessionStorage.clear()
+    useSpaceNavigationStore.setState({
+      assistantOpen: false,
+      lastNonSettingsPath: null,
+      pendingPostRolePath: null,
+      recentVisits: [],
+      spaceLastUrls: {},
+    })
     document.body.removeAttribute('style')
     document.documentElement.className = ''
     document.documentElement.lang = 'zh-CN'
@@ -678,5 +686,398 @@ describe('Web application shell', () => {
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio', { name: 'English' })).toBeNull()
     expect(screen.getByRole('menuitemradio', { name: '暗色' })).toBeTruthy()
+  })
+
+  it('keeps the chief physician clinical role across Disease Governance and Workbench without falling back to scenario-data', async () => {
+    const linhaiRoles = [
+      {
+        code: 'administrator' as const,
+        id: 'practitioner-role-preview-admin',
+        locationId: 'location-administrator',
+        locationName: '专病管理后台',
+        organizationId: 'organization-clinmesh',
+        organizationName: '医务科 / 信息科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+      {
+        code: 'outpatient-doctor' as const,
+        id: 'practitioner-role-preview-cardio-opd',
+        locationId: 'location-clinic-cardio-3',
+        locationName: '门诊 3 诊室',
+        organizationId: 'department-cardiology',
+        organizationName: '心血管内科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+      {
+        code: 'inpatient-doctor' as const,
+        id: 'practitioner-role-preview-cardio-ward',
+        locationId: 'ward-general',
+        locationName: '心内一病区',
+        organizationId: 'organization-inpatient-medicine',
+        organizationName: '心血管内科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+      {
+        code: 'outpatient-doctor' as const,
+        id: 'practitioner-role-preview-endo-opd',
+        locationId: 'location-clinic-endo-2',
+        locationName: '门诊 2 诊室',
+        organizationId: 'department-endocrinology',
+        organizationName: '内分泌科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+    ]
+    const linhaiCardioSession = {
+      actor: {
+        actorId: 'actor-preview-doctor',
+        epoch: 'epoch-1',
+        locationId: 'location-clinic-cardio-3',
+        organizationId: 'department-cardiology',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerRoleId: 'practitioner-role-preview-cardio-opd',
+        roleCode: 'outpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: linhaiRoles,
+      hospitalName: '安康市中心医院',
+      previewMode: true,
+      roleSelectedExplicitly: true,
+      user: {
+        email: 'linhai@demo.clinmesh.local',
+        id: 'user-preview-doctor',
+        name: '林海 主任医师',
+      },
+    }
+    let roleSwitchCount = 0
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/context') return Response.json(linhaiCardioSession)
+      if (path === '/api/auth/role') {
+        roleSwitchCount += 1
+        return Response.json(linhaiCardioSession)
+      }
+      if (path === '/api/his/v1/doctor/queue') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      if (path === '/api/his/v1/doctor/completed-cases') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      if (path === '/api/his/v1/catalogs/disease-packs') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/admin/governance/guidelines') return Response.json({ items: [], previewRetractionSupported: true })
+      if (path === '/api/sim/v1/admin/governance/audit-trail') {
+        return Response.json({ epoch: 'epoch-1', items: [], page: 1, pageSize: 25, total: 0, workspaceId: 'workspace-demo' })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    const user = userEvent.setup()
+    await renderWebApp()
+
+    expect(await screen.findByRole('heading', { level: 1, name: '门诊诊疗' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/consultation')
+
+    // 右上角角色菜单仅保留临床科室，不展示独立系统管理员身份
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(await screen.findByRole('menuitemradio', { name: /心血管内科 · 门诊 3 诊室/ })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: '系统' })).toBeNull()
+    expect(screen.queryByRole('menuitemradio', { name: /管理员/ })).toBeNull()
+    await user.keyboard('{Escape}')
+
+    // 点左侧栏「专病管理」：不切角色、保持心血管内科门诊、直接进入专病管理页
+    await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    expect(window.location.pathname).toBe('/governance/disease-packs')
+    expect(roleSwitchCount).toBe(0)
+    expect(document.querySelector('[data-cm="header-department-switcher"]')?.textContent).toContain('心血管内科 · 门诊 3 诊室')
+
+    // 点左侧栏「工作台」：直接回到门诊诊疗，不落入旧管理员 /scenario-data
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '门诊诊疗' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/consultation')
+    expect(roleSwitchCount).toBe(0)
+
+    // 从专病管理进入设置后再点左侧栏「工作台」：同样回到门诊诊疗，不被专病管理污染临床空间记忆
+    await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '设置中心' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '通用' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '门诊诊疗' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/consultation')
+    expect(roleSwitchCount).toBe(0)
+  })
+
+  it('opens the department portal when the chief physician enters governance before selecting a department and then clicks Workbench', async () => {
+    const availableRoles = [
+      {
+        code: 'administrator' as const,
+        id: 'practitioner-role-preview-admin',
+        locationId: 'location-administrator',
+        locationName: '专病管理后台',
+        organizationId: 'organization-clinmesh',
+        organizationName: '医务科 / 信息科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+      {
+        code: 'outpatient-doctor' as const,
+        id: 'practitioner-role-preview-cardio-opd',
+        locationId: 'location-clinic-cardio-3',
+        locationName: '门诊 3 诊室',
+        organizationId: 'department-cardiology',
+        organizationName: '心血管内科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+      {
+        code: 'inpatient-doctor' as const,
+        id: 'practitioner-role-preview-cardio-ward',
+        locationId: 'ward-general',
+        locationName: '心内一病区',
+        organizationId: 'organization-inpatient-medicine',
+        organizationName: '心血管内科',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerName: '林海',
+      },
+    ]
+    let currentSession = {
+      actor: {
+        actorId: 'actor-preview-doctor',
+        epoch: 'epoch-1',
+        locationId: 'location-clinic-cardio-3',
+        organizationId: 'department-cardiology',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerRoleId: 'practitioner-role-preview-cardio-opd',
+        roleCode: 'outpatient-doctor' as 'outpatient-doctor' | 'inpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles,
+      hospitalName: '安康市中心医院',
+      previewMode: true,
+      roleSelectedExplicitly: false,
+      user: {
+        email: 'linhai@demo.clinmesh.local',
+        id: 'user-preview-doctor',
+        name: '林海 主任医师',
+      },
+    }
+    let roleSwitchCount = 0
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/context') return Response.json(currentSession)
+      if (path === '/api/auth/role') {
+        roleSwitchCount += 1
+        const body = JSON.parse(String(init?.body)) as { practitionerRoleId: string }
+        const chosen = availableRoles.find(item => item.id === body.practitionerRoleId)!
+        currentSession = {
+          ...currentSession,
+          actor: {
+            ...currentSession.actor,
+            locationId: chosen.locationId,
+            organizationId: chosen.organizationId,
+            practitionerRoleId: chosen.id,
+            roleCode: chosen.code as 'outpatient-doctor' | 'inpatient-doctor',
+          },
+          roleSelectedExplicitly: true,
+        }
+        return Response.json(currentSession)
+      }
+      if (path === '/api/his/v1/catalogs/disease-packs') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/admin/governance/guidelines') return Response.json({ items: [], previewRetractionSupported: true })
+      if (path === '/api/sim/v1/admin/governance/audit-trail') {
+        return Response.json({ epoch: 'epoch-1', items: [], page: 1, pageSize: 25, total: 0, workspaceId: 'workspace-demo' })
+      }
+      if (path === '/api/his/v1/inpatient/catalog') return Response.json({ wards: [], beds: [] })
+      if (path === '/api/his/v1/inpatient/admissions') return Response.json({ items: [] })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    const user = userEvent.setup()
+    await renderWebApp()
+
+    // 1. 初始停留在登录选科页，未选科直接进专病管理（不切角色）
+    expect(document.querySelector('[data-clinmesh-department-portal]')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '进入专病管理后台' }))
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    expect(roleSwitchCount).toBe(0)
+    expect(document.querySelector('[data-cm="header-department-switcher"]')?.textContent).toContain('选择科室')
+
+    // 2. 点击左侧栏「工作台」：弹出选科页而非误进旧患者库
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(document.querySelector('[data-clinmesh-department-portal]')).toBeTruthy()
+    expect(roleSwitchCount).toBe(0)
+
+    // 3. 选择「心内一病区」进入住院工作台，此后专病管理 <-> 工作台零切角往返
+    await user.click(screen.getByRole('button', { name: /心内一病区/ }))
+    expect(await screen.findByRole('heading', { level: 1, name: '住院工作台' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/inpatient')
+    expect(roleSwitchCount).toBe(1)
+
+    await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    expect(roleSwitchCount).toBe(1)
+
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '住院工作台' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/inpatient')
+    expect(roleSwitchCount).toBe(1)
+  })
+
+  it('recovers a stale preview-admin chief physician session without exposing scenario-data and opens department selection on Workbench', async () => {
+    const staleAdminChiefSession = {
+      actor: {
+        actorId: 'actor-preview-doctor',
+        epoch: 'epoch-1',
+        locationId: 'location-administrator',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-preview-doctor',
+        practitionerRoleId: 'practitioner-role-preview-admin',
+        roleCode: 'administrator',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [
+        {
+          code: 'administrator',
+          id: 'practitioner-role-preview-admin',
+          locationId: 'location-administrator',
+          locationName: '专病管理后台',
+          organizationId: 'organization-clinmesh',
+          organizationName: '医务科 / 信息科',
+          practitionerId: 'practitioner-preview-doctor',
+          practitionerName: '林海',
+        },
+        {
+          code: 'outpatient-doctor',
+          id: 'practitioner-role-preview-cardio-opd',
+          locationId: 'location-clinic-cardio-3',
+          locationName: '门诊 3 诊室',
+          organizationId: 'department-cardiology',
+          organizationName: '心血管内科',
+          practitionerId: 'practitioner-preview-doctor',
+          practitionerName: '林海',
+        },
+        {
+          code: 'inpatient-doctor',
+          id: 'practitioner-role-preview-cardio-ward',
+          locationId: 'ward-general',
+          locationName: '心内一病区',
+          organizationId: 'organization-inpatient-medicine',
+          organizationName: '心血管内科',
+          practitionerId: 'practitioner-preview-doctor',
+          practitionerName: '林海',
+        },
+      ],
+      hospitalName: '安康市中心医院',
+      previewMode: true,
+      roleSelectedExplicitly: true,
+      user: {
+        email: 'linhai@demo.clinmesh.local',
+        id: 'user-preview-doctor',
+        name: '林海 主任医师',
+      },
+    }
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/context') return Response.json(staleAdminChiefSession)
+      if (path === '/api/his/v1/catalogs/disease-packs') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/admin/governance/guidelines') return Response.json({ items: [], previewRetractionSupported: true })
+      if (path === '/api/sim/v1/admin/governance/audit-trail') {
+        return Response.json({ epoch: 'epoch-1', items: [], page: 1, pageSize: 25, total: 0, workspaceId: 'workspace-demo' })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    const user = userEvent.setup()
+    await renderWebApp()
+
+    // 即使旧会话 cookie 停在 preview-admin，访问根路径也落入专病管理而不是旧患者库
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    expect(window.location.pathname).toBe('/governance/disease-packs')
+
+    // 点击左侧栏「工作台」时弹出选科页
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(document.querySelector('[data-clinmesh-department-portal]')).toBeTruthy()
+  })
+
+  it('keeps default non-preview administrator returning to /scenario-data from Disease Governance', async () => {
+    const legacyAdminSession = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        locationId: 'location-administrator',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [
+        {
+          code: 'administrator',
+          id: 'practitioner-role-administrator',
+          locationId: 'location-administrator',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-administrator',
+          practitionerName: '合成管理员',
+        },
+        {
+          code: 'outpatient-doctor',
+          id: 'practitioner-role-outpatient-doctor',
+          locationId: 'location-outpatient-doctor',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-outpatient-doctor',
+          practitionerName: '合成门诊医生',
+        },
+      ],
+      user: {
+        email: 'admin@demo.clinmesh.local',
+        id: 'user-administrator',
+        name: '合成管理员',
+      },
+    }
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/context') return Response.json(legacyAdminSession)
+      if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      if (path === '/api/sim/v1/scenario-runs/current') {
+        return Response.json({
+          clinicalReview: null,
+          epoch: 'epoch-1',
+          initialStateHash: 'a'.repeat(64),
+          kind: 'candidate',
+          seed: 20260824,
+          scenarioId: 'candidate-fever-outpatient-v1',
+          scenarioRunId: 'scenario-run-1',
+          status: 'active',
+          virtualTime: '2026-08-24T08:00:00.000Z',
+          workspaceId: 'workspace-demo',
+        })
+      }
+      if (path === '/api/his/v1/catalogs/disease-packs') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/admin/governance/guidelines') return Response.json({ items: [], previewRetractionSupported: false })
+      if (path === '/api/sim/v1/admin/governance/audit-trail') {
+        return Response.json({ epoch: 'epoch-1', items: [], page: 1, pageSize: 25, total: 0, workspaceId: 'workspace-demo' })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    const user = userEvent.setup()
+    await renderWebApp()
+
+    expect(await screen.findByRole('heading', { level: 1, name: '模拟数据' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/scenario-data')
+
+    await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
+    expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
+    expect(window.location.pathname).toBe('/governance/disease-packs')
+
+    await user.click(screen.getByRole('button', { name: '临床工作台' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '模拟数据' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/scenario-data')
   })
 })

@@ -66,6 +66,7 @@ import {
   PanelLeftOpenIcon,
   SearchIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   StethoscopeIcon,
   SunIcon,
@@ -82,6 +83,7 @@ import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import {
   formatDepartmentRoleTitle,
   getClinicalPortalRoles,
+  isClinicalGovernanceChief,
   sanitizePreviewLabel,
 } from './department-portal.tsx'
 import { GlobalCommandPalette } from './command-palette.tsx'
@@ -141,8 +143,10 @@ interface WorkspaceShellProps {
   headerExtraActions?: ReactNode
   session: SessionContext
   locale: WorkspaceLocale
+  needsDepartmentSelection?: boolean | undefined
   onAssistantOpenChange?: ((open: boolean) => void) | undefined
   onLocaleChange: (locale: WorkspaceLocale) => void
+  onOpenClinicalWorkbench?: (() => void) | undefined
   onOpenDepartmentPortal?: (() => void) | undefined
   onOpenGovernance?: (() => void) | undefined
   onRoleChange: (practitionerRoleId: string) => void
@@ -323,6 +327,8 @@ function UserMenu({
   settingsMode,
   locale,
   messages,
+  needsDepartmentSelection = false,
+  onOpenClinicalWorkbench,
   onRoleChange,
   onSignOut,
   onThemeChange,
@@ -333,6 +339,8 @@ function UserMenu({
 }: Pick<PreferenceControlProps, 'messages' | 'onThemeChange' | 'theme'> & {
   settingsMode: boolean
   locale: WorkspaceLocale
+  needsDepartmentSelection?: boolean | undefined
+  onOpenClinicalWorkbench?: (() => void) | undefined
   onRoleChange: (practitionerRoleId: string) => void
   onSignOut: () => void
   roleChangePending: boolean
@@ -341,17 +349,25 @@ function UserMenu({
 }): React.JSX.Element {
   const { allThemes, activeTheme, resolvedColorMode, setTheme } = useAppearance()
   const zh = locale === 'zh-CN'
+  const chiefGovernance = isClinicalGovernanceChief(session)
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const people = new Map<string, SessionContext['availableRoles'][number]>()
   for (const role of session.availableRoles) {
+    if (chiefGovernance && role.code === 'administrator') continue
     const key = session.previewMode === true
       ? role.id
       : `${role.practitionerId}/${role.code}`
     if (!people.has(key) || role.id === session.actor.practitionerRoleId) people.set(key, role)
   }
-  const activeRoleLabel = activeRole === undefined
-    ? messages[roleMessageKeys[session.actor.roleCode]]
-    : actingPractitionerLabel(activeRole, messages, locale, session.previewMode)
+  const activeRoleLabel = chiefGovernance && (
+    needsDepartmentSelection
+    || activeRole === undefined
+    || activeRole.code === 'administrator'
+  )
+    ? clinicalDisplayName(session.user.name, session.previewMode)
+    : activeRole === undefined
+      ? messages[roleMessageKeys[session.actor.roleCode]]
+      : actingPractitionerLabel(activeRole, messages, locale, session.previewMode)
 
   return (
     <DropdownMenu>
@@ -413,9 +429,16 @@ function UserMenu({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link to={workspaceRoutes.find(route => route.key === roleSections[session.actor.roleCode])?.path ?? '/'} />}>
-            <LayoutDashboardIcon aria-hidden="true" />{messages[roleSections[session.actor.roleCode]]}
-          </DropdownMenuItem>
+          {needsDepartmentSelection && onOpenClinicalWorkbench !== undefined ? (
+            <DropdownMenuItem onClick={onOpenClinicalWorkbench}>
+              <LayoutDashboardIcon aria-hidden="true" />
+              {zh ? '临床工作台' : 'Clinical Workbench'}
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem render={<Link to={workspaceRoutes.find(route => route.key === roleSections[session.actor.roleCode])?.path ?? '/'} />}>
+              <LayoutDashboardIcon aria-hidden="true" />{messages[roleSections[session.actor.roleCode]]}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem render={<Link to="/chat" />}>
             <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
           </DropdownMenuItem>
@@ -671,14 +694,18 @@ function CompactSpaceSheet({
   open,
   onOpenChange,
   activeSpace,
+  governanceActive = false,
   locale,
+  onOpenGovernance,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   activeSpace: AppSpaceId
+  governanceActive?: boolean | undefined
   locale: WorkspaceLocale
+  onOpenGovernance?: (() => void) | undefined
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
 }): React.JSX.Element {
@@ -715,7 +742,7 @@ function CompactSpaceSheet({
           </Button>
           {items.map(item => {
             const Icon = item.icon
-            const active = activeSpace === item.id
+            const active = activeSpace === item.id && !(item.id === 'clinical' && governanceActive)
             return (
               <Button
                 aria-current={active ? 'page' : undefined}
@@ -734,6 +761,22 @@ function CompactSpaceSheet({
               </Button>
             )
           })}
+          {onOpenGovernance !== undefined ? (
+            <Button
+              aria-current={governanceActive ? 'page' : undefined}
+              className="w-full justify-start gap-2.5"
+              onClick={() => {
+                onOpenGovernance()
+                onOpenChange(false)
+              }}
+              size="sm"
+              type="button"
+              variant={governanceActive ? 'secondary' : 'ghost'}
+            >
+              <ShieldCheckIcon aria-hidden="true" className="size-4 shrink-0" />
+              <span>{zh ? '专病管理' : 'Governance'}</span>
+            </Button>
+          ) : null}
         </div>
       </SheetContent>
     </Sheet>
@@ -746,8 +789,10 @@ export function WorkspaceShell({
   children,
   headerExtraActions,
   locale,
+  needsDepartmentSelection = false,
   onAssistantOpenChange,
   onLocaleChange: _onLocaleChange,
+  onOpenClinicalWorkbench,
   onOpenDepartmentPortal,
   onOpenGovernance,
   onRoleChange,
@@ -806,19 +851,23 @@ export function WorkspaceShell({
   const showDepartmentSwitcher = session.previewMode === true && clinicalPortalRoles.length > 1 && activeRoleEntry !== undefined
   const activeDepartmentLabel = activeRoleEntry === undefined
     ? ''
-    : formatDepartmentRoleTitle(activeRoleEntry, locale, session.previewMode)
+    : (needsDepartmentSelection || activeRoleEntry.code === 'administrator')
+        ? (zh ? '选择科室' : 'Select department')
+        : formatDepartmentRoleTitle(activeRoleEntry, locale, session.previewMode)
 
   const headerTitle = activeSection === activeRoleSection ? workspaceTitle : messages[activeSection]
-  const backToAppPath = lastNonSettingsPath ?? clinicalHomePath
 
   // Record per-space last URL and recent visits (Multica space-memory pattern)
   useEffect(() => {
-    const pathname = typeof window !== 'undefined' ? window.location.pathname : clinicalHomePath
+    const pathname = activeSection === 'diseaseGovernance'
+      ? '/governance/disease-packs'
+      : (typeof window !== 'undefined' ? window.location.pathname : clinicalHomePath)
     recordVisit({
       path: pathname,
       space: activeSpace,
       labelZh: headerTitle,
       labelEn: headerTitle,
+      recordSpaceLastUrl: activeSection !== 'diseaseGovernance',
     })
   }, [activeSection, activeSpace, clinicalHomePath, headerTitle, recordVisit])
 
@@ -830,7 +879,23 @@ export function WorkspaceShell({
     }
   }, [navigate, onJumpToSettingsAnchor])
 
+  const handleBackToApp = useCallback(() => {
+    if (lastNonSettingsPath !== null) {
+      handleNavigate(lastNonSettingsPath)
+      return
+    }
+    if (onOpenClinicalWorkbench !== undefined) {
+      onOpenClinicalWorkbench()
+      return
+    }
+    handleNavigate(clinicalHomePath)
+  }, [clinicalHomePath, handleNavigate, lastNonSettingsPath, onOpenClinicalWorkbench])
+
   const handleSelectSpace = useCallback((space: AppSpaceId) => {
+    if (space === 'clinical' && onOpenClinicalWorkbench !== undefined) {
+      onOpenClinicalWorkbench()
+      return
+    }
     const home =
       space === 'clinical'
         ? clinicalHomePath
@@ -844,7 +909,7 @@ export function WorkspaceShell({
     // Clicking another space restores its last visited path; clicking active space returns to its home.
     const target = space === activeSpace ? home : (spaceLastUrls[space] ?? home)
     handleNavigate(target)
-  }, [activeSpace, clinicalHomePath, handleNavigate, spaceLastUrls])
+  }, [activeSpace, clinicalHomePath, handleNavigate, onOpenClinicalWorkbench, spaceLastUrls])
 
   const content = (
     <>
@@ -864,7 +929,7 @@ export function WorkspaceShell({
           <Button
             aria-label={zh ? '返回工作台' : 'Back to workspace'}
             className="gap-1 md:hidden"
-            onClick={() => handleNavigate(backToAppPath)}
+            onClick={handleBackToApp}
             size="xs"
             type="button"
             variant="ghost"
@@ -888,7 +953,9 @@ export function WorkspaceShell({
         <WorkspaceHeaderLeadSlot />
         {showDepartmentSwitcher ? (
           <Button
-            aria-label={zh ? `当前科室：${activeDepartmentLabel}，点击切换科室` : `Department: ${activeDepartmentLabel}, click to switch`}
+            aria-label={needsDepartmentSelection
+              ? (zh ? '尚未选择科室，点击选择登录科室' : 'No department selected, click to choose')
+              : (zh ? `当前科室：${activeDepartmentLabel}，点击切换科室` : `Department: ${activeDepartmentLabel}, click to switch`)}
             className="h-7 shrink-0 gap-1.5 rounded-md border-info/30 bg-info/10 px-2.5 text-xs font-semibold text-info hover:bg-info/15"
             data-cm="header-department-switcher"
             disabled={roleChangePending}
@@ -985,6 +1052,8 @@ export function WorkspaceShell({
           <UserMenu
             locale={locale}
             messages={messages}
+            needsDepartmentSelection={needsDepartmentSelection}
+            onOpenClinicalWorkbench={onOpenClinicalWorkbench}
             onRoleChange={onRoleChange}
             onSignOut={onSignOut}
             onThemeChange={onThemeChange}
@@ -1038,6 +1107,7 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
+      onOpenClinicalWorkbench={onOpenClinicalWorkbench}
       onToggleAssistant={showAssistantSidebar ? () => setAssistantOpen(open => !open) : undefined}
       open={commandOpen}
     />
@@ -1046,9 +1116,11 @@ export function WorkspaceShell({
   const compactNavSheet = (
     <CompactSpaceSheet
       activeSpace={activeSpace}
+      governanceActive={activeSection === 'diseaseGovernance'}
       locale={locale}
       onOpenChange={setMobileNavOpen}
       onOpenCommandPalette={() => setCommandOpen(true)}
+      onOpenGovernance={onOpenGovernance}
       onSelectSpace={handleSelectSpace}
       open={mobileNavOpen}
     />
@@ -1149,7 +1221,7 @@ export function WorkspaceShell({
                   <Button
                     className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
                     data-cm="settings-back-to-app"
-                    onClick={() => handleNavigate(backToAppPath)}
+                    onClick={handleBackToApp}
                     size="sm"
                     type="button"
                     variant="ghost"

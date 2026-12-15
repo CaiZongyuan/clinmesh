@@ -6,6 +6,8 @@ export interface RecentVisit {
   space: AppSpaceId
   labelZh: string
   labelEn: string
+  /** False for governance views so they do not overwrite the clinical workbench last URL. */
+  recordSpaceLastUrl?: boolean | undefined
 }
 
 const SPECIALTY_DOCK_STORAGE_KEY = 'clinmesh.assistant.specialtyDockExpanded.v1'
@@ -98,14 +100,17 @@ export const useSpaceNavigationStore = create<SpaceNavigationState>(set => ({
   setPendingPostRolePath: path => set({ pendingPostRolePath: path }),
   recordVisit: visit => {
     set(state => {
-      const nextSpaceLastUrls: Partial<Record<AppSpaceId, string>> = {
-        ...state.spaceLastUrls,
-        [visit.space]: visit.path,
-      }
+      const { recordSpaceLastUrl = true, ...storedVisit } = visit
+      const nextSpaceLastUrls: Partial<Record<AppSpaceId, string>> = recordSpaceLastUrl
+        ? {
+            ...state.spaceLastUrls,
+            [visit.space]: visit.path,
+          }
+        : state.spaceLastUrls
       const nextLastNonSettings =
         visit.space !== 'settings' ? visit.path : state.lastNonSettingsPath
       const deduped = state.recentVisits.filter(item => item.path !== visit.path)
-      const nextRecent = [visit, ...deduped].slice(0, MAX_RECENT)
+      const nextRecent = [storedVisit, ...deduped].slice(0, MAX_RECENT)
       return {
         spaceLastUrls: nextSpaceLastUrls,
         lastNonSettingsPath: nextLastNonSettings,

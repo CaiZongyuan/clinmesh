@@ -157,6 +157,13 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   const portalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
   expect(portalOverflow).toBe(false)
 
+  // 2b. 未选科直接从选科页进入专病管理 -> 顶栏提示“选择科室” -> 点击左侧栏「工作台」弹出选科页（绝不落入 /scenario-data）
+  await portal.getByRole('button', { name: '进入专病管理后台' }).click()
+  await expect(page.getByTestId('disease-governance-page')).toBeVisible()
+  await expect(page.locator('[data-cm="header-department-switcher"]')).toContainText('选择科室')
+  await page.locator('[data-cm="app-rail"] [data-space="clinical"]').click()
+  await expect(portal).toBeVisible()
+
   // 3. 进入心血管内科门诊 -> 队列仅含心内患者（陈志远、周明远），不含内分泌科王淑芬
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   const deptSwitcher = page.locator('[data-cm="header-department-switcher"]')
@@ -194,10 +201,9 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(referralDialog).toContainText('心内一病区')
   await referralDialog.getByLabel('住院原因').fill('急性非ST段抬高型心肌梗死高危胸痛，收入心内一病区监护评估')
   await referralDialog.getByRole('button', { name: '确认开具住院证' }).click()
-  await expect(referralDialog.getByRole('status', { name: '住院证交接' })).toContainText('绿色通道已自动完成入院登记并分配病区床位')
-  await expect(referralDialog.getByRole('status', { name: '住院证交接' })).toContainText('心内一病区')
-  await referralDialog.getByRole('button', { name: '取消' }).click()
   await expect(referralDialog).toBeHidden()
+  await expect(page.getByRole('status', { name: '住院证交接' })).toContainText('绿色通道已自动完成入院登记并分配病区床位')
+  await expect(page.getByRole('status', { name: '住院证交接' })).toContainText('心内一病区')
 
   // 选中周明远 -> 自动命中 FH 早筛识别包，右侧助手出现专病徽章与动态快捷协助
   await page.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
@@ -252,10 +258,11 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.getByRole('button', { name: /周秀兰/ }).first().click()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
 
-  // 7. 左侧导航轨进入《专病管理与上线准入》3 Tab 闭环
+  // 7. 左侧导航轨进入《专病管理与上线准入》3 Tab 闭环（主任医师保持心内一病区临床身份，不切管理员角色）
   await page.locator('[data-cm="rail-disease-governance"]').click()
   const govPage = page.getByTestId('disease-governance-page')
   await expect(govPage).toBeVisible()
+  await expect(deptSwitcher).toContainText('心内一病区')
   await expect(govPage.getByTestId('gov-pack-cards')).toBeVisible()
 
   // Tab 1: 三层合并安全底线（调严通过 vs 放松阻断）
@@ -304,6 +311,15 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
     return { overflowX, canScrollIfTall }
   })
   expect(govLayoutHealth).toEqual({ overflowX: false, canScrollIfTall: true })
+
+  // 7b. 左侧导航轨切回「工作台」直接回到心内一病区住院工作台（绝不落入旧管理员 /scenario-data），再切回专病管理
+  await page.locator('[data-cm="app-rail"] [data-space="clinical"]').click()
+  await expect(page).toHaveURL(/\/inpatient$/)
+  await expect(deptSwitcher).toContainText('心内一病区')
+  await expect(page.getByRole('button', { name: /周秀兰/ }).first()).toBeVisible()
+  await page.locator('[data-cm="rail-disease-governance"]').click()
+  await expect(govPage).toBeVisible()
+  await expect(deptSwitcher).toContainText('心内一病区')
 
   // 8. 顶栏一键「重置演示」-> 确认弹窗 -> 提示完成并恢复初始 4 剧本
   await page.getByTestId('topbar-reset-preview-demo').click()
