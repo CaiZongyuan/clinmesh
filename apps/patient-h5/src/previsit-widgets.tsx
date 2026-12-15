@@ -159,7 +159,9 @@ export function PrevisitWidgetDeck({
           summaryParts.push(`持续 ${duration}`)
         }
         if (timing) {
-          nextTiming = timing
+          // 自定义标签的时间卡（如起病方式）不是加重规律，记为专项记录
+          if (w.timingLabel) agentFindings.push({ label: w.timingLabel.slice(0, 80), value: timing })
+          else nextTiming = timing
           summaryParts.push(timing)
         }
       } else if (w.kind === 'choice_cards') {

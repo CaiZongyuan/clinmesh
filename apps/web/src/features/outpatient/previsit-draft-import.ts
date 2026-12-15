@@ -145,7 +145,8 @@ export function applyPrevisitFirstVisitImport(currentHistory: string, draft: Pre
   const lines: string[] = []
   const importedFields: PrevisitImportableDocumentField[] = []
   for (const field of PREVISIT_IMPORTABLE_DOCUMENT_FIELDS) {
-    const value = draft[field]?.trim().replace(/^患者诊前自述：/u, '')
+    const raw = draft[field]?.trim()
+    const value = raw?.startsWith(SELF_REPORTED_PREFIX) ? raw.slice(SELF_REPORTED_PREFIX.length) : raw
     if (value === undefined || value.length === 0) continue
     lines.push(`${PREVISIT_FIELD_LABELS_ZH[field]}：${value}`)
     importedFields.push(field)

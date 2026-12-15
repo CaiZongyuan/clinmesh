@@ -298,6 +298,54 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(payload.content.agentFindings).toEqual([{ label: '近期最高收缩压', value: '160～179 mmHg' }])
   })
 
+  it('耳鸣患者：时间卡带起病方式标签时，起病方式记为专项记录而非加重规律', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onAssist = vi.fn().mockImplementation(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse> => {
+      if (input.mode === 'turn' && input.turnNumber === 1) {
+        return {
+          mode: 'turn',
+          source: 'rules',
+          action: 'ask',
+          assistantMessage: '先确认一下大概多久了、是怎么出现的：',
+          widgets: [
+            {
+              kind: 'timeline_pills',
+              id: 'ear_timeline',
+              title: '大概持续多久了？',
+              durationOptions: ['2 ~ 3 天', '1 周以上'],
+              timingLabel: '起病方式',
+              timingOptions: ['突然出现（一觉醒来或某一刻）', '慢慢加重'],
+            },
+          ],
+          redFlags: [],
+        }
+      }
+      return { mode: 'turn', source: 'rules', action: 'complete', assistantMessage: '已整理好。', widgets: [], redFlags: [] }
+    })
+
+    render(<PrevisitContent busy={false} error="" onAssist={onAssist} onSubmit={onSubmit} view={INITIAL_CARDIO_VIEW} />)
+
+    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), { target: { value: '左耳突然听不清' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '突然出现（一觉醒来或某一刻）' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '2 ~ 3 天' }))
+    fireEvent.click(screen.getByRole('button', { name: '突然出现（一觉醒来或某一刻）' }))
+    fireEvent.click(screen.getByRole('button', { name: /选好了，发给 AI 医助/ }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '确认提交给医生' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认提交给医生' }))
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    const payload = onSubmit.mock.calls[0]?.[0]
+    expect(payload.content.duration).toBe('2 ~ 3 天')
+    expect(payload.content.timing).toBeUndefined()
+    expect(payload.content.agentFindings).toEqual([{ label: '起病方式', value: '突然出现（一觉醒来或某一刻）' }])
+  })
+
   it('发烧腹泻患者：Agent 动态下发体温滑块与大便色卡，且全程不触发红旗警示横幅', async () => {
     const onSubmit = vi.fn().mockResolvedValue(true)
     const onAssist = vi.fn().mockResolvedValue({

@@ -75,7 +75,6 @@ export function containsForbiddenScopeOverride(value: unknown): boolean {
   return false
 }
 
-// Previsit red-flag screening is disabled; triage urgency is strictly clinician-graded.
 // 「听不清／听不见」是症状本身，不按否认词剔除
 const PREVISIT_NEGATION_PATTERN = /(?:(?<!听)不|无|没有|否认|未见|暂无)[^，。；！？,.;!?\s]{0,6}/gu
 
@@ -87,6 +86,7 @@ export function mentionsEarSymptom(text: string): boolean {
   return /(?:耳鸣|耳聋|耳闷|耳堵|耳痛|耳朵|听不清|听不见|听力)/u.test(stripPrevisitNegations(text))
 }
 
+// Previsit red-flag screening is disabled; triage urgency is strictly clinician-graded.
 export function screenVisualRedFlags(_content: PrevisitVisualContent): string[] {
   return []
 }
@@ -370,6 +370,7 @@ function buildVisualPrevisitArtifacts(
       && !group.options.some(opt => selectedFollowUpSet.has(opt.id))
     ))
 
+  const earSymptom = mentionsEarSymptom(`${complaintLabels.join(' ')} ${freeNote}`)
   const pendingFollowUps: PrevisitFollowUpItem[] = []
   if (complaintLabels.length === 0 && freeNote.length === 0 && agentFindingClauses.length === 0) {
     pendingFollowUps.push({
@@ -384,7 +385,7 @@ function buildVisualPrevisitArtifacts(
       question: '具体不适部位需当面查体确认（患者自报位置不固定）',
       reason: 'uncertain',
     })
-  } else if (partLabels.length === 0 && (hasLocalizedSymptomHint || agentFindingClauses.length === 0)) {
+  } else if (partLabels.length === 0 && !earSymptom && (hasLocalizedSymptomHint || agentFindingClauses.length === 0)) {
     pendingFollowUps.push({
       id: 'body-part',
       question: '具体不适部位与放射范围',
@@ -405,7 +406,7 @@ function buildVisualPrevisitArtifacts(
       reason: submittedEarly ? 'submitted-early' : 'not-asked',
     })
   }
-  if (mentionsEarSymptom(`${complaintLabels.join(' ')} ${freeNote}`)) {
+  if (earSymptom) {
     const reason = submittedEarly ? 'submitted-early' : 'not-asked'
     if (!/(?:左耳|右耳|双耳|两耳|两只耳)/u.test(freeNote)) {
       pendingFollowUps.push({ id: 'ear-side', question: '哪只耳朵（左、右或双侧）', reason })

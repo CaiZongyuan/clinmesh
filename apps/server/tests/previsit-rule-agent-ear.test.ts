@@ -65,6 +65,7 @@ describe('预问诊规则引擎耳部追问', () => {
     const first = widgetsOf(turnInput(message))
     expect(first.map(w => w.kind)).toEqual(['timeline_pills'])
     const timeline = first[0]
+    expect(timeline?.kind === 'timeline_pills' && timeline.timingLabel).toBe('起病方式')
     expect(timeline?.kind === 'timeline_pills' && timeline.timingOptions).toEqual([
       '突然出现（一觉醒来或某一刻）',
       '慢慢加重',
@@ -103,6 +104,7 @@ describe('预问诊规则引擎耳部追问', () => {
 
   it('头晕伴恶心走头晕分支，仅恶心或腹痛仍走腹部分支', () => {
     expect(widgetsOf(turnInput('头晕，还有点恶心想吐')).map(w => w.id)).toEqual(['neuro_redflags'])
+    expect(widgetsOf(turnInput('天旋地转，恶心')).map(w => w.id)).toEqual(['neuro_redflags'])
     expect(widgetsOf(turnInput('恶心想吐两天了')).map(w => w.id)).toEqual(['abdomen_atlas'])
     expect(widgetsOf(turnInput('肚子痛')).map(w => w.id)).toEqual(['abdomen_atlas'])
   })
@@ -118,6 +120,7 @@ describe('预问诊耳部待补问清单', () => {
     }, generalContext)
     const ids = artifacts.pendingFollowUps.map(item => item.id)
     expect(ids).toEqual(expect.arrayContaining(earFollowUpIds))
+    expect(ids).not.toContain('body-part')
   })
 
   it('患者已述侧别时不再列「哪只耳朵」', () => {

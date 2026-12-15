@@ -697,7 +697,7 @@ function detectSymptomIntent(
   if (hasFever || /(?:咳嗽|咳痰|喘|气短|喉咙|嗓子|呼吸困难)/u.test(nonNegated)) {
     return { intent: 'fever_resp', hasDiarrheaOrStool, hasFever, hasBackPain }
   }
-  if (/(?:头晕|眩晕|眼前发黑|晕厥|晕倒|心慌|心跳|头痛|偏头痛)/u.test(nonNegated)) {
+  if (/(?:头晕|眩晕|天旋地转|眼前发黑|晕厥|晕倒|心慌|心跳|头痛|偏头痛)/u.test(nonNegated)) {
     return { intent: 'neuro_dizziness', hasDiarrheaOrStool, hasFever, hasBackPain }
   }
   if (hasBackPain || /(?:关节|脚踝|浮肿|水肿|皮疹|红斑|肿胀|发麻|手痛|腿痛)/u.test(nonNegated)) {
@@ -1371,7 +1371,7 @@ export function buildSmartRuleAgentTurn(
             id: 'ear_timeline',
             title: '大概持续多久了？',
             durationOptions: [...PREVISIT_DURATIONS],
-            timingLabel: '是怎么出现的？',
+            timingLabel: '起病方式',
             timingOptions: ['突然出现（一觉醒来或某一刻）', '慢慢加重', '时好时坏', '说不清'],
           },
         ],
