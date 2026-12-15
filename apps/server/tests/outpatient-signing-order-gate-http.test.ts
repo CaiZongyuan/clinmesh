@@ -267,6 +267,41 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     return { ...visit, detail, read, view }
   }
 
+  it('不用药结论可作为首次复核签署，缺少复核确认时不落库', async () => {
+    const { runtime, doctor, outpatientCaseId, detail, view, read } = await setupCadReports()
+    await view('laboratory')
+    await view('examination')
+    const before = (await detail())
+    const path = `/api/his/v1/encounters/${before.encounter.id}/diagnosis`
+    const expectedVersions = { [`Encounter/${before.encounter.id}`]: before.encounter.versionId }
+    const expectedDraftVersion = before.diagnosis!.draftVersion
+    expect((await runtime.app.request(path + '/draft', mutation(doctor, { expectedVersions, input: {
+      expectedDraftVersion, entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
+    } }, 'PUT'))).status).toBe(200)
+    expect((await runtime.app.request(path + '/actions/confirm', mutation(doctor, { expectedVersions, input: {
+      expectedDraftVersion: expectedDraftVersion + 1,
+    } }))).status).toBe(200)
+    const subject = { subjectKind: 'outpatient', subjectId: outpatientCaseId }
+    const command = (action: string, input: object) => runtime.app.request('/api/his/v1/clinical-changesets/actions/' + action,
+      mutation(doctor, { input: { ...subject, ...input } }))
+    expect((await command('edit', { expectedRev: (await read())!.rev, edits: [{
+      groupKind: 'medication-conclusion', operations: [
+        { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+        { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '症状轻微，建议观察' },
+      ],
+    }] })).status).toBe(200)
+    const draft = (await read())!
+    const input = { expectedRev: draft.rev, selectedGroupIds: [draft.groups.find(group => group.groupKind === 'medication-conclusion')!.groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await (await command('preview-sign', input)).json())
+    expect(preview.reportReview?.reports).toHaveLength(2)
+    const sign = { ...input, previewDigest: preview.payloadDigest }
+    expect((await command('sign', sign)).status).toBe(409)
+    expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeUndefined()
+    const result = await command('sign', { ...sign, confirmReportReview: true })
+    expect(result.status, await result.clone().text()).toBe(200)
+    expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
+  })
+
   it('主动查看报告时替换空状态，保留医生手写的外院说明', async () => {
     const { read, view } = await setupCadReports('院外检查待核实。\n暂无辅助检查结果。')
     await view('laboratory')
