@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { clearInvestigationDrafts } from './investigation-draft-storage.ts'
 import { ExaminationPage } from './examination-page.tsx'
 import { examinationFixture } from './examination.test-support.ts'
 
@@ -12,12 +13,19 @@ const promptBundle = (pendingIndications?: unknown) => ({
   sideBySideGroups: [], subjectId: 'case-1', subjectKind: 'outpatient', ...(pendingIndications === undefined ? {} : { pendingIndications }),
 })
 
+beforeEach(() => {
+  window.sessionStorage.clear()
+  clearInvestigationDrafts()
+})
+
 afterEach(() => {
   cleanup()
+  window.sessionStorage.clear()
+  clearInvestigationDrafts()
   vi.unstubAllGlobals()
 })
 
-it('删除功能检查草稿须预览具体患者、项目和指征，保留不写入且确认后才删除', async () => {
+it('移除服务端已保存的功能检查草稿须预览具体患者、项目和指征，保留不写入且确认后才删除', async () => {
   const request = examinationFixture()
   const detail = doctorCaseDetailSchema.parse({
     registrationNumber: null,
@@ -68,7 +76,8 @@ it('删除功能检查草稿须预览具体患者、项目和指征，保留不�
     </QueryClientProvider>,
   )
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: '删除草稿' }))
+  const pendingRegion = await screen.findByRole('region', { name: '待开具功能检查' })
+  await user.click(await within(pendingRegion).findByRole('button', { name: '移除' }))
   const dialog = await screen.findByRole('dialog', { name: '删除功能检查草稿' })
   expect(dialog.textContent).toContain('合成删除患者')
   expect(dialog.textContent).toContain(request.service.name)
@@ -76,8 +85,8 @@ it('删除功能检查草稿须预览具体患者、项目和指征，保留不�
   await user.click(screen.getByRole('button', { name: '保留草稿' }))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除功能检查草稿' })).toBeNull())
   expect(writes).toHaveLength(0)
-  await user.click(screen.getByRole('button', { name: '删除草稿' }))
-  await user.click(screen.getByRole('button', { name: '确认删除草稿' }))
+  await user.click(within(pendingRegion).getByRole('button', { name: '移除' }))
+  await user.click(await screen.findByRole('button', { name: '确认删除草稿' }))
   await vi.waitFor(() => expect(writes).toHaveLength(1))
   expect(writes[0]!.method).toBe('DELETE')
   expect(JSON.parse(String(writes[0]!.body))).toEqual({
@@ -87,10 +96,10 @@ it('删除功能检查草稿须预览具体患者、项目和指征，保留不�
   client.clear()
 })
 
-it('功能检查目录与指征保存为当前就诊草稿，开立使用最新草稿及Encounter版本', async () => {
-  const request = examinationFixture(),
-    service = request.service
-  let detail = doctorCaseDetailSchema.parse({
+it('通过统一目录弹窗加入待开具功能检查清单，勾选开具时自动顺序保存草稿并开立', async () => {
+  const request = examinationFixture()
+  const service = request.service
+  const detail = doctorCaseDetailSchema.parse({
     registrationNumber: null,
     allergies: [],
     caseId: 'case-1',
@@ -112,10 +121,6 @@ it('功能检查目录与指征保存为当前就诊草稿，开立使用最新�
       const body = JSON.parse(String(init?.body))
       writes.push({ path, body })
       if (path.endsWith('/draft')) {
-        detail = {
-          ...detail,
-          examinationRequests: { draftVersion: 1, requests: [], draft: { service, indication: body.input.indication } },
-        }
         return Response.json({
           auditId: 'audit-save',
           requestId: 'command-save',
@@ -124,7 +129,7 @@ it('功能检查目录与指征保存为当前就诊草稿，开立使用最新�
           data: { caseId: detail.caseId, draftVersion: 1 },
         })
       }
-      if (path.endsWith('/actions/issue'))
+      if (path.endsWith('/actions/issue')) {
         return Response.json({
           auditId: 'audit-issue',
           requestId: 'command-issue',
@@ -136,11 +141,12 @@ it('功能检查目录与指征保存为当前就诊草稿，开立使用最新�
             request: { ...request, status: 'issued', report: undefined },
           },
         })
+      }
       throw new Error(`Unexpected ${path}`)
     }),
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  const props = () => (
+  render(
     <QueryClientProvider client={client}>
       <ExaminationPage
         detail={detail}
@@ -151,17 +157,21 @@ it('功能检查目录与指征保存为当前就诊草稿，开立使用最新�
         actionContext={undefined}
         onSelectRequest={() => undefined}
       />
-    </QueryClientProvider>
+    </QueryClientProvider>,
   )
-  const view = render(props()),
-    user = userEvent.setup()
-  await user.click(await screen.findByRole('combobox', { name: '功能检查项目' }))
-  await user.click(await screen.findByRole('option', { name: service.name }))
-  await user.type(screen.getByLabelText('检查指征'), '胸部不适评估')
-  await user.click(screen.getByRole('button', { name: '保存功能检查草稿' }))
-  await vi.waitFor(() => expect(writes).toHaveLength(1))
-  view.rerender(props())
-  await user.click(await screen.findByRole('button', { name: '开立功能检查' }))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '添加功能检查' }))
+  const dialog = await screen.findByRole('dialog', { name: '选择功能检查' })
+  await user.click(within(dialog).getByRole('button', { name: new RegExp(service.name) }))
+  await user.type(within(dialog).getByLabelText('检查指征'), '胸部不适评估')
+  await user.click(within(dialog).getByRole('button', { name: '加入功能检查' }))
+  await user.click(within(dialog).getByRole('button', { name: '关闭' }))
+
+  const pendingRegion = screen.getByRole('region', { name: '待开具功能检查' })
+  expect(within(pendingRegion).getByText(service.name)).toBeTruthy()
+  expect(within(pendingRegion).getByText('胸部不适评估')).toBeTruthy()
+
+  await user.click(within(pendingRegion).getByRole('button', { name: '开具选中项目（1）' }))
   await vi.waitFor(() => expect(writes).toHaveLength(2))
   expect(writes[0]!.body).toEqual({
     expectedVersions: { 'Encounter/encounter-1': '3' },
@@ -209,7 +219,8 @@ it('开立遇无指征黄牌时以需要／已查到／判断显示，填写 Cli
   const user = userEvent.setup()
   expect(await screen.findByText('缺项待补：先做心电图和肌钙蛋白')).toBeTruthy()
   expect(prompts[0]).toContain(`catalogItemId=${request.service.id}`)
-  await user.click(screen.getByRole('button', { name: '开立功能检查' }))
+  const pendingRegion = screen.getByRole('region', { name: '待开具功能检查' })
+  await user.click(await within(pendingRegion).findByRole('button', { name: '开具选中项目（1）' }))
   const banner = await screen.findByRole('region', { name: '临床质控警示' })
   expect(banner.textContent).toContain('心肌缺血客观依据')
   expect(banner.textContent).not.toContain('INVESTIGATION_WITHOUT_INDICATION')

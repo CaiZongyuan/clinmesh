@@ -234,5 +234,47 @@ describe('useClinicalSuggestionsLinkage', () => {
         }),
       ],
     })
+
+    // Functional examination suggestion stages into the unified multi-item examination pending list & mirrors into centerDraft
+    const examSug: ClinicalSuggestionItem = {
+      id: 'exam-ecg-1',
+      domain: 'investigation',
+      subKind: 'examination',
+      source: 'ambient',
+      sourceLabel: '随问诊 · 第2轮',
+      title: '12导联心电图',
+      status: 'pending',
+      catalogItemId: 'examination-ecg-12-lead',
+      display: '12导联心电图',
+      indication: '急性胸痛排查心肌梗死',
+      reviewedService: {
+        id: 'examination-ecg-12-lead',
+        version: 2,
+        outpatientBilling: {
+          id: 'price-ecg',
+          version: 1,
+          priceFen: 3000,
+          currency: 'CNY',
+          unit: '次',
+          source: 'hospital-fee-schedule',
+          effectiveOn: '2026-08-24',
+        },
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-acs-1', examSug)
+    })
+    expect(
+      useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-acs-1']?.investigationIds?.examination,
+    ).toContain('examination-ecg-12-lead')
+
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestUndoSuggestion('case-acs-1', examSug)
+    })
+    expect(
+      useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-acs-1']?.investigationIds?.examination,
+    ).not.toContain('examination-ecg-12-lead')
   })
 })

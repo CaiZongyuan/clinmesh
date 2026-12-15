@@ -590,4 +590,92 @@ describe('clinical-suggestions-service', () => {
     expect(result.dropped).toHaveLength(1)
     expect(result.dropped[0]?.reason).toContain('主诊断尚未确诊')
   })
+
+  it('unwraps nested { available, service } investigation lists and fuzzy-matches lab/exam suggestions with full reviewedService pricing', async () => {
+    const billing = (id: string, priceFen: number) => ({
+      id,
+      version: 1,
+      priceFen,
+      currency: 'CNY' as const,
+      unit: '次',
+      source: 'hospital-fee-schedule',
+      effectiveOn: '2026-08-24',
+    })
+
+    const result = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        { id: 'lab-cbc', domain: 'investigation', subKind: 'laboratory', title: '血常规', display: '血常规' },
+        { id: 'lab-dd', domain: 'investigation', subKind: 'laboratory', title: 'D-二聚体', display: 'D-二聚体' },
+        { id: 'lab-ctni', domain: 'investigation', subKind: 'laboratory', title: '高敏心肌肌钙蛋白 I（动态 ≥2 次）', display: '高敏心肌肌钙蛋白 I（动态 ≥2 次）' },
+        { id: 'exam-ecg', domain: 'investigation', subKind: 'examination', title: '立即 12 导联心电图', display: '立即 12 导联心电图', indication: '急性胸痛排查心肌梗死' },
+        { id: 'img-ct', domain: 'investigation', subKind: 'imaging', catalogItemId: 'img-cta', display: '冠脉CTA', indication: '排查冠脉狭窄' },
+      ],
+      defaultSource: 'ambient',
+      defaultSourceLabel: '随问诊 · 第2轮',
+      nowIso: NOW,
+      conversationId: 4,
+      caseId: 'case-chest-pain',
+      executeHisOperation: async (_convId, opId) => {
+        if (opId === 'catalog.clinical.read') {
+          return { diagnoses: [], laboratory: [], medications: [] }
+        }
+        if (opId === 'doctor.case.get') {
+          return { laboratoryRequests: { requests: [] }, examinationRequests: { requests: [] }, imagingRequests: { requests: [] } }
+        }
+        if (opId === 'doctor.case.laboratory-catalog.search') {
+          return {
+            items: [
+              { id: 'lab-svc-cbc', nameZh: '血常规（五分类）', version: 2, allowedIndicationCodes: ['clinical-evaluation'], outpatientBilling: billing('p-cbc', 2500) },
+              { id: 'lab-svc-ddimer', nameZh: 'D-二聚体检测', version: 2, allowedIndicationCodes: ['clinical-evaluation'], outpatientBilling: billing('p-dd', 6800) },
+              { id: 'lab-svc-ctni', nameZh: '高敏心肌肌钙蛋白I测定', version: 2, allowedIndicationCodes: ['clinical-evaluation'], outpatientBilling: billing('p-ctni', 9500) },
+            ],
+          }
+        }
+        if (opId === 'doctor.case.examination-services.list') {
+          return {
+            items: [{
+              available: true,
+              service: { id: 'examination-ecg-12-lead', name: '12导联心电图', version: 3, outpatientBilling: billing('p-ecg', 3000) },
+            }],
+          }
+        }
+        if (opId === 'doctor.case.imaging-services.list') {
+          return {
+            items: [{
+              available: true,
+              service: { id: 'img-cta', name: '冠脉CTA', version: 2, outpatientBilling: billing('p-cta', 68000) },
+            }],
+          }
+        }
+        return { items: [] }
+      },
+    })
+
+    expect(result.dropped).toHaveLength(0)
+    expect(result.valid).toHaveLength(5)
+
+    for (const sug of result.valid) {
+      expect(sug.domain).toBe('investigation')
+      if (sug.domain === 'investigation') {
+        expect(sug.actionable).toBe(true)
+        expect(sug.reviewedService?.outpatientBilling?.priceFen).toBeGreaterThan(0)
+        expect(sug.priceText).toMatch(/^¥ \d+\.\d{2}$/)
+      }
+    }
+
+    const ctni = result.valid.find(item => item.id === 'lab-ctni')
+    if (ctni?.domain === 'investigation') {
+      expect(ctni.catalogItemId).toBe('lab-svc-ctni')
+      expect(ctni.display).toBe('高敏心肌肌钙蛋白I测定')
+      expect(ctni.priceText).toBe('¥ 95.00')
+    }
+
+    const ecg = result.valid.find(item => item.id === 'exam-ecg')
+    if (ecg?.domain === 'investigation') {
+      expect(ecg.catalogItemId).toBe('examination-ecg-12-lead')
+      expect(ecg.display).toBe('12导联心电图')
+      expect(ecg.reviewedService?.version).toBe(3)
+      expect(ecg.priceText).toBe('¥ 30.00')
+    }
+  })
 })

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { z } from 'zod'
 import { confirmDoctorPreparationResponseSchema, doctorManualInvestigationDraftSchema, doctorPreparationSelectionSchema, doctorRecommendationKindSchema, type DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
+import { reviewedInvestigationServiceSchema, type ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
 import { clinicalOverrideInputSchema } from '@clinmesh/contracts/clinical-quality'
 import { diagnosisDraftEntrySchema, prescriptionDraftItemSchema } from '@clinmesh/contracts/his'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
@@ -68,6 +69,47 @@ export function useManualInvestigationDrafts(scope: string, kind: 'laboratory' |
     save: (update: (previous: ManualPreparedItem[]) => ManualPreparedItem[], legacyVersion = stored.value.legacyVersion) => stored.save(previous => ({
       rows: update(previous.rows), ...(legacyVersion === undefined ? {} : { legacyVersion }),
     })) }
+}
+
+export interface ManualExaminationDraftRow {
+  label: string
+  value: {
+    serviceId: string
+    indication: string
+    reviewedService?: ReviewedInvestigationService | undefined
+  }
+}
+
+const manualExaminationDraftSchema = z.object({
+  rows: z.array(z.object({
+    label: z.string().min(1).max(500),
+    value: z.object({
+      serviceId: z.string().min(1).max(512),
+      indication: z.string().max(500),
+      reviewedService: reviewedInvestigationServiceSchema.optional(),
+    }).strict(),
+  }).strict()).max(8),
+  legacyVersion: z.string().max(256).optional(),
+}).strict()
+
+export function useManualExaminationDrafts(scope: string) {
+  const stored = useStoredInvestigationValue(
+    `${investigationDraftPrefix}examination-manual:${scope}`,
+    manualExaminationDraftSchema,
+    { rows: [] },
+  )
+  return {
+    rows: stored.value.rows,
+    legacyVersion: stored.value.legacyVersion,
+    failed: stored.failed,
+    save: (
+      update: (previous: ManualExaminationDraftRow[]) => ManualExaminationDraftRow[],
+      legacyVersion = stored.value.legacyVersion,
+    ) => stored.save(previous => ({
+      rows: update(previous.rows),
+      ...(legacyVersion === undefined ? {} : { legacyVersion }),
+    })),
+  }
 }
 
 const examFormSchema = z.object({

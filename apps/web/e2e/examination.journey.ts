@@ -60,51 +60,32 @@ async function acknowledgeReports(page: Page, inpatient = false) {
 export async function runOutpatientExamination(page: Page, app: App, reopen?: () => Promise<void>) {
   await openWorkspaceTab(page, '检验检查')
   await page.getByRole('tab', { name: /^功能检查/ }).click()
+  const pendingExam = page.getByRole('region', { name: '待开具功能检查', exact: true })
   for (const [index, name] of names.entries()) {
-    await page.getByRole('combobox', { name: '功能检查项目', exact: true }).click()
-    await page.getByRole('option', { name, exact: true }).click()
-    await page.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
+    await pendingExam.getByRole('button', { name: '添加功能检查', exact: true }).click()
+    const composer = page.getByRole('dialog', { name: '选择功能检查', exact: true })
+    await composer.getByRole('button', { name: new RegExp(name) }).click()
+    await composer.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
+    await composer.getByRole('button', { name: '加入功能检查', exact: true }).click()
+    await composer.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(pendingExam.getByText(name, { exact: true })).toBeVisible()
+    if (index === 0) {
+      await pendingExam.getByRole('button', { name: '移除', exact: true }).click()
+      await expect(pendingExam.getByText(name, { exact: true })).toBeHidden()
+      await pendingExam.getByRole('button', { name: '添加功能检查', exact: true }).click()
+      await composer.getByRole('button', { name: new RegExp(name) }).click()
+      await composer.getByLabel('检查指征', { exact: true }).fill('合成胸部不适，评估心电与心脏结构功能。')
+      await composer.getByRole('button', { name: '加入功能检查', exact: true }).click()
+      await composer.getByRole('button', { name: '关闭', exact: true }).click()
+    }
     const saved = page.waitForResponse(
       (response) => response.request().method() === 'PUT' && response.url().endsWith('/examination-request/draft'),
     )
-    await page.getByRole('button', { name: '保存功能检查草稿', exact: true }).click()
-    expect((await saved).status()).toBe(200)
-    if (index === 0) {
-      const deletions: string[] = []
-      const record = (request: { method(): string; url(): string }) => {
-        if (request.method() === 'DELETE' && request.url().endsWith('/examination-request/draft'))
-          deletions.push(request.url())
-      }
-      page.on('request', record)
-      try {
-        await page.getByRole('button', { name: '删除草稿', exact: true }).click()
-        const review = page.getByRole('dialog', { name: '删除功能检查草稿', exact: true })
-        await expect(review).toContainText(name)
-        await expect(review).toContainText('合成胸部不适，评估心电与心脏结构功能。')
-        await review.getByRole('button', { name: '保留草稿', exact: true }).click()
-        expect(deletions).toEqual([])
-        await page.getByRole('button', { name: '删除草稿', exact: true }).click()
-        const deleted = page.waitForResponse(
-          (response) =>
-            response.request().method() === 'DELETE' && response.url().endsWith('/examination-request/draft'),
-        )
-        await review.getByRole('button', { name: '确认删除草稿', exact: true }).click()
-        expect((await deleted).status()).toBe(200)
-        expect(deletions).toHaveLength(1)
-        await expect(review).toBeHidden()
-        const savedAgain = page.waitForResponse(
-          (response) => response.request().method() === 'PUT' && response.url().endsWith('/examination-request/draft'),
-        )
-        await page.getByRole('button', { name: '保存功能检查草稿', exact: true }).click()
-        expect((await savedAgain).status()).toBe(200)
-      } finally {
-        page.off('request', record)
-      }
-    }
     const issued = page.waitForResponse((response) => response.url().endsWith('/examination-request/actions/issue'))
-    await page.getByRole('button', { name: '开立功能检查', exact: true }).click()
+    await pendingExam.getByRole('button', { name: '开具选中项目（1）', exact: true }).click()
+    expect((await saved).status()).toBe(200)
     expect((await issued).status()).toBe(200)
-    await expect(page.getByText('暂无功能检查草稿', { exact: true })).toBeVisible()
+    await expect(pendingExam.getByText('暂无可直接确认或开具的项目。', { exact: true })).toBeVisible()
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.examinationRequests?.requests).toHaveLength(2)

@@ -11,9 +11,11 @@ import {
   type DoctorCaseDetail,
   type PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
+import type { ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { deriveReferenceMedicationRoutes } from '@clinmesh/core/medication-safety'
 import { useEffect, useMemo } from 'react'
+import { reviewedInvestigationService } from '../billing-drg/index.ts'
 import {
   useClinicalSuggestionsBridgeStore,
   type CenterDiagnosisDraftEntrySummary,
@@ -26,6 +28,7 @@ import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
 import type { InvestigationCategory } from './doctor-case-support.tsx'
 import {
+  useManualExaminationDrafts,
   useManualInvestigationDrafts,
   useOrderSetExamDraft,
 } from './investigation-draft-storage.ts'
@@ -87,6 +90,9 @@ export function useClinicalSuggestionsLinkage({
   const pathologyScope = caseId !== undefined
     ? JSON.stringify([pageScope, caseId, encounterId, 'pathology'])
     : ''
+  const examinationScope = caseId !== undefined
+    ? JSON.stringify([pageScope, caseId, encounterId, 'examination'])
+    : ''
   const prescriptionScope = caseId !== undefined
     ? JSON.stringify([pageScope, caseId, encounterId, 'prescription'])
     : ''
@@ -117,6 +123,7 @@ export function useClinicalSuggestionsLinkage({
   const labDrafts = useManualInvestigationDrafts(labScope, 'laboratory')
   const imagingDrafts = useManualInvestigationDrafts(imagingScope, 'imaging')
   const pathologyDrafts = useManualInvestigationDrafts(pathologyScope, 'pathology')
+  const examinationDrafts = useManualExaminationDrafts(examinationScope)
   const examDraft = useOrderSetExamDraft(caseId ?? '', encounterId ?? '')
   const prescriptionDraft = usePrescriptionDraft(
     prescriptionScope,
@@ -162,7 +169,9 @@ export function useClinicalSuggestionsLinkage({
       pathIds.add(detail.pathologyRequests.draft.service.id)
     }
 
-    const examIds = new Set<string>()
+    const examIds = new Set<string>(
+      examinationDrafts.rows.map(row => row.value.serviceId),
+    )
     if (examDraft.value?.serviceId) {
       examIds.add(examDraft.value.serviceId)
     }
@@ -198,6 +207,7 @@ export function useClinicalSuggestionsLinkage({
     detail,
     diagnosisDraft.value.entries,
     examDraft.value,
+    examinationDrafts.rows,
     imagingDrafts.rows,
     labDrafts.rows,
     pathologyDrafts.rows,
@@ -443,16 +453,21 @@ export function useClinicalSuggestionsLinkage({
           return
         }
         if (labDrafts.rows.length >= 8) return
+        const catalogLab = catalog?.laboratory.find(item => item.id === sug.catalogItemId)
+        const resolvedReviewed: ReviewedInvestigationService | undefined =
+          sug.reviewedService?.outpatientBilling != null
+            ? sug.reviewedService
+            : (reviewedInvestigationService(catalogLab) ?? sug.reviewedService)
         const saved = labDrafts.save(prev => [
           ...prev,
           {
-            label: sug.display,
+            label: catalogLab?.nameZh ?? sug.display,
             value: {
               source: 'manual',
               kind: 'laboratory',
               catalogItemId: sug.catalogItemId,
               indicationCode: sug.indicationCode ?? 'clinical-evaluation',
-              ...(sug.reviewedService !== undefined ? { reviewedService: sug.reviewedService } : {}),
+              ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
             },
           },
         ])
@@ -520,21 +535,27 @@ export function useClinicalSuggestionsLinkage({
         }
         return
       }
-      // Functional Examination
-      const previousExamDraft = examDraft.value === null
-        ? null
-        : { serviceId: examDraft.value.serviceId, indication: examDraft.value.indication }
-      const saved = examDraft.save(() => ({
-        baseDraftVersion: detail.examinationRequests?.draftVersion ?? 0,
-        serviceId: sug.catalogItemId,
-        indication: sug.indication ?? sug.rationale ?? sug.display,
-      }))
+      // Functional Examination (multi-item persistent pending list, aligned with Lab / Imaging / Pathology!)
+      if (examinationDrafts.rows.some(row => row.value.serviceId === sug.catalogItemId)) {
+        return
+      }
+      if (examinationDrafts.rows.length >= 8) return
+      const saved = examinationDrafts.save(prev => [
+        ...prev,
+        {
+          label: sug.display,
+          value: {
+            serviceId: sug.catalogItemId,
+            indication: sug.indication ?? sug.rationale ?? sug.display,
+            ...(sug.reviewedService !== undefined ? { reviewedService: sug.reviewedService } : {}),
+          },
+        },
+      ])
       if (saved) {
         bridge.setUndoSnapshot(caseId, sug.id, {
           kind: 'investigation',
           subKind: 'examination',
           catalogItemId: sug.catalogItemId,
-          previousExamDraft,
         })
       }
       return
@@ -624,6 +645,7 @@ export function useClinicalSuggestionsLinkage({
     detail,
     diagnosisDraft,
     examDraft,
+    examinationDrafts,
     imagingDrafts,
     labDrafts,
     pathologyDrafts,
@@ -754,16 +776,10 @@ export function useClinicalSuggestionsLinkage({
           row => !(row.value.kind === 'pathology' && row.value.serviceId === sug.catalogItemId),
         ))
       } else {
-        const prevExam = snapshot?.kind === 'investigation' ? snapshot.previousExamDraft : null
-        examDraft.save(() => (
-          prevExam !== null && prevExam !== undefined
-            ? {
-                baseDraftVersion: detail.examinationRequests?.draftVersion ?? 0,
-                serviceId: prevExam.serviceId,
-                indication: prevExam.indication,
-              }
-            : null
-        ))
+        examinationDrafts.save(prev => prev.filter(row => row.value.serviceId !== sug.catalogItemId))
+        if (examDraft.value?.serviceId === sug.catalogItemId) {
+          examDraft.save(() => null)
+        }
       }
       bridge.setUndoSnapshot(caseId, sug.id, null)
       return
@@ -805,6 +821,7 @@ export function useClinicalSuggestionsLinkage({
     detail,
     diagnosisDraft,
     examDraft,
+    examinationDrafts,
     imagingDrafts,
     labDrafts,
     pathologyDrafts,

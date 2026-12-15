@@ -177,21 +177,25 @@ const catalogDiagnosisSchema = z.object({
   referenceConcept: referenceConceptSnapshotSchema.optional(),
 }).passthrough()
 
+const outpatientBillingProjectionSchema = z.object({
+  id: z.string(),
+  version: z.number().int().positive(),
+  priceFen: z.number().int().nonnegative(),
+  currency: z.literal('CNY'),
+  unit: z.string(),
+  source: z.string(),
+  effectiveOn: z.string(),
+}).passthrough()
+
 const catalogLabSchema = z.object({
   id: z.string().min(1),
+  code: z.string().optional(),
+  localCode: z.string().optional(),
   nameZh: z.string().optional(),
   nameEn: z.string().optional(),
   version: z.number().int().positive().optional(),
   allowedIndicationCodes: z.array(z.string()).optional(),
-  outpatientBilling: z.object({
-    id: z.string(),
-    version: z.number().int().positive(),
-    priceFen: z.number().int().nonnegative(),
-    currency: z.literal('CNY'),
-    unit: z.string(),
-    source: z.string(),
-    effectiveOn: z.string(),
-  }).passthrough().optional(),
+  outpatientBilling: outpatientBillingProjectionSchema.optional().catch(undefined),
 }).passthrough()
 
 const catalogOutpatientPackageProjectionSchema = z.object({
@@ -270,17 +274,100 @@ const referenceMedicationSearchProjectionSchema = z.object({
 
 const investigationServiceEntrySchema = z.object({
   id: z.string().min(1),
+  code: z.string().optional(),
   name: z.string().optional(),
   nameZh: z.string().optional(),
   version: z.number().int().positive().optional(),
+  available: z.boolean().optional(),
   allowedIndicationCodes: z.array(z.string()).optional(),
-  outpatientBilling: catalogLabSchema.shape.outpatientBilling,
+  outpatientBilling: outpatientBillingProjectionSchema.optional().catch(undefined),
 }).passthrough()
 
-const investigationServiceListSchema = z.object({
-  items: z.array(investigationServiceEntrySchema).optional(),
-  services: z.array(investigationServiceEntrySchema).optional(),
-}).passthrough()
+type InvestigationServiceEntry = z.infer<typeof investigationServiceEntrySchema>
+
+function parseInvestigationServiceList(raw: unknown): InvestigationServiceEntry[] {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return []
+  const rec = raw as Record<string, unknown>
+  const list = Array.isArray(rec.items)
+    ? rec.items
+    : Array.isArray(rec.services)
+      ? rec.services
+      : []
+  const out: InvestigationServiceEntry[] = []
+  for (const item of list) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const obj = item as Record<string, unknown>
+    // Unwrap `{ available, service: { id, name, version, outpatientBilling, ... } }` returned by HIS service list endpoints!
+    const nested = obj.service !== null && typeof obj.service === 'object' && !Array.isArray(obj.service)
+      ? obj.service as Record<string, unknown>
+      : undefined
+    const candidate = nested !== undefined
+      ? {
+          ...nested,
+          ...(typeof obj.available === 'boolean' ? { available: obj.available } : {}),
+        }
+      : obj
+    const parsed = investigationServiceEntrySchema.safeParse(candidate)
+    if (parsed.success) out.push(parsed.data)
+  }
+  return out
+}
+
+function normalizeInvestigationName(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const { stripped } = extractParentheticalNotes(raw)
+  const clean = stripped
+    .replace(/^(?:立即|急查|急诊|床旁|复查|动态|行|查|完善)+/g, '')
+    .replace(/(?:测定|检测|检查|试验|项目|分析)$/g, '')
+    .replace(/[\s\-_·・、，,]+/g, '')
+    .toLowerCase()
+    .trim()
+  return clean.length >= 2 ? clean : undefined
+}
+
+function matchInvestigationEntry<T extends {
+  id: string
+  code?: string | undefined
+  localCode?: string | undefined
+  name?: string | undefined
+  nameZh?: string | undefined
+  nameEn?: string | undefined
+}>(
+  entries: readonly T[],
+  rawCatalogId: string | undefined,
+  rawDisplay: string | undefined,
+): T | undefined {
+  if (entries.length === 0) return undefined
+  if (rawCatalogId !== undefined) {
+    const byId = entries.find(e => e.id === rawCatalogId)
+    if (byId !== undefined) return byId
+    const byCode = entries.find(e =>
+      (e.code !== undefined && e.code.toLowerCase() === rawCatalogId.toLowerCase())
+      || (e.localCode !== undefined && e.localCode.toLowerCase() === rawCatalogId.toLowerCase()),
+    )
+    if (byCode !== undefined) return byCode
+  }
+  if (rawDisplay !== undefined) {
+    const exact = entries.find(e =>
+      e.nameZh === rawDisplay || e.name === rawDisplay || e.nameEn === rawDisplay,
+    )
+    if (exact !== undefined) return exact
+    const core = normalizeInvestigationName(rawDisplay)
+    if (core !== undefined) {
+      const exactNorm = entries.find((e) => {
+        const n = normalizeInvestigationName(e.nameZh ?? e.name)
+        return n !== undefined && n === core
+      })
+      if (exactNorm !== undefined) return exactNorm
+      const includesMatches = entries.filter((e) => {
+        const n = normalizeInvestigationName(e.nameZh ?? e.name)
+        return n !== undefined && (n.includes(core) || core.includes(n))
+      })
+      if (includesMatches.length === 1) return includesMatches[0]
+    }
+  }
+  return undefined
+}
 
 const caseSafetyProjectionSchema = z.object({
   allergies: z.array(z.object({
@@ -614,12 +701,11 @@ export async function normalizeAndEnrichClinicalSuggestions(
           exec(convId, 'doctor.case.laboratory-catalog.search', {
             caseId: targetCaseId,
             page: 1,
-            pageSize: 30,
+            pageSize: 50,
           }, { internalSubCall: true })
             .then((res) => {
-              const parsed = z.object({ items: z.array(catalogLabSchema).optional() }).passthrough().safeParse(res)
-              if (parsed.success && parsed.data.items !== undefined) {
-                caseLabCatalog = parsed.data.items
+              if (res !== null && typeof res === 'object' && !Array.isArray(res)) {
+                caseLabCatalog = parseCatalogItems((res as Record<string, unknown>).items, catalogLabSchema)
               }
             })
             .catch(() => undefined),
@@ -635,9 +721,9 @@ export async function normalizeAndEnrichClinicalSuggestions(
         tasks.push(
           exec(convId, opId, { caseId: targetCaseId }, { internalSubCall: true })
             .then((res) => {
-              const parsed = investigationServiceListSchema.safeParse(res)
-              if (parsed.success) {
-                serviceMapBySubKind.set(subKind, parsed.data.items ?? parsed.data.services ?? [])
+              const items = parseInvestigationServiceList(res)
+              if (items.length > 0) {
+                serviceMapBySubKind.set(subKind, items)
               }
             })
             .catch(() => undefined),
@@ -924,13 +1010,35 @@ export async function normalizeAndEnrichClinicalSuggestions(
 
       if (subKind === 'laboratory') {
         const labList = [
-          ...(catalogData?.laboratory ?? []),
-          ...caseLabCatalog.filter(extra => !(catalogData?.laboratory ?? []).some(base => base.id === extra.id)),
+          ...caseLabCatalog,
+          ...(catalogData?.laboratory ?? []).filter(base => !caseLabCatalog.some(extra => extra.id === base.id)),
         ]
-        const matched = labList.find(entry =>
-          (rawCatalogId !== undefined && entry.id === rawCatalogId)
-          || (rawDisplay !== undefined && (entry.nameZh === rawDisplay || entry.nameEn === rawDisplay)),
-        )
+        let matched = matchInvestigationEntry(labList, rawCatalogId, rawDisplay)
+        if (
+          matched === undefined
+          && input.executeHisOperation !== undefined
+          && input.conversationId !== undefined
+          && input.caseId !== undefined
+          && input.caseId.length > 0
+        ) {
+          const searchTerm = normalizeInvestigationName(rawDisplay) ?? rawDisplay ?? rawCatalogId
+          if (searchTerm !== undefined && searchTerm.length >= 2) {
+            try {
+              const res = await input.executeHisOperation(
+                input.conversationId,
+                'doctor.case.laboratory-catalog.search',
+                { caseId: input.caseId, query: searchTerm, page: 1, pageSize: 10 },
+                { internalSubCall: true },
+              )
+              if (res !== null && typeof res === 'object' && !Array.isArray(res)) {
+                const fetched = parseCatalogItems((res as Record<string, unknown>).items, catalogLabSchema)
+                matched = matchInvestigationEntry(fetched, rawCatalogId, rawDisplay) ?? (fetched.length === 1 ? fetched[0] : undefined)
+              }
+            } catch {
+              // Ignore targeted fallback failure
+            }
+          }
+        }
         if (matched !== undefined) {
           catalogItemId = matched.id
           display = matched.nameZh ?? matched.nameEn ?? display ?? matched.id
@@ -941,6 +1049,10 @@ export async function normalizeAndEnrichClinicalSuggestions(
             indicationCode = allowed.includes('clinical-evaluation')
               ? 'clinical-evaluation'
               : (allowed[0] ?? 'clinical-evaluation')
+          }
+          if (matched.outpatientBilling === undefined) {
+            actionable = false
+            unavailableReason = '未配置本院门诊价格，暂不能正式开立。'
           }
         } else if (labList.length > 0) {
           actionable = false
@@ -954,15 +1066,19 @@ export async function normalizeAndEnrichClinicalSuggestions(
         }
       } else {
         const services = serviceMapBySubKind.get(subKind) ?? []
-        const matched = services.find(entry =>
-          (rawCatalogId !== undefined && entry.id === rawCatalogId)
-          || (rawDisplay !== undefined && (entry.name === rawDisplay || entry.nameZh === rawDisplay)),
-        )
+        const matched = matchInvestigationEntry(services, rawCatalogId, rawDisplay)
         if (matched !== undefined) {
           catalogItemId = matched.id
           display = matched.name ?? matched.nameZh ?? display ?? matched.id
           reviewedService = buildReviewedService(matched)
           priceText = priceText ?? formatFenYuan(matched.outpatientBilling?.priceFen)
+          if (matched.available === false) {
+            actionable = false
+            unavailableReason = '本院当前暂未开展该项目，暂不能开立。'
+          } else if (matched.outpatientBilling === undefined) {
+            actionable = false
+            unavailableReason = '未配置本院门诊价格，暂不能正式开立。'
+          }
         } else if (services.length > 0) {
           actionable = false
           unavailableReason = '当前医院可开立服务目录未匹配到该项目，请核对后手动选择。'

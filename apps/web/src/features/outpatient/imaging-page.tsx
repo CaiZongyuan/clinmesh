@@ -456,6 +456,24 @@ export function ImagingPage({
       { label: draft.service.name, value: { source: 'manual', kind: 'imaging', serviceId: draft.service.id,
         indication: draft.indication, reviewedService: reviewedInvestigationService(draft.service)! } }], legacyVersion)
   })
+  useEffect(() => {
+    if (readOnly || manualDrafts.failed || services.data === undefined) return
+    const items = services.data.items
+    const needsHydration = manualDrafts.rows.some((row) => {
+      const value = row.value
+      if (value.kind !== 'imaging' || value.reviewedService?.outpatientBilling != null) return false
+      return items.some(item => item.service.id === value.serviceId && item.service.outpatientBilling !== undefined)
+    })
+    if (!needsHydration) return
+    manualDrafts.save(previous => previous.map((row) => {
+      const value = row.value
+      if (value.kind !== 'imaging' || value.reviewedService?.outpatientBilling != null) return row
+      const matched = items.find(item => item.service.id === value.serviceId)?.service
+      const reviewed = reviewedInvestigationService(matched)
+      return reviewed === undefined ? row : { ...row, value: { ...value, reviewedService: reviewed } }
+    }))
+  }, [manualDrafts.failed, manualDrafts.rows, readOnly, services.data])
+
   const removeLocal = (target: string) => manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'imaging' || row.value.serviceId !== target))
   const draftAction = useMutation({
     mutationFn: async (target: string): Promise<void> => {
@@ -554,7 +572,7 @@ export function ImagingPage({
       unavailableReason={recommendationUnavailableReason}
       manualUnavailableReason={recommendationUnavailableReason}
       investigationServiceFor={value => value.kind === 'imaging' ? reviewedInvestigationService(services.data?.items.find(item => item.service.id === value.serviceId)?.service) : undefined}
-      itemDetails={value => value.kind === 'imaging' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.serviceId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
+      itemDetails={value => value.kind === 'imaging' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? services.data?.items.find(item => item.service.id === value.serviceId)?.service.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.serviceId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
     />
   )
   return (

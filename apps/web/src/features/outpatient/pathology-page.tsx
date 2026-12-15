@@ -492,6 +492,24 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       { label: draft.service.name, value: { source: 'manual', kind: 'pathology', serviceId: draft.service.id,
         sourceProcedureReference: draft.sourceProcedure.sourceReference, purpose: draft.purpose, reviewedService: reviewedInvestigationService(draft.service)! } }], legacyVersion)
   })
+  useEffect(() => {
+    if (readOnly || manualDrafts.failed || services.data === undefined) return
+    const items = services.data.items
+    const needsHydration = manualDrafts.rows.some((row) => {
+      const value = row.value
+      if (value.kind !== 'pathology' || value.reviewedService?.outpatientBilling != null) return false
+      return items.some(item => item.service.id === value.serviceId && item.service.outpatientBilling !== undefined)
+    })
+    if (!needsHydration) return
+    manualDrafts.save(previous => previous.map((row) => {
+      const value = row.value
+      if (value.kind !== 'pathology' || value.reviewedService?.outpatientBilling != null) return row
+      const matched = items.find(item => item.service.id === value.serviceId)?.service
+      const reviewed = reviewedInvestigationService(matched)
+      return reviewed === undefined ? row : { ...row, value: { ...value, reviewedService: reviewed } }
+    }))
+  }, [manualDrafts.failed, manualDrafts.rows, readOnly, services.data])
+
   const removeLocal = (target: string) => manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'pathology' || row.value.serviceId !== target))
   const draftAction = useMutation({
     mutationFn: async (target: string): Promise<void> => {
@@ -598,8 +616,9 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       pathologySourcesFor={value => value.kind === 'pathology' ? services.data?.items.find(item => item.service.id === value.serviceId)?.sourceProcedures ?? [] : []}
       itemDetails={value => {
         if (value.kind !== 'pathology') return null
-        const procedure = services.data?.items.find(item => item.service.id === value.serviceId)?.sourceProcedures.find(procedure => procedure.sourceReference === value.sourceProcedureReference)
-        return <><p className="text-xs text-muted-foreground">{zh ? '送检手术：' : 'Source procedure: '}{procedure === undefined ? value.sourceProcedureReference : procedureLabel(procedure)}</p><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /></>
+        const matched = services.data?.items.find(item => item.service.id === value.serviceId)
+        const procedure = matched?.sourceProcedures.find(procedure => procedure.sourceReference === value.sourceProcedureReference)
+        return <><p className="text-xs text-muted-foreground">{zh ? '送检手术：' : 'Source procedure: '}{procedure === undefined ? value.sourceProcedureReference : procedureLabel(procedure)}</p><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? matched?.service.outpatientBilling ?? undefined} /></>
       }}
     />
   )

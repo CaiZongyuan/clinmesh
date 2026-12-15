@@ -231,8 +231,8 @@ describe('outpatient order prerequisite gate (#515)', () => {
       />,
     )
 
-    expect((screen.getByRole('button', { name: '开立功能检查' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: '删除草稿' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((await screen.findByRole('button', { name: /开具选中项目/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '移除' }) as HTMLButtonElement).disabled).toBe(false)
     expect(screen.getByText('开单前须先签署首版病历并正式记录未排除的主诊断')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '去签署首版病历' }))

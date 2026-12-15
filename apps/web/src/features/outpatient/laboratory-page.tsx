@@ -39,6 +39,7 @@ import { indicationLabel, laboratoryGenerationErrorMessage } from '../diagnostic
 
 export { indicationLabel }
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
+import { searchReferenceLaboratory } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatLaboratoryPrice } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -510,6 +511,82 @@ function LaboratoryRequestEditor({
     if (!target.allowedIndicationCodes.includes(value.indicationCode)) return messages.recommendationRequestTargetUnavailable
     return target.outpatientBilling === undefined ? missingInvestigationPrice(locale) : undefined
   }
+  const attemptedLabHydrationRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (readOnly || manualDrafts.failed) return
+    const unhydrated = manualDrafts.rows.filter(
+      row => row.value.kind === 'laboratory' && row.value.reviewedService?.outpatientBilling == null,
+    )
+    if (unhydrated.length === 0) return
+
+    // 1. Synchronous hydration from already-loaded catalogs
+    const syncMatches = new Map<string, ReturnType<typeof reviewedInvestigationService>>()
+    for (const row of unhydrated) {
+      if (row.value.kind !== 'laboratory') continue
+      const found = serviceFor(row.value.catalogItemId)
+      const reviewed = reviewedInvestigationService(found)
+      if (reviewed?.outpatientBilling != null) {
+        syncMatches.set(row.value.catalogItemId, reviewed)
+      }
+    }
+    if (syncMatches.size > 0) {
+      manualDrafts.save(previous => previous.map((row) => {
+        if (row.value.kind !== 'laboratory') return row
+        const reviewed = syncMatches.get(row.value.catalogItemId)
+        return reviewed === undefined ? row : { ...row, value: { ...row.value, reviewedService: reviewed } }
+      }))
+      return
+    }
+
+    // 2. One-shot async lookup against case laboratory catalog for rows added without reviewedService
+    const pendingRows = unhydrated.filter(
+      row => row.value.kind === 'laboratory' && !attemptedLabHydrationRef.current.has(`${caseId}:${row.value.catalogItemId}`),
+    )
+    if (pendingRows.length === 0) return
+    for (const row of pendingRows) {
+      if (row.value.kind === 'laboratory') {
+        attemptedLabHydrationRef.current.add(`${caseId}:${row.value.catalogItemId}`)
+      }
+    }
+    const controller = new AbortController()
+    void Promise.all(pendingRows.map(async (row) => {
+      const value = row.value
+      if (value.kind !== 'laboratory') return undefined
+      try {
+        const res = await searchReferenceLaboratory(caseId, row.label.replace(/[（(][^）)]*[）)]/g, '').trim(), 1, controller.signal)
+        const match = res.items.find(item => item.id === value.catalogItemId)
+          ?? res.items.find(item => item.nameZh === row.label)
+          ?? (res.items.length === 1 ? res.items[0] : undefined)
+        const reviewed = reviewedInvestigationService(match)
+        return reviewed !== undefined && match !== undefined
+          ? { oldId: value.catalogItemId, id: match.id, nameZh: match.nameZh, reviewed }
+          : undefined
+      } catch {
+        return undefined
+      }
+    })).then((resolved) => {
+      if (controller.signal.aborted) return
+      const valid = resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+      if (valid.length === 0) return
+      const byOldId = new Map(valid.map(entry => [entry.oldId, entry]))
+      manualDrafts.save(previous => previous.map((row) => {
+        if (row.value.kind !== 'laboratory') return row
+        const hit = byOldId.get(row.value.catalogItemId)
+        if (hit === undefined) return row
+        return {
+          ...row,
+          label: hit.nameZh,
+          value: {
+            ...row.value,
+            catalogItemId: hit.id,
+            reviewedService: hit.reviewed,
+          },
+        }
+      }))
+    })
+    return () => controller.abort()
+  }, [caseId, manualDrafts.failed, manualDrafts.rows, readOnly, referenceSearch.data])
+
   const [localRequestId, setLocalRequestId] = useState<string>()
   const handledIssueId = useRef<string | undefined>(actions.issue.successRequestId)
   const requests = state?.requests ?? []
@@ -685,7 +762,7 @@ function LaboratoryRequestEditor({
       investigationServiceFor={(value, recommendations) => value.kind === 'laboratory' ? reviewedInvestigationService(
         serviceFor(value.catalogItemId, recommendations),
       ) ?? value.reviewedService : undefined}
-      itemDetails={value => value.kind === 'laboratory' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.catalogItemId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
+      itemDetails={value => value.kind === 'laboratory' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? serviceFor(value.catalogItemId)?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.catalogItemId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
     />
   )
   return (
