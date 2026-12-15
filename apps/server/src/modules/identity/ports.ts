@@ -145,6 +145,7 @@ export function createPatientChannelAuditActor(scope: {
 
 export interface PatientChannelPort {
   registerResolver(kind: PatientChannelScopeKind, resolve: PatientChannelResolver): void
+  unregisterResolver(kind: PatientChannelScopeKind): void
   issue(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string): IssueEntryResponse
   exchange(entryToken: string, source: string): PatientChannelExchangeResult
   authenticate(cookie: string, pageId: string, usage?: 'write'): PatientChannelSession

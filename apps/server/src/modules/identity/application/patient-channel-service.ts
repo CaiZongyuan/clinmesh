@@ -85,6 +85,10 @@ export class PatientChannelService implements PatientChannelPort {
     this.#resolvers.set(kind, resolve)
   }
 
+  unregisterResolver(kind: PatientChannelScopeKind): void {
+    this.#resolvers.delete(kind)
+  }
+
   #subject(target: PatientChannelTarget, issuer?: ActorContext) {
     const { workspaceId, epoch, scopeKind } = target
     const ws = this.#unit.workspaces.getWorkspaceState(workspaceId)

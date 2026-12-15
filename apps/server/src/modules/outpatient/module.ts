@@ -88,6 +88,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
       registerOutpatientDomainEvents(context, options.outpatient)
 
       const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      let registeredPrevisitResolver = false
       if (channel !== undefined && options.outpatient.previsit !== undefined && options.outpatient.findPrevisitRegistration !== undefined) {
         const findPrevisitRegistration = options.outpatient.findPrevisitRegistration.bind(options.outpatient)
         channel.registerResolver('previsit', (target, issuer) => {
@@ -99,6 +100,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
               && (departmentScope === undefined || departmentScope === visit.departmentId))
           return { ...visit, canIssue }
         })
+        registeredPrevisitResolver = true
         context.mountRoutes('/', createPrevisitRouter({
           identity,
           channel,
@@ -121,6 +123,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
           },
         }),
         shutdown: () => {
+          if (registeredPrevisitResolver) {
+            channel?.unregisterResolver('previsit')
+            registeredPrevisitResolver = false
+          }
           options.outpatient.detachEventBus()
         },
       }

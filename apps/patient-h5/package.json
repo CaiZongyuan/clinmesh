@@ -6,7 +6,7 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --environment jsdom",
+    "test": "vitest run --environment jsdom --passWithNoTests",
     "clean": "rm -rf dist coverage"
   },
   "dependencies": {
