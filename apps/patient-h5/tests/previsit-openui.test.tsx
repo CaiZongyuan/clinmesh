@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
+import { createPrevisitController } from '../src/previsit-app.tsx'
 import { Previsit } from '../src/previsit.tsx'
 import type { ReplyDraft } from '../src/conversation.tsx'
 
@@ -182,5 +183,144 @@ describe('patient-h5 previsit (#1011)', () => {
     expect(alert.textContent).toContain('立即联系现场医护人员')
     expect(alert.textContent).toContain('120')
     expect(container.querySelector('form')).toBeNull()
+  })
+
+  it('shows optimistic user bubble and AI thinking indicator immediately on send, transitions cleanly on success, and rolls back draft on network failure', async () => {
+    const pageId = crypto.randomUUID()
+    const baseView: Extract<IntakeView, { status: 'active' }> = {
+      status: 'active',
+      revision: 1,
+      rounds: 1,
+      department: '心血管内科',
+      respondent: 'self',
+      guidance: 'model',
+      voiceAllowed: true,
+      registration: CARDIOLOGY_REGISTRATION,
+      queue: { aheadCount: 1, statusLabel: '候诊中' },
+      card: {
+        id: 'severity',
+        item: 'severity',
+        version: 1,
+        kind: 'number',
+        unit: '分',
+        allowText: true,
+        question: '发作时最难受大概有几分？',
+        control: { kind: 'scale', item: 'severity', version: 1, min: 0, max: 10, unit: '分' },
+        options: [{ id: 'unsure', label: '记不清' }, { id: 'unchecked', label: '没查过' }],
+        groups: [],
+        modelSelected: true,
+      },
+      history: [{ item: 'complaint', question: '您这次主要哪里不舒服？', answer: '快走时胸口发紧' }],
+      digest: '快走时胸口发紧',
+      phrases: [{ item: 'complaint', quote: '胸口发紧' }],
+    }
+    const nextView: Extract<IntakeView, { status: 'active' }> = {
+      ...baseView,
+      revision: 2,
+      rounds: 2,
+      card: {
+        id: 'medication',
+        item: 'medication',
+        version: 1,
+        kind: 'text',
+        allowText: true,
+        question: '您平时有规律服药吗？',
+        options: [{ id: 'unsure', label: '记不清' }, { id: 'unchecked', label: '没查过' }],
+        groups: [],
+        modelSelected: true,
+      },
+      history: [
+        { item: 'complaint', question: '您这次主要哪里不舒服？', answer: '快走时胸口发紧' },
+        { item: 'severity', question: '发作时最难受大概有几分？', answer: '6分' },
+      ],
+    }
+
+    let resolvePost!: (response: Response) => void
+    let rejectPost!: (error: unknown) => void
+    let postAttempt = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/patient-channel/exchange') {
+        return new Response(JSON.stringify({
+          scopeKind: 'previsit',
+          scopeId: 'reg-1',
+          verified: false,
+          expiresAt: '2026-12-31T00:00:00.000Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json', 'x-patient-page': pageId } })
+      }
+      if (url === '/api/patient-channel/previsit' && !init?.method) {
+        return Response.json(baseView)
+      }
+      postAttempt += 1
+      return await new Promise<Response>((resolve, reject) => {
+        resolvePost = resolve
+        rejectPost = reject
+      })
+    }))
+
+    const host = document.createElement('main')
+    document.body.appendChild(host)
+    window.location.hash = '#entry-token-optimistic'
+    const controller = createPrevisitController(host)
+    try {
+      act(() => {
+        controller.mount(() => {})
+      })
+
+      await waitFor(() => {
+        expect(host.querySelector('input[type="range"]')).not.toBeNull()
+      })
+
+      // 1) Drag slider to 6 and click Send -> optimistic bubble + thinking indicator appear immediately BEFORE POST resolves
+      const slider = host.querySelector<HTMLInputElement>('input[type="range"]')!
+      fireEvent.change(slider, { target: { value: '6' } })
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="回复"]')!
+      expect(textarea.value).toBe('6分')
+
+      const sendBtn = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent === '发送')!
+      fireEvent.click(sendBtn)
+
+      await waitFor(() => {
+        const optimistic = host.querySelector('[data-slot="optimistic-turn"]')
+        expect(optimistic).not.toBeNull()
+        expect(optimistic?.textContent).toContain('6分')
+        expect(optimistic?.textContent).toContain('正在理解并整理回复')
+      })
+      // Composer clears and slider hides immediately while awaiting server response
+      expect(textarea.value).toBe('')
+      expect(host.querySelector('input[type="range"]')).toBeNull()
+      expect(postAttempt).toBe(1)
+
+      // 2) Simulate network error -> conversation stays intact, optimistic clears, draft text restored with inline alert
+      await act(async () => {
+        rejectPost(new Error('network error'))
+      })
+      await waitFor(() => {
+        expect(host.querySelector('[data-slot="optimistic-turn"]')).toBeNull()
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('您的输入已保留')
+      })
+      expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="回复"]')?.value).toBe('6分')
+      expect(host.textContent).toContain('快走时胸口发紧')
+
+      // 3) Retry Send -> optimistic bubble appears again and transitions cleanly to authoritative server response
+      const retrySendBtn = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent === '发送')!
+      fireEvent.click(retrySendBtn)
+      await waitFor(() => {
+        expect(host.querySelector('[data-slot="optimistic-turn"]')?.textContent).toContain('6分')
+      })
+      await act(async () => {
+        resolvePost(Response.json(nextView))
+      })
+      await waitFor(() => {
+        expect(host.querySelector('[data-slot="optimistic-turn"]')).toBeNull()
+        expect(host.textContent).toContain('您平时有规律服药吗？')
+      })
+      expect(host.querySelectorAll('.bubble.mine')).toHaveLength(2)
+    } finally {
+      act(() => {
+        controller.unmount()
+      })
+      host.remove()
+      window.location.hash = ''
+    }
   })
 })

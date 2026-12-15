@@ -69,6 +69,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
   const [busy, setBusy] = useState(false)
   const [target, setTarget] = useState(draft.target)
   const [photo, setPhoto] = useState<File>()
+  const [pickedName, setPickedName] = useState('')
   const request = useRef<AbortController | undefined>(undefined)
   const picker = useRef<HTMLInputElement>(null)
   const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && item.status === 'pending')
@@ -76,6 +77,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
     if (next && next.documentId === target?.documentId && next.version === target.version) return
     if (picker.current) picker.current.value = ''
     setPhoto(undefined)
+    setPickedName('')
     setInstitution('')
     setDate('')
     draft.target = next
@@ -169,61 +171,103 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
     finally { setBusy(false) }
   }
 
-  return <>
-    {data.materialTitle && !target && <section className="banner" aria-label="角色卡随身外院报告">
+  const activeFileLabel = photo ? `已拍摄 · ${photo.name}` : pickedName ? `已选择 · ${pickedName}` : ''
+  const maxSizeLabel = data.fileBytes >= 1024 * 1024
+    ? `${(data.fileBytes / (1024 * 1024)).toFixed(0)} MB`
+    : `${Math.round(data.fileBytes / 1024)} KB`
+
+  return <div className="upload-shell">
+    {data.materialTitle && !target && <section className="banner upload-quick-card" aria-label="角色卡随身外院报告">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2"><FileText className="size-5 shrink-0" aria-hidden="true" /><span>角色卡随身外院报告</span></h2>
+        <h2 className="flex items-center gap-2 text-base"><FileText className="size-4 shrink-0 text-primary" aria-hidden="true" /><span>角色卡随身外院报告</span></h2>
         <Badge variant="secondary">快捷交付</Badge>
       </div>
-      <small>随身携带的外院检查报告可直接提交给接诊医生；报告不会自动写入病历，须医生核验原件后采信。</small>
+      <small className="upload-hint">一键交给接诊医生核验原件，不会自动写入病历。</small>
       <button disabled={busy} type="button" onClick={() => void submitMaterial()}>
         提交随身报告 · {data.materialTitle}
       </button>
     </section>}
-    <form onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
+    <form className="upload-form" onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2">
-          {target ? <RefreshCw className="size-5 shrink-0" aria-hidden="true" /> : <UploadCloud className="size-5 shrink-0" aria-hidden="true" />}
-          <span>{target ? '补交完整报告' : camera ? '拍照上传外院资料' : '上传外院资料'}</span>
+        <h2 className="flex items-center gap-2 text-base">
+          {target ? <RefreshCw className="size-4 shrink-0 text-primary" aria-hidden="true" /> : <UploadCloud className="size-4 shrink-0 text-primary" aria-hidden="true" />}
+          <span>{target ? '补交完整报告' : camera ? '拍照或选择报告' : '上传检查报告或照片'}</span>
         </h2>
         <Badge variant="outline">{target ? '原件替换' : '图片 / PDF'}</Badge>
       </div>
-      {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
-      <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
-      <label>报告机构（选填）<input disabled={busy} value={institution} maxLength={120} autoComplete="off"
-        onChange={event => setInstitution(event.currentTarget.value)} /></label>
-      <label>报告日期（选填）<input disabled={busy} type="date" value={date}
-        onChange={event => setDate(event.currentTarget.value)} /></label>
-      <label>选择图片或 PDF<input ref={picker} required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
-        onChange={() => { setPhoto(undefined); setNotice('') }} /></label>
-      <label className="take-photo flex items-center gap-1.5"><Camera className="size-4 shrink-0" aria-hidden="true" /><span>拍照</span><input type="file" disabled={busy} accept="image/*" capture="environment"
-        onChange={event => {
-          const captured = event.currentTarget.files?.[0]
-          if (!captured) return
-          event.currentTarget.value = ''
-          if (picker.current) picker.current.value = ''
-          setPhoto(captured)
-          setNotice('')
-        }} /></label>
-      {photo && <small>已拍摄 · {photo.name}</small>}
-      <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
-      {target && <button type="button" className="secondary" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
-      <p role="status">{notice}</p>
+      {target && <p className="upload-target">{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
+      <div className="upload-picker-grid">
+        <label className={`upload-tile${pickedName ? ' selected' : ''}`}>
+          <input
+            ref={picker}
+            className="sr-only"
+            required={!photo}
+            disabled={busy}
+            type="file"
+            accept="image/*,application/pdf,.pdf"
+            onChange={event => {
+              setPhoto(undefined)
+              setPickedName(event.currentTarget.files?.[0]?.name ?? '')
+              setNotice('')
+            }}
+          />
+          <UploadCloud className="size-5 shrink-0" aria-hidden="true" />
+          <span className="upload-tile-title">选择图片或 PDF</span>
+          <span className="upload-tile-sub">相册 / 文件（上限 {maxSizeLabel}）</span>
+        </label>
+        <label className={`upload-tile take-photo${photo ? ' selected' : ''}`}>
+          <input
+            className="sr-only"
+            type="file"
+            disabled={busy}
+            accept="image/*"
+            capture="environment"
+            onChange={event => {
+              const captured = event.currentTarget.files?.[0]
+              if (!captured) return
+              event.currentTarget.value = ''
+              if (picker.current) picker.current.value = ''
+              setPickedName('')
+              setPhoto(captured)
+              setNotice('')
+            }}
+          />
+          <Camera className="size-5 shrink-0" aria-hidden="true" />
+          <span className="upload-tile-title">拍照</span>
+          <span className="upload-tile-sub">直接拍摄纸质报告</span>
+        </label>
+      </div>
+      {activeFileLabel && <div className="upload-selected-file">{activeFileLabel}</div>}
+      <details className="upload-optional">
+        <summary>补充报告机构与日期（选填）</summary>
+        <div className="upload-optional-fields">
+          <label>报告机构（选填）<input disabled={busy} placeholder="如：市第一人民医院" value={institution} maxLength={120} autoComplete="off"
+            onChange={event => setInstitution(event.currentTarget.value)} /></label>
+          <label>报告日期（选填）<input disabled={busy} type="date" value={date}
+            onChange={event => setDate(event.currentTarget.value)} /></label>
+          <small className="upload-hint">图片将在本机压缩并自动移除拍摄位置信息。</small>
+        </div>
+      </details>
+      <div className="upload-actions">
+        <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
+        {target && <button type="button" className="secondary" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
+      </div>
+      <p className="upload-status" role="status">{notice}</p>
     </form>
-    {!data.verified ? <details><summary className="flex items-center gap-1.5"><ShieldCheck className="size-4 shrink-0" aria-hidden="true" /><span>复诊核对与补件（可选）</span></summary>
-      <small>核对本人出生日期后，可查看已提交资料状态并按原权限补传替换原件（原件替换后旧采信依据立即失效）。</small>
+    {!data.verified ? <details className="upload-verify"><summary className="flex items-center gap-1.5"><ShieldCheck className="size-4 shrink-0" aria-hidden="true" /><span>复诊核对与补件（可选）</span></summary>
+      <small className="upload-hint">核对出生日期后可查看已提交资料并补传替换原件（替换后旧采信依据立即失效）。</small>
       <form autoComplete="off" onSubmit={event => {
         event.preventDefault()
         const input = event.currentTarget.querySelector('input')!
         void submit(undefined, input.value)
         input.value = ''
       }}><label>出生日期<input type="date" required /></label><button disabled={busy}>核对本人信息</button></form>
-    </details> : <section>
+    </details> : <section className="upload-list">
       <div className="flex items-center justify-between gap-2">
-        <h2>资料核对状态</h2>
+        <h2 className="text-base">资料核对状态</h2>
         <Badge variant="secondary">已核对本人</Badge>
       </div>
-      <small>可在有效诊前会话内补传替换原件；原件替换后旧采信依据立即失效，历史版本保留供医生对照。</small>
+      <small className="upload-hint">可在有效诊前会话内补传替换原件；原件替换后旧采信依据立即失效，历史版本保留供医生对照。</small>
       {data.documents.map((item, index) => <article key={item.documentId}>
         <div className="row items-center">
           <strong>{targetLabel(item, index)}</strong>
@@ -236,5 +280,5 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
         }}>补交完整报告</button>}
       </article>)}
     </section>}
-  </>
+  </div>
 }

@@ -2,11 +2,11 @@ import { AlertTriangleIcon, ArrowLeftIcon } from 'lucide-react'
 import { useState } from 'react'
 import { intakeInputSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
 import { Badge } from '@clinmesh/ui/components/badge'
-import { Conversation, type ReplyDraft } from './conversation.tsx'
+import { Conversation, type PendingTurn, type ReplyDraft } from './conversation.tsx'
 import { RegistrationCard } from './registration-header.tsx'
 import { RoleCard } from './role-card.tsx'
 
-export type { ReplyDraft }
+export type { PendingTurn, ReplyDraft }
 
 export async function previsitRequest(page: string, signal: AbortSignal, input?: IntakeInput) {
   const response = await fetch('/api/patient-channel/previsit', {
@@ -55,8 +55,17 @@ function Question({ card, revision, send, busy }: { card: Card; revision: number
   </form>
 }
 
-export function Previsit({ view, send, busy, reply, upload, isSandbox = false }: {
-  view: IntakeView; send: Send; busy: boolean; reply: ReplyDraft; upload: (camera: boolean) => void; isSandbox?: boolean
+export function Previsit({ view, send, busy, reply, upload, isSandbox = false, pendingTurn, sendError, restoreGeneration, onClearSendError }: {
+  view: IntakeView
+  send: Send
+  busy: boolean
+  reply: ReplyDraft
+  upload: (camera: boolean) => void
+  isSandbox?: boolean
+  pendingTurn?: PendingTurn | undefined
+  sendError?: string | undefined
+  restoreGeneration?: number | undefined
+  onClearSendError?: (() => void) | undefined
 }) {
   const showSandboxReturn = isSandbox || view.sandbox === true
   if (view.status === 'submitted') {
@@ -98,6 +107,21 @@ export function Previsit({ view, send, busy, reply, upload, isSandbox = false }:
       <button className="secondary" disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family', conversation: true })}>家属代填</button>
     </div>
   </div>
-  if (view.history) return <Conversation key={view.revision} {...{ view, reply, send, busy, upload }} />
+  if (view.history) {
+    return (
+      <Conversation
+        busy={busy}
+        key={view.revision}
+        onClearSendError={onClearSendError}
+        pendingTurn={pendingTurn}
+        reply={reply}
+        restoreGeneration={restoreGeneration}
+        send={send}
+        sendError={sendError}
+        upload={upload}
+        view={view}
+      />
+    )
+  }
   return <Question key={view.revision} card={view.card} revision={view.revision} busy={busy} send={send} />
 }

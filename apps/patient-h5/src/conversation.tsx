@@ -13,6 +13,11 @@ export interface ReplyDraft {
   review?: boolean
   attachments?: number
 }
+
+export interface PendingTurn {
+  action: IntakeInput['action']
+  text?: string
+}
 type Active = Extract<IntakeView, { status: 'active' }>
 type Speech = {
   lang: string
@@ -26,8 +31,16 @@ type SpeechConstructor = new () => Speech
 
 const MAX_CLIENT_CONVERSATION_TURNS = 60
 
-export function Conversation({ view, busy, reply, send, upload }: {
-  view: Active; busy: boolean; reply: ReplyDraft; send: (input: IntakeInput) => void; upload: (camera: boolean) => void
+export function Conversation({ view, busy, reply, send, upload, pendingTurn, sendError, restoreGeneration = 0, onClearSendError }: {
+  view: Active
+  busy: boolean
+  reply: ReplyDraft
+  send: (input: IntakeInput) => void
+  upload: (camera: boolean) => void
+  pendingTurn?: PendingTurn | undefined
+  sendError?: string | undefined
+  restoreGeneration?: number | undefined
+  onClearSendError?: (() => void) | undefined
 }) {
   const { revision, history = [], card } = view
   const [text, setText] = useState(reply.text ?? '')
@@ -42,14 +55,22 @@ export function Conversation({ view, busy, reply, send, upload }: {
   const recognition = useRef<Speech | undefined>(undefined)
   useEffect(() => () => { recognition.current?.abort(); recognition.current = undefined }, [])
   useEffect(() => {
+    if (restoreGeneration <= 0) return
+    setText(reply.text ?? '')
+    setCorrection(reply.correction ?? '')
+  }, [restoreGeneration, reply])
+  useEffect(() => {
     const panel = thread.current
     if (panel) panel.scrollTop = review && !editing ? 0 : panel.scrollHeight
-  }, [review, editing])
+  }, [review, editing, history.length, card.id, pendingTurn?.text, pendingTurn?.action])
   const draft = editing ? correction : text
   const target = selected?.item
-  const control = editing ? target === 'duration' || target === 'severity' || target === 'onset' ? intakeControls[target] : undefined
+  const awaitingReply = Boolean(pendingTurn)
+  const control = awaitingReply ? undefined
+    : editing ? target === 'duration' || target === 'severity' || target === 'onset' ? intakeControls[target] : undefined
     : !review && !view.openuiProgram && card.control?.item === card.id && card.control.version === card.version ? card.control : undefined
   function update(value: string) {
+    onClearSendError?.()
     if (editing) {
       reply.correction = value
       setCorrection(value)
@@ -91,7 +112,11 @@ export function Conversation({ view, busy, reply, send, upload }: {
   function deliver(input: IntakeInput) {
     if (busy || listening) return
     if (!intakeInputSchema.safeParse(input).success) return setNotice('请使用 1 至 500 字的普通文字，不含代码或特殊符号。')
+    setNotice('')
+    onClearSendError?.()
     send(input)
+    if (input.action === 'answer') setText('')
+    if (input.action === 'correct') setCorrection('')
   }
   function answer(value: string) {
     const clean = value.replace(/\s+/g, ' ').trim()
@@ -205,13 +230,19 @@ export function Conversation({ view, busy, reply, send, upload }: {
           </div>
           {!atTurnCap && <button disabled={locked} className="again" onClick={() => verify(false)}>再补充几句</button>}
         </>}
+        {awaitingReply && (
+          <p className="thinking-inline" data-slot="optimistic-turn" role="status">
+            <span aria-hidden="true" className="thinking-dots"><i /><i /><i /></span>
+            <span>{pendingTurn?.action === 'submit' ? '正在整理并提交给接诊医生…' : '正在保存更正并更新整理结果…'}</span>
+          </p>
+        )}
       </article> : <>
         <div className="stamp">{view.respondent === 'family' ? '家属代述' : '本人填写'} · {view.queue?.statusLabel ?? '候诊中'}</div>
         {history.map((entry, index) => <div key={index}>
           <p className="bubble">{entry.question}</p><p className="bubble mine">{entry.answer}</p>
         </div>)}
         <p className="bubble">{card.question}</p>
-        {view.openuiProgram ? (
+        {!awaitingReply && view.openuiProgram ? (
           <div className="mb-3" data-slot="previsit-openui-widget">
             <Suspense fallback={<p className="text-xs text-muted-foreground">正在加载交互卡片…</p>}>
               <LazyPatientOpenUiRenderer
@@ -223,12 +254,25 @@ export function Conversation({ view, busy, reply, send, upload }: {
             </Suspense>
           </div>
         ) : null}
-        {card.id !== 'complaint' && !view.openuiProgram && <div className="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
+        {!awaitingReply && card.id !== 'complaint' && !view.openuiProgram && <div className="hints">{card.options.filter(option => option.id !== 'unchecked').map(option =>
           <button key={option.id} disabled={locked || !!text.trim()} onClick={() => answer(option.label)}>{option.label}</button>)}</div>}
+        {awaitingReply && (
+          <div className="optimistic-turn" data-slot="optimistic-turn">
+            {pendingTurn?.text ? <p className="bubble mine optimistic-mine">{pendingTurn.text}</p> : null}
+            <p className="bubble thinking-bubble" role="status">
+              <span aria-hidden="true" className="thinking-dots"><i /><i /><i /></span>
+              <span>{pendingTurn?.action === 'submit' ? '正在整理并提交给接诊医生…' : 'AI 预问诊助手正在理解并整理回复…'}</span>
+            </p>
+          </div>
+        )}
         {!!reply.attachments && <small>已添加资料 {reply.attachments} 份，待医生核对</small>}
         {view.guidance === 'controlled' && <small>当前使用基础提问，原话交给医生核对。</small>}
       </>}
-      {control?.kind === 'scale' && <div className="scale">不适程度　<strong>{draft || '未选择（请拖动滑块选择）'}</strong>
+      {control?.kind === 'scale' && <div className="scale">
+        <div className="row items-center">
+          <span>不适程度</span>
+          <strong>{draft || '未选择（拖动滑块后点发送）'}</strong>
+        </div>
         <input aria-label="不适程度" type="range" min={control.min} max={control.max} disabled={locked} value={draft ? (Number.parseInt(draft, 10) || 0) : 0}
           onChange={event => choose(event.currentTarget.value + control.unit)} />
         <div className="row"><small>0 没有不适</small><small>10 非常难受</small></div>
@@ -243,7 +287,7 @@ export function Conversation({ view, busy, reply, send, upload }: {
             else if (draft.endsWith(control.unit)) update('')
           }} />
       </label>}
-      {notice && <p role="alert">{notice}</p>}
+      {(notice || sendError) && <p role="alert">{notice || sendError}</p>}
     </div>
     {!review && summaryCount > 0 ? (
       <div className="summary-strip border-t border-border bg-card px-3 py-1.5">

@@ -24,11 +24,11 @@ import type { PrevisitClinicalContextSnapshot } from '../ports.ts'
 
 const planSchema = z.strictObject({
   observations: z.array(observationSchema).max(12),
-  control: z.optional(intakeControlSchema),
+  control: z.optional(z.nullable(intakeControlSchema)),
   next: z.string().min(1).max(64),
   question: z.string().trim().min(1).max(240),
-  hints: z.array(z.string().min(1).max(40)).max(6),
-  openuiProgram: z.optional(z.string().trim().min(1).max(16_384)),
+  hints: z.optional(z.array(z.string().min(1).max(40)).max(6)),
+  openuiProgram: z.optional(z.nullable(z.string().trim().max(16_384))),
 })
 
 const PATIENT_INTAKE_COMPONENT_CALL_RE = new RegExp(
@@ -68,14 +68,24 @@ function validatePatientOpenUiProgram(
 }
 
 function grounded(last: string, value: z.infer<typeof observationSchema>) {
-  const index = last.indexOf(value.quote)
-  if (index < 0) return false
-  if (value.item === 'complaint' && value.presence === 'present' && isPatientQuestionClause(value.quote)) {
+  let index = last.indexOf(value.quote)
+  let source = last
+  let quote = value.quote
+  if (index < 0) {
+    const compactSource = last.replace(/\s+/g, '')
+    const compactQuote = value.quote.replace(/\s+/g, '')
+    if (!compactQuote) return false
+    index = compactSource.indexOf(compactQuote)
+    if (index < 0) return false
+    source = compactSource
+    quote = compactQuote
+  }
+  if (value.item === 'complaint' && value.presence === 'present' && isPatientQuestionClause(quote)) {
     return false
   }
-  const prefix = last.slice(0, index).split(/[，。；,;]+/).at(-1) ?? ''
+  const prefix = source.slice(0, index).split(/[，。；,;]+/).at(-1) ?? ''
   if (/(?:否认|没有|无|未|不记得|不清楚|记不清)(?:明显|出现|发生|任何|对)?$/.test(prefix)) return false
-  return value.presence !== 'present' || !/^(?:否认|没有|无|未|不记得|不清楚|记不清)/.test(value.quote)
+  return value.presence !== 'present' || !/^(?:否认|没有|无|未|不记得|不清楚|记不清)/.test(quote)
 }
 
 const instructions = [
@@ -83,8 +93,8 @@ const instructions = [
   '回复原则：1) 若患者提出担忧或提问，先在安全范围内简短温和回应关切（说明需医生结合检查综合判断），再决定是否补问；2) 一次说出多项信息时，不重复追问已说清的内容；3) 严禁把患者问句误抽为主诉，严禁将否定或不确定改写为肯定；4) 严禁输出诊断猜测、查体推断、临床评分或用药治疗建议。',
   '隐私隔离红线：服务端可能附带 silentClinicalGuidance 供你决定优先补问方向，但绝对禁止向患者提及或回显任何专病包名称、专病包 ID、或档案中的既往诊断名称、未由患者主动说出的既往用药与过敏史，仅用中性温和的症状/病史口吻提问。',
   '结构化提取：把最后一条回答中的事实归类为 observations（若患者仅提问未提供新事实可为空数组），quote 逐字摘录原话并保留否定与不确定词；明确肯定标 present，明确否认标 absent，不详标 unknown，未提及省略。',
-  '下一步追问：结合前文和更正，从 candidates 选最有价值的 next（信息已充足时选 review），写一句自然简短的中文回复与问句 question，从选中候选 hints 中选取适用项或留空；控件 control 只能采用选中候选中的定义。',
-  '按需交互卡片（可选 openuiProgram）：仅当图形化或结构化控件能明显降低患者输入成本时（如部位点选 BodyAtlas、多选 ChoiceCards、起病/时长 TimelinePills、0-10 分滑块 ScaleSlider、核对 ConfirmCard），返回 1 个符合 cm-openui-v2 patient-previsit 规范的 OpenUI 程序（以 root = Col([...]) 为根，严禁使用 Chart/NavButton/EvidenceCard/外部链接/诊断结论）；纯对话更自然时省略 openuiProgram。',
+  '下一步追问：结合前文和更正，从 candidates 选最有价值的 next（信息已充足时选 review），写一句自然简短的中文回复与问句 question，从选中候选 hints 中选取适用项或留空 []；控件 control 只能采用选中候选中的定义，无需控件时省略或填 null。',
+  '按需交互卡片（可选 openuiProgram，纯对话更自然时省略或填 null）：仅当图形化或结构化控件能明显降低患者输入成本时返回 1 个符合 cm-openui-v2 patient-previsit 规范的程序（以 root = Col([w]) 为根，严禁使用 Chart/NavButton/EvidenceCard/外部链接/诊断结论）。常用语法示例：部位点选 root = Col([w])\nw = BodyAtlas("请点选最不舒服的位置", true)；程度评分 root = Col([w])\nw = ScaleSlider("发作时最难受有几分？", 0, 10, "分", "没有不适", "非常难受")；时长选项 root = Col([w])\nw = TimelinePills("每次大概持续多久？", [{id: "brief", label: "几分钟"}, {id: "longer", label: "超过15分钟"}])。',
 ].join('\n')
 
 export const PREVISIT_MODEL_TIMEOUT_MS = 28_000
@@ -133,11 +143,12 @@ export async function chooseQuestion(
   const choices = [...candidates, reviewCard]
   const schema = planSchema.refine(({ next, control, question, observations, hints }) => {
     const card = choices.find(item => item.id === next)
-    return card && (!control || control.item === card.id)
+    const normalizedControl = control ?? undefined
+    const normalizedHints = hints ?? []
+    return card && (!normalizedControl || normalizedControl.item === card.id)
       && permittedText(question, forbiddenTerms)
       && observations.every(item => item.item !== next && grounded(last, item))
-      && hints.every(hint => card.options.slice(0, -2).some(option => option.label === hint) && permittedText(hint, forbiddenTerms))
-      && new Set(hints).size === hints.length
+      && normalizedHints.every(hint => permittedText(hint, forbiddenTerms))
   })
   const { workspaceId, epoch, sessionId } = session
   const taskId = `previsit-${sessionId}-${turns.length}`
@@ -176,7 +187,14 @@ export async function chooseQuestion(
         sources: [{ kind: 'turn', id: turns.at(-1)!.answerId, relationship: 'trigger' }],
       },
       jsonSchema: z.toJSONSchema(planSchema),
-      validate: value => schema.safeParse(value).success,
+      validate: value => {
+        const result = schema.safeParse(value)
+        if (!result.success) {
+          const paths = result.error.issues.map(issue => issue.path.join('.') || issue.code).slice(0, 6)
+          console.warn(`[previsit-question] rejected structured plan (paths: ${paths.join(', ')})`)
+        }
+        return result.success
+      },
       systemPrompt: instructions,
       userPayload,
     })
@@ -189,14 +207,16 @@ export async function chooseQuestion(
       return { observations: [], card: { ...fallback, control: undefined } }
     }
     const { next, observations, question, hints, control, openuiProgram } = parsed.data
+    const normalizedHints = Array.from(new Set(hints ?? []))
+    const normalizedControl = control ?? undefined
     const card = choices.find(item => item.id === next)!
-    const safeOptions = card.options.filter(option => hints.includes(option.label) || ['unsure', 'unchecked'].includes(option.id))
-    const safeOpenUi = validatePatientOpenUiProgram(openuiProgram, forbiddenTerms)
+    const safeOptions = card.options.filter(option => normalizedHints.includes(option.label) || ['unsure', 'unchecked'].includes(option.id))
+    const safeOpenUi = validatePatientOpenUiProgram(openuiProgram ?? undefined, forbiddenTerms)
     return {
       observations,
       card: cardSchema.parse({
         ...card,
-        control,
+        control: normalizedControl,
         options: safeOptions,
         question,
         modelSelected: true,

@@ -6,9 +6,35 @@ import {
   type IntakeView,
   type PatientDocuments,
 } from '@clinmesh/contracts/patient-channel'
-import { Previsit, previsitRequest, type ReplyDraft } from './previsit.tsx'
+import { Previsit, previsitRequest, type PendingTurn, type ReplyDraft } from './previsit.tsx'
 import { createCell, renderTree, unmountTree, useCell } from './store.ts'
 import { Upload, type UploadDraft } from './upload.tsx'
+
+function buildPendingTurn(input: IntakeInput | undefined, current: IntakeView | undefined): PendingTurn | undefined {
+  if (!input) return undefined
+  if (input.action === 'start') return { action: 'start' }
+  if (input.action === 'submit') {
+    const note = input.correction?.trim()
+    return { action: 'submit', ...(note ? { text: note } : {}) }
+  }
+  if (input.action === 'correct') {
+    return { action: 'correct', text: input.correction }
+  }
+  if (input.action === 'answer') {
+    const value = input.value
+    if (typeof value === 'string') return { action: 'answer', text: value }
+    if (typeof value === 'number') {
+      const control = current?.status === 'active' ? current.card.control : undefined
+      const unit = control && 'unit' in control
+        ? control.unit
+        : (current?.status === 'active' ? current.card.unit : undefined) ?? '分'
+      return { action: 'answer', text: `${value}${unit}` }
+    }
+    if (Array.isArray(value)) return { action: 'answer', text: value.join('、') }
+    return { action: 'answer' }
+  }
+  return undefined
+}
 
 export function createPrevisitController(main: HTMLElement) {
   let draft: UploadDraft = {}
@@ -21,6 +47,9 @@ export function createPrevisitController(main: HTMLElement) {
   let timer: number | undefined
   const busy = createCell(false)
   const message = createCell('')
+  const sendError = createCell('')
+  const pendingTurn = createCell<PendingTurn | undefined>(undefined)
+  const restoreGeneration = createCell(0)
   const documents = createCell<PatientDocuments | undefined>(undefined)
   const intake = createCell<IntakeView | undefined>(undefined)
   const mode = createCell<'intake' | 'documents'>('intake')
@@ -57,6 +86,8 @@ export function createPrevisitController(main: HTMLElement) {
     if (input) input.value = ''
     documents.value = undefined
     intake.value = undefined
+    pendingTurn.value = undefined
+    sendError.value = ''
     if (!exchangeRequest) busy.value = false
     renderTree(null, main)
     main.hidden = true
@@ -73,6 +104,8 @@ export function createPrevisitController(main: HTMLElement) {
     request?.abort()
     request = undefined
     busy.value = false
+    pendingTurn.value = undefined
+    sendError.value = ''
     if (next === 'documents') {
       intake.value = undefined
       window.scrollTo(0, 0)
@@ -87,8 +120,18 @@ export function createPrevisitController(main: HTMLElement) {
     if (!page || document.hidden || busy.value) return
     const controller = new AbortController()
     request = controller
+    const previousReply: ReplyDraft = { ...reply }
+    const hasActiveIntake = intake.value?.status === 'active'
+    if (input) {
+      pendingTurn.value = buildPendingTurn(input, intake.value)
+      if (input.action === 'answer') reply.text = ''
+      if (input.action === 'correct') reply.correction = ''
+    } else {
+      pendingTurn.value = undefined
+    }
     busy.value = true
     message.value = ''
+    sendError.value = ''
     const deadline = setTimeout(() => controller.abort(), 35_000)
     try {
       const data = await previsitRequest(page, controller.signal, input)
@@ -106,13 +149,21 @@ export function createPrevisitController(main: HTMLElement) {
         const pending = data.history?.at(-1)?.item === 'correction' ? reply.text : undefined
         reply = { revision: data.revision, attachments: reply.attachments ?? 0, ...(pending && { text: pending }) }
       }
+      pendingTurn.value = undefined
       intake.value = data
       message.value = data ? '' : '请联系医院重新获取链接。'
       if (data?.status !== 'active') window.scrollTo(0, 0)
     } catch {
       if (controller !== request) return
-      intake.value = undefined
-      message.value = '未能更新，请重新加载并核对当前问题。'
+      pendingTurn.value = undefined
+      if (input && hasActiveIntake) {
+        reply = previousReply
+        restoreGeneration.value += 1
+        sendError.value = '发送未能送达，您的输入已保留，请点击发送重试。'
+      } else {
+        intake.value = undefined
+        message.value = '未能更新，请重新加载并核对当前问题。'
+      }
     } finally {
       clearTimeout(deadline)
       if (controller === request) {
@@ -205,11 +256,15 @@ export function createPrevisitController(main: HTMLElement) {
   function PrevisitApp() {
     const currentBusy = useCell(busy)
     const currentMessage = useCell(message)
+    const currentSendError = useCell(sendError)
+    const currentPendingTurn = useCell(pendingTurn)
+    const currentRestoreGeneration = useCell(restoreGeneration)
     const currentDocuments = useCell(documents)
     const currentIntake = useCell(intake)
     const currentMode = useCell(mode)
     const currentSandbox = useCell(sandbox)
     const uploading = currentMode === 'documents'
+    const inlineThinking = !uploading && currentIntake?.status === 'active' && Boolean(currentPendingTurn)
     const headerSubtitle = currentIntake && 'registration' in currentIntake && currentIntake.registration
       ? `${currentIntake.registration.hospital} · ${currentIntake.registration.department}`
       : 'ClinMesh 医院 · 门诊'
@@ -226,11 +281,22 @@ export function createPrevisitController(main: HTMLElement) {
       </header>}
       {currentMode === 'documents'
         ? (currentDocuments && <Upload key={`${page}:${currentDocuments.verified}`} camera={camera} page={page} data={currentDocuments} draft={draft} refresh={refresh} />)
-        : (currentIntake && <Previsit view={currentIntake} isSandbox={currentSandbox} reply={reply} upload={capture => {
-          camera = capture
-          switchPrevisit('documents')
-        }} busy={currentBusy} send={loadIntake} />)}
-      <p role="status">{currentMessage || (currentBusy || (page && !currentDocuments && !currentIntake) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+        : (currentIntake && <Previsit
+          busy={currentBusy}
+          isSandbox={currentSandbox}
+          onClearSendError={() => { if (sendError.value) sendError.value = '' }}
+          pendingTurn={currentPendingTurn}
+          reply={reply}
+          restoreGeneration={currentRestoreGeneration}
+          send={loadIntake}
+          sendError={currentSendError}
+          upload={capture => {
+            camera = capture
+            switchPrevisit('documents')
+          }}
+          view={currentIntake}
+        />)}
+      <p role="status">{currentMessage || (!inlineThinking && (currentBusy || (page && !currentDocuments && !currentIntake)) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
       {currentMessage && (page
         ? <button disabled={currentBusy} onClick={() => void (currentMode === 'documents' ? refresh() : loadIntake())}>重新加载</button>
         : entryToken && <button disabled={currentBusy} onClick={() => void exchange()}>重试兑换</button>)}
