@@ -21,7 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/component
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   getClinicalCatalog,
   previewClinicalSign
@@ -77,6 +77,7 @@ export function CaseDetail({
   patientActions,
   clinicalDocumentUpdates,
   onCompletionNavigateChange,
+  firstVisitHistoryRef,
   agentDraftHydrationRevisions,
   recommendationScope,
   recommendationRevision,
@@ -144,6 +145,7 @@ export function CaseDetail({
   clinicalDocumentActions: ClinicalDocumentPageActions
   completion: UseQueryResult<EncounterCompletionPreview, Error>
   onCompletionNavigateChange?: (navigate: (target: EncounterCompletionTarget) => void) => void
+  firstVisitHistoryRef?: Ref<HTMLTextAreaElement> | undefined
   consultationAction: ConsultationPageAction
   correctionTarget: CompletedCaseCorrectionTarget | undefined
   detail: DoctorCaseDetail
@@ -350,6 +352,7 @@ export function CaseDetail({
               defaultValue={firstVisitDraft?.historyOfPresentIllness}
               id="first-visit-history"
               name="historyOfPresentIllness"
+              ref={firstVisitHistoryRef}
               required
             />
           </Field>
@@ -573,7 +576,7 @@ export function CaseDetail({
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
-          <DoctorCasePanel value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={!usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-4">
               <div className="min-w-0">
                 {visitNotStarted ? (

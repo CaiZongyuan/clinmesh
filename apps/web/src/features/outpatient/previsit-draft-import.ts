@@ -131,6 +131,30 @@ export function revertPrevisitDraftImport(
   }
 }
 
+const SELF_REPORTED_PREFIX = '患者诊前自述：'
+
+/**
+ * Walk-in cases without a Consultation only have the first-visit form, so the whitelist fields are
+ * merged into its present-illness text. A non-empty present illness counts as doctor-owned and is skipped.
+ */
+export function applyPrevisitFirstVisitImport(currentHistory: string, draft: PrevisitClinicalDraft): {
+  readonly nextHistory?: string
+  readonly importedFields: readonly PrevisitImportableDocumentField[]
+  readonly skippedFields: readonly PrevisitImportableDocumentField[]
+} {
+  const lines: string[] = []
+  const importedFields: PrevisitImportableDocumentField[] = []
+  for (const field of PREVISIT_IMPORTABLE_DOCUMENT_FIELDS) {
+    const value = draft[field]?.trim().replace(SELF_REPORTED_PREFIX, '')
+    if (value === undefined || value.length === 0) continue
+    lines.push(`${PREVISIT_FIELD_LABELS_ZH[field]}：${value}`)
+    importedFields.push(field)
+  }
+  if (importedFields.length === 0) return { importedFields, skippedFields: [] }
+  if (currentHistory.trim().length > 0) return { importedFields: [], skippedFields: ['historyOfPresentIllness'] }
+  return { nextHistory: [SELF_REPORTED_PREFIX, ...lines].join('\n'), importedFields, skippedFields: [] }
+}
+
 export function countAvailablePrevisitDraftFields(draft: PrevisitClinicalDraft): number {
   let count = 0
   for (const field of PREVISIT_IMPORTABLE_DOCUMENT_FIELDS) {

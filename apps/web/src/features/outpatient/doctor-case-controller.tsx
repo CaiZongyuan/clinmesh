@@ -40,6 +40,7 @@ import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import {
   applyPrevisitDraftImport,
+  applyPrevisitFirstVisitImport,
   revertPrevisitDraftImport,
 } from './previsit-draft-import.ts'
 import { PrevisitEntry, PrevisitStatusBadge } from './previsit-entry.tsx'
@@ -228,6 +229,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       readonly importedValues: Partial<Record<PrevisitImportableDocumentField, string>>
     }>
   >({})
+  const firstVisitHistoryRef = useRef<HTMLTextAreaElement>(null)
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const queryClient = useQueryClient()
@@ -463,17 +465,41 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           ) : (() => {
             const activeCase = detail.data
             const signedCount = activeCase.clinicalDocument?.signed.length ?? 0
+            const usesFirstVisitRecord = !usesStructuredClinicalDocument(activeCase)
             const canImportPrevisitDraft = activeCase.encounter.status === 'in-progress'
-              && usesStructuredClinicalDocument(activeCase)
               && signedCount === 0
+              && (!usesFirstVisitRecord || activeCase.status === 'first-visit')
             const previsitImportDisabledReason = signedCount > 0
               ? (locale === 'zh-CN' ? '病历已签署，请在修订时人工核对诊前自述' : 'Record already signed; review manually during revision')
               : activeCase.encounter.status !== 'in-progress'
                 ? (locale === 'zh-CN' ? '就诊未处于进行中，无法写入病历草稿' : 'Encounter is not in progress')
-                : undefined
+                : usesFirstVisitRecord && activeCase.status !== 'first-visit'
+                  ? (locale === 'zh-CN' ? '首诊记录阶段已结束，请人工核对诊前自述' : 'First-visit record stage has ended; review manually')
+                  : undefined
             const activeImportRecord = previsitImportByCase[activeCase.caseId]
             const handleImportPrevisitDraft = (previsitSession: PrevisitSummarySession) => {
               if (activeImportRecord?.sessionId === previsitSession.sessionId && activeImportRecord.importedFields.length > 0) {
+                return
+              }
+              if (usesFirstVisitRecord) {
+                const field = firstVisitHistoryRef.current
+                if (field === null) return
+                const previousHistory = field.value
+                const result = applyPrevisitFirstVisitImport(previousHistory, previsitSession.clinicalDraft)
+                if (result.nextHistory !== undefined) {
+                  field.value = result.nextHistory
+                  setActiveCaseSection('record')
+                }
+                setPrevisitImportByCase(records => ({
+                  ...records,
+                  [activeCase.caseId]: {
+                    sessionId: previsitSession.sessionId,
+                    importedFields: result.importedFields,
+                    skippedFields: result.skippedFields,
+                    previousValues: { historyOfPresentIllness: previousHistory },
+                    importedValues: result.nextHistory === undefined ? {} : { historyOfPresentIllness: result.nextHistory },
+                  },
+                }))
                 return
               }
               const baseline = createWorkingClinicalDocument(activeCase)
@@ -516,6 +542,28 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
             }
             const handleUndoPrevisitImport = () => {
               if (activeImportRecord === undefined || activeImportRecord.importedFields.length === 0) return
+              if (usesFirstVisitRecord) {
+                const field = firstVisitHistoryRef.current
+                const edited = field === null || field.value !== activeImportRecord.importedValues.historyOfPresentIllness
+                if (!edited) field.value = activeImportRecord.previousValues.historyOfPresentIllness ?? ''
+                setPrevisitImportByCase(records => {
+                  const next = { ...records }
+                  if (edited) {
+                    next[activeCase.caseId] = {
+                      sessionId: activeImportRecord.sessionId,
+                      importedFields: [],
+                      skippedFields: [],
+                      preservedEditedFields: ['historyOfPresentIllness'],
+                      previousValues: {},
+                      importedValues: {},
+                    }
+                  } else {
+                    delete next[activeCase.caseId]
+                  }
+                  return next
+                })
+                return
+              }
               const current = workingClinicalDocuments[activeCase.caseId] ?? createWorkingClinicalDocument(activeCase)
               const reverted = revertPrevisitDraftImport(current, {
                 previousValues: activeImportRecord.previousValues,
@@ -569,6 +617,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}
+              firstVisitHistoryRef={firstVisitHistoryRef}
               recommendationScope={pageScope}
               recommendationRevision={recommendationRevision}
               agentDraftHydrationRevisions={agentDraftHydrationRevisions[detail.data.caseId]
