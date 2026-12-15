@@ -315,7 +315,7 @@ const chestPainAssessmentSchema = z.strictObject({
   })).optional(),
   complaint: z.strictObject({
     facts: z.array(z.strictObject({
-      item: z.enum(['complaint', 'trigger', 'onset', 'relief', 'report']),
+      item: z.enum(['complaint', 'trigger', 'onset', 'relief', 'report', 'severity', 'duration']),
       answerId: nonEmptyId, turn: z.int().positive(), version: z.int().positive(), quote: z.string().min(1),
     })).optional(),
     answerId: nonEmptyId, turn: z.int().positive(), version: z.int().positive(), quote: z.string().min(1),

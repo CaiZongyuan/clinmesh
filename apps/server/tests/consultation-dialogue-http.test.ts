@@ -1121,6 +1121,46 @@ describe('Consultation free dialogue HTTP contract', () => {
     expect(JSON.stringify(dialogueInputs.at(-1)?.userPayload)).not.toContain(report!.diagnosticReportId)
     expect(JSON.stringify(dialogueInputs.at(-1)?.userPayload)).not.toMatch(/index-condition|privateEpisodeEvidence|2 型糖尿病/)
 
+    const read = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers: { cookie } })).json())
+    const disclosure = '这次血常规白细胞计数已经出来了，请记住这是首次口头告知。'
+    const correction = '复测更正后的结论仅医护可见'
+    async function ask(message: string, informed: boolean) {
+      const current = await read()
+      const response = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`, {
+        method: 'POST', headers: headers(), body: JSON.stringify({
+          expectedVersions: { [`Encounter/${started.encounterId}`]: current.encounter.versionId, [`Task/${current.taskId}`]: current.taskVersion },
+          input: { expectedConsultationVersion: current.consultation!.version, message },
+        }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const payload = JSON.stringify(dialogueInputs.at(-1)?.userPayload)
+      expect(payload.includes(disclosure)).toBe(informed)
+      expect(payload).not.toContain(correction)
+      expect(payload).not.toContain(report!.diagnosticReportId)
+      expect(dialogueInputs.at(-1)?.userPayload).toMatchObject({ heldReports: [] })
+    }
+    async function updateReport(action: 'correct' | 'acknowledge') {
+      const current = (await read()).laboratoryRequests!.requests.find(item => item.id === request.id)!
+      const record = current.report!
+      const auth = action === 'correct' ? await signIn(runtime, 'admin@demo.clinmesh.local') : cookie
+      const response = await runtime.app.request(`/api/his/v1/laboratory-requests/${request.id}/reports/${record.diagnosticReportId}/actions/${action}`, {
+        method: 'POST', headers: { ...headers(), cookie: auth }, body: JSON.stringify({
+          expectedVersions: { [`DiagnosticReport/${record.diagnosticReportId}`]: record.diagnosticReportVersion },
+          input: { expectedRequestVersion: current.version, ...(action === 'correct' && {
+            conclusion: correction, reason: '合成标本复测后更正白细胞计数',
+            results: record.results.map(({ code, value }) => ({ code, value: code === '6690-2' ? 9.4 : value })),
+          }) },
+        }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+    }
+    await updateReport('acknowledge')
+    await ask('抽血后有什么不舒服吗？', false)
+    await ask(disclosure, true)
+    await updateReport('correct')
+    await ask('您还记得我刚才说过什么吗？', true)
+
   })
 
   it('bounds a stalled provider and retains the doctor turn for retry', async () => {

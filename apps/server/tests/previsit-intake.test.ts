@@ -788,3 +788,31 @@ it('连续补述按缺口提供限界控件，局部及多项更正只替换对�
   expect(session.summary).toContain('家属代述')
   expect(JSON.stringify(session)).toContain('每次持续五分钟，最难受有6分')
 })
+
+it('受控模型只能选当前字段的已注册控件，版本或范围异常时退回文字', async context => {
+  const plans: unknown[] = []
+  const { request, answer } = await setup(context, { provider: {
+    supportsUsageAccounting: true,
+    async completeJson(input) {
+      const first = plans.length === 0
+      const plan = first ? {
+        observations: [{ item: 'complaint', quote: '胸口发紧', presence: 'present' }],
+        next: 'duration', question: '您每次不舒服会持续多久？', hints: [],
+        control: { kind: 'duration', item: 'duration', version: 1, min: 1, max: 1440, unit: '分钟' },
+      } : {
+        observations: [{ item: 'duration', quote: '十分钟', presence: 'present' }],
+        next: 'severity', question: '有几分？', hints: [],
+        control: { kind: 'scale', item: 'severity', version: 2, min: 0, max: 100, unit: '分' },
+      }
+      plans.push(plan)
+      return { content: JSON.stringify(plan), model: input.model }
+    },
+  } })
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  expect(await (await answer('三周前开始上坡时胸口发紧，现在没有不适')).json()).toMatchObject({
+    guidance: 'model', card: { control: { item: 'duration', kind: 'duration' } },
+  })
+  const next = await (await answer('十分钟')).json()
+  expect(next.card.id).toBe('severity')
+  expect(next.card.control).toBeUndefined()
+})
