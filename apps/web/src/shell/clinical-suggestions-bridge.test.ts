@@ -258,6 +258,35 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
       }),
     ).toEqual({ status: 'modified', humanEditConflict: false })
 
+    // Secondary diagnosis temporarily promoted to primary then demoted back to secondary matches its target -> accepted (NOT falsely modified!)
+    const secondarySuggestion: Extract<ClinicalSuggestionItem, { domain: 'diagnosis' }> = {
+      ...suggestion,
+      id: 'sug-dx-sec',
+      catalogItemId: 'dx-chol',
+      role: 'secondary',
+      verificationStatus: 'provisional',
+    }
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: { ...secondarySuggestion, status: 'accepted' },
+        caseDetail: undefined,
+        centerDraft: {
+          diagnosisEntries: [
+            { catalogItemId: 'dx-chol', role: 'secondary', verificationStatus: 'provisional', note: '' },
+          ],
+        },
+        undoSnapshot: {
+          kind: 'diagnosis',
+          catalogItemId: 'dx-chol',
+          appliedRole: 'primary',
+          appliedVerificationStatus: 'provisional',
+          appliedNote: '',
+        },
+        optimisticStatus: 'accepted',
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
     // Clinician removed it from center draft -> reverse-sync back to pending!
     expect(
       reconcileSuggestionVisualState({

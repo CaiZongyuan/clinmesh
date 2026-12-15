@@ -290,7 +290,13 @@ export function useClinicalSuggestionsLinkage({
     const rxPreviousMode = prescriptionDraft.value.mode
     const rxSnapshots: Array<{ id: string; snapshot: Extract<SuggestionUndoSnapshot, { kind: 'prescription' }> }> = []
 
-    for (const next of batch) {
+    const orderedBatch = batch.toSorted((a, b) => {
+      const aPrimary = a.suggestion.domain === 'diagnosis' && a.suggestion.role === 'primary' ? 0 : 1
+      const bPrimary = b.suggestion.domain === 'diagnosis' && b.suggestion.role === 'primary' ? 0 : 1
+      return aPrimary - bPrimary
+    })
+
+    for (const next of orderedBatch) {
       const sug = next.suggestion
 
       // Domain 1: Structured 12-field EMR Record (supports both pre-sign draft AND post-sign revision draft!)
@@ -645,8 +651,15 @@ export function useClinicalSuggestionsLinkage({
         dirty: true,
       }))
       if (savedLocal) {
+        const committedByCatalogId = new Map(committedDiag.map(entry => [entry.catalogItemId, entry]))
         for (const item of diagSnapshots) {
-          bridge.setUndoSnapshot(caseId, item.id, item.snapshot)
+          const finalEntry = committedByCatalogId.get(item.snapshot.catalogItemId)
+          bridge.setUndoSnapshot(caseId, item.id, finalEntry === undefined ? item.snapshot : {
+            ...item.snapshot,
+            appliedRole: finalEntry.role,
+            appliedVerificationStatus: finalEntry.verificationStatus,
+            appliedNote: finalEntry.note,
+          })
         }
         const serverEntries: DiagnosisDraftEntry[] = committedDiag.map(entry => ({
           catalogItemId: entry.catalogItemId,

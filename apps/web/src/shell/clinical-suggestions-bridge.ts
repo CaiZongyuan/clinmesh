@@ -571,6 +571,12 @@ export function reconcileSuggestionVisualState(input: {
       }))
     const matched = draftEntries?.find(entry => entry.catalogItemId === suggestion.catalogItemId)
     if (matched !== undefined) {
+      const matchesSuggestionTarget = matched.role === suggestion.role
+        && matched.verificationStatus === suggestion.verificationStatus
+        && matched.note.trim() === (suggestion.note ?? '').trim()
+      if (matchesSuggestionTarget) {
+        return { status: 'accepted', humanEditConflict: false }
+      }
       if (undoSnapshot?.kind === 'diagnosis') {
         if (
           matched.role !== undoSnapshot.appliedRole

@@ -592,4 +592,109 @@ describe('useClinicalSuggestionsLinkage', () => {
     expect(mirror?.diagnosisEntries).toHaveLength(2)
     expect(mirror?.prescriptionItems).toHaveLength(2)
   })
+
+  it('applies primary diagnosis before secondary diagnoses when secondary items arrive first in a batch so snapshots match final roles', () => {
+    const saveCaseDiagnosis = vi.fn()
+
+    const detail = {
+      caseId: 'case-dx-order',
+      status: 'in-progress',
+      encounter: { id: 'enc-dx-order', status: 'in-progress', versionId: '1' },
+      diagnosis: { draftVersion: 0 },
+      medicationConclusion: { draftVersion: 0 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-chol', code: 'E78.000', nameZh: '纯高胆固醇血症', nameEn: 'Pure hypercholesterolaemia', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-fh', code: 'E78.001', nameZh: '家族性高胆固醇血症', nameEn: 'Familial hypercholesterolaemia', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-angina', code: 'I20.800', nameZh: '稳定劳力性心绞痛', nameEn: 'Stable angina', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [],
+      medications: [],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-dx-order',
+        detail,
+        catalog,
+        pageScope: 'test-dx-order',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis,
+        savePrescription: vi.fn(),
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    const secondaryFirstBatch: ClinicalSuggestionItem[] = [
+      {
+        id: 'dx-sec-1',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '纯高胆固醇血症',
+        status: 'pending',
+        catalogItemId: 'dx-chol',
+        code: 'E78.000',
+        display: '纯高胆固醇血症',
+        role: 'secondary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'dx-sec-2',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '家族性高胆固醇血症',
+        status: 'pending',
+        catalogItemId: 'dx-fh',
+        code: 'E78.001',
+        display: '家族性高胆固醇血症',
+        role: 'secondary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      {
+        id: 'dx-pri-1',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '稳定劳力性心绞痛',
+        status: 'pending',
+        catalogItemId: 'dx-angina',
+        code: 'I20.800',
+        display: '稳定劳力性心绞痛',
+        role: 'primary',
+        verificationStatus: 'provisional',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ]
+
+    act(() => {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      for (const item of secondaryFirstBatch) {
+        bridge.requestApplySuggestion('case-dx-order', item, { silentToast: true })
+      }
+    })
+
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(1)
+    const snapshots = useClinicalSuggestionsBridgeStore.getState().undoSnapshotsByCaseId['case-dx-order']
+    expect(snapshots?.['dx-pri-1']).toMatchObject({ kind: 'diagnosis', catalogItemId: 'dx-angina', appliedRole: 'primary' })
+    expect(snapshots?.['dx-sec-1']).toMatchObject({ kind: 'diagnosis', catalogItemId: 'dx-chol', appliedRole: 'secondary' })
+    expect(snapshots?.['dx-sec-2']).toMatchObject({ kind: 'diagnosis', catalogItemId: 'dx-fh', appliedRole: 'secondary' })
+    expect(snapshots?.['dx-pri-1']?.kind === 'diagnosis' && snapshots['dx-pri-1'].demotedPrimaryCatalogItemId).toBeUndefined()
+  })
 })
