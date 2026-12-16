@@ -4,6 +4,8 @@ import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
+import { useConsultationAmbientStore } from '../../shell/consultation-ambient-store.ts'
+import { investigationDraftPrefix } from './investigation-draft-storage.ts'
 import { useClinicalSuggestionsLinkage } from './use-clinical-suggestions-linkage.ts'
 
 const NOW = '2026-12-15T02:00:00.000Z'
@@ -845,5 +847,488 @@ describe('useClinicalSuggestionsLinkage', () => {
     expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
     const mirror = useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-race']
     expect(mirror?.investigationIds?.imaging).toContain('img-cxr')
+  })
+
+  it('protects manual EMR edits, clinician primary diagnosis/notes (Choice A), and no-medication draft mode during autoApply', () => {
+    const saveDocumentDraft = vi.fn()
+    const saveCaseDiagnosis = vi.fn()
+    const savePrescription = vi.fn()
+    const setWorkingClinicalDocuments = vi.fn()
+
+    const detail = {
+      caseId: 'case-guard-1',
+      status: 'in-consultation',
+      encounter: { id: 'enc-guard-1', status: 'in-progress', versionId: '2' },
+      clinicalDocument: { signed: [] },
+      diagnosis: {
+        draftVersion: 1,
+        draft: {
+          entries: [{
+            catalogItemId: 'dx-doc-primary',
+            role: 'primary',
+            verificationStatus: 'provisional',
+            note: '医生手写主诊断备注',
+          }],
+        },
+      },
+      laboratoryRequests: { requests: [] },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+      medicationConclusion: { draftVersion: 1 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-doc-primary', code: 'I10', nameZh: '原发性高血压', nameEn: 'HTN', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-ai-new-primary', code: 'I20.0', nameZh: '不稳定型心绞痛', nameEn: 'UA', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [],
+      medications: [
+        { id: 'med-aspirin', nameZh: '阿司匹林肠溶片', nameEn: 'Aspirin', defaultRouteCode: 'PO', allowedRouteCodes: ['PO'] },
+      ],
+    } as unknown as ClinicalCatalog
+
+    const rxScope = JSON.stringify(['test-guard', 'case-guard-1', 'enc-guard-1', 'prescription'])
+    window.sessionStorage.setItem(
+      `${investigationDraftPrefix}prescription:v1:${rxScope}`,
+      JSON.stringify({ version: 1, mode: 'no-medication', items: [], dirty: true }),
+    )
+    useConsultationAmbientStore.getState().markHumanEditedField('case-guard-1', 'chiefComplaint', '医生手写主诉')
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-guard-1',
+        detail,
+        catalog,
+        pageScope: 'test-guard',
+        currentClinicalDocument: {
+          chiefComplaint: '医生手写主诉',
+          historyOfPresentIllness: '',
+          priorMedicalHistory: '',
+          menstrualHistory: '',
+          obstetricHistory: '',
+          familyHistory: '',
+          allergyHistory: '',
+          physicalExamination: '',
+          auxiliaryExamination: '',
+          assessment: '',
+          disposition: '',
+          followUp: '',
+        },
+        setWorkingClinicalDocuments,
+        saveDocumentDraft,
+        saveCaseDiagnosis,
+        savePrescription,
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    act(() => {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      // 1. Auto-apply EMR suggestion targeting human-edited field -> MUST be skipped
+      bridge.requestApplySuggestion('case-guard-1', {
+        id: 'rec-cc-guard',
+        domain: 'record',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '主诉',
+        status: 'pending',
+        field: 'chiefComplaint',
+        proposedValue: 'AI 试图覆盖主诉',
+        mode: 'replace',
+        createdAt: NOW,
+        updatedAt: NOW,
+      }, { silentToast: true, autoApply: true })
+
+      // 2. Auto-apply same diagnosis with AI note + confirmed status -> MUST keep doctor's note & status
+      bridge.requestApplySuggestion('case-guard-1', {
+        id: 'dx-same-guard',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '原发性高血压',
+        status: 'pending',
+        catalogItemId: 'dx-doc-primary',
+        code: 'I10',
+        display: '原发性高血压',
+        role: 'primary',
+        verificationStatus: 'confirmed',
+        note: 'AI 备注不应覆盖',
+        createdAt: NOW,
+        updatedAt: NOW,
+      }, { silentToast: true, autoApply: true })
+
+      // 3. Auto-apply NEW AI primary diagnosis -> Choice A: keep doctor primary, append AI as secondary!
+      bridge.requestApplySuggestion('case-guard-1', {
+        id: 'dx-new-primary-guard',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '不稳定型心绞痛',
+        status: 'pending',
+        catalogItemId: 'dx-ai-new-primary',
+        code: 'I20.0',
+        display: '不稳定型心绞痛',
+        role: 'primary',
+        verificationStatus: 'provisional',
+        note: 'AI 新主诊备注',
+        createdAt: NOW,
+        updatedAt: NOW,
+      }, { silentToast: true, autoApply: true })
+
+      // 4. Auto-apply prescription while draft is in no-medication mode -> MUST NOT flip mode back
+      bridge.requestApplySuggestion('case-guard-1', {
+        id: 'rx-no-med-guard',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '阿司匹林肠溶片',
+        status: 'pending',
+        catalogItemId: 'med-aspirin',
+        display: '阿司匹林肠溶片',
+        doseText: '100 mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 1,
+        sourceTrack: 'hospital',
+        createdAt: NOW,
+        updatedAt: NOW,
+      }, { silentToast: true, autoApply: true })
+    })
+
+    // EMR untouched
+    expect(saveDocumentDraft).not.toHaveBeenCalled()
+    expect(setWorkingClinicalDocuments).not.toHaveBeenCalled()
+
+    // Diagnosis: doctor primary preserved with original note & status; AI primary appended as secondary
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(1)
+    const savedDxEntries = saveCaseDiagnosis.mock.calls[0]![0].entries
+    expect(savedDxEntries).toEqual([
+      expect.objectContaining({
+        catalogItemId: 'dx-doc-primary',
+        role: 'primary',
+        verificationStatus: 'provisional',
+        note: '医生手写主诊断备注',
+      }),
+      expect.objectContaining({
+        catalogItemId: 'dx-ai-new-primary',
+        role: 'secondary',
+        verificationStatus: 'provisional',
+        note: 'AI 新主诊备注',
+      }),
+    ])
+
+    // Prescription: untouched, still in no-medication mode
+    expect(savePrescription).not.toHaveBeenCalled()
+    expect(
+      useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-guard-1']?.prescriptionMode,
+    ).toBe('no-medication')
+
+    // Manual accept (autoApply omitted) CAN switch out of no-medication mode when doctor explicitly clicks
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-guard-1', {
+        id: 'rx-no-med-manual',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '阿司匹林肠溶片',
+        status: 'pending',
+        catalogItemId: 'med-aspirin',
+        display: '阿司匹林肠溶片',
+        doseText: '100 mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 1,
+        sourceTrack: 'hospital',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+    expect(savePrescription).toHaveBeenCalledTimes(1)
+    expect(
+      useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-guard-1']?.prescriptionMode,
+    ).toBe('prescription')
+
+    useConsultationAmbientStore.getState().clearHumanEditedFields('case-guard-1')
+  })
+
+  it('replaces an unedited preliminary primary diagnosis with a post-report confirmed primary (Option A), removes the old preliminary, and restores it on undo', () => {
+    const saveCaseDiagnosis = vi.fn()
+    const detail = {
+      caseId: 'case-nstemi-upgrade',
+      status: 'in-consultation',
+      encounter: { id: 'enc-nstemi-upgrade', status: 'in-progress', versionId: '4' },
+      clinicalDocument: { signed: [{ revisionNumber: 1 }] },
+      diagnosis: {
+        draftVersion: 2,
+        confirmation: {
+          id: 'conf-v1',
+          confirmedAt: NOW,
+          provenanceId: 'prov-1',
+          revisionNumber: 1,
+          entries: [
+            {
+              catalogItemId: 'dx-ua',
+              code: 'I20.000',
+              display: '不稳定型心绞痛',
+              system: 'urn:clinmesh:reference:icd10',
+              conditionId: 'cond-1',
+              conditionVersion: '1',
+              role: 'primary',
+              verificationStatus: 'provisional',
+              note: '疑似ACS，待排NSTEMI',
+            },
+            {
+              catalogItemId: 'dx-hld',
+              code: 'E78.500',
+              display: '高脂血症',
+              system: 'urn:clinmesh:reference:icd10',
+              conditionId: 'cond-2',
+              conditionVersion: '1',
+              role: 'secondary',
+              verificationStatus: 'provisional',
+            },
+            {
+              catalogItemId: 'dx-htn',
+              code: 'I10',
+              display: '高血压',
+              system: 'urn:clinmesh:reference:icd10',
+              conditionId: 'cond-3',
+              conditionVersion: '1',
+              role: 'secondary',
+              verificationStatus: 'provisional',
+            },
+          ],
+        },
+      },
+      medicationConclusion: { draftVersion: 1 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-ua', code: 'I20.000', nameZh: '不稳定型心绞痛', nameEn: 'UA', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-hld', code: 'E78.500', nameZh: '高脂血症', nameEn: 'HLD', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-htn', code: 'I10', nameZh: '高血压', nameEn: 'HTN', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-nstemi', code: 'I21.401', nameZh: '急性非ST段抬高型心肌梗死', nameEn: 'NSTEMI', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-ckd', code: 'N18.900x005', nameZh: '慢性肾功能不全', nameEn: 'CKD', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [],
+      medications: [],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-nstemi-upgrade',
+        detail,
+        catalog,
+        pageScope: 'test-nstemi-upgrade',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis,
+        savePrescription: vi.fn(),
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    const nstemiSug: ClinicalSuggestionItem = {
+      id: 'dx-nstemi-confirmed',
+      domain: 'diagnosis',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '急性非ST段抬高型心肌梗死',
+      status: 'pending',
+      catalogItemId: 'dx-nstemi',
+      code: 'I21.401',
+      display: '急性非ST段抬高型心肌梗死',
+      role: 'primary',
+      verificationStatus: 'confirmed',
+      note: '替代原初步诊断不稳定型心绞痛',
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    const ckdSug: ClinicalSuggestionItem = {
+      id: 'dx-ckd-secondary',
+      domain: 'diagnosis',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '慢性肾功能不全',
+      status: 'pending',
+      catalogItemId: 'dx-ckd',
+      code: 'N18.900x005',
+      display: '慢性肾功能不全',
+      role: 'secondary',
+      verificationStatus: 'provisional',
+      note: '肌酐 118 μmol/L',
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+
+    // Auto-apply post-report confirmed primary + secondary: NSTEMI becomes primary confirmed, UA is removed (Option A)
+    act(() => {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      bridge.requestApplySuggestion('case-nstemi-upgrade', ckdSug, { silentToast: true, autoApply: true })
+      bridge.requestApplySuggestion('case-nstemi-upgrade', nstemiSug, { silentToast: true, autoApply: true })
+    })
+
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(1)
+    const entriesAfterUpgrade = saveCaseDiagnosis.mock.calls[0]![0].entries
+    expect(entriesAfterUpgrade[0]).toMatchObject({
+      catalogItemId: 'dx-nstemi',
+      role: 'primary',
+      verificationStatus: 'confirmed',
+    })
+    expect(entriesAfterUpgrade.some((e: { catalogItemId: string }) => e.catalogItemId === 'dx-ua')).toBe(false)
+    expect(entriesAfterUpgrade.map((e: { catalogItemId: string }) => e.catalogItemId)).toEqual([
+      'dx-nstemi',
+      'dx-hld',
+      'dx-htn',
+      'dx-ckd',
+    ])
+
+    // Undo NSTEMI cleanly restores the superseded preliminary primary UA back to #1
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestUndoSuggestion('case-nstemi-upgrade', nstemiSug)
+    })
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(2)
+    const entriesAfterUndo = saveCaseDiagnosis.mock.calls[1]![0].entries
+    expect(entriesAfterUndo[0]).toMatchObject({
+      catalogItemId: 'dx-ua',
+      role: 'primary',
+      verificationStatus: 'provisional',
+      note: '疑似ACS，待排NSTEMI',
+    })
+    expect(entriesAfterUndo.some((e: { catalogItemId: string }) => e.catalogItemId === 'dx-nstemi')).toBe(false)
+  })
+
+  it('self-heals an existing revision draft where confirmed NSTEMI was previously demoted to secondary beside an unedited preliminary primary UA', () => {
+    const saveCaseDiagnosis = vi.fn()
+    const detail = {
+      caseId: 'case-nstemi-heal',
+      status: 'in-consultation',
+      encounter: { id: 'enc-nstemi-heal', status: 'in-progress', versionId: '5' },
+      clinicalDocument: { signed: [{ revisionNumber: 1 }] },
+      diagnosis: {
+        draftVersion: 3,
+        confirmation: {
+          id: 'conf-v1',
+          confirmedAt: NOW,
+          provenanceId: 'prov-1',
+          revisionNumber: 1,
+          entries: [
+            {
+              catalogItemId: 'dx-ua',
+              code: 'I20.000',
+              display: '不稳定型心绞痛',
+              system: 'urn:clinmesh:reference:icd10',
+              conditionId: 'cond-1',
+              conditionVersion: '1',
+              role: 'primary',
+              verificationStatus: 'provisional',
+              note: '疑似ACS',
+            },
+            {
+              catalogItemId: 'dx-htn',
+              code: 'I10',
+              display: '高血压',
+              system: 'urn:clinmesh:reference:icd10',
+              conditionId: 'cond-2',
+              conditionVersion: '1',
+              role: 'secondary',
+              verificationStatus: 'provisional',
+            },
+          ],
+        },
+        draft: {
+          entries: [
+            { catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'provisional', note: '疑似ACS' },
+            { catalogItemId: 'dx-htn', role: 'secondary', verificationStatus: 'provisional' },
+            { catalogItemId: 'dx-nstemi', role: 'secondary', verificationStatus: 'confirmed', note: '替代原初步诊断不稳定型心绞痛' },
+          ],
+        },
+      },
+      medicationConclusion: { draftVersion: 1 },
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [
+        { id: 'dx-ua', code: 'I20.000', nameZh: '不稳定型心绞痛', nameEn: 'UA', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-htn', code: 'I10', nameZh: '高血压', nameEn: 'HTN', version: 1, system: 'urn:clinmesh:reference:icd10' },
+        { id: 'dx-nstemi', code: 'I21.401', nameZh: '急性非ST段抬高型心肌梗死', nameEn: 'NSTEMI', version: 1, system: 'urn:clinmesh:reference:icd10' },
+      ],
+      laboratory: [],
+      medications: [],
+    } as unknown as ClinicalCatalog
+
+    function Harness() {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-nstemi-heal',
+        detail,
+        catalog,
+        pageScope: 'test-nstemi-heal',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis,
+        savePrescription: vi.fn(),
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    render(<Harness />)
+
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-nstemi-heal', {
+        id: 'dx-nstemi-confirmed',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '急性非ST段抬高型心肌梗死',
+        status: 'accepted',
+        autoApplied: true,
+        catalogItemId: 'dx-nstemi',
+        code: 'I21.401',
+        display: '急性非ST段抬高型心肌梗死',
+        role: 'primary',
+        verificationStatus: 'confirmed',
+        note: '替代原初步诊断不稳定型心绞痛',
+        createdAt: NOW,
+        updatedAt: NOW,
+      }, { silentToast: true, autoApply: true })
+    })
+
+    expect(saveCaseDiagnosis).toHaveBeenCalledTimes(1)
+    const healed = saveCaseDiagnosis.mock.calls[0]![0].entries
+    expect(healed).toEqual([
+      expect.objectContaining({
+        catalogItemId: 'dx-nstemi',
+        role: 'primary',
+        verificationStatus: 'confirmed',
+      }),
+      expect.objectContaining({
+        catalogItemId: 'dx-htn',
+        role: 'secondary',
+        verificationStatus: 'provisional',
+      }),
+    ])
   })
 })

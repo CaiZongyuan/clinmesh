@@ -2062,11 +2062,12 @@
 }
 
 /* ─── Smart Suggestions Inline Working Button Animation (Active Only) ─── */
-.cm-agent-action-btn[data-working="true"] {
+.cm-agent-action-btn[data-working="true"],
+.cm-agent-action-btn[data-working="true"]:disabled {
   position: relative;
   overflow: hidden;
-  border-color: color-mix(in srgb, var(--info) 48%, transparent);
-  background: color-mix(in srgb, var(--info) 9%, var(--card));
+  border-color: color-mix(in srgb, var(--info) 52%, transparent);
+  background: color-mix(in srgb, var(--info) 10%, var(--card));
   color: var(--info);
   opacity: 1;
 }
@@ -2083,6 +2084,21 @@
   );
   transform: translate3d(-115%, 0, 0);
   pointer-events: none;
+}
+
+@keyframes cm-agent-btn-breathe {
+  0%, 100% {
+    border-color: color-mix(in srgb, var(--info) 38%, transparent);
+    background: color-mix(in srgb, var(--info) 7%, var(--card));
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 0%, transparent);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--info) 78%, transparent);
+    background: color-mix(in srgb, var(--info) 17%, var(--card));
+    box-shadow:
+      0 0 0 2.5px color-mix(in srgb, var(--info) 16%, transparent),
+      0 0 14px color-mix(in srgb, var(--info) 22%, transparent);
+  }
 }
 
 .cm-agent-working-bars {
@@ -2112,9 +2128,28 @@
   }
 }
 
+@keyframes cm-agent-label-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-action-btn[data-working="true"] {
+    animation: cm-agent-btn-breathe 2.2s ease-in-out infinite;
+  }
+
   :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-action-btn[data-working="true"]::after {
-    animation: cm-shimmer-translate 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    animation: cm-shimmer-translate 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-working-label {
+    animation: cm-agent-label-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   :root:not([data-motion="reduced"]):not([data-cm-asleep="true"]) .cm-agent-working-bar {

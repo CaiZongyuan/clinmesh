@@ -114,6 +114,26 @@ function resetWorkspaceSessionScope(): void {
   clinmeshUiAgentBridge.resetScope()
 }
 
+async function detectFrontendEntryDrift(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') {
+    return false
+  }
+  const currentEntrySrc = Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'))
+    .map(el => el.getAttribute('src') ?? '')
+    .find(src => src.includes('/assets/'))
+  if (!currentEntrySrc) return false
+  try {
+    const response = await fetch('/index.html', { cache: 'no-store' })
+    if (!response.ok) return false
+    const html = await response.text()
+    const match = html.match(/<script[^>]*type=["']module["'][^>]*src=["']([^"']*\/assets\/[^"']+)["']/i)
+    const serverEntrySrc = match?.[1]
+    return serverEntrySrc !== undefined && serverEntrySrc !== currentEntrySrc
+  } catch {
+    return false
+  }
+}
+
 function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.JSX.Element {
   const { preferences, setPreferences } = useWebPreferences()
   const messages = getWorkspaceMessages(preferences.locale)
@@ -136,6 +156,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
       await queryClient.invalidateQueries({ queryKey: sessionQueryKey })
+      const drifted = await detectFrontendEntryDrift()
+      if (drifted && typeof window !== 'undefined') {
+        window.location.reload()
+        return
+      }
       toast.success(
         preferences.locale === 'zh-CN'
           ? '演示环境已重置，4 个专病演示剧本已恢复初始状态。'

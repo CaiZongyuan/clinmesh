@@ -5,7 +5,7 @@ import type {
   ClinicalSuggestionItem,
 } from '@clinmesh/contracts/agent-sessions'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import { scheduleConfirmTargetHighlight } from '../../shell/consultation-ambient-store.ts'
@@ -1172,6 +1172,7 @@ describe('ClinicalSuggestionsPane', () => {
       'post-report:auxiliaryExamination',
       'dx-lifecycle:confirm-primary',
       'ai-rx-hosp',
+      'cds:rule-out-1#troponin',
     ])
 
     // When center prescription draft already uses reference track, hospital Rx is skipped and reference Rx is accepted
@@ -1526,5 +1527,236 @@ describe('ClinicalSuggestionsPane', () => {
     expect(screen.getAllByText('本院目录暂不可开').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByTestId('suggestion-locate-ai-lab-unavailable').textContent).toContain('去目录手动选')
     expect(screen.queryByTestId('suggestion-accept-ai-lab-unavailable')).toBeNull()
+  })
+
+  it('shows milestone working state in the bottom-right CTA button (no top banner) and allows manual accept override in no-medication mode', () => {
+    useClinicalSuggestionsBridgeStore.getState().updateCenterDraftSlice('case-banner-rx', {
+      prescriptionItems: [],
+      prescriptionMode: 'no-medication',
+    })
+    const noMedRxRow: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-rx-manual-override',
+        domain: 'prescription',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '阿司匹林肠溶片',
+        status: 'pending',
+        catalogItemId: 'med-aspirin',
+        display: '阿司匹林肠溶片',
+        doseText: '100 mg',
+        frequencyCode: 'QD',
+        routeCode: 'PO',
+        courseDays: 14,
+        quantity: 1,
+        sourceTrack: 'hospital',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: {
+        status: 'pending',
+        humanEditConflict: false,
+        trackConflictReason: '当前已切换为无需用药草稿，暂不自动填入处方；如需开药可手动写入草稿。',
+      },
+    }
+
+    // Auto-accept skips prescription while center draft is in no-medication mode
+    expect(selectAutoAcceptableSuggestions([noMedRxRow])).toEqual([])
+
+    const onServerResolve = vi.fn()
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(
+        <ClinicalSuggestionsPane
+          activeCaseId="case-banner-rx"
+          activeMilestone={{ kind: 'emr-signed', labelZh: '已签署病历' }}
+          ambientSuggestedActions={[]}
+          isRunning
+          onAmbientAction={vi.fn()}
+          onAskAssistantForSuggestions={vi.fn()}
+          onOpenGuidelineDrawer={vi.fn()}
+          onRevertAmbientField={vi.fn()}
+          onServerResolve={onServerResolve}
+          rows={[noMedRxRow]}
+          specialtyContext={MOCK_SPECIALTY_CONTEXT}
+          zh
+        />,
+      )
+
+      expect(screen.queryByTestId('suggestions-running-banner')).toBeNull()
+      const ctaBtn = screen.getByTestId('suggestions-generate-cta')
+      expect(ctaBtn.getAttribute('data-working')).toBe('true')
+      expect(ctaBtn.getAttribute('data-milestone-kind')).toBe('emr-signed')
+      expect(ctaBtn.textContent).toContain('已签署病历 · 梳理主诉与现病史要点…')
+
+      // Working copy rotates smoothly while model is running
+      act(() => {
+        vi.advanceTimersByTime(2_600)
+      })
+      expect(screen.getByTestId('suggestions-generate-cta').textContent).toContain('匹配 ICD-10 诊断目录与鉴别方向…')
+
+      // Live tool activity immediately overrides rotating phrase
+      rerender(
+        <ClinicalSuggestionsPane
+          activeActivityLabel="正在检索本院可开立诊疗目录…"
+          activeCaseId="case-banner-rx"
+          activeMilestone={{ kind: 'emr-signed', labelZh: '已签署病历' }}
+          ambientSuggestedActions={[]}
+          isRunning
+          onAmbientAction={vi.fn()}
+          onAskAssistantForSuggestions={vi.fn()}
+          onOpenGuidelineDrawer={vi.fn()}
+          onRevertAmbientField={vi.fn()}
+          onServerResolve={onServerResolve}
+          rows={[noMedRxRow]}
+          specialtyContext={MOCK_SPECIALTY_CONTEXT}
+          zh
+        />,
+      )
+      expect(screen.getByTestId('suggestions-generate-cta').textContent).toContain('正在检索本院可开立诊疗目录…')
+
+      // Collapsing dock while working still keeps the dynamic working CTA visible
+      fireEvent.click(screen.getByTestId('suggestions-dock-toggle'))
+      const collapsedCta = screen.getByTestId('suggestions-generate-cta')
+      expect(collapsedCta.getAttribute('data-working')).toBe('true')
+      expect(collapsedCta.textContent).toContain('正在检索本院可开立诊疗目录…')
+
+      // Clinician can still manually click "写入草稿" to switch back from no-medication draft
+      fireEvent.click(screen.getByTestId('overview-toggle-treatment'))
+      fireEvent.click(screen.getByTestId('draft-group-toggle-prescription'))
+      expect(screen.getAllByText('无需用药草稿').length).toBeGreaterThanOrEqual(2)
+      fireEvent.click(screen.getByTestId('suggestion-accept-ai-rx-manual-override'))
+      expect(onServerResolve).toHaveBeenCalledWith('ai-rx-manual-override', 'accept')
+      expect(
+        useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue.some(
+          req => req.suggestion.id === 'ai-rx-manual-override',
+        ),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deduplicates diagnosis overview entries by ICD-10 code, prioritizes staged confirmed primary upgrade over superseded preliminary, and suppresses lifecycle confirm-primary when replaced', () => {
+    const caseDetail = {
+      caseId: 'case-dx-dedupe',
+      encounter: { id: 'enc-dx-dedupe', status: 'in-progress', versionId: '4' },
+      patient: { id: 'pat-1', name: '陈志远', gender: 'male', birthDate: '1959-01-01' },
+      allergies: [],
+      clinicalDocument: { signed: [{ revisionNumber: 1, content: { chiefComplaint: '胸痛6小时' } }] },
+      diagnosis: {
+        draftVersion: 3,
+        confirmation: {
+          id: 'conf-1',
+          revisionNumber: 1,
+          entries: [
+            {
+              catalogItemId: 'dx-ua',
+              code: 'I20.000',
+              display: '不稳定型心绞痛',
+              role: 'primary',
+              verificationStatus: 'provisional',
+              note: '疑似ACS',
+            },
+            {
+              catalogItemId: 'dx-htn',
+              code: 'I10',
+              display: '高血压',
+              role: 'secondary',
+              verificationStatus: 'provisional',
+            },
+          ],
+        },
+      },
+      laboratoryRequests: {
+        requests: [{
+          id: 'lab-1',
+          status: 'acknowledged',
+          catalogItemId: 'lab-trop',
+          laboratoryService: { nameZh: '高敏肌钙蛋白 I' },
+          report: { revisionNumber: 1, conclusion: 'cTnI 动态升高', results: [] },
+        }],
+      },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+      medicationConclusion: {},
+    } as unknown as DoctorCaseDetail
+
+    const centerDraft = {
+      diagnosisEntries: [
+        { catalogItemId: 'dx-nstemi', role: 'primary' as const, verificationStatus: 'confirmed', note: '替代不稳定型心绞痛' },
+        { catalogItemId: 'dx-htn', role: 'secondary' as const, verificationStatus: 'provisional', note: '' },
+      ],
+    }
+
+    // Lifecycle helper must NOT re-emit confirm-primary for UA once NSTEMI confirmed primary is staged
+    expect(buildDiagnosisLifecycleSuggestions(caseDetail, centerDraft, true)).toEqual([])
+
+    const nstemiRow: UnifiedSuggestionRow = {
+      item: {
+        id: 'sug-nstemi',
+        domain: 'diagnosis',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '急性非ST段抬高型心肌梗死',
+        status: 'accepted',
+        autoApplied: true,
+        catalogItemId: 'dx-nstemi',
+        code: 'I21.401',
+        display: '急性非ST段抬高型心肌梗死',
+        role: 'primary',
+        verificationStatus: 'confirmed',
+        rationale: 'cTnI 升高伴 ST 压低',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'accepted', humanEditConflict: false },
+    }
+
+    const overview = deriveLiveClinicalOverview({
+      caseDetail,
+      centerDraft,
+      stage: 'confirm-diagnosis',
+      rows: [nstemiRow],
+      specialtyContext: MOCK_SPECIALTY_CONTEXT,
+      aiOverview: {
+        updatedAt: NOW,
+        diagnosis: {
+          summary: '确诊急性NSTEMI',
+          items: [
+            {
+              name: '急性非ST段抬高型心肌梗死（前壁）',
+              code: 'I21.401',
+              roleLabel: '主诊断 · 已确证',
+              tone: 'danger',
+              rationale: 'ECG + cTnI 升高',
+            },
+            {
+              name: '冠状动脉粥样硬化性心脏病',
+              code: 'I25.103',
+              roleLabel: '次诊断',
+              tone: 'info',
+              rationale: '基础病因',
+            },
+          ],
+        },
+      },
+      returnedSummaries: ['高敏肌钙蛋白 I：cTnI 动态升高'],
+      zh: true,
+    })
+
+    // Only ONE I21.401 entry (no duplicate "（前壁）"), placed first ahead of superseded UA
+    expect(overview.diagnosis.items.filter(item => item.code === 'I21.401')).toHaveLength(1)
+    expect(overview.diagnosis.items[0]).toMatchObject({
+      code: 'I21.401',
+      name: '急性非ST段抬高型心肌梗死',
+      badge: '主诊断 · 建议确诊（已入草稿）',
+    })
+    const supersededUa = overview.diagnosis.items.find(item => item.code === 'I20.000')
+    expect(supersededUa).toMatchObject({
+      badge: '原初步诊断 · 已由确诊主诊断替代',
+      tone: 'plain',
+    })
   })
 })

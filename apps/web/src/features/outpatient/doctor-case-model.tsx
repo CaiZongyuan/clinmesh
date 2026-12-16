@@ -432,7 +432,14 @@ export function useDoctorCaseModel({
       // and there is no server draft, snap working document directly to the newly signed revision
       // instead of re-merging stale pre-sign local edits back in.
       if (!signedRevisionAdvanced && working !== undefined && previous !== undefined) {
+        const humanEditedFields = new Set<string>(
+          useConsultationAmbientStore.getState().humanEditedFieldsByCaseId[currentDetail.caseId] ?? [],
+        )
         for (const field of Object.keys(next) as Array<keyof ClinicalDocumentContent>) {
+          if (humanEditedFields.has(field)) {
+            merged[field] = working[field] ?? ''
+            continue
+          }
           const newlyRecorded = currentDetail.consultationRecording?.additions.some(addition => addition.status === 'applied'
             && addition.ownership === 'automatic' && addition.field === field && !previous.recordedAdditionIds.has(addition.id))
           const firstAutomaticContent = currentDetail.consultationRecording?.hasSavedDraft === false
@@ -823,7 +830,6 @@ export function useDoctorCaseModel({
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => {
-      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
       if ((detail.data?.clinicalDocument?.signed.length ?? 0) > 0) {
         signStructuredDocument.reset()
         reviseClinicalDocument.reset()
@@ -852,7 +858,6 @@ export function useDoctorCaseModel({
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => {
-      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
       if ((detail.data?.clinicalDocument?.signed.length ?? 0) > 0) {
         signStructuredDocument.reset()
         reviseClinicalDocument.reset()
@@ -928,6 +933,7 @@ export function useDoctorCaseModel({
       ])
     },
     onSuccess: async (_response, variables) => {
+      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
       setWorkingClinicalDocuments(({ [variables.caseId]: _cleared, ...rest }) => rest)
       signStructuredDocument.reset()
       await Promise.all([

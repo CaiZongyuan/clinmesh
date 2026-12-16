@@ -330,15 +330,87 @@ export function deriveLiveClinicalOverview(
 
   const diagnosisEntries: LiveClinicalOverviewDiagnosisEntry[] = []
   const seenDxKeys = new Set<string>()
+  const seenDxCodes = new Set<string>()
 
   const pushDxEntry = (entry: LiveClinicalOverviewDiagnosisEntry, dedupeKey: string) => {
-    if (seenDxKeys.has(dedupeKey)) return
+    const codeKey = entry.code?.trim().toUpperCase()
+    if (seenDxKeys.has(dedupeKey) || (codeKey !== undefined && codeKey.length > 0 && seenDxCodes.has(codeKey))) return
     seenDxKeys.add(dedupeKey)
+    if (codeKey !== undefined && codeKey.length > 0) seenDxCodes.add(codeKey)
     diagnosisEntries.push(entry)
+  }
+
+  const liveDraftDxEntries = centerDraft?.diagnosisEntries ?? caseDetail?.diagnosis?.draft?.entries
+  const stagedConfirmedPrimary = liveDraftDxEntries?.find(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+
+  const pushDiagnosisSuggestionRow = (row: UnifiedSuggestionRow) => {
+    if (row.item.domain !== 'diagnosis') return
+    if (row.reconciled.status === 'dismissed' || row.reconciled.status === 'committed') return
+    const dx = row.item
+    const nameKey = normalizeKey(dx.display)
+    const aiMatch = (dx.code ? aiDxByCode.get(dx.code.trim().toUpperCase()) : undefined) ?? aiDxByName.get(nameKey)
+    const isUpgradeToConfirmed = dx.role === 'primary' && dx.verificationStatus === 'confirmed'
+    const isSevereDx = dx.code !== undefined && SEVERE_DIAGNOSIS_PREFIXES.some(p => dx.code!.toUpperCase().startsWith(p))
+    const isReverted = row.reconciled.status === 'reverted'
+    const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
+    const badge = isReverted
+      ? (zh ? '已撤回' : 'Reverted')
+      : isUpgradeToConfirmed
+        ? (isStaged ? (zh ? '主诊断 · 建议确诊（已入草稿）' : 'Primary · Confirm (Draft)') : (zh ? '主诊断 · 建议确诊' : 'Primary · Confirm'))
+        : dx.role === 'primary'
+          ? (zh ? '主诊断 · 已入草稿' : 'Primary · Draft')
+          : (zh ? '次诊断 · 已入草稿' : 'Secondary · Draft')
+    const tone: ClinicalOverviewTone = isReverted
+      ? 'plain'
+      : isUpgradeToConfirmed && isSevereDx
+        ? 'danger'
+        : isStaged
+          ? 'success'
+          : 'info'
+    pushDxEntry({
+      name: dx.display,
+      ...(dx.code ? { code: dx.code } : {}),
+      badge,
+      tone,
+      rationale: aiMatch?.rationale ?? dx.rationale ?? dx.note ?? (zh ? '已写入诊断草稿，待医生核对确认。' : 'Staged in diagnosis draft for clinician review.'),
+      ...(aiMatch?.missingEvidence ? { missingEvidence: aiMatch.missingEvidence } : {}),
+    }, nameKey)
+  }
+
+  // 2a-pre. If a post-report confirmed primary diagnosis is actively replacing an earlier
+  // preliminary primary in the revision draft, surface the new confirmed primary first.
+  type ConfirmedDiagnosisEntry = NonNullable<
+    NonNullable<DoctorCaseDetail['diagnosis']>['confirmation']
+  >['entries'][number]
+  const supersededPrelimEntries: ConfirmedDiagnosisEntry[] = []
+  if (stagedConfirmedPrimary !== undefined) {
+    for (const row of rows) {
+      if (
+        row.item.domain === 'diagnosis'
+        && row.item.catalogItemId === stagedConfirmedPrimary.catalogItemId
+        && row.item.role === 'primary'
+        && row.item.verificationStatus === 'confirmed'
+      ) {
+        pushDiagnosisSuggestionRow(row)
+      }
+    }
   }
 
   // 2a. Confirmed/recorded HIS diagnoses first (authoritative)
   for (const entry of caseDetail?.diagnosis?.confirmation?.entries ?? []) {
+    const isSupersededPreliminaryPrimary =
+      entry.role === 'primary'
+      && entry.verificationStatus !== 'confirmed'
+      && stagedConfirmedPrimary !== undefined
+      && stagedConfirmedPrimary.catalogItemId !== entry.catalogItemId
+      && liveDraftDxEntries !== undefined
+      && !liveDraftDxEntries.some(draftItem => draftItem.catalogItemId === entry.catalogItemId)
+    if (isSupersededPreliminaryPrimary) {
+      supersededPrelimEntries.push(entry)
+      continue
+    }
     const codeKey = entry.code.trim().toUpperCase()
     const nameKey = normalizeKey(entry.display)
     const aiMatch = aiDxByCode.get(codeKey) ?? aiDxByName.get(nameKey)
@@ -371,36 +443,18 @@ export function deriveLiveClinicalOverview(
 
   // 2b. Active diagnosis suggestion rows / staged drafts not yet formally confirmed
   for (const row of rows) {
-    if (row.item.domain !== 'diagnosis') continue
-    if (row.reconciled.status === 'dismissed' || row.reconciled.status === 'committed') continue
-    const dx = row.item
-    const nameKey = normalizeKey(dx.display)
-    const aiMatch = (dx.code ? aiDxByCode.get(dx.code.trim().toUpperCase()) : undefined) ?? aiDxByName.get(nameKey)
-    const isUpgradeToConfirmed = dx.role === 'primary' && dx.verificationStatus === 'confirmed'
-    const isSevereDx = dx.code !== undefined && SEVERE_DIAGNOSIS_PREFIXES.some(p => dx.code!.toUpperCase().startsWith(p))
-    const isReverted = row.reconciled.status === 'reverted'
-    const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
-    const badge = isReverted
-      ? (zh ? '已撤回' : 'Reverted')
-      : isUpgradeToConfirmed
-        ? (isStaged ? (zh ? '主诊断 · 建议确诊（已入草稿）' : 'Primary · Confirm (Draft)') : (zh ? '主诊断 · 建议确诊' : 'Primary · Confirm'))
-        : dx.role === 'primary'
-          ? (zh ? '主诊断 · 已入草稿' : 'Primary · Draft')
-          : (zh ? '次诊断 · 已入草稿' : 'Secondary · Draft')
-    const tone: ClinicalOverviewTone = isReverted
-      ? 'plain'
-      : isUpgradeToConfirmed && isSevereDx
-        ? 'danger'
-        : isStaged
-          ? 'success'
-          : 'info'
+    pushDiagnosisSuggestionRow(row)
+  }
+
+  // 2b-post. Keep superseded preliminary primary visible at the bottom with explicit replacement badge until revision is confirmed
+  for (const entry of supersededPrelimEntries) {
+    const nameKey = normalizeKey(entry.display)
     pushDxEntry({
-      name: dx.display,
-      ...(dx.code ? { code: dx.code } : {}),
-      badge,
-      tone,
-      rationale: aiMatch?.rationale ?? dx.rationale ?? dx.note ?? (zh ? '已写入诊断草稿，待医生核对确认。' : 'Staged in diagnosis draft for clinician review.'),
-      ...(aiMatch?.missingEvidence ? { missingEvidence: aiMatch.missingEvidence } : {}),
+      name: entry.display,
+      code: entry.code,
+      badge: zh ? '原初步诊断 · 已由确诊主诊断替代' : 'Prior Prelim · Replaced in Draft',
+      tone: 'plain',
+      rationale: entry.note ?? (zh ? '已从本次修订草稿移出，确认修订诊断后保留在历史版本记录中。' : 'Removed from current revision draft; preserved in prior version history.'),
     }, nameKey)
   }
 
@@ -707,6 +761,7 @@ export function deriveLiveClinicalOverview(
     if (seenTreatmentKeys.has(key)) continue
     const isBlocked = rx.safetyBlocker !== undefined
     const isTrackConflict = row.reconciled.trackConflictReason !== undefined
+    const isNoMedicationDraft = row.reconciled.trackConflictReason?.includes('无需用药草稿') === true
     const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
     const isReverted = row.reconciled.status === 'reverted'
     if (isStaged && !isBlocked) stagedRxCount += 1
@@ -714,13 +769,15 @@ export function deriveLiveClinicalOverview(
       name: `${rx.display || rx.title} ${rx.doseText} ${rx.frequencyCode}`,
       status: isBlocked
         ? (zh ? '安全拦截' : 'Blocked')
-        : isTrackConflict
-          ? (zh ? '轨道冲突' : 'Track conflict')
-          : isStaged
-            ? (zh ? '已入处方草稿' : 'In Rx draft')
-            : isReverted
-              ? (zh ? '已撤回' : 'Reverted')
-              : (zh ? '同步至处方草稿中' : 'Staging to Rx'),
+        : isNoMedicationDraft
+          ? (zh ? '无需用药草稿' : 'No-medication draft')
+          : isTrackConflict
+            ? (zh ? '轨道冲突' : 'Track conflict')
+            : isStaged
+              ? (zh ? '已入处方草稿' : 'In Rx draft')
+              : isReverted
+                ? (zh ? '已撤回' : 'Reverted')
+                : (zh ? '同步至处方草稿中' : 'Staging to Rx'),
       tone: isBlocked ? 'danger' : isTrackConflict ? 'warning' : isStaged ? 'success' : isReverted ? 'plain' : 'info',
       description: isBlocked
         ? rx.safetyBlocker!

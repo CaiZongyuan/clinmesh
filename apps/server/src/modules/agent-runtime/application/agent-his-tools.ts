@@ -3933,6 +3933,8 @@ export function createProductionHisToolsBundle(
               sourceTurnSequence: args.sourceTurnSequence ?? (activeMeta && activeMeta.turnSequenceTo > 0 ? activeMeta.turnSequenceTo : undefined),
               roundNumber: args.roundNumber ?? (activeMeta && activeMeta.roundNumber > 0 ? activeMeta.roundNumber : undefined),
               humanEditedFields: [...mergedHumanEdited],
+              baselineDraftVersion: activeMeta?.baselineDraftVersion,
+              baselineDocumentSnapshot: activeMeta?.baselineDocumentSnapshot,
               allowAfterSign: activeMeta === null || activeMeta.allowRevisionDraft === true,
               executeHisOperation: (convId, opId, opArgs, opts) =>
                 executeHisOperation(convId, opId, opArgs, { ...opts, internalSubCall: true }),

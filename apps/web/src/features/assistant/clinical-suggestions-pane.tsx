@@ -38,7 +38,7 @@ import {
   StethoscopeIcon,
   Undo2Icon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   reconcileSuggestionVisualState,
   useClinicalSuggestionsBridgeStore,
@@ -58,6 +58,7 @@ import {
   deriveLiveClinicalOverview,
   type OverviewCardKey,
 } from './clinical-overview-model.ts'
+import type { ActiveAmbientMilestoneInfo } from './use-consultation-ambient-bridge.ts'
 
 const FIELD_LABELS_ZH: Readonly<Record<AmbientClinicalDocumentFieldKey, string>> = {
   chiefComplaint: '主诉',
@@ -173,8 +174,16 @@ function projectCdsPromptSuggestions(
     if (card.category === 'rule-out-checklist') {
       for (const ruleItem of card.ruleOutItems) {
         if (ruleItem.dismissal !== null || ruleItem.status !== 'not-ordered') continue
-        if ((ruleItem.catalogItemKind !== 'laboratory' && ruleItem.catalogItemKind !== 'examination') || !ruleItem.catalogItemId) continue
-        const isExamination = ruleItem.catalogItemKind === 'examination'
+        if (
+          (ruleItem.catalogItemKind !== 'laboratory'
+            && ruleItem.catalogItemKind !== 'examination'
+            && ruleItem.catalogItemKind !== 'imaging'
+            && ruleItem.catalogItemKind !== 'pathology')
+          || !ruleItem.catalogItemId
+        ) continue
+        const subKind: ClinicalSuggestionInvestigationSubKind = ruleItem.catalogItemKind
+        const isLab = subKind === 'laboratory'
+        const isPathology = subKind === 'pathology'
         const allowed = ruleItem.allowedIndicationCodes ?? []
         const indicationCode = allowed.length === 0 || allowed.includes('clinical-evaluation')
           ? 'clinical-evaluation'
@@ -184,16 +193,22 @@ function projectCdsPromptSuggestions(
         items.push({
           id: `cds:${card.cardId}#${ruleItem.id}`,
           domain: 'investigation',
-          subKind: isExamination ? 'examination' : 'laboratory',
+          subKind,
           source: 'cds',
           sourceLabel: zh ? '专病规则' : 'CDS Rule',
           title: ruleItem.labelZh,
-          status: actionable ? 'accepted' : 'pending',
-          autoApplied: actionable,
+          status: 'pending',
+          ...(actionable ? { autoApplied: true } : {}),
           catalogItemId: ruleItem.catalogItemId,
           display: ruleItem.labelZh,
-          ...(isExamination ? {} : { indicationCode }),
-          ...(ruleItem.purposeZh ? { indication: ruleItem.purposeZh } : isExamination ? { indication: ruleItem.labelZh } : {}),
+          ...(isLab ? { indicationCode } : {}),
+          ...(isPathology
+            ? { purpose: ruleItem.purposeZh ?? ruleItem.labelZh }
+            : ruleItem.purposeZh
+              ? { indication: ruleItem.purposeZh }
+              : !isLab
+                ? { indication: ruleItem.labelZh }
+                : {}),
           ...(priceText !== undefined ? { priceText } : {}),
           ...(ruleItem.reviewedService !== null && ruleItem.reviewedService !== undefined
             ? { reviewedService: ruleItem.reviewedService }
@@ -444,6 +459,15 @@ export function buildDiagnosisLifecycleSuggestions(
     entry => entry.role === 'primary',
   )
   if (recordedPrimary === undefined || recordedPrimary.verificationStatus === 'confirmed') {
+    return []
+  }
+  const stagedEntries = centerDraft?.diagnosisEntries ?? caseDetail.diagnosis?.draft?.entries ?? []
+  const hasReplacementConfirmedPrimary = stagedEntries.some(
+    entry => entry.role === 'primary'
+      && entry.verificationStatus === 'confirmed'
+      && entry.catalogItemId !== recordedPrimary.catalogItemId,
+  )
+  if (hasReplacementConfirmedPrimary) {
     return []
   }
 
@@ -862,8 +886,16 @@ export function useUnifiedClinicalSuggestions(input: {
     for (const item of buildPostReportSuggestions(caseDetail, zh)) {
       pushUnique(item)
     }
-    for (const item of buildDiagnosisLifecycleSuggestions(caseDetail, centerDraft, zh)) {
-      pushUnique(item)
+    const hasServerConfirmedPrimaryUpgrade = ordered.some(
+      item => item.domain === 'diagnosis'
+        && item.status !== 'dismissed'
+        && item.role === 'primary'
+        && item.verificationStatus === 'confirmed',
+    )
+    if (!hasServerConfirmedPrimaryUpgrade) {
+      for (const item of buildDiagnosisLifecycleSuggestions(caseDetail, centerDraft, zh)) {
+        pushUnique(item)
+      }
     }
     // Only project CDS rule-out investigation cards after first EMR is signed & preliminary diagnosis is recorded (Stage 3+).
     const readyForInvestigations = (caseDetail?.clinicalDocument?.signed.length ?? 0) >= 1
@@ -980,7 +1012,7 @@ export function selectAutoAcceptableSuggestions(
     // automatically re-stage into the center workspace so items never degrade back to unapplied.
     if (row.item.status !== 'accepted' && row.item.autoApplied === false) continue
     if (alreadyAutoAccepted?.[row.item.id] === true) continue
-    if (row.item.id.startsWith('ambient-prov:') || row.item.id.startsWith('cds:')) continue
+    if (row.item.id.startsWith('ambient-prov:')) continue
 
     if (row.item.domain === 'prescription') {
       const suggestionTrack = row.item.sourceTrack
@@ -999,6 +1031,8 @@ export function selectAutoAcceptableSuggestions(
 
 export interface ClinicalSuggestionsPaneProps {
   readonly activeCaseId: string | null
+  readonly activeMilestone?: ActiveAmbientMilestoneInfo | null | undefined
+  readonly activeActivityLabel?: string | null | undefined
   readonly caseDetail?: DoctorCaseDetail | undefined
   readonly workflowStage?: OutpatientWorkflowStage | undefined
   readonly clinicalOverview?: ClinicalOverview | null | undefined
@@ -1021,6 +1055,8 @@ export interface ClinicalSuggestionsPaneProps {
 
 export function ClinicalSuggestionsPane({
   activeCaseId,
+  activeMilestone = null,
+  activeActivityLabel = null,
   caseDetail,
   workflowStage,
   clinicalOverview,
@@ -1199,7 +1235,12 @@ export function ClinicalSuggestionsPane({
       setBlockerModal(item)
       return
     }
-    if (reconciled.trackConflictReason !== undefined) {
+    const isNoMedicationDraftOnly = item.domain === 'prescription'
+      && centerDraft?.prescriptionMode === 'no-medication'
+      && caseDetail?.medicationConclusion?.noMedication === undefined
+      && !(caseDetail?.medicationConclusion?.prescription !== undefined
+        && caseDetail.medicationConclusion.prescription.status !== 'withdrawn')
+    if (reconciled.trackConflictReason !== undefined && !isNoMedicationDraftOnly) {
       const isConclusionLocked = reconciled.trackConflictReason.includes('正式处方')
         || reconciled.trackConflictReason.includes('无需用药')
       toast.add({
@@ -1379,7 +1420,14 @@ export function ClinicalSuggestionsPane({
           return <Badge variant="warning">{zh ? '手改冲突' : 'Edit conflict'}</Badge>
         }
         if (reconciled.trackConflictReason !== undefined) {
-          return <Badge variant="warning">{zh ? '轨道冲突' : 'Track conflict'}</Badge>
+          const isNoMedDraft = reconciled.trackConflictReason.includes('无需用药草稿')
+          return (
+            <Badge variant="warning">
+              {isNoMedDraft
+                ? (zh ? '无需用药草稿' : 'No-med draft')
+                : (zh ? '轨道冲突' : 'Track conflict')}
+            </Badge>
+          )
         }
         return <Badge variant="info">{zh ? '待写入草稿' : 'Ready to stage'}</Badge>
       }
@@ -1702,6 +1750,90 @@ export function ClinicalSuggestionsPane({
   ).length
   const visibleDomains = filter === 'all' ? DOMAIN_ORDER : [filter]
   const primaryDockAction = combinedNextActions.find(a => a.kind === 'inspect-record') ?? combinedNextActions[0]
+  const workingDockPhrases = useMemo<readonly string[]>(() => {
+    if (activeMilestone === null) {
+      return zh
+        ? [
+            '正在梳理当前病历与问诊要点…',
+            '正在对照专病路径与安全红线…',
+            '正在检索本院可开立诊疗目录…',
+            '正在刷新总览并同步中间草稿…',
+          ]
+        : [
+            'Reviewing current EMR & consultation notes…',
+            'Checking specialty pathway & safety rules…',
+            'Searching hospital orderable catalog…',
+            'Refreshing overview & staging center drafts…',
+          ]
+    }
+    if (!zh) {
+      return [
+        `${activeMilestone.labelZh} · reviewing clinical context…`,
+        `${activeMilestone.labelZh} · checking catalog & safety rules…`,
+        `${activeMilestone.labelZh} · staging next-step drafts…`,
+      ]
+    }
+    switch (activeMilestone.kind) {
+      case 'emr-signed':
+        return [
+          '已签署病历 · 梳理主诉与现病史要点…',
+          '匹配 ICD-10 诊断目录与鉴别方向…',
+          '准备初步诊断草稿待医生确认…',
+          '同步刷新患者总体情况总览…',
+        ]
+      case 'diagnosis-confirmed':
+        return [
+          '已确认诊断 · 对照专病排雷清单…',
+          '检索本院可开立检验与检查目录…',
+          '核对项目计价与临床指征…',
+          '写入中间「检验检查」待开清单…',
+        ]
+      case 'reports-acknowledged':
+        return [
+          '报告已阅 · 提炼检验检查异常指标…',
+          '综合报告结论推演确诊主诊断…',
+          '整理辅助检查与评估修订要点…',
+          '同步更新中间诊断与病历草稿…',
+        ]
+      case 'diagnosis-updated':
+        return [
+          '已更新诊断 · 核对修订病历要素…',
+          '结合最新诊断评估下一步诊疗…',
+          '同步病历修订与后续草稿中…',
+          '刷新患者总体情况与质控要点…',
+        ]
+      case 'emr-revised':
+        return [
+          '已更新病历 · 核查过敏史与安全红线…',
+          '检索本院药房目录与整包装规格…',
+          '匹配推荐剂量、频次与疗程…',
+          '写入中间「处方」草稿待签发…',
+        ]
+      case 'prescription-finalized':
+        return [
+          '已开具处方 · 核查完诊门禁项目…',
+          '检查处置与随访记录完整性…',
+          '整理用药宣教与复诊警示要点…',
+          '刷新完诊就绪状态与总览…',
+        ]
+    }
+  }, [activeMilestone, zh])
+
+  const [workingPhraseIndex, setWorkingPhraseIndex] = useState(0)
+  useEffect(() => {
+    setWorkingPhraseIndex(0)
+    if (!isRunning || workingDockPhrases.length <= 1 || typeof window === 'undefined') return
+    const timer = window.setInterval(() => {
+      setWorkingPhraseIndex(prev => (prev + 1) % workingDockPhrases.length)
+    }, 2_600)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [activeMilestone?.kind, isRunning, workingDockPhrases.length])
+
+  const workingDockLabel = (activeActivityLabel && activeActivityLabel.trim().length > 0)
+    ? activeActivityLabel
+    : (workingDockPhrases[workingPhraseIndex % workingDockPhrases.length] ?? workingDockPhrases[0]!)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="clinical-suggestions-pane">
@@ -2172,7 +2304,7 @@ export function ClinicalSuggestionsPane({
         >
           {dockCollapsed ? (
             <div className="flex items-center gap-1.5">
-              {primaryDockAction !== undefined ? (
+              {!isRunning && primaryDockAction !== undefined ? (
                 <Button
                   className="h-8 min-w-0 flex-1 justify-center gap-1.5 border-info/40 bg-info/10 px-3 text-[13px] font-medium text-info hover:bg-info/15 hover:text-info"
                   data-testid={`ambient-action-${primaryDockAction.id}`}
@@ -2189,7 +2321,8 @@ export function ClinicalSuggestionsPane({
                 </Button>
               ) : (
                 <Button
-                  className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-1.5 text-[13px]"
+                  className="cm-agent-action-btn h-8 min-w-0 flex-1 justify-center gap-1.5 text-[13px] font-medium"
+                  data-milestone-kind={isRunning && activeMilestone !== null ? activeMilestone.kind : undefined}
                   data-testid="suggestions-generate-cta"
                   data-working={isRunning ? 'true' : 'false'}
                   disabled={isRunning}
@@ -2198,12 +2331,23 @@ export function ClinicalSuggestionsPane({
                   type="button"
                   variant="outline"
                 >
-                  <SparklesIcon aria-hidden="true" className="size-4 text-info" />
-                  <span className="truncate">
-                    {isRunning
-                      ? (zh ? '临床助手分析中…' : 'Analyzing…')
-                      : (zh ? '生成智能建议' : 'Generate suggestions')}
-                  </span>
+                  {isRunning ? (
+                    <>
+                      <span aria-hidden="true" className="cm-agent-working-bars shrink-0">
+                        <span className="cm-agent-working-bar" />
+                        <span className="cm-agent-working-bar" />
+                        <span className="cm-agent-working-bar" />
+                      </span>
+                      <span className="cm-agent-working-label truncate" key={workingDockLabel}>
+                        {workingDockLabel}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <SparklesIcon aria-hidden="true" className="size-4 text-info" />
+                      <span className="truncate">{zh ? '生成智能建议' : 'Generate suggestions'}</span>
+                    </>
+                  )}
                 </Button>
               )}
               <Button
@@ -2224,6 +2368,7 @@ export function ClinicalSuggestionsPane({
               <div className="flex items-center gap-1.5">
                 <Button
                   className="cm-agent-action-btn h-9 min-w-0 flex-1 justify-center gap-2 text-[13px] font-medium"
+                  data-milestone-kind={isRunning && activeMilestone !== null ? activeMilestone.kind : undefined}
                   data-testid="suggestions-generate-cta"
                   data-working={isRunning ? 'true' : 'false'}
                   disabled={isRunning}
@@ -2234,12 +2379,12 @@ export function ClinicalSuggestionsPane({
                 >
                   {isRunning ? (
                     <>
-                      <span aria-hidden="true" className="cm-agent-working-bars">
+                      <span aria-hidden="true" className="cm-agent-working-bars shrink-0">
                         <span className="cm-agent-working-bar" />
                         <span className="cm-agent-working-bar" />
                         <span className="cm-agent-working-bar" />
                       </span>
-                      <span className="truncate">{zh ? '临床助手正在分析病例并刷新总览…' : 'Assistant analyzing & updating overview…'}</span>
+                      <span className="cm-agent-working-label truncate" key={workingDockLabel}>{workingDockLabel}</span>
                     </>
                   ) : (
                     <>

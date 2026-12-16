@@ -133,6 +133,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       await next()
       if (context.req.method === 'GET' || context.req.method === 'HEAD') {
         context.header('Access-Control-Allow-Origin', '*')
+        context.header('Cache-Control', 'public, max-age=31536000, immutable')
       }
     })
     app.use('/widget-runtime/*', async (context, next) => {
@@ -141,11 +142,25 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         applyWidgetRuntimeSecurityHeaders(context)
       }
     })
+    app.use('*', async (context, next) => {
+      await next()
+      if (context.req.method !== 'GET' && context.req.method !== 'HEAD') return
+      const contentType = context.res.headers.get('content-type') ?? ''
+      if (context.req.path === '/' || context.req.path === '/index.html' || contentType.includes('text/html')) {
+        context.header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        context.header('Pragma', 'no-cache')
+        context.header('Expires', '0')
+      }
+    })
     app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))
     const serveEntryPoint = serveStatic({ root: options.webRoot, path: 'index.html' })
     app.get('*', async (context, next) => {
       if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
-      return (await serveEntryPoint(context, next)) ?? context.notFound()
+      const response = await ((await serveEntryPoint(context, next)) ?? context.notFound())
+      response.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate')
+      response.headers.set('Pragma', 'no-cache')
+      response.headers.set('Expires', '0')
+      return response
     })
   }
 

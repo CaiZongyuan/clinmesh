@@ -543,20 +543,33 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
     ).toEqual({ status: 'committed', humanEditConflict: false })
   })
 
-  it('reconciles autoApplied CDS pack rule-out items as accepted until reverted and tracks autoAcceptedIds per case', () => {
+  it('reconciles CDS pack rule-out items strictly against live center draft presence (no false accepted) and tracks autoAcceptedIds per case', () => {
     const cdsExam: ClinicalSuggestionItem = {
       ...makeInvestigationSuggestion('examination', 'exam-ecg'),
       id: 'cds:rule-out-1#ecg',
       source: 'cds',
-      status: 'accepted',
+      status: 'pending',
       autoApplied: true,
     }
 
+    // Not yet staged in center pending list -> pending (so auto-accept stages it into sessionStorage)
     expect(
       reconcileSuggestionVisualState({
         suggestion: cdsExam,
         caseDetail: undefined,
         centerDraft: { investigationIds: { examination: [] } },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'pending', humanEditConflict: false })
+
+    // Once actually staged into center pending list -> accepted
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: cdsExam,
+        caseDetail: undefined,
+        centerDraft: { investigationIds: { examination: ['exam-ecg'] } },
         undoSnapshot: undefined,
         optimisticStatus: undefined,
         humanEditedFields: [],
@@ -584,5 +597,104 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
     })
     store.clearCaseBridgeState('case-auto-1')
     expect(useClinicalSuggestionsBridgeStore.getState().autoAcceptedIdsByCaseId['case-auto-1']).toBeUndefined()
+  })
+
+  it('flags prescription suggestions when center draft is switched to no-medication mode and reconciles Choice A demoted AI primary diagnosis cleanly after reload', () => {
+    const rxSuggestion: ClinicalSuggestionItem = {
+      id: 'rx-no-med-check',
+      domain: 'prescription',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '阿司匹林肠溶片',
+      status: 'pending',
+      catalogItemId: 'med-aspirin',
+      display: '阿司匹林肠溶片',
+      doseText: '100 mg',
+      frequencyCode: 'QD',
+      routeCode: 'PO',
+      courseDays: 14,
+      quantity: 1,
+      sourceTrack: 'hospital',
+      createdAt: '2026-12-12T10:00:00+08:00',
+      updatedAt: '2026-12-12T10:00:00+08:00',
+    }
+    const rxReconciled = reconcileSuggestionVisualState({
+      suggestion: rxSuggestion,
+      caseDetail: undefined,
+      centerDraft: { prescriptionItems: [], prescriptionMode: 'no-medication' },
+      undoSnapshot: undefined,
+      optimisticStatus: undefined,
+      humanEditedFields: [],
+    })
+    expect(rxReconciled.status).toBe('pending')
+    expect(rxReconciled.trackConflictReason).toContain('无需用药草稿')
+
+    const aiPrimaryDx: ClinicalSuggestionItem = {
+      id: 'dx-ai-primary',
+      domain: 'diagnosis',
+      source: 'agent',
+      sourceLabel: 'AI 助手',
+      title: '不稳定型心绞痛',
+      status: 'accepted',
+      autoApplied: true,
+      catalogItemId: 'dx-ua',
+      code: 'I20.0',
+      display: '不稳定型心绞痛',
+      role: 'primary',
+      verificationStatus: 'provisional',
+      createdAt: '2026-12-12T10:00:00+08:00',
+      updatedAt: '2026-12-12T10:00:00+08:00',
+    }
+    // After reload (undoSnapshot cleared), AI primary staged as secondary beside clinician primary stays accepted
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: aiPrimaryDx,
+        caseDetail: undefined,
+        centerDraft: {
+          diagnosisEntries: [
+            { catalogItemId: 'dx-doc-primary', role: 'primary', verificationStatus: 'provisional', note: '医生主诊断' },
+            { catalogItemId: 'dx-ua', role: 'secondary', verificationStatus: 'provisional', note: '' },
+          ],
+        },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'accepted', humanEditConflict: false })
+
+    // Exception: confirmed primary upgrade previously demoted beside an UNEDITED preliminary confirmation primary
+    // returns pending so auto-apply cleanly upgrades & replaces the superseded preliminary primary (Option A)
+    const aiConfirmedPrimary: ClinicalSuggestionItem = {
+      ...aiPrimaryDx,
+      id: 'dx-ai-nstemi-confirmed',
+      catalogItemId: 'dx-nstemi',
+      code: 'I21.401',
+      display: '急性非ST段抬高型心肌梗死',
+      role: 'primary',
+      verificationStatus: 'confirmed',
+    }
+    expect(
+      reconcileSuggestionVisualState({
+        suggestion: aiConfirmedPrimary,
+        caseDetail: {
+          diagnosis: {
+            confirmation: {
+              entries: [
+                { catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'provisional', note: '疑似ACS' },
+              ],
+            },
+          },
+        } as unknown as DoctorCaseDetail,
+        centerDraft: {
+          diagnosisEntries: [
+            { catalogItemId: 'dx-ua', role: 'primary', verificationStatus: 'provisional', note: '疑似ACS' },
+            { catalogItemId: 'dx-nstemi', role: 'secondary', verificationStatus: 'confirmed', note: '' },
+          ],
+        },
+        undoSnapshot: undefined,
+        optimisticStatus: undefined,
+        humanEditedFields: [],
+      }),
+    ).toEqual({ status: 'pending', humanEditConflict: false })
   })
 })

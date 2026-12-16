@@ -316,6 +316,41 @@ export function useClinicalSuggestionsLinkage({
     const rxPreviousMode = prescriptionDraft.value.mode
     const rxSnapshots: Array<{ id: string; snapshot: Extract<SuggestionUndoSnapshot, { kind: 'prescription' }> }> = []
 
+    const initialAiDiagSnapshots = Object.values(bridge.undoSnapshotsByCaseId[caseId] ?? {})
+      .filter((snap): snap is Extract<SuggestionUndoSnapshot, { kind: 'diagnosis' }> => snap.kind === 'diagnosis')
+    const confirmedEntriesById = new Map(
+      (detail.diagnosis?.confirmation?.entries ?? []).map(entry => [entry.catalogItemId, entry]),
+    )
+    const confirmedPrimaryEntry = (detail.diagnosis?.confirmation?.entries ?? []).find(
+      entry => entry.role === 'primary',
+    )
+    const initialHumanDiagIds = new Set<string>(
+      diagnosisDraft.value.entries
+        .filter((entry) => {
+          const matchedAiSnap = initialAiDiagSnapshots.find(snap => snap.catalogItemId === entry.catalogItemId)
+          if (matchedAiSnap !== undefined) {
+            return (
+              entry.role !== matchedAiSnap.appliedRole
+              || entry.verificationStatus !== matchedAiSnap.appliedVerificationStatus
+              || entry.note.trim() !== matchedAiSnap.appliedNote.trim()
+            )
+          }
+          // An unmodified entry copied from the prior confirmed version (e.g. seeded when
+          // a secondary diagnosis was auto-staged) is NOT a manual clinician draft edit.
+          const confirmedMatch = confirmedEntriesById.get(entry.catalogItemId)
+          if (
+            confirmedMatch !== undefined
+            && entry.role === confirmedMatch.role
+            && entry.verificationStatus === confirmedMatch.verificationStatus
+            && entry.note.trim() === (confirmedMatch.note ?? '').trim()
+          ) {
+            return false
+          }
+          return true
+        })
+        .map(entry => entry.catalogItemId),
+    )
+
     const orderedBatch = batch.toSorted((a, b) => {
       const aPrimary = a.suggestion.domain === 'diagnosis' && a.suggestion.role === 'primary' ? 0 : 1
       const bPrimary = b.suggestion.domain === 'diagnosis' && b.suggestion.role === 'primary' ? 0 : 1
@@ -324,9 +359,15 @@ export function useClinicalSuggestionsLinkage({
 
     for (const next of orderedBatch) {
       const sug = next.suggestion
+      const isAutoApply = next.autoApply === true
 
       // Domain 1: Structured 12-field EMR Record (supports both pre-sign draft AND post-sign revision draft!)
       if (sug.domain === 'record') {
+        const liveHumanEditedFields = useConsultationAmbientStore.getState().humanEditedFieldsByCaseId[caseId] ?? []
+        if (isAutoApply && liveHumanEditedFields.includes(sug.field)) {
+          bridge.setOptimisticStatus(caseId, sug.id, null)
+          continue
+        }
         const baseDoc = nextDoc ?? currentClinicalDocument ?? createWorkingClinicalDocument(detail)
         const previousValue = baseDoc[sug.field] ?? ''
         const previousTrim = previousValue.trim()
@@ -375,46 +416,130 @@ export function useClinicalSuggestionsLinkage({
         const existingEntry = seededFromConfirmation.find(entry => entry.catalogItemId === sug.catalogItemId)
         const catalogEntry = catalog?.diagnoses.find(item => item.id === sug.catalogItemId)
         const existingPrimary = seededFromConfirmation.find(entry => entry.role === 'primary')
+        // An existing primary diagnosis can be upgraded & replaced (Option A: remove old preliminary
+        // primary from revision draft, keeping version history intact) ONLY when:
+        // 1. It is NOT a clinician-authored/edited entry in the current draft, AND
+        // 2. It is a preliminary/unconfirmed primary (either in draft or in the prior confirmation
+        //    before temporary lifecycle auto-confirmation).
+        const isUneditedPreliminaryPrimary =
+          existingPrimary !== undefined
+          && !initialHumanDiagIds.has(existingPrimary.catalogItemId)
+          && (
+            existingPrimary.verificationStatus !== 'confirmed'
+            || (
+              confirmedPrimaryEntry !== undefined
+              && confirmedPrimaryEntry.catalogItemId === existingPrimary.catalogItemId
+              && confirmedPrimaryEntry.verificationStatus !== 'confirmed'
+            )
+          )
+        const isConfirmedUpgradeOverPreliminary =
+          sug.role === 'primary'
+          && sug.verificationStatus === 'confirmed'
+          && existingPrimary !== undefined
+          && existingPrimary.catalogItemId !== sug.catalogItemId
+          && isUneditedPreliminaryPrimary
 
         if (existingEntry !== undefined) {
-          const effectiveRole: 'primary' | 'secondary' =
-            sug.role === 'primary' ? 'primary' : existingEntry.role
-          const effectiveStatus = effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
-            ? 'provisional'
-            : existingEntry.verificationStatus === 'confirmed'
-              && (sug.verificationStatus === 'provisional' || sug.verificationStatus === 'unconfirmed')
-              ? 'confirmed'
-              : sug.verificationStatus
-          const effectiveNote = sug.note !== undefined && sug.note.trim().length > 0
-            ? sug.note.trim()
-            : existingEntry.note
+          const isHumanDraftEntry = initialHumanDiagIds.has(existingEntry.catalogItemId)
+          const hasOtherPrimary = existingPrimary !== undefined
+            && existingPrimary.catalogItemId !== existingEntry.catalogItemId
+          // Self-heal case: if a confirmed-primary AI suggestion was previously auto-staged as
+          // secondary (e.g. before Option A fix or after page reload) with exact matching status
+          // and note while the prior preliminary primary remains unedited, allow upgrading it.
+          const isPreviouslyDemotedAiUpgrade =
+            isConfirmedUpgradeOverPreliminary
+            && existingEntry.role === 'secondary'
+            && existingEntry.verificationStatus === sug.verificationStatus
+            && existingEntry.note.trim() === (sug.note ?? '').trim()
+          const canUpgradeToConfirmedPrimary =
+            isConfirmedUpgradeOverPreliminary && (!isHumanDraftEntry || isPreviouslyDemotedAiUpgrade)
+          const effectiveRole: 'primary' | 'secondary' = isAutoApply
+            ? (canUpgradeToConfirmedPrimary
+                ? 'primary'
+                : (isHumanDraftEntry || (sug.role === 'primary' && hasOtherPrimary)
+                    ? existingEntry.role
+                    : (sug.role === 'primary' ? 'primary' : existingEntry.role)))
+            : (sug.role === 'primary' ? 'primary' : existingEntry.role)
+          const effectiveStatus = isAutoApply && isHumanDraftEntry && !isPreviouslyDemotedAiUpgrade
+            ? existingEntry.verificationStatus
+            : effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
+              ? 'provisional'
+              : existingEntry.verificationStatus === 'confirmed'
+                && (sug.verificationStatus === 'provisional' || sug.verificationStatus === 'unconfirmed')
+                ? 'confirmed'
+                : sug.verificationStatus
+          const existingNoteTrimmed = existingEntry.note.trim()
+          const suggestedNoteTrimmed = sug.note?.trim() ?? ''
+          const effectiveNote = isAutoApply
+            ? (existingNoteTrimmed.length > 0
+                ? existingEntry.note
+                : (suggestedNoteTrimmed.length > 0 ? suggestedNoteTrimmed : existingEntry.note))
+            : (suggestedNoteTrimmed.length > 0 ? suggestedNoteTrimmed : existingEntry.note)
+
+          if (
+            isAutoApply
+            && effectiveRole === existingEntry.role
+            && effectiveStatus === existingEntry.verificationStatus
+            && effectiveNote === existingEntry.note
+          ) {
+            bridge.setUndoSnapshot(caseId, sug.id, {
+              kind: 'diagnosis',
+              catalogItemId: sug.catalogItemId,
+              previousEntry: {
+                role: existingEntry.role,
+                verificationStatus: existingEntry.verificationStatus,
+                note: existingEntry.note,
+              },
+              appliedRole: existingEntry.role,
+              appliedVerificationStatus: existingEntry.verificationStatus,
+              appliedNote: existingEntry.note,
+            })
+            continue
+          }
+
+          const shouldRemoveSupersededPrimary =
+            effectiveRole === 'primary' && hasOtherPrimary && isConfirmedUpgradeOverPreliminary
           const demotedPrimaryCatalogItemId =
-            effectiveRole === 'primary'
+            !shouldRemoveSupersededPrimary
+            && effectiveRole === 'primary'
             && existingPrimary !== undefined
             && existingPrimary.catalogItemId !== existingEntry.catalogItemId
               ? existingPrimary.catalogItemId
               : undefined
+          const replacedPrimaryEntry = shouldRemoveSupersededPrimary && existingPrimary !== undefined
+            ? {
+                catalogItemId: existingPrimary.catalogItemId,
+                role: existingPrimary.role,
+                verificationStatus: existingPrimary.verificationStatus,
+                note: existingPrimary.note,
+                ...(existingPrimary.snapshotCode !== undefined ? { snapshotCode: existingPrimary.snapshotCode } : {}),
+                ...(existingPrimary.snapshotDisplay !== undefined ? { snapshotDisplay: existingPrimary.snapshotDisplay } : {}),
+                ...(existingPrimary.referenceConcept !== undefined ? { referenceConcept: existingPrimary.referenceConcept } : {}),
+              }
+            : undefined
 
           nextDiagEntries = sortDiagnosesPrimaryFirst(
-            seededFromConfirmation.map((entry) => {
-              if (entry.catalogItemId === sug.catalogItemId) {
-                return {
-                  ...entry,
-                  role: effectiveRole,
-                  verificationStatus: effectiveStatus,
-                  note: effectiveNote,
-                  ...(sug.code !== undefined || catalogEntry?.code !== undefined
-                    ? { snapshotCode: sug.code ?? catalogEntry?.code }
-                    : {}),
-                  snapshotDisplay: sug.display || entry.snapshotDisplay,
-                  ...(sug.referenceConcept !== undefined ? { referenceConcept: sug.referenceConcept } : {}),
+            seededFromConfirmation
+              .filter(entry => !(shouldRemoveSupersededPrimary && entry.catalogItemId === existingPrimary?.catalogItemId))
+              .map((entry) => {
+                if (entry.catalogItemId === sug.catalogItemId) {
+                  return {
+                    ...entry,
+                    role: effectiveRole,
+                    verificationStatus: effectiveStatus,
+                    note: effectiveNote,
+                    ...(sug.code !== undefined || catalogEntry?.code !== undefined
+                      ? { snapshotCode: sug.code ?? catalogEntry?.code }
+                      : {}),
+                    snapshotDisplay: sug.display || entry.snapshotDisplay,
+                    ...(sug.referenceConcept !== undefined ? { referenceConcept: sug.referenceConcept } : {}),
+                  }
                 }
-              }
-              if (effectiveRole === 'primary' && entry.role === 'primary') {
-                return { ...entry, role: 'secondary' as const }
-              }
-              return entry
-            }),
+                if (effectiveRole === 'primary' && entry.role === 'primary') {
+                  return { ...entry, role: 'secondary' as const }
+                }
+                return entry
+              }),
           )
           diagChanged = true
           diagSnapshots.push({
@@ -423,6 +548,7 @@ export function useClinicalSuggestionsLinkage({
               kind: 'diagnosis',
               catalogItemId: sug.catalogItemId,
               ...(demotedPrimaryCatalogItemId !== undefined ? { demotedPrimaryCatalogItemId } : {}),
+              ...(replacedPrimaryEntry !== undefined ? { replacedPrimaryEntry } : {}),
               previousEntry: {
                 role: existingEntry.role,
                 verificationStatus: existingEntry.verificationStatus,
@@ -436,12 +562,37 @@ export function useClinicalSuggestionsLinkage({
           continue
         }
 
-        if (seededFromConfirmation.length >= 8) continue
-        const demotedPrimaryCatalogItemId = sug.role === 'primary' && existingPrimary !== undefined
-          ? existingPrimary.catalogItemId
+        const shouldRemoveSupersededPrimary = isConfirmedUpgradeOverPreliminary
+        if (seededFromConfirmation.length >= 8 && !shouldRemoveSupersededPrimary) continue
+        // Protect clinician-authored or already-confirmed primary diagnoses from being hijacked
+        // during auto-apply (appending AI suggestion as secondary instead), while allowing a
+        // post-report confirmed primary diagnosis to cleanly upgrade and replace an unedited
+        // preliminary primary diagnosis (Option A: remove superseded preliminary from draft).
+        const preserveExistingPrimary =
+          isAutoApply
+          && sug.role === 'primary'
+          && existingPrimary !== undefined
+          && !isConfirmedUpgradeOverPreliminary
+        const effectiveRole: 'primary' | 'secondary' = preserveExistingPrimary
+          ? 'secondary'
+          : (sug.role === 'primary' || seededFromConfirmation.length === 0 ? 'primary' : 'secondary')
+        const demotedPrimaryCatalogItemId =
+          !shouldRemoveSupersededPrimary
+          && effectiveRole === 'primary'
+          && existingPrimary !== undefined
+            ? existingPrimary.catalogItemId
+            : undefined
+        const replacedPrimaryEntry = shouldRemoveSupersededPrimary && existingPrimary !== undefined
+          ? {
+              catalogItemId: existingPrimary.catalogItemId,
+              role: existingPrimary.role,
+              verificationStatus: existingPrimary.verificationStatus,
+              note: existingPrimary.note,
+              ...(existingPrimary.snapshotCode !== undefined ? { snapshotCode: existingPrimary.snapshotCode } : {}),
+              ...(existingPrimary.snapshotDisplay !== undefined ? { snapshotDisplay: existingPrimary.snapshotDisplay } : {}),
+              ...(existingPrimary.referenceConcept !== undefined ? { referenceConcept: existingPrimary.referenceConcept } : {}),
+            }
           : undefined
-        const effectiveRole: 'primary' | 'secondary' =
-          sug.role === 'primary' || seededFromConfirmation.length === 0 ? 'primary' : 'secondary'
         const effectiveStatus = effectiveRole === 'primary' && sug.verificationStatus === 'refuted'
           ? 'provisional'
           : sug.verificationStatus
@@ -458,11 +609,13 @@ export function useClinicalSuggestionsLinkage({
           ...(sug.referenceConcept !== undefined ? { referenceConcept: sug.referenceConcept } : {}),
         }
         nextDiagEntries = sortDiagnosesPrimaryFirst([
-          ...seededFromConfirmation.map(entry => (
-            effectiveRole === 'primary' && entry.role === 'primary'
-              ? { ...entry, role: 'secondary' as const }
-              : entry
-          )),
+          ...seededFromConfirmation
+            .filter(entry => !(shouldRemoveSupersededPrimary && entry.catalogItemId === existingPrimary?.catalogItemId))
+            .map(entry => (
+              effectiveRole === 'primary' && entry.role === 'primary'
+                ? { ...entry, role: 'secondary' as const }
+                : entry
+            )),
           newLine,
         ])
         diagChanged = true
@@ -472,6 +625,7 @@ export function useClinicalSuggestionsLinkage({
             kind: 'diagnosis',
             catalogItemId: sug.catalogItemId,
             ...(demotedPrimaryCatalogItemId !== undefined ? { demotedPrimaryCatalogItemId } : {}),
+            ...(replacedPrimaryEntry !== undefined ? { replacedPrimaryEntry } : {}),
             appliedRole: effectiveRole,
             appliedVerificationStatus: effectiveStatus,
             appliedNote: sug.note ?? '',
@@ -593,6 +747,10 @@ export function useClinicalSuggestionsLinkage({
         const activeRx = detail.medicationConclusion?.prescription
         const hasActivePrescription = activeRx !== undefined && activeRx.status !== 'withdrawn'
         if (hasActivePrescription || detail.medicationConclusion?.noMedication !== undefined) {
+          bridge.setOptimisticStatus(caseId, sug.id, null)
+          continue
+        }
+        if (isAutoApply && prescriptionDraft.value.mode === 'no-medication') {
           bridge.setOptimisticStatus(caseId, sug.id, null)
           continue
         }
@@ -871,9 +1029,33 @@ export function useClinicalSuggestionsLinkage({
         const currentDiag = nextDiagEntries ?? diagnosisDraft.value.entries
         const prevEntry = snapshot?.kind === 'diagnosis' ? snapshot.previousEntry : undefined
         const demotedId = snapshot?.kind === 'diagnosis' ? snapshot.demotedPrimaryCatalogItemId : undefined
+        const replacedPrimary = snapshot?.kind === 'diagnosis' ? snapshot.replacedPrimaryEntry : undefined
+        const restoreReplacedPrimary = (lines: DiagnosisDraftLine[]): DiagnosisDraftLine[] => {
+          if (replacedPrimary === undefined) return lines
+          if (lines.some(entry => entry.catalogItemId === replacedPrimary.catalogItemId)) {
+            return lines.map(entry => (
+              entry.catalogItemId === replacedPrimary.catalogItemId
+                ? { ...entry, role: 'primary' as const }
+                : entry
+            ))
+          }
+          return [
+            {
+              catalogItemId: replacedPrimary.catalogItemId,
+              key: globalThis.crypto.randomUUID(),
+              role: 'primary' as const,
+              verificationStatus: replacedPrimary.verificationStatus as DiagnosisDraftLine['verificationStatus'],
+              note: replacedPrimary.note,
+              ...(replacedPrimary.snapshotCode !== undefined ? { snapshotCode: replacedPrimary.snapshotCode } : {}),
+              ...(replacedPrimary.snapshotDisplay !== undefined ? { snapshotDisplay: replacedPrimary.snapshotDisplay } : {}),
+              ...(replacedPrimary.referenceConcept !== undefined ? { referenceConcept: replacedPrimary.referenceConcept } : {}),
+            },
+            ...lines.map(entry => (entry.role === 'primary' ? { ...entry, role: 'secondary' as const } : entry)),
+          ]
+        }
         let restored: DiagnosisDraftLine[]
         if (prevEntry !== undefined) {
-          restored = currentDiag.map((entry) => {
+          restored = restoreReplacedPrimary(currentDiag.map((entry) => {
             if (entry.catalogItemId === sug.catalogItemId) {
               return {
                 ...entry,
@@ -886,16 +1068,16 @@ export function useClinicalSuggestionsLinkage({
               return { ...entry, role: 'primary' as const }
             }
             return entry
-          })
+          }))
         } else {
           const remaining = currentDiag.filter(
             entry => entry.catalogItemId !== sug.catalogItemId,
           )
-          restored = remaining.map(entry => (
+          restored = restoreReplacedPrimary(remaining.map(entry => (
             demotedId !== undefined && entry.catalogItemId === demotedId
               ? { ...entry, role: 'primary' as const }
               : entry
-          ))
+          )))
           if (restored.length > 0 && !restored.some(entry => entry.role === 'primary')) {
             const firstEligible = restored.findIndex(entry => entry.verificationStatus !== 'refuted')
             if (firstEligible >= 0) {

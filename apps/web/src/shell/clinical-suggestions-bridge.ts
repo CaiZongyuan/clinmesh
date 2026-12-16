@@ -4,7 +4,7 @@ import type {
   ClinicalSuggestionInvestigationSubKind,
   ClinicalSuggestionItem,
 } from '@clinmesh/contracts/agent-sessions'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { DiagnosisDraftEntry, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { create } from 'zustand'
 
 export type SuggestionReconciledStatus =
@@ -26,6 +26,15 @@ export type SuggestionUndoSnapshot =
       readonly kind: 'diagnosis'
       readonly catalogItemId: string
       readonly demotedPrimaryCatalogItemId?: string | undefined
+      readonly replacedPrimaryEntry?: {
+        readonly catalogItemId: string
+        readonly role: 'primary' | 'secondary'
+        readonly verificationStatus: string
+        readonly note: string
+        readonly snapshotCode?: string | undefined
+        readonly snapshotDisplay?: string | undefined
+        readonly referenceConcept?: DiagnosisDraftEntry['referenceConcept'] | undefined
+      } | undefined
       readonly previousEntry?: {
         readonly role: 'primary' | 'secondary'
         readonly verificationStatus: string
@@ -87,6 +96,7 @@ export interface PendingSuggestionApplyRequest {
   readonly suggestion: ClinicalSuggestionItem
   readonly conflictResolution?: 'append' | 'replace' | undefined
   readonly silentToast?: boolean | undefined
+  readonly autoApply?: boolean | undefined
   readonly nonce: number
 }
 
@@ -153,6 +163,7 @@ interface ClinicalSuggestionsBridgeStore {
     options?: {
       readonly conflictResolution?: 'append' | 'replace' | undefined
       readonly silentToast?: boolean | undefined
+      readonly autoApply?: boolean | undefined
     },
   ) => void
   consumeApplyRequest: (nonce: number) => void
@@ -340,6 +351,7 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
         suggestion,
         ...(options?.conflictResolution !== undefined ? { conflictResolution: options.conflictResolution } : {}),
         ...(options?.silentToast !== undefined ? { silentToast: options.silentToast } : {}),
+        ...(options?.autoApply !== undefined ? { autoApply: options.autoApply } : {}),
         nonce: nextBridgeNonce(),
       },
     ],
@@ -590,6 +602,38 @@ export function reconcileSuggestionVisualState(input: {
       if (diagnosisEntrySatisfiesSuggestion(matched, suggestion)) {
         return { status: 'accepted', humanEditConflict: false }
       }
+      // Choice A fallback after reload (when in-memory undoSnapshot is cleared):
+      // if AI proposed a primary diagnosis that was auto-staged as secondary to protect
+      // a clinician-authored or already-confirmed primary diagnosis, keep it reconciled
+      // as accepted rather than looping back to pending.
+      // Exception: if this suggestion is a confirmed primary upgrade while the current draft
+      // primary is still an unmodified preliminary primary from the prior confirmation, treat
+      // it as pending so it cleanly upgrades and replaces the superseded preliminary primary.
+      const otherPrimary = draftEntries?.find(
+        entry => entry.role === 'primary' && entry.catalogItemId !== suggestion.catalogItemId,
+      )
+      if (
+        (baseStatus === 'accepted' || suggestion.autoApplied === true)
+        && suggestion.role === 'primary'
+        && matched.role === 'secondary'
+        && otherPrimary !== undefined
+      ) {
+        const confirmedPrimary = caseDetail?.diagnosis?.confirmation?.entries.find(
+          entry => entry.role === 'primary' && entry.catalogItemId === otherPrimary.catalogItemId,
+        )
+        const otherPrimaryIsUneditedPrelimConfirmation =
+          confirmedPrimary !== undefined
+          && confirmedPrimary.verificationStatus !== 'confirmed'
+          && otherPrimary.verificationStatus === confirmedPrimary.verificationStatus
+          && otherPrimary.note.trim() === (confirmedPrimary.note ?? '').trim()
+        if (suggestion.verificationStatus === 'confirmed' && otherPrimaryIsUneditedPrelimConfirmation) {
+          return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }
+        }
+        return { status: 'accepted', humanEditConflict: false }
+      }
+      if (baseStatus === 'accepted' || suggestion.autoApplied === true) {
+        return { status: 'modified', humanEditConflict: false }
+      }
     }
     // Reverse sync: item is no longer in center draft -> reverted (if undone) or pending!
     return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }
@@ -612,7 +656,7 @@ export function reconcileSuggestionVisualState(input: {
     const presentInDraft = localList !== undefined
       ? localList.includes(suggestion.catalogItemId)
       : serverDraftId === suggestion.catalogItemId
-    if (presentInDraft || (suggestion.source === 'cds' && suggestion.autoApplied === true && !reverted)) {
+    if (presentInDraft) {
       return { status: 'accepted', humanEditConflict: false }
     }
     return { status: reverted ? 'reverted' : 'pending', humanEditConflict: false }
@@ -633,6 +677,13 @@ export function reconcileSuggestionVisualState(input: {
       status: reverted ? 'reverted' : 'pending',
       humanEditConflict: false,
       trackConflictReason: '本次就诊已确认无需用药结论，暂不可追加处方草稿。',
+    }
+  }
+  if (centerDraft?.prescriptionMode === 'no-medication') {
+    return {
+      status: reverted ? 'reverted' : 'pending',
+      humanEditConflict: false,
+      trackConflictReason: '当前已切换为无需用药草稿，暂不自动填入处方；如需开药可手动写入草稿。',
     }
   }
   const draftRx = centerDraft?.prescriptionItems

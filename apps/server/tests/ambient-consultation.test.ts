@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -28,7 +28,11 @@ import {
   isAmbientEventPromptText,
   parseAmbientEventTriggerMeta,
 } from '../src/modules/agent-runtime/domain/ambient-consultation.ts'
-import { fetchAmbientSpecialtySummaryLines } from '../src/modules/agent-runtime/application/ambient-consultation-service.ts'
+import { createApp } from '../src/app.ts'
+import {
+  fetchAmbientSpecialtySummaryLines,
+  patchClinicalDocumentDraftViaAdapter,
+} from '../src/modules/agent-runtime/application/ambient-consultation-service.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { createDiseasePackPreloadTestOptions, SYNTHETIC_PRELOAD_PACK_ID } from './fixtures/disease-pack-preload-e2e.ts'
 import {
@@ -397,7 +401,22 @@ describe('Ambient consultation pure domain logic', () => {
               timing: 'encounter-open',
               source: { kind: 'disease-pack', labelZh: '胸痛专病包', topicId: 'acs-topic' },
               ruleOutItems: [
-                { code: 'ecg', labelZh: '12导联心电图', status: 'not-ordered' },
+                {
+                  code: 'ecg',
+                  labelZh: '12导联心电图',
+                  status: 'not-ordered',
+                  catalogItemId: 'exam-ecg-12lead',
+                  catalogItemKind: 'examination',
+                  reviewedService: { outpatientBilling: { priceFen: 3500 } },
+                },
+                {
+                  code: 'cta',
+                  labelZh: '冠脉CTA',
+                  status: 'not-ordered',
+                  catalogItemId: 'img-coronary-cta',
+                  catalogItemKind: 'imaging',
+                  reviewedService: null,
+                },
                 { code: 'trop', labelZh: '高敏肌钙蛋白', status: 'ordered' },
               ],
             },
@@ -411,8 +430,85 @@ describe('Ambient consultation pure domain logic', () => {
     expect(joined).toContain('急性冠脉综合征（胸痛）（急诊排雷期）')
     expect(joined).not.toContain('非激活专病')
     expect(joined).toContain('GRACE 评分 142 分（高危）')
-    expect(joined).toContain('12导联心电图')
+    expect(joined).toContain('12导联心电图[examination:catalogItemId=exam-ecg-12lead,可开]')
+    expect(joined).toContain('冠脉CTA[当前目录暂不可开]')
     expect(joined).not.toContain('高敏肌钙蛋白')
+  })
+
+  it('skips fields modified by clinician after trigger when draft version advances mid-generation', async () => {
+    const savedDocs: unknown[] = []
+    const result = await patchClinicalDocumentDraftViaAdapter({
+      conversationId: 1,
+      taskId: 2,
+      callId: 'call-stale-1',
+      caseId: 'case-stale-1',
+      patch: {
+        chiefComplaint: 'AI 迟到重写主诉',
+        historyOfPresentIllness: 'AI 补充现病史要点',
+      },
+      mode: 'replace',
+      baselineDraftVersion: 1,
+      baselineDocumentSnapshot: {
+        chiefComplaint: '触发前旧主诉',
+        historyOfPresentIllness: '',
+      },
+      executeHisOperation: async (_convId, opId, rawArgs) => {
+        if (opId === 'doctor.case.get') {
+          return {
+            caseId: 'case-stale-1',
+            encounter: { id: 'enc-stale-1', versionId: '2', status: 'in-progress' },
+            clinicalDocument: {
+              signed: [],
+              draft: {
+                version: 2,
+                chiefComplaint: '医生生成期间新保存的主诉',
+                historyOfPresentIllness: '',
+                physicalExamination: '',
+                assessment: '',
+                disposition: '',
+                followUp: '',
+              },
+            },
+          }
+        }
+        if (opId === 'encounter.clinical-document.draft.set') {
+          savedDocs.push(rawArgs)
+          return { data: { draftVersion: 3 } }
+        }
+        return {}
+      },
+      deriveIdempotencyKey: () => 'idem-stale-1',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.skippedHumanEditedFields).toContain('chiefComplaint')
+    expect(result.appliedFields).toEqual(['historyOfPresentIllness'])
+    expect(savedDocs).toHaveLength(1)
+    expect((savedDocs[0] as { document: { chiefComplaint: string; historyOfPresentIllness: string } }).document).toMatchObject({
+      chiefComplaint: '医生生成期间新保存的主诉',
+      historyOfPresentIllness: 'AI 补充现病史要点',
+    })
+  })
+
+  it('serves index.html and SPA routes with no-store cache headers while keeping hashed assets immutable', async () => {
+    const webDir = await mkdtemp(join(tmpdir(), 'clinmesh-web-cache-'))
+    directories.push(webDir)
+    await mkdir(join(webDir, 'assets'), { recursive: true })
+    await writeFile(join(webDir, 'index.html'), '<!doctype html><script type="module" src="/assets/index-abc123.js"></script>', 'utf8')
+    await writeFile(join(webDir, 'assets', 'index-abc123.js'), 'console.log("ok")', 'utf8')
+
+    const app = createApp({ webRoot: webDir })
+    const rootRes = await app.request('http://localhost/')
+    expect(rootRes.status).toBe(200)
+    expect(rootRes.headers.get('cache-control')).toContain('no-store')
+
+    const spaRes = await app.request('http://localhost/outpatient')
+    expect(spaRes.status).toBe(200)
+    expect(spaRes.headers.get('cache-control')).toContain('no-store')
+
+    const assetRes = await app.request('http://localhost/assets/index-abc123.js')
+    expect(assetRes.status).toBe(200)
+    expect(assetRes.headers.get('cache-control')).toContain('immutable')
   })
 })
 
@@ -892,6 +988,7 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
       expect(parsed?.meta).toEqual(built.meta)
       expect(parsed?.body).toContain('医生手改受保护字段（绝不覆写）：过敏史(allergyHistory)')
       expect(parsed?.body).toContain('高敏肌钙蛋白 I')
+      expect(parsed?.body).toContain('严禁调用 `codemode`')
     }
   })
 

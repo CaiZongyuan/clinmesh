@@ -392,9 +392,12 @@ function defaultMockAssistantMessage(
     return fauxAssistantMessage([fauxText(JSON.stringify({ reply }))])
   }
 
-  const isCompactionRequest = systemPromptContains(context, 'summariz')
+  const isAmbientEvent = userText.startsWith('<!--CLINMESH_AMBIENT_EVENT:')
+  const isCompactionRequest = !isAmbientEvent && (
+    systemPromptContains(context, 'summariz')
     || systemPromptContains(context, 'compaction')
-    || /summariz|compact|压缩|摘要汇总/i.test(userText) && systemPromptContains(context, 'summary')
+    || (/summariz|compact|摘要汇总/i.test(userText) && systemPromptContains(context, 'summary'))
+  )
   if (isCompactionRequest) {
     return fauxAssistantMessage([
       fauxText([

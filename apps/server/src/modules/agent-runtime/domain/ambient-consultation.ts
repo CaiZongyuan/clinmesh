@@ -694,7 +694,8 @@ export function buildAmbientMilestoneContextPrompt(input: AmbientMilestoneContex
   const missingCompletionEmrFields = latestDisposition.length < 2 || latestFollowUp.length < 2
 
   const commonTail = [
-    '提示：您通过 `propose_clinical_suggestions` 推送的有效合规建议将**默认自动写入中间工作区草稿/待开清单**，由医生在中间工作区核对并最终确认；请确保检查、诊断、药品全部来自 `macro_search_clinical_catalog` 返回的真实可开立目录 ID，不要编造简称或未配价项目。',
+    '执行效率硬要求（控制在 1–2 轮工具调用内）：下方上下文已完整提供当前病历、已确认诊断、已阅报告、过敏史与专病目录快照，**严禁调用 `codemode`、严禁重复调用 `doctor.case.get` 等只读查询**；第 1 轮如需查目录或安全审计，请将同类多关键词合并到单次 `macro_search_clinical_catalog({ kind, queries })` 并与其他所需只读工具**并行发起**（若下文专病快照已给出 `[kind:catalogItemId=...,可开]` 可直接复用，无需重复查目录）；第 2 轮**同一轮并行调用** `update_clinical_overview` + `propose_clinical_suggestions`（以及需要修订病历时的 `macro_clinical_document_patch_draft`），随后直接用 2–3 行简明中文总结结束。',
+    '提示：您通过 `propose_clinical_suggestions` 推送的有效合规建议将**默认自动写入中间工作区草稿/待开清单**，由医生在中间工作区核对并最终确认；请确保检查、诊断、药品全部来自 `macro_search_clinical_catalog` 或下文预解析快照返回的真实可开立目录 ID，不要编造简称或未配价项目。',
     '严禁调用任何高危正式提交工具（`batch_confirm_clinical_orders`、正式签病历、正式确认诊断、正式开检查、正式签处方、完诊）或强制切换工作区页签；调用 `emit_clinical_suggestions` 时仅可输出必要的 `ask-patient` 或 `inspect-record` 定位快捷项，不要重复输出 `assistant-action`。',
   ]
 
@@ -703,64 +704,71 @@ export function buildAmbientMilestoneContextPrompt(input: AmbientMilestoneContex
     case 'emr-signed':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已签署首版病历】',
-        '1. 立即调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（关键信息分析、临床诊断与鉴别、检查建议、治疗与处方建议；严禁标注中西医，如实标明缺失信息与缺乏证据）。',
         confirmedDxEntries.length === 0
-          ? '2. 立即调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最匹配的真实 ICD-10 诊断目录 ID，再调用 `propose_clinical_suggestions` 推送**初步主诊断**（`role: "primary", verificationStatus: "provisional"`）及必要次诊断，系统将自动写入中间「诊断」草稿待医生确认。不要提前推处方或检查。'
-          : '2. 医生已录入诊断，无需覆写初步诊断；请核查当前阶段并按需补齐下一步检查建议。',
+          ? '1. 第 1 轮直接调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 一次批量检索最匹配的真实 ICD-10 诊断目录 ID（严禁调用 `codemode`）。'
+          : '1. 医生已录入诊断，无需覆写初步诊断；如尚缺检查建议可直接检索本院可开检查目录 ID。',
+        confirmedDxEntries.length === 0
+          ? '2. 第 2 轮**并行调用** `update_clinical_overview`（刷新顶部「患者总体情况」4 张子卡，严禁标注中西医，如实标明缺失信息与缺乏证据）与 `propose_clinical_suggestions`（推送**初步主诊断** `role: "primary", verificationStatus: "provisional"` 及必要次诊断，自动写入中间「诊断」草稿待医生确认；不要提前推处方或检查）。'
+          : '2. 并行调用 `update_clinical_overview` 刷新 4 张总览卡并按需补齐下一步检查建议。',
         '3. 用 2–3 行简明临床中文说明初步诊断思路及待排除鉴别要点。',
       ]
       break
     case 'diagnosis-confirmed':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已确认诊断】',
-        '1. 立即调用 `update_clinical_overview` 结合已确认诊断与专病路径刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
         hasConfirmedPrimary && reportSummary.acknowledgedLines.length === 0 && reportSummary.pendingCount === 0
-          ? '2. 主诊断已直接确认为「确诊」：如临床仍需关键基线/排雷检查，请调用 `macro_search_clinical_catalog` 检索本院可开立检验/功能检查/影像真实 ID 并通过 `propose_clinical_suggestions` 推送；若已满足直接治疗条件且无需额外检查，则先调用 `macro_safety_completion_audit` 再检索本院药房目录推送合规处方草稿。'
-          : '2. 结合当前初步诊断与专病排雷清单，立即调用 `macro_search_clinical_catalog` 并行检索本院**可开立且有价格**的检验（`laboratory`）、功能检查（`examination`）、放射影像（`imaging`）及必要病理（`pathology`）真实目录 ID，仅将**真实匹配到的本院可开立项目**通过 `propose_clinical_suggestions` 推送（系统将自动写入中间「检验检查」待开清单供医生勾选开具）。切勿提前推处方。',
+          ? '1. 主诊断已直接确认为「确诊」：若仍需关键基线/排雷检查，第 1 轮并行调用 `macro_search_clinical_catalog` 检索本院可开立检验/功能检查/影像真实 ID（下文已预解析的可开 `catalogItemId` 可直接复用）；若无需额外检查，则第 1 轮并行调用 `macro_safety_completion_audit` + `macro_search_clinical_catalog({ kind: "medication", queries })`。'
+          : '1. 第 1 轮结合当前初步诊断与专病排雷清单，并行调用 `macro_search_clinical_catalog` 检索尚未预解析的本院**可开立且有价格**的检验（`laboratory`）、功能检查（`examination`）、放射影像（`imaging`）及必要病理（`pathology`）真实目录 ID（下文专病快照已给出 `[kind:catalogItemId=...,可开]` 的项目可直接复用，不要重复检索；标有 `[当前目录暂不可开]` 的项目跳过不推）。切勿提前推处方。',
+        '2. 第 2 轮**并行调用** `update_clinical_overview`（刷新 4 张总览卡，严禁标注中西医）与 `propose_clinical_suggestions`（仅推送真实匹配到的本院可开立项目，自动写入中间「检验检查」待开清单供医生勾选开具）。',
         '3. 用 2–3 行简明中文概括推荐检查的核心目的与优先级。',
       ]
       break
     case 'reports-acknowledged':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已查阅检验/检查报告】',
-        '1. 立即调用 `update_clinical_overview` 综合下方**全部已阅读检查报告结论与异常指标**刷新顶部「患者总体情况」4 张子卡（突出异常值及临床意义，严禁标注中西医）。',
         !hasConfirmedPrimary
-          ? '2. 当前主诊断尚未正式确诊：请结合最新已读报告结论调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断目录 ID，通过 `propose_clinical_suggestions` 推送**确证/升级后的主诊断建议**（`role: "primary", verificationStatus: "confirmed"`，系统自动写入中间「诊断」草稿待医生核对确认）；若报告提示尚需补充进一步鉴别检查，可同步检索真实目录 ID 一并推送。暂勿提前推处方。'
+          ? '1. 当前主诊断尚未正式确诊：第 1 轮结合下方全部已阅报告结论与异常指标，调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 批量检索最精确的 ICD-10 诊断目录 ID（如确需补充进一步鉴别检查可同轮并行检索）。暂勿提前推处方。'
           : signedCount < 2
-            ? '2. 主诊断已确诊且报告已阅读，但第二版病历尚未签署：请结合最新报告结论调用 `macro_clinical_document_patch_draft`（或 `propose_clinical_suggestions` `domain: "record"`）同步更新「辅助检查（`auxiliaryExamination`）、评估（`assessment`）、处置（`disposition`）与随访（`followUp`）」形成第二版修订草稿（保护医生手改字段、严禁编造 `physicalExamination`）。'
-            : '2. 主诊断与修订病历均已就绪：若尚无处方，请结合最新检查结果核查安全红线并检索本院药房目录推送合规处方草稿。',
+            ? '1. 主诊断已确诊且报告已阅读、第二版病历尚未签署：无需额外查目录，直接进入第 2 轮并行更新总览与病历修订草稿。'
+            : '1. 主诊断与修订病历均已就绪：若尚无处方，第 1 轮并行调用 `macro_safety_completion_audit` + `macro_search_clinical_catalog({ kind: "medication", queries })`。',
+        !hasConfirmedPrimary
+          ? '2. 第 2 轮**并行调用** `update_clinical_overview`（突出全部已阅报告异常值及临床意义，严禁标注中西医）与 `propose_clinical_suggestions`（推送**确证/升级后的主诊断建议** `role: "primary", verificationStatus: "confirmed"`，自动写入中间「诊断」草稿待确认）。'
+          : signedCount < 2
+            ? '2. **并行调用** `update_clinical_overview` 与 `macro_clinical_document_patch_draft`（同步更新「辅助检查 `auxiliaryExamination`、评估 `assessment`、处置 `disposition`、随访 `followUp`」形成第二版修订草稿，保护医生手改字段、严禁编造 `physicalExamination`）。'
+            : '2. 第 2 轮**并行调用** `update_clinical_overview` 与 `propose_clinical_suggestions` 推送合规处方草稿。',
         '3. 用 2–4 行简明中文总结报告关键发现及下一步建议。',
       ]
       break
     case 'diagnosis-updated':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已更新诊断】',
-        '1. 立即调用 `update_clinical_overview` 结合最新已确认诊断与报告结论刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
         reportSummary.acknowledgedLines.length > 0 && signedCount < 2
-          ? '2. 存在已阅读检查报告且第二版病历尚未签署：请综合最新已读报告与最新确诊诊断，立即调用 `macro_clinical_document_patch_draft`（保护医生手改字段、严禁编造 `physicalExamination`）同步更新「辅助检查（`auxiliaryExamination`）、评估（`assessment`）、处置（`disposition`）与随访（`followUp`）」形成第二版病历修订草稿，由医生在中间「病历」页核对并签署修订。'
+          ? '1. 存在已阅报告且第二版病历尚未签署：无需再查目录，单轮**并行调用** `update_clinical_overview`（刷新 4 张总览卡，严禁标注中西医）与 `macro_clinical_document_patch_draft`（综合已阅报告与最新确诊诊断更新 `auxiliaryExamination`、`assessment`、`disposition`、`followUp` 形成第二版病历修订草稿，保护医生手改字段、严禁编造 `physicalExamination`）。'
           : !hasActiveRx && !hasNoMedication && hasConfirmedPrimary
-            ? '2. 主诊断已确诊且当前无需额外补签前置病历：先调用 `macro_safety_completion_audit` 核对过敏史、肾功能与质控红线，再调用 `macro_search_clinical_catalog({ kind: "medication", queries })` 优先选用本院药房目录真实 ID 与整包装数量，通过 `propose_clinical_suggestions` 推送合规处方建议（系统自动写入中间「处方」草稿；危重病例同步提醒评估住院证/转院）。'
-            : '2. 请结合最新诊断评估是否需要补充针对性检验检查（检索真实目录 ID 后推送）或完善修订病历草稿。',
-        '3. 用 2–3 行简明中文汇报已自动准备的下一步草稿要点。',
+            ? '1. 主诊断已确诊且无需补签前置病历：第 1 轮**并行调用** `macro_safety_completion_audit`（核对过敏史、肾功能与质控红线）与 `macro_search_clinical_catalog({ kind: "medication", queries })`（优先本院药房目录与整包装数量）；第 2 轮**并行调用** `update_clinical_overview` 与 `propose_clinical_suggestions` 推送合规处方草稿（危重病例同步提醒住院证/转院）。'
+            : '1. 结合最新诊断并行完成必要目录检索、总览刷新与草稿同步。',
+        '2. 用 2–3 行简明中文汇报已自动准备的下一步草稿要点。',
       ]
       break
     case 'emr-revised':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已更新并签署修订版病历】',
-        '1. 立即调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
         !hasActiveRx && !hasNoMedication
-          ? '2. 修订病历已签署，无需再次修改病历。请先调用 `macro_safety_completion_audit` 核对过敏史、肾功能与临床质控红线，再调用 `macro_search_clinical_catalog({ kind: "medication", queries })` 优先检索本院药房目录（`hospitalMatches`）真实 ID、合规剂量/频次/途径与门诊整包装数量，调用 `propose_clinical_suggestions` 推送处方用药建议（系统将默认自动写入中间「处方」草稿，由医生核对签发；若判断无需用药请在文字中明确说明；若为危重病例同步在总览提示评估开具住院证/转院）。'
-          : '2. 修订病历与用药结论均已完成，请调用 `macro_safety_completion_audit` 核查完诊门禁并提示医生前往核对完诊。',
+          ? '1. 修订病历已签署，无需再次修改病历。第 1 轮**并行调用** `macro_safety_completion_audit`（核对过敏史、肾功能与安全红线）与 `macro_search_clinical_catalog({ kind: "medication", queries })`（优先本院药房 `hospitalMatches` 真实 ID 与整包装数量）。'
+          : '1. 修订病历与用药结论均已完成，第 1 轮调用 `macro_safety_completion_audit` 核查完诊门禁。',
+        !hasActiveRx && !hasNoMedication
+          ? '2. 第 2 轮**并行调用** `update_clinical_overview`（刷新 4 张总览卡，严禁标注中西医）与 `propose_clinical_suggestions`（推送合规处方草稿自动写入中间「处方」页；若判断无需用药请在文字中明确说明；危重病例同步在总览提示评估住院证/转院）。'
+          : '2. 调用 `update_clinical_overview` 刷新完诊就绪状态并提示医生前往核对完诊。',
         '3. 用 2–3 行简明中文概括用药方案与安全注意事项。',
       ]
       break
     case 'prescription-finalized':
       stageInstructions = [
         '【临床关键操作自动推进 · 医生已开具处方 / 确认用药结论】',
-        '1. 先调用 `macro_safety_completion_audit` 核查完诊门禁、病历完整度与临床质控遗漏，再调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（体现已签发处方/用药结论、随访要点、高危警示与完诊就绪状态；严禁标注中西医）。',
+        '1. 第 1 轮调用 `macro_safety_completion_audit` 核查完诊门禁、病历完整度与临床质控遗漏。',
         missingCompletionEmrFields
-          ? '2. 当前最新已签病历尚缺完诊必需的「处置（`disposition`）」或「随访（`followUp`）」：请结合已确诊主诊断、检查结论与已签发处方方案，调用 `macro_clinical_document_patch_draft` 自动补齐「评估、处置与随访」修订草稿（保护医生手改、严禁编造 `physicalExamination`），由医生在病历页核对签署终版后再完诊。'
-          : '2. 病历与处方均已齐备，无需再修改病历或重开处方；请总结完诊前核对要点、患者用药宣教与随访复诊指征（危重病例附住院/转院提醒）。',
+          ? '2. 第 2 轮**并行调用** `update_clinical_overview`（体现已签发处方/用药结论、随访要点、高危警示与完诊就绪状态，严禁标注中西医）与 `macro_clinical_document_patch_draft`（补齐完诊必需的 `assessment`、`disposition` 与 `followUp` 修订草稿，保护医生手改、严禁编造 `physicalExamination`）。'
+          : '2. 第 2 轮调用 `update_clinical_overview` 刷新 4 张总览卡（病历与处方均已齐备，无需再改病历或重开处方），并在总结中给出完诊核对要点、用药宣教与复诊指征（危重病例附住院/转院提醒）。',
         '3. 用 2–3 行简明中文给出完诊与随访交待建议。',
       ]
       break

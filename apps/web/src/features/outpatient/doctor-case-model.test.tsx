@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useConsultationAmbientStore } from '../../shell/consultation-ambient-store.ts'
 import { diseasePackKeys, doctorClinicalScoresKey, useDiseasePacks } from '../cds/index.ts'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 
@@ -278,5 +279,142 @@ describe('useDoctorCaseModel.refreshCaseById', () => {
 
     await waitFor(() => expect(result.current.completion.data?.canComplete).toBe(true))
     expect(completionFetchCount).toBe(2)
+  })
+
+  it('保存病历草稿后保留手改保护锁，迟到的服务端草稿回包不会覆盖或拼接医生手改字段', async () => {
+    let draftVersion = 1
+    let serverChiefComplaint = '初始主诉'
+    let serverHpi = '初始现病史'
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') {
+        return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      }
+      if (url.pathname === '/api/his/v1/doctor/queue') {
+        return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      }
+      if (url.pathname === '/api/his/v1/encounters/enc-doc-1/clinical-document/draft') {
+        draftVersion += 1
+        return Response.json({
+          auditId: 'audit-doc-1',
+          data: { caseId: 'case-doc-1', draftVersion },
+          effects: [],
+          requestId: 'req-doc-1',
+          warnings: [],
+        })
+      }
+      if (url.pathname === '/api/his/v1/doctor/cases/case-doc-1') {
+        return Response.json({
+          allergies: [],
+          caseId: 'case-doc-1',
+          clinicalDocument: {
+            draft: {
+              allergyHistory: '',
+              assessment: '',
+              auxiliaryExamination: '',
+              chiefComplaint: serverChiefComplaint,
+              disposition: '',
+              familyHistory: '',
+              followUp: '',
+              historyOfPresentIllness: serverHpi,
+              menstrualHistory: '',
+              obstetricHistory: '',
+              physicalExamination: '',
+              priorMedicalHistory: '',
+              updatedAt: '2026-12-16T10:00:00+08:00',
+              version: draftVersion,
+            },
+            signed: [],
+          },
+          consultation: { turns: [], version: 1 },
+          encounter: { id: 'enc-doc-1', status: 'in-progress', versionId: '1' },
+          patient: {
+            birthDate: '1980-01-01',
+            gender: 'male',
+            id: 'pat-1',
+            identifier: 'SYN-DOC-1',
+            name: '张测试',
+            synthetic: true,
+            versionId: '1',
+          },
+          presentation: null,
+          priorFacts: [],
+          registrationNumber: 'CM-OP-002',
+          status: 'first-visit',
+          taskId: 'task-doc-1',
+          taskVersion: '1',
+        })
+      }
+      if (url.pathname === '/api/his/v1/encounters/enc-doc-1/completion') {
+        return Response.json({ canComplete: false, encounterId: 'enc-doc-1', encounterVersion: '1', items: [] })
+      }
+      if (url.pathname === '/api/his/v1/outpatient/cases/case-doc-1/disease-packs') {
+        return Response.json({ evaluatedAt, packs: [], subjectId: 'case-doc-1', subjectKind: 'outpatient' })
+      }
+      if (url.pathname === '/api/his/v1/outpatient/cases/case-doc-1/clinical-prompts') {
+        return Response.json({ ...case1Prompts, subjectId: 'case-doc-1' })
+      }
+      if (url.pathname === '/api/his/v1/outpatient/cases/case-doc-1/clinical-scores') {
+        return Response.json({ scores: [] })
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+
+    const { result } = renderHook(() => useDoctorCaseModel({
+      correctionNavigation: undefined,
+      locale: 'zh-CN',
+      navigation: null,
+      onCorrectionNavigationHandled: vi.fn(),
+      onQueueViewChange: vi.fn(),
+      onSelectedCaseIdChange: vi.fn(),
+      queueView: 'active',
+      selectedCaseId: 'case-doc-1',
+      session,
+    }), { wrapper })
+
+    await waitFor(() => expect(result.current.workingClinicalDocuments['case-doc-1']?.chiefComplaint).toBe('初始主诉'))
+
+    // Doctor edits chiefComplaint and saves draft
+    act(() => {
+      useConsultationAmbientStore.getState().markHumanEditedField('case-doc-1', 'chiefComplaint', '医生手写胸闷 3 天')
+      result.current.setWorkingClinicalDocuments(prev => ({
+        ...prev,
+        'case-doc-1': {
+          ...prev['case-doc-1']!,
+          chiefComplaint: '医生手写胸闷 3 天',
+        },
+      }))
+    })
+    serverChiefComplaint = '医生手写胸闷 3 天'
+    await act(async () => {
+      await result.current.saveDocumentDraft.mutateAsync({
+        caseId: 'case-doc-1',
+        document: result.current.workingClinicalDocuments['case-doc-1']!,
+      })
+    })
+
+    // Human-edited lock MUST remain intact after saving draft (only formal sign clears it)
+    expect(useConsultationAmbientStore.getState().humanEditedFieldsByCaseId['case-doc-1']).toContain('chiefComplaint')
+
+    // Late AI server draft arrives overwriting chiefComplaint and updating untouched historyOfPresentIllness
+    draftVersion += 1
+    serverChiefComplaint = 'AI 迟到覆盖文本'
+    serverHpi = 'AI 补充现病史'
+    await act(async () => {
+      await client.invalidateQueries({ predicate: query => query.queryKey[0] === 'doctor-case' })
+    })
+
+    await waitFor(() => expect(result.current.workingClinicalDocuments['case-doc-1']?.historyOfPresentIllness).toBe('AI 补充现病史'))
+    // Human-edited chiefComplaint MUST stay verbatim without overwrite or concatenation
+    expect(result.current.workingClinicalDocuments['case-doc-1']?.chiefComplaint).toBe('医生手写胸闷 3 天')
+
+    useConsultationAmbientStore.getState().clearHumanEditedFields('case-doc-1')
   })
 })

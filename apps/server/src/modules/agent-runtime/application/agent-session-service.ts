@@ -53,6 +53,7 @@ import {
   type AgentSessionScope,
   type AgentSessionSseEvent,
   type AgentSessionSummary,
+  type AmbientClinicalDocumentFieldKey,
   type ClinicalEntitiesResponse,
   type ClinicianMemoryItem,
   type CompactAgentSessionRequest,
@@ -2661,7 +2662,9 @@ export class AgentSessionService {
 
     const ambientBefore = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
     const recordLockedAfterSign = (rawCase.clinicalDocument?.signed?.length ?? 0) > 0
+    const baselineDraftVersion = rawCase.clinicalDocument?.draft?.version ?? 0
     const currentDocument = buildBaselineClinicalDocumentFromCase(rawCase)
+    const baselineDocumentSnapshot: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = { ...currentDocument }
     const patientName = rawCase.patient?.name ?? meta.patientName ?? '患者'
     const humanEditedFields = input.humanEditedFields ?? []
 
@@ -2715,6 +2718,8 @@ export class AgentSessionService {
         roundNumber: 0,
         latestPatientTurnId: 'milestone',
         humanEditedFields: [...humanEditedFields],
+        baselineDraftVersion,
+        baselineDocumentSnapshot,
         recordLockedAfterSign,
       }
     } else {
@@ -2797,6 +2802,8 @@ export class AgentSessionService {
         roundNumber,
         latestPatientTurnId: latestPatientTurn.id,
         humanEditedFields: [...humanEditedFields],
+        baselineDraftVersion,
+        baselineDocumentSnapshot,
         recordLockedAfterSign,
       }
     }

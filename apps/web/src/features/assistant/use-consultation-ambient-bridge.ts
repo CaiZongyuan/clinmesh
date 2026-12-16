@@ -1,11 +1,12 @@
-import type {
-  AgentSessionDetail,
-  AgentSessionSummary,
-  AmbientClinicalMilestoneKind,
-  AmbientClinicalMilestonePayload,
+import {
+  ambientClinicalMilestoneKindSchema,
+  type AgentSessionDetail,
+  type AgentSessionSummary,
+  type AmbientClinicalMilestoneKind,
+  type AmbientClinicalMilestonePayload,
 } from '@clinmesh/contracts/agent-sessions'
 import type { DoctorCaseDetail, SessionContext } from '@clinmesh/contracts/his'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   doctorCaseDetailQueryKey,
   resolveConsultationAmbientEnabled,
@@ -20,6 +21,31 @@ import {
 
 const AMBIENT_DEBOUNCE_MS = 400
 const REPORT_ACK_DEBOUNCE_MS = 900
+
+export interface ActiveAmbientMilestoneInfo {
+  readonly kind: AmbientClinicalMilestoneKind
+  readonly labelZh: string
+}
+
+const AMBIENT_MILESTONE_LABELS_ZH: Readonly<Record<AmbientClinicalMilestoneKind, string>> = {
+  'emr-signed': '已签署病历',
+  'diagnosis-confirmed': '已确认诊断',
+  'reports-acknowledged': '检查报告已阅读',
+  'diagnosis-updated': '已更新诊断',
+  'emr-revised': '已更新病历',
+  'prescription-finalized': '已开具处方',
+}
+
+function parseMilestoneFromEventKey(eventKey: string | undefined): ActiveAmbientMilestoneInfo | null {
+  if (!eventKey) return null
+  const prefix = eventKey.split(':')[0]
+  const parsed = ambientClinicalMilestoneKindSchema.safeParse(prefix)
+  if (!parsed.success) return null
+  return {
+    kind: parsed.data,
+    labelZh: AMBIENT_MILESTONE_LABELS_ZH[parsed.data],
+  }
+}
 
 export interface ClinicalMilestoneSnapshot {
   readonly signedEmrCount: number
@@ -278,12 +304,14 @@ export function useConsultationAmbientBridge({
 }: UseConsultationAmbientBridgeOptions): {
   ambientEnabled: boolean
   ambientActive: boolean
+  activeMilestone: ActiveAmbientMilestoneInfo | null
 } {
   const ambientOverride = useConsultationAmbientStore(state => state.ambientOverride)
   const ambientEnabled = resolveConsultationAmbientEnabled(ambientOverride, session.previewMode)
   const setActiveSessionForCase = useConsultationAmbientStore(state => state.setActiveSessionForCase)
   const setCaseLocalSyncing = useConsultationAmbientStore(state => state.setCaseLocalSyncing)
   const [dispatchTick, setDispatchTick] = useState(0)
+  const [localMilestoneByCase, setLocalMilestoneByCase] = useState<Record<string, ActiveAmbientMilestoneInfo | null>>({})
 
   // Read live outpatient case state directly from TanStack Query cache (prefix matches optional reportId segment).
   const caseDetail = useCachedQueryData<DoctorCaseDetail>(
@@ -504,6 +532,10 @@ export function useConsultationAmbientBridge({
         advanceMilestoneBaseline(previousBaselineForRollback, currentSnapshot, milestone.kind),
       )
       setCaseLocalSyncing(targetCaseId, true)
+      setLocalMilestoneByCase(prev => ({
+        ...prev,
+        [targetCaseId]: { kind: milestone.kind, labelZh: AMBIENT_MILESTONE_LABELS_ZH[milestone.kind] },
+      }))
 
       void (async () => {
         try {
@@ -555,6 +587,7 @@ export function useConsultationAmbientBridge({
           onAmbientNoticeRef.current?.('自动推进下一步建议暂停（请检查模型配置或稍后手动刷新）')
         } finally {
           setCaseLocalSyncing(targetCaseId, false)
+          setLocalMilestoneByCase(prev => (prev[targetCaseId] === null ? prev : { ...prev, [targetCaseId]: null }))
           inFlightCaseRef.current.delete(targetCaseId)
           setDispatchTick(tick => tick + 1)
         }
@@ -579,9 +612,36 @@ export function useConsultationAmbientBridge({
   ])
 
   const { ambientSyncing } = useCaseAmbientState(activeCaseId ?? undefined)
+  const activeMilestone = useMemo<ActiveAmbientMilestoneInfo | null>(() => {
+    if (!ambientSyncing || activeCaseId === null) return null
+    const localMilestone = localMilestoneByCase[activeCaseId] ?? null
+    if (localMilestone !== null) return localMilestone
+    const matchesCase = activeDetail !== null && (
+      activeDetail.session.scope.caseId === null || activeDetail.session.scope.caseId === activeCaseId
+    )
+    if (!matchesCase) return null
+    const parsedFromPending = parseMilestoneFromEventKey(activeDetail.ambientState?.pendingMilestoneKeys?.at(-1))
+    if (parsedFromPending !== null) return parsedFromPending
+    if (activeDetail.session.status === 'running') {
+      for (let i = activeDetail.messages.length - 1; i >= 0; i -= 1) {
+        const msg = activeDetail.messages[i]!
+        if (msg.role === 'user' && msg.triggerMeta !== undefined) {
+          if (msg.triggerMeta.kind === 'ambient-milestone') {
+            return {
+              kind: msg.triggerMeta.milestone,
+              labelZh: msg.triggerMeta.labelZh,
+            }
+          }
+          break
+        }
+      }
+    }
+    return null
+  }, [activeCaseId, activeDetail, ambientSyncing, localMilestoneByCase])
 
   return {
     ambientEnabled,
     ambientActive: ambientSyncing,
+    activeMilestone,
   }
 }

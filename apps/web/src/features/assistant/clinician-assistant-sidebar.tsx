@@ -855,7 +855,7 @@ export function ClinicianAssistantSidebar({
       const { item } = row
       bridge.setReverted(activeOutpatientCaseId, item.id, false)
       bridge.setOptimisticStatus(activeOutpatientCaseId, item.id, 'accepted')
-      bridge.requestApplySuggestion(activeOutpatientCaseId, item, { silentToast: true })
+      bridge.requestApplySuggestion(activeOutpatientCaseId, item, { silentToast: true, autoApply: true })
       const isClientProjected = item.id.startsWith('ambient-prov:')
         || item.id.startsWith('cds:')
         || item.id.startsWith('post-report:')
@@ -876,12 +876,46 @@ export function ClinicianAssistantSidebar({
   const handleAskAssistantForSuggestions = useCallback(() => {
     sendDirect(
       zh
-        ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 结合报告确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治住院 → 完诊），先调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（关键信息分析、临床诊断与鉴别、检查建议、治疗与处方建议；严禁标注中西医，如实标明缺失信息与缺乏证据），再仅针对当前阶段调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量），调用 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
-        : 'Check the current outpatient workflow stage first, call `update_clinical_overview` to refresh the 4-card patient overview (key info, diagnosis & differential without TCM/Western labels, workup, treatment/Rx), then look up real catalog IDs via `macro_search_clinical_catalog` and call `propose_clinical_suggestions` ONLY for the current stage without jumping ahead or fabricating physical exam.',
+        ? '请先检查当前病例所处的门诊诊疗阶段（问诊记录病历 → 签署首版病历 → 录入初步诊断 → 开具检查 → 结合报告确证主诊断 → 更新并签署第二版病历 → 开具处方/评估收治住院 → 完诊）。严禁调用 `codemode`，请在 2 轮工具调用内完成：第 1 轮仅针对当前阶段并行调用 `macro_search_clinical_catalog` 获取真实目录 ID（处方优先本院药房 `hospitalMatches`、整包装数量；需要安全审计时同轮并行调用 `macro_safety_completion_audit`）；第 2 轮并行调用 `update_clinical_overview`（刷新顶部「患者总体情况」4 张子卡，严禁标注中西医，如实标明缺失信息与缺乏证据）与 `propose_clinical_suggestions` 推送当前阶段所需建议，不要越级提前推送后续阶段卡片（严禁编造体格检查，不直接发起高危正式签发）。'
+        : 'Check the current outpatient workflow stage first. Never use `codemode` and finish within 2 parallel tool rounds: round 1 calls `macro_search_clinical_catalog` (and `macro_safety_completion_audit` if prescribing) for the current stage only; round 2 calls `update_clinical_overview` and `propose_clinical_suggestions` in parallel without jumping ahead or fabricating physical exam.',
     )
   }, [sendDirect, zh])
 
-  const { ambientEnabled, ambientActive } = useConsultationAmbientBridge({
+  const activeToolActivityLabel = useMemo(() => {
+    if (!isRunning) return null
+    const latestMessages = activeDetail?.messages ?? []
+    for (let i = latestMessages.length - 1; i >= 0; i -= 1) {
+      const msg = latestMessages[i]!
+      if (msg.role !== 'assistant') continue
+      for (let j = msg.blocks.length - 1; j >= 0; j -= 1) {
+        const blk = msg.blocks[j]!
+        if (blk.type === 'tool-call' && (blk.status === 'running' || blk.status === 'pending')) {
+          switch (blk.name) {
+            case 'macro_search_clinical_catalog':
+              return zh ? '正在检索本院可开立诊疗目录…' : 'Searching hospital catalog…'
+            case 'macro_safety_completion_audit':
+              return zh ? '正在核验过敏史与临床安全红线…' : 'Auditing allergies & safety gates…'
+            case 'update_clinical_overview':
+              return zh ? '正在刷新患者总体情况总览…' : 'Refreshing patient overview…'
+            case 'propose_clinical_suggestions':
+              return zh ? '正在将临床建议写入中间草稿…' : 'Staging suggestions into center drafts…'
+            case 'macro_clinical_document_patch_draft':
+              return zh ? '正在增量整理病历草稿…' : 'Updating medical record draft…'
+            case 'record_consultation_clues':
+              return zh ? '正在提取专病关键临床线索…' : 'Extracting specialty clinical clues…'
+            default: {
+              const headline = describeToolPresence(blk.name, zh).headline.trim()
+              return headline.endsWith('…') ? headline : `${headline}…`
+            }
+          }
+        }
+      }
+      break
+    }
+    return null
+  }, [activeDetail?.messages, isRunning, zh])
+
+  const { ambientEnabled, ambientActive, activeMilestone } = useConsultationAmbientBridge({
     session,
     activeCaseId: activeEncounter.targetKind === 'inpatient' ? null : activeEncounter.caseId,
     activeDetail,
@@ -1544,7 +1578,9 @@ export function ClinicianAssistantSidebar({
         {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub (includes inline high-risk approval cards) */}
         {showSuggestionsTab && effectiveRightTab === 'suggestions' ? (
           <ClinicalSuggestionsPane
+            activeActivityLabel={activeToolActivityLabel}
             activeCaseId={activeOutpatientCaseId}
+            activeMilestone={activeMilestone}
             ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
             approvalPending={resolveApprovalMutation.isPending}
             caseDetail={activeOutpatientCaseDetail}

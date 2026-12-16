@@ -30,6 +30,8 @@ export type StoredAmbientTurnMeta = {
   roundNumber: number
   latestPatientTurnId: string
   humanEditedFields: AmbientClinicalDocumentFieldKey[]
+  baselineDraftVersion?: number
+  baselineDocumentSnapshot?: Partial<Record<AmbientClinicalDocumentFieldKey, string>>
   recordLockedAfterSign: boolean
 }
 
@@ -215,6 +217,8 @@ export interface PatchClinicalDocumentAdapterInput {
   readonly sourceTurnSequence?: number | undefined
   readonly roundNumber?: number | undefined
   readonly humanEditedFields?: readonly AmbientClinicalDocumentFieldKey[] | undefined
+  readonly baselineDraftVersion?: number | undefined
+  readonly baselineDocumentSnapshot?: Readonly<Partial<Record<AmbientClinicalDocumentFieldKey, string>>> | undefined
   readonly allowAfterSign?: boolean | undefined
   readonly executeHisOperation: AmbientHisOperationExecutor
   readonly deriveIdempotencyKey: (input: {
@@ -314,11 +318,27 @@ export async function patchClinicalDocumentDraftViaAdapter(
   }
 
   const baseDocument = buildBaselineClinicalDocumentFromCase(rawCase)
+  const expectedDraftVersion = rawCase.clinicalDocument?.draft?.version ?? 0
+  const effectiveHumanEditedFields = new Set<AmbientClinicalDocumentFieldKey>(input.humanEditedFields ?? [])
+  if (input.baselineDraftVersion !== undefined && expectedDraftVersion > input.baselineDraftVersion) {
+    for (const rawField of Object.keys(input.patch)) {
+      const field = rawField as AmbientClinicalDocumentFieldKey
+      const currentVal = (baseDocument[field] ?? '').trim()
+      if (input.baselineDocumentSnapshot !== undefined) {
+        const baselineVal = (input.baselineDocumentSnapshot[field] ?? '').trim()
+        if (currentVal !== baselineVal) {
+          effectiveHumanEditedFields.add(field)
+        }
+      } else if (currentVal.length > 0) {
+        effectiveHumanEditedFields.add(field)
+      }
+    }
+  }
   const applied = applyAmbientClinicalDocumentPatch({
     baseDocument,
     patch: input.patch,
     mode: input.mode,
-    humanEditedFields: input.humanEditedFields,
+    humanEditedFields: [...effectiveHumanEditedFields],
   })
 
   if (applied.appliedFields.length === 0) {
@@ -345,7 +365,6 @@ export async function patchClinicalDocumentDraftViaAdapter(
     }
   }
 
-  const expectedDraftVersion = rawCase.clinicalDocument?.draft?.version ?? 0
   const idempotencyKey = input.deriveIdempotencyKey({
     encounterId,
     expectedDraftVersion,
@@ -435,6 +454,16 @@ const ambientClinicalPromptProjectionSchema = z.object({
     ruleOutItems: z.array(z.object({
       labelZh: z.string().min(1),
       status: z.string(),
+      catalogItemId: z.string().min(1).nullable().optional(),
+      catalogItemKind: z.string().min(1).nullable().optional(),
+      reviewedService: z.unknown().nullable().optional(),
+    }).passthrough()).default([]),
+    suggestions: z.array(z.object({
+      actionKind: z.string().optional(),
+      labelZh: z.string().min(1),
+      catalogItemId: z.string().min(1).optional(),
+      catalogItemKind: z.string().min(1).optional(),
+      reviewedService: z.unknown().nullable().optional(),
     }).passthrough()).default([]),
   }).passthrough()),
 }).passthrough()
@@ -508,15 +537,47 @@ export async function fetchAmbientSpecialtyContext(
       const activeCards = parsedPrompts.data.cards
         .filter(card => card.status === 'active')
         .slice(0, 3)
+      const seenVerifiedCatalogIds = new Set<string>()
+      const extraVerifiedSuggestions: string[] = []
       for (const card of activeCards) {
         const pendingRuleOuts = card.ruleOutItems
           .filter(item => item.status === 'not-ordered')
-          .map(item => item.labelZh)
+          .map((item) => {
+            const hasVerifiedService = item.catalogItemId !== undefined
+              && item.catalogItemId !== null
+              && item.reviewedService !== undefined
+              && item.reviewedService !== null
+            if (hasVerifiedService) {
+              seenVerifiedCatalogIds.add(item.catalogItemId!)
+              return `${item.labelZh}[${item.catalogItemKind ?? 'investigation'}:catalogItemId=${item.catalogItemId},可开]`
+            }
+            if (item.catalogItemId) {
+              return `${item.labelZh}[当前目录暂不可开]`
+            }
+            return item.labelZh
+          })
         if (pendingRuleOuts.length > 0) {
           lines.push(`- 专病排雷未开项（${card.summary}）：${pendingRuleOuts.join('、')}`)
         } else {
           lines.push(`- 专病提示：${card.summary}`)
         }
+        for (const sug of card.suggestions) {
+          if (
+            sug.catalogItemId
+            && sug.reviewedService !== undefined
+            && sug.reviewedService !== null
+            && !seenVerifiedCatalogIds.has(sug.catalogItemId)
+            && extraVerifiedSuggestions.length < 6
+          ) {
+            seenVerifiedCatalogIds.add(sug.catalogItemId)
+            extraVerifiedSuggestions.push(
+              `${sug.labelZh}[${sug.catalogItemKind ?? sug.actionKind ?? 'order'}:catalogItemId=${sug.catalogItemId},可开]`,
+            )
+          }
+        }
+      }
+      if (extraVerifiedSuggestions.length > 0) {
+        lines.push(`- 专病预解析可开目录项（可直接复用 catalogItemId）：${extraVerifiedSuggestions.join('、')}`)
       }
     }
   }
