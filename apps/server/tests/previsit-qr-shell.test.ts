@@ -241,13 +241,13 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(byAgent.status).toBe(403)
   })
 
-  it('全链路：一次性兑换、脱敏上下文零 PHI、乐观锁、提前提交、红旗分诊与候诊队列置顶、接诊自动绑定与 7 项草稿产出', async () => {
+  it('全链路：一次性兑换、脱敏上下文零 PHI、乐观锁、提前提交、严格按挂号/分诊顺序排队（无红旗插队）、接诊自动绑定与 7 项草稿产出', async () => {
     const { password, runtime } = await createPrevisitRuntime()
     const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
     const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password)
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
 
-    // 先挂普通患者 A，再挂触发红旗的患者 B -> 检验队列自动置顶 B
+    // 先挂患者 A，再挂填写胸痛主诉的患者 B -> 预问诊红旗机制已取消，队列严格按到达顺序与分诊分级排序，不插队置顶 B
     const caseA = await createRegisteredCase(runtime, password)
     const caseB = await createRegisteredCase(runtime, password)
 
@@ -316,7 +316,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const submittedView = previsitIntakeViewSchema.parse(await submitRes.json())
     expect(submittedView.status).toBe('submitted')
     expect(submittedView.revision).toBe(1)
-    expect(submittedView.redFlags).toEqual(expect.arrayContaining(['胸痛', '胸闷']))
+    expect(submittedView.redFlags).toEqual([])
 
     // 过时版本号返回 409 冲突
     const conflictRes = await runtime.app.request('/api/patient-channel/previsit', {
@@ -336,14 +336,17 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     })
     expect(conflictRes.status).toBe(409)
 
-    // 挂号记录与分诊队列均可见红旗徽章，且分诊待办队列自动把红旗患者 B 置顶排在 A 之前！
+    // 挂号记录与分诊队列展示中性预问诊状态（hasRedFlags=false），待分诊队列严格按挂号到达顺序排列（A 在 B 前）
     const regQueue = registrationQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/registrations?page=1&pageSize=20', {
         headers: { cookie: regCookie },
       })).json(),
     )
+    const caseARegItem = regQueue.items.find(i => i.registrationId === caseA.registration.registrationId)!
     const caseBRegItem = regQueue.items.find(i => i.registrationId === caseB.registration.registrationId)!
-    expect(caseBRegItem.previsit?.hasRedFlags).toBe(true)
+    expect(caseBRegItem.previsit?.hasRedFlags).toBe(false)
+    expect(caseBRegItem.previsit?.status).toBe('submitted')
+    const caseAId = caseARegItem.caseId
     const caseBId = caseBRegItem.caseId
 
     const triageQueue = triageQueueSchema.parse(
@@ -351,10 +354,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         headers: { cookie: triageCookie },
       })).json(),
     )
-    expect(triageQueue.items[0]?.caseId).toBe(caseBId)
-    expect(triageQueue.items[0]?.previsit?.hasRedFlags).toBe(true)
+    expect(triageQueue.items[0]?.caseId).toBe(caseAId)
+    expect(triageQueue.items.find(item => item.caseId === caseBId)?.previsit?.hasRedFlags).toBe(false)
 
-    // 完成 A 和 B 的分诊，检查医生候诊队列自动把红旗患者 B 置顶排在 A 之前！
+    // 完成 A 和 B 的同级分诊，检查医生候诊队列仍保持 A 在 B 前（不因预问诊插队）
     for (const c of [caseA, caseB]) {
       const triageRes = await runtime.app.request(`/api/his/v1/encounters/${c.registration.encounterId}/actions/record-triage`, {
         method: 'POST',
@@ -383,8 +386,9 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         headers: { cookie: doctorCookie },
       })).json(),
     )
-    expect(waitingQueue.items[0]?.caseId).toBe(caseBId)
-    expect(waitingQueue.items[0]?.previsit?.hasRedFlags).toBe(true)
+    expect(waitingQueue.items[0]?.caseId).toBe(caseAId)
+    const caseBWaiting = waitingQueue.items.find(item => item.caseId === caseBId)!
+    expect(caseBWaiting.previsit?.hasRedFlags).toBe(false)
 
     // 接诊前医生不可读预问诊小结（409）
     const preAcceptSummary = await runtime.app.request(`/api/his/v1/doctor/cases/${caseBId}/previsit`, {
@@ -393,7 +397,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(preAcceptSummary.status).toBe(409)
 
     // 医生开始首诊 -> 自动绑定并锁死患者端 H5 写入
-    const caseBWaiting = waitingQueue.items[0]!
     const startRes = await runtime.app.request(`/api/his/v1/encounters/${caseBWaiting.encounterId}/actions/start-first-visit`, {
       method: 'POST',
       headers: commandHeaders(doctorCookie),
@@ -422,7 +425,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const session = summary.sessions[0]!
     expect(session.status).toBe('bound')
     expect(session.respondent).toBe('family')
-    expect(session.redFlags).toEqual(expect.arrayContaining(['胸痛', '胸闷']))
+    expect(session.redFlags).toEqual([])
     expect(session.openingPrompt).toContain('持续胸痛伴胸闷 2 小时')
     expect(session.pendingFollowUps.some(item => item.reason === 'submitted-early')).toBe(true)
     expect(session.clinicalDraft.chiefComplaint).toBe('患者诊前自述：持续胸痛伴胸闷 2 小时')
@@ -467,8 +470,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect((await exchangeEntry(runtime, second.entryToken!)).status).toBe(200)
   })
 
-  it('CLINMESH_PATIENT_PUBLIC_ORIGIN 自动纳入可信 Origin、否定表述不误报红旗、重签清除旧红旗排序且 db:restore 撤销会话', async () => {
-    // 1. 否定表述红旗筛查：否认/无/不伴不误报，转折肯定仍命中
+  it('CLINMESH_PATIENT_PUBLIC_ORIGIN 自动纳入可信 Origin、预问诊不再触发红旗筛查且 db:restore 撤销会话', async () => {
+    // 1. 红旗筛查已全面停用，任何文本均返回空数组
     expect(screenPlaceholderRedFlags({
       kind: 'placeholder-v1',
       chiefComplaint: '轻度乏力 2 天，否认胸痛、呼吸困难、晕厥，无黑便',
@@ -476,11 +479,11 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(screenPlaceholderRedFlags({
       kind: 'placeholder-v1',
       chiefComplaint: '无发热但持续胸痛 2 小时，不伴晕厥',
-    })).toEqual(['胸痛'])
+    })).toEqual([])
     expect(screenPlaceholderRedFlags({
       kind: 'placeholder-v1',
       chiefComplaint: '胸痛无缓解，伴呼吸困难',
-    })).toEqual(['胸痛', '呼吸困难'])
+    })).toEqual([])
 
     // 2. patientPublicOrigin 未显式重复写进 trustedOrigins 时，患者 POST 兑换与提交仍通过 CSRF 校验
     const patientOrigin = 'https://previsit.hospital.example'
@@ -504,7 +507,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const cookie1 = extractPatientCookie(exchanged1)
     const page1 = exchanged1.headers.get('x-patient-page')!
 
-    const submitRedFlag = await runtime.app.request('/api/patient-channel/previsit', {
+    const submitFirst = await runtime.app.request('/api/patient-channel/previsit', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -519,9 +522,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         content: { kind: 'placeholder-v1', chiefComplaint: '突发剧烈胸痛' },
       }),
     })
-    expect(submitRedFlag.status).toBe(200)
+    expect(submitFirst.status).toBe(200)
+    expect(previsitIntakeViewSchema.parse(await submitFirst.json()).redFlags).toEqual([])
 
-    // 红旗时 B 在待分诊队列置顶
+    // 取消红旗插队后，待分诊队列严格保持先挂号者 A 在前
     const regQueue = registrationQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/registrations?page=1&pageSize=20', {
         headers: { cookie: regCookie },
@@ -534,9 +538,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         headers: { cookie: triageCookie },
       })).json(),
     )
-    expect(triageBeforeReissue.items[0]?.caseId).toBe(caseBId)
+    expect(triageBeforeReissue.items[0]?.caseId).toBe(caseAId)
+    expect(triageBeforeReissue.items.find(i => i.caseId === caseBId)?.previsit?.hasRedFlags).toBe(false)
 
-    // 3. 重签新码并提交无红旗（含否定表述）后，待分诊队列按最新会话取消 B 的红旗置顶
+    // 3. 重签新码并重新提交，队列顺序与最新会话状态保持一致
     const issued2 = issueEntryResponseSchema.parse(
       await (await issueEntry(runtime, regCookie, caseB.registration.registrationId)).json(),
     )
@@ -544,7 +549,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(exchanged2.status).toBe(200)
     const cookie2 = extractPatientCookie(exchanged2)
     const page2 = exchanged2.headers.get('x-patient-page')!
-    const submitCleared = await runtime.app.request('/api/patient-channel/previsit', {
+    const submitSecond = await runtime.app.request('/api/patient-channel/previsit', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -559,8 +564,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         content: { kind: 'placeholder-v1', chiefComplaint: '仅咽痛 1 天，否认胸痛、呼吸困难' },
       }),
     })
-    expect(submitCleared.status).toBe(200)
-    expect(previsitIntakeViewSchema.parse(await submitCleared.json()).redFlags).toEqual([])
+    expect(submitSecond.status).toBe(200)
+    expect(previsitIntakeViewSchema.parse(await submitSecond.json()).redFlags).toEqual([])
 
     const triageAfterReissue = triageQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/triage/queue?status=pending&page=1&pageSize=20', {
@@ -601,7 +606,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(afterRestoreRes.status).toBe(401)
   })
 
-  it('visual-v1 临床编排：严禁脑补未作答阴性项、区分明确否认与提前提交，并支持红旗熔断与复诊极速路径', () => {
+  it('visual-v1 临床编排：严禁脑补未作答阴性项、区分明确否认与提前提交，并支持复诊极速路径（无红旗输出）', () => {
     const cardioContext = {
       departmentId: 'department-cardiology',
       departmentNameZh: '心血管内科',
@@ -670,7 +675,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       },
       cardioContext,
     )
-    expect(fullArtifacts.redFlags).toContain('伴大汗淋漓/恶心或濒死感')
+    expect(fullArtifacts.redFlags).toEqual([])
     expect(fullArtifacts.clinicalDraft.chiefComplaint).toBe('患者诊前自述：胸骨后 / 心前区、左肩 / 左臂 / 左手 胸痛 / 胸口发紧（2 ~ 3 天）')
     expect(fullArtifacts.clinicalDraft.historyOfPresentIllness).toContain('明确否认：劳累诱发、向左肩臂放射及静息持续剧痛')
     expect(fullArtifacts.clinicalDraft.allergyHistory).toBe('患者诊前自述：无已知药物过敏')
@@ -782,7 +787,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(postRes.status).toBe(200)
     const view = previsitIntakeViewSchema.parse(await postRes.json())
     expect(view.content?.kind).toBe('visual-v1')
-    expect(view.redFlags).toContain('右上腹痛伴发热寒战或黄疸')
+    expect(view.redFlags).toEqual([])
 
     const waitingQueue = doctorQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&page=1&pageSize=20', {
@@ -839,8 +844,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
                     id: 'deep_breath',
                     title: '深吸气或按压胸口时更痛',
                     desc: '帮医生区分胸壁肌肉与内脏来源',
-                    redFlag: false,
-                    redFlagLabel: '',
                     familyHistory: false,
                   },
                 ],
@@ -891,7 +894,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       body: JSON.stringify(body),
     })
 
-    // 1. 合法 LLM 动态追问 -> 返回 source='llm'，控制在 2 组以内且完整保留全部规则红旗排查项，入参不含姓名或患者 ID
+    // 1. 合法 LLM 动态追问 -> 返回 source='llm'，控制在 2 组以内且不含红旗分组，入参不含姓名或患者 ID
     const llmFollowRes = await postAssist({
       mode: 'followups',
       respondent: 'self',
@@ -904,10 +907,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(llmFollow.source).toBe('llm')
     expect(llmFollow.groups?.length).toBeLessThanOrEqual(2)
     expect(llmFollow.groups?.[0]?.id).toBe('ai_effort_relief')
-    expect(llmFollow.groups?.[1]?.id).toBe('rule_redflag_guard')
-    expect(llmFollow.groups?.[1]?.options.map(option => option.id)).toEqual(
-      expect.arrayContaining(['radiate_arm', 'rest_15min', 'sweat', 'syncope_dyspnea']),
-    )
+    expect(llmFollow.redFlags).toEqual([])
     expect(JSON.stringify(capturedPayloads[0])).not.toContain('patientId')
 
     // 2. 合法 LLM 非线性插话解释 -> 返回 source='llm' 并抽取客观补充
@@ -960,13 +960,33 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(overrideRes.status).toBe(403)
   })
 
-  it('Agent 动态轮次 mode="turn" 遵循对话为主克制出组件（每轮最多 0～1 个，支持纯对话追问、不同患者下发不同组件与安全兜底）', async () => {
+  it('Agent 动态轮次 mode="turn" 遵循对话为主克制出组件、支持中途精简问答与离线通俗答疑', async () => {
     const patientOrigin = 'http://192.168.1.92:51888'
-    let llmMode: 'off' | 'ok-sputum' | 'pure-chat' | 'unsafe' = 'off'
+    let llmMode: 'off' | 'ok-sputum' | 'pure-chat' | 'ok-interject-q' | 'unsafe' = 'off'
+    const capturedRequiredKeys: Array<readonly string[]> = []
 
     const syntheticProvider: JsonChatCompletionsProvider = {
       completeJson: async (input) => {
+        capturedRequiredKeys.push((input.jsonSchema.required as string[] | undefined) ?? [])
         if (llmMode === 'off') throw new Error('fallback to smart rules')
+        if (llmMode === 'ok-interject-q') {
+          const userMsg = (input.userPayload as { latestUserMessage?: string }).latestUserMessage ?? ''
+          const interjectPayload = userMsg.includes('过敏')
+            ? {
+                assistantMessage: '药物过敏指吃药或输液后起皮疹、瘙痒或喘憋等反应，如青霉素、头孢等。',
+                capturedNote: '',
+                keepCurrentWidgets: true,
+              }
+            : {
+                assistantMessage: '常见慢病包括高血压、糖尿病、冠心病、高血脂、哮喘等长期需要服药或复查的疾病；如果有就点对应选项。',
+                capturedNote: '',
+                keepCurrentWidgets: true,
+              }
+          expect(input.schemaName).toBe('previsit_intake_assist')
+          expect(input.jsonSchema.required).toEqual(['assistantMessage', 'capturedNote', 'keepCurrentWidgets'])
+          expect(input.validate?.(interjectPayload)).toBe(true)
+          return { content: JSON.stringify(interjectPayload), model: 'synthetic-interject' }
+        }
         if (llmMode === 'unsafe') {
           const unsafePayload = {
             action: 'ask',
@@ -977,7 +997,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             positiveFindings: [],
             deniedFindings: [],
             inferredDuration: '',
-            redFlags: [],
             widgets: [],
           }
           expect(input.validate?.(unsafePayload)).toBe(false)
@@ -993,7 +1012,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             positiveFindings: [],
             deniedFindings: [],
             inferredDuration: '',
-            redFlags: [],
             widgets: [],
           }
           expect(input.validate?.(chatPayload)).toBe(true)
@@ -1008,7 +1026,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
           positiveFindings: ['发热伴咳嗽'],
           deniedFindings: [],
           inferredDuration: '2 ~ 3 天',
-          redFlags: [],
           widgets: [
             {
               kind: 'swatch_select',
@@ -1022,8 +1039,6 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
               step: 0,
               unit: '',
               defaultValue: 0,
-              redFlagAtOrAbove: -1,
-              redFlagLabel: '',
               multi: false,
               layout: 'cards',
               denyLabel: '干咳无痰',
@@ -1031,8 +1046,8 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
               durationOptions: [],
               timingOptions: [],
               options: [
-                { id: 'clear', title: '清稀白痰', desc: '常见病毒或气道刺激', swatch: 'clear', redFlag: false, redFlagLabel: '', familyHistory: false },
-                { id: 'blood', title: '痰中带血或咯血', desc: '需立即优先评估', swatch: 'red', redFlag: true, redFlagLabel: '痰中带血或咯血', familyHistory: false },
+                { id: 'clear', title: '清稀白痰', desc: '常见病毒或气道刺激', swatch: 'clear', familyHistory: false },
+                { id: 'blood', title: '痰中带血或咯血', desc: '重要呼吸道线索', swatch: 'red', familyHistory: false },
               ],
             },
           ],
@@ -1154,9 +1169,50 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const ceilingTurn = previsitAssistResponseSchema.parse(await ceilingRes.json())
     expect(ceilingTurn.action).toBe('complete')
     expect(ceilingTurn.widgets).toEqual([])
+
+    // 7. 中途插话提问“慢病有哪些”：模型在线时走超轻 3 字段 schema（仍统一记入 previsit_intake_assist 账本），离线时走通俗规则问答，绝不重复机械模板或污染病情摘要
+    llmMode = 'ok-interject-q'
+    const llmAskRes = await postTurn({
+      turnNumber: 3,
+      isInterjection: true,
+      latestUserMessage: '慢病有哪些',
+    })
+    expect(llmAskRes.status).toBe(200)
+    const llmAsk = previsitAssistResponseSchema.parse(await llmAskRes.json())
+    expect(llmAsk.source).toBe('llm')
+    expect(llmAsk.keepCurrentWidgets).toBe(true)
+    expect(llmAsk.assistantMessage).toContain('高血压')
+    expect(llmAsk.factPatch?.capturedNote).toBeUndefined()
+    expect(capturedRequiredKeys).toContainEqual(['assistantMessage', 'capturedNote', 'keepCurrentWidgets'])
+
+    // 同轮连续追问另一个问题（“什么是过敏”）：taskId 互不冲突，绝不复读上一题缓存回复
+    const llmAsk2Res = await postTurn({
+      turnNumber: 3,
+      isInterjection: true,
+      latestUserMessage: '什么是过敏',
+    })
+    expect(llmAsk2Res.status).toBe(200)
+    const llmAsk2 = previsitAssistResponseSchema.parse(await llmAsk2Res.json())
+    expect(llmAsk2.source).toBe('llm')
+    expect(llmAsk2.assistantMessage).toContain('青霉素')
+    expect(llmAsk2.assistantMessage).not.toBe(llmAsk.assistantMessage)
+
+    llmMode = 'off'
+    const ruleAskRes = await postTurn({
+      turnNumber: 3,
+      isInterjection: true,
+      latestUserMessage: '慢病有哪些',
+    })
+    expect(ruleAskRes.status).toBe(200)
+    const ruleAsk = previsitAssistResponseSchema.parse(await ruleAskRes.json())
+    expect(ruleAsk.source).toBe('rules')
+    expect(ruleAsk.keepCurrentWidgets).toBe(true)
+    expect(ruleAsk.assistantMessage).toContain('高血压')
+    expect(ruleAsk.assistantMessage).not.toContain('顺手记入诊前补充说明')
+    expect(ruleAsk.factPatch?.capturedNote).toBeUndefined()
   })
 
-  it('实时候诊排队进度（前方人数/预计等待/红旗置顶）与专病包+既往史联动（手机零泄露、医生端展示协同专病包）', async () => {
+  it('实时候诊排队进度（完全按分诊分级与到达顺序，不因预问诊插队）与专病包+既往史联动（手机零泄露、医生端展示协同专病包）', async () => {
     const patientOrigin = 'http://192.168.1.93:51888'
     const { runtime, password } = await createPrevisitRuntime({ patientPublicOrigin: patientOrigin })
     const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -1239,7 +1295,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(choiceWidget.options.some(opt => opt.packCode === 'aspirin-used-last-7-days' || opt.packCode === 'family-history-premature-cad')).toBe(true)
     }
 
-    // 患者 B 提交带红旗的预问诊 -> 排队进度立刻变为高危置顶（aheadCount=0, priorityElevated=true），且手机端不泄露 matchedDiseasePacks
+    // 患者 B 提交胸痛预问诊 -> 不再因预问诊红旗插队置顶（保持 aheadCount=1, priorityElevated=false），且手机端不泄露 matchedDiseasePacks
     const submitBRes = await runtime.app.request('/api/patient-channel/previsit', {
       method: 'POST',
       headers: {
@@ -1264,19 +1320,21 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     })
     expect(submitBRes.status).toBe(200)
     const submittedViewB = previsitIntakeViewSchema.parse(await submitBRes.json())
-    expect(submittedViewB.queue?.priorityElevated).toBe(true)
-    expect(submittedViewB.queue?.aheadCount).toBe(0)
-    expect(submittedViewB.queue?.estimatedWaitMinutes).toBe(0)
+    expect(submittedViewB.redFlags).toEqual([])
+    expect(submittedViewB.queue?.priorityElevated).toBe(false)
+    expect(submittedViewB.queue?.aheadCount).toBe(1)
+    expect(submittedViewB.queue?.estimatedWaitMinutes).toBe(8)
     expect(submittedViewB.content?.kind === 'visual-v1' ? submittedViewB.content.matchedDiseasePacks : []).toEqual([])
 
-    // 医生开始首诊 -> 医生端读到的诊前小结包含服务端匹配的「冠心病与冠脉介入专病包」与「FH 识别专病包」
+    // 医生候诊队列仍保持先到者 A 在 B 之前；医生接诊 B 后读到的诊前小结包含服务端匹配的专病包
     const waitingQueue = doctorQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting&page=1&pageSize=20', {
         headers: { cookie: doctorCookie },
       })).json(),
     )
-    const caseBWaiting = waitingQueue.items[0]!
-    expect(caseBWaiting.encounterId).toBe(caseB.registration.encounterId)
+    expect(waitingQueue.items[0]?.encounterId).toBe(caseA.registration.encounterId)
+    const caseBWaiting = waitingQueue.items.find(item => item.encounterId === caseB.registration.encounterId)!
+    expect(caseBWaiting.previsit?.hasRedFlags).toBe(false)
     const startRes = await runtime.app.request(`/api/his/v1/encounters/${caseBWaiting.encounterId}/actions/start-first-visit`, {
       method: 'POST',
       headers: commandHeaders(doctorCookie),

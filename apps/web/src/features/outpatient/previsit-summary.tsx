@@ -12,7 +12,6 @@ import {
   resolvePrevisitQualityLabels,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 import type { PrevisitSummarySession } from '@clinmesh/contracts/previsit-summary'
-import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardHeader } from '@clinmesh/ui/components/card'
@@ -33,7 +32,6 @@ import {
   ImageIcon,
   MessageSquareQuoteIcon,
   PaperclipIcon,
-  ShieldAlertIcon,
   Undo2Icon,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -151,7 +149,7 @@ function renderContentFields(content: PrevisitSummarySession['content'], locale:
       if (v.revisitChange) cells.push({ key: 'revisitChange', label: text('复诊症状变化', 'Revisit status'), value: v.revisitChange })
       if (v.revisitAdherence) cells.push({ key: 'revisitAdherence', label: text('服药依从性', 'Adherence'), value: v.revisitAdherence })
       if (v.revisitNeeds.length > 0) cells.push({ key: 'revisitNeeds', label: text('本次诉求', 'Visit needs'), value: v.revisitNeeds.join('、') })
-      if (revisitRedFlags.length > 0) cells.push({ key: 'revisitRedFlags', label: text('新发警示', 'New warning signs'), value: revisitRedFlags.join('、') })
+      if (revisitRedFlags.length > 0) cells.push({ key: 'revisitRedFlags', label: text('新发伴随不适', 'New symptoms'), value: revisitRedFlags.join('、') })
     } else {
       if (complaints.length > 0) cells.push({ key: 'complaints', label: text('自选主诉', 'Selected complaints'), value: complaints.join('、') })
       if (parts.length > 0 || v.bodyPartUnsure) {
@@ -270,7 +268,6 @@ export function PrevisitSummary({
 
   const latest = sessions[0]!
   const timestamp = latest.submittedAt ?? latest.updatedAt
-  const hasRedFlags = latest.redFlags.length > 0
   const availableDraftFields = countAvailablePrevisitDraftFields(latest.clinicalDraft)
   const activeFeedback = importFeedback?.sessionId === latest.sessionId ? importFeedback : undefined
   const canUndo = activeFeedback !== undefined && activeFeedback.importedFields.length > 0 && onUndoImport !== undefined
@@ -317,7 +314,7 @@ export function PrevisitSummary({
       className="shrink-0"
       data-agent-hidden=""
     >
-      <Collapsible defaultOpen={hasRedFlags} key={`${caseId}:${latest.sessionId}:${hasRedFlags ? 'rf' : 'std'}`}>
+      <Collapsible defaultOpen key={`${caseId}:${latest.sessionId}`}>
         <Card className="gap-2 py-3" size="sm">
           <CardHeader className="py-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -328,11 +325,6 @@ export function PrevisitSummary({
                 <Badge variant={latest.status === 'submitted' || latest.status === 'bound' ? 'secondary' : 'outline'}>
                   {statusBadgeLabel(latest.status, locale)}
                 </Badge>
-                {hasRedFlags ? (
-                  <Badge variant="destructive">
-                    {text(`红旗 ${latest.redFlags.length} 项`, `${latest.redFlags.length} red flag(s)`)}
-                  </Badge>
-                ) : null}
                 <time className="text-xs font-normal text-muted-foreground tabular-nums" dateTime={timestamp}>
                   {formatShanghaiMinute(timestamp)}
                 </time>
@@ -346,13 +338,6 @@ export function PrevisitSummary({
           </CardHeader>
           <CollapsiblePanel>
             <CardContent className="flex flex-col gap-3 pt-1">
-              {hasRedFlags ? (
-                <Alert variant="destructive">
-                  <ShieldAlertIcon aria-hidden="true" />
-                  <AlertTitle>{text('候诊自述警示线索（请优先核实）', 'Self-reported warning signs (verify promptly)')}</AlertTitle>
-                  <AlertDescription>{latest.redFlags.join('、')}</AlertDescription>
-                </Alert>
-              ) : null}
 
               {activeFeedback !== undefined ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-foreground" role="status">

@@ -124,8 +124,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       await queryClient.invalidateQueries({ queryKey: sessionQueryKey })
       toast.success(
         preferences.locale === 'zh-CN'
-          ? '演示环境已重置，4 个专病演示剧本已恢复初始状态。'
-          : 'Preview demo reset: all 4 specialty demo scripts restored.',
+          ? '演示环境已重置，5 个演示剧本已恢复初始状态。'
+          : 'Preview demo reset: all 5 demo scripts restored.',
       )
     },
   })
@@ -272,8 +272,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         : roleSection
 
   const previewResetConfirmText = preferences.locale === 'zh-CN'
-    ? '重置 Preview 演示环境并重建 4 个专病演示剧本'
-    : 'Reset Preview demo workspace and restore 4 clinical demo scripts'
+    ? '重置 Preview 演示环境并重建 5 个演示剧本'
+    : 'Reset Preview demo workspace and restore 5 demo scripts'
   const canResetPreviewDemo = session.data.previewMode === true && canOpenGovernance
   const previewHeaderActions = canResetPreviewDemo ? (
     <>
@@ -301,8 +301,8 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             </AlertDialogTitle>
             <AlertDialogDescription>
               {preferences.locale === 'zh-CN'
-                ? '将开启全新数据世代并重新灌入 4 个专病演示剧本（陈志远、王淑芬、周明远、周秀兰），同时恢复所有模拟治理状态。是否继续？'
-                : 'This starts a fresh epoch, re-seeds all 4 specialty demo cases, and restores simulated governance overrides. Continue?'}
+                ? '将开启全新数据世代并重新灌入 5 个演示剧本（陈志远、王淑芬、周明远、周秀兰、孙建华），同时恢复所有模拟治理状态。是否继续？'
+                : 'This starts a fresh epoch, re-seeds all 5 demo cases, and restores simulated governance overrides. Continue?'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {previewResetMutation.isError ? (

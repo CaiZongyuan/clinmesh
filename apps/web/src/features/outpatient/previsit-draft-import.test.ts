@@ -2,6 +2,7 @@ import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
 import { describe, expect, it } from 'vitest'
 import {
   applyPrevisitDraftImport,
+  applyPrevisitFirstVisitImport,
   revertPrevisitDraftImport,
 } from './previsit-draft-import.ts'
 
@@ -127,5 +128,29 @@ describe('previsit 7 项白名单病历导入与撤回', () => {
     expect(result.nextDocument.priorMedicalHistory).toBe(
       '外院 LDL-C 5.6 mmol/L\n患者诊前自述：父母有早发冠心病史',
     )
+  })
+})
+
+describe('现场建档病例导入到首诊记录现病史', () => {
+  const draft = {
+    chiefComplaint: '患者诊前自述：耳鸣 / 听力下降（2 ~ 3 天）',
+    historyOfPresentIllness: '患者诊前自述：持续时间：2 ~ 3 天；明确否认：头部外伤',
+    allergyHistory: '患者诊前自述：无已知药物过敏',
+  }
+
+  it('现病史为空时把白名单自述按栏目合并写入，只在开头标注一次来源', () => {
+    const result = applyPrevisitFirstVisitImport('  ', draft)
+    expect(result.nextHistory).toBe(
+      '患者诊前自述：\n主诉：耳鸣 / 听力下降（2 ~ 3 天）\n现病史：持续时间：2 ~ 3 天；明确否认：头部外伤\n过敏史：无已知药物过敏',
+    )
+    expect(result.importedFields).toEqual(['chiefComplaint', 'historyOfPresentIllness', 'allergyHistory'])
+    expect(result.skippedFields).toEqual([])
+  })
+
+  it('现病史已有医生内容时整体跳过，不覆盖', () => {
+    const result = applyPrevisitFirstVisitImport('医生已写的现病史', draft)
+    expect(result.nextHistory).toBeUndefined()
+    expect(result.importedFields).toEqual([])
+    expect(result.skippedFields).toEqual(['historyOfPresentIllness'])
   })
 })

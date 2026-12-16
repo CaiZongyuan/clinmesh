@@ -12,7 +12,9 @@ import {
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   sessionContextSchema,
+  triageQueueSchema,
 } from '@clinmesh/contracts/his'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { inpatientListSchema, inpatientReferralResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema, inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
@@ -24,9 +26,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { previewChiefPhysicianAccount } from '../src/modules/identity/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
+import { commandHeaders } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键重置', () => {
+describe('Slice 2 (#672): Preview 开箱即用 5 个演示剧本与一键重置', () => {
   const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
   const tempDirs: string[] = []
 
@@ -113,7 +116,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(queue.total).toBe(0)
   })
 
-  it('Preview 启动即就绪 4 个专病演示剧本，核心临床红线/警示/早筛闭环真实生效，且支持顶栏一键重置', async () => {
+  it('Preview 启动即就绪 5 个演示剧本，核心临床红线/警示/早筛闭环真实生效，且支持顶栏一键重置', async () => {
     const { password, runtime } = await createRuntime(true)
     const linhaiCookie = await signIn(runtime, previewChiefPhysicianAccount.email, password)
 
@@ -121,7 +124,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       await (await runtime.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie } })).json(),
     )
     expect(status.bootstrapped).toBe(true)
-    expect(status.cases).toHaveLength(4)
+    expect(status.cases).toHaveLength(5)
 
     // 1. 心血管内科门诊：见陈志远（干净问诊起步，仅首条患者开场白、空白病历）与周明远（含 FH 早筛与多年度外院血脂），不见内分泌科王淑芬
     await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-opd')
@@ -376,7 +379,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(convertOverrideRes.status).toBe(200)
     inpatientSurgeryResponseSchema.parse(await convertOverrideRes.json())
 
-    // 4. 非授权角色禁止重置演示；林海一键重置演示进入新世代并完整恢复 4 个剧本
+    // 4. 非授权角色禁止重置演示；林海一键重置演示进入新世代并完整恢复 5 个剧本
     const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password)
     const forbiddenReset = await runtime.app.request('/api/sim/v1/preview/reset', {
       method: 'POST',
@@ -401,7 +404,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(resetRes.status).toBe(200)
     const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
     expect(resetBody.epoch).not.toBe(status.epoch)
-    expect(resetBody.cases).toHaveLength(4)
+    expect(resetBody.cases).toHaveLength(5)
 
     // 重置后原周秀兰恢复为干净的 standby-pci 初始状态
     const admissionsAfterReset = inpatientListSchema.parse(
@@ -414,6 +417,41 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       })).json(),
     )
     expect(surgeriesAfterReset.requests.some(item => item.status === 'standby-pci')).toBe(true)
+  }, 45_000)
+
+  it('Preview 预置全科耳聋耳鸣现场建档病人：停在待分诊，且可直接签发预问诊码', async () => {
+    const { password, runtime } = await createRuntime(true)
+    const linhaiCookie = await signIn(runtime, previewChiefPhysicianAccount.email, password)
+    const status = previewDemoStatusResponseSchema.parse(
+      await (await runtime.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie } })).json(),
+    )
+    const earCase = status.cases.find(entry => entry.departmentId === 'department-general-medicine')
+    expect(earCase).toMatchObject({
+      kind: 'outpatient',
+      roleId: 'practitioner-role-outpatient-doctor',
+      scenarioLabelZh: '全科医学科 · 耳聋耳鸣二维码预问诊',
+    })
+
+    const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password)
+    const triageQueue = triageQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/triage/queue', { headers: { cookie: triageCookie } })).json(),
+    )
+    const waiting = triageQueue.items.find(item => item.caseId === earCase!.caseId)
+    expect(waiting).toMatchObject({
+      department: { id: 'department-general-medicine' },
+      location: { id: 'location-outpatient' },
+      patient: { name: '孙建华' },
+      status: 'awaiting-triage',
+    })
+
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const issued = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: commandHeaders(registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: waiting!.registrationId } }),
+    })
+    expect(issued.status).toBe(200)
+    expect(issueEntryResponseSchema.parse(await issued.json()).entryPath).toMatch(/^\/p\/previsit#/)
   }, 45_000)
 
   it('已有非 Preview 本地库（已推进至 epoch-2）开启 Preview 重启时自动切换至新 Preview 世代并保留二次重启幂等性', async () => {
@@ -485,7 +523,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       await (await previewRuntime1.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie1 } })).json(),
     )
     expect(status1.bootstrapped).toBe(true)
-    expect(status1.cases).toHaveLength(4)
+    expect(status1.cases).toHaveLength(5)
 
     await previewRuntime1.close()
     runtimes.pop()
@@ -515,7 +553,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(status2.bootstrapped).toBe(true)
   }, 60_000)
 
-  it('管理员重置 Preview 演示时，老库存在同 pack.version 旧 source_hash 归档档案也不触发唯一约束 500 且能完整恢复 4 个剧本', async () => {
+  it('管理员重置 Preview 演示时，老库存在同 pack.version 旧 source_hash 归档档案也不触发唯一约束 500 且能完整恢复 5 个剧本', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-preview-legacy-pack-'))
     tempDirs.push(dir)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -587,7 +625,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     })
     expect(resetRes.status, await resetRes.clone().text()).toBe(200)
     const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
-    expect(resetBody.cases).toHaveLength(4)
+    expect(resetBody.cases).toHaveLength(5)
   }, 60_000)
 
   it('无外部参考库时 Preview 自动发布胸痛/血脂/糖化核心检验目录，支持中文短词与 LOINC/WST 编码检索且重置后保留', async () => {

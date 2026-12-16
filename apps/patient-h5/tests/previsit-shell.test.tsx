@@ -93,7 +93,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('支持随时点击右上角「先提交」并以 visual-v1 提交，命中红旗时弹出红色线下就医提醒', async () => {
+  it('支持随时点击右上角「先提交」并以 visual-v1 提交，回执不展示红旗警告框', async () => {
     let submittedPayload: Record<string, unknown> | undefined
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
@@ -132,7 +132,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
           assistantMessage: '已收到您的胸痛描述，先确认一下具体位置。',
           widgets: [{ kind: 'body_atlas', id: 'w_atlas', title: '点选部位', defaultView: 'front' }],
           factPatch: { capturedNote: '持续胸痛 1 小时', positiveFindings: [], deniedFindings: [] },
-          redFlags: ['胸痛'],
+          redFlags: [],
         })
       }
       if (url === '/api/patient-channel/previsit' && method === 'POST') {
@@ -161,7 +161,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
             submittedEarly: true,
           },
           summary: '本人填写 · 心血管内科；主诉线索：胸痛 / 胸口发紧（患者提前提交，余项待当面补问）',
-          redFlags: ['胸痛'],
+          redFlags: [],
           attachments: [],
           submittedAt: '2026-08-24T09:00:00.000Z',
         })
@@ -187,7 +187,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     await waitFor(() => {
       expect(screen.getByText('已提交给接诊医生', { selector: 'h1' })).toBeTruthy()
     })
-    expect(screen.getByRole('alert').textContent).toContain('请立即前往分诊台或急诊就医')
+    expect(screen.queryByRole('alert')).toBeNull()
     expect((submittedPayload?.content as Record<string, unknown>)?.kind).toBe('visual-v1')
     expect((submittedPayload?.content as Record<string, unknown>)?.submittedEarly).toBe(true)
   })

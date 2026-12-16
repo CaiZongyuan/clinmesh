@@ -127,12 +127,16 @@ export function PrevisitApp() {
     setView(next)
   }, [])
 
-  const abortInFlight = useCallback(() => {
+  const abortPageRequests = useCallback(() => {
     requestRef.current?.abort()
     requestRef.current = undefined
+  }, [])
+
+  const abortInFlight = useCallback(() => {
+    abortPageRequests()
     assistRequestRef.current?.abort()
     assistRequestRef.current = undefined
-  }, [])
+  }, [abortPageRequests])
 
   const loadView = useCallback(async () => {
     const page = pageRef.current
@@ -267,7 +271,7 @@ export function PrevisitApp() {
     assistRequestRef.current?.abort()
     const controller = new AbortController()
     assistRequestRef.current = controller
-    const timeout = setTimeout(() => controller.abort(), 10_000)
+    const timeout = setTimeout(() => controller.abort(), 35_000)
     try {
       const validated = previsitAssistInputSchema.parse(input)
       const response = await fetch('/api/patient-channel/previsit/assist', {
@@ -464,8 +468,9 @@ export function PrevisitApp() {
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        // Mask the screen for privacy without unmounting PrevisitContent so unsaved form input survives app switching.
-        abortInFlight()
+        // Mask the screen for privacy without unmounting PrevisitContent or cancelling an in-flight
+        // AI assist reply, so briefly switching tabs while waiting never kills the conversation.
+        abortPageRequests()
         setBusy(false)
         setPrivacyHidden(true)
         return
@@ -499,7 +504,7 @@ export function PrevisitApp() {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('pageshow', handlePageShow)
     }
-  }, [abortInFlight, exchangeToken, loadView])
+  }, [abortInFlight, abortPageRequests, exchangeToken, loadView])
 
   return (
     <>

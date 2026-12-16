@@ -22,7 +22,7 @@ afterEach(() => {
 })
 
 describe('预问诊院内端 UI 组件', () => {
-  it('PrevisitStatusBadge 命中红旗时渲染高危预警标签', () => {
+  it('PrevisitStatusBadge 渲染中性预问诊状态标签且不再渲染红旗预警标签', () => {
     render(
       <PrevisitStatusBadge
         locale="zh-CN"
@@ -31,12 +31,13 @@ describe('预问诊院内端 UI 组件', () => {
           respondent: 'self',
           submittedAt: '2026-08-24T09:00:00.000Z',
           summaryPreview: '本人填写 · 主诉：持续胸痛',
-          redFlags: ['胸痛'],
-          hasRedFlags: true,
+          redFlags: [],
+          hasRedFlags: false,
         }}
       />,
     )
-    expect(screen.getByText(/诊前红旗 · 胸痛/)).toBeTruthy()
+    expect(screen.getByText(/预问诊已提交 · 本人/)).toBeTruthy()
+    expect(screen.queryByText(/诊前红旗/)).toBeNull()
   })
 
   it('PrevisitEntry 展示局域网/公网签发链接与二维码并支持重签', async () => {
@@ -75,7 +76,7 @@ describe('预问诊院内端 UI 组件', () => {
     expect(screen.queryByText(/当前链接指向本机地址/)).toBeNull()
   })
 
-  it('PrevisitSummary 展示红旗预警、推荐开场白、待补问清单，隔离临床助手 DOM 读取，并支持一键导入与撤回', async () => {
+  it('PrevisitSummary 默认展开展示推荐开场白与待补问清单（无红旗预警），隔离临床助手 DOM 读取，并支持一键导入与撤回', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json({
         sessions: [{
@@ -85,7 +86,7 @@ describe('预问诊院内端 UI 组件', () => {
           respondent: 'self',
           summary: '本人填写 · 主诉：持续胸痛 2 小时',
           openingPrompt: '我看候诊时填了「持续胸痛 2 小时」，今天主要是这个情况吗？',
-          redFlags: ['胸痛'],
+          redFlags: [],
           pendingFollowUps: [
             { id: 'hpi-details', question: '起病时间、诱因缓解及伴随症状', reason: 'submitted-early' },
           ],
@@ -127,7 +128,8 @@ describe('预问诊院内端 UI 组件', () => {
     await waitFor(() => {
       expect(screen.getByText(/推荐接诊开场白/)).toBeTruthy()
     })
-    expect(screen.getByText(/候诊自述警示线索/)).toBeTruthy()
+    expect(screen.queryByText(/候诊自述警示线索/)).toBeNull()
+    expect(screen.queryByText(/红旗/)).toBeNull()
     expect(screen.getByText(/起病时间、诱因缓解及伴随症状/)).toBeTruthy()
 
     // 未核实的诊前预问诊区域必须对 @ui-sdk/react/agent 隐藏
@@ -164,7 +166,7 @@ describe('预问诊院内端 UI 组件', () => {
     expect(onUndoImport).toHaveBeenCalledTimes(1)
   })
 
-  it('PrevisitSummary 非红旗默认折叠，切换至红旗病例时自动展开', async () => {
+  it('PrevisitSummary 默认展开，支持手动折叠，且切换病例后仍保持默认展开', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
       if (url.includes('case-normal')) {
@@ -190,12 +192,12 @@ describe('预问诊院内端 UI 组件', () => {
       return Response.json({
         sessions: [{
           sessionId: '01950000-0000-7000-8000-000000000011',
-          registrationId: 'reg-redflag',
+          registrationId: 'reg-second',
           status: 'bound',
           respondent: 'self',
           summary: '本人填写 · 主诉：持续胸痛 1 小时',
           openingPrompt: '我看候诊时填了持续胸痛 1 小时，今天主要是这个情况吗？',
-          redFlags: ['胸痛'],
+          redFlags: [],
           pendingFollowUps: [],
           clinicalDraft: { chiefComplaint: '患者诊前自述：持续胸痛 1 小时' },
           attachments: [],
@@ -220,22 +222,25 @@ describe('预问诊院内端 UI 组件', () => {
     await waitFor(() => {
       expect(screen.getByText('诊前预问诊小结（待核实）')).toBeTruthy()
     })
-    // 非红旗病例默认折叠
+    // 所有病例默认展开
     const triggerA = screen.getByRole('button', { name: /诊前预问诊小结（待核实）/ })
+    expect(triggerA.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(triggerA)
     expect(triggerA.getAttribute('aria-expanded')).toBe('false')
 
-    // 切换至红旗病例后自动展开
+    // 切换至另一病例后重新默认展开
     rerender(
       <QueryClientProvider client={client}>
-        <PrevisitSummary caseId="case-redflag" locale="zh-CN" scope={['ws-1', 'ep-1']} />
+        <PrevisitSummary caseId="case-second" locale="zh-CN" scope={['ws-1', 'ep-1']} />
       </QueryClientProvider>,
     )
 
     await waitFor(() => {
-      expect(screen.getByText(/候诊自述警示线索/)).toBeTruthy()
+      expect(screen.getByText('本人填写 · 主诉：持续胸痛 1 小时')).toBeTruthy()
     })
     const triggerB = screen.getByRole('button', { name: /诊前预问诊小结（待核实）/ })
     expect(triggerB.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.queryByText(/候诊自述警示线索/)).toBeNull()
   })
 
   it('医生端 PrevisitSummary 针对 visual-v1 渲染结构化临床分栏卡片而非原始 JSON', async () => {
@@ -247,7 +252,7 @@ describe('预问诊院内端 UI 组件', () => {
         respondent: 'family',
         summary: '家属代填 · 心血管内科；主诉线索：胸骨后 / 心前区 胸痛 / 胸口发紧（2 ~ 3 天）',
         openingPrompt: '我看候诊时填了「胸骨后 / 心前区 胸痛 / 胸口发紧」，今天主要是这个情况吗？',
-        redFlags: ['伴大汗淋漓/恶心或濒死感'],
+        redFlags: [],
         pendingFollowUps: [],
         clinicalDraft: {
           chiefComplaint: '患者诊前自述：胸骨后 / 心前区 胸痛 / 胸口发紧（2 ~ 3 天）',

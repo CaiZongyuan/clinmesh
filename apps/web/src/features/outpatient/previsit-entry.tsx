@@ -14,7 +14,7 @@ import {
 import { Input } from '@clinmesh/ui/components/input'
 import { Spinner } from '@clinmesh/ui/components/spinner'
 import { useMutation } from '@tanstack/react-query'
-import { CheckIcon, CopyIcon, QrCodeIcon, RefreshCwIcon, ShieldAlertIcon } from 'lucide-react'
+import { CheckIcon, CopyIcon, QrCodeIcon, RefreshCwIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { issuePatientChannelEntry, newIdempotencyKey } from '../../shell/api-client.ts'
 import { patientEntryQr } from '../../shell/patient-entry-qr.ts'
@@ -101,19 +101,6 @@ export function PrevisitStatusBadge({
   if (previsit === undefined) return null
   const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
   const compactClass = compact ? 'h-4.5 px-1.5 py-0 text-[11px] leading-none' : 'w-fit'
-
-  if (previsit.hasRedFlags) {
-    return (
-      <Badge
-        className={compactClass}
-        title={previsit.redFlags.join('、')}
-        variant="destructive"
-      >
-        <ShieldAlertIcon aria-hidden="true" className="size-3" />
-        {compact ? text('诊前红旗', 'Red flag') : text(`诊前红旗 · ${previsit.redFlags.join('、')}`, `Red flag · ${previsit.redFlags.join(', ')}`)}
-      </Badge>
-    )
-  }
 
   const respondentSuffix = compact
     ? ''

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import type {
   PrevisitAgentFinding,
   PrevisitAllergyStatus,
@@ -50,7 +50,6 @@ export interface PrevisitWidgetTurnSubmission {
   readonly preVisitMedication?: string
   readonly menstrualNote?: string
   readonly obstetricNote?: string
-  readonly triggeredRedFlags: readonly string[]
 }
 
 export interface PrevisitWidgetDeckProps {
@@ -59,7 +58,6 @@ export interface PrevisitWidgetDeckProps {
   readonly subjectPronoun: string
   readonly initialDraft: PrevisitWidgetDraftSnapshot
   readonly disabled: boolean
-  readonly onLiveRedFlags?: (flags: readonly string[]) => void
   readonly onSubmitTurn: (submission: PrevisitWidgetTurnSubmission) => void
 }
 
@@ -71,8 +69,8 @@ function describeTemperature(temp: number): { readonly label: string; readonly t
   if (temp < 37.3) return { label: '体温正常', tier: 'none' }
   if (temp < 38.1) return { label: '低热', tier: 'mild' }
   if (temp < 39.1) return { label: '中等度发热', tier: 'moderate' }
-  if (temp < 40) return { label: '高热，建议尽快评估', tier: 'severe' }
-  return { label: '超高热，请立即告知分诊', tier: 'extreme' }
+  if (temp < 40) return { label: '高热', tier: 'severe' }
+  return { label: '超高热', tier: 'extreme' }
 }
 
 export function PrevisitWidgetDeck({
@@ -80,7 +78,6 @@ export function PrevisitWidgetDeck({
   subjectPronoun,
   initialDraft,
   disabled,
-  onLiveRedFlags,
   onSubmitTurn,
 }: PrevisitWidgetDeckProps) {
   const atlasWidget = widgets.find((w): w is Extract<PrevisitWidget, { readonly kind: 'body_atlas' }> => w.kind === 'body_atlas')
@@ -119,54 +116,6 @@ export function PrevisitWidgetDeck({
   const [menstrualNote, setMenstrualNote] = useState(initialDraft.menstrualNote)
   const [obstetricNote, setObstetricNote] = useState(initialDraft.obstetricNote)
 
-  const liveRedFlags = useMemo(() => {
-    const flags = new Set<string>()
-    for (const w of widgets) {
-      if (w.kind === 'scale_slider') {
-        const val = scaleValues[w.id] ?? w.defaultValue
-        if (scaleTouched[w.id] && w.redFlagAtOrAbove !== undefined && val >= w.redFlagAtOrAbove) {
-          flags.add(w.redFlagLabel ?? `${w.title}（${val}${w.unit}）`)
-        }
-      } else if (w.kind === 'choice_cards' || w.kind === 'swatch_select') {
-        const picked = selectedChoices[w.id] ?? []
-        for (const opt of w.options) {
-          if (picked.includes(opt.id) && opt.redFlag) {
-            flags.add(opt.redFlagLabel ?? opt.title)
-          }
-        }
-      }
-    }
-    return [...flags]
-  }, [widgets, scaleValues, scaleTouched, selectedChoices])
-
-  function notifyRedFlags(nextFlags: readonly string[]) {
-    onLiveRedFlags?.(nextFlags)
-  }
-
-  function computeRedFlagsFromState(
-    nextScales: Record<string, number>,
-    nextTouched: Record<string, boolean>,
-    nextChoices: Record<string, readonly string[]>,
-  ): string[] {
-    const flags = new Set<string>()
-    for (const w of widgets) {
-      if (w.kind === 'scale_slider') {
-        const val = nextScales[w.id] ?? w.defaultValue
-        if (nextTouched[w.id] && w.redFlagAtOrAbove !== undefined && val >= w.redFlagAtOrAbove) {
-          flags.add(w.redFlagLabel ?? `${w.title}（${val}${w.unit}）`)
-        }
-      } else if (w.kind === 'choice_cards' || w.kind === 'swatch_select') {
-        const picked = nextChoices[w.id] ?? []
-        for (const opt of w.options) {
-          if (picked.includes(opt.id) && opt.redFlag) {
-            flags.add(opt.redFlagLabel ?? opt.title)
-          }
-        }
-      }
-    }
-    return [...flags]
-  }
-
   function handleCompleteDeck() {
     const summaryParts: string[] = []
     const followUpAnswers: PrevisitDynamicFollowUpAnswer[] = []
@@ -193,7 +142,6 @@ export function PrevisitWidgetDeck({
         const val = scaleValues[w.id] ?? w.defaultValue
         const touched = scaleTouched[w.id] === true
         if (touched) {
-          const isRf = w.redFlagAtOrAbove !== undefined && val >= w.redFlagAtOrAbove
           if (w.scaleType === 'pain') {
             nextSeverityScore = Math.round(val)
             summaryParts.push(`疼痛程度 ${Math.round(val)}/10 分`)
@@ -201,7 +149,6 @@ export function PrevisitWidgetDeck({
             agentFindings.push({
               label: w.title.slice(0, 80),
               value: `${val} ${w.unit}`,
-              ...(isRf ? { redFlag: true } : {}),
             })
             summaryParts.push(`${w.title.replace(/大概是多少？|是多少？|程度$/u, '').trim() || '自评'}：${val}${w.unit}`)
           }
@@ -212,7 +159,9 @@ export function PrevisitWidgetDeck({
           summaryParts.push(`持续 ${duration}`)
         }
         if (timing) {
-          nextTiming = timing
+          // 自定义标签的时间卡（如起病方式）不是加重规律，记为专项记录
+          if (w.timingLabel) agentFindings.push({ label: w.timingLabel.slice(0, 80), value: timing })
+          else nextTiming = timing
           summaryParts.push(timing)
         }
       } else if (w.kind === 'choice_cards') {
@@ -229,15 +178,13 @@ export function PrevisitWidgetDeck({
               label: shortLabel,
               value: opt.title,
               ...(opt.packCode ? { packCode: opt.packCode } : {}),
-              ...(opt.redFlag ? { redFlag: true } : {}),
             })
             summaryParts.push(`${opt.title}`)
           } else {
             for (const opt of pickedOptions) {
               followUpAnswers.push({
                 id: opt.id,
-                label: opt.redFlag && opt.redFlagLabel ? opt.redFlagLabel : opt.title,
-                ...(opt.redFlag ? { redFlag: true } : {}),
+                label: opt.title,
                 ...(opt.familyHistory ? { familyHistory: true } : {}),
               })
               if (opt.packCode) {
@@ -245,7 +192,6 @@ export function PrevisitWidgetDeck({
                   label: '专病核对',
                   value: opt.title,
                   packCode: opt.packCode,
-                  ...(opt.redFlag ? { redFlag: true } : {}),
                 })
               }
             }
@@ -260,11 +206,9 @@ export function PrevisitWidgetDeck({
         } else if (picked.length > 0) {
           const pickedOptions = w.options.filter(opt => picked.includes(opt.id))
           const shortLabel = w.title.replace(/最接近哪种？|？$/gu, '').trim().slice(0, 40) || '性状外观'
-          const hasRf = pickedOptions.some(opt => opt.redFlag)
           agentFindings.push({
             label: shortLabel,
             value: pickedOptions.map(opt => opt.title).join('、'),
-            ...(hasRf ? { redFlag: true } : {}),
           })
           summaryParts.push(pickedOptions.map(opt => opt.title).join('、'))
         }
@@ -301,7 +245,6 @@ export function PrevisitWidgetDeck({
         menstrualNote,
         obstetricNote,
       } : {}),
-      triggeredRedFlags: liveRedFlags,
     })
   }
 
@@ -383,11 +326,8 @@ export function PrevisitWidgetDeck({
                   value={val}
                   onChange={(event) => {
                     const nextVal = Number(event.currentTarget.value)
-                    const nextScales = { ...scaleValues, [widget.id]: nextVal }
-                    const nextTouched = { ...scaleTouched, [widget.id]: true }
-                    setScaleValues(nextScales)
-                    setScaleTouched(nextTouched)
-                    notifyRedFlags(computeRedFlagsFromState(nextScales, nextTouched, selectedChoices))
+                    setScaleValues(prev => ({ ...prev, [widget.id]: nextVal }))
+                    setScaleTouched(prev => ({ ...prev, [widget.id]: true }))
                   }}
                 />
                 <div className="cm-sev-ticks" aria-hidden="true">
@@ -468,17 +408,15 @@ export function PrevisitWidgetDeck({
                     <button
                       key={opt.id}
                       type="button"
-                      className={`cm-tile cm-swatch-tile${opt.redFlag ? ' cm-tile-danger' : ''}${selected ? ' is-selected' : ''}`}
+                      className={`cm-tile cm-swatch-tile${selected ? ' is-selected' : ''}`}
                       aria-pressed={selected}
                       disabled={disabled}
                       onClick={() => {
                         const nextPicked = widget.multi
                           ? toggleArrayItem(picked, opt.id)
                           : (selected ? [] : [opt.id])
-                        const nextChoices = { ...selectedChoices, [widget.id]: nextPicked }
-                        setSelectedChoices(nextChoices)
+                        setSelectedChoices(prev => ({ ...prev, [widget.id]: nextPicked }))
                         setDeniedWidgets(prev => ({ ...prev, [widget.id]: false }))
-                        notifyRedFlags(computeRedFlagsFromState(scaleValues, scaleTouched, nextChoices))
                       }}
                     >
                       <span className="cm-swatch-dot" data-swatch={opt.swatch} aria-hidden="true" />
@@ -504,9 +442,7 @@ export function PrevisitWidgetDeck({
                       const nextDenied = !denied
                       setDeniedWidgets(prev => ({ ...prev, [widget.id]: nextDenied }))
                       if (nextDenied) {
-                        const nextChoices = { ...selectedChoices, [widget.id]: [] }
-                        setSelectedChoices(nextChoices)
-                        notifyRedFlags(computeRedFlagsFromState(scaleValues, scaleTouched, nextChoices))
+                        setSelectedChoices(prev => ({ ...prev, [widget.id]: [] }))
                       }
                     }}
                   >
@@ -536,17 +472,15 @@ export function PrevisitWidgetDeck({
                       <button
                         key={opt.id}
                         type="button"
-                        className={`cm-cap${opt.redFlag && selected ? ' is-danger' : ''}${selected ? ' is-selected' : ''}`}
+                        className={`cm-cap${selected ? ' is-selected' : ''}`}
                         aria-pressed={selected}
                         disabled={disabled}
                         onClick={() => {
                           const nextPicked = widget.multi
                             ? toggleArrayItem(picked, opt.id)
                             : (selected ? [] : [opt.id])
-                          const nextChoices = { ...selectedChoices, [widget.id]: nextPicked }
-                          setSelectedChoices(nextChoices)
+                          setSelectedChoices(prev => ({ ...prev, [widget.id]: nextPicked }))
                           setDeniedWidgets(prev => ({ ...prev, [widget.id]: false }))
-                          notifyRedFlags(computeRedFlagsFromState(scaleValues, scaleTouched, nextChoices))
                         }}
                       >
                         {selected && <CheckIcon />}
@@ -563,17 +497,15 @@ export function PrevisitWidgetDeck({
                       <button
                         key={opt.id}
                         type="button"
-                        className={`cm-tile${opt.redFlag ? ' cm-tile-danger' : ''}${selected ? ' is-selected' : ''}`}
+                        className={`cm-tile${selected ? ' is-selected' : ''}`}
                         aria-pressed={selected}
                         disabled={disabled}
                         onClick={() => {
                           const nextPicked = widget.multi
                             ? toggleArrayItem(picked, opt.id)
                             : (selected ? [] : [opt.id])
-                          const nextChoices = { ...selectedChoices, [widget.id]: nextPicked }
-                          setSelectedChoices(nextChoices)
+                          setSelectedChoices(prev => ({ ...prev, [widget.id]: nextPicked }))
                           setDeniedWidgets(prev => ({ ...prev, [widget.id]: false }))
-                          notifyRedFlags(computeRedFlagsFromState(scaleValues, scaleTouched, nextChoices))
                         }}
                       >
                         <div className="cm-tile-head">
@@ -597,9 +529,7 @@ export function PrevisitWidgetDeck({
                       const nextDenied = !denied
                       setDeniedWidgets(prev => ({ ...prev, [widget.id]: nextDenied }))
                       if (nextDenied) {
-                        const nextChoices = { ...selectedChoices, [widget.id]: [] }
-                        setSelectedChoices(nextChoices)
-                        notifyRedFlags(computeRedFlagsFromState(scaleValues, scaleTouched, nextChoices))
+                        setSelectedChoices(prev => ({ ...prev, [widget.id]: [] }))
                       }
                     }}
                   >

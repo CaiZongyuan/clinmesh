@@ -94,69 +94,9 @@ export function resolvePrevisitBodyPartLabels(ids: readonly string[]): string[] 
   return ids.map(id => BODY_PART_LABEL_MAP.get(id) ?? id)
 }
 
-// ── Shared Negation-Aware Free-Text Red-Flag Screening ───────────────────────
-
-const RED_FLAG_KEYWORDS: ReadonlyArray<readonly [keyword: string, label: string]> = [
-  ['胸痛', '胸痛'],
-  ['胸闷', '胸闷'],
-  ['呼吸困难', '呼吸困难'],
-  ['喘憋', '呼吸困难'],
-  ['晕厥', '晕厥'],
-  ['昏迷', '意识障碍'],
-  ['意识障碍', '意识障碍'],
-  ['意识模糊', '意识障碍'],
-  ['呕血', '呕血'],
-  ['黑便', '黑便'],
-  ['咯血', '咯血'],
-  ['抽搐', '抽搐'],
-  ['大出血', '大出血'],
-  ['吞咽困难', '吞咽困难'],
-]
-
-const CLAUSE_SPLIT_PATTERN = /[，。！？；,.!?;:\n\r]+/u
-const NEGATION_AND_RESET_CUE_PATTERN =
-  /(不伴(?:有)?|无明显|未出现|未见|未诉|没有|并无|并非|否认|未|无|没|非|\bno\b|\bwithout\b|\bdenies\b|\bdeny\b)|(但是|但|不过|却|伴有|合并|出现|仍有|伴|有|\bbut\b|\bwith\b)/giu
-
-function isNegatedClausePrefix(prefix: string): boolean {
-  let negated = false
-  for (const match of prefix.matchAll(NEGATION_AND_RESET_CUE_PATTERN)) {
-    if (match[1] !== undefined) {
-      negated = true
-    } else if (match[2] !== undefined) {
-      negated = false
-    }
-  }
-  return negated
-}
-
-function hasAffirmedKeyword(clauses: readonly string[], keyword: string): boolean {
-  for (const clause of clauses) {
-    let searchFrom = 0
-    while (searchFrom < clause.length) {
-      const index = clause.indexOf(keyword, searchFrom)
-      if (index === -1) break
-      const prefix = clause.slice(0, index)
-      if (!isNegatedClausePrefix(prefix)) {
-        return true
-      }
-      searchFrom = index + keyword.length
-    }
-  }
-  return false
-}
-
-export function screenPrevisitFreeTextRedFlags(text: string): string[] {
-  const clauses = text
-    .split(CLAUSE_SPLIT_PATTERN)
-    .map(clause => clause.trim())
-    .filter(clause => clause.length > 0)
-  const found = new Set<string>()
-  for (const [keyword, label] of RED_FLAG_KEYWORDS) {
-    if (hasAffirmedKeyword(clauses, keyword)) {
-      found.add(label)
-    }
-  }
-  return [...found]
+// Previsit red-flag screening is intentionally disabled; triage urgency is determined by clinician acuity grading.
+export function screenPrevisitFreeTextRedFlags(_text: string): string[] {
+  return []
 }
 
 // ── Shared Option Banks ──────────────────────────────────────────────────────
@@ -165,8 +105,8 @@ export const PREVISIT_SEVERITY_LEVELS: readonly PrevisitSeverityLevel[] = [
   { tier: 'none', max: 0, label: '0 分 · 无痛 / 指标复查', desc: '没有明显疼痛，主要咨询或复查指标' },
   { tier: 'mild', max: 3, label: '轻度不适', desc: '轻微隐痛或发闷，基本不影响吃饭睡眠' },
   { tier: 'moderate', max: 6, label: '中度不适', desc: '明显不舒服，活动、工作或入睡受影响' },
-  { tier: 'severe', max: 8, label: '重度疼痛', desc: '痛得坐立不安或夜里痛醒，需尽快评估' },
-  { tier: 'extreme', max: 10, label: '极剧烈疼痛', desc: '难以忍受、伴出汗或虚弱，请立即急诊' },
+  { tier: 'severe', max: 8, label: '重度疼痛', desc: '痛得坐立不安或夜里痛醒，明显影响休息' },
+  { tier: 'extreme', max: 10, label: '极剧烈疼痛', desc: '难以忍受、伴出汗或虚弱' },
 ] as const
 
 export function resolvePrevisitSeverityLevel(score: number): PrevisitSeverityLevel {
@@ -241,15 +181,11 @@ export const PREVISIT_REVISIT_RED_FLAGS: readonly PrevisitOptionCard[] = [
     id: 'revisit_chest',
     title: '新发胸痛、胸闷或明显气短',
     desc: '比平时明显加重或休息不缓解',
-    redFlag: true,
-    redFlagLabel: '复诊新发胸痛/气短',
   },
   {
     id: 'revisit_syncope',
     title: '新发晕厥、黑便、呕血或剧烈头痛',
-    desc: '属于急危警示信号，需立即现场评估',
-    redFlag: true,
-    redFlagLabel: '复诊急危警示症状',
+    desc: '近期新出现的重要伴随表现',
   },
 ] as const
 
@@ -284,7 +220,7 @@ const DEPARTMENT_BLUEPRINTS: Readonly<Record<PrevisitDepartmentProfileId, Previs
       { id: 'reflux', title: '反酸 / 烧心', desc: '胸口火辣辣、往上反酸水' },
       { id: 'nausea', title: '恶心 / 呕吐', desc: '吃不下、反胃想吐' },
       { id: 'diarrhea', title: '拉肚子 / 腹胀', desc: '大便稀、次数多或胀气' },
-      { id: 'melena', title: '黑便 / 呕血', desc: '大便发黑像柏油或吐血', redFlag: true, redFlagLabel: '黑便/呕血' },
+      { id: 'melena', title: '黑便 / 呕血', desc: '大便发黑像柏油或吐血' },
       { id: 'constipation', title: '便秘 / 排便变化', desc: '排便费力或近期有变化' },
     ],
     qualities: [
@@ -324,6 +260,7 @@ const DEPARTMENT_BLUEPRINTS: Readonly<Record<PrevisitDepartmentProfileId, Previs
       { id: 'gen_chest_pain', title: '胸痛 / 胸闷 / 心慌', desc: '胸口发紧、气短或心跳快' },
       { id: 'gen_abd_pain', title: '腹痛 / 恶心 / 腹泻', desc: '胃痛、肚子痛、反胃或拉肚子' },
       { id: 'headache_dizzy', title: '头晕 / 头痛', desc: '天旋地转、发沉或一跳一跳痛' },
+      { id: 'ear_hearing', title: '耳鸣 / 听力下降', desc: '嗡嗡响、听不清或耳朵发闷' },
       { id: 'msk_pain', title: '腰背 / 关节酸痛', desc: '颈肩腰腿痛或活动受限' },
       { id: 'general_check', title: '体检异常 / 开药复查', desc: '带报告咨询或慢病常规随诊' },
     ],
@@ -368,38 +305,30 @@ const CARDIO_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
       {
         id: 'radiate_arm',
         title: '向左肩、左臂或下巴放射',
-        desc: '牵扯痛，心源性高危线索',
-        redFlag: true,
-        redFlagLabel: '胸痛向左肩臂或下颌放射',
+        desc: '牵扯痛或放射痛线索',
       },
       {
         id: 'rest_15min',
         title: '静息时持续胸痛超过 15 分钟不缓解',
-        desc: '急性冠脉综合征高危红旗',
-        redFlag: true,
-        redFlagLabel: '静息持续胸痛超过 15 分钟不缓解',
+        desc: '安静休息时仍持续疼痛',
       },
     ],
   },
   {
     id: 'cardio_assoc',
-    title: '急危伴随症状排查',
+    title: '重点伴随症状排查',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '大汗淋漓、晕厥及呼吸困难',
     options: [
       {
         id: 'sweat',
         title: '伴大汗淋漓、恶心或濒死感',
-        desc: '需立即心电图优先评估',
-        redFlag: true,
-        redFlagLabel: '伴大汗淋漓/恶心或濒死感',
+        desc: '发作时伴随出冷汗或恶心',
       },
       {
         id: 'syncope_dyspnea',
         title: '伴晕厥、意识模糊或呼吸困难',
-        desc: '高危生命体征警示',
-        redFlag: true,
-        redFlagLabel: '伴晕厥/意识模糊或呼吸困难',
+        desc: '发作时伴眼前发黑或明显气短',
       },
       {
         id: 'fam_cad',
@@ -418,30 +347,26 @@ const GI_RUQ_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '油腻饮食诱发及右肩背放射痛',
     options: [
-      { id: 'fatty_food', title: '吃油腻食物 / 大餐后加重', desc: '胆囊炎、胆结石常见诱因' },
-      { id: 'radiate_back', title: '向右肩部或后背放射', desc: '胆道牵涉痛线索' },
-      { id: 'nausea_vomit', title: '伴明显恶心、呕吐', desc: '消化道梗阻或急性炎症' },
+      { id: 'fatty_food', title: '吃油腻食物 / 大餐后加重', desc: '进食油腻后疼痛更明显' },
+      { id: 'radiate_back', title: '向右肩部或后背放射', desc: '牵扯到右肩或后背发痛' },
+      { id: 'nausea_vomit', title: '伴明显恶心、呕吐', desc: '消化道常见伴随表现' },
     ],
   },
   {
     id: 'gi_ruq_redflag',
-    title: '肝胆高危警示排查',
+    title: '肝胆相关伴随排查',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '发热寒战、眼黄及呕血黑便',
     options: [
       {
         id: 'fever_jaundice',
         title: '伴发烧、怕冷打寒战或眼白/皮肤发黄',
-        desc: '急性胆管炎高危红旗',
-        redFlag: true,
-        redFlagLabel: '右上腹痛伴发热寒战或黄疸',
+        desc: '肝胆系统重点排查线索',
       },
       {
         id: 'gi_bleed',
         title: '伴呕血、咖啡样呕吐物或柏油样黑便',
-        desc: '消化道出血高危红旗',
-        redFlag: true,
-        redFlagLabel: '呕血或黑便',
+        desc: '消化道出血相关线索',
       },
     ],
   },
@@ -450,7 +375,7 @@ const GI_RUQ_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
 const GI_RLQ_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
   {
     id: 'gi_rlq_main',
-    title: '右下腹痛重点鉴别（阑尾炎排查）',
+    title: '右下腹痛重点鉴别',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '转移性右下腹痛、走路震痛及高热',
     options: [
@@ -458,16 +383,12 @@ const GI_RLQ_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
       {
         id: 'rebound',
         title: '走路颠簸、咳嗽或一松手更痛',
-        desc: '腹膜刺激征线索',
-        redFlag: true,
-        redFlagLabel: '右下腹痛伴走路震痛/反跳痛',
+        desc: '震痛或按压反跳痛线索',
       },
       {
         id: 'rlq_severe',
         title: '持续剧痛伴高热、呕吐或全腹发硬',
-        desc: '急腹症高危红旗',
-        redFlag: true,
-        redFlagLabel: '持续剧烈腹痛伴高热/板状腹',
+        desc: '急性腹痛重点评估线索',
       },
     ],
   },
@@ -476,18 +397,16 @@ const GI_RLQ_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
 const GI_GENERAL_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
   {
     id: 'gi_general_meal',
-    title: '进食规律与急危伴随排查',
+    title: '进食规律与伴随排查',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '空腹/餐后规律痛及呕血黑便',
     options: [
-      { id: 'meal_rel', title: '空腹痛、夜间痛或吃完饭就痛', desc: '胃/十二指肠溃疡常见规律' },
+      { id: 'meal_rel', title: '空腹痛、夜间痛或吃完饭就痛', desc: '与进食时间相关的规律痛' },
       { id: 'acid_reflux', title: '伴明显反酸、烧心或吞咽发噎', desc: '食管与上消化道线索' },
       {
         id: 'gi_bleed',
         title: '伴呕血、柏油样黑便或晕厥乏力',
-        desc: '消化道出血高危红旗',
-        redFlag: true,
-        redFlagLabel: '呕血或黑便',
+        desc: '消化道出血相关线索',
       },
     ],
   },
@@ -507,23 +426,19 @@ const ENDO_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
   },
   {
     id: 'endo_redflag',
-    title: '急危代谢风险排查',
+    title: '代谢波动相关伴随排查',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '酮症酸中毒与严重低血糖表现',
     options: [
       {
         id: 'endo_dka',
         title: '血糖极高伴恶心呕吐、呼吸深快或嗜睡',
-        desc: '疑似糖尿病酮症酸中毒高危红旗',
-        redFlag: true,
-        redFlagLabel: '高血糖伴呕吐/呼吸深快或嗜睡',
+        desc: '明显高血糖相关伴随表现',
       },
       {
         id: 'endo_hypo',
         title: '突发心慌大汗、手抖或意识模糊',
-        desc: '疑似严重低血糖红旗，请立即测血糖并告知分诊台',
-        redFlag: true,
-        redFlagLabel: '突发心慌大汗/意识模糊（疑似低血糖）',
+        desc: '常见低血糖相关表现',
       },
     ],
   },
@@ -532,7 +447,7 @@ const ENDO_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
 const GENERAL_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
   {
     id: 'gen_assoc',
-    title: '关键伴随症状与高危排查（可多选）',
+    title: '关键伴随症状排查（可多选）',
     denyLabel: '以上都没有（明确否认）',
     deniedSummary: '持续高热、胸痛呼吸困难及意识异常',
     options: [
@@ -540,16 +455,12 @@ const GENERAL_FOLLOW_UPS: readonly PrevisitFollowUpGroup[] = [
       {
         id: 'gen_chest_dyspnea',
         title: '伴剧烈胸痛、呼吸困难或嘴唇发紫',
-        desc: '心肺急危红旗',
-        redFlag: true,
-        redFlagLabel: '胸痛或呼吸困难',
+        desc: '心肺重点伴随表现',
       },
       {
         id: 'gen_neuro_bleed',
         title: '伴晕厥、意识模糊、抽搐或呕血黑便',
-        desc: '急危生命体征警示',
-        redFlag: true,
-        redFlagLabel: '晕厥/意识异常或急性出血',
+        desc: '全身重点伴随表现',
       },
     ],
   },
@@ -662,9 +573,27 @@ export function resolvePrevisitFollowUpLabels(ids: readonly string[]): string[] 
   return ids.map(id => ALL_FOLLOW_UP_OPTION_MAP.get(id)?.title ?? id)
 }
 
-// ── Plain-Language Term Helper for Step 4 Nonlinear Interjections ────────────
+// ── Plain-Language Term & Question Helper for Nonlinear Interjections ────────
 
 const TERM_EXPLANATIONS: ReadonlyArray<readonly [keyword: string, explanation: string]> = [
+  ['气短', '「气短 / 喘不上气」是指觉得气不够用、呼吸比平时费力，比如走几步路、爬楼梯甚至平躺时容易喘憋。'],
+  ['喘不上气', '「喘不上气 / 气短」是指感觉吸不进足够空气、呼吸费力或发憋，常见于活动后或平躺时加重。'],
+  ['胸闷', '「胸闷」是指胸口发堵、发沉、像压了东西一样不透气，但不一定有明显的刺痛或剧痛。'],
+  ['头晕', '「头晕」包括头昏沉、站起来发黑或感觉周围天旋地转，描述时可以顺便说一下是不是起身时更明显。'],
+  ['浮肿', '「浮肿 / 水肿」常见于双脚踝或小腿肿胀、发紧，用手指按压皮肤松开后容易留一个小坑。'],
+  ['水肿', '「水肿 / 浮肿」常见于双脚踝、小腿或眼皮发肿，按下去可能出现凹陷。'],
+  ['乏力', '「乏力」是指浑身没劲、容易累，和平时相比体力明显下降。'],
+  ['慢病', '常见「慢性病」主要包括高血压、糖尿病、高血脂、冠心病、慢阻肺／哮喘、慢性肾病、痛风或甲状腺疾病等需要长期随访或规律服药的疾病。'],
+  ['慢性病', '常见「慢性病」主要包括高血压、糖尿病、高血脂、冠心病、慢阻肺／哮喘、慢性肾病、痛风或甲状腺疾病等需要长期随访或规律服药的疾病。'],
+  ['三高', '「三高」通常指高血压、高血糖（糖尿病）和高血脂，医生了解这些基础情况有助于安全用药。'],
+  ['过敏', '「药物过敏」是指以前吃药、打针或输液后出现过皮疹、瘙痒、眼皮／嘴唇水肿或胸闷喘憋等反应（常见如青霉素、头孢、磺胺、阿司匹林等）。'],
+  ['冠心病', '「冠心病」是指给心脏供血的冠状动脉变窄或硬化，常表现为劳累或情绪激动时胸口发紧、闷痛。'],
+  ['高血脂', '「高血脂」常见于体检胆固醇或甘油三酯偏高；如果带了外院血脂化验单，可以直接点击左下角回形针拍照上传给医生看。'],
+  ['血脂', '「血脂」化验主要看胆固醇和甘油三酯等指标；如果带了外院化验单，可直接点击左下角回形针上传图片或 PDF。'],
+  ['房颤', '「房颤 / 心律不齐」是指心跳节奏不规律、忽快忽慢或有明显漏跳感。'],
+  ['劳力', '「劳力诱发」是指快走、爬楼梯、提重物或活动后容易诱发不适，停下来休息几分钟能慢慢缓解。'],
+  ['黄疸', '「黄疸」是指眼白（巩膜）或皮肤明显发黄，有时还会伴随尿色像浓茶一样深。'],
+  ['晕厥', '「晕厥」是指突然短暂失去意识、站不住倒地，通常几秒到几分钟后自行清醒。'],
   ['绞痛', '「绞痛」是指像拧毛巾一样一阵阵加剧、过几分钟又稍微缓解的痛。'],
   ['压榨', '「压榨感」是指胸口像被攥紧或压着大石头一样的发闷紧缩感。'],
   ['放射痛', '「放射痛」是指原发部位疼痛时，牵扯着肩膀、后背、左臂或下巴一起发痛。'],
@@ -673,28 +602,38 @@ const TERM_EXPLANATIONS: ReadonlyArray<readonly [keyword: string, explanation: s
   ['心悸', '「心悸 / 心慌」是指能明显感觉到心跳很快、很重、乱跳或像漏跳了一拍。'],
   ['里急后重', '「里急后重」是指总觉得急着要上厕所，但蹲下又解不出多少或总觉得没拉干净。'],
   ['低血糖', '「低血糖」常见表现为突然心慌、手抖、出冷汗、饥饿感明显，严重时会头晕发黑。'],
+  ['药盒', '可以直接点击左下角回形针按钮，拍正在服用的药盒或处方照片上传，医生接诊时会直接查看，不用手打药名。'],
+  ['报告', '可以直接点击左下角回形针按钮，上传外院检查／化验报告（支持照片或 PDF），医生接诊时会直接查看。'],
 ]
 
-const PURE_TERM_QUESTION_PATTERN = /^(?:什么是|啥叫|请问什么是)?[^\s，。！？,?!]{1,12}[？?]?$/u
+const PURE_TERM_QUESTION_PATTERN = /^(?:什么是|啥叫|请问什么是|请问)?[^\s，。！？,?!]{1,16}(?:有哪些|是什么|什么意思|啥意思|指什么|什么叫)?[？?]?$/u
+const GENERAL_QUESTION_CUE_PATTERN = /(?:[？?]|有哪些|是什么|什么意思|啥意思|啥叫|怎么|为什么|能不能|可以吗|需要吗|算不算|指什么|什么叫)/u
 
 export function explainPrevisitUserQuestion(
   input: string,
   subjectPronoun: string,
 ): { readonly explanation: string; readonly capturedNote: string } {
   const trimmed = input.trim()
-  for (const [keyword, explanation] of TERM_EXPLANATIONS) {
-    if (trimmed.includes(keyword)) {
-      const isPureTermQuestion = PURE_TERM_QUESTION_PATTERN.test(trimmed)
-      return {
-        explanation: isPureTermQuestion
-          ? `${explanation}可对照后继续点选下方卡片。`
-          : `${explanation}已帮${subjectPronoun}把补充情况记入说明，继续点选下方卡片即可。`,
-        capturedNote: isPureTermQuestion ? '' : trimmed.slice(0, 160),
+  const looksLikeQuestion = GENERAL_QUESTION_CUE_PATTERN.test(trimmed)
+  if (looksLikeQuestion) {
+    for (const [keyword, explanation] of TERM_EXPLANATIONS) {
+      if (trimmed.includes(keyword)) {
+        const isPureTermQuestion = PURE_TERM_QUESTION_PATTERN.test(trimmed) || trimmed.length <= 24
+        return {
+          explanation: isPureTermQuestion
+            ? `${explanation}对照后可继续点选下方卡片，或直接告诉我具体情况。`
+            : `${explanation}已帮${subjectPronoun}把补充情况记入说明，继续点选下方卡片即可。`,
+          capturedNote: isPureTermQuestion ? '' : trimmed.slice(0, 160),
+        }
       }
+    }
+    return {
+      explanation: `关于「${trimmed}」，如果一时拿不准可以先选「不清楚 / 以上都没有」，或直接用大白话告诉我实际感受，进诊室医生也会当面为您解答。`,
+      capturedNote: '',
     }
   }
   return {
-    explanation: `已帮${subjectPronoun}把「${trimmed}」顺手记入诊前补充说明，不用重来，继续点选卡片或提交给医生即可。`,
+    explanation: `收到，已帮${subjectPronoun}记下「${trimmed}」，继续点选下方卡片或提交给医生即可。`,
     capturedNote: trimmed.slice(0, 160),
   }
 }

@@ -21,12 +21,9 @@ import {
 import {
   PREVISIT_REVISIT_CHANGES,
   explainPrevisitUserQuestion,
-  findPrevisitComplaintOption,
-  findPrevisitFollowUpOption,
   resolvePrevisitBodyPartLabels,
   resolvePrevisitComplaintLabels,
   resolvePrevisitDepartmentBlueprint,
-  screenPrevisitFreeTextRedFlags,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 import {
   PREVISIT_ATTACHMENT_KIND_META,
@@ -34,7 +31,6 @@ import {
   preparePrevisitAttachmentFile,
 } from './attachment-utils.ts'
 import {
-  AlertTriangleIcon,
   ArrowRightIcon,
   CameraIcon,
   CheckIcon,
@@ -76,7 +72,7 @@ interface StreamMessage {
   readonly capturedNote?: boolean
 }
 
-type AgentPhase = 'opening' | 'active' | 'ready' | 'red_flag'
+type AgentPhase = 'opening' | 'active' | 'ready'
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript?: string
@@ -255,8 +251,6 @@ export function PrevisitContent({
   const [deckKey, setDeckKey] = useState('deck-0')
   const [askedWidgetKinds, setAskedWidgetKinds] = useState<readonly PrevisitWidgetKind[]>([])
   const [agentThinking, setAgentThinking] = useState(false)
-  const [assistRedFlags, setAssistRedFlags] = useState<readonly string[]>([])
-  const [deckRedFlags, setDeckRedFlags] = useState<readonly string[]>([])
   const [chatInput, setChatInput] = useState('')
 
   // Optional browser-native Web Speech dictation (rendered only when browser supports it)
@@ -285,44 +279,6 @@ export function PrevisitContent({
       URL.revokeObjectURL(url)
     }
   }, [])
-
-  const liveRedFlags = useMemo(() => {
-    const found = new Set<string>([...assistRedFlags, ...deckRedFlags])
-    for (const id of draft.selectedComplaints) {
-      const option = findPrevisitComplaintOption(id)
-      if (option?.redFlag) found.add(option.redFlagLabel ?? option.title)
-    }
-    for (const id of [...draft.selectedFollowUps, ...draft.revisitRedFlags]) {
-      const option = findPrevisitFollowUpOption(id)
-      if (option?.redFlag) found.add(option.redFlagLabel ?? option.title)
-    }
-    for (const dyn of draft.dynamicFollowUpAnswers) {
-      if (dyn.redFlag) found.add(dyn.label)
-    }
-    for (const finding of draft.agentFindings) {
-      if (finding.redFlag) found.add(`${finding.label}：${finding.value}`)
-    }
-    if (draft.severityTouched && draft.severityScore >= 9) {
-      found.add('极剧烈疼痛（≥9/10分）')
-    }
-    if (draft.freeNote.trim().length > 0) {
-      for (const label of screenPrevisitFreeTextRedFlags(draft.freeNote)) {
-        found.add(label)
-      }
-    }
-    return [...found]
-  }, [
-    assistRedFlags,
-    deckRedFlags,
-    draft.selectedComplaints,
-    draft.selectedFollowUps,
-    draft.revisitRedFlags,
-    draft.dynamicFollowUpAnswers,
-    draft.agentFindings,
-    draft.severityTouched,
-    draft.severityScore,
-    draft.freeNote,
-  ])
 
   function buildWireVisualContent(submittedEarly: boolean): PrevisitVisualContent {
     const trimmedNote = draft.freeNote.trim()
@@ -409,7 +365,6 @@ export function PrevisitContent({
     const nextMessages = [...messages, userMsg]
     setMessages(nextMessages)
     setLocalError('')
-    setDeckRedFlags([])
     if (!params.isInterjection) {
       setActiveWidgets([])
       setPhase('active')
@@ -469,21 +424,19 @@ export function PrevisitContent({
             }))
           }
         } else {
+          // Never auto-finish the intake on a transient network/abort error; keep the chat alive.
           setMessages(prev => [
             ...prev,
             {
               id: `m-${++msgSeqRef.current}`,
               role: 'ai',
-              text: `已收到${subjectPronoun}的描述。你可以继续在下方补充细节，或直接点击下方提交给接诊医生。`,
+              text: `刚才网络开小差，AI 医助没能连上。${subjectPronoun}可以直接再发一次或继续补充不适情况（随时也可以点右上角「先提交」）。`,
             },
           ])
-          setPhase('ready')
+          setTurnNumber(prev => Math.max(0, prev - 1))
+          setPhase(turnNumber === 0 ? 'opening' : 'active')
         }
         return
-      }
-
-      if (response.redFlags.length > 0) {
-        setAssistRedFlags(prev => [...new Set([...prev, ...response.redFlags])])
       }
 
       const patch = response.factPatch
@@ -535,12 +488,6 @@ export function PrevisitContent({
           ...(patch?.capturedNote && patch.capturedNote.trim().length > 0 ? { capturedNote: true } : {}),
         },
       ])
-
-      if (response.action === 'red_flag_stop') {
-        setActiveWidgets([])
-        setPhase('red_flag')
-        return
-      }
 
       if (response.action === 'complete') {
         setActiveWidgets([])
@@ -624,9 +571,6 @@ export function PrevisitContent({
       ...(submission.obstetricNote !== undefined ? { obstetricNote: submission.obstetricNote } : {}),
     }
     setDraft(nextDraft)
-    if (submission.triggeredRedFlags.length > 0) {
-      setAssistRedFlags(prev => [...new Set([...prev, ...submission.triggeredRedFlags])])
-    }
     void dispatchAgentTurn({
       userBubbleText: submission.summaryText,
       latestMessageForAgent: submission.summaryText,
@@ -642,7 +586,21 @@ export function PrevisitContent({
     setChatInput('')
     setLocalError('')
 
+    const isClarifyingQuestion = /(?:[？?]|什么叫|什么是|啥叫|啥是|有哪些|是什么|什么意思|啥意思|指什么|指啥|算不算|怎么选|怎么填|哪几个)/u.test(trimmed)
+
     if (phase === 'opening') {
+      // If the patient asks a terminology question on the opening screen (e.g. "气短是什么意思")
+      // without selecting complaints yet, answer it directly without polluting freeNote or closing starter chips.
+      if (isClarifyingQuestion && trimmed.length <= 24 && draft.selectedComplaints.length === 0 && draft.revisitChange.length === 0) {
+        void dispatchAgentTurn({
+          userBubbleText: trimmed,
+          latestMessageForAgent: trimmed,
+          nextDraft: draft,
+          isInterjection: true,
+          currentAskedKinds: askedWidgetKinds,
+        })
+        return
+      }
       const nextNote = draft.freeNote.trim().length > 0
         ? `${draft.freeNote.trim()}；${trimmed}`
         : trimmed
@@ -665,8 +623,10 @@ export function PrevisitContent({
       return
     }
 
-    // Pure-chat turn (no active widgets): advance conversation naturally and record freeNote.
-    const isInterjection = activeWidgets.length > 0 || phase === 'ready' || phase === 'red_flag'
+    // Only treat actual clarifying questions (or post-completion edits) as mid-turn interjections
+    // that keep the current card pinned; natural conversational replies ("我也没有这些问题")
+    // advance the AI conversation normally instead of trapping the user on an old card.
+    const isInterjection = phase === 'ready' || isClarifyingQuestion
     const nextDraft: VisualDraftState = !isInterjection
       ? {
           ...draft,
@@ -790,7 +750,7 @@ export function PrevisitContent({
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (phase === 'ready' || phase === 'red_flag') {
+    if (phase === 'ready') {
       void submitVisual(false)
     }
   }
@@ -829,7 +789,7 @@ export function PrevisitContent({
     }
   }
 
-  const progressPct: 20 | 40 | 60 | 80 | 100 = showReceipt || phase === 'ready' || phase === 'red_flag'
+  const progressPct: 20 | 40 | 60 | 80 | 100 = showReceipt || phase === 'ready'
     ? 100
     : ((Math.min(4, Math.max(1, turnNumber + 1)) * 20) as 20 | 40 | 60 | 80)
 
@@ -837,14 +797,14 @@ export function PrevisitContent({
   const queueStageLabel = queue === undefined
     ? ''
     : queue.priorityElevated
-      ? '高危优先置顶'
+      ? '一级优先'
       : queue.stage === 'awaiting-triage'
         ? '待分诊'
         : '候诊中'
   const queueAheadPrimary = queue === undefined
     ? ''
     : queue.priorityElevated
-      ? '已置顶'
+      ? '优先排位'
       : `${queue.aheadCount} 人`
   const queueWaitPrimary = queue === undefined
     ? ''
@@ -856,7 +816,7 @@ export function PrevisitContent({
   const queueMiniSummary = queue === undefined
     ? ''
     : queue.priorityElevated
-      ? '已置顶优先 · 请速至分诊台'
+      ? '一级分诊优先 · 请配合分诊引导'
       : queue.aheadCount === 0 && queue.inConsultationCount === 0
         ? '前方 0 人 · 即将叫号'
         : `前方 ${queue.aheadCount} 人 · 约等 ${queue.estimatedWaitMinutes} 分钟`
@@ -991,7 +951,7 @@ export function PrevisitContent({
 
           <div className="cm-queue-card-foot">
             {queue.priorityElevated ? (
-              <span className="cm-queue-foot-priority">已自动排在候诊最前，请携带挂号单尽快前往分诊台</span>
+              <span className="cm-queue-foot-priority">一级分诊优先排位，请配合分诊护士引导就诊</span>
             ) : (
               <span className="cm-queue-foot-meta">
                 {queue.stage === 'awaiting-triage'
@@ -1139,7 +1099,6 @@ export function PrevisitContent({
   }, [blueprint, draft])
 
   if (showReceipt) {
-    const receiptPronoun = view.respondent === 'family' ? '患者' : '您'
     return (
       <article className="cm-phone" data-scale={largeFont ? '1.25' : '1'} aria-label="预问诊提交回执">
         {phoneHeader}
@@ -1154,18 +1113,6 @@ export function PrevisitContent({
               医生接诊时将直接看到本次诊前摘要、上传资料与待补问清单，进诊室无需从头复述。
             </p>
           </div>
-
-          {view.redFlags.length > 0 && (
-            <div className="cm-redflag-banner" role="alert">
-              <div className="cm-redflag-head">
-                <AlertTriangleIcon />
-                <span>请立即前往分诊台或急诊就医，不要等待线上反馈</span>
-              </div>
-              <p className="cm-redflag-body">
-                如{receiptPronoun}当前有「{view.redFlags.join('、')}」等急危不适，请立刻现场告知分诊护士优先处理。
-              </p>
-            </div>
-          )}
 
           <div className="cm-receipt-card">
             <div className="cm-receipt-row">
@@ -1201,8 +1148,6 @@ export function PrevisitContent({
                 setMessages([])
                 setActiveWidgets([])
                 setAskedWidgetKinds([])
-                setAssistRedFlags([])
-                setDeckRedFlags([])
                 setLocalError('')
                 setEditing(true)
               }}
@@ -1327,7 +1272,7 @@ export function PrevisitContent({
                     <button
                       key={option.id}
                       type="button"
-                      className={`cm-starter-chip${option.redFlag ? ' is-danger' : ''}${selected ? ' is-selected' : ''}`}
+                      className={`cm-starter-chip${selected ? ' is-selected' : ''}`}
                       aria-pressed={selected}
                       disabled={busy || agentThinking}
                       title={option.desc}
@@ -1422,28 +1367,7 @@ export function PrevisitContent({
           </div>
         )}
 
-        {/* Live Red-Flag Emergency Banner */}
-        {liveRedFlags.length > 0 && (
-          <div className="cm-redflag-banner cm-turn-enter" role="alert">
-            <div className="cm-redflag-head">
-              <AlertTriangleIcon />
-              <span>急危红旗熔断：请立即告知分诊台或急诊</span>
-            </div>
-            <p className="cm-redflag-body">
-              命中高危线索：{liveRedFlags.join('、')}。系统已将候诊排位自动置顶，请勿干等。
-            </p>
-            <button
-              type="button"
-              className="cm-btn cm-btn-danger"
-              disabled={busy}
-              onClick={() => { void submitVisual(phase !== 'ready' && phase !== 'red_flag') }}
-            >
-              立即同步红旗预警给分诊与医生
-            </button>
-          </div>
-        )}
-
-        {/* Agent-Chosen Dynamic Widget Deck (0-2 widgets, different per patient! Kept mounted across interjections) */}
+        {/* Agent-Chosen Dynamic Widget Deck (0-1 widget, different per patient! Kept mounted across interjections) */}
         {phase === 'active' && activeWidgets.length > 0 && (
           <div className="cm-turn-enter">
             <PrevisitWidgetDeck
@@ -1467,7 +1391,6 @@ export function PrevisitContent({
                 obstetricNote: draft.obstetricNote,
               }}
               disabled={busy || agentThinking}
-              onLiveRedFlags={setDeckRedFlags}
               onSubmitTurn={handleWidgetTurnSubmit}
             />
           </div>
@@ -1516,10 +1439,6 @@ export function PrevisitContent({
               )}
             </div>
           </div>
-        )}
-
-        {phase === 'red_flag' && !agentThinking && displayedError && (
-          <p className="cm-alert-error" role="alert">{displayedError}</p>
         )}
 
         <div ref={streamEndRef} aria-hidden="true" />
