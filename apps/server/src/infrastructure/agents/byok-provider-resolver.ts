@@ -434,6 +434,156 @@ function defaultMockAssistantMessage(
       : null
     if (metaParsed?.success) {
       const meta = metaParsed.data
+      if (meta.kind === 'ambient-milestone') {
+        const milestoneLabel = meta.labelZh
+        const currentTurnMessages = context.messages.slice(context.messages.findLastIndex(message => message.role === 'user') + 1)
+        const hasCatalogResult = currentTurnMessages.some(
+          m => m.role === 'toolResult' && m.toolName === 'macro_search_clinical_catalog',
+        )
+        const hasOverviewResult = currentTurnMessages.some(
+          m => m.role === 'toolResult' && m.toolName === 'update_clinical_overview',
+        )
+        if (!hasToolResult) {
+          if (meta.milestone === 'emr-signed' || meta.milestone === 'reports-acknowledged') {
+            return fauxAssistantMessage([
+              fauxThinking(`检测到关键节点「${milestoneLabel}」，正在检索诊断目录并刷新患者总体情况。`),
+              fauxToolCall('update_clinical_overview', {
+                keyInfo: { summary: `${milestoneLabel}，已自动触发下一步临床建议并同步至中间草稿区。` },
+              }),
+              fauxToolCall('macro_search_clinical_catalog', {
+                kind: 'diagnosis',
+                queries: ['头晕', '心绞痛', '高血压'],
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (meta.milestone === 'diagnosis-confirmed') {
+            return fauxAssistantMessage([
+              fauxThinking(`检测到关键节点「${milestoneLabel}」，正在检索本院可开立检验与检查目录。`),
+              fauxToolCall('update_clinical_overview', {
+                keyInfo: { summary: `${milestoneLabel}，正在结合诊断路径整理本院可开立检验检查清单。` },
+              }),
+              fauxToolCall('macro_search_clinical_catalog', {
+                kind: 'laboratory',
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (meta.milestone === 'diagnosis-updated') {
+            return fauxAssistantMessage([
+              fauxThinking(`检测到关键节点「${milestoneLabel}」，正在结合最新诊断刷新总览并起草修订病历草稿。`),
+              fauxToolCall('update_clinical_overview', {
+                keyInfo: { summary: `${milestoneLabel}，已准备下一步修订病历草稿待医生核对签署。` },
+              }),
+              fauxToolCall('macro_clinical_document_patch_draft', {
+                patch: {
+                  assessment: '结合已阅读检验检查结论及已确证诊断，病情评估已更新。',
+                  disposition: '按确证诊断落实规范化诊疗与必要随访处置。',
+                  followUp: '如有症状加重或新发不适请及时复诊或急诊就诊。',
+                },
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+          if (meta.milestone === 'emr-revised') {
+            return fauxAssistantMessage([
+              fauxThinking(`检测到关键节点「${milestoneLabel}」，正在核对安全红线并检索本院药房处方目录。`),
+              fauxToolCall('update_clinical_overview', {
+                keyInfo: { summary: `${milestoneLabel}，正在核验安全红线并整理本院处方草稿。` },
+              }),
+              fauxToolCall('macro_search_clinical_catalog', {
+                kind: 'medication',
+                queries: ['阿司匹林', '氨氯地平'],
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+          return fauxAssistantMessage([
+            fauxThinking(`检测到关键节点「${milestoneLabel}」，正在刷新总体情况并核对完诊要点。`),
+            fauxToolCall('update_clinical_overview', {
+              keyInfo: { summary: `${milestoneLabel}，请前往中间工作区核对完诊清单并完成就诊。` },
+            }),
+          ], { stopReason: 'toolUse' })
+        }
+
+        if (hasCatalogResult && !currentTurnMessages.some(m => m.role === 'toolResult' && m.toolName === 'propose_clinical_suggestions')) {
+          const catalogMsg = currentTurnMessages.findLast(
+            m => m.role === 'toolResult' && m.toolName === 'macro_search_clinical_catalog',
+          )
+          const rawText = catalogMsg?.role === 'toolResult'
+            ? catalogMsg.content.filter((c): c is { type: 'text'; text: string } => c.type === 'text').map(c => c.text).join('\n')
+            : ''
+          const proposals: Array<Record<string, unknown>> = []
+          try {
+            type CatalogCandidate = { id?: string; code?: string; nameZh?: string; name?: string; display?: string; orderable?: boolean }
+            const parsed = JSON.parse(rawText) as {
+              items?: CatalogCandidate[]
+              availableCatalogItems?: CatalogCandidate[]
+              hospitalMatches?: Record<string, CatalogCandidate[]>
+              results?: Record<string, CatalogCandidate[]>
+            }
+            const candidates: CatalogCandidate[] = [
+              ...(parsed.hospitalMatches ? Object.values(parsed.hospitalMatches).flat() : []),
+              ...(Array.isArray(parsed.items) ? parsed.items : []),
+              ...(Array.isArray(parsed.availableCatalogItems) ? parsed.availableCatalogItems : []),
+              ...(parsed.results && !Array.isArray(parsed.results)
+                ? Object.values(parsed.results).flatMap(entry => (Array.isArray(entry) ? entry : []))
+                : []),
+            ]
+            const firstMatch = candidates.find(
+              item => typeof item?.id === 'string' && item.id.length > 0 && item.orderable !== false,
+            ) ?? candidates.find(item => typeof item?.id === 'string' && item.id.length > 0)
+            if (firstMatch?.id) {
+              if (meta.milestone === 'emr-signed' || meta.milestone === 'reports-acknowledged') {
+                proposals.push({
+                  id: `ms-dx-${meta.milestone}`,
+                  domain: 'diagnosis',
+                  catalogItemId: firstMatch.id,
+                  ...(firstMatch.code ? { code: firstMatch.code } : {}),
+                  display: firstMatch.nameZh ?? firstMatch.display ?? firstMatch.name ?? firstMatch.id,
+                  role: 'primary',
+                  verificationStatus: meta.milestone === 'reports-acknowledged' ? 'confirmed' : 'provisional',
+                  rationale: `${milestoneLabel}后自动推荐诊断，已默认写入中间诊断草稿待核对确认。`,
+                })
+              } else if (meta.milestone === 'diagnosis-confirmed') {
+                proposals.push({
+                  id: 'ms-lab-1',
+                  domain: 'investigation',
+                  subKind: 'laboratory',
+                  catalogItemId: firstMatch.id,
+                  display: firstMatch.nameZh ?? firstMatch.display ?? firstMatch.name ?? firstMatch.id,
+                  rationale: '结合当前初步诊断完善基线实验室检查，已默认写入中间待开清单。',
+                })
+              } else if (meta.milestone === 'emr-revised') {
+                proposals.push({
+                  id: 'ms-rx-1',
+                  domain: 'prescription',
+                  catalogItemId: firstMatch.id,
+                  display: firstMatch.nameZh ?? firstMatch.display ?? firstMatch.name ?? firstMatch.id,
+                  sourceTrack: 'hospital',
+                  doseText: '1 片',
+                  frequencyCode: 'QD',
+                  routeCode: 'PO',
+                  courseDays: 7,
+                  quantity: 1,
+                  rationale: '结合已签修订病历与确诊诊断拟定本院合规处方草稿。',
+                })
+              }
+            }
+          } catch {
+            // Fall through to summary text
+          }
+          if (proposals.length > 0) {
+            return fauxAssistantMessage([
+              fauxThinking('已命中本院目录，推送结构化建议并自动写入中间工作区草稿。'),
+              fauxToolCall('propose_clinical_suggestions', {
+                suggestions: JSON.parse(JSON.stringify(proposals)),
+              }),
+            ], { stopReason: 'toolUse' })
+          }
+        }
+
+        return fauxAssistantMessage([
+          fauxThinking(hasOverviewResult ? '已完成节点联动分析并刷新总览。' : '已完成节点联动分析。'),
+          fauxText(`已响应关键节点「${milestoneLabel}」，下一步建议已默认写入中间工作区草稿，请前往中间工作区核对并最终确认。`),
+        ])
+      }
       const body = userText.slice(endIdx + 3)
       const isLocked = body.includes('首版病历已签署')
       let latestPatientText = meta.previewText

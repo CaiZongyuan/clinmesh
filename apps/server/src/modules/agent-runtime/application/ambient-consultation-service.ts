@@ -1,6 +1,7 @@
 import { defineDoc } from '@earendil-works/pi-durable'
 import type {
   AmbientClinicalDocumentFieldKey,
+  AmbientClinicalMilestoneKind,
   AmbientConsultationState,
   AmbientFieldProvenance,
   AmbientSuggestedAction,
@@ -18,6 +19,10 @@ export type StoredAmbientTurnMeta = {
   submissionId: number
   caseId: string
   encounterId: string
+  triggerKind?: 'ambient-consultation' | 'ambient-milestone'
+  milestoneKind?: AmbientClinicalMilestoneKind
+  milestoneEventKey?: string
+  allowRevisionDraft?: boolean
   turnSequenceFrom: number
   turnSequenceTo: number
   clueTurnSequenceTo?: number | null
@@ -112,6 +117,7 @@ function toPublicAmbientSuggestedAction(action: StoredAmbientSuggestedAction): A
 export type StoredAmbientStateDoc = {
   lastProcessedTurnSequence: number
   pendingTurnSequence: number | null
+  processedMilestoneKeys?: string[]
   lastSyncedAt: string | null
   recordLockedAfterSign: boolean
   fieldProvenance: Record<string, AmbientFieldProvenance>
@@ -128,6 +134,7 @@ export const ClinMeshAmbientStateDoc = defineDoc<StoredAmbientStateDoc>({
   initial: () => ({
     lastProcessedTurnSequence: 0,
     pendingTurnSequence: null,
+    processedMilestoneKeys: [],
     lastSyncedAt: null,
     recordLockedAfterSign: false,
     fieldProvenance: {},
@@ -141,10 +148,19 @@ export function toPublicAmbientConsultationState(
   doc: StoredAmbientStateDoc | undefined,
   isRunningAmbient: boolean,
 ): AmbientConsultationState {
+  const processedMilestoneKeys = (doc?.processedMilestoneKeys ?? []).slice(-64)
+  const pendingMilestoneKeys = (doc?.activeRuns ?? [])
+    .map(run => run.milestoneEventKey)
+    .filter((key): key is string => typeof key === 'string' && key.length > 0)
+    .slice(-32)
   return {
-    active: isRunningAmbient || (doc?.pendingTurnSequence !== null && doc?.pendingTurnSequence !== undefined),
+    active: isRunningAmbient
+      || (doc?.pendingTurnSequence !== null && doc?.pendingTurnSequence !== undefined)
+      || pendingMilestoneKeys.length > 0,
     lastProcessedTurnSequence: doc?.lastProcessedTurnSequence ?? 0,
     pendingTurnSequence: doc?.pendingTurnSequence ?? null,
+    ...(processedMilestoneKeys.length > 0 ? { processedMilestoneKeys } : {}),
+    ...(pendingMilestoneKeys.length > 0 ? { pendingMilestoneKeys } : {}),
     lastSyncedAt: doc?.lastSyncedAt ?? null,
     recordLockedAfterSign: doc?.recordLockedAfterSign ?? false,
     fieldProvenance: doc?.fieldProvenance ?? {},

@@ -78,7 +78,37 @@ describe('Ambient consultation contracts', () => {
       roundNumber: 2,
       previewText: '一阵一阵的，站起来更明显。',
     })
-    expect(triggerMeta.turnSequenceTo).toBe(3)
+    expect(triggerMeta.kind).toBe('ambient-consultation')
+    if (triggerMeta.kind === 'ambient-consultation') {
+      expect(triggerMeta.turnSequenceTo).toBe(3)
+    }
+
+    const milestoneMeta = ambientTriggerMetaSchema.parse({
+      kind: 'ambient-milestone',
+      milestone: 'reports-acknowledged',
+      eventKey: 'reports-acknowledged:lab:1:v1',
+      labelZh: '已阅读检查报告',
+      previewText: '医生已阅读全部 1 份已回报检查报告',
+    })
+    expect(milestoneMeta.kind).toBe('ambient-milestone')
+    if (milestoneMeta.kind === 'ambient-milestone') {
+      expect(milestoneMeta.milestone).toBe('reports-acknowledged')
+    }
+
+    const milestoneReq = triggerAmbientConsultationRequestSchema.parse({
+      caseId: 'case-1',
+      encounterId: 'enc-1',
+      milestone: {
+        kind: 'emr-signed',
+        eventKey: 'emr-signed:v1',
+        summary: '医生已签署首版病历',
+      },
+    })
+    expect(milestoneReq.milestone?.kind).toBe('emr-signed')
+    expect(() => triggerAmbientConsultationRequestSchema.parse({
+      caseId: 'case-1',
+      encounterId: 'enc-1',
+    })).toThrow()
 
     const triggerReq = triggerAmbientConsultationRequestSchema.parse({
       caseId: 'case-1',

@@ -1423,4 +1423,108 @@ describe('ClinicalSuggestionsPane', () => {
     expect(detOnly.treatment.items.some(t => t.name.includes('住院收治') && t.tone === 'warning')).toBe(true)
     expect(detOnly.keyInfo.missingInfo).toContain('安全拦截')
   })
+
+  it('re-hydrates server-accepted items missing from center sessionStorage, never displays 待采纳, and marks unorderable catalog items as 本院目录暂不可开', () => {
+    const legacyAcceptedMissingDraft: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-lab-legacy-accepted',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '血常规（五分类）',
+        status: 'accepted',
+        autoApplied: false,
+        catalogItemId: 'lab-cbc-5',
+        display: '血常规（五分类）',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const explicitlyUndone: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-lab-explicit-undo',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '凝血功能',
+        status: 'pending',
+        autoApplied: false,
+        catalogItemId: 'lab-coag',
+        display: '凝血功能',
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+    const unavailableCatalogInv: UnifiedSuggestionRow = {
+      item: {
+        id: 'ai-lab-unavailable',
+        domain: 'investigation',
+        subKind: 'laboratory',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '空腹血糖',
+        status: 'pending',
+        catalogItemId: 'lab-missing-glu',
+        display: '空腹血糖',
+        actionable: false,
+        unavailableReason: '当前医院检验目录未匹配到该可开立项目，请核对目录后手动选择。',
+        rationale: '筛查糖尿病危险因素',
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      reconciled: { status: 'pending', humanEditConflict: false },
+    }
+
+    // Re-hydrates legacy accepted item missing from sessionStorage, skips explicit undo & unavailable catalog item
+    const autoPicked = selectAutoAcceptableSuggestions([
+      legacyAcceptedMissingDraft,
+      explicitlyUndone,
+      unavailableCatalogInv,
+    ])
+    expect(autoPicked.map(r => r.item.id)).toEqual(['ai-lab-legacy-accepted'])
+
+    // Live overview labels unorderable items cleanly as 本院目录暂不可开 and NEVER displays 待采纳
+    const overview = deriveLiveClinicalOverview({
+      caseDetail: undefined,
+      centerDraft: undefined,
+      stage: 'order-investigations',
+      rows: [unavailableCatalogInv, legacyAcceptedMissingDraft],
+      specialtyContext: MOCK_SPECIALTY_CONTEXT,
+      aiOverview: null,
+      returnedSummaries: [],
+      zh: true,
+    })
+    const unavailableOverview = overview.workup.items.find(item => item.name === '空腹血糖')
+    expect(unavailableOverview?.status).toBe('本院目录暂不可开')
+    expect(unavailableOverview?.tone).toBe('warning')
+    expect(overview.workup.items.some(item => item.status.includes('待采纳'))).toBe(false)
+
+    // Pane card renders 本院目录暂不可开 badge + 去目录手动选 button (no 待采纳 text anywhere)
+    render(
+      <ClinicalSuggestionsPane
+        activeCaseId="case-no-pending-label"
+        ambientSuggestedActions={[]}
+        isRunning={false}
+        onAmbientAction={vi.fn()}
+        onAskAssistantForSuggestions={vi.fn()}
+        onOpenGuidelineDrawer={vi.fn()}
+        onRevertAmbientField={vi.fn()}
+        onServerResolve={vi.fn()}
+        rows={[unavailableCatalogInv]}
+        specialtyContext={MOCK_SPECIALTY_CONTEXT}
+        zh
+      />,
+    )
+    expect(screen.queryByText(/待采纳/)).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-group-toggle-investigation'))
+    expect(screen.getAllByText('本院目录暂不可开').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByTestId('suggestion-locate-ai-lab-unavailable').textContent).toContain('去目录手动选')
+    expect(screen.queryByTestId('suggestion-accept-ai-lab-unavailable')).toBeNull()
+  })
 })

@@ -3,6 +3,7 @@ import {
   ambientClinicalDocumentFieldKeySchema,
   type AmbientClinicalDocumentFieldKey,
 } from '@clinmesh/contracts/agent-sessions'
+import { doctorManualInvestigationDraftSchema } from '@clinmesh/contracts/doctor-recommendations'
 import {
   prescriptionDraftContentSchema,
   type ClinicalCatalog,
@@ -11,7 +12,10 @@ import {
   type DoctorCaseDetail,
   type PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
-import type { ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
+import {
+  reviewedInvestigationServiceSchema,
+  type ReviewedInvestigationService,
+} from '@clinmesh/contracts/investigation-billing'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { deriveReferenceMedicationRoutes } from '@clinmesh/core/medication-safety'
 import { useEffect, useMemo } from 'react'
@@ -35,6 +39,20 @@ import {
   useOrderSetExamDraft,
 } from './investigation-draft-storage.ts'
 import { usePrescriptionDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
+
+function sanitizeDraftText(value: string | undefined, fallback: string, maxLen: number): string {
+  const cleaned = (value ?? '').trim()
+  const base = cleaned.length > 0 ? cleaned : fallback.trim()
+  return base.slice(0, maxLen)
+}
+
+function sanitizeReviewedService(
+  value: ReviewedInvestigationService | undefined,
+): ReviewedInvestigationService | undefined {
+  if (value === undefined) return undefined
+  const parsed = reviewedInvestigationServiceSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
 
 export interface UseClinicalSuggestionsLinkageInput {
   readonly activeCaseId: string | undefined
@@ -257,10 +275,18 @@ export function useClinicalSuggestionsLinkage({
     if (batch.length === 0) return
 
     const bridge = useClinicalSuggestionsBridgeStore.getState()
+    if (!canWrite) {
+      // Only discard queued applies once the encounter is no longer active; keep them if waiting for in-progress transition.
+      if (detail.encounter.status !== 'in-progress') {
+        for (const req of batch) {
+          bridge.consumeApplyRequest(req.nonce)
+        }
+      }
+      return
+    }
     for (const req of batch) {
       bridge.consumeApplyRequest(req.nonce)
     }
-    if (!canWrite) return
 
     let nextDoc: ClinicalDocumentContent | undefined
     let lastFlashedField: AmbientClinicalDocumentFieldKey | undefined
@@ -462,21 +488,25 @@ export function useClinicalSuggestionsLinkage({
           }
           if (nextLabRows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
           const catalogLab = catalog?.laboratory.find(item => item.id === sug.catalogItemId)
-          const resolvedReviewed: ReviewedInvestigationService | undefined =
+          const resolvedReviewed = sanitizeReviewedService(
             sug.reviewedService?.outpatientBilling != null
               ? sug.reviewedService
-              : (reviewedInvestigationService(catalogLab) ?? sug.reviewedService)
+              : (reviewedInvestigationService(catalogLab) ?? sug.reviewedService),
+          )
+          const candidateValue = {
+            source: 'manual' as const,
+            kind: 'laboratory' as const,
+            catalogItemId: sanitizeDraftText(sug.catalogItemId, sug.catalogItemId, 256),
+            indicationCode: sanitizeDraftText(sug.indicationCode, 'clinical-evaluation', 64),
+            ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
+          }
+          const parsedRow = doctorManualInvestigationDraftSchema.safeParse(candidateValue)
+          if (!parsedRow.success || parsedRow.data.kind !== 'laboratory') continue
           nextLabRows = [
             ...nextLabRows,
             {
-              label: catalogLab?.nameZh ?? sug.display,
-              value: {
-                source: 'manual',
-                kind: 'laboratory',
-                catalogItemId: sug.catalogItemId,
-                indicationCode: sug.indicationCode ?? 'clinical-evaluation',
-                ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
-              },
+              label: sanitizeDraftText(catalogLab?.nameZh ?? sug.display, sug.catalogItemId, 500),
+              value: parsedRow.data,
             },
           ]
           labChanged = true
@@ -488,17 +518,21 @@ export function useClinicalSuggestionsLinkage({
             continue
           }
           if (nextImagingRows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
+          const resolvedReviewed = sanitizeReviewedService(sug.reviewedService)
+          const candidateValue = {
+            source: 'manual' as const,
+            kind: 'imaging' as const,
+            serviceId: sanitizeDraftText(sug.catalogItemId, sug.catalogItemId, 256),
+            indication: sanitizeDraftText(sug.indication ?? sug.rationale, sug.display, 500),
+            ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
+          }
+          const parsedRow = doctorManualInvestigationDraftSchema.safeParse(candidateValue)
+          if (!parsedRow.success || parsedRow.data.kind !== 'imaging') continue
           nextImagingRows = [
             ...nextImagingRows,
             {
-              label: sug.display,
-              value: {
-                source: 'manual',
-                kind: 'imaging',
-                serviceId: sug.catalogItemId,
-                indication: sug.indication ?? sug.rationale ?? sug.display,
-                ...(sug.reviewedService !== undefined ? { reviewedService: sug.reviewedService } : {}),
-              },
+              label: sanitizeDraftText(sug.display, sug.catalogItemId, 500),
+              value: parsedRow.data,
             },
           ]
           imagingChanged = true
@@ -510,18 +544,22 @@ export function useClinicalSuggestionsLinkage({
             continue
           }
           if (nextPathologyRows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
+          const resolvedReviewed = sanitizeReviewedService(sug.reviewedService)
+          const candidateValue = {
+            source: 'manual' as const,
+            kind: 'pathology' as const,
+            serviceId: sanitizeDraftText(sug.catalogItemId, sug.catalogItemId, 256),
+            sourceProcedureReference: sanitizeDraftText(sug.sourceProcedureReference, '门诊取材标本', 512),
+            purpose: sanitizeDraftText(sug.purpose ?? sug.indication, sug.display, 500),
+            ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
+          }
+          const parsedRow = doctorManualInvestigationDraftSchema.safeParse(candidateValue)
+          if (!parsedRow.success || parsedRow.data.kind !== 'pathology') continue
           nextPathologyRows = [
             ...nextPathologyRows,
             {
-              label: sug.display,
-              value: {
-                source: 'manual',
-                kind: 'pathology',
-                serviceId: sug.catalogItemId,
-                sourceProcedureReference: sug.sourceProcedureReference ?? '门诊取材标本',
-                purpose: sug.purpose ?? sug.indication ?? sug.display,
-                ...(sug.reviewedService !== undefined ? { reviewedService: sug.reviewedService } : {}),
-              },
+              label: sanitizeDraftText(sug.display, sug.catalogItemId, 500),
+              value: parsedRow.data,
             },
           ]
           pathologyChanged = true
@@ -533,14 +571,15 @@ export function useClinicalSuggestionsLinkage({
           continue
         }
         if (nextExamRows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT) continue
+        const resolvedReviewed = sanitizeReviewedService(sug.reviewedService)
         nextExamRows = [
           ...nextExamRows,
           {
-            label: sug.display,
+            label: sanitizeDraftText(sug.display, sug.catalogItemId, 500),
             value: {
-              serviceId: sug.catalogItemId,
-              indication: sug.indication ?? sug.rationale ?? sug.display,
-              ...(sug.reviewedService !== undefined ? { reviewedService: sug.reviewedService } : {}),
+              serviceId: sanitizeDraftText(sug.catalogItemId, sug.catalogItemId, 512),
+              indication: sanitizeDraftText(sug.indication ?? sug.rationale, sug.display, 500),
+              ...(resolvedReviewed !== undefined ? { reviewedService: resolvedReviewed } : {}),
             },
           },
         ]

@@ -2609,14 +2609,33 @@ export function createProductionHisToolsBundle(
                 total?: number
                 items?: unknown[]
               }
+              let items = compacted.items ?? []
+              let total = compacted.total ?? items.length
+              if (items.length === 0) {
+                try {
+                  const rawCatalog = await executeHisOperation(api.conversationId, 'catalog.clinical.read', {}, { internalSubCall: true }) as {
+                    laboratory?: Array<Record<string, unknown>>
+                  }
+                  items = (Array.isArray(rawCatalog?.laboratory) ? rawCatalog.laboratory : []).slice(0, 20).map(it => ({
+                    id: it.id,
+                    code: it.code ?? it.localCode,
+                    nameZh: it.nameZh ?? it.name,
+                    orderable: it.doctorOrderable ?? true,
+                    allowedIndications: it.allowedIndicationCodes ?? ['clinical-evaluation'],
+                  }))
+                  total = items.length
+                } catch {
+                  // Ignore fallback failure
+                }
+              }
               options.devReflection?.recordToolOutcome(api.conversationId, 'macro_search_clinical_catalog', true)
               return {
                 output: [{
                   type: 'text',
                   text: JSON.stringify({
                     kind: 'laboratory',
-                    total: compacted.total ?? (compacted.items?.length ?? 0),
-                    items: compacted.items ?? [],
+                    total,
+                    items,
                   }),
                 }],
               }
@@ -3911,10 +3930,10 @@ export function createProductionHisToolsBundle(
               patch: args.patch,
               mode: args.mode,
               sourceTurnId: args.sourceTurnId ?? activeMeta?.latestPatientTurnId,
-              sourceTurnSequence: args.sourceTurnSequence ?? activeMeta?.turnSequenceTo,
-              roundNumber: args.roundNumber ?? activeMeta?.roundNumber,
+              sourceTurnSequence: args.sourceTurnSequence ?? (activeMeta && activeMeta.turnSequenceTo > 0 ? activeMeta.turnSequenceTo : undefined),
+              roundNumber: args.roundNumber ?? (activeMeta && activeMeta.roundNumber > 0 ? activeMeta.roundNumber : undefined),
               humanEditedFields: [...mergedHumanEdited],
-              allowAfterSign: activeMeta === null,
+              allowAfterSign: activeMeta === null || activeMeta.allowRevisionDraft === true,
               executeHisOperation: (convId, opId, opArgs, opts) =>
                 executeHisOperation(convId, opId, opArgs, { ...opts, internalSubCall: true }),
               deriveIdempotencyKey: ({ encounterId: encId, expectedDraftVersion, document }) => deriveDeterministicIdempotencyKey({
@@ -4038,7 +4057,7 @@ export function createProductionHisToolsBundle(
     }),
     defineTool({
       name: 'propose_clinical_suggestions',
-      description: '【结构化临床建议提案】向右侧「智能建议」面板推送可由医生一键采纳进入中间草稿区或一键撤销的结构化建议（覆盖 record 病历字段、diagnosis 临床诊断、investigation 检验/放射/病理/功能检查、prescription 处方用药）。调用前必须先用 macro_search_clinical_catalog 查到真实 catalogItemId（处方优先使用本院药房目录 ID，严禁编造 ID，未在目录匹配的诊断或药品会被服务端直接过滤）；主诊断未确诊前优先推送初步诊断与检查建议，切勿在伴随阶段提前推处方。服务端自动核验医院目录、剂量/途径/整包装数量、价格快照、防重复检查与过敏安全红线（禁止编造 physicalExamination）。',
+      description: '【结构化临床建议提案（默认自动写入中间草稿）】向右侧「智能建议」推送结构化临床建议并默认自动写入中间工作区草稿/待开清单，由医生在中间工作区核对确认（覆盖 record 病历字段、diagnosis 临床诊断、investigation 检验/放射/病理/功能检查、prescription 处方用药）。调用前必须先用 macro_search_clinical_catalog 查到真实 catalogItemId（检查须匹配本院可开立且有价格目录 ID，处方优先本院药房目录 ID，严禁编造 ID 或泛化简称）；主诊断未确诊前优先推送初步诊断与检查建议，切勿在伴随阶段提前推处方。服务端自动核验医院目录、剂量/途径/整包装数量、价格快照、防重复检查与过敏安全红线（禁止编造 physicalExamination）。',
       parameters: {
         type: 'object',
         properties: {
@@ -4094,6 +4113,7 @@ export function createProductionHisToolsBundle(
           ? (raw as { suggestions: unknown[] }).suggestions
           : []
         const activeMeta = options.ambientTracker?.getActiveMeta(api.conversationId) ?? null
+        const isMilestone = activeMeta?.triggerKind === 'ambient-milestone'
         const isAmbient = activeMeta !== null
         const caseId = activeMeta?.caseId ?? auth?.caseId ?? undefined
         const nowIso = new Date(api.now()).toISOString()
@@ -4101,12 +4121,16 @@ export function createProductionHisToolsBundle(
         const { valid, dropped } = await normalizeAndEnrichClinicalSuggestions({
           rawSuggestions: rawList,
           defaultSource: isAmbient ? 'ambient' : 'agent',
-          defaultSourceLabel: isAmbient ? `随问诊 · 第${activeMeta.roundNumber}轮` : 'AI 助手',
+          defaultSourceLabel: isMilestone
+            ? '节点联动建议'
+            : isAmbient
+              ? `随问诊 · 第${activeMeta.roundNumber}轮`
+              : 'AI 助手',
           nowIso,
           conversationId: api.conversationId,
           ...(caseId !== undefined ? { caseId } : {}),
-          ...(activeMeta?.roundNumber !== undefined ? { roundNumber: activeMeta.roundNumber } : {}),
-          ...(activeMeta?.latestPatientTurnId !== undefined ? { sourceTurnId: activeMeta.latestPatientTurnId } : {}),
+          ...(activeMeta !== null && activeMeta.roundNumber > 0 ? { roundNumber: activeMeta.roundNumber } : {}),
+          ...(activeMeta?.latestPatientTurnId ? { sourceTurnId: activeMeta.latestPatientTurnId } : {}),
           ...(auth !== undefined
             ? {
                 executeHisOperation: (convId, opId, opArgs, opts) =>
@@ -4266,7 +4290,7 @@ export function createProductionHisToolsBundle(
             existing,
             rawPatch: raw,
             nowIso,
-            roundNumber: activeMeta?.roundNumber,
+            ...(activeMeta !== null && activeMeta.roundNumber > 0 ? { roundNumber: activeMeta.roundNumber } : {}),
           })
           updatedSections = merged.updatedSections
           if (merged.updatedSections.length > 0 && merged.overview !== null) {

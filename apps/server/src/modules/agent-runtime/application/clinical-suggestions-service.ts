@@ -15,7 +15,11 @@ import {
   type ClinicalSuggestionStatus,
   type ResolveClinicalSuggestionRequest,
 } from '@clinmesh/contracts/agent-sessions'
-import type { ReviewedInvestigationService } from '@clinmesh/contracts/investigation-billing'
+import {
+  outpatientInvestigationPriceSchema,
+  reviewedInvestigationServiceSchema,
+  type ReviewedInvestigationService,
+} from '@clinmesh/contracts/investigation-billing'
 import {
   medicationRouteSchema,
   medicationSafetyRuleSchema,
@@ -236,15 +240,16 @@ export function normalizeAndMergeClinicalOverview(input: {
     return { overview: existing, updatedSections: [] }
   }
 
+  const candidateRoundNumber = (typeof roundNumber === 'number' && Number.isInteger(roundNumber) && roundNumber > 0)
+    ? roundNumber
+    : existing?.roundNumber
   const candidate: ClinicalOverview = {
     ...(nextKeyInfo !== undefined ? { keyInfo: nextKeyInfo } : {}),
     ...(nextDiagnosis !== undefined ? { diagnosis: nextDiagnosis } : {}),
     ...(nextWorkup !== undefined ? { workup: nextWorkup } : {}),
     ...(nextTreatment !== undefined ? { treatment: nextTreatment } : {}),
     updatedAt: nowIso,
-    ...((roundNumber ?? existing?.roundNumber) !== undefined
-      ? { roundNumber: roundNumber ?? existing?.roundNumber }
-      : {}),
+    ...(candidateRoundNumber !== undefined ? { roundNumber: candidateRoundNumber } : {}),
   }
   const parsed = clinicalOverviewSchema.safeParse(candidate)
   return parsed.success
@@ -320,7 +325,7 @@ export function applyClinicalSuggestionResolution(
   switch (action) {
     case 'accept':
       nextStatus = 'accepted'
-      nextAutoApplied = false
+      nextAutoApplied = item.autoApplied ?? true
       break
     case 'undo':
       nextStatus = 'pending'
@@ -804,11 +809,24 @@ function buildReviewedService(entry: {
   outpatientBilling?: z.infer<typeof catalogLabSchema.shape.outpatientBilling> | undefined
 }): ReviewedInvestigationService | undefined {
   if (entry.version === undefined) return undefined
-  return {
+  const billing = entry.outpatientBilling
+  const strictBilling = billing === undefined
+    ? null
+    : outpatientInvestigationPriceSchema.safeParse({
+        currency: billing.currency,
+        effectiveOn: billing.effectiveOn,
+        id: billing.id,
+        priceFen: billing.priceFen,
+        source: billing.source,
+        unit: billing.unit,
+        version: billing.version,
+      })
+  const parsed = reviewedInvestigationServiceSchema.safeParse({
     id: entry.id,
     version: entry.version,
-    outpatientBilling: (entry.outpatientBilling ?? null) as ReviewedInvestigationService['outpatientBilling'],
-  }
+    outpatientBilling: strictBilling !== null && strictBilling.success ? strictBilling.data : null,
+  })
+  return parsed.success ? parsed.data : undefined
 }
 
 export async function normalizeAndEnrichClinicalSuggestions(
@@ -1230,7 +1248,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
               ? 'clinical-evaluation'
               : (allowed[0] ?? 'clinical-evaluation')
           }
-          if (matched.outpatientBilling === undefined) {
+          if (matched.outpatientBilling === undefined || (reviewedService !== undefined && reviewedService.outpatientBilling === null)) {
             actionable = false
             unavailableReason = '未配置本院门诊价格，暂不能正式开立。'
           }
@@ -1255,7 +1273,7 @@ export async function normalizeAndEnrichClinicalSuggestions(
           if (matched.available === false) {
             actionable = false
             unavailableReason = '本院当前暂未开展该项目，暂不能开立。'
-          } else if (matched.outpatientBilling === undefined) {
+          } else if (matched.outpatientBilling === undefined || (reviewedService !== undefined && reviewedService.outpatientBilling === null)) {
             actionable = false
             unavailableReason = '未配置本院门诊价格，暂不能正式开立。'
           }

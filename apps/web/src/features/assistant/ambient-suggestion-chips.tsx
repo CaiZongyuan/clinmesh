@@ -20,15 +20,19 @@ export function AmbientTimelineBanner({
   meta: AmbientTriggerMeta
   zh: boolean
 }): React.JSX.Element {
+  const badgeText = meta.kind === 'ambient-milestone'
+    ? (zh ? `节点联动 · ${meta.labelZh}` : `Milestone · ${meta.labelZh}`)
+    : (zh ? `自动同步 · 第 ${meta.roundNumber} 轮` : `Auto-sync · Round ${meta.roundNumber}`)
   return (
     <div
       className="flex items-center gap-2 rounded-lg border border-info/25 bg-info/5 px-2.5 py-1.5 text-[0.75rem] text-muted-foreground"
+      data-ambient-kind={meta.kind}
       data-testid="assistant-ambient-trigger"
       role="status"
     >
       <RadioIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
       <Badge className="shrink-0 px-1.5 py-0 text-[0.625rem]" variant="info">
-        {zh ? `自动同步 · 第 ${meta.roundNumber} 轮` : `Auto-sync · Round ${meta.roundNumber}`}
+        {badgeText}
       </Badge>
       <span className="min-w-0 flex-1 truncate text-foreground/80" title={meta.previewText}>
         {meta.previewText}

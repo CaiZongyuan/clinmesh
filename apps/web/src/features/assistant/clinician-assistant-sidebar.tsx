@@ -860,7 +860,7 @@ export function ClinicianAssistantSidebar({
         || item.id.startsWith('cds:')
         || item.id.startsWith('post-report:')
         || item.id.startsWith('dx-lifecycle:')
-      if (!isClientProjected) {
+      if (!isClientProjected && (item.status !== 'accepted' || item.autoApplied === false)) {
         handleServerResolveSuggestion(item.id, 'accept')
       }
     }
@@ -1717,8 +1717,8 @@ export function ClinicianAssistantSidebar({
               }}
               size="xs"
               title={zh
-                ? '开启后每轮医患问诊结束自动增量记录病历草稿（保护医生手改、不自动签署）并给出下一步推荐'
-                : 'Automatically drafts EMR updates after each patient reply without overwriting clinician edits'}
+                ? '开启后每轮问诊及签署病历、确认诊断、阅读报告、更新诊断/病历、开处方时自动推演下一步建议并默认写入中间工作区草稿（保护手改、不自动签署）'
+                : 'Automatically drafts EMR updates and advances next-step suggestions into center drafts after each patient reply or key clinician action'}
               type="button"
               variant={ambientEnabled ? 'outline' : 'ghost'}
             >

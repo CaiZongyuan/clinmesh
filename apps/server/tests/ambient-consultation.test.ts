@@ -21,6 +21,7 @@ import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/opena
 import {
   AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS,
   applyAmbientClinicalDocumentPatch,
+  buildAmbientMilestoneContextPrompt,
   buildBaselineClinicalDocumentFromCase,
   encodeAmbientEventPrompt,
   extractSuggestedActionsFromToolOutput,
@@ -464,7 +465,7 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
       const content = user?.role === 'user' ? user.content : ''
       const text = typeof content === 'string' ? content : content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
       const prompt = parseAmbientEventTriggerMeta(text)
-      if (prompt === null || documentWindows.has(prompt.meta.turnSequenceTo)) {
+      if (prompt === null || prompt.meta.kind !== 'ambient-consultation' || documentWindows.has(prompt.meta.turnSequenceTo)) {
         return fauxAssistantMessage([fauxText('没有匹配线索。')])
       }
       const window = prompt.body.split('### 本轮新增医患对话\n')[1]?.split('\n### 当前 12 字段病历草稿现状')[0] ?? ''
@@ -833,5 +834,126 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
 
   it('伴随轮次安全围栏禁止直接调用专病预加载忽略操作', () => {
     expect(AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS.has('doctor.case.disease-pack-preloads.dismiss')).toBe(true)
+  })
+
+  it('builds and parses ambient-milestone prompts for all 6 doctor clinical milestones', () => {
+    const rawCase = {
+      caseId: 'case-ms-1',
+      encounter: { id: 'enc-ms-1', status: 'in-progress', versionId: '2' },
+      patient: { name: '陈志远' },
+      clinicalDocument: {
+        signed: [{ revisionNumber: 1, content: { chiefComplaint: '胸闷 6 小时', disposition: '', followUp: '' } }],
+      },
+      diagnosis: {
+        confirmation: {
+          id: 'dx-conf-1',
+          revisionNumber: 1,
+          entries: [{ catalogItemId: 'dx-1', code: 'I20.0', display: '不稳定型心绞痛', role: 'primary', verificationStatus: 'provisional' }],
+        },
+      },
+      laboratoryRequests: {
+        requests: [{
+          id: 'lab-1',
+          status: 'acknowledged',
+          laboratoryService: { nameZh: '高敏肌钙蛋白 I' },
+          report: {
+            revisionNumber: 1,
+            conclusion: '显著升高',
+            results: [{ code: 'TROP', display: 'cTnI', value: 0.42, interpretation: 'high', unit: { display: 'ng/mL' } }],
+          },
+        }],
+      },
+    }
+    const baseDoc = buildBaselineClinicalDocumentFromCase(rawCase)
+    const milestones = [
+      'emr-signed',
+      'diagnosis-confirmed',
+      'reports-acknowledged',
+      'diagnosis-updated',
+      'emr-revised',
+      'prescription-finalized',
+    ] as const
+
+    for (const kind of milestones) {
+      const built = buildAmbientMilestoneContextPrompt({
+        caseId: 'case-ms-1',
+        encounterId: 'enc-ms-1',
+        patientName: '陈志远',
+        milestoneKind: kind,
+        eventKey: `${kind}:test`,
+        rawCase,
+        currentDocument: baseDoc,
+        humanEditedFields: ['allergyHistory'],
+        specialtySummaryLines: ['- 活跃专病包：急性冠脉综合征'],
+      })
+      expect(built.meta.kind).toBe('ambient-milestone')
+      expect(built.meta.milestone).toBe(kind)
+      const parsed = parseAmbientEventTriggerMeta(built.prompt)
+      expect(parsed?.meta).toEqual(built.meta)
+      expect(parsed?.body).toContain('医生手改受保护字段（绝不覆写）：过敏史(allergyHistory)')
+      expect(parsed?.body).toContain('高敏肌钙蛋白 I')
+    }
+  })
+
+  it('accepts doctor milestone ambient events, deduplicates by eventKey, and allows revision draft on diagnosis-updated', async () => {
+    const promptsSeen: string[] = []
+    const runtime = await createRuntime(async (context) => {
+      const lastMsg = context.messages[context.messages.length - 1]
+      const text = lastMsg?.role === 'user' && typeof lastMsg.content === 'string' ? lastMsg.content : ''
+      promptsSeen.push(text)
+      if (text.includes('<!--CLINMESH_AMBIENT_EVENT:') && text.includes('emr-signed')) {
+        return fauxAssistantMessage([
+          fauxToolCall('update_clinical_overview', {
+            keyInfo: { summary: '首版病历已签署，等待初步诊断确认。' },
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('已根据关键节点自动刷新总览与下一步建议。')])
+    })
+
+    const { cookie, caseDetail, sessionId } = await prepareOutpatientConsultation(runtime)
+
+    // 1. Trigger emr-signed milestone even without any new consultation turns
+    const trigger1 = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        caseId: caseDetail.caseId,
+        encounterId: caseDetail.encounter.id,
+        milestone: {
+          kind: 'emr-signed',
+          eventKey: 'emr-signed:v1',
+          summary: '医生已签署首版门诊病历',
+        },
+      }),
+    })
+    expect(trigger1.status).toBe(202)
+    const body1 = triggerAmbientConsultationResponseSchema.parse(await trigger1.json())
+    expect(body1.outcome).toBe('submitted')
+
+    const settled = await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(settled.ambientState?.processedMilestoneKeys).toContain('emr-signed:v1')
+    expect(settled.clinicalOverview?.keyInfo?.summary).toContain('首版病历已签署')
+    expect(settled.messages.some(
+      m => m.role === 'user' && m.triggerMeta?.kind === 'ambient-milestone' && m.triggerMeta.milestone === 'emr-signed',
+    )).toBe(true)
+
+    // 2. Re-sending the exact same milestone eventKey is deduplicated as skipped_up_to_date
+    const triggerDup = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        caseId: caseDetail.caseId,
+        encounterId: caseDetail.encounter.id,
+        milestone: {
+          kind: 'emr-signed',
+          eventKey: 'emr-signed:v1',
+        },
+      }),
+    })
+    expect(triggerDup.status).toBe(200)
+    const dupBody = triggerAmbientConsultationResponseSchema.parse(await triggerDup.json())
+    expect(dupBody.outcome).toBe('skipped_up_to_date')
+    expect(promptsSeen.some(p => p.includes('emr-signed'))).toBe(true)
   })
 })

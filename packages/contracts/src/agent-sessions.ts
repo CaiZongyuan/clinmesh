@@ -406,21 +406,42 @@ export const ambientSuggestedActionSchema = z.discriminatedUnion('kind', [
 ])
 export type AmbientSuggestedAction = z.infer<typeof ambientSuggestedActionSchema>
 
-export const ambientTriggerMetaSchema = z.object({
-  kind: z.literal('ambient-consultation'),
-  clueTurnSequenceTo: z.number().int().positive().nullable().optional(),
-  clueOnly: z.boolean().optional(),
-  turnSequenceFrom: z.number().int().positive(),
-  turnSequenceTo: z.number().int().positive(),
-  roundNumber: z.number().int().positive(),
-  previewText: z.string().max(240),
-}).strict()
+export const ambientClinicalMilestoneKindSchema = z.enum([
+  'emr-signed',
+  'diagnosis-confirmed',
+  'reports-acknowledged',
+  'diagnosis-updated',
+  'emr-revised',
+  'prescription-finalized',
+])
+export type AmbientClinicalMilestoneKind = z.infer<typeof ambientClinicalMilestoneKindSchema>
+
+export const ambientTriggerMetaSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('ambient-consultation'),
+    clueTurnSequenceTo: z.number().int().positive().nullable().optional(),
+    clueOnly: z.boolean().optional(),
+    turnSequenceFrom: z.number().int().positive(),
+    turnSequenceTo: z.number().int().positive(),
+    roundNumber: z.number().int().positive(),
+    previewText: z.string().max(240),
+  }).strict(),
+  z.object({
+    kind: z.literal('ambient-milestone'),
+    milestone: ambientClinicalMilestoneKindSchema,
+    eventKey: z.string().min(1).max(200),
+    labelZh: z.string().min(1).max(80),
+    previewText: z.string().max(240),
+  }).strict(),
+])
 export type AmbientTriggerMeta = z.infer<typeof ambientTriggerMetaSchema>
 
 export const ambientConsultationStateSchema = z.object({
   active: z.boolean(),
   lastProcessedTurnSequence: z.number().int().nonnegative(),
   pendingTurnSequence: z.number().int().nonnegative().nullable(),
+  processedMilestoneKeys: z.array(z.string().min(1).max(200)).max(64).optional(),
+  pendingMilestoneKeys: z.array(z.string().min(1).max(200)).max(32).optional(),
   lastSyncedAt: z.string().nullable(),
   recordLockedAfterSign: z.boolean(),
   fieldProvenance: z.record(z.string(), ambientFieldProvenanceSchema),
@@ -840,13 +861,24 @@ export const resolveClinicalSuggestionResponseSchema = z.object({
 }).strict()
 export type ResolveClinicalSuggestionResponse = z.infer<typeof resolveClinicalSuggestionResponseSchema>
 
+export const ambientClinicalMilestonePayloadSchema = z.object({
+  kind: ambientClinicalMilestoneKindSchema,
+  eventKey: z.string().min(1).max(200),
+  summary: z.string().max(400).optional(),
+}).strict()
+export type AmbientClinicalMilestonePayload = z.infer<typeof ambientClinicalMilestonePayloadSchema>
+
 export const triggerAmbientConsultationRequestSchema = z.object({
   caseId: z.string().min(1),
   encounterId: z.string().min(1),
-  latestTurnSequence: z.number().int().positive(),
+  latestTurnSequence: z.number().int().positive().optional(),
+  milestone: ambientClinicalMilestonePayloadSchema.optional(),
   humanEditedFields: z.array(ambientClinicalDocumentFieldKeySchema).max(12).optional(),
   unsavedFieldPreviews: z.record(z.string(), z.string().max(4_000)).optional(),
-}).strict()
+}).strict().refine(
+  value => value.latestTurnSequence !== undefined || value.milestone !== undefined,
+  { message: 'Either latestTurnSequence or milestone must be provided.' },
+)
 export type TriggerAmbientConsultationRequest = z.infer<typeof triggerAmbientConsultationRequestSchema>
 
 export const triggerAmbientConsultationResponseSchema = z.object({

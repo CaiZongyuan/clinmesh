@@ -378,12 +378,22 @@ export function deriveLiveClinicalOverview(
     const aiMatch = (dx.code ? aiDxByCode.get(dx.code.trim().toUpperCase()) : undefined) ?? aiDxByName.get(nameKey)
     const isUpgradeToConfirmed = dx.role === 'primary' && dx.verificationStatus === 'confirmed'
     const isSevereDx = dx.code !== undefined && SEVERE_DIAGNOSIS_PREFIXES.some(p => dx.code!.toUpperCase().startsWith(p))
-    const badge = isUpgradeToConfirmed
-      ? (zh ? '主诊断 · 建议确诊' : 'Primary · Confirm')
-      : dx.role === 'primary'
-        ? (zh ? '主诊断 · 草稿中' : 'Primary · Draft')
-        : (zh ? '次诊断 · 草稿中' : 'Secondary · Draft')
-    const tone: ClinicalOverviewTone = isUpgradeToConfirmed && isSevereDx ? 'danger' : 'info'
+    const isReverted = row.reconciled.status === 'reverted'
+    const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
+    const badge = isReverted
+      ? (zh ? '已撤回' : 'Reverted')
+      : isUpgradeToConfirmed
+        ? (isStaged ? (zh ? '主诊断 · 建议确诊（已入草稿）' : 'Primary · Confirm (Draft)') : (zh ? '主诊断 · 建议确诊' : 'Primary · Confirm'))
+        : dx.role === 'primary'
+          ? (zh ? '主诊断 · 已入草稿' : 'Primary · Draft')
+          : (zh ? '次诊断 · 已入草稿' : 'Secondary · Draft')
+    const tone: ClinicalOverviewTone = isReverted
+      ? 'plain'
+      : isUpgradeToConfirmed && isSevereDx
+        ? 'danger'
+        : isStaged
+          ? 'success'
+          : 'info'
     pushDxEntry({
       name: dx.display,
       ...(dx.code ? { code: dx.code } : {}),
@@ -562,14 +572,40 @@ export function deriveLiveClinicalOverview(
     const inv = row.item
     const key = normalizeKey(inv.display || inv.title)
     if (seenWorkupKeys.has(key)) continue
-    draftedWorkupCount += 1
+    const isUnavailable = inv.actionable === false
+    const isBlocked = inv.safetyBlocker !== undefined
+    const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
+    const isReverted = row.reconciled.status === 'reverted'
+    if (isStaged && !isUnavailable && !isBlocked) {
+      draftedWorkupCount += 1
+    }
+    const status = isBlocked
+      ? (zh ? '安全拦截' : 'Blocked')
+      : isUnavailable
+        ? (zh ? '本院目录暂不可开' : 'Not in catalog')
+        : isStaged
+          ? (zh ? '待开 · 已入清单' : 'In pending list')
+          : isReverted
+            ? (zh ? '已撤回' : 'Reverted')
+            : (zh ? '同步至清单中' : 'Staging to list')
+    const tone: ClinicalOverviewTone = isBlocked
+      ? 'danger'
+      : isUnavailable
+        ? 'warning'
+        : isStaged
+          ? 'success'
+          : isReverted
+            ? 'plain'
+            : 'info'
+    const baseDesc = inv.rationale || inv.indication || inv.purpose || (zh ? '建议完善此项检查。' : 'Recommended workup.')
+    const description = isUnavailable && inv.unavailableReason && !baseDesc.includes(inv.unavailableReason)
+      ? truncateText(`${baseDesc}（${inv.unavailableReason}）`, 140)
+      : truncateText(baseDesc, 110)
     pushWorkup({
       name: inv.display || inv.title,
-      status: row.reconciled.status === 'accepted'
-        ? (zh ? '待开 · 已入清单' : 'In pending list')
-        : (zh ? '待采纳' : 'Suggested'),
-      tone: 'info',
-      description: truncateText(inv.rationale || inv.indication || inv.purpose || (zh ? '建议完善此项检查。' : 'Recommended workup.'), 110),
+      status,
+      tone,
+      description,
     }, key)
   }
 
@@ -670,18 +706,27 @@ export function deriveLiveClinicalOverview(
     const key = normalizeKey(rx.display || rx.title)
     if (seenTreatmentKeys.has(key)) continue
     const isBlocked = rx.safetyBlocker !== undefined
-    if (!isBlocked) stagedRxCount += 1
+    const isTrackConflict = row.reconciled.trackConflictReason !== undefined
+    const isStaged = row.reconciled.status === 'accepted' || row.reconciled.status === 'modified'
+    const isReverted = row.reconciled.status === 'reverted'
+    if (isStaged && !isBlocked) stagedRxCount += 1
     pushTreatment({
       name: `${rx.display || rx.title} ${rx.doseText} ${rx.frequencyCode}`,
       status: isBlocked
         ? (zh ? '安全拦截' : 'Blocked')
-        : row.reconciled.status === 'accepted'
-          ? (zh ? '已入处方草稿' : 'In Rx draft')
-          : (zh ? '待核查' : 'Pending'),
-      tone: isBlocked ? 'danger' : 'info',
+        : isTrackConflict
+          ? (zh ? '轨道冲突' : 'Track conflict')
+          : isStaged
+            ? (zh ? '已入处方草稿' : 'In Rx draft')
+            : isReverted
+              ? (zh ? '已撤回' : 'Reverted')
+              : (zh ? '同步至处方草稿中' : 'Staging to Rx'),
+      tone: isBlocked ? 'danger' : isTrackConflict ? 'warning' : isStaged ? 'success' : isReverted ? 'plain' : 'info',
       description: isBlocked
         ? rx.safetyBlocker!
-        : truncateText(rx.rationale || rx.instructions || `${rx.routeCode} · ${rx.courseDays}${zh ? '天' : 'd'} · ${rx.quantity}${zh ? '（整包装）' : ''}`, 110),
+        : isTrackConflict
+          ? row.reconciled.trackConflictReason!
+          : truncateText(rx.rationale || rx.instructions || `${rx.routeCode} · ${rx.courseDays}${zh ? '天' : 'd'} · ${rx.quantity}${zh ? '（整包装）' : ''}`, 110),
     }, key)
   }
 

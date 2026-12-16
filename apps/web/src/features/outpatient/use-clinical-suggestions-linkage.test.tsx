@@ -772,4 +772,78 @@ describe('useClinicalSuggestionsLinkage', () => {
     const mirror = useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-no-downgrade']
     expect(mirror?.diagnosisEntries?.[0]?.verificationStatus).toBe('confirmed')
   })
+
+  it('retains pendingApplyQueue while case is awaiting-doctor and sanitizes long investigation rationale cleanly when writable', () => {
+    const waitingDetail = {
+      caseId: 'case-race',
+      status: 'awaiting-doctor',
+      encounter: { id: 'enc-race', status: 'in-progress', versionId: '1' },
+      clinicalDocument: { signed: [] },
+      diagnosis: { draftVersion: 1 },
+      laboratoryRequests: { requests: [] },
+      imagingRequests: { requests: [] },
+      pathologyRequests: { requests: [] },
+      examinationRequests: { requests: [] },
+      medicationConclusion: { draftVersion: 1 },
+    } as unknown as DoctorCaseDetail
+
+    const activeDetail = {
+      ...waitingDetail,
+      status: 'in-consultation',
+    } as unknown as DoctorCaseDetail
+
+    const catalog = {
+      prescriptionConclusionSupported: true,
+      diagnoses: [],
+      laboratory: [],
+      medications: [],
+    } as unknown as ClinicalCatalog
+
+    function Harness({ detail }: { detail: DoctorCaseDetail }) {
+      useClinicalSuggestionsLinkage({
+        activeCaseId: 'case-race',
+        detail,
+        catalog,
+        pageScope: 'test-race',
+        currentClinicalDocument: undefined,
+        setWorkingClinicalDocuments: vi.fn(),
+        saveDocumentDraft: vi.fn(),
+        saveCaseDiagnosis: vi.fn(),
+        savePrescription: vi.fn(),
+        removePrescriptionDraft: vi.fn(),
+        setActiveCaseSection: vi.fn(),
+        selectInvestigation: vi.fn(),
+      })
+      return null
+    }
+
+    const { rerender } = render(<Harness detail={waitingDetail} />)
+
+    act(() => {
+      useClinicalSuggestionsBridgeStore.getState().requestApplySuggestion('case-race', {
+        id: 'img-long-rationale',
+        domain: 'investigation',
+        subKind: 'imaging',
+        source: 'agent',
+        sourceLabel: 'AI 助手',
+        title: '胸部DR正侧位',
+        status: 'pending',
+        catalogItemId: 'img-cxr',
+        display: '胸部DR正侧位',
+        rationale: '排除主动脉夹层与肺部感染。'.repeat(50),
+        actionable: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    })
+
+    // Queue must NOT be silently dropped while awaiting-doctor
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(1)
+
+    // Once case becomes writable, the queued suggestion is sanitized (indication <= 500) and applied into center drafts
+    rerender(<Harness detail={activeDetail} />)
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
+    const mirror = useClinicalSuggestionsBridgeStore.getState().centerDraftByCaseId['case-race']
+    expect(mirror?.investigationIds?.imaging).toContain('img-cxr')
+  })
 })

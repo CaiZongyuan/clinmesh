@@ -3,6 +3,7 @@ import {
   ambientSuggestedActionSchema,
   ambientTriggerMetaSchema,
   type AmbientClinicalDocumentFieldKey,
+  type AmbientClinicalMilestoneKind,
   type AmbientSuggestedAction,
   type AmbientTriggerMeta,
 } from '@clinmesh/contracts/agent-sessions'
@@ -10,6 +11,15 @@ import { z } from 'zod'
 
 export const AMBIENT_EVENT_MARKER_PREFIX = '<!--CLINMESH_AMBIENT_EVENT:'
 export const AMBIENT_EVENT_MARKER_SUFFIX = '-->'
+
+export const AMBIENT_MILESTONE_LABELS_ZH: Readonly<Record<AmbientClinicalMilestoneKind, string>> = {
+  'emr-signed': '已签署病历',
+  'diagnosis-confirmed': '已确认诊断',
+  'reports-acknowledged': '已阅读检查报告',
+  'diagnosis-updated': '已更新诊断',
+  'emr-revised': '已更新病历',
+  'prescription-finalized': '已开具处方',
+}
 
 export const AMBIENT_FIELD_LABELS_ZH: Readonly<Record<AmbientClinicalDocumentFieldKey, string>> = {
   chiefComplaint: '主诉',
@@ -160,13 +170,108 @@ export const ambientCaseProjectionSchema = z.object({
       value: z.unknown(),
     }).passthrough()).optional(),
   }).passthrough().optional(),
+  triage: z.object({
+    acuityCode: z.string().optional(),
+  }).passthrough().optional(),
+  allergies: z.array(z.object({
+    code: z.string().optional(),
+    display: z.string().optional(),
+    substance: z.string().optional(),
+  }).passthrough()).optional(),
   clinicalDocument: z.object({
     draft: partialClinicalDocumentSchema.extend({
       version: z.number().optional(),
     }).optional(),
     signed: z.array(z.object({
+      revisionNumber: z.number().optional(),
       content: partialClinicalDocumentSchema.optional(),
     }).passthrough()).optional(),
+  }).passthrough().optional(),
+  diagnosis: z.object({
+    confirmation: z.object({
+      id: z.string().optional(),
+      revisionNumber: z.number().optional(),
+      entries: z.array(z.object({
+        catalogItemId: z.string().optional(),
+        code: z.string().optional(),
+        display: z.string().optional(),
+        role: z.string().optional(),
+        verificationStatus: z.string().optional(),
+        note: z.string().optional(),
+      }).passthrough()).optional(),
+    }).passthrough().optional(),
+  }).passthrough().optional(),
+  laboratoryRequests: z.object({
+    requests: z.array(z.object({
+      id: z.string().optional(),
+      status: z.string().optional(),
+      catalogItemId: z.string().optional(),
+      laboratoryService: z.object({ nameZh: z.string().optional() }).passthrough().optional(),
+      referenceConcept: z.object({ display: z.string().optional() }).passthrough().optional(),
+      report: z.object({
+        revisionNumber: z.number().optional(),
+        conclusion: z.string().optional(),
+        results: z.array(z.object({
+          code: z.string().optional(),
+          display: z.string().optional(),
+          value: z.unknown().optional(),
+          interpretation: z.string().optional(),
+          unit: z.object({ display: z.string().optional() }).passthrough().optional(),
+        }).passthrough()).optional(),
+      }).passthrough().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
+  imagingRequests: z.object({
+    requests: z.array(z.object({
+      id: z.string().optional(),
+      status: z.string().optional(),
+      service: z.object({ id: z.string().optional(), name: z.string().optional() }).passthrough().optional(),
+      report: z.object({
+        revisionNumber: z.number().optional(),
+        impression: z.string().optional(),
+      }).passthrough().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
+  pathologyRequests: z.object({
+    requests: z.array(z.object({
+      id: z.string().optional(),
+      status: z.string().optional(),
+      service: z.object({ id: z.string().optional(), name: z.string().optional() }).passthrough().optional(),
+      report: z.object({
+        revisionNumber: z.number().optional(),
+        diagnosis: z.string().optional(),
+      }).passthrough().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
+  examinationRequests: z.object({
+    requests: z.array(z.object({
+      id: z.string().optional(),
+      status: z.string().optional(),
+      service: z.object({ id: z.string().optional(), name: z.string().optional() }).passthrough().optional(),
+      report: z.object({
+        revisionNumber: z.number().optional(),
+        impression: z.string().optional(),
+      }).passthrough().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
+  medicationConclusion: z.object({
+    prescription: z.object({
+      id: z.string().optional(),
+      status: z.string().optional(),
+      items: z.array(z.object({
+        display: z.string().optional(),
+        catalogItemId: z.string().optional(),
+        doseText: z.string().optional(),
+        frequencyCode: z.string().optional(),
+        routeCode: z.string().optional(),
+        courseDays: z.number().optional(),
+        quantity: z.number().optional(),
+      }).passthrough()).optional(),
+    }).passthrough().optional(),
+    noMedication: z.object({
+      id: z.string().optional(),
+      version: z.number().optional(),
+    }).passthrough().optional(),
   }).passthrough().optional(),
   consultation: z.object({
     version: z.number().optional(),
@@ -341,14 +446,14 @@ export interface AmbientDeltaContextInput {
 }
 
 export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput): {
-  meta: AmbientTriggerMeta
+  meta: Extract<AmbientTriggerMeta, { kind: 'ambient-consultation' }>
   prompt: string
 } {
   const clueOnly = input.newTurns.length === 0
   const firstTurn = input.newTurns[0] ?? input.clueTurns[0] ?? input.latestPatientTurn
   const previewText = (clueOnly ? '补提候选专病线索' : input.latestPatientTurn.messageText).trim().replace(/\s+/g, ' ').slice(0, 120)
 
-  const meta: AmbientTriggerMeta = {
+  const meta: Extract<AmbientTriggerMeta, { kind: 'ambient-consultation' }> = {
     kind: 'ambient-consultation',
     clueOnly,
     clueTurnSequenceTo: input.clueTurns.at(-1)?.sequence ?? null,
@@ -417,6 +522,272 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
       ...input.clueTurns.map(formatTurn),
     ]),
     ...(input.specialtySummaryLines.length > 0 ? ['', '### 候选专病与确定性临床快照（零模型只读）', ...input.specialtySummaryLines] : []),
+  ].join('\n')
+
+  return {
+    meta,
+    prompt: encodeAmbientEventPrompt(meta, body),
+  }
+}
+
+export interface AmbientMilestoneContextInput {
+  readonly caseId: string
+  readonly encounterId: string
+  readonly patientName: string
+  readonly milestoneKind: AmbientClinicalMilestoneKind
+  readonly eventKey: string
+  readonly summary?: string | undefined
+  readonly rawCase: AmbientCaseProjectionInput
+  readonly currentDocument: AmbientClinicalDocumentSnapshot
+  readonly humanEditedFields: readonly AmbientClinicalDocumentFieldKey[]
+  readonly unsavedFieldPreviews?: Readonly<Record<string, string>> | undefined
+  readonly specialtySummaryLines: readonly string[]
+}
+
+function summarizeCaseReportsForMilestone(rawCase: AmbientCaseProjectionInput): {
+  readonly acknowledgedLines: readonly string[]
+  readonly unacknowledgedCount: number
+  readonly pendingCount: number
+} {
+  const acknowledgedLines: string[] = []
+  let unacknowledgedCount = 0
+  let pendingCount = 0
+
+  for (const req of rawCase.laboratoryRequests?.requests ?? []) {
+    if (req.status === 'cancelled') continue
+    const title = req.laboratoryService?.nameZh ?? req.referenceConcept?.display ?? req.catalogItemId ?? '检验项目'
+    if (req.report !== undefined) {
+      if (req.status === 'acknowledged') {
+        const abnormals = (req.report.results ?? [])
+          .filter(r => r.interpretation !== undefined && r.interpretation !== 'normal')
+          .slice(0, 4)
+          .map((r) => {
+            const val = typeof r.value === 'object' && r.value !== null && 'display' in r.value
+              ? String((r.value as { display?: unknown }).display ?? '')
+              : String(r.value ?? '')
+            const unit = r.unit?.display ? ` ${r.unit.display}` : ''
+            return `${r.display || r.code || '指标'} ${val}${unit}`
+          })
+        const note = abnormals.length > 0 ? `（异常：${abnormals.join('，')}）` : ''
+        acknowledgedLines.push(`- [检验·已阅读] ${title}：${req.report.conclusion ?? '已回报'}${note}`)
+      } else {
+        unacknowledgedCount += 1
+      }
+    } else {
+      pendingCount += 1
+    }
+  }
+
+  for (const req of rawCase.imagingRequests?.requests ?? []) {
+    if (req.status === 'cancelled') continue
+    const title = req.service?.name ?? req.service?.id ?? '放射检查'
+    if (req.report !== undefined) {
+      if (req.status === 'acknowledged') {
+        acknowledgedLines.push(`- [放射·已阅读] ${title}：${req.report.impression ?? '已回报'}`)
+      } else {
+        unacknowledgedCount += 1
+      }
+    } else {
+      pendingCount += 1
+    }
+  }
+
+  for (const req of rawCase.examinationRequests?.requests ?? []) {
+    if (req.status === 'cancelled') continue
+    const title = req.service?.name ?? req.service?.id ?? '功能检查'
+    if (req.report !== undefined) {
+      if (req.status === 'acknowledged') {
+        acknowledgedLines.push(`- [功能检查·已阅读] ${title}：${req.report.impression ?? '已回报'}`)
+      } else {
+        unacknowledgedCount += 1
+      }
+    } else {
+      pendingCount += 1
+    }
+  }
+
+  for (const req of rawCase.pathologyRequests?.requests ?? []) {
+    if (req.status === 'cancelled') continue
+    const title = req.service?.name ?? req.service?.id ?? '病理会诊'
+    if (req.report !== undefined) {
+      if (req.status === 'acknowledged') {
+        acknowledgedLines.push(`- [病理·已阅读] ${title}：${req.report.diagnosis ?? '已回报'}`)
+      } else {
+        unacknowledgedCount += 1
+      }
+    } else {
+      pendingCount += 1
+    }
+  }
+
+  return { acknowledgedLines, unacknowledgedCount, pendingCount }
+}
+
+/**
+ * Builds an ambient event prompt triggered automatically when the clinician completes one of
+ * the 6 key outpatient milestones in the center workspace so the assistant updates the live
+ * overview and stages the next step's defaults directly into center drafts for clinician confirmation.
+ */
+export function buildAmbientMilestoneContextPrompt(input: AmbientMilestoneContextInput): {
+  meta: Extract<AmbientTriggerMeta, { kind: 'ambient-milestone' }>
+  prompt: string
+} {
+  const labelZh = AMBIENT_MILESTONE_LABELS_ZH[input.milestoneKind]
+  const previewText = (input.summary?.trim() || `${labelZh}，自动推演下一步建议并默认写入中间工作区草稿`).slice(0, 240)
+  const meta: Extract<AmbientTriggerMeta, { kind: 'ambient-milestone' }> = {
+    kind: 'ambient-milestone',
+    milestone: input.milestoneKind,
+    eventKey: input.eventKey,
+    labelZh,
+    previewText,
+  }
+
+  const signedDocs = input.rawCase.clinicalDocument?.signed ?? []
+  const signedCount = signedDocs.length
+  const latestSigned = signedDocs.at(-1)
+  const confirmedDxEntries = input.rawCase.diagnosis?.confirmation?.entries ?? []
+  const hasConfirmedPrimary = confirmedDxEntries.some(
+    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  )
+  const reportSummary = summarizeCaseReportsForMilestone(input.rawCase)
+  const activeRx = input.rawCase.medicationConclusion?.prescription
+  const hasActiveRx = activeRx !== undefined && activeRx.status !== 'withdrawn'
+  const hasNoMedication = input.rawCase.medicationConclusion?.noMedication !== undefined
+  const allergyLabels = (input.rawCase.allergies ?? [])
+    .map(a => a.display ?? a.substance ?? a.code ?? '')
+    .filter(Boolean)
+
+  const protectedLabels = input.humanEditedFields.map(f => `${AMBIENT_FIELD_LABELS_ZH[f]}(${f})`)
+  const docLines: string[] = []
+  for (const field of ambientClinicalDocumentFieldKeySchema.options) {
+    const unsaved = input.unsavedFieldPreviews?.[field]
+    const effective = (unsaved ?? input.currentDocument[field] ?? '').trim()
+    const isProtected = input.humanEditedFields.includes(field)
+    const status = effective.length === 0
+      ? '【未填】'
+      : isProtected
+        ? `【医生手改·受保护】${effective.slice(0, 180)}`
+        : effective.slice(0, 220)
+    docLines.push(`- ${AMBIENT_FIELD_LABELS_ZH[field]}(${field}): ${status}`)
+  }
+
+  const dxLines = confirmedDxEntries.map((entry) => {
+    const roleZh = entry.role === 'primary' ? '主诊断' : '次诊断'
+    const statusZh = entry.verificationStatus === 'confirmed'
+      ? '确诊'
+      : entry.verificationStatus === 'refuted'
+        ? '已排除'
+        : '初步诊断'
+    return `- [${roleZh}·${statusZh}] ${entry.display ?? entry.catalogItemId ?? '未知诊断'}${entry.code ? ` (${entry.code})` : ''}${entry.note ? ` — ${entry.note}` : ''}`
+  })
+
+  const rxLines = hasActiveRx
+    ? (activeRx.items ?? []).map(
+        item => `- ${item.display ?? item.catalogItemId ?? '药品'} ${item.doseText ?? ''} ${item.frequencyCode ?? ''} ${item.routeCode ?? ''} ${item.courseDays ?? ''}天 × ${item.quantity ?? ''}`,
+      )
+    : hasNoMedication
+      ? ['- 医生已确认本次就诊无需开具门诊处方']
+      : []
+
+  const latestDisposition = (latestSigned?.content?.disposition ?? '').trim()
+  const latestFollowUp = (latestSigned?.content?.followUp ?? '').trim()
+  const missingCompletionEmrFields = latestDisposition.length < 2 || latestFollowUp.length < 2
+
+  const commonTail = [
+    '提示：您通过 `propose_clinical_suggestions` 推送的有效合规建议将**默认自动写入中间工作区草稿/待开清单**，由医生在中间工作区核对并最终确认；请确保检查、诊断、药品全部来自 `macro_search_clinical_catalog` 返回的真实可开立目录 ID，不要编造简称或未配价项目。',
+    '严禁调用任何高危正式提交工具（`batch_confirm_clinical_orders`、正式签病历、正式确认诊断、正式开检查、正式签处方、完诊）或强制切换工作区页签；调用 `emit_clinical_suggestions` 时仅可输出必要的 `ask-patient` 或 `inspect-record` 定位快捷项，不要重复输出 `assistant-action`。',
+  ]
+
+  let stageInstructions: string[]
+  switch (input.milestoneKind) {
+    case 'emr-signed':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已签署首版病历】',
+        '1. 立即调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（关键信息分析、临床诊断与鉴别、检查建议、治疗与处方建议；严禁标注中西医，如实标明缺失信息与缺乏证据）。',
+        confirmedDxEntries.length === 0
+          ? '2. 立即调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最匹配的真实 ICD-10 诊断目录 ID，再调用 `propose_clinical_suggestions` 推送**初步主诊断**（`role: "primary", verificationStatus: "provisional"`）及必要次诊断，系统将自动写入中间「诊断」草稿待医生确认。不要提前推处方或检查。'
+          : '2. 医生已录入诊断，无需覆写初步诊断；请核查当前阶段并按需补齐下一步检查建议。',
+        '3. 用 2–3 行简明临床中文说明初步诊断思路及待排除鉴别要点。',
+      ]
+      break
+    case 'diagnosis-confirmed':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已确认诊断】',
+        '1. 立即调用 `update_clinical_overview` 结合已确认诊断与专病路径刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
+        hasConfirmedPrimary && reportSummary.acknowledgedLines.length === 0 && reportSummary.pendingCount === 0
+          ? '2. 主诊断已直接确认为「确诊」：如临床仍需关键基线/排雷检查，请调用 `macro_search_clinical_catalog` 检索本院可开立检验/功能检查/影像真实 ID 并通过 `propose_clinical_suggestions` 推送；若已满足直接治疗条件且无需额外检查，则先调用 `macro_safety_completion_audit` 再检索本院药房目录推送合规处方草稿。'
+          : '2. 结合当前初步诊断与专病排雷清单，立即调用 `macro_search_clinical_catalog` 并行检索本院**可开立且有价格**的检验（`laboratory`）、功能检查（`examination`）、放射影像（`imaging`）及必要病理（`pathology`）真实目录 ID，仅将**真实匹配到的本院可开立项目**通过 `propose_clinical_suggestions` 推送（系统将自动写入中间「检验检查」待开清单供医生勾选开具）。切勿提前推处方。',
+        '3. 用 2–3 行简明中文概括推荐检查的核心目的与优先级。',
+      ]
+      break
+    case 'reports-acknowledged':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已查阅检验/检查报告】',
+        '1. 立即调用 `update_clinical_overview` 综合下方**全部已阅读检查报告结论与异常指标**刷新顶部「患者总体情况」4 张子卡（突出异常值及临床意义，严禁标注中西医）。',
+        !hasConfirmedPrimary
+          ? '2. 当前主诊断尚未正式确诊：请结合最新已读报告结论调用 `macro_search_clinical_catalog({ kind: "diagnosis", queries })` 检索最精确的 ICD-10 诊断目录 ID，通过 `propose_clinical_suggestions` 推送**确证/升级后的主诊断建议**（`role: "primary", verificationStatus: "confirmed"`，系统自动写入中间「诊断」草稿待医生核对确认）；若报告提示尚需补充进一步鉴别检查，可同步检索真实目录 ID 一并推送。暂勿提前推处方。'
+          : signedCount < 2
+            ? '2. 主诊断已确诊且报告已阅读，但第二版病历尚未签署：请结合最新报告结论调用 `macro_clinical_document_patch_draft`（或 `propose_clinical_suggestions` `domain: "record"`）同步更新「辅助检查（`auxiliaryExamination`）、评估（`assessment`）、处置（`disposition`）与随访（`followUp`）」形成第二版修订草稿（保护医生手改字段、严禁编造 `physicalExamination`）。'
+            : '2. 主诊断与修订病历均已就绪：若尚无处方，请结合最新检查结果核查安全红线并检索本院药房目录推送合规处方草稿。',
+        '3. 用 2–4 行简明中文总结报告关键发现及下一步建议。',
+      ]
+      break
+    case 'diagnosis-updated':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已更新诊断】',
+        '1. 立即调用 `update_clinical_overview` 结合最新已确认诊断与报告结论刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
+        reportSummary.acknowledgedLines.length > 0 && signedCount < 2
+          ? '2. 存在已阅读检查报告且第二版病历尚未签署：请综合最新已读报告与最新确诊诊断，立即调用 `macro_clinical_document_patch_draft`（保护医生手改字段、严禁编造 `physicalExamination`）同步更新「辅助检查（`auxiliaryExamination`）、评估（`assessment`）、处置（`disposition`）与随访（`followUp`）」形成第二版病历修订草稿，由医生在中间「病历」页核对并签署修订。'
+          : !hasActiveRx && !hasNoMedication && hasConfirmedPrimary
+            ? '2. 主诊断已确诊且当前无需额外补签前置病历：先调用 `macro_safety_completion_audit` 核对过敏史、肾功能与质控红线，再调用 `macro_search_clinical_catalog({ kind: "medication", queries })` 优先选用本院药房目录真实 ID 与整包装数量，通过 `propose_clinical_suggestions` 推送合规处方建议（系统自动写入中间「处方」草稿；危重病例同步提醒评估住院证/转院）。'
+            : '2. 请结合最新诊断评估是否需要补充针对性检验检查（检索真实目录 ID 后推送）或完善修订病历草稿。',
+        '3. 用 2–3 行简明中文汇报已自动准备的下一步草稿要点。',
+      ]
+      break
+    case 'emr-revised':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已更新并签署修订版病历】',
+        '1. 立即调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（严禁标注中西医）。',
+        !hasActiveRx && !hasNoMedication
+          ? '2. 修订病历已签署，无需再次修改病历。请先调用 `macro_safety_completion_audit` 核对过敏史、肾功能与临床质控红线，再调用 `macro_search_clinical_catalog({ kind: "medication", queries })` 优先检索本院药房目录（`hospitalMatches`）真实 ID、合规剂量/频次/途径与门诊整包装数量，调用 `propose_clinical_suggestions` 推送处方用药建议（系统将默认自动写入中间「处方」草稿，由医生核对签发；若判断无需用药请在文字中明确说明；若为危重病例同步在总览提示评估开具住院证/转院）。'
+          : '2. 修订病历与用药结论均已完成，请调用 `macro_safety_completion_audit` 核查完诊门禁并提示医生前往核对完诊。',
+        '3. 用 2–3 行简明中文概括用药方案与安全注意事项。',
+      ]
+      break
+    case 'prescription-finalized':
+      stageInstructions = [
+        '【临床关键操作自动推进 · 医生已开具处方 / 确认用药结论】',
+        '1. 先调用 `macro_safety_completion_audit` 核查完诊门禁、病历完整度与临床质控遗漏，再调用 `update_clinical_overview` 刷新顶部「患者总体情况」4 张子卡（体现已签发处方/用药结论、随访要点、高危警示与完诊就绪状态；严禁标注中西医）。',
+        missingCompletionEmrFields
+          ? '2. 当前最新已签病历尚缺完诊必需的「处置（`disposition`）」或「随访（`followUp`）」：请结合已确诊主诊断、检查结论与已签发处方方案，调用 `macro_clinical_document_patch_draft` 自动补齐「评估、处置与随访」修订草稿（保护医生手改、严禁编造 `physicalExamination`），由医生在病历页核对签署终版后再完诊。'
+          : '2. 病历与处方均已齐备，无需再修改病历或重开处方；请总结完诊前核对要点、患者用药宣教与随访复诊指征（危重病例附住院/转院提醒）。',
+        '3. 用 2–3 行简明中文给出完诊与随访交待建议。',
+      ]
+      break
+  }
+
+  const body = [
+    ...stageInstructions,
+    ...commonTail,
+    '',
+    `病例上下文：caseId=${input.caseId}，encounterId=${input.encounterId}，患者=${input.patientName}，已签病历=${signedCount} 版，触发节点=${labelZh} (${input.milestoneKind})`,
+    ...(input.rawCase.triage?.acuityCode ? [`分诊分级：${input.rawCase.triage.acuityCode}`] : []),
+    ...(allergyLabels.length > 0 ? [`已知过敏史（严格拦截过敏冲突）：${allergyLabels.join('、')}`] : []),
+    ...(protectedLabels.length > 0 ? [`医生手改受保护字段（绝不覆写）：${protectedLabels.join('、')}`] : []),
+    '',
+    '### 当前已确认诊断',
+    ...(dxLines.length > 0 ? dxLines : ['- 暂未确认诊断']),
+    '',
+    '### 检验/检查与已阅读报告现状',
+    ...(reportSummary.acknowledgedLines.length > 0
+      ? reportSummary.acknowledgedLines
+      : ['- 暂无已阅读报告']),
+    ...(reportSummary.pendingCount > 0 ? [`- 另有 ${reportSummary.pendingCount} 项已开具检查等待出报告`] : []),
+    ...(rxLines.length > 0 ? ['', '### 当前正式用药结论', ...rxLines] : []),
+    '',
+    '### 当前 12 字段病历现状',
+    ...docLines,
+    ...(input.specialtySummaryLines.length > 0 ? ['', '### 专病路径与确定性临床快照（零模型只读）', ...input.specialtySummaryLines] : []),
   ].join('\n')
 
   return {

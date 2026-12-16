@@ -826,4 +826,97 @@ describe('clinical-suggestions-service', () => {
     // Backwards-compatible legacy doc without overview field returns null
     expect(toPublicClinicalOverview({ items: [] })).toBeNull()
   })
+
+  it('preserves autoApplied=true on accept, sets autoApplied=false on undo, and strictly sanitizes outpatientBilling passthrough fields', async () => {
+    const mockExecutor = async (_convId: number, opId: string): Promise<unknown> => {
+      if (opId === 'doctor.case.laboratory-catalog.search') {
+        return {
+          items: [
+            {
+              id: 'lab-glu',
+              nameZh: '空腹血糖',
+              version: 2,
+              allowedIndicationCodes: ['clinical-evaluation'],
+              outpatientBilling: {
+                id: 'bill-glu',
+                version: 1,
+                priceFen: 1500,
+                currency: 'CNY',
+                unit: '项',
+                source: 'hospital-fee-schedule',
+                effectiveOn: '2026-01-01',
+                extraUnsupportedKey: 'must-be-stripped',
+              },
+            },
+            {
+              id: 'lab-zero-price',
+              nameZh: '零元未定价检验',
+              version: 1,
+              allowedIndicationCodes: ['clinical-evaluation'],
+              outpatientBilling: {
+                id: 'bill-zero',
+                version: 1,
+                priceFen: 0,
+                currency: 'CNY',
+                unit: '项',
+                source: 'hospital-fee-schedule',
+                effectiveOn: '2026-01-01',
+              },
+            },
+          ],
+        }
+      }
+      if (opId === 'doctor.case.get') {
+        return {
+          allergies: [],
+          diagnosis: { confirmation: { entries: [] } },
+          laboratoryRequests: { requests: [] },
+        }
+      }
+      return { items: [] }
+    }
+
+    const res = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        { id: 'sug-glu', domain: 'investigation', subKind: 'laboratory', catalogItemId: 'lab-glu', display: '空腹血糖' },
+        { id: 'sug-zero', domain: 'investigation', subKind: 'laboratory', catalogItemId: 'lab-zero-price', display: '零元未定价检验' },
+      ],
+      defaultSource: 'agent',
+      defaultSourceLabel: 'AI 助手',
+      nowIso: NOW,
+      conversationId: 1,
+      caseId: 'case-1',
+      executeHisOperation: mockExecutor,
+    })
+
+    const glu = res.valid.find(item => item.id === 'sug-glu')
+    expect(glu?.domain).toBe('investigation')
+    if (glu?.domain === 'investigation') {
+      expect(glu.actionable).toBe(true)
+      expect(glu.reviewedService?.outpatientBilling).toEqual({
+        id: 'bill-glu',
+        version: 1,
+        priceFen: 1500,
+        currency: 'CNY',
+        unit: '项',
+        source: 'hospital-fee-schedule',
+        effectiveOn: '2026-01-01',
+      })
+    }
+
+    const zero = res.valid.find(item => item.id === 'sug-zero')
+    expect(zero?.domain).toBe('investigation')
+    if (zero?.domain === 'investigation') {
+      expect(zero.actionable).toBe(false)
+      expect(zero.unavailableReason).toContain('未配置本院门诊价格')
+    }
+
+    const accepted = applyClinicalSuggestionResolution(glu!, 'accept', '2026-12-14T10:05:00.000Z')
+    expect(accepted.status).toBe('accepted')
+    expect(accepted.autoApplied).toBe(true)
+
+    const undone = applyClinicalSuggestionResolution(accepted, 'undo', '2026-12-14T10:06:00.000Z')
+    expect(undone.status).toBe('pending')
+    expect(undone.autoApplied).toBe(false)
+  })
 })

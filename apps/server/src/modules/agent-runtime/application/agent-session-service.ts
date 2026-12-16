@@ -146,6 +146,7 @@ import {
 import {
   ambientCaseProjectionSchema,
   buildAmbientDeltaContextPrompt,
+  buildAmbientMilestoneContextPrompt,
   buildBaselineClinicalDocumentFromCase,
   extractSuggestedActionsFromToolOutput,
   parseAmbientEventTriggerMeta,
@@ -871,7 +872,9 @@ function projectCommittedEntries(
         blocks: [{
           type: 'text',
           text: ambientParsed !== null
-            ? `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`
+            ? (ambientParsed.meta.kind === 'ambient-milestone'
+                ? `节点联动（${ambientParsed.meta.labelZh}）：${ambientParsed.meta.previewText}`
+                : `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`)
             : text,
         }],
         stopReason: null,
@@ -1047,7 +1050,9 @@ function projectQueuedInputs(inbox: InboxState | undefined): AgentQueuedInput[] 
         submissionId: item.id,
         mode: item.mode,
         content: ambientParsed !== null
-          ? `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`
+          ? (ambientParsed.meta.kind === 'ambient-milestone'
+              ? `节点联动（${ambientParsed.meta.labelZh}）：${ambientParsed.meta.previewText}`
+              : `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`)
           : rawContent,
       })
     }
@@ -1534,33 +1539,63 @@ export class AgentSessionService {
                         .join('\n')
                 const trigger = parseAmbientEventTriggerMeta(lastUserText)
                 if (trigger !== null && activeInputIds.length === 0) {
-                  const expectedClueTurnSequenceTo = trigger.meta.clueTurnSequenceTo === undefined
-                    ? trigger.meta.turnSequenceTo
-                    : trigger.meta.clueTurnSequenceTo
-                  const expectedClueOnly = trigger.meta.clueOnly ?? false
-                  const matchedStoredRun = [...(ambientDoc?.activeRuns ?? [])].reverse().find(run =>
-                    run.turnSequenceFrom === trigger.meta.turnSequenceFrom
-                    && run.turnSequenceTo === trigger.meta.turnSequenceTo
-                    && run.clueTurnSequenceTo === expectedClueTurnSequenceTo
-                    && run.clueOnly === expectedClueOnly
-                    && run.roundNumber === trigger.meta.roundNumber,
-                  )
-                  ambientTracker.setActiveTurn(
-                    api.conversationId,
-                    matchedStoredRun ?? {
-                      submissionId: 0,
-                      caseId: meta.caseId ?? '',
-                      encounterId: meta.encounterId ?? '',
-                      turnSequenceFrom: trigger.meta.turnSequenceFrom,
-                      turnSequenceTo: trigger.meta.turnSequenceTo,
-                      clueTurnSequenceTo: expectedClueTurnSequenceTo,
-                      clueOnly: expectedClueOnly,
-                      roundNumber: trigger.meta.roundNumber,
-                      latestPatientTurnId: 'turn-latest',
-                      humanEditedFields: [],
-                      recordLockedAfterSign: ambientDoc?.recordLockedAfterSign ?? false,
-                    },
-                  )
+                  if (trigger.meta.kind === 'ambient-milestone') {
+                    const milestoneMeta = trigger.meta
+                    const matchedStoredRun = [...(ambientDoc?.activeRuns ?? [])].reverse().find(
+                      run => run.milestoneEventKey === milestoneMeta.eventKey,
+                    )
+                    const allowRevisionDraft = milestoneMeta.milestone === 'diagnosis-updated'
+                      || milestoneMeta.milestone === 'prescription-finalized'
+                      || milestoneMeta.milestone === 'reports-acknowledged'
+                    ambientTracker.setActiveTurn(
+                      api.conversationId,
+                      matchedStoredRun ?? {
+                        submissionId: 0,
+                        caseId: meta.caseId ?? '',
+                        encounterId: meta.encounterId ?? '',
+                        triggerKind: 'ambient-milestone',
+                        milestoneKind: milestoneMeta.milestone,
+                        milestoneEventKey: milestoneMeta.eventKey,
+                        allowRevisionDraft,
+                        turnSequenceFrom: 0,
+                        turnSequenceTo: 0,
+                        roundNumber: 0,
+                        latestPatientTurnId: 'milestone',
+                        humanEditedFields: [],
+                        recordLockedAfterSign: ambientDoc?.recordLockedAfterSign ?? false,
+                      },
+                    )
+                  } else {
+                    const consultMeta = trigger.meta
+                    const expectedClueTurnSequenceTo = consultMeta.clueTurnSequenceTo === undefined
+                      ? consultMeta.turnSequenceTo
+                      : consultMeta.clueTurnSequenceTo
+                    const expectedClueOnly = consultMeta.clueOnly ?? false
+                    const matchedStoredRun = [...(ambientDoc?.activeRuns ?? [])].reverse().find(run =>
+                      run.turnSequenceFrom === consultMeta.turnSequenceFrom
+                      && run.turnSequenceTo === consultMeta.turnSequenceTo
+                      && run.clueTurnSequenceTo === expectedClueTurnSequenceTo
+                      && run.clueOnly === expectedClueOnly
+                      && run.roundNumber === consultMeta.roundNumber,
+                    )
+                    ambientTracker.setActiveTurn(
+                      api.conversationId,
+                      matchedStoredRun ?? {
+                        submissionId: 0,
+                        caseId: meta.caseId ?? '',
+                        encounterId: meta.encounterId ?? '',
+                        triggerKind: 'ambient-consultation',
+                        turnSequenceFrom: consultMeta.turnSequenceFrom,
+                        turnSequenceTo: consultMeta.turnSequenceTo,
+                        clueTurnSequenceTo: expectedClueTurnSequenceTo,
+                        clueOnly: expectedClueOnly,
+                        roundNumber: consultMeta.roundNumber,
+                        latestPatientTurnId: 'turn-latest',
+                        humanEditedFields: [],
+                        recordLockedAfterSign: ambientDoc?.recordLockedAfterSign ?? false,
+                      },
+                    )
+                  }
                 } else {
                   ambientTracker.setActiveTurn(api.conversationId, null)
                 }
@@ -2625,70 +2660,146 @@ export class AgentSessionService {
     }
 
     const ambientBefore = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
-    const completedOrPendingWatermark = Math.max(
-      ambientBefore?.lastProcessedTurnSequence ?? 0,
-      ambientBefore?.pendingTurnSequence ?? 0,
-    )
-    if ((ambientBefore?.activeRuns ?? []).some(run => run.turnSequenceTo >= input.latestTurnSequence)) {
-      return {
-        outcome: 'skipped_up_to_date',
-        lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
-        detail: await this.#buildDetail(conversation),
-      }
-    }
-    const specialtyContext = await fetchAmbientSpecialtyContext(
-      conversation.id,
-      input.caseId,
-      (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
-    )
-    const textTurns = (rawCase.consultation?.turns ?? []).filter(
-      turn => turn.kind === 'text' && turn.sequence <= input.latestTurnSequence,
-    )
-    const latestPatientTurn = textTurns.findLast(turn => turn.speaker === 'patient')
-    const newTurns = textTurns.filter(turn => turn.sequence > completedOrPendingWatermark
-      && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
-    const clueWatermark = specialtyContext.preloadSourceRevision
-    const unprocessedClueTurns = specialtyContext.preloadConceptCodes.length > 0 && clueWatermark !== null
-      ? textTurns.filter(turn => turn.sequence > clueWatermark && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
-      : []
-    // A new patient reply may be the last submitted event. Only cap retries that the caller can explicitly repeat.
-    const clueTurns = newTurns.length === 0 ? unprocessedClueTurns.slice(0, 24) : unprocessedClueTurns
-    const firstClueTurn = clueTurns[0]
-    const clueContextTurn = firstClueTurn?.speaker === 'patient'
-      ? textTurns.findLast(turn => turn.sequence < firstClueTurn.sequence)
-      : undefined
-    if (latestPatientTurn === undefined || (newTurns.length === 0 && clueTurns.length === 0)) {
-      return {
-        outcome: 'skipped_up_to_date',
-        lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
-        detail: await this.#buildDetail(conversation),
-      }
-    }
-
-    const roundNumber = Math.max(
-      1,
-      textTurns.filter(turn => turn.speaker === 'patient').length,
-    )
     const recordLockedAfterSign = (rawCase.clinicalDocument?.signed?.length ?? 0) > 0
     const currentDocument = buildBaselineClinicalDocumentFromCase(rawCase)
-    const specialtySummaryLines = specialtyContext.lines
     const patientName = rawCase.patient?.name ?? meta.patientName ?? '患者'
     const humanEditedFields = input.humanEditedFields ?? []
-    const { meta: triggerMeta, prompt } = buildAmbientDeltaContextPrompt({
-      caseId: input.caseId,
-      encounterId: rawCase.encounter?.id ?? input.encounterId,
-      patientName,
-      latestPatientTurn,
-      newTurns,
-      clueTurns,
-      clueContextTurn,
-      roundNumber,
-      currentDocument,
-      recordLockedAfterSign,
-      humanEditedFields,
-      unsavedFieldPreviews: input.unsavedFieldPreviews,
-      specialtySummaryLines,
-    })
+
+    let prompt: string
+    let pendingTurnMetaTemplate: Omit<StoredAmbientTurnMeta, 'submissionId'>
+
+    if (input.milestone !== undefined) {
+      const milestone = input.milestone
+      const alreadyProcessed = (ambientBefore?.processedMilestoneKeys ?? []).includes(milestone.eventKey)
+      const alreadyRunning = (ambientBefore?.activeRuns ?? []).some(
+        run => run.milestoneEventKey === milestone.eventKey,
+      )
+      if (alreadyProcessed || alreadyRunning) {
+        return {
+          outcome: 'skipped_up_to_date',
+          lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+          detail: await this.#buildDetail(conversation),
+        }
+      }
+      const specialtyContext = await fetchAmbientSpecialtyContext(
+        conversation.id,
+        input.caseId,
+        (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
+      )
+      const built = buildAmbientMilestoneContextPrompt({
+        caseId: input.caseId,
+        encounterId: rawCase.encounter?.id ?? input.encounterId,
+        patientName,
+        milestoneKind: milestone.kind,
+        eventKey: milestone.eventKey,
+        summary: milestone.summary,
+        rawCase,
+        currentDocument,
+        humanEditedFields,
+        unsavedFieldPreviews: input.unsavedFieldPreviews,
+        specialtySummaryLines: specialtyContext.lines,
+      })
+      prompt = built.prompt
+      const allowRevisionDraft = milestone.kind === 'diagnosis-updated'
+        || milestone.kind === 'prescription-finalized'
+        || milestone.kind === 'reports-acknowledged'
+      pendingTurnMetaTemplate = {
+        caseId: input.caseId,
+        encounterId: rawCase.encounter?.id ?? input.encounterId,
+        triggerKind: 'ambient-milestone',
+        milestoneKind: milestone.kind,
+        milestoneEventKey: milestone.eventKey,
+        allowRevisionDraft,
+        turnSequenceFrom: 0,
+        turnSequenceTo: 0,
+        roundNumber: 0,
+        latestPatientTurnId: 'milestone',
+        humanEditedFields: [...humanEditedFields],
+        recordLockedAfterSign,
+      }
+    } else {
+      const targetTurnSequence = input.latestTurnSequence
+      if (targetTurnSequence === undefined) {
+        return {
+          outcome: 'skipped_up_to_date',
+          lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+          detail: await this.#buildDetail(conversation),
+        }
+      }
+      const completedOrPendingWatermark = Math.max(
+        ambientBefore?.lastProcessedTurnSequence ?? 0,
+        ambientBefore?.pendingTurnSequence ?? 0,
+      )
+      if ((ambientBefore?.activeRuns ?? []).some(run => run.turnSequenceTo >= targetTurnSequence)) {
+        return {
+          outcome: 'skipped_up_to_date',
+          lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+          detail: await this.#buildDetail(conversation),
+        }
+      }
+      const specialtyContext = await fetchAmbientSpecialtyContext(
+        conversation.id,
+        input.caseId,
+        (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
+      )
+      const textTurns = (rawCase.consultation?.turns ?? []).filter(
+        turn => turn.kind === 'text' && turn.sequence <= targetTurnSequence,
+      )
+      const latestPatientTurn = textTurns.findLast(turn => turn.speaker === 'patient')
+      const newTurns = textTurns.filter(turn => turn.sequence > completedOrPendingWatermark
+        && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
+      const clueWatermark = specialtyContext.preloadSourceRevision
+      const unprocessedClueTurns = specialtyContext.preloadConceptCodes.length > 0 && clueWatermark !== null
+        ? textTurns.filter(turn => turn.sequence > clueWatermark && turn.sequence <= (latestPatientTurn?.sequence ?? 0))
+        : []
+      // A new patient reply may be the last submitted event. Only cap retries that the caller can explicitly repeat.
+      const clueTurns = newTurns.length === 0 ? unprocessedClueTurns.slice(0, 24) : unprocessedClueTurns
+      const firstClueTurn = clueTurns[0]
+      const clueContextTurn = firstClueTurn?.speaker === 'patient'
+        ? textTurns.findLast(turn => turn.sequence < firstClueTurn.sequence)
+        : undefined
+      if (latestPatientTurn === undefined || (newTurns.length === 0 && clueTurns.length === 0)) {
+        return {
+          outcome: 'skipped_up_to_date',
+          lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+          detail: await this.#buildDetail(conversation),
+        }
+      }
+
+      const roundNumber = Math.max(
+        1,
+        textTurns.filter(turn => turn.speaker === 'patient').length,
+      )
+      const { meta: triggerMeta, prompt: deltaPrompt } = buildAmbientDeltaContextPrompt({
+        caseId: input.caseId,
+        encounterId: rawCase.encounter?.id ?? input.encounterId,
+        patientName,
+        latestPatientTurn,
+        newTurns,
+        clueTurns,
+        clueContextTurn,
+        roundNumber,
+        currentDocument,
+        recordLockedAfterSign,
+        humanEditedFields,
+        unsavedFieldPreviews: input.unsavedFieldPreviews,
+        specialtySummaryLines: specialtyContext.lines,
+      })
+      prompt = deltaPrompt
+      pendingTurnMetaTemplate = {
+        caseId: input.caseId,
+        encounterId: rawCase.encounter?.id ?? input.encounterId,
+        triggerKind: 'ambient-consultation',
+        turnSequenceFrom: triggerMeta.turnSequenceFrom,
+        turnSequenceTo: triggerMeta.turnSequenceTo,
+        clueTurnSequenceTo: clueTurns.at(-1)?.sequence ?? null,
+        clueOnly: newTurns.length === 0,
+        roundNumber,
+        latestPatientTurnId: latestPatientTurn.id,
+        humanEditedFields: [...humanEditedFields],
+        recordLockedAfterSign,
+      }
+    }
 
     let outcome: 'submitted' | 'queued' = 'submitted'
     this.#beginSubmitting(conversation.id)
@@ -2745,19 +2856,12 @@ export class AgentSessionService {
 
           const nextTurnMeta: StoredAmbientTurnMeta = {
             submissionId: admittedSubmissionId,
-            caseId: input.caseId,
-            encounterId: rawCase.encounter?.id ?? input.encounterId,
-            turnSequenceFrom: triggerMeta.turnSequenceFrom,
-            turnSequenceTo: triggerMeta.turnSequenceTo,
-            clueTurnSequenceTo: clueTurns.at(-1)?.sequence ?? null,
-            clueOnly: newTurns.length === 0,
-            roundNumber,
-            latestPatientTurnId: latestPatientTurn.id,
-            humanEditedFields: [...humanEditedFields],
-            recordLockedAfterSign,
+            ...pendingTurnMetaTemplate,
           }
           const ambientDoc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
-          ambientDoc.pendingTurnSequence = Math.max(ambientDoc.pendingTurnSequence ?? 0, nextTurnMeta.turnSequenceTo)
+          if (nextTurnMeta.turnSequenceTo > 0) {
+            ambientDoc.pendingTurnSequence = Math.max(ambientDoc.pendingTurnSequence ?? 0, nextTurnMeta.turnSequenceTo)
+          }
           ambientDoc.recordLockedAfterSign = recordLockedAfterSign
           ambientDoc.activeRuns = [
             ...ambientDoc.activeRuns.filter(r => r.submissionId !== admittedSubmissionId).slice(-7),
@@ -2786,10 +2890,19 @@ export class AgentSessionService {
               clearActiveTrackerIfMatching()
               await conversation.commit(async (tx) => {
                 const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
-                doc.lastProcessedTurnSequence = Math.max(doc.lastProcessedTurnSequence, turnMeta.turnSequenceTo)
+                if (turnMeta.turnSequenceTo > 0) {
+                  doc.lastProcessedTurnSequence = Math.max(doc.lastProcessedTurnSequence, turnMeta.turnSequenceTo)
+                }
+                if (turnMeta.milestoneEventKey !== undefined) {
+                  const prevKeys = doc.processedMilestoneKeys ?? []
+                  if (!prevKeys.includes(turnMeta.milestoneEventKey)) {
+                    doc.processedMilestoneKeys = [...prevKeys.slice(-63), turnMeta.milestoneEventKey]
+                  }
+                }
                 doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submissionId)
-                doc.pendingTurnSequence = doc.activeRuns.length > 0
-                  ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
+                const pendingSeqs = doc.activeRuns.map(r => r.turnSequenceTo).filter(seq => seq > 0)
+                doc.pendingTurnSequence = pendingSeqs.length > 0
+                  ? Math.max(...pendingSeqs)
                   : null
                 doc.lastSyncedAt = new Date().toISOString()
               }, BACKGROUND_CONTEXT).catch(() => undefined)
@@ -2799,8 +2912,9 @@ export class AgentSessionService {
               await conversation.commit(async (tx) => {
                 const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
                 doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submissionId)
-                doc.pendingTurnSequence = doc.activeRuns.length > 0
-                  ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
+                const pendingSeqs = doc.activeRuns.map(r => r.turnSequenceTo).filter(seq => seq > 0)
+                doc.pendingTurnSequence = pendingSeqs.length > 0
+                  ? Math.max(...pendingSeqs)
                   : null
               }, BACKGROUND_CONTEXT).catch(() => undefined)
             },

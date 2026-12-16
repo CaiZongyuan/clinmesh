@@ -899,9 +899,14 @@ export function useUnifiedClinicalSuggestions(input: {
         humanEditedFields,
       }),
     }))
-    const pendingCount = rows.filter(r => r.reconciled.status === 'pending').length
+    const pendingCount = rows.filter(
+      r => r.reconciled.status === 'pending'
+        && !(r.item.domain === 'investigation' && r.item.actionable === false),
+    ).length
     const serverPendingCount = rows.filter(
-      r => r.item.source !== 'cds' && r.reconciled.status === 'pending',
+      r => r.item.source !== 'cds'
+        && r.reconciled.status === 'pending'
+        && !(r.item.domain === 'investigation' && r.item.actionable === false),
     ).length
     const canAutoAccept = caseDetail !== undefined
       && caseDetail.encounter.status === 'in-progress'
@@ -969,7 +974,11 @@ export function selectAutoAcceptableSuggestions(
 
   for (const row of rows) {
     if (!isSafeToBatchAccept(row)) continue
-    if (row.item.autoApplied === false) continue
+    // Respect explicit clinician undo (`status === 'pending' && autoApplied === false`).
+    // If server already recorded `status === 'accepted'` (including legacy records where `autoApplied`
+    // was set to `false`) while browser-local center draft is missing (e.g. reload or new tab),
+    // automatically re-stage into the center workspace so items never degrade back to unapplied.
+    if (row.item.status !== 'accepted' && row.item.autoApplied === false) continue
     if (alreadyAutoAccepted?.[row.item.id] === true) continue
     if (row.item.id.startsWith('ambient-prov:') || row.item.id.startsWith('cds:')) continue
 
@@ -1357,12 +1366,22 @@ export function ClinicalSuggestionsPane({
     const isExpanded = Boolean(expandedEvidence[item.id])
     const hasEvidence = Boolean(item.rationale || item.evidence || item.guidelineRef)
 
+    const isUnavailableInvestigation = item.domain === 'investigation' && item.actionable === false
     const statusBadge = (() => {
       if (status === 'pending') {
         if (item.safetyBlocker !== undefined) {
           return <Badge variant="destructive">{zh ? '安全拦截' : 'Blocked'}</Badge>
         }
-        return <Badge variant="info">{zh ? '待采纳' : 'Pending'}</Badge>
+        if (isUnavailableInvestigation) {
+          return <Badge variant="warning">{zh ? '本院目录暂不可开' : 'Not in catalog'}</Badge>
+        }
+        if (reconciled.humanEditConflict) {
+          return <Badge variant="warning">{zh ? '手改冲突' : 'Edit conflict'}</Badge>
+        }
+        if (reconciled.trackConflictReason !== undefined) {
+          return <Badge variant="warning">{zh ? '轨道冲突' : 'Track conflict'}</Badge>
+        }
+        return <Badge variant="info">{zh ? '待写入草稿' : 'Ready to stage'}</Badge>
       }
       if (status === 'accepted') {
         if (reconciled.revisionDraft) {
@@ -1561,17 +1580,31 @@ export function ClinicalSuggestionsPane({
                 >
                   {zh ? '忽略' : 'Dismiss'}
                 </Button>
-                <Button
-                  className="h-7 gap-1 px-2.5 text-xs"
-                  data-testid={`suggestion-accept-${item.id}`}
-                  onClick={() => handleAccept(row)}
-                  size="xs"
-                  type="button"
-                  variant={item.safetyBlocker !== undefined ? 'outline' : 'default'}
-                >
-                  <CheckIcon aria-hidden="true" className="size-3.5" />
-                  {item.safetyBlocker !== undefined ? (zh ? '查看拦截' : 'Review') : (zh ? '采纳' : 'Accept')}
-                </Button>
+                {isUnavailableInvestigation ? (
+                  <Button
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    data-testid={`suggestion-locate-${item.id}`}
+                    onClick={() => handleLocate(item)}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    {zh ? '去目录手动选' : 'Pick in catalog'}
+                    <ArrowRightIcon aria-hidden="true" className="size-3.5" />
+                  </Button>
+                ) : (
+                  <Button
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    data-testid={`suggestion-accept-${item.id}`}
+                    onClick={() => handleAccept(row)}
+                    size="xs"
+                    type="button"
+                    variant={item.safetyBlocker !== undefined ? 'outline' : 'default'}
+                  >
+                    <CheckIcon aria-hidden="true" className="size-3.5" />
+                    {item.safetyBlocker !== undefined ? (zh ? '查看拦截' : 'Review') : (zh ? '写入草稿' : 'Stage draft')}
+                  </Button>
+                )}
               </>
             ) : status === 'accepted' || status === 'modified' ? (
               <>
@@ -2033,6 +2066,11 @@ export function ClinicalSuggestionsPane({
                   const unhydratedCount = group.filter(
                     r => isUnhydratedReferencePrescription(r.item) && r.reconciled.status === 'pending',
                   ).length
+                  const unavailableCount = group.filter(
+                    r => r.item.domain === 'investigation'
+                      && r.item.actionable === false
+                      && r.reconciled.status === 'pending',
+                  ).length
                   const hasAlert = blockerCount > 0 || conflictCount > 0 || unhydratedCount > 0
                   const pendingInGroup = group.filter(r => r.reconciled.status === 'pending').length
                   const draftCount = group.filter(
@@ -2050,10 +2088,12 @@ export function ClinicalSuggestionsPane({
                       : unhydratedCount > 0
                         ? <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? `需核对 ${unhydratedCount}` : `Review ${unhydratedCount}`}</Badge>
                         : draftCount > 0
-                          ? <Badge className="px-2 py-0.5 text-xs" variant="success">{zh ? `草稿中 ${draftCount}` : `Draft ${draftCount}`}</Badge>
-                          : pendingInGroup > 0
-                            ? <Badge className="px-2 py-0.5 text-xs" variant="info">{zh ? `待采纳 ${pendingInGroup}` : `Pending ${pendingInGroup}`}</Badge>
-                            : <Badge className="px-2 py-0.5 text-xs" variant="secondary">{zh ? `已撤销 ${revertedCount}` : `Reverted ${revertedCount}`}</Badge>
+                          ? <Badge className="px-2 py-0.5 text-xs" variant="success">{zh ? `已入草稿 ${draftCount}` : `Draft ${draftCount}`}</Badge>
+                          : unavailableCount > 0 && unavailableCount === pendingInGroup
+                            ? <Badge className="px-2 py-0.5 text-xs" variant="warning">{zh ? `目录暂不可开 ${unavailableCount}` : `Unavailable ${unavailableCount}`}</Badge>
+                            : pendingInGroup > 0
+                              ? <Badge className="px-2 py-0.5 text-xs" variant="info">{zh ? `待写入草稿 ${pendingInGroup}` : `Staging ${pendingInGroup}`}</Badge>
+                              : <Badge className="px-2 py-0.5 text-xs" variant="secondary">{zh ? `已撤销 ${revertedCount}` : `Reverted ${revertedCount}`}</Badge>
 
                   return (
                     <section
