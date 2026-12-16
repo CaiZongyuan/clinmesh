@@ -151,8 +151,9 @@ export class OutpatientPrescriptionService {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ): Error {
-    return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+    return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality, details)
   }
 
   #resolvePractitionerRoleDisplayName(
@@ -557,7 +558,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_NO_MEDICATION_RECORDED',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -808,7 +809,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DRAFT_STALE',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -844,26 +845,49 @@ export class OutpatientPrescriptionService {
       )
     }
     const confirmedCodes = confirmedDiagnoses?.entries.map(entry => entry.code) ?? []
+    const blockedMedications: Array<{
+      catalogItemId: string
+      nameZh: string
+      nameEn: string
+      allowedIndicationPrefixes?: string[]
+      allowedDiagnosisCatalogItemIds?: string[]
+      confirmedDiagnosisCodes: string[]
+    }> = []
     for (const medication of medications) {
       if (medication.external) continue
       const config = prescriptionMedicationCatalogConfigSchema.parse(
         JSON.parse(medication.catalog.config_json ?? '{}') as unknown,
       )
-      if (
-        config.safety
-          ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
-          : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
-      ) {
-        const allowedHint = config.safety
-          ? ` (allowed ICD-10 prefixes: ${config.safety.indicationPrefixes.join(', ')}; confirmed: ${confirmedCodes.join(', ') || 'none'})`
-          : ` (allowed diagnosis IDs: ${config.allowedDiagnosisCatalogItemIds.join(', ')})`
-        throw this.#workflowError(
-          'CATALOG_CONFLICT',
-          `The confirmed diagnosis does not allow ${medication.catalogItemId}${allowedHint}`,
-          undefined,
-          'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
-        )
+      const allowed = config.safety
+        ? medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
+        : config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
+      if (!allowed) {
+        blockedMedications.push({
+          catalogItemId: medication.catalogItemId,
+          nameZh: medication.catalog.name_zh,
+          nameEn: medication.catalog.name_en,
+          ...(config.safety
+            ? { allowedIndicationPrefixes: [...config.safety.indicationPrefixes] }
+            : { allowedDiagnosisCatalogItemIds: [...config.allowedDiagnosisCatalogItemIds] }),
+          confirmedDiagnosisCodes: [...confirmedCodes],
+        })
       }
+    }
+    if (blockedMedications.length > 0) {
+      const summaries = blockedMedications.map((item) => {
+        const hint = item.allowedIndicationPrefixes !== undefined
+          ? `allowed ICD-10 prefixes: ${item.allowedIndicationPrefixes.join(', ')}`
+          : `allowed diagnosis IDs: ${(item.allowedDiagnosisCatalogItemIds ?? []).join(', ')}`
+        return `${item.nameZh} [${item.catalogItemId}] (${hint})`
+      })
+      throw this.#workflowError(
+        'CATALOG_CONFLICT',
+        `The confirmed diagnosis (${confirmedCodes.join(', ') || 'none'}) does not allow ${summaries.join('; ')}`,
+        undefined,
+        'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        undefined,
+        { blockedMedications },
+      )
     }
     const quality = this.#cds.enforceClinicalQuality(input.context, {
       check: this.#cds.evaluateOutpatientPrescriptionQuality(input.context, {
@@ -1437,6 +1461,12 @@ export class OutpatientPrescriptionService {
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
       }
+      this.#outpatient.clearCasePrescriptionIfMatching(
+        input.context,
+        prescription.case_id,
+        input.prescriptionId,
+        withdrawnAt,
+      )
       const withdrawal = prescriptionWithdrawalSchema.parse({
         id: withdrawalId,
         prescriptionId: input.prescriptionId,
@@ -2061,6 +2091,12 @@ export class OutpatientPrescriptionService {
     if (new Set(medications.map(medication => medication.catalogItemId)).size !== medications.length) {
       throw this.#workflowError('WORKFLOW_CONFLICT', 'A medication can appear only once in a prescription')
     }
+    const blockedMedications: Array<{
+      catalogItemId: string
+      nameZh?: string
+      allowedIndicationPrefixes: string[]
+      confirmedDiagnosisCodes: string[]
+    }> = []
     for (const medication of medications) {
       const rawConfig = JSON.parse(medication.configJson ?? '{}') as unknown
       if (!isOutpatientMedicationConfig(rawConfig)) {
@@ -2118,13 +2154,12 @@ export class OutpatientPrescriptionService {
         && config.safety
         && !medicationIndicationMatches(config.safety.indicationPrefixes, diagnosisCodes)
       ) {
-        const allowedHint = ` (allowed ICD-10 prefixes: ${config.safety.indicationPrefixes.join(', ')}; current: ${diagnosisCodes.join(', ') || 'none'})`
-        throw this.#workflowError(
-          'CATALOG_CONFLICT',
-          `The diagnosis does not allow ${medication.catalogItemId}${allowedHint}`,
-          undefined,
-          'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
-        )
+        blockedMedications.push({
+          catalogItemId: medication.catalogItemId,
+          ...(medication.nameZh === undefined ? {} : { nameZh: medication.nameZh }),
+          allowedIndicationPrefixes: [...config.safety.indicationPrefixes],
+          confirmedDiagnosisCodes: [...diagnosisCodes],
+        })
       }
       const otherMedicationIds = medications
         .map(candidate => candidate.catalogItemId)
@@ -2143,6 +2178,19 @@ export class OutpatientPrescriptionService {
           'PRESCRIPTION_COMBINATION_NOT_ALLOWED',
         )
       }
+    }
+    if (blockedMedications.length > 0) {
+      const summaries = blockedMedications.map(
+        item => `${item.nameZh ?? item.catalogItemId} [${item.catalogItemId}] (allowed ICD-10 prefixes: ${item.allowedIndicationPrefixes.join(', ')})`,
+      )
+      throw this.#workflowError(
+        'CATALOG_CONFLICT',
+        `The diagnosis (${diagnosisCodes?.join(', ') || 'none'}) does not allow ${summaries.join('; ')}`,
+        undefined,
+        'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        undefined,
+        { blockedMedications },
+      )
     }
   }
 

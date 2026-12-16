@@ -67,6 +67,7 @@ export type PharmacyWorkflowErrorCode =
 export class PharmacyError extends Error {
   readonly code: string
   readonly conflict: ApiConflict | undefined
+  readonly details: Record<string, unknown> | undefined
   readonly reason: string | undefined
   readonly clinicalQuality: ClinicalQualityCheck | undefined
   readonly status: PharmacyErrorStatus
@@ -78,6 +79,7 @@ export class PharmacyError extends Error {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'PharmacyError'
@@ -85,6 +87,7 @@ export class PharmacyError extends Error {
     this.conflict = conflict
     this.reason = reason
     this.clinicalQuality = clinicalQuality
+    this.details = details
     this.status = status ?? (code === 'ROLE_NOT_ALLOWED' ? 403 : 409)
   }
 }
@@ -202,6 +205,7 @@ export interface PharmacyContextPort {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) => Error
   createInpatientError?: (
     code: string,
@@ -259,6 +263,12 @@ export interface PharmacyOutpatientContextPort {
     },
   ): { readonly total: number; readonly rows: PharmacyQueueCaseRow[] }
   bindCasePrescriptionIfUnset(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    prescriptionId: string,
+    updatedAt: string,
+  ): boolean
+  clearCasePrescriptionIfMatching(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
     prescriptionId: string,

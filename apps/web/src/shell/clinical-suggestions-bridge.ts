@@ -123,6 +123,13 @@ export interface PendingServerSuggestionResolveRequest {
   readonly nonce: number
 }
 
+export interface PendingCenterDraftRemovalEvent {
+  readonly caseId: string
+  readonly domain: 'prescription' | 'diagnosis' | 'investigation'
+  readonly catalogItemId: string
+  readonly nonce: number
+}
+
 export interface SuggestionHeaderBadgeStatus {
   readonly pendingSuggestionCount: number
   readonly pendingApprovalCount: number
@@ -145,6 +152,7 @@ interface ClinicalSuggestionsBridgeStore {
   pendingUndoQueue: readonly PendingSuggestionUndoRequest[]
   pendingLocateRequest: PendingSuggestionLocateRequest | null
   pendingServerResolveQueue: readonly PendingServerSuggestionResolveRequest[]
+  pendingCenterRemovalQueue: readonly PendingCenterDraftRemovalEvent[]
 
   setHeaderStatus: (status: SuggestionHeaderBadgeStatus) => void
   updateCenterDraftSlice: (caseId: string, patch: Partial<CenterDraftSnapshot>) => void
@@ -187,6 +195,14 @@ interface ClinicalSuggestionsBridgeStore {
     action: PendingServerSuggestionResolveRequest['action'],
   ) => void
   consumeServerResolve: (nonce: number) => void
+  notifyCenterDraftRemoved: (
+    caseId: string,
+    target: {
+      readonly domain: PendingCenterDraftRemovalEvent['domain']
+      readonly catalogItemId: string
+    },
+  ) => void
+  consumeCenterRemoval: (nonce: number) => void
 }
 
 let bridgeNonce = 0
@@ -207,6 +223,7 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
   pendingUndoQueue: [],
   pendingLocateRequest: null,
   pendingServerResolveQueue: [],
+  pendingCenterRemovalQueue: [],
 
   setHeaderStatus: (status) => set((state) => (
     state.headerStatus.pendingSuggestionCount === status.pendingSuggestionCount
@@ -249,6 +266,7 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
       optimisticStatusByCaseId: restOptimistic,
       revertedIdsByCaseId: restReverted,
       autoAcceptedIdsByCaseId: restAutoAccepted,
+      pendingCenterRemovalQueue: state.pendingCenterRemovalQueue.filter(item => item.caseId !== caseId),
     }
   }),
 
@@ -402,6 +420,22 @@ export const useClinicalSuggestionsBridgeStore = create<ClinicalSuggestionsBridg
 
   consumeServerResolve: (nonce) => set((state) => ({
     pendingServerResolveQueue: state.pendingServerResolveQueue.filter(item => item.nonce !== nonce),
+  })),
+
+  notifyCenterDraftRemoved: (caseId, target) => set((state) => ({
+    pendingCenterRemovalQueue: [
+      ...state.pendingCenterRemovalQueue,
+      {
+        caseId,
+        domain: target.domain,
+        catalogItemId: target.catalogItemId,
+        nonce: nextBridgeNonce(),
+      },
+    ],
+  })),
+
+  consumeCenterRemoval: (nonce) => set((state) => ({
+    pendingCenterRemovalQueue: state.pendingCenterRemovalQueue.filter(item => item.nonce !== nonce),
   })),
 }))
 

@@ -84,8 +84,8 @@ export function createPharmacyContextAdapter(database: ClinMeshDatabase): Pharma
       return row !== undefined && Number(row.schema_version) >= 3
     },
 
-    createWorkflowError(code, message, conflict, reason, clinicalQuality) {
-      return new WorkflowError(code, message, conflict, reason, clinicalQuality)
+    createWorkflowError(code, message, conflict, reason, clinicalQuality, details) {
+      return new WorkflowError(code, message, conflict, reason, clinicalQuality, details)
     },
 
     createInpatientError(code, message, status = 409, reason, clinicalQuality) {
@@ -178,6 +178,10 @@ export function createPharmacyOutpatientContextAdapter(
 
     bindCasePrescriptionIfUnset(context, caseId, prescriptionId, updatedAt): boolean {
       return outpatientContext.cases.bindPrescriptionIfUnset(context, caseId, prescriptionId, updatedAt)
+    },
+
+    clearCasePrescriptionIfMatching(context, caseId, prescriptionId, updatedAt): boolean {
+      return outpatientContext.cases.clearPrescriptionIfMatching(context, caseId, prescriptionId, updatedAt)
     },
 
     markCaseCompletedIfAwaitingDispense(context, caseId, updatedAt): void {

@@ -867,7 +867,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                 {itemActions?.(row.value)}
                 {canManualEdit ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="xs" type="button" variant="ghost">{hideDuplicateAdjustButton ? (zh ? '编辑' : 'Edit') : zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
                 {showAdjustButton ? <Button onClick={() => openEditor(row)} size="xs" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
-                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${removeLabel}${zh ? '' : ' '}${row.label}`} className="text-muted-foreground hover:text-destructive" disabled={submission.isPending || packDismiss.isPending} onClick={() => {
+                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${removeLabel}${zh ? '' : ' '}${row.label}`} className="text-muted-foreground hover:text-destructive" disabled={disabled || submission.isPending || packDismiss.isPending} onClick={() => {
                   if (row.pack !== undefined) { dismissPackRow(row.key, row.pack); return }
                   if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {
                     onManualRemove(row.value)

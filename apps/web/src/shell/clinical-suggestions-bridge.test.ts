@@ -697,4 +697,30 @@ describe('reconcileSuggestionVisualState (4-domain bidirectional linkage)', () =
       }),
     ).toEqual({ status: 'pending', humanEditConflict: false })
   })
+
+  it('queues, consumes, and cleans up center draft removal events for reverse suggestion sync', () => {
+    const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.clearCaseBridgeState('case-remove-a')
+    bridge.clearCaseBridgeState('case-remove-b')
+
+    bridge.notifyCenterDraftRemoved('case-remove-a', {
+      domain: 'prescription',
+      catalogItemId: 'medication-oseltamivir',
+    })
+    bridge.notifyCenterDraftRemoved('case-remove-b', {
+      domain: 'prescription',
+      catalogItemId: 'medication-acetaminophen',
+    })
+
+    const queued = useClinicalSuggestionsBridgeStore.getState().pendingCenterRemovalQueue
+    expect(queued.filter(e => e.caseId === 'case-remove-a')).toHaveLength(1)
+    expect(queued.filter(e => e.caseId === 'case-remove-b')).toHaveLength(1)
+
+    const eventA = queued.find(e => e.caseId === 'case-remove-a')!
+    bridge.consumeCenterRemoval(eventA.nonce)
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingCenterRemovalQueue.some(e => e.nonce === eventA.nonce)).toBe(false)
+
+    bridge.clearCaseBridgeState('case-remove-b')
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingCenterRemovalQueue.some(e => e.caseId === 'case-remove-b')).toBe(false)
+  })
 })

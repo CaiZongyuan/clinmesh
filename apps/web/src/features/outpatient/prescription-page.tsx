@@ -1,4 +1,4 @@
-import { deriveReferenceMedicationRoutes, formatMedicationFrequency, formatMedicationRoute, medicationCombinationConflict, medicationRegimenDoseAllowed, medicationQuantityAllowed, medicationRouteAllowed } from '@clinmesh/core/medication-safety'
+import { deriveReferenceMedicationRoutes, formatMedicationFrequency, formatMedicationRoute, medicationCombinationConflict, medicationIndicationMatches, medicationRegimenDoseAllowed, medicationQuantityAllowed, medicationRouteAllowed } from '@clinmesh/core/medication-safety'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type { DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
@@ -64,6 +64,7 @@ import {
   type MedicationPackageInsertTarget,
 } from '../pharmacy/index.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import { DoctorDraftEditorScope, DoctorDraftItem, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
@@ -228,7 +229,7 @@ export function PrescriptionPage({
     return composerDraft.rebaseEditors(next)
   }
   const canEditDraft = !readOnly && noMedicationConclusion === undefined
-    && !hasActivePrescription && mode === 'prescription' && prescription === undefined
+    && !hasActivePrescription && mode === 'prescription'
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditIndex, setComposerEditIndex] = useState<number>()
   const [editorSaveError, setEditorSaveError] = useState<string>()
@@ -237,6 +238,7 @@ export function PrescriptionPage({
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [clearPrivateDraftOpen, setClearPrivateDraftOpen] = useState(false)
   const [clearPrivateDraftFailed, setClearPrivateDraftFailed] = useState(false)
+  const [draftDeletionActive, setDraftDeletionActive] = useState(false)
   const [retainedDeletion, setRetainedDeletion] = useState<{ caseId: string; draftVersion: number }>()
   const [noMedicationOpen, setNoMedicationOpen] = useState(false)
   const [recordSearch, setRecordSearch] = useState('')
@@ -249,6 +251,28 @@ export function PrescriptionPage({
   const currentItems = useRef(items)
   currentItems.current = items
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
+  const confirmedDiagnosisEntries = useMemo(
+    () => (detail.diagnosis?.confirmation?.entries ?? []).filter(entry => entry.verificationStatus === 'confirmed'),
+    [detail.diagnosis?.confirmation?.entries],
+  )
+  const hasConfirmedPrimaryDiagnosis = useMemo(
+    () => confirmedDiagnosisEntries.some(entry => entry.role === 'primary'),
+    [confirmedDiagnosisEntries],
+  )
+  const confirmedDiagnosisCodes = useMemo(
+    () => confirmedDiagnosisEntries.map(entry => entry.code).filter(code => code.trim().length > 0),
+    [confirmedDiagnosisEntries],
+  )
+  const indicationMismatchReason = (candidate: ClinicalCatalog['medications'][number]): string | undefined => {
+    if (!hasConfirmedPrimaryDiagnosis || candidate.safety === undefined) return undefined
+    if (medicationIndicationMatches(candidate.safety.indicationPrefixes, confirmedDiagnosisCodes)) return undefined
+    const label = locale === 'zh-CN' ? candidate.nameZh : candidate.nameEn
+    const confirmedText = confirmedDiagnosisCodes.join(locale === 'zh-CN' ? '、' : ', ')
+    const prefixesText = candidate.safety.indicationPrefixes.join(locale === 'zh-CN' ? '、' : ', ')
+    return locale === 'zh-CN'
+      ? `「${label}」超出当前已确认诊断（${confirmedText || '无编码'}）的本院目录适应证范围（允许前缀：${prefixesText}），请调整诊断或移除／更换此药。`
+      : `${label} is outside the catalog indication scope for the confirmed diagnosis (${confirmedText || 'none'}; allowed ICD-10 prefixes: ${prefixesText}). Update the diagnosis or replace this medication.`
+  }
   const insertTargetFor = (item: { catalogItemId: string; referenceProduct?: ReferenceMedicationProduct | undefined }): MedicationPackageInsertTarget => {
     if (item.referenceProduct !== undefined) return referenceProductInsertTarget(item.referenceProduct)
     const entry = catalogById.get(item.catalogItemId)
@@ -293,12 +317,38 @@ export function PrescriptionPage({
   }, [activePrescriptionId, detail.caseId, dirty, items.length, noMedicationAt, state?.draft])
   const deletedCaseId = actions.deleteDraft.data?.caseId
   const deletedDraftVersion = actions.deleteDraft.data?.draftVersion
-  const draftDeletionRef = useRef<({ revision: string } & ({ clearComposer: false } | { clearComposer: true; composerRevision: string })) | undefined>(undefined)
+  const draftDeletionRef = useRef<({
+    revision: string
+    removedCatalogItemIds: readonly string[]
+  } & ({ clearComposer: false } | { clearComposer: true; composerRevision: string })) | undefined>(undefined)
   const handledDeletionRef = useRef<{ caseId: string; draftVersion: number } | undefined>(undefined)
+  const wasDeletePendingRef = useRef(false)
+  useEffect(() => {
+    setDraftDeletionActive(false)
+    wasDeletePendingRef.current = false
+    draftDeletionRef.current = undefined
+  }, [detail.caseId])
+  useEffect(() => {
+    if (actions.deleteDraft.pending) {
+      wasDeletePendingRef.current = true
+      return
+    }
+    if (actions.deleteDraft.error !== null) {
+      wasDeletePendingRef.current = false
+      setDraftDeletionActive(false)
+      draftDeletionRef.current = undefined
+      return
+    }
+    if (wasDeletePendingRef.current) {
+      wasDeletePendingRef.current = false
+      setDraftDeletionActive(false)
+    }
+  }, [actions.deleteDraft.error, actions.deleteDraft.pending])
   useEffect(() => {
     if (deletedCaseId !== detail.caseId || deletedDraftVersion === undefined) return
     if (handledDeletionRef.current?.caseId === deletedCaseId && handledDeletionRef.current.draftVersion === deletedDraftVersion) return
     handledDeletionRef.current = { caseId: deletedCaseId, draftVersion: deletedDraftVersion }
+    setDraftDeletionActive(false)
     const deletion = draftDeletionRef.current
     draftDeletionRef.current = undefined
     const newerDraft = (state?.draftVersion ?? 0) > deletedDraftVersion || (dirty && deletion?.revision !== currentRevision)
@@ -321,6 +371,12 @@ export function PrescriptionPage({
     if (!preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
       setClearPrivateDraftFailed(true); return
     }
+    if (deletion !== undefined && deletion.removedCatalogItemIds.length > 0) {
+      const bridge = useClinicalSuggestionsBridgeStore.getState()
+      for (const removedId of deletion.removedCatalogItemIds) {
+        bridge.notifyCenterDraftRemoved(detail.caseId, { domain: 'prescription', catalogItemId: removedId })
+      }
+    }
     setRetainedDeletion(undefined)
     setComposerEditIndex(undefined)
     setClearPrivateDraftOpen(false)
@@ -342,6 +398,7 @@ export function PrescriptionPage({
       || usedCatalogItemIds.has(suggestion.catalogItemId)) return false
     const medication = catalogById.get(suggestion.catalogItemId)
     return medication !== undefined && canCombineWithCurrentItems(medication)
+      && indicationMismatchReason(medication) === undefined
       && (suggestion.doseText === null || medicationRegimenDoseAllowed(medication, suggestion.doseText, suggestion.frequencyCode ?? medication.defaultFrequencyCode))
       && (suggestion.frequencyCode === null || medication.allowedFrequencyCodes.includes(suggestion.frequencyCode))
       && (suggestion.routeCode === null || medicationRouteAllowed(medication.allowedRouteCodes, suggestion.routeCode))
@@ -439,18 +496,27 @@ export function PrescriptionPage({
     ) {
       return messages.recommendationRequestTargetUnavailable
     }
-    return undefined
+    return indicationMismatchReason(candidate)
   }
   const removeMedication = (catalogItemId: string) => {
     if (!canEditDraft || pending) return
     const remaining = items.filter(item => item.catalogItemId !== catalogItemId)
     if (remaining.length === 0 && state?.draft !== undefined) {
-      draftDeletionRef.current = { revision: currentRevision, clearComposer: false }
+      draftDeletionRef.current = {
+        revision: currentRevision,
+        clearComposer: false,
+        removedCatalogItemIds: [catalogItemId],
+      }
+      setDraftDeletionActive(true)
       actions.deleteDraft.onSubmit()
       return
     }
     if (!setItems(remaining)) return
-    setDirty(true)
+    setDirty(remaining.length > 0)
+    useClinicalSuggestionsBridgeStore.getState().notifyCenterDraftRemoved(detail.caseId, {
+      domain: 'prescription',
+      catalogItemId,
+    })
   }
   const removePreparedItem = (value: PreparationDraft) => {
     if (value.kind === 'prescription') removeMedication(value.catalogItemId)
@@ -554,7 +620,7 @@ export function PrescriptionPage({
   }
   useAutosave({
     delayMs: 800,
-    enabled: canEditDraft && dirty && !invalidDraft && !pending,
+    enabled: canEditDraft && dirty && !invalidDraft && !pending && !draftDeletionActive,
     onSave: saveCurrentDraft,
     revision: `${state?.draftVersion ?? 0}:${currentRevision}`,
   })
@@ -778,14 +844,28 @@ export function PrescriptionPage({
                 else ready.add(c.catalogItemId)
               }
               if (addedCount > 0 || removedCount > 0) {
+                const removedIds = currentItems.current
+                  .filter(r => !next.some(item => item.catalogItemId === r.catalogItemId))
+                  .map(r => r.catalogItemId)
                 if (!next.length && state?.draft !== undefined) {
-                  draftDeletionRef.current = { revision: currentRevision, clearComposer: false }
+                  draftDeletionRef.current = {
+                    revision: currentRevision,
+                    clearComposer: false,
+                    removedCatalogItemIds: removedIds,
+                  }
+                  setDraftDeletionActive(true)
                   actions.deleteDraft.onSubmit()
                 } else {
                   if (!setItems(next)) {
                     return { addedCount: 0, error: locale === 'zh-CN' ? '处方待开清单保存失败，请检查浏览器存储后重试。' : 'Could not save prescription draft.', reviewCount: 0 }
                   }
                   setDirty(next.length > 0)
+                  if (removedIds.length > 0) {
+                    const bridge = useClinicalSuggestionsBridgeStore.getState()
+                    for (const removedId of removedIds) {
+                      bridge.notifyCenterDraftRemoved(detail.caseId, { domain: 'prescription', catalogItemId: removedId })
+                    }
+                  }
                 }
               }
               syncOrderSetPrefs(preferences, 'prescription', ready, review)
@@ -942,7 +1022,9 @@ export function PrescriptionPage({
       </div>
       {prescription.status === 'withdrawn' ? (
         <p className="text-xs text-muted-foreground">
-          {locale === 'zh-CN' ? '原处方明细保留，已支付记录不会自动退款。' : 'Original prescription details are retained. Payments are not automatically refunded.'}
+          {locale === 'zh-CN'
+            ? '原处方明细保留，已支付记录不会自动退款；就诊进行中可重新编辑并开具新处方，或改选「无需用药」。'
+            : 'Original prescription details are retained. Payments are not automatically refunded. While the encounter is in progress, you may edit and issue a new prescription or confirm no medication.'}
         </p>
       ) : prescription.items.length > 0 && prescription.items.every(item => item.referenceProduct !== undefined) ? (
         <p className="text-xs text-muted-foreground">
@@ -979,7 +1061,7 @@ export function PrescriptionPage({
   )
 
   const issuedSet = new Set(prescription?.status === 'withdrawn' ? [] : prescription?.items.map(item => item.catalogItemId) ?? [])
-  const unissuedManualItems = items.filter(item => !prescription?.items.some(record => record.catalogItemId === item.catalogItemId))
+  const unissuedManualItems = items.filter(item => !issuedSet.has(item.catalogItemId))
 
   return (
     <section
@@ -1011,13 +1093,26 @@ export function PrescriptionPage({
             <AlertDialogAction disabled={!canEditDraft || operationPending || recoveryPending} onClick={() => {
               if (!canEditDraft || operationPending || recoveryPending) return
               setClearPrivateDraftFailed(false)
+              const removedIds = items.map(item => item.catalogItemId)
               if (state?.draft !== undefined) {
-                draftDeletionRef.current = { revision: currentRevision, clearComposer: true, composerRevision }
+                draftDeletionRef.current = {
+                  revision: currentRevision,
+                  clearComposer: true,
+                  composerRevision,
+                  removedCatalogItemIds: removedIds,
+                }
+                setDraftDeletionActive(true)
                 actions.deleteDraft.onSubmit()
                 return
               } else {
                 if (!privateDraft.save(previous => ({ ...previous, items: [], dirty: false })) || !composerDraft.clear()) {
                   setClearPrivateDraftFailed(true); return
+                }
+                if (removedIds.length > 0) {
+                  const bridge = useClinicalSuggestionsBridgeStore.getState()
+                  for (const removedId of removedIds) {
+                    bridge.notifyCenterDraftRemoved(detail.caseId, { domain: 'prescription', catalogItemId: removedId })
+                  }
                 }
               }
               if (!preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
@@ -1109,11 +1204,18 @@ export function PrescriptionPage({
                 } satisfies ManualPreparedItem
               })}
               manualUnavailableReason={manualPreparedUnavailableReason}
-              unavailableReason={suggestion => isRecommendationAvailable(suggestion)
-                ? undefined
-                : items.some(item => item.referenceProduct !== undefined)
-                  ? messages.prescriptionIssueReason_mixedCatalogSources
-                  : messages.recommendationRequestTargetUnavailable}
+              unavailableReason={suggestion => {
+                if (isRecommendationAvailable(suggestion)) return undefined
+                if (items.some(item => item.referenceProduct !== undefined)) {
+                  return messages.prescriptionIssueReason_mixedCatalogSources
+                }
+                if (suggestion.kind === 'prescription') {
+                  const candidate = catalogById.get(suggestion.catalogItemId)
+                  const mismatch = candidate === undefined ? undefined : indicationMismatchReason(candidate)
+                  if (mismatch !== undefined) return mismatch
+                }
+                return messages.recommendationRequestTargetUnavailable
+              }}
               scope={recommendationScope}
             />
           </div>

@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { getPrescriptionIssueErrorMessage, getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
@@ -174,6 +175,7 @@ function renderPage(overrides: Partial<React.ComponentProps<typeof PrescriptionP
 
 beforeEach(() => {
   sessionStorage.clear()
+  useClinicalSuggestionsBridgeStore.setState({ pendingCenterRemovalQueue: [] })
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(recommendationState())))
 })
 
@@ -208,6 +210,48 @@ describe('开具拦截文案', () => {
       .toBe(messages.prescriptionIssueConflictDescription)
     expect(getPrescriptionIssueErrorMessage(new Error('synthetic failure'), messages))
       .toBe(getWorkspaceErrorMessage(new Error('synthetic failure'), messages))
+  })
+
+  it('PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED 带 details.blockedMedications 时列出全部超适应证药名与允许前缀', () => {
+    const detailedError = new ApiClientError(
+      409,
+      'CATALOG_CONFLICT',
+      'diagnosis does not allow',
+      undefined,
+      undefined,
+      {
+        reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        details: {
+          blockedMedications: [
+            {
+              catalogItemId: 'medication-oseltamivir',
+              nameZh: '磷酸奥司他韦胶囊',
+              nameEn: 'Oseltamivir phosphate capsules',
+              allowedIndicationPrefixes: ['J09', 'J10', 'J11'],
+              confirmedDiagnosisCodes: ['I10'],
+            },
+            {
+              catalogItemId: 'medication-nitroglycerin',
+              nameZh: '硝酸甘油片',
+              nameEn: 'Nitroglycerin tablets',
+              allowedIndicationPrefixes: ['I20', 'I21', 'I25'],
+              confirmedDiagnosisCodes: ['I10'],
+            },
+          ],
+        },
+      },
+    )
+    const zhText = getPrescriptionIssueErrorMessage(detailedError, messages)
+    expect(zhText).toContain('「磷酸奥司他韦胶囊」')
+    expect(zhText).toContain('「硝酸甘油片」')
+    expect(zhText).toContain('I10')
+    expect(zhText).toContain('J09、J10、J11')
+    expect(zhText).toContain('I20、I21、I25')
+
+    const enText = getPrescriptionIssueErrorMessage(detailedError, getWorkspaceMessages('en-US'))
+    expect(enText).toContain('Oseltamivir phosphate capsules')
+    expect(enText).toContain('Nitroglycerin tablets')
+    expect(enText).toContain('I10')
   })
 })
 
@@ -2246,5 +2290,191 @@ describe('处方页签布局整理', () => {
       />,
     )
     expect(screen.getByRole('button', { name: '补充病历评估/处置/随访' })).toBeTruthy()
+  })
+
+  it('撤回未发药处方后解锁编辑，并允许重新加入原处方中的药品而不被隐藏', async () => {
+    const withdrawnDetail: DoctorCaseDetail = {
+      ...detail,
+      medicationConclusion: {
+        draftVersion: 2,
+        prescription: {
+          ...issuedPrescription,
+          status: 'withdrawn',
+          withdrawal: {
+            id: 'withdrawal-reissue-1',
+            prescriptionId: issuedPrescription.id,
+            version: 2,
+            withdrawnAt: '2026-10-11T08:00:00+08:00',
+            withdrawnByActorId: 'actor-synthetic',
+            withdrawnByPractitionerRoleId: 'role-doctor',
+          },
+        },
+      },
+    }
+    const user = userEvent.setup()
+    renderPage({ detail: withdrawnDetail })
+
+    // 编辑入口已解锁
+    const dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /^选择 合成对乙酰氨基酚/ }))
+    await user.click(dialog.getByRole('button', { name: '加入处方' }))
+    await user.click(dialog.getByRole('button', { name: '完成选择' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // 原已撤回处方中的药品可以再次出现在待开具清单中
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+    expect(panel.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+  })
+
+  it('已确诊主诊断与待开本院药品目录适应证不符时，在对应行主动标红预警并允许单行移除', async () => {
+    const offIndicationMed: Medication = {
+      ...medication,
+      id: 'medication-oseltamivir',
+      nameEn: 'Oseltamivir capsules',
+      nameZh: '磷酸奥司他韦胶囊',
+      safety: {
+        pharmacologyClasses: ['antiviral-neuraminidase-inhibitor'],
+        indicationPrefixes: ['J09', 'J10', 'J11'],
+        doseLimits: { unit: 'mg', minimumSingleDose: 75, maximumSingleDose: 75, maximumDailyDose: 150 },
+        maximumDailyQuantity: 2,
+      },
+    }
+    const diagnosedDetail: DoctorCaseDetail = {
+      ...detail,
+      clinicalDocument: {
+        signed: [{
+          bundleId: 'bundle-htn-1',
+          compositionId: 'comp-1',
+          compositionVersion: '1',
+          content: {
+            allergyHistory: '否认',
+            assessment: '原发性高血压',
+            auxiliaryExamination: '血生化待查',
+            chiefComplaint: '血压升高',
+            disposition: '门诊降压治疗',
+            familyHistory: '无特殊',
+            followUp: '1周随访',
+            historyOfPresentIllness: '测血压升高3天',
+            menstrualHistory: '',
+            obstetricHistory: '',
+            physicalExamination: 'BP 150/95 mmHg',
+            priorMedicalHistory: '无',
+          },
+          documentId: 'doc-htn-1',
+          provenanceId: 'prov-htn-1',
+          revisionNumber: 1,
+          signedAt: '2026-10-10T09:00:00+08:00',
+        }],
+      },
+      diagnosis: {
+        confirmation: {
+          confirmedAt: '2026-10-10T09:10:00+08:00',
+          confirmedByDisplay: '张医生',
+          entries: [{
+            catalogItemId: 'dx-htn',
+            code: 'I10',
+            conditionId: 'cond-1',
+            conditionVersion: '1',
+            display: '原发性高血压',
+            role: 'primary',
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            verificationStatus: 'confirmed',
+          }],
+          id: 'diag-confirm-1',
+          provenanceId: 'prov-dx-1',
+          revisionNumber: 1,
+        },
+        draftVersion: 1,
+        history: [],
+      },
+      medicationConclusion: {
+        draft: {
+          items: [{
+            catalogItemId: offIndicationMed.id,
+            courseDays: 5,
+            doseText: '75 mg',
+            frequencyCode: 'BID',
+            quantity: 1,
+            routeCode: 'PO',
+          }],
+        },
+        draftVersion: 1,
+      },
+    }
+    renderPage({ catalog: [offIndicationMed], detail: diagnosedDetail })
+
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+    expect(panel.getByText(/「磷酸奥司他韦胶囊」超出当前已确认诊断（I10）的本院目录适应证范围（允许前缀：J09、J10、J11）/)).toBeTruthy()
+    expect(panel.getByRole('button', { name: /^开具处方/ })).toHaveProperty('disabled', true)
+    expect(panel.getByRole('button', { name: /^移除/ })).toHaveProperty('disabled', false)
+  })
+
+  it('自动保存进行中时禁用移除按钮，并在连续移除至最后 1 个药时抑制竞态自动保存、清空清单并发送反向撤销事件', async () => {
+    const medB: Medication = {
+      ...medication,
+      id: 'medication-b',
+      nameEn: 'Synthetic second drug',
+      nameZh: '合成第二药品',
+    }
+    const twoItemDetail: DoctorCaseDetail = {
+      ...detail,
+      medicationConclusion: {
+        draftVersion: 1,
+        draft: {
+          items: [
+            { catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', courseDays: 3, quantity: 6 },
+            { catalogItemId: medB.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', courseDays: 3, quantity: 6 },
+          ],
+        },
+      },
+    }
+    const mounted = renderPage({ catalog: [medication, medB], detail: twoItemDetail })
+    const user = userEvent.setup()
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+
+    // 当 saveDraft.pending 为 true 时，移除按钮必须被禁用，防止点击被静默吞掉
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{
+      ...mounted.props.actions,
+      saveDraft: { ...mounted.props.actions.saveDraft, pending: true },
+    }} />)
+    for (const btn of panel.getAllByRole('button', { name: /^移除/ })) {
+      expect(btn).toHaveProperty('disabled', true)
+    }
+
+    // 恢复非保存态后连续移除两项（此时 dirty=true 尚未触发自动保存）
+    mounted.rerender(<PrescriptionPage {...mounted.props} />)
+    await user.click(panel.getByRole('button', { name: '移除合成对乙酰氨基酚' }))
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingCenterRemovalQueue).toEqual([
+      expect.objectContaining({ caseId: detail.caseId, domain: 'prescription', catalogItemId: medication.id }),
+    ])
+
+    await user.click(panel.getByRole('button', { name: '移除合成第二药品' }))
+    expect(mounted.props.actions.deleteDraft.onSubmit).toHaveBeenCalledOnce()
+
+    // 模拟删除草稿成功返回：即使之前 dirty=true，也应干净清空而不回弹，且补发最后 1 药的反向撤销事件
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{
+      ...mounted.props.actions,
+      deleteDraft: { ...mounted.props.actions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } },
+    }} detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
+
+    expect(panel.queryByRole('checkbox')).toBeNull()
+    expect(mounted.props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingCenterRemovalQueue.map(e => e.catalogItemId))
+      .toEqual([medication.id, medB.id])
+  })
+
+  it('本地尚未落库草稿移除最后 1 个药后重置 dirty，不卡在等待自动保存状态', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    const dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /^选择 合成对乙酰氨基酚/ }))
+    await user.click(dialog.getByRole('button', { name: '加入处方' }))
+    await user.click(dialog.getByRole('button', { name: '完成选择' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+    await user.click(panel.getByRole('button', { name: '移除合成对乙酰氨基酚' }))
+    expect(panel.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByText(getWorkspaceMessages('zh-CN').autosavePending)).toBeNull()
   })
 })

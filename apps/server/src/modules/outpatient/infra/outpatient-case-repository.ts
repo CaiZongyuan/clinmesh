@@ -821,4 +821,18 @@ export class OutpatientCaseRepository {
     `).run(prescriptionId, updatedAt, context.workspaceId, context.epoch, caseId)
     return result.changes === 1
   }
+
+  clearPrescriptionIfMatching(
+    context: RepositoryContext,
+    caseId: string,
+    prescriptionId: string,
+    updatedAt: string,
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE outpatient_case
+      SET prescription_id = NULL, version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id = ?
+    `).run(updatedAt, context.workspaceId, context.epoch, caseId, prescriptionId)
+    return result.changes === 1
+  }
 }

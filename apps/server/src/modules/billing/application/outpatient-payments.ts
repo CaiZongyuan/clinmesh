@@ -63,6 +63,7 @@ interface ResolvedPaymentCharge {
   readonly status: string
   readonly case_status: string
   readonly encounter_id: string
+  readonly prescription_id: string | null
   readonly prescription_status: string | null
   readonly withdrawn: boolean
 }
@@ -78,7 +79,18 @@ interface ResolvedPaymentOutcomeTarget {
   readonly patient_id: string
   readonly encounter_id: string
   readonly prescription_id: string | null
+  readonly prescription_status?: string | null
   readonly service_request_id: string | null
+}
+
+function resolveChargePrescriptionId(
+  sourceReference: string | undefined,
+  fallbackPrescriptionId: string | null | undefined,
+): string | null {
+  if (sourceReference !== undefined && sourceReference.startsWith('Prescription/')) {
+    return sourceReference.slice('Prescription/'.length)
+  }
+  return fallbackPrescriptionId ?? null
 }
 
 function patientAddressText(resource: FhirResource): string | undefined {
@@ -211,12 +223,17 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       if (owner === undefined) {
         throw new BillingError('WORKFLOW_CONFLICT', '原门诊病例不存在')
       }
+      const prescriptionId = resolveChargePrescriptionId(row.source_reference, owner.prescriptionId)
+      const prescription = prescriptionId !== null && this.#outpatientContext.readPrescriptionPaymentState !== undefined
+        ? this.#outpatientContext.readPrescriptionPaymentState(context, prescriptionId)
+        : undefined
       this.#applyPaymentOutcome(transaction, context, {
         ...row,
         case_status: owner.status,
         patient_id: owner.patientId,
         encounter_id: owner.encounterId,
-        prescription_id: owner.prescriptionId ?? null,
+        prescription_id: prescriptionId,
+        prescription_status: prescription?.status ?? null,
         service_request_id: owner.serviceRequestId ?? null,
       }, 'success', effects)
     }
@@ -492,7 +509,8 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
         ...charge,
         patient_id: owner.patientId,
         encounter_id: owner.encounterId,
-        prescription_id: owner.prescriptionId ?? null,
+        prescription_id: charge.prescription_id,
+        prescription_status: charge.prescription_status,
         service_request_id: owner.serviceRequestId ?? null,
         case_id: snapshot.caseId,
         category: frozen.category,
@@ -649,7 +667,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (charge === undefined) return undefined
     const owner = this.#outpatientContext.readCaseBinding(context, caseId)
     if (owner === undefined) return undefined
-    const prescriptionId = owner.prescriptionId ?? null
+    const prescriptionId = resolveChargePrescriptionId(charge.source_reference, owner.prescriptionId)
     const prescription = prescriptionId !== null && this.#outpatientContext.readPrescriptionPaymentState !== undefined
       ? this.#outpatientContext.readPrescriptionPaymentState(context, prescriptionId)
       : undefined
@@ -661,6 +679,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       status: charge.status,
       case_status: owner.status,
       encounter_id: owner.encounterId,
+      prescription_id: prescriptionId,
       prescription_status: prescription?.status ?? null,
       withdrawn: prescription?.withdrawn ?? false,
     }
@@ -761,7 +780,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (preview === undefined) return undefined
     const owner = this.#outpatientContext.readCaseBinding(context, preview.case_id)
     if (owner === undefined) return undefined
-    const prescriptionId = owner.prescriptionId ?? null
+    const prescriptionId = resolveChargePrescriptionId(preview.source_reference, owner.prescriptionId)
     const prescription = prescriptionId !== null && this.#outpatientContext.readPrescriptionPaymentState !== undefined
       ? this.#outpatientContext.readPrescriptionPaymentState(context, prescriptionId)
       : undefined
@@ -990,7 +1009,16 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     }
     if (!fullyPaid) return charge.case_status
     if (charge.category === 'laboratory' && charge.case_status !== 'awaiting-lab-payment') return charge.case_status
-    if (charge.category === 'medication' && ['awaiting-dispense', 'completed'].includes(charge.case_status)) return charge.case_status
+    if (
+      charge.category === 'medication'
+      && (
+        charge.case_status === 'completed'
+        || charge.prescription_id === null
+        || (charge.prescription_status !== undefined
+          ? charge.prescription_status === 'paid' || charge.prescription_status === 'dispensed'
+          : charge.case_status === 'awaiting-dispense')
+      )
+    ) return charge.case_status
     const status = charge.category === 'laboratory' ? 'awaiting-lis' : 'awaiting-dispense'
     const now = this.#contextPort.virtualTime(context)
     this.#outpatientContext.markCaseAwaitingPaymentFollowUp?.(context, {

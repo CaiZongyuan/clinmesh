@@ -55,6 +55,7 @@ function resetBridgeStore() {
     pendingUndoQueue: [],
     pendingLocateRequest: null,
     pendingServerResolveQueue: [],
+    pendingCenterRemovalQueue: [],
   })
 }
 

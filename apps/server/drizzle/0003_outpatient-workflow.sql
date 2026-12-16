@@ -126,10 +126,12 @@ CREATE TABLE prescription (
   signed_at TEXT,
   PRIMARY KEY (workspace_id, epoch, prescription_id),
   UNIQUE (workspace_id, epoch, prescription_number),
-  UNIQUE (workspace_id, epoch, case_id),
   FOREIGN KEY (workspace_id, epoch, case_id)
     REFERENCES outpatient_case (workspace_id, epoch, case_id) ON DELETE RESTRICT
 ) STRICT;
+
+CREATE INDEX prescription_case_idx
+  ON prescription (workspace_id, epoch, case_id);
 
 CREATE TABLE prescription_item (
   workspace_id TEXT NOT NULL,

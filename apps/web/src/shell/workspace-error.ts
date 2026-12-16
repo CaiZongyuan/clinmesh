@@ -1,4 +1,5 @@
 import { prescriptionConflictReasonSchema, type PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import { z } from 'zod'
 import { ApiClientError } from './api-client.ts'
 import { getWorkspaceMessages, type WorkspaceLocale, type WorkspaceMessages } from './workspace-i18n.ts'
 
@@ -119,6 +120,47 @@ const PRESCRIPTION_REASON_MESSAGE_KEYS: Record<PrescriptionConflictReason, keyof
   PRESCRIPTION_MIXED_CATALOG_SOURCES: 'prescriptionIssueReason_mixedCatalogSources',
 }
 
+const blockedIndicationMedicationSchema = z.object({
+  catalogItemId: z.string().min(1),
+  nameZh: z.string().min(1).optional(),
+  nameEn: z.string().min(1).optional(),
+  allowedIndicationPrefixes: z.array(z.string().min(1)).optional(),
+  confirmedDiagnosisCodes: z.array(z.string().min(1)).optional(),
+})
+
+function formatDiagnosisNotAllowedMessage(
+  error: ApiClientError,
+  messages: WorkspaceMessages,
+): string | null {
+  if (
+    error.reason !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED'
+    && error.reason !== 'MEDICATION_DIAGNOSIS_NOT_ALLOWED'
+  ) {
+    return null
+  }
+  const parsed = z.array(blockedIndicationMedicationSchema).min(1).safeParse(error.details?.blockedMedications)
+  if (!parsed.success) return null
+  const isZh = messages === getWorkspaceMessages('zh-CN')
+  const confirmedCodes = parsed.data.find(item => (item.confirmedDiagnosisCodes?.length ?? 0) > 0)?.confirmedDiagnosisCodes ?? []
+  const itemsText = parsed.data.map((item) => {
+    const label = isZh
+      ? (item.nameZh ?? item.nameEn ?? item.catalogItemId)
+      : (item.nameEn ?? item.nameZh ?? item.catalogItemId)
+    if (item.allowedIndicationPrefixes !== undefined && item.allowedIndicationPrefixes.length > 0) {
+      return isZh
+        ? `「${label}」（允许前缀：${item.allowedIndicationPrefixes.join('、')}）`
+        : `${label} (allowed ICD-10 prefixes: ${item.allowedIndicationPrefixes.join(', ')})`
+    }
+    return isZh ? `「${label}」` : label
+  }).join(isZh ? '、' : ', ')
+  if (isZh) {
+    const confirmedText = confirmedCodes.length > 0 ? `（${confirmedCodes.join('、')}）` : ''
+    return `以下药品超出当前已确认诊断${confirmedText}的本院目录适应证范围：${itemsText}。请调整或补全已确认诊断，或移除／更换上述药品。`
+  }
+  const confirmedText = confirmedCodes.length > 0 ? ` (${confirmedCodes.join(', ')})` : ''
+  return `The following medications are outside the catalog indication scope for the confirmed diagnosis${confirmedText}: ${itemsText}. Update the confirmed diagnosis or remove/replace them.`
+}
+
 function prescriptionIssueReasonMessage(
   reason: string | undefined,
   messages: WorkspaceMessages,
@@ -176,6 +218,8 @@ export function getWorkspaceErrorMessage(
       ? error.message || (red ? '触发药事安全红线，不可越权放行。' : '存在临床质控警示，请补齐依据或登记原因后重新提交。')
       : red ? 'Medication safety red-line block; adjust or remove the blocked item.' : 'Clinical quality alert requires workup/orders or an override reason.'
   }
+  const diagnosisBlockedDetail = formatDiagnosisNotAllowedMessage(error, messages)
+  if (diagnosisBlockedDetail !== null) return diagnosisBlockedDetail
   const byReason = prescriptionIssueReasonMessage(error.reason, messages)
   if (byReason !== null) return byReason
   if (error.status === 401 || error.code === 'AUTHENTICATION_REQUIRED') {

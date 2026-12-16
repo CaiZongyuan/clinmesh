@@ -290,19 +290,18 @@ export class PharmacyRepository {
   }
 
   hasActivePrescriptionForCase(context: ScopeContext, caseId: string): boolean {
-    const row = z.object({ withdrawal_id: z.string().nullable() }).optional().parse(
-      this.#database.driver.prepare(`
-        SELECT withdrawal.withdrawal_id
-        FROM prescription
-        LEFT JOIN prescription_withdrawal AS withdrawal
-          ON withdrawal.workspace_id = prescription.workspace_id
-         AND withdrawal.epoch = prescription.epoch
-         AND withdrawal.prescription_id = prescription.prescription_id
-        WHERE prescription.workspace_id = ? AND prescription.epoch = ?
-          AND prescription.case_id = ?
-      `).get(context.workspaceId, context.epoch, caseId),
-    )
-    return row !== undefined && row.withdrawal_id === null
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present
+      FROM prescription
+      LEFT JOIN prescription_withdrawal AS withdrawal
+        ON withdrawal.workspace_id = prescription.workspace_id
+       AND withdrawal.epoch = prescription.epoch
+       AND withdrawal.prescription_id = prescription.prescription_id
+      WHERE prescription.workspace_id = ? AND prescription.epoch = ?
+        AND prescription.case_id = ?
+        AND withdrawal.withdrawal_id IS NULL
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseId) !== undefined
   }
 
   countPrescriptions(context: ScopeContext): number {
@@ -487,8 +486,16 @@ export class PharmacyRepository {
           ON authorship.workspace_id = prescription.workspace_id
          AND authorship.epoch = prescription.epoch
          AND authorship.prescription_id = prescription.prescription_id
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
           AND prescription.case_id = ? AND prescription.status != 'draft'
+        ORDER BY CASE WHEN withdrawal.withdrawal_id IS NULL THEN 0 ELSE 1 END,
+          prescription.authored_at DESC,
+          prescription.rowid DESC
+        LIMIT 1
       `).get(context.workspaceId, context.epoch, caseId),
     )
   }
@@ -1521,9 +1528,18 @@ export class PharmacyRepository {
       version: z.number().int().positive(),
     }).optional().parse(
       this.#database.driver.prepare(`
-        SELECT prescription_id, prescription_number, status, version
+        SELECT prescription.prescription_id, prescription.prescription_number,
+          prescription.status, prescription.version
         FROM prescription
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        LEFT JOIN prescription_withdrawal AS withdrawal
+          ON withdrawal.workspace_id = prescription.workspace_id
+         AND withdrawal.epoch = prescription.epoch
+         AND withdrawal.prescription_id = prescription.prescription_id
+        WHERE prescription.workspace_id = ? AND prescription.epoch = ? AND prescription.case_id = ?
+        ORDER BY CASE WHEN withdrawal.withdrawal_id IS NULL THEN 0 ELSE 1 END,
+          prescription.authored_at DESC,
+          prescription.rowid DESC
+        LIMIT 1
       `).get(context.workspaceId, context.epoch, caseId),
     )
   }

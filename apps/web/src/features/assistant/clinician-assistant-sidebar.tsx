@@ -839,6 +839,44 @@ export function ClinicianAssistantSidebar({
     handleServerResolveSuggestion(next.suggestionId, next.action)
   }, [handleServerResolveSuggestion, pendingServerResolveQueue])
 
+  const pendingCenterRemovalQueue = useClinicalSuggestionsBridgeStore(s => s.pendingCenterRemovalQueue)
+  useEffect(() => {
+    if (pendingCenterRemovalQueue.length === 0 || activeOutpatientCaseId === null) return
+    const next = pendingCenterRemovalQueue.find(event => event.caseId === activeOutpatientCaseId)
+    if (next === undefined) return
+    const bridge = useClinicalSuggestionsBridgeStore.getState()
+    bridge.consumeCenterRemoval(next.nonce)
+    const matchingRows = unifiedSuggestionRows.filter((row) => {
+      const { item, reconciled } = row
+      if (item.domain === 'record' || item.domain !== next.domain) return false
+      if (item.catalogItemId !== next.catalogItemId) return false
+      return reconciled.status === 'accepted'
+        || reconciled.status === 'modified'
+        || item.status === 'accepted'
+        || item.autoApplied === true
+    })
+    if (matchingRows.length === 0) return
+    bridge.markAutoAccepted(activeOutpatientCaseId, matchingRows.map(row => row.item.id))
+    for (const row of matchingRows) {
+      const { item } = row
+      bridge.setUndoSnapshot(activeOutpatientCaseId, item.id, null)
+      bridge.setReverted(activeOutpatientCaseId, item.id, true)
+      bridge.setOptimisticStatus(activeOutpatientCaseId, item.id, 'pending')
+      const isClientProjected = item.id.startsWith('ambient-prov:')
+        || item.id.startsWith('cds:')
+        || item.id.startsWith('post-report:')
+        || item.id.startsWith('dx-lifecycle:')
+      if (!isClientProjected) {
+        handleServerResolveSuggestion(item.id, 'undo')
+      }
+    }
+  }, [
+    activeOutpatientCaseId,
+    handleServerResolveSuggestion,
+    pendingCenterRemovalQueue,
+    unifiedSuggestionRows,
+  ])
+
   useEffect(() => {
     if (!showSuggestionsTab || !canAutoAccept || activeOutpatientCaseId === null) return
     const bridge = useClinicalSuggestionsBridgeStore.getState()

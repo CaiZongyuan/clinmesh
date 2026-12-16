@@ -51,6 +51,7 @@ interface CodedHttpError extends Error {
   readonly clinicalQuality?: unknown
   readonly code: string
   readonly conflict?: unknown
+  readonly details?: Record<string, unknown>
   readonly reason?: string
   readonly status: HttpErrorStatus
 }
@@ -93,6 +94,7 @@ function outpatientErrorResponse(
         error.conflict,
         error.reason,
         error.clinicalQuality,
+        error.details,
       ),
       error.status,
     )
@@ -112,6 +114,7 @@ function outpatientErrorResponse(
         error.conflict,
         error.reason,
         error.clinicalQuality,
+        error.details,
       ),
       error.status,
     )

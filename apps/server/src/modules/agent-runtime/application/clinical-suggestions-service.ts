@@ -33,6 +33,7 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import {
   deriveReferenceMedicationRoutes,
+  medicationIndicationMatches,
   medicationQuantityAllowed,
   medicationRegimenDoseAllowed,
   medicationRouteAllowed,
@@ -391,6 +392,7 @@ const catalogMedicationSchema = z.object({
   unit: z.string().optional(),
   packageDescription: z.string().optional(),
   safety: medicationSafetyRuleSchema.optional().catch(undefined),
+  allowedDiagnosisCatalogItemIds: z.array(z.string()).optional(),
   outpatientPackage: catalogOutpatientPackageProjectionSchema.optional().catch(undefined),
   allowedDoseTexts: z.array(z.string()).optional(),
   allowedFrequencyCodes: z.array(z.string()).optional(),
@@ -557,6 +559,7 @@ const caseSafetyProjectionSchema = z.object({
     confirmation: z.object({
       entries: z.array(z.object({
         catalogItemId: z.string().optional(),
+        code: z.string().optional(),
         role: z.string().optional(),
         verificationStatus: z.string().optional(),
       }).passthrough()).optional(),
@@ -927,8 +930,19 @@ export async function normalizeAndEnrichClinicalSuggestions(
     }
   }
 
-  const hasConfirmedPrimaryDiagnosis = (caseData?.diagnosis?.confirmation?.entries ?? []).some(
-    entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed',
+  const confirmedDiagnosisEntries = (caseData?.diagnosis?.confirmation?.entries ?? []).filter(
+    entry => entry.verificationStatus === 'confirmed',
+  )
+  const hasConfirmedPrimaryDiagnosis = confirmedDiagnosisEntries.some(
+    entry => entry.role === 'primary',
+  )
+  const confirmedDiagnosisCodes = confirmedDiagnosisEntries
+    .map(entry => entry.code?.trim())
+    .filter((code): code is string => code !== undefined && code.length > 0)
+  const confirmedDiagnosisCatalogIds = new Set(
+    confirmedDiagnosisEntries
+      .map(entry => entry.catalogItemId?.trim())
+      .filter((id): id is string => id !== undefined && id.length > 0),
   )
   const existingDraftUsesReferenceTrack = (caseData?.medicationConclusion?.draft?.items ?? []).some(
     item => item.referenceProduct !== undefined,
@@ -1512,6 +1526,26 @@ export async function normalizeAndEnrichClinicalSuggestions(
 
       if (safetyBlocker === undefined && (caseData?.allergies?.length ?? 0) > 0) {
         safetyBlocker = detectMedicationAllergyBlocker(display, caseData?.allergies ?? [])
+      }
+      if (
+        safetyBlocker === undefined
+        && matchedHospital !== undefined
+        && hasConfirmedPrimaryDiagnosis
+      ) {
+        const prefixes = matchedHospital.safety?.indicationPrefixes
+        const allowedIds = matchedHospital.allowedDiagnosisCatalogItemIds
+        const indicationMismatch = prefixes !== undefined && prefixes.length > 0
+          ? !medicationIndicationMatches(prefixes, confirmedDiagnosisCodes)
+          : allowedIds !== undefined && allowedIds.length > 0
+            ? !allowedIds.some(allowedId => confirmedDiagnosisCatalogIds.has(allowedId))
+            : false
+        if (indicationMismatch) {
+          const confirmedText = confirmedDiagnosisCodes.length > 0 ? confirmedDiagnosisCodes.join('、') : '无编码'
+          const allowedText = prefixes !== undefined && prefixes.length > 0
+            ? `允许适应证前缀：${prefixes.join('、')}`
+            : '不在医院目录允许适应证范围内'
+          safetyBlocker = `「${display}」超出当前已确诊诊断（${confirmedText}）的本院目录适应证范围（${allowedText}），已拦截自动加入草稿；请先完善对应诊断或改选本院目录适配药物 / 院外处方。`.slice(0, 500)
+        }
       }
       if (caseData !== undefined && !hasConfirmedPrimaryDiagnosis) {
         const gateNote = '前置门禁提示：正式签发处方前须先在「诊断」页完成主诊断确诊（采纳仅加入待开草稿）。'

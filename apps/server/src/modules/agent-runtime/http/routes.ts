@@ -128,6 +128,7 @@ function agentRuntimeErrorResponse(
           ? error.reason
           : undefined,
         error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
+        error instanceof WorkflowError ? error.details : undefined,
       ),
       error.status,
     )

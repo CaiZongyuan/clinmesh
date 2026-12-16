@@ -919,4 +919,110 @@ describe('clinical-suggestions-service', () => {
     expect(undone.status).toBe('pending')
     expect(undone.autoApplied).toBe(false)
   })
+
+  it('sets safetyBlocker on off-indication hospital medication suggestions when a confirmed primary diagnosis exists', async () => {
+    const result = await normalizeAndEnrichClinicalSuggestions({
+      rawSuggestions: [
+        {
+          id: 'rx-off-indication',
+          domain: 'prescription',
+          catalogItemId: 'medication-oseltamivir',
+          title: '磷酸奥司他韦胶囊',
+          doseText: '75 mg',
+          frequencyCode: 'BID',
+          routeCode: 'PO',
+          courseDays: 5,
+          quantity: 1,
+        },
+        {
+          id: 'rx-on-indication',
+          domain: 'prescription',
+          catalogItemId: 'medication-amlodipine',
+          title: '苯磺酸氨氯地平片',
+          doseText: '5 mg',
+          frequencyCode: 'QD',
+          routeCode: 'PO',
+          courseDays: 14,
+          quantity: 1,
+        },
+      ],
+      defaultSource: 'agent',
+      defaultSourceLabel: 'AI 助手',
+      nowIso: NOW,
+      conversationId: 12,
+      caseId: 'case-htn-indication',
+      executeHisOperation: async (_convId, opId) => {
+        if (opId === 'catalog.clinical.read') {
+          return {
+            diagnoses: [],
+            laboratory: [],
+            medications: [
+              {
+                id: 'medication-oseltamivir',
+                nameZh: '磷酸奥司他韦胶囊',
+                defaultDoseText: '75 mg',
+                defaultFrequencyCode: 'BID',
+                defaultRouteCode: 'PO',
+                allowedRouteCodes: ['PO'],
+                defaultCourseDays: 5,
+                allowedCourseDays: [5],
+                defaultQuantity: 1,
+                safety: {
+                  pharmacologyClasses: ['antiviral-neuraminidase-inhibitor'],
+                  indicationPrefixes: ['J09', 'J10', 'J11'],
+                  doseLimits: { unit: 'mg', minimumSingleDose: 75, maximumSingleDose: 75, maximumDailyDose: 150 },
+                  maximumDailyQuantity: 2,
+                },
+              },
+              {
+                id: 'medication-amlodipine',
+                nameZh: '苯磺酸氨氯地平片',
+                defaultDoseText: '5 mg',
+                defaultFrequencyCode: 'QD',
+                defaultRouteCode: 'PO',
+                allowedRouteCodes: ['PO'],
+                defaultCourseDays: 14,
+                allowedCourseDays: [7, 14, 30],
+                defaultQuantity: 1,
+                safety: {
+                  pharmacologyClasses: ['calcium-channel-blocker'],
+                  indicationPrefixes: ['I10', 'I11', 'I20'],
+                  doseLimits: { unit: 'mg', minimumSingleDose: 2.5, maximumSingleDose: 10, maximumDailyDose: 10 },
+                  maximumDailyQuantity: 2,
+                },
+              },
+            ],
+          }
+        }
+        if (opId === 'doctor.case.get') {
+          return {
+            allergies: [],
+            diagnosis: {
+              confirmation: {
+                entries: [
+                  { catalogItemId: 'dx-htn', code: 'I10', role: 'primary', verificationStatus: 'confirmed' },
+                ],
+              },
+            },
+          }
+        }
+        return {}
+      },
+    })
+
+    expect(result.dropped).toHaveLength(0)
+    const offIndication = result.valid.find(item => item.id === 'rx-off-indication')
+    expect(offIndication?.domain).toBe('prescription')
+    if (offIndication?.domain === 'prescription') {
+      expect(offIndication.safetyBlocker).toContain('磷酸奥司他韦胶囊')
+      expect(offIndication.safetyBlocker).toContain('I10')
+      expect(offIndication.safetyBlocker).toContain('J09、J10、J11')
+    }
+
+    const onIndication = result.valid.find(item => item.id === 'rx-on-indication')
+    expect(onIndication?.domain).toBe('prescription')
+    if (onIndication?.domain === 'prescription') {
+      expect(onIndication.safetyBlocker).toBeUndefined()
+    }
+  })
 })

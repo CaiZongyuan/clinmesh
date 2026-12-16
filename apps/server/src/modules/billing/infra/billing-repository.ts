@@ -966,6 +966,7 @@ export class BillingRepository {
       category: z.enum(['laboratory', 'imaging', 'pathology', 'examination', 'medication']),
       case_id: z.string(),
       status: z.string(),
+      source_reference: z.string(),
     }).optional().parse(
       this.database.driver.prepare(`
         SELECT c.charge_id, c.charge_item_id,
@@ -974,7 +975,7 @@ export class BillingRepository {
             WHERE adjustment.workspace_id = c.workspace_id AND adjustment.epoch = c.epoch
               AND adjustment.charge_item_id = c.charge_item_id
           ), 0) AS current_amount_fen,
-          c.version AS charge_version, c.category, c.case_id, c.status
+          c.version AS charge_version, c.category, c.case_id, c.status, c.source_reference
         FROM charge_record c
         WHERE c.workspace_id = ? AND c.epoch = ? AND c.charge_item_id = ?
       `).get(context.workspaceId, context.epoch, chargeItemId),
@@ -1160,6 +1161,7 @@ export class BillingRepository {
       expires_at: z.string(),
       preview_id: z.string(),
       simulator_rule: z.string(),
+      source_reference: z.string(),
       tenders_json: z.string().nullable(),
       token_hash: z.string(),
     }).optional().parse(
@@ -1167,7 +1169,7 @@ export class BillingRepository {
         SELECT preview.actor_context_hash, preview.amount_fen, preview.case_id, preview.category,
           preview.consumed_at, preview.expected_charge_version, preview.expires_at,
           preview.preview_id, preview.simulator_rule, preview.tenders_json, preview.token_hash,
-          charge.charge_id, charge.charge_item_id,
+          charge.charge_id, charge.charge_item_id, charge.source_reference,
           charge.status AS charge_status, charge.version AS charge_version,
           charge.total_fen - COALESCE((
             SELECT SUM(adjustment.amount_fen) FROM financial_charge_adjustment adjustment

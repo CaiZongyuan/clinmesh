@@ -619,8 +619,20 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(diagnosisDisallowed.status).toBe(409)
     const diagnosisDisallowedError = apiErrorSchema.parse(await diagnosisDisallowed.json())
     expect(diagnosisDisallowedError).toMatchObject({
-      error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' },
+      error: {
+        code: 'CATALOG_CONFLICT',
+        details: {
+          blockedMedications: [{
+            allowedIndicationPrefixes: ['J09', 'J10', 'J11'],
+            catalogItemId: 'medication-oseltamivir',
+            confirmedDiagnosisCodes: ['R50.9'],
+            nameZh: '磷酸奥司他韦胶囊',
+          }],
+        },
+        reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+      },
     })
+    expect(diagnosisDisallowedError.error.message).toContain('磷酸奥司他韦胶囊')
     expect(diagnosisDisallowedError.error.message).toContain('allowed ICD-10 prefixes: J09, J10, J11')
 
     // 3. Disallowed dose/frequency & disallowed course/quantity
@@ -1451,5 +1463,299 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       medicationId: 'medication-nitroglycerin',
       routeCode: 'SL',
     })
+  })
+
+  it('collects all indication-mismatched medications into details.blockedMedications and allows withdrawing and re-issuing a replacement prescription through payment and pharmacy', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password, { includeBillingRoles: true })
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    let encounterVersion = await confirmDiagnosis(
+      runtime,
+      visit.doctor,
+      visit.encounterId,
+      visit.encounterVersion,
+      'diagnosis-fever',
+    )
+
+    // 1. Save a draft with TWO off-indication hospital medications (oseltamivir + nitroglycerin under R50.9 fever)
+    const saveOffIndication = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: {
+            expectedDraftVersion: 0,
+            items: [
+              {
+                catalogItemId: 'medication-oseltamivir',
+                courseDays: 5,
+                doseText: '75 mg',
+                frequencyCode: 'BID',
+                quantity: 1,
+                routeCode: 'PO',
+              },
+              {
+                catalogItemId: 'medication-nitroglycerin',
+                courseDays: 3,
+                doseText: '0.5 mg',
+                frequencyCode: 'PRN',
+                quantity: 1,
+                routeCode: 'SL',
+              },
+            ],
+          },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'PUT',
+      },
+    )
+    expect(saveOffIndication.status).toBe(200)
+    const offDraft = prescriptionDraftResponseSchema.parse(await saveOffIndication.json()).data
+
+    const issueOffIndication = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: offDraft.draftVersion },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(issueOffIndication.status).toBe(409)
+    const multiBlockedError = apiErrorSchema.parse(await issueOffIndication.json())
+    expect(multiBlockedError.error.code).toBe('CATALOG_CONFLICT')
+    expect(multiBlockedError.error.reason).toBe('PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED')
+    expect(multiBlockedError.error.details).toMatchObject({
+      blockedMedications: [
+        {
+          allowedIndicationPrefixes: ['J09', 'J10', 'J11'],
+          catalogItemId: 'medication-oseltamivir',
+          confirmedDiagnosisCodes: ['R50.9'],
+          nameZh: '磷酸奥司他韦胶囊',
+        },
+        {
+          allowedIndicationPrefixes: ['I20', 'I21', 'I24', 'I25'],
+          catalogItemId: 'medication-nitroglycerin',
+          confirmedDiagnosisCodes: ['R50.9'],
+          nameZh: '硝酸甘油片',
+        },
+      ],
+    })
+
+    // 2. Confirm influenza, save & issue P1 (oseltamivir), then verify concurrent draft is blocked
+    encounterVersion = await confirmDiagnosis(
+      runtime,
+      visit.doctor,
+      visit.encounterId,
+      encounterVersion,
+      'diagnosis-influenza',
+      2,
+    )
+    const saveP1 = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: {
+            expectedDraftVersion: offDraft.draftVersion,
+            items: [{
+              catalogItemId: 'medication-oseltamivir',
+              courseDays: 5,
+              doseText: '75 mg',
+              frequencyCode: 'BID',
+              quantity: 1,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'PUT',
+      },
+    )
+    expect(saveP1.status).toBe(200)
+    const draftP1 = prescriptionDraftResponseSchema.parse(await saveP1.json()).data
+
+    const issueP1Res = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: draftP1.draftVersion },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(issueP1Res.status).toBe(200)
+    const issuedP1 = issuePrescriptionResponseSchema.parse(await issueP1Res.json())
+    const charge1Id = issuedP1.effects
+      .find(effect => effect.reference.startsWith('ChargeItem/'))
+      ?.reference.slice('ChargeItem/'.length)
+    expect(charge1Id).toBeTruthy()
+
+    const blockedConcurrentDraft = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: {
+            expectedDraftVersion: issuedP1.data.draftVersion,
+            items: [{
+              catalogItemId: 'medication-acetaminophen',
+              courseDays: 3,
+              doseText: '0.5 g',
+              frequencyCode: 'PRN',
+              quantity: 1,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'PUT',
+      },
+    )
+    expect(blockedConcurrentDraft.status).toBe(409)
+    expect(apiErrorSchema.parse(await blockedConcurrentDraft.json())).toMatchObject({
+      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ALREADY_ISSUED' },
+    })
+
+    // 3. Withdraw P1 while Encounter is still in-progress
+    const withdrawP1Res = await runtime.app.request(
+      `/api/his/v1/prescriptions/${issuedP1.data.prescription.id}/actions/withdraw`,
+      {
+        body: JSON.stringify({
+          expectedVersions: Object.fromEntries(
+            issuedP1.data.prescription.items.map(item => [`MedicationRequest/${item.medicationRequestId}`, item.medicationRequestVersion]),
+          ),
+          input: { expectedPrescriptionVersion: issuedP1.data.prescription.version },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(withdrawP1Res.status).toBe(200)
+    expect(withdrawPrescriptionResponseSchema.parse(await withdrawP1Res.json()).data.status).toBe('withdrawn')
+
+    // 4. Save replacement draft and issue P2 (acetaminophen)
+    const saveP2 = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: {
+            expectedDraftVersion: issuedP1.data.draftVersion,
+            items: [{
+              catalogItemId: 'medication-acetaminophen',
+              courseDays: 3,
+              doseText: '0.5 g',
+              frequencyCode: 'PRN',
+              quantity: 1,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'PUT',
+      },
+    )
+    expect(saveP2.status, await saveP2.clone().text()).toBe(200)
+    const draftP2 = prescriptionDraftResponseSchema.parse(await saveP2.json()).data
+
+    const issueP2Res = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: draftP2.draftVersion },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(issueP2Res.status, await issueP2Res.clone().text()).toBe(200)
+    const issuedP2 = issuePrescriptionResponseSchema.parse(await issueP2Res.json())
+    const charge2Id = issuedP2.effects
+      .find(effect => effect.reference.startsWith('ChargeItem/'))
+      ?.reference.slice('ChargeItem/'.length)
+    expect(charge2Id).toBeTruthy()
+    expect(charge2Id).not.toBe(charge1Id)
+    expect(issuedP2.data.prescription.id).not.toBe(issuedP1.data.prescription.id)
+
+    // Doctor case detail returns the active replacement prescription P2 (not withdrawn P1)
+    const caseAfterReissue = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, {
+        headers: { cookie: visit.doctor },
+      })).json(),
+    )
+    expect(caseAfterReissue.medicationConclusion?.prescription).toMatchObject({
+      id: issuedP2.data.prescription.id,
+      status: 'signed',
+    })
+
+    // 5. Complete encounter -> old P1 charge stays blocked, P2 charge pays cleanly and enters pharmacy queue
+    const completeRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: encounterVersion }, input: {} }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(completeRes.status, await completeRes.clone().text()).toBe(200)
+
+    const staleChargePreview = await runtime.app.request('/api/his/v1/payments/actions/preview', {
+      body: JSON.stringify({
+        expectedVersions: { [`ChargeItem/${charge1Id!}`]: '1' },
+        input: { caseId: visit.caseId, category: 'medication', chargeItemId: charge1Id!, simulatorRule: 'success' },
+      }),
+      headers: commandHeaders(visit.cashier),
+      method: 'POST',
+    })
+    expect(staleChargePreview.status).toBe(409)
+    expect(apiErrorSchema.parse(await staleChargePreview.json())).toMatchObject({
+      error: { code: 'WORKFLOW_CONFLICT' },
+    })
+
+    const pendingBills = billingQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/billing/queue?category=medication&status=pending&pageSize=20', {
+        headers: { cookie: visit.cashier },
+      })).json(),
+    ).items.filter(item => item.caseId === visit.caseId)
+    expect(pendingBills).toHaveLength(1)
+    expect(pendingBills[0]?.chargeItemId).toBe(charge2Id)
+
+    const payPreview = paymentPreviewResponseSchema.parse(
+      await (await runtime.app.request('/api/his/v1/payments/actions/preview', {
+        body: JSON.stringify({
+          expectedVersions: { [`ChargeItem/${charge2Id!}`]: String(pendingBills[0]!.chargeVersion) },
+          input: { caseId: visit.caseId, category: 'medication', chargeItemId: charge2Id!, simulatorRule: 'success' },
+        }),
+        headers: commandHeaders(visit.cashier),
+        method: 'POST',
+      })).json(),
+    ).data
+    const payConfirm = paymentResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/payments/${payPreview.previewId}/actions/confirm`, {
+        body: JSON.stringify({
+          expectedVersions: { [`ChargeItem/${payPreview.chargeItemId}`]: String(payPreview.chargeVersion) },
+          input: { commitToken: payPreview.commitToken },
+        }),
+        headers: commandHeaders(visit.cashier),
+        method: 'POST',
+      })).json(),
+    ).data
+    expect(payConfirm.status).toBe('awaiting-dispense')
+
+    const pharmacyQueue = pharmacyQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/pharmacy/queue?status=pending&pageSize=20', {
+        headers: { cookie: visit.pharmacist },
+      })).json(),
+    )
+    const caseRxItems = pharmacyQueue.items.filter(item => item.caseId === visit.caseId)
+    expect(caseRxItems).toHaveLength(1)
+    expect(caseRxItems[0]?.prescriptionId).toBe(issuedP2.data.prescription.id)
+    expect(caseRxItems[0]?.medications[0]?.medicationId).toBe('medication-acetaminophen')
   })
 })
