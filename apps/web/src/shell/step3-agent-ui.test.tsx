@@ -21,6 +21,10 @@ import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { useAgentPresenceStore } from './agent-presence-store.ts'
 import { useClinicalSuggestionsBridgeStore } from './clinical-suggestions-bridge.ts'
+import {
+  doctorCaseDetailQueryKey,
+  useConsultationAmbientStore,
+} from './consultation-ambient-store.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { resolveAgentApproval, submitAgentUiBridgeResult } from '../features/assistant/agent-sessions-api.ts'
 import { ClinicianAssistantSidebar } from '../features/assistant/clinician-assistant-sidebar.tsx'
@@ -291,10 +295,12 @@ beforeEach(() => {
   localStorage.clear()
   writeLlmSettings(DEFAULT_LLM_SETTINGS)
   useActiveEncounterStore.getState().clearActiveEncounter()
+  useConsultationAmbientStore.getState().resetAmbientOverride()
   useSpaceNavigationStore.getState().setRightSidebarTab(null)
   useClinicalSuggestionsBridgeStore.setState({
     headerStatus: { pendingSuggestionCount: 0, pendingApprovalCount: 0 },
     centerDraftByCaseId: {},
+    autoAcceptedIdsByCaseId: {},
     undoSnapshotsByCaseId: {},
     optimisticStatusByCaseId: {},
     revertedIdsByCaseId: {},
@@ -1827,7 +1833,46 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
         return Response.json({ items: [] })
       }
       if (url.pathname.includes('/disease-packs')) {
-        return Response.json({ packs: [], preloads: [] })
+        return Response.json({
+          evaluatedAt: nowIso,
+          packs: [{
+            activationReason: 'trigger-matched',
+            activationStatus: 'active',
+            allowedTools: [],
+            currentStageId: 'stage-initial',
+            forbiddenActions: [],
+            localizations: {},
+            manualOverride: null,
+            manualOverrideVersion: 0,
+            matchedInapplicableIds: [],
+            matchedInapplicables: [],
+            matchedTriggerIds: ['trig-1'],
+            matchedTriggers: [],
+            packId: 'pack-chest-pain',
+            packType: 'full',
+            readinessTasks: [],
+            recognitionCard: null,
+            specialty: 'cardiology',
+            stages: [{
+              active: true,
+              id: 'stage-initial',
+              matchedFactIds: [],
+              order: 0,
+              orderSetIds: [],
+              questionnaireItemCodes: [],
+              taskIds: [],
+              titleZh: '急诊分诊阶段',
+              topicIds: ['topic-htn'],
+            }],
+            status: 'active',
+            titleEn: 'Acute Chest Pain Pack',
+            titleZh: '急性胸痛专病包',
+            version: '1.0.0',
+          }],
+          preloads: [],
+          subjectId: 'case-guide-1',
+          subjectKind: 'outpatient',
+        })
       }
       if (url.pathname.includes('/clinical-scores')) {
         return Response.json({ scores: [] })
@@ -1899,7 +1944,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     renderWithRouter(<SidebarToggleHarness />)
 
     const suggestionsPane = await screen.findByTestId('clinical-suggestions-pane')
-    const guideBtn = await within(suggestionsPane).findByRole('button', { name: '指南原文' })
+    const sharedSpecialtyDock = await screen.findByTestId('assistant-specialty-dock')
+    expect(within(suggestionsPane).queryByRole('button', { name: '指南原文' })).toBeNull()
+    const guideBtn = await within(sharedSpecialtyDock).findByRole('button', { name: '指南原文' })
     await user.click(guideBtn)
     expect(await screen.findByTestId('assistant-guideline-drawer')).toBeTruthy()
 
@@ -1916,11 +1963,12 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     })
 
     await user.click(screen.getByTestId('toggle-sidebar-btn'))
-    const reopenedSuggestionsPane = await screen.findByTestId('clinical-suggestions-pane')
+    const reopenedDock = await screen.findByTestId('assistant-specialty-dock')
+    expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
     expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
 
     // Clicking "指南原文" again opens the drawer cleanly on demand
-    await user.click(await within(reopenedSuggestionsPane).findByRole('button', { name: '指南原文' }))
+    await user.click(await within(reopenedDock).findByRole('button', { name: '指南原文' }))
     expect(await screen.findByTestId('assistant-guideline-drawer')).toBeTruthy()
 
     // Even if the sidebar is collapsed programmatically while the drawer is open, reopening stays clean
@@ -1932,5 +1980,179 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await user.click(screen.getByTestId('toggle-sidebar-btn'))
     expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
     expect(screen.queryByTestId('assistant-guideline-drawer')).toBeNull()
+  })
+
+  it('Plan C: shares one AssistantSpecialtyDock across tabs, renders paused bar only when OFF, and gates auto-staging behind the master switch', async () => {
+    const user = userEvent.setup()
+    useSpaceNavigationStore.getState().setRightSidebarTab('suggestions')
+    useActiveEncounterStore.getState().setActiveEncounter({
+      caseId: 'case-plan-c',
+      encounterId: 'enc-plan-c',
+      patientId: 'pat-plan-c',
+      patientName: '陈志远',
+      targetKind: 'outpatient',
+      canWrite: true,
+    })
+
+    const sessionId = 'asess-plan-c'
+    const nowIso = '2026-08-24T09:10:00.000Z'
+    const pendingDxSuggestion = {
+      id: 'sug-dx-plan-c',
+      domain: 'diagnosis' as const,
+      source: 'agent' as const,
+      sourceLabel: 'AI 助手',
+      title: '急性冠脉综合征',
+      status: 'pending' as const,
+      catalogItemId: 'dx-acs',
+      code: 'I24.901',
+      display: '急性冠脉综合征',
+      role: 'primary' as const,
+      verificationStatus: 'provisional' as const,
+      rationale: '典型胸骨后闷痛伴出汗',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    const detailPayload: AgentSessionDetail = {
+      session: {
+        sessionId,
+        conversationId: 301,
+        kind: 'clinician-assistant',
+        title: '陈志远 · 门诊伴随记录',
+        status: 'idle',
+        messageCount: 0,
+        lastError: null,
+        forkedFromSessionId: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        scope: {
+          workspaceId: doctorSession.actor.workspaceId,
+          epoch: doctorSession.actor.epoch,
+          roleCode: 'outpatient-doctor',
+          encounterId: 'enc-plan-c',
+          caseId: 'case-plan-c',
+          patientId: 'pat-plan-c',
+        },
+      },
+      messages: [],
+      canRetryLatest: false,
+      latestContextCall: null,
+      pendingApprovals: [],
+      pendingUiRequests: [],
+      clinicalSuggestions: [pendingDxSuggestion],
+      mutationVersion: 1,
+    }
+    let resolvedAcceptCalls = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/agents/providers/catalog') {
+        return Response.json(sampleCatalogResponse)
+      }
+      if (url.pathname === '/api/agents/capabilities') {
+        return Response.json(buildRoleAgentCapabilitiesManifest('outpatient-doctor'))
+      }
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        return Response.json({ sessions: [detailPayload.session] })
+      }
+      if (url.pathname === `/api/agents/sessions/${sessionId}` && method === 'GET') {
+        return Response.json(detailPayload)
+      }
+      if (url.pathname === `/api/agents/sessions/${sessionId}/suggestions/sug-dx-plan-c/resolve` && method === 'POST') {
+        resolvedAcceptCalls += 1
+        return Response.json({
+          suggestion: { ...pendingDxSuggestion, status: 'accepted' },
+          detail: {
+            ...detailPayload,
+            clinicalSuggestions: [{ ...pendingDxSuggestion, status: 'accepted' }],
+          },
+        })
+      }
+      if (url.pathname.includes('/clinical-entities')) {
+        return Response.json({ encounterId: 'enc-plan-c', caseId: 'case-plan-c', entities: [] })
+      }
+      if (url.pathname === '/api/agents/memory') {
+        return Response.json({ items: [] })
+      }
+      if (url.pathname.includes('/disease-packs')) {
+        return Response.json({ packs: [], preloads: [] })
+      }
+      if (url.pathname.includes('/clinical-prompts')) {
+        return Response.json({ cards: [] })
+      }
+      if (url.pathname.includes('/clinical-scores')) {
+        return Response.json({ scores: [] })
+      }
+      if (url.pathname.includes('/guideline-topics')) {
+        return Response.json({ encounterId: 'enc-plan-c', evaluatedAt: nowIso, items: [] })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    const queryClient = createTestQueryClient()
+    queryClient.setQueryData(
+      doctorCaseDetailQueryKey(doctorSession.actor, 'case-plan-c'),
+      {
+        caseId: 'case-plan-c',
+        status: 'in-progress',
+        patient: {
+          id: 'pat-plan-c',
+          name: '陈志远',
+          gender: 'male',
+          birthDate: '1959-09-15',
+        },
+        encounter: { id: 'enc-plan-c', status: 'in-progress', version: '1' },
+      },
+    )
+
+    const rootRoute = createRootRoute()
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/',
+      component: () => (
+        <ClinicianAssistantSidebar
+          locale="zh-CN"
+          onCollapse={() => {}}
+          onExpand={() => {}}
+          open
+          session={doctorSession}
+        />
+      ),
+    })
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+
+    // 1. Standard mode starts with master auto-suggestion switch OFF -> suggestion loads as pending, paused bar is visible, and auto-staging is blocked
+    expect(await screen.findByTestId('clinical-suggestions-pane')).toBeTruthy()
+    expect(await screen.findByTestId('assistant-tab-suggestions-count')).toBeTruthy()
+    expect(await screen.findByTestId('assistant-ambient-paused-bar')).toBeTruthy()
+    expect(screen.getAllByTestId('assistant-specialty-dock')).toHaveLength(1)
+    expect(screen.queryByTestId('assistant-ambient-bar')).toBeNull()
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(0)
+    expect(resolvedAcceptCalls).toBe(0)
+
+    // 2. Switching to AI 助手 tab keeps the single shared specialty dock and paused bar visible
+    await user.click(screen.getByTestId('assistant-tab-chat'))
+    expect(screen.getAllByTestId('assistant-specialty-dock')).toHaveLength(1)
+    expect(screen.getByTestId('assistant-ambient-paused-bar')).toBeTruthy()
+    await user.click(screen.getByTestId('assistant-tab-suggestions'))
+
+    // 3. Clicking 「开启」 resumes the master switch -> paused bar disappears and pending safe suggestions auto-stage
+    await user.click(screen.getByTestId('assistant-ambient-resume'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('assistant-ambient-paused-bar')).toBeNull()
+      expect(useConsultationAmbientStore.getState().ambientOverride).toBe(true)
+      expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue).toHaveLength(1)
+    })
+    expect(useClinicalSuggestionsBridgeStore.getState().pendingApplyQueue[0]?.suggestion.id).toBe('sug-dx-plan-c')
+    await waitFor(() => expect(resolvedAcceptCalls).toBe(1))
   })
 })

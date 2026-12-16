@@ -40,8 +40,8 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
-    await sidebar.getByTestId('assistant-ambient-toggle').click()
-    await expect(sidebar.getByTestId('assistant-ambient-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('assistant-ambient-toggle').click()
+    await expect(page.getByTestId('assistant-ambient-toggle')).toHaveAttribute('aria-checked', 'true')
 
     const consultation = await openFloatingConsultation(page)
     await consultation.getByRole('textbox', { name: '向患者提问', exact: true }).fill('请说说这次胸部不舒服的情况。')

@@ -1144,9 +1144,8 @@ describe('diagnosis workspace', () => {
     const list = screen.getByRole('region', { name: '诊断列表' })
     expect(within(list).getByText(new RegExp(page.messages.diagnosisConfirmed))).toBeTruthy()
     expect(within(list).getByText(/当前版本 1/)).toBeTruthy()
-    expect(within(list).getByText(/本次就诊结束前仍可继续修改/)).toBeTruthy()
+    expect(within(list).queryByText(/本次就诊结束前仍可继续修改/)).toBeNull()
     expect(within(list).getByRole('button', { name: '修改当前诊断' })).toBeTruthy()
-    expect(screen.getAllByText(/本次就诊结束前仍可继续修改/)).toHaveLength(1)
   })
   it('folds draft-saved feedback into the single autosave status line', () => {
     const page = props({ state: savedState() })

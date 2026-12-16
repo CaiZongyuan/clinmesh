@@ -289,62 +289,15 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     }
   }
 
-  const showDepartmentPortal = departmentPortalOpen
-    || (
-      !departmentPortalDismissed
-      && activeSection !== 'diseaseGovernance'
-      && shouldShowDepartmentPortal(session.data)
-    )
-
-  if (showDepartmentPortal) {
-    return (
-      <DepartmentPortal
-        error={roleChange.error}
-        locale={preferences.locale}
-        onCancel={departmentPortalOpen ? () => setDepartmentPortalOpen(false) : undefined}
-        onEnterGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
-        onSelectRole={practitionerRoleId => {
-          setPendingPostRolePath(null)
-          roleChange.mutate(practitionerRoleId)
-        }}
-        onSignOut={() => signOutRequest.mutate()}
-        pending={roleChange.isPending}
-        session={session.data}
-        signOutPending={signOutRequest.isPending}
-      />
-    )
-  }
-
-  const roleSection: WorkspaceSection = chiefInAdminRole
-    ? 'diseaseGovernance'
-    : roleSections[session.data.actor.roleCode]
-  const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
-  const needsDepartmentSelection = shouldShowDepartmentPortal(session.data) || chiefInAdminRole
-  const handleOpenClinicalWorkbench = () => {
-    if (needsDepartmentSelection) {
-      setDepartmentPortalOpen(true)
-      return
-    }
-    setDepartmentPortalOpen(false)
-    void navigate({ to: clinicalHomePath })
-  }
-  const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
-    ? activeSection
-    : canOpenGovernance && activeSection === 'diseaseGovernance'
-      ? 'diseaseGovernance'
-      : activeSection === roleSection
-        ? activeSection
-        : roleSection
-
   const previewResetConfirmText = preferences.locale === 'zh-CN'
     ? '重置 Preview 演示环境并重建 4 个专病演示剧本'
     : 'Reset Preview demo workspace and restore 4 clinical demo scripts'
   const canResetPreviewDemo = session.data.previewMode === true && canOpenGovernance
-  const previewHeaderActions = canResetPreviewDemo ? (
+  const previewResetActions = canResetPreviewDemo ? (
     <>
       <Button
         data-agent-confirm={previewResetConfirmText}
-        data-testid="topbar-reset-preview-demo"
+        data-testid="portal-reset-preview-demo"
         disabled={previewResetMutation.isPending}
         onClick={() => setResetDemoDialogOpen(true)}
         size="sm"
@@ -397,11 +350,57 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     </>
   ) : undefined
 
+  const showDepartmentPortal = departmentPortalOpen
+    || (
+      !departmentPortalDismissed
+      && activeSection !== 'diseaseGovernance'
+      && shouldShowDepartmentPortal(session.data)
+    )
+
+  if (showDepartmentPortal) {
+    return (
+      <DepartmentPortal
+        error={roleChange.error}
+        headerExtraActions={previewResetActions}
+        locale={preferences.locale}
+        onEnterGovernance={canOpenGovernance ? handleEnterGovernance : undefined}
+        onSelectRole={practitionerRoleId => {
+          setPendingPostRolePath(null)
+          roleChange.mutate(practitionerRoleId)
+        }}
+        onSignOut={() => signOutRequest.mutate()}
+        pending={roleChange.isPending}
+        session={session.data}
+        signOutPending={signOutRequest.isPending}
+      />
+    )
+  }
+
+  const roleSection: WorkspaceSection = chiefInAdminRole
+    ? 'diseaseGovernance'
+    : roleSections[session.data.actor.roleCode]
+  const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
+  const needsDepartmentSelection = shouldShowDepartmentPortal(session.data) || chiefInAdminRole
+  const handleOpenClinicalWorkbench = () => {
+    if (needsDepartmentSelection) {
+      setDepartmentPortalOpen(true)
+      return
+    }
+    setDepartmentPortalOpen(false)
+    void navigate({ to: clinicalHomePath })
+  }
+  const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
+    ? activeSection
+    : canOpenGovernance && activeSection === 'diseaseGovernance'
+      ? 'diseaseGovernance'
+      : activeSection === roleSection
+        ? activeSection
+        : roleSection
+
   return (
     <WorkspaceShell
       activeSection={effectiveSection}
       assistantOpen={assistantOpen}
-      headerExtraActions={previewHeaderActions}
       locale={preferences.locale}
       needsDepartmentSelection={needsDepartmentSelection}
       onAssistantOpenChange={setAssistantOpen}

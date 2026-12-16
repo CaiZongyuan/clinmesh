@@ -30,7 +30,6 @@ import {
   MessageSquarePlusIcon,
   Minimize2Icon,
   PanelRightCloseIcon,
-  RadioIcon,
   SettingsIcon,
   SparklesIcon,
   Undo2Icon,
@@ -878,7 +877,7 @@ export function ClinicianAssistantSidebar({
   ])
 
   useEffect(() => {
-    if (!showSuggestionsTab || !canAutoAccept || activeOutpatientCaseId === null) return
+    if (!showSuggestionsTab || !ambientPreferenceEnabled || !canAutoAccept || activeOutpatientCaseId === null) return
     const bridge = useClinicalSuggestionsBridgeStore.getState()
     const alreadyAutoAccepted = bridge.autoAcceptedIdsByCaseId[activeOutpatientCaseId]
     const targets = selectAutoAcceptableSuggestions(
@@ -904,6 +903,7 @@ export function ClinicianAssistantSidebar({
     }
   }, [
     activeOutpatientCaseId,
+    ambientPreferenceEnabled,
     canAutoAccept,
     existingPrescriptionTrack,
     handleServerResolveSuggestion,
@@ -1062,8 +1062,8 @@ export function ClinicianAssistantSidebar({
   }, [activeEncounter.caseId])
 
   useEffect(() => {
-    onRunningChangeRef.current?.(isRunning)
-  }, [isRunning])
+    onRunningChangeRef.current?.(isRunning || ambientActive)
+  }, [ambientActive, isRunning])
 
   const activeMutationVersion = activeDetail?.mutationVersion ?? 0
 
@@ -1613,6 +1613,51 @@ export function ClinicianAssistantSidebar({
           </header>
         )}
 
+        {/* Shared Specialty Companion Dock (single row above both Smart Suggestions and AI Chat tabs) */}
+        <AssistantSpecialtyDock
+          context={specialtyContext}
+          openGuidelineNonce={guidelineDrawerNonce}
+          zh={zh}
+        />
+
+        {/* Light Paused Notice (ONLY rendered when master auto-suggestion switch is OFF; zero height when ON) */}
+        {showSuggestionsTab && !ambientEnabled ? (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-xs"
+            data-testid="assistant-ambient-paused-bar"
+          >
+            <span className="min-w-0 truncate text-muted-foreground">
+              {zh ? '自动建议已暂停 · 不自动写入草稿' : 'Auto-suggestions paused · drafts untouched'}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                className="h-6 px-2 text-xs"
+                data-testid="assistant-ambient-manual-run"
+                disabled={isRunning || ambientLocalSyncing || activeOutpatientCaseId === null}
+                onClick={() => {
+                  setRightSidebarTabPref('suggestions')
+                  handleAskAssistantForSuggestions()
+                }}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '手动生成' : 'Run once'}
+              </Button>
+              <Button
+                className="h-6 border-info/40 bg-info/10 px-2 text-xs text-info hover:bg-info/15 hover:text-info"
+                data-testid="assistant-ambient-resume"
+                onClick={() => setAmbientEnabled(true)}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                {zh ? '开启' : 'Resume'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub (includes inline high-risk approval cards) */}
         {showSuggestionsTab && effectiveRightTab === 'suggestions' ? (
           <ClinicalSuggestionsPane
@@ -1626,7 +1671,6 @@ export function ClinicianAssistantSidebar({
             isRunning={isRunning || ambientLocalSyncing}
             onAmbientAction={handleAmbientAction}
             onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
-            onOpenGuidelineDrawer={() => setGuidelineDrawerNonce(current => current + 1)}
             onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
             onRestoreAmbientField={(field, appliedValue, updatedAt) => {
               if (activeOutpatientCaseId === null) return
@@ -1745,73 +1789,6 @@ export function ClinicianAssistantSidebar({
               </div>
             </div>
           ) : null}
-
-        {session.actor.roleCode === 'outpatient-doctor' ? (
-          <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-1.5"
-            data-testid="assistant-ambient-bar"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs">
-              <RadioIcon
-                aria-hidden="true"
-                className={ambientActive
-                  ? 'size-3.5 shrink-0 animate-pulse text-info'
-                  : ambientEnabled
-                    ? 'size-3.5 shrink-0 text-info'
-                    : 'size-3.5 shrink-0 text-muted-foreground'}
-              />
-              <span className="truncate font-medium text-foreground/90">
-                {zh ? '随问诊自动记录' : 'Ambient charting'}
-              </span>
-              <span className="hidden truncate text-[0.6875rem] text-muted-foreground @[370px]/assistant-sidebar:inline">
-                {ambientActive
-                  ? (zh ? '同步病历与建议中…' : 'Syncing EMR & actions…')
-                  : ambientEnabled
-                    ? (zh ? '保护手改 · 不自动签署' : 'Edits protected')
-                    : (zh ? '已暂停' : 'Paused')}
-              </span>
-            </div>
-            <Button
-              aria-label={ambientEnabled
-                ? (zh ? '关闭随问诊自动记录病历' : 'Disable ambient consultation charting')
-                : (zh ? '开启随问诊自动记录病历' : 'Enable ambient consultation charting')}
-              aria-pressed={ambientEnabled}
-              className={ambientEnabled
-                ? 'h-6 shrink-0 gap-1 rounded-full border-info/50 bg-info/10 px-2 text-[0.6875rem] text-info hover:bg-info/15 hover:text-info'
-                : 'h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem] text-muted-foreground'}
-              data-ambient-active={ambientActive ? 'true' : 'false'}
-              data-ambient-enabled={ambientEnabled ? 'true' : 'false'}
-              data-testid="assistant-ambient-toggle"
-              onClick={() => {
-                const next = !ambientEnabled
-                setAmbientEnabled(next)
-                flashNotice(next
-                  ? (zh ? '已开启随问诊自动记录病历与推荐' : 'Ambient consultation charting enabled')
-                  : (zh ? '已暂停随问诊自动记录' : 'Ambient consultation charting paused'))
-              }}
-              size="xs"
-              title={zh
-                ? '开启后每轮问诊及签署病历、确认诊断、阅读报告、更新诊断/病历、开处方时自动推演下一步建议并默认写入中间工作区草稿（保护手改、不自动签署）'
-                : 'Automatically drafts EMR updates and advances next-step suggestions into center drafts after each patient reply or key clinician action'}
-              type="button"
-              variant={ambientEnabled ? 'outline' : 'ghost'}
-            >
-              <span>
-                {ambientActive
-                  ? (zh ? '记录中…' : 'Syncing…')
-                  : ambientEnabled
-                    ? (zh ? '已开启' : 'On')
-                    : (zh ? '已关闭' : 'Off')}
-              </span>
-            </Button>
-          </div>
-        ) : null}
-
-        <AssistantSpecialtyDock
-          context={specialtyContext}
-          openGuidelineNonce={guidelineDrawerNonce}
-          zh={zh}
-        />
 
         {/* Continuous Claude Desktop-style conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col">

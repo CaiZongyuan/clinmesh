@@ -686,7 +686,8 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
 
   // 10. 在「设置 → 外观」修改悬浮问诊窗默认贴边位置与轻透不透明度，返回工作台验证持久化与实时生效
   await page.setViewportSize({ width: 1280, height: 860 })
-  await page.getByRole('button', { name: '设置中心', exact: true }).click()
+  await page.getByRole('button', { name: '用户菜单', exact: true }).click()
+  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
   await expect(page.getByTestId('consultation-default-snap-toggle')).toBeVisible()
   await page.getByTestId('consultation-default-snap-toggle').getByRole('button', { name: '右下', exact: true }).click()
   const opacityThumb = page.getByRole('slider', { name: '轻透不透明度滑块', exact: true })

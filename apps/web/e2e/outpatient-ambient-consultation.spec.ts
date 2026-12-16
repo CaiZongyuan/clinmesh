@@ -39,18 +39,21 @@ test('outpatient ambient consultation copilot incrementally updates EMR, protect
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toHaveCount(0)
 
-    // 3. Expand right clinician assistant sidebar, verify ambient toggle defaults OFF in standard mode, and toggle ON
+    // 3. Verify topbar split capsule auto-suggestion switch defaults OFF in standard mode, toggles ON without toggling sidebar, and shows paused bar inside sidebar only when OFF
+    const ambientToggle = page.getByTestId('assistant-ambient-toggle')
+    await expect(ambientToggle).toBeVisible()
+    await expect(ambientToggle).toHaveAttribute('aria-checked', 'false')
+
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
     await expect(sidebar).toBeVisible()
+    await expect(sidebar.getByTestId('assistant-ambient-paused-bar')).toBeVisible()
 
-    const ambientToggle = sidebar.getByTestId('assistant-ambient-toggle')
-    await expect(ambientToggle).toBeVisible()
-    await expect(ambientToggle).toHaveAttribute('aria-pressed', 'false')
     await ambientToggle.click()
-    await expect(ambientToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(ambientToggle).toHaveAttribute('aria-checked', 'true')
+    await expect(sidebar.getByTestId('assistant-ambient-paused-bar')).toHaveCount(0)
 
-    // Verify narrow sidebar width (320px) keeps header title, icon actions, and ambient bar non-overlapping
+    // Verify narrow sidebar width (320px) keeps header title, icon actions, and shared specialty dock non-overlapping
     const resizer = sidebar.getByRole('separator', { name: '调整临床助手侧栏宽度' })
     await resizer.focus()
     for (let i = 0; i < 4; i += 1) {
@@ -58,15 +61,9 @@ test('outpatient ambient consultation copilot incrementally updates EMR, protect
     }
     const titleBox = await sidebar.getByTestId('assistant-session-title').boundingBox()
     const actionsBox = await sidebar.getByTestId('assistant-header-actions').boundingBox()
-    const ambientBarBox = await sidebar.getByTestId('assistant-ambient-bar').boundingBox()
-    const ambientToggleBox = await ambientToggle.boundingBox()
     expect(titleBox).not.toBeNull()
     expect(actionsBox).not.toBeNull()
-    expect(ambientBarBox).not.toBeNull()
-    expect(ambientToggleBox).not.toBeNull()
     expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(actionsBox!.x + 1)
-    expect(ambientBarBox!.y).toBeGreaterThanOrEqual(actionsBox!.y + actionsBox!.height - 1)
-    expect(ambientToggleBox!.x + ambientToggleBox!.width).toBeLessThanOrEqual(ambientBarBox!.x + ambientBarBox!.width + 1)
 
     // 4. Record baseline EMR fields and manually edit allergyHistory to verify clinician-edit protection
     const hpiTextarea = page.locator('[data-clinical-document-field="historyOfPresentIllness"] textarea')
@@ -185,8 +182,8 @@ test('doctor clinical milestones auto-trigger next-step suggestions, auto-stage 
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
     await expect(sidebar).toBeVisible()
-    await sidebar.getByTestId('assistant-ambient-toggle').click()
-    await expect(sidebar.getByTestId('assistant-ambient-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('assistant-ambient-toggle').click()
+    await expect(page.getByTestId('assistant-ambient-toggle')).toHaveAttribute('aria-checked', 'true')
 
     // Switch to Smart Suggestions tab so we verify live overview + auto-staging directly
     await sidebar.getByTestId('assistant-tab-suggestions').click()

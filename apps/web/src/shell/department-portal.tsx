@@ -102,8 +102,8 @@ export function formatDepartmentWorkbenchLabel(role: SessionRoleOption, locale: 
 
 export function DepartmentPortal({
   error,
+  headerExtraActions,
   locale,
-  onCancel,
   onEnterGovernance,
   onSelectRole,
   onSignOut,
@@ -112,8 +112,8 @@ export function DepartmentPortal({
   signOutPending,
 }: {
   error?: Error | null | undefined
+  headerExtraActions?: React.ReactNode | undefined
   locale: WorkspaceLocale
-  onCancel?: (() => void) | undefined
   onEnterGovernance?: (() => void) | undefined
   onSelectRole: (practitionerRoleId: string) => void
   onSignOut: () => void
@@ -160,17 +160,7 @@ export function DepartmentPortal({
           </div>
 
           <div className="flex items-center gap-2">
-            {onCancel !== undefined ? (
-              <Button
-                disabled={pending}
-                onClick={onCancel}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                {zh ? '返回当前工作台' : 'Back to workspace'}
-              </Button>
-            ) : null}
+            {headerExtraActions}
             <Button
               disabled={signOutPending}
               onClick={onSignOut}

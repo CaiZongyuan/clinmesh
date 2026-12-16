@@ -653,24 +653,22 @@ describe('laboratory investigation workspace', () => {
     expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
     expect(dialog.queryByRole('table')).toBeNull()
   })
-  it('presents the unselected order form as a compact hint without autosave noise', () => {
+  it('presents the unselected order form without redundant empty or autosave noise', () => {
     render(<LaboratoryPage {...props()} />)
     const form = within(screen.getByRole('region', { name: '检验申请' }))
     expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
-    const hint = form.getByText('尚未选择检验项目')
-    expect(hint.closest('[data-slot="empty"]')).toBeNull()
-    expect(hint.closest('.min-h-16')).toBeNull()
+    expect(form.queryByText('尚未选择检验项目')).toBeNull()
     expect(form.queryByText('修改等待自动保存')).toBeNull()
   })
-  it('shows the localized unselected hint in both locales', () => {
+  it('shows the localized add laboratory item action without redundant empty hint in both locales', () => {
     const zh = props()
     const { unmount } = render(<LaboratoryPage {...zh} />)
-    expect(screen.getByText(zh.messages.laboratoryItemEmpty)).toBeTruthy()
+    expect(screen.queryByText(zh.messages.laboratoryItemEmpty)).toBeNull()
     expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
     unmount()
     const en = props({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
     render(<LaboratoryPage {...en} />)
-    expect(screen.getByText('No laboratory item selected')).toBeTruthy()
+    expect(screen.queryByText('No laboratory item selected')).toBeNull()
     expect(screen.getByRole('button', { name: 'Add laboratory item' })).toBeTruthy()
   })
   it('adds a laboratory item to the shared pending list without overwriting the server draft', async () => {

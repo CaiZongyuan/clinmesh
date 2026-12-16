@@ -20,6 +20,7 @@ import {
 import {
   deriveDynamicStarterPrompts,
   deriveSpecialtySummary,
+  selectScopedGuidelineTopics,
   type AssistantStarterPromptItem,
 } from './assistant-specialty-model.ts'
 
@@ -465,6 +466,80 @@ describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
     expect(summary.factRows).toHaveLength(2)
   })
 
+  it('Plan A: scopes guideline topics strictly to active specialty packs and preloads (returns empty when none active)', () => {
+    const hospitalBundle = makeGuidelineBundle('available')
+    const secondTopic = {
+      ...hospitalBundle.items[0]!,
+      topic: {
+        ...hospitalBundle.items[0]!.topic,
+        id: 'topic-beta',
+        specialty: 'endocrinology',
+        titleEn: 'T2DM Renal Care',
+        titleZh: '2 型糖尿病合并肾病用药',
+      },
+    }
+    const multiTopicBundle: GuidelineTopicBundle = {
+      ...hospitalBundle,
+      items: [hospitalBundle.items[0]!, secondTopic],
+    }
+
+    // 1. 0 active packs & 0 preloads -> returns [] even when hospital returns multiple topics
+    expect(selectScopedGuidelineTopics({
+      guidelineTopics: multiTopicBundle,
+      packs: { evaluatedAt: AT, packs: [makePack('pack-alpha', '冠心病包', { activationStatus: 'inactive', manualOverride: 'disabled' })], preloads: [], subjectId: 'case-1', subjectKind: 'outpatient' },
+      prompts: undefined,
+    })).toEqual([])
+
+    // 2. Active pack-alpha (topic-alpha) -> returns ONLY topic-alpha, excluding unrelated topic-beta
+    const scopedActive = selectScopedGuidelineTopics({
+      guidelineTopics: multiTopicBundle,
+      packs: { evaluatedAt: AT, packs: [makePack('pack-alpha', '冠心病包')], preloads: [], subjectId: 'case-1', subjectKind: 'outpatient' },
+      prompts: undefined,
+    })
+    expect(scopedActive.map(item => item.topic.id)).toEqual(['topic-alpha'])
+
+    // 3. 0 active packs + 1 preload (topic-beta) -> returns ONLY topic-beta
+    const scopedPreload = selectScopedGuidelineTopics({
+      guidelineTopics: multiTopicBundle,
+      packs: {
+        evaluatedAt: AT,
+        packs: [],
+        preloads: [{
+          clueIds: ['clue-beta'],
+          confusablePackIds: [],
+          hasConflictingEvidence: false,
+          packId: 'pack-beta',
+          packVersion: '1.0.0',
+          questionnaireItems: [],
+          reasonZh: '待排糖尿病肾病',
+          ruleOutChecklist: [],
+          sourceRefs: [{ quote: '尿蛋白偏高', sequence: 1, speaker: 'patient', turnId: 'turn-1' }],
+          sourceRevision: 1,
+          titleEn: 'T2DM Renal',
+          titleZh: '糖尿病肾病专病包',
+          topicIds: ['topic-beta'],
+        }],
+        subjectId: 'case-1',
+        subjectKind: 'outpatient',
+      },
+      prompts: undefined,
+    })
+    expect(scopedPreload.map(item => item.topic.id)).toEqual(['topic-beta'])
+
+    // 4. Recognition pack with no stages/topicIds -> returns [] (does not leak unrelated hospital topics)
+    expect(selectScopedGuidelineTopics({
+      guidelineTopics: multiTopicBundle,
+      packs: {
+        evaluatedAt: AT,
+        packs: [makePack('pack-fh', 'FH 早筛包', { packType: 'recognition', currentStageId: null, stages: [] })],
+        preloads: [],
+        subjectId: 'case-1',
+        subjectKind: 'outpatient',
+      },
+      prompts: undefined,
+    })).toEqual([])
+  })
+
   it('syncs bidirectionally with DiseasePackPopover via shared TanStack Query cache and opens verified guideline drawer', async () => {
     let packs: DiseasePackRuntimeEntry[] = [makePack('pack-alpha', '冠心病专病包')]
     let guidelineStatus: 'available' | 'unavailable' = 'available'
@@ -472,12 +547,13 @@ describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       if (method === 'POST' && url.includes('/disease-packs/')) {
-        const body = JSON.parse(String(init?.body)) as { input: { overrideMode: 'disabled' | 'enabled' } }
+        const body = JSON.parse(String(init?.body)) as { input: { overrideMode: 'auto' | 'disabled' | 'enabled' } }
+        const disabled = body.input.overrideMode === 'disabled'
         packs = packs.map(item => ({
           ...item,
-          activationReason: body.input.overrideMode === 'disabled' ? 'manual-disabled' : 'manual-enabled',
-          activationStatus: body.input.overrideMode === 'disabled' ? 'inactive' : 'active',
-          manualOverride: body.input.overrideMode,
+          activationReason: disabled ? 'manual-disabled' : (body.input.overrideMode === 'auto' ? 'trigger-matched' : 'manual-enabled'),
+          activationStatus: disabled ? 'inactive' : 'active',
+          manualOverride: body.input.overrideMode === 'auto' ? null : body.input.overrideMode,
           manualOverrideVersion: item.manualOverrideVersion + 1,
         }))
         return Response.json({
@@ -536,7 +612,7 @@ describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
     expect(within(drawer).getByText(/首诊 10 分钟内完成 12 导联心电图/)).toBeTruthy()
     await user.keyboard('{Escape}')
 
-    // 4. 在中部 DiseasePackPopover 中关闭专病包 → 右侧助手感知区自动清空为“无启用专病”并回退默认快捷指令
+    // 4. 在中部 DiseasePackPopover 中关闭专病包 → 右侧助手感知区自动清空为“无启用专病”、隐藏「指南原文」入口并回退默认快捷指令
     await user.click(screen.getByRole('button', { name: /专病包 1/ }))
     const popover = screen.getByRole('dialog', { name: '专病包' })
     await user.click(within(popover).getByRole('button', { name: '关闭' }))
@@ -544,12 +620,19 @@ describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('assistant-specialty-empty-pill')).toBeTruthy()
+      expect(screen.queryByTestId('assistant-specialty-guide-btn')).toBeNull()
     })
     expect(screen.getByTestId('starter-list').textContent).toContain('整理当前病例摘要')
 
-    // 5. 模拟指南不可用保护态，重新打开指南抽屉展示受保护告警
+    // 5. 模拟指南不可用保护态：无启用专病时仍不显示指南按钮；恢复启用专病包后按钮恢复并展示受保护告警
     guidelineStatus = 'unavailable'
     await client.invalidateQueries()
+    expect(screen.queryByTestId('assistant-specialty-guide-btn')).toBeNull()
+
+    await user.click(within(popover).getByRole('button', { name: '恢复自动' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('assistant-specialty-guide-btn')).toBeTruthy()
+    })
     await user.click(screen.getByTestId('assistant-specialty-guide-btn'))
     const unavailableAlert = await screen.findByTestId('assistant-guideline-unavailable-alert')
     expect(unavailableAlert.textContent).toContain('模拟撤回')

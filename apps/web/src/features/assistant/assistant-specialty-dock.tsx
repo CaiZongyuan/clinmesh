@@ -1,5 +1,6 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
+import type { GuidelineTopicRead } from '@clinmesh/contracts/guideline-topics'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -37,6 +38,7 @@ import {
 import {
   deriveDynamicStarterPrompts,
   deriveSpecialtySummary,
+  selectScopedGuidelineTopics,
   type AssistantSpecialtyFactRow,
   type AssistantSpecialtyPackPill,
   type AssistantSpecialtySummary,
@@ -79,6 +81,7 @@ export interface AssistantSpecialtyContextData {
   readonly summary: AssistantSpecialtySummary
   readonly starterPrompts: readonly AssistantStarterPromptItem[]
   readonly guidelineTopics: ReturnType<typeof useQuery<Awaited<ReturnType<typeof getGuidelineTopics>>>>
+  readonly scopedGuidelineTopics: readonly GuidelineTopicRead[]
   readonly preloads: readonly DiseasePackPreload[]
   readonly consultationCluesVersion: number
   readonly scope: unknown
@@ -146,6 +149,17 @@ export function useAssistantSpecialtyContext(input: {
     [enabled, guidelineTopics.data, input.fallbackStarters, packsQuery.data, promptsQuery.data],
   )
 
+  const scopedGuidelineTopics = useMemo(
+    () => (enabled
+      ? selectScopedGuidelineTopics({
+          packs: packsQuery.data,
+          prompts: promptsQuery.data,
+          guidelineTopics: guidelineTopics.data,
+        })
+      : []),
+    [enabled, guidelineTopics.data, packsQuery.data, promptsQuery.data],
+  )
+
   return {
     enabled,
     canWrite: input.activeEncounter.canWrite ?? true,
@@ -153,6 +167,7 @@ export function useAssistantSpecialtyContext(input: {
     summary,
     starterPrompts,
     guidelineTopics,
+    scopedGuidelineTopics,
     preloads: enabled ? (packsQuery.data?.preloads ?? []) : [],
     consultationCluesVersion: packsQuery.data?.consultationCluesVersion ?? 0,
     scope,
@@ -195,17 +210,25 @@ export function AssistantSpecialtyDock({
   const [preloadGuide, setPreloadGuide] = useState<{ subjectId: string; packId: string } | null>(null)
   const preloadSubjectId = context.target.kind === 'outpatient' ? context.target.caseId : context.target.admissionId
   const lastHandledGuidelineNonceRef = useRef(openGuidelineNonce)
+  const topics = context.scopedGuidelineTopics
+  const hasScopedTopics = topics.length > 0
 
   useEffect(() => {
     if (openGuidelineNonce === 0) {
       lastHandledGuidelineNonceRef.current = 0
       return
     }
-    if (openGuidelineNonce !== lastHandledGuidelineNonceRef.current && context.enabled) {
+    if (openGuidelineNonce !== lastHandledGuidelineNonceRef.current && context.enabled && hasScopedTopics) {
       lastHandledGuidelineNonceRef.current = openGuidelineNonce
       setDrawerOpen(true)
     }
-  }, [context.enabled, openGuidelineNonce])
+  }, [context.enabled, hasScopedTopics, openGuidelineNonce])
+
+  useEffect(() => {
+    if (!hasScopedTopics && drawerOpen) {
+      setDrawerOpen(false)
+    }
+  }, [drawerOpen, hasScopedTopics])
 
   useEffect(() => {
     setDrawerOpen(false)
@@ -213,8 +236,6 @@ export function AssistantSpecialtyDock({
 
   if (!context.enabled) return null
 
-  const preloadTopicIds = new Set(context.preloads.flatMap(item => item.topicIds))
-  const topics = (context.guidelineTopics.data?.items ?? []).filter(item => context.preloads.length === 0 || context.summary.activePills.length > 0 || preloadTopicIds.has(item.topic.id))
   const resolvedTopicId = selectedTopicId !== null && topics.some(item => item.topic.id === selectedTopicId)
     ? selectedTopicId
     : (context.summary.primaryTopicId ?? topics[0]?.topic.id ?? null)

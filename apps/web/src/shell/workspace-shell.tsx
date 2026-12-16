@@ -1,5 +1,4 @@
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
-import { Avatar, AvatarFallback } from '@clinmesh/ui/components/avatar'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import {
@@ -42,6 +41,7 @@ import {
   useSidebar,
 } from '@clinmesh/ui/components/sidebar'
 import { ThemeSwatch } from '@clinmesh/ui/components/theme-swatch'
+import { toast } from '@clinmesh/ui/components/toast'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -77,9 +77,15 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
+import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { useAppearance } from './appearance-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import {
+  resolveConsultationAmbientEnabled,
+  useCaseAmbientState,
+  useConsultationAmbientStore,
+} from './consultation-ambient-store.ts'
 import {
   formatDepartmentRoleTitle,
   getClinicalPortalRoles,
@@ -324,12 +330,14 @@ export function AppearanceControls({
 }
 
 function UserMenu({
+  expanded = false,
   settingsMode,
   locale,
   messages,
   needsDepartmentSelection = false,
   onOpenClinicalWorkbench,
   onRoleChange,
+  onSelectSpace,
   onSignOut,
   onThemeChange,
   roleChangePending,
@@ -337,11 +345,13 @@ function UserMenu({
   theme,
   session,
 }: Pick<PreferenceControlProps, 'messages' | 'onThemeChange' | 'theme'> & {
+  expanded?: boolean | undefined
   settingsMode: boolean
   locale: WorkspaceLocale
   needsDepartmentSelection?: boolean | undefined
   onOpenClinicalWorkbench?: (() => void) | undefined
   onRoleChange: (practitionerRoleId: string) => void
+  onSelectSpace: (space: AppSpaceId) => void
   onSignOut: () => void
   roleChangePending: boolean
   session: SessionContext
@@ -375,22 +385,27 @@ function UserMenu({
         aria-label={messages.userMenu}
         render={(
           <Button
-            className="max-w-40 min-w-0 justify-start px-2 sm:max-w-64"
-            size="sm"
+            className={expanded
+              ? 'h-9 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-left text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground'
+              : 'size-10 shrink-0 rounded-lg p-0 text-muted-foreground transition-colors hover:bg-card/60 hover:text-foreground aria-expanded:bg-card aria-expanded:text-foreground'}
+            data-cm="rail-user-menu"
+            size={expanded ? 'sm' : 'icon'}
             title={activeRoleLabel}
             variant="ghost"
           />
         )}
       >
-        <Avatar className="size-6 shrink-0 rounded-md">
-          <AvatarFallback className="rounded-md">
-            <UserRoundIcon aria-hidden="true" />
-          </AvatarFallback>
-        </Avatar>
-        <span className="hidden truncate text-xs font-medium @min-[480px]/workspace-header:inline">{activeRoleLabel}</span>
-        <ChevronDownIcon aria-hidden="true" data-icon="inline-end" />
+        <UserRoundIcon aria-hidden="true" className={expanded ? 'size-4 shrink-0' : 'size-[18px] shrink-0'} />
+        {expanded ? (
+          <>
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{activeRoleLabel}</span>
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          </>
+        ) : (
+          <span className="sr-only">{activeRoleLabel}</span>
+        )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-64">
+      <DropdownMenuContent align="end" className="min-w-64" side="right" sideOffset={8}>
         <DropdownMenuGroup>
           <DropdownMenuLabel>
             <span className="block text-foreground">{clinicalDisplayName(session.user.name, session.previewMode)}</span>
@@ -448,7 +463,7 @@ function UserMenu({
           <DropdownMenuItem render={<Link to="/research" />}>
             <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => onSelectSpace('settings')}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
           <NotificationsMenu messages={messages} />
         </DropdownMenuGroup>
@@ -824,6 +839,11 @@ export function WorkspaceShell({
   }, [assistantOpen, onAssistantOpenChange])
   const [assistantRunning, setAssistantRunning] = useState(false)
   const suggestionHeaderStatus = useClinicalSuggestionsBridgeStore(s => s.headerStatus)
+  const ambientOverride = useConsultationAmbientStore(s => s.ambientOverride)
+  const setAmbientEnabled = useConsultationAmbientStore(s => s.setAmbientEnabled)
+  const activeOutpatientCaseId = useActiveEncounterStore(s => (s.targetKind === 'outpatient' ? s.caseId : null))
+  const { ambientSyncing } = useCaseAmbientState(activeOutpatientCaseId ?? undefined)
+  const ambientEnabled = resolveConsultationAmbientEnabled(ambientOverride, session.previewMode)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
@@ -994,25 +1014,90 @@ export function WorkspaceShell({
               ? (assistantOpen ? '收起临床助手' : '展开临床助手')
               : (assistantOpen ? 'Hide clinician assistant' : 'Show clinician assistant')
             const tooltipDescription = locale === 'zh-CN'
-              ? '临床助手与智能建议（病历起草、诊断、检验检查与处方推荐）'
-              : 'Clinician Assistant & Smart Suggestions (EMR, diagnosis, orders & Rx)'
+              ? '点击展开或收起右侧临床助手与智能建议侧栏'
+              : 'Toggle the right Clinician Assistant & Smart Suggestions sidebar'
             const pendingCount = suggestionHeaderStatus.pendingSuggestionCount
             const approvalCount = suggestionHeaderStatus.pendingApprovalCount
-            const triggerButton = (
+            const isBusy = assistantRunning || ambientSyncing
+            const showAutoSwitch = session.actor.roleCode === 'outpatient-doctor'
+
+            const badgeNode = pendingCount > 0 ? (
+              <Badge
+                className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                data-testid="header-assistant-suggestion-count"
+                variant="info"
+              >
+                {pendingCount}
+              </Badge>
+            ) : approvalCount > 0 ? (
+              <Badge
+                className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
+                data-testid="header-assistant-approval-count"
+                variant="warning"
+              >
+                {approvalCount}
+              </Badge>
+            ) : null
+
+            if (!showAutoSwitch) {
+              const triggerButton = (
+                <Button
+                  aria-expanded={assistantOpen}
+                  aria-label={toggleLabel}
+                  className={assistantOpen
+                    ? 'relative h-7 shrink-0 gap-1.5 rounded-md border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info'
+                    : 'relative h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium text-foreground'}
+                  data-cm="header-assistant-trigger"
+                  onClick={() => setAssistantOpen(open => !open)}
+                  size="sm"
+                  title={toggleLabel}
+                  type="button"
+                  variant="outline"
+                >
+                  {isBusy ? (
+                    <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
+                  ) : (
+                    <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                  )}
+                  <span className="hidden @min-[540px]/workspace-header:inline">
+                    {locale === 'zh-CN' ? '临床助手' : 'Assistant'}
+                  </span>
+                  {badgeNode}
+                </Button>
+              )
+              return (
+                <Tooltip>
+                  <TooltipTrigger render={triggerButton} />
+                  <TooltipContent side="bottom">
+                    <span>{tooltipDescription}</span>
+                  </TooltipContent>
+                </Tooltip>
+              )
+            }
+
+            const autoActiveVisual = ambientEnabled || ambientSyncing
+            const autoLabel = ambientEnabled
+              ? (locale === 'zh-CN' ? '关闭自动建议与记录' : 'Disable auto-suggestions and ambient charting')
+              : (locale === 'zh-CN' ? '开启自动建议与记录' : 'Enable auto-suggestions and ambient charting')
+            const autoTooltip = locale === 'zh-CN'
+              ? '开启：问诊与 6 大临床节点自动推演并预填草稿（保护手改、不自动签署）；关闭：暂停后台自动推演与自动写入，仅保留手动生成'
+              : 'On: auto-drafts EMR updates and advances suggestions at clinical milestones (protects manual edits); Off: pauses background triggers and auto-staging'
+
+            const leftTriggerButton = (
               <Button
                 aria-expanded={assistantOpen}
                 aria-label={toggleLabel}
                 className={assistantOpen
-                  ? 'relative h-7 shrink-0 gap-1.5 rounded-md border-info/40 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info'
-                  : 'relative h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium text-foreground'}
+                  ? 'relative h-full shrink-0 gap-1.5 rounded-none border-0 bg-info/10 px-2.5 text-xs font-medium text-info hover:bg-info/15 hover:text-info'
+                  : 'relative h-full shrink-0 gap-1.5 rounded-none border-0 px-2.5 text-xs font-medium text-foreground hover:bg-muted'}
                 data-cm="header-assistant-trigger"
                 onClick={() => setAssistantOpen(open => !open)}
                 size="sm"
                 title={toggleLabel}
                 type="button"
-                variant="outline"
+                variant="ghost"
               >
-                {assistantRunning ? (
+                {isBusy ? (
                   <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
                 ) : (
                   <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
@@ -1020,49 +1105,82 @@ export function WorkspaceShell({
                 <span className="hidden @min-[540px]/workspace-header:inline">
                   {locale === 'zh-CN' ? '临床助手' : 'Assistant'}
                 </span>
-                {pendingCount > 0 ? (
-                  <Badge
-                    className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
-                    data-testid="header-assistant-suggestion-count"
-                    variant="info"
-                  >
-                    {pendingCount}
-                  </Badge>
-                ) : approvalCount > 0 ? (
-                  <Badge
-                    className="h-4 min-w-4 justify-center rounded-full px-1 text-[10px] tabular-nums"
-                    data-testid="header-assistant-approval-count"
-                    variant="warning"
-                  >
-                    {approvalCount}
-                  </Badge>
-                ) : null}
+                {badgeNode}
               </Button>
             )
+
+            const autoSwitchButton = (
+              <Button
+                aria-checked={ambientEnabled}
+                aria-label={autoLabel}
+                className="h-full shrink-0 gap-1.5 rounded-none border-0 px-2 text-xs font-medium hover:bg-muted"
+                data-ambient-active={ambientSyncing ? 'true' : 'false'}
+                data-ambient-enabled={ambientEnabled ? 'true' : 'false'}
+                data-testid="assistant-ambient-toggle"
+                onClick={() => {
+                  const next = !ambientEnabled
+                  setAmbientEnabled(next)
+                  toast.add({
+                    type: 'info',
+                    title: next
+                      ? (locale === 'zh-CN' ? '已开启自动建议与自动预填草稿' : 'Auto-suggestions & draft prefill enabled')
+                      : (locale === 'zh-CN' ? '已暂停自动建议与自动预填草稿' : 'Auto-suggestions & draft prefill paused'),
+                  })
+                }}
+                role="switch"
+                size="sm"
+                title={autoTooltip}
+                type="button"
+                variant="ghost"
+              >
+                <span
+                  className={autoActiveVisual
+                    ? 'hidden text-xs font-medium text-info @min-[680px]/workspace-header:inline'
+                    : 'hidden text-xs font-medium text-muted-foreground @min-[680px]/workspace-header:inline'}
+                >
+                  {ambientSyncing
+                    ? (locale === 'zh-CN' ? '推演中' : 'Syncing')
+                    : (locale === 'zh-CN' ? '自动' : 'Auto')}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={autoActiveVisual
+                    ? 'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-info transition-colors'
+                    : 'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-foreground/25 transition-colors'}
+                >
+                  <span
+                    className={autoActiveVisual
+                      ? 'inline-block size-3 translate-x-3.5 rounded-full bg-card shadow-xs transition-transform'
+                      : 'inline-block size-3 translate-x-0.5 rounded-full bg-card shadow-xs transition-transform'}
+                  />
+                </span>
+              </Button>
+            )
+
             return (
-              <Tooltip>
-                <TooltipTrigger render={triggerButton} />
-                <TooltipContent side="bottom">
-                  <span>{tooltipDescription}</span>
-                </TooltipContent>
-              </Tooltip>
+              <div
+                className={assistantOpen || ambientSyncing
+                  ? 'inline-flex h-7 shrink-0 items-stretch overflow-hidden rounded-md border border-info/40 bg-card transition-colors'
+                  : 'inline-flex h-7 shrink-0 items-stretch overflow-hidden rounded-md border border-border bg-card transition-colors'}
+                data-cm="header-assistant-capsule"
+              >
+                <Tooltip>
+                  <TooltipTrigger render={leftTriggerButton} />
+                  <TooltipContent side="bottom">
+                    <span>{tooltipDescription}</span>
+                  </TooltipContent>
+                </Tooltip>
+                <span aria-hidden="true" className="w-px self-stretch bg-border" />
+                <Tooltip>
+                  <TooltipTrigger render={autoSwitchButton} />
+                  <TooltipContent side="bottom">
+                    <span>{autoTooltip}</span>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
             )
           })() : null}
           <StandaloneDisplayButton locale={locale} />
-          <UserMenu
-            locale={locale}
-            messages={messages}
-            needsDepartmentSelection={needsDepartmentSelection}
-            onOpenClinicalWorkbench={onOpenClinicalWorkbench}
-            onRoleChange={onRoleChange}
-            onSignOut={onSignOut}
-            onThemeChange={onThemeChange}
-            roleChangePending={roleChangePending}
-            session={session}
-            settingsMode={settingsMode}
-            signOutPending={signOutPending}
-            theme={theme}
-          />
         </div>
       </header>
       <div
@@ -1126,6 +1244,25 @@ export function WorkspaceShell({
     />
   )
 
+  const renderRailUserMenu = ({ expanded }: { expanded: boolean }) => (
+    <UserMenu
+      expanded={expanded}
+      locale={locale}
+      messages={messages}
+      needsDepartmentSelection={needsDepartmentSelection}
+      onOpenClinicalWorkbench={onOpenClinicalWorkbench}
+      onRoleChange={onRoleChange}
+      onSelectSpace={handleSelectSpace}
+      onSignOut={onSignOut}
+      onThemeChange={onThemeChange}
+      roleChangePending={roleChangePending}
+      session={session}
+      settingsMode={settingsMode}
+      signOutPending={signOutPending}
+      theme={theme}
+    />
+  )
+
   if (!settingsMode) {
     return (
       <WorkspaceHeaderProvider>
@@ -1137,9 +1274,9 @@ export function WorkspaceShell({
               governanceActive={activeSection === 'diseaseGovernance'}
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
-              onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
               onOpenGovernance={onOpenGovernance}
               onSelectSpace={handleSelectSpace}
+              renderUserMenu={renderRailUserMenu}
             />
             <div
               className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
@@ -1187,121 +1324,120 @@ export function WorkspaceShell({
   return (
     <WorkspaceHeaderProvider>
       <TooltipProvider>
-        <div className="flex h-svh min-h-0 min-w-0 overflow-hidden bg-app-shell">
+        <ResponsiveSidebarProvider
+          className="h-svh min-h-0 min-w-0 overflow-hidden bg-app-shell"
+          heightMode="viewport"
+          style={{
+            '--sidebar-width': '14.5rem',
+            '--sidebar-width-icon': '3rem',
+          } as React.CSSProperties}
+        >
           <AppRail
             activeSpace={activeSpace}
             assistantRunning={assistantRunning}
             governanceActive={false}
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
-            onOpenDepartmentPortal={showDepartmentSwitcher ? onOpenDepartmentPortal : undefined}
             onOpenGovernance={onOpenGovernance}
             onSelectSpace={handleSelectSpace}
+            renderUserMenu={renderRailUserMenu}
           />
           <div
             className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
             data-cm="app-shell-card"
           >
             <NavigationProgress sectionKey={activeSection} />
-            <ResponsiveSidebarProvider
-              heightMode="viewport"
-              style={{
-                '--sidebar-width': '14.5rem',
-                '--sidebar-width-icon': '3rem',
-              } as React.CSSProperties}
+            <Sidebar
+              className="absolute"
+              collapsible="icon"
+              mobileDescription={messages.mobileSettingsNavigationDescription}
+              mobileTitle={messages.settingsNavigation}
+              variant="sidebar"
             >
-              <Sidebar
-                className="absolute"
-                collapsible="icon"
-                mobileDescription={messages.mobileSettingsNavigationDescription}
-                mobileTitle={messages.settingsNavigation}
-                variant="sidebar"
-              >
-                <SidebarHeader className="gap-2 border-b pb-2.5">
-                  <Button
-                    className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
-                    data-cm="settings-back-to-app"
-                    onClick={handleBackToApp}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
-                  </Button>
-                  <Brand
-                    appName={messages.appName}
-                    logoAlt={messages.logoAlt}
-                    productTagline={messages.productTagline}
-                  />
-                </SidebarHeader>
-                <SidebarContent className="pt-2">
-                  <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} />
-                  <nav aria-label={messages.settingsNavigation}>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {settingsRoutes.filter(item => DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
-                  </nav>
-                </SidebarContent>
-                <SidebarFooter className="border-t pt-2">
-                  <Button
-                    className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
-                    onClick={() => setCommandOpen(true)}
-                    size="sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <SearchIcon aria-hidden="true" className="size-3.5" />
-                      <span>{zh ? '命令面板' : 'Commands'}</span>
-                    </span>
-                    <Kbd>Ctrl K</Kbd>
-                  </Button>
-                </SidebarFooter>
-              </Sidebar>
-              <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-                {content}
-              </SidebarInset>
-            </ResponsiveSidebarProvider>
+              <SidebarHeader className="gap-2 border-b pb-2.5">
+                <Button
+                  className="h-8 w-full justify-start gap-2 px-2 text-xs font-medium text-foreground"
+                  data-cm="settings-back-to-app"
+                  onClick={handleBackToApp}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">{zh ? '返回工作台' : 'Back to workspace'}</span>
+                </Button>
+                <Brand
+                  appName={messages.appName}
+                  logoAlt={messages.logoAlt}
+                  productTagline={messages.productTagline}
+                />
+              </SidebarHeader>
+              <SidebarContent className="pt-2">
+                <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} />
+                <nav aria-label={messages.settingsNavigation}>
+                  <SidebarGroup>
+                    <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
+                          <SidebarMenuItem key={item.key}>
+                            <SidebarMenuButton
+                              aria-current={item.key === activeSection ? 'page' : undefined}
+                              isActive={item.key === activeSection}
+                              render={<Link to={item.path} />}
+                              tooltip={messages[item.key]}
+                            >
+                              <item.icon aria-hidden="true" />
+                              <span>{messages[item.key]}</span>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        ))}
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </SidebarGroup>
+                  <SidebarGroup>
+                    <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        {settingsRoutes.filter(item => DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
+                          <SidebarMenuItem key={item.key}>
+                            <SidebarMenuButton
+                              aria-current={item.key === activeSection ? 'page' : undefined}
+                              isActive={item.key === activeSection}
+                              render={<Link to={item.path} />}
+                              tooltip={messages[item.key]}
+                            >
+                              <item.icon aria-hidden="true" />
+                              <span>{messages[item.key]}</span>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        ))}
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </SidebarGroup>
+                </nav>
+              </SidebarContent>
+              <SidebarFooter className="border-t pt-2">
+                <Button
+                  className="h-8 w-full justify-between px-2 text-xs text-muted-foreground"
+                  onClick={() => setCommandOpen(true)}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <SearchIcon aria-hidden="true" className="size-3.5" />
+                    <span>{zh ? '命令面板' : 'Commands'}</span>
+                  </span>
+                  <Kbd>Ctrl K</Kbd>
+                </Button>
+              </SidebarFooter>
+            </Sidebar>
+            <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+              {content}
+            </SidebarInset>
           </div>
-        </div>
+        </ResponsiveSidebarProvider>
         {compactNavSheet}
         {commandPalette}
       </TooltipProvider>

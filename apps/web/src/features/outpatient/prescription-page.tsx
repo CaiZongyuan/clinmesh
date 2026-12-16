@@ -980,7 +980,7 @@ export function PrescriptionPage({
           {prescription.authoredByName === undefined ? null : ` · ${locale === 'zh-CN' ? '开方医生' : 'Prescribed by'} ${prescription.authoredByName}`}
           {prescription.status === 'withdrawn'
             ? prescription.withdrawal === undefined ? null : ` · ${formatClinicalDateTime(prescription.withdrawal.withdrawnAt, locale)}`
-            : ` · ${locale === 'zh-CN' ? `${prescription.items.length} 条药品医嘱 · 已开具处方不可直接编辑` : `${prescription.items.length} medication orders · Issued prescriptions are read only`}`}
+            : ` · ${locale === 'zh-CN' ? `${prescription.items.length} 条药品医嘱` : `${prescription.items.length} medication orders`}`}
         </p>
         {canNavigateToRecordRevision && prescription.status !== 'withdrawn' ? (
           <Button

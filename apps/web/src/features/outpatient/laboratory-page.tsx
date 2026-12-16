@@ -689,7 +689,6 @@ function LaboratoryRequestEditor({
       }}
       target={{ caseId, scope: 'outpatient' }}
     />
-    {manualDrafts.rows.length === 0 ? <p className="text-xs text-muted-foreground">{messages.laboratoryItemEmpty}</p> : null}
     <div className="flex flex-wrap items-center gap-2">
       {manualDrafts.rows.length >= OUTPATIENT_INVESTIGATION_DRAFT_LIMIT ? (
         <p className="text-xs text-muted-foreground">{draftLimitMessage}</p>

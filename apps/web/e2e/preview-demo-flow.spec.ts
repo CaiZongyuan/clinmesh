@@ -232,6 +232,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.keyboard.press('Escape')
   await expect(packDialog).toBeHidden()
   await expect(page.getByTestId('assistant-specialty-empty-pill')).toBeVisible()
+  await expect(guideBtn).toHaveCount(0)
 
   await page.getByRole('button', { name: /^专病包 0$/ }).click()
   await expect(packDialog).toBeVisible()
@@ -321,13 +322,13 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(govPage).toBeVisible()
   await expect(deptSwitcher).toContainText('心内一病区')
 
-  // 8. 顶栏一键「重置演示」-> 确认弹窗 -> 提示完成并恢复初始 4 剧本
-  await page.getByTestId('topbar-reset-preview-demo').click()
+  // 8. 进入选科门户点击右上角「重置演示」-> 确认弹窗 -> 提示完成并恢复初始 4 剧本
+  await deptSwitcher.click()
+  await expect(portal).toBeVisible()
+  await page.getByTestId('portal-reset-preview-demo').click()
   await page.getByTestId('confirm-reset-preview-demo').click()
   await expect(page.getByText('演示环境已重置')).toBeVisible({ timeout: 30_000 })
 
-  await deptSwitcher.click()
-  await expect(portal).toBeVisible()
   await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   await expect(page.getByRole('button', { name: '选择病例 陈志远', exact: true })).toBeVisible()

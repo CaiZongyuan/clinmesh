@@ -198,4 +198,28 @@ describe('DepartmentPortal (#671)', () => {
     expect(hasGovernancePrivilege(plainDoctorSession)).toBe(false)
     expect(isClinicalGovernanceChief(plainDoctorSession)).toBe(false)
   })
+
+  it('在门户页右上角展示外部操作（如重置演示），不再展示返回当前工作台按钮', () => {
+    const onSelectRole = vi.fn()
+    const onSignOut = vi.fn()
+    const onReset = vi.fn()
+
+    render(
+      <DepartmentPortal
+        headerExtraActions={(
+          <button onClick={onReset} type="button">重置演示</button>
+        )}
+        locale="zh-CN"
+        onSelectRole={onSelectRole}
+        onSignOut={onSignOut}
+        pending={false}
+        session={{ ...previewMultiRoleSession, roleSelectedExplicitly: true }}
+        signOutPending={false}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: '返回当前工作台' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重置演示' }))
+    expect(onReset).toHaveBeenCalledOnce()
+  })
 })

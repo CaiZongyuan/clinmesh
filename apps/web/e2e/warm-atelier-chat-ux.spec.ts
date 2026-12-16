@@ -36,7 +36,8 @@ test('Warm Atelier skin framework, /chat single header & sidebar peek, edge tick
 
     // 2. Enable Mock Mode in Settings -> Models so /chat runs deterministic multi-turn exchanges
     const rail = page.locator('[data-cm="app-rail"]')
-    await rail.getByRole('button', { name: '设置中心' }).click()
+    await rail.getByRole('button', { name: '用户菜单' }).click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.getByRole('link', { name: '模型与服务商' }).click()
     await page.getByRole('switch', { name: '演示 / Mock 模式' }).click()
     await expect(page.locator('[data-clinmesh-mock-badge]')).toBeVisible()

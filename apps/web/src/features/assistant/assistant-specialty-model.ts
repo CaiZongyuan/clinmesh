@@ -79,6 +79,51 @@ function collectCurrentStageTopicIds(entry: DiseasePackRuntimeEntry): string[] {
   return [...topicIds]
 }
 
+/**
+ * Filters hospital-returned guideline topics strictly to topics associated with the
+ * encounter's active specialty packs (current stage / pack stages / active prompt cards)
+ * and preloaded candidate pathways. Returns `[]` when no specialty pack or preload is active.
+ */
+export function selectScopedGuidelineTopics(input: {
+  packs: DiseasePackRuntimeBundle | undefined
+  prompts: ClinicalPromptBundle | undefined
+  guidelineTopics: GuidelineTopicBundle | undefined
+}): readonly GuidelineTopicRead[] {
+  const allTopics = input.guidelineTopics?.items ?? []
+  if (allTopics.length === 0) return []
+
+  const activeEntries = (input.packs?.packs ?? []).filter((entry) => {
+    const phase = resolveSpecialtyPackPhase(entry)
+    return phase === 'active' || phase === 'recognition' || phase === 'inapplicable'
+  })
+  const preloads = input.packs?.preloads ?? []
+  if (activeEntries.length === 0 && preloads.length === 0) {
+    return []
+  }
+
+  const scopedTopicIds = new Set<string>()
+  for (const entry of activeEntries) {
+    for (const topicId of collectCurrentStageTopicIds(entry)) {
+      scopedTopicIds.add(topicId)
+    }
+  }
+  for (const preload of preloads) {
+    for (const topicId of preload.topicIds) {
+      scopedTopicIds.add(topicId)
+    }
+  }
+  for (const card of input.prompts?.cards ?? []) {
+    if (card.status === 'active' && card.source.topicId) {
+      scopedTopicIds.add(card.source.topicId)
+    }
+  }
+
+  if (scopedTopicIds.size === 0) {
+    return []
+  }
+  return allTopics.filter(item => scopedTopicIds.has(item.topic.id))
+}
+
 function scoreTone(score: Extract<ClinicalScoreResult, { status: 'complete' }>): 'critical' | 'warning' | 'info' {
   const tier = score.tierCode.toLowerCase()
   if (tier.includes('very-high') || tier.includes('extreme') || tier.includes('high') || tier.includes('g4') || tier.includes('g5') || tier.includes('severe')) {
@@ -124,24 +169,35 @@ function cardStatusLabel(card: ClinicalPromptCard): { zh: string; en: string } {
 function resolvePrimaryTopicId(
   activeEntries: readonly DiseasePackRuntimeEntry[],
   prompts: ClinicalPromptBundle | undefined,
-  guidelineTopics: GuidelineTopicBundle | undefined,
+  scopedTopics: readonly GuidelineTopicRead[],
 ): string | null {
-  const loadedTopicIds = new Set((guidelineTopics?.items ?? []).map(item => item.topic.id))
+  const loadedTopicIds = new Set(scopedTopics.map(item => item.topic.id))
+  if (loadedTopicIds.size === 0) {
+    if (activeEntries.length === 0) return null
+    for (const card of prompts?.cards ?? []) {
+      if (card.status === 'active' && card.source.topicId) return card.source.topicId
+    }
+    for (const entry of activeEntries) {
+      const firstTopicId = collectCurrentStageTopicIds(entry)[0]
+      if (firstTopicId) return firstTopicId
+    }
+    return null
+  }
   for (const card of prompts?.cards ?? []) {
     if (card.status !== 'active') continue
     const topicId = card.source.topicId
-    if (topicId && (loadedTopicIds.size === 0 || loadedTopicIds.has(topicId))) {
+    if (topicId && loadedTopicIds.has(topicId)) {
       return topicId
     }
   }
   for (const entry of activeEntries) {
     for (const topicId of collectCurrentStageTopicIds(entry)) {
-      if (loadedTopicIds.size === 0 || loadedTopicIds.has(topicId)) {
+      if (loadedTopicIds.has(topicId)) {
         return topicId
       }
     }
   }
-  return guidelineTopics?.items[0]?.topic.id ?? null
+  return scopedTopics[0]?.topic.id ?? null
 }
 
 function formatScoreValue(score: Extract<ClinicalScoreResult, { status: 'complete' }>): string {
@@ -177,9 +233,14 @@ export function deriveSpecialtySummary(input: {
     }
   }
 
-  const unavailableTopics: GuidelineTopicRead[] = (input.guidelineTopics?.items ?? [])
+  const scopedTopics = selectScopedGuidelineTopics({
+    packs: input.packs,
+    prompts: input.prompts,
+    guidelineTopics: input.guidelineTopics,
+  })
+  const unavailableTopics: GuidelineTopicRead[] = scopedTopics
     .filter(item => item.status === 'unavailable')
-  const primaryTopicId = resolvePrimaryTopicId(activeEntries, input.prompts, input.guidelineTopics)
+  const primaryTopicId = resolvePrimaryTopicId(activeEntries, input.prompts, scopedTopics)
   const factRows: AssistantSpecialtyFactRow[] = []
 
   // 1. 指南撤回 / 原文暂不可用保护态优先显示（确保临床医生与管理演练一眼可见）
@@ -343,8 +404,12 @@ export function deriveDynamicStarterPrompts(input: {
     })
   }
 
-  // 4. 若仍有可用指南专题且快捷指令不足 3 条，补充循证指南依据解读
-  const availableTopic = (input.guidelineTopics?.items ?? []).find(item => item.status === 'available')
+  // 4. 若仍有可用指南专题且快捷指令不足 3 条，补充循证指南依据解读（仅限当前激活专病包关联专题）
+  const availableTopic = selectScopedGuidelineTopics({
+    packs: input.packs,
+    prompts: input.prompts,
+    guidelineTopics: input.guidelineTopics,
+  }).find(item => item.status === 'available')
   if (availableTopic !== undefined && starters.length < 3) {
     starters.push({
       id: `specialty-guideline-${availableTopic.topic.id}`,

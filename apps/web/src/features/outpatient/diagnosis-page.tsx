@@ -604,15 +604,19 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold" id="diagnosis-heading">{messages.diagnosisRecord}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{isRevising && state?.confirmation !== undefined
-            ? (zh
-              ? `正在修订版本 ${state.confirmation.revisionNumber} · 记录后生成新版本并保留修改历史`
-              : `Revising revision ${state.confirmation.revisionNumber} · Recording saves a new revision while preserving history`)
-            : displayedEntries.length === 0
-              ? (zh ? '搜索疾病目录，填写本次就诊的主次诊断' : 'Search the disease catalog and record the encounter diagnoses')
-              : (zh
+          {isRevising && state?.confirmation !== undefined ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {zh
+                ? `正在修订版本 ${state.confirmation.revisionNumber} · 记录后生成新版本并保留修改历史`
+                : `Revising revision ${state.confirmation.revisionNumber} · Recording saves a new revision while preserving history`}
+            </p>
+          ) : displayedEntries.length > 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {zh
                 ? `共 ${displayedEntries.length} 条诊断 · ${displayedEntries.filter(entry => entry.role === 'primary').length} 条主诊断`
-                : `${displayedEntries.length} diagnoses · ${displayedEntries.filter(entry => entry.role === 'primary').length} primary`)}</p>
+                : `${displayedEntries.length} diagnoses · ${displayedEntries.filter(entry => entry.role === 'primary').length} primary`}
+            </p>
+          ) : null}
         </div>
         {state?.confirmation === undefined ? null : <DiagnosisHistory confirmation={state.confirmation} history={state.history} locale={locale} />}
       </div>
@@ -639,11 +643,11 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
                 </section>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {readOnly ? `${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}` : zh
-                ? '本次就诊结束前仍可继续修改；点击「次诊断」标识可直接切换为主诊断并置顶至 1 号位，再次记录会保留上一版本。'
-                : 'You can keep editing until the encounter ends; click a Secondary badge to promote it to #1 primary, and recording preserves the previous revision.'}
-            </p>
+            {readOnly ? (
+              <p className="text-xs text-muted-foreground">
+                {`${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}`}
+              </p>
+            ) : null}
           </div>
           {readOnly ? null : <DoctorRecordReviewNotice caseId={caseId}
             authoredAt={state.confirmation.confirmedAt} locale={locale} onReview={editConfirmedEntries} />}

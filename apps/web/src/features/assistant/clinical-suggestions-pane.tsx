@@ -35,7 +35,6 @@ import {
   RotateCcwIcon,
   ShieldCheckIcon,
   SparklesIcon,
-  StethoscopeIcon,
   Undo2Icon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -1045,7 +1044,6 @@ export interface ClinicalSuggestionsPaneProps {
   readonly specialtyContext: AssistantSpecialtyContextData
   readonly isRunning: boolean
   readonly zh: boolean
-  readonly onOpenGuidelineDrawer: () => void
   readonly onAskAssistantForSuggestions: () => void
   readonly onAmbientAction: (action: AmbientSuggestedAction) => void
   readonly onServerResolve: (suggestionId: string, action: 'accept' | 'undo' | 'dismiss' | 'restore') => void
@@ -1069,7 +1067,6 @@ export function ClinicalSuggestionsPane({
   specialtyContext,
   isRunning,
   zh,
-  onOpenGuidelineDrawer,
   onAskAssistantForSuggestions,
   onAmbientAction,
   onServerResolve,
@@ -1741,7 +1738,6 @@ export function ClinicalSuggestionsPane({
     { key: 'record', label: zh ? '病历' : 'EMR' },
   ]
 
-  const primaryPack = specialtyContext.summary.activePills[0]
   const allActiveRowsCount = rows.filter(
     r => r.reconciled.status === 'pending'
       || r.reconciled.status === 'accepted'
@@ -1837,36 +1833,6 @@ export function ClinicalSuggestionsPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="clinical-suggestions-pane">
-      {/* Compact specialty status & guideline shortcut (only minimal top strip) */}
-      {specialtyContext.enabled ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <StethoscopeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            {primaryPack !== undefined ? (
-              <Badge className="max-w-full truncate text-xs" variant={primaryPack.phase === 'active' ? 'success' : 'warning'}>
-                {zh ? primaryPack.titleZh : primaryPack.titleEn}
-              </Badge>
-            ) : (
-              <span className="truncate text-muted-foreground">
-                {zh ? '常规门诊诊疗路径' : 'General outpatient pathway'}
-              </span>
-            )}
-          </div>
-          {(specialtyContext.guidelineTopics.data?.items.length ?? 0) > 0 ? (
-            <Button
-              className="h-7 shrink-0 gap-1 px-2 text-xs"
-              onClick={onOpenGuidelineDrawer}
-              size="xs"
-              type="button"
-              variant="ghost"
-            >
-              <BookOpenIcon aria-hidden="true" className="size-3.5" />
-              {zh ? '指南原文' : 'Guidelines'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
       {/* Main Scrollable Stream: ① Patient Overview (Top) → ② Collapsed Drafts & Bottom Filter Chips */}
       <div className="cm-assistant-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3">
         {/* High-risk pending clinician approval cards directly actionable inside Smart Suggestions */}
@@ -2130,9 +2096,6 @@ export function ClinicalSuggestionsPane({
                   {zh ? '已写入草稿 / 记录明细' : 'Written Drafts & Suggestions'}
                   {allActiveRowsCount > 0 ? `（${allActiveRowsCount}）` : ''}
                 </span>
-                <span className="text-xs font-normal">
-                  {zh ? '默认折叠 · 病历置底' : 'Collapsed · EMR last'}
-                </span>
               </div>
 
               {/* Domain Filter Chips moved down here */}
@@ -2182,7 +2145,7 @@ export function ClinicalSuggestionsPane({
               {activeRows.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-3 text-center text-[13px] text-muted-foreground">
                   {filter === 'all'
-                    ? (zh ? '当前暂无写入草稿或待审建议条目，可点击底部操作台生成或推进。' : 'No staged drafts or pending suggestions yet.')
+                    ? (zh ? '当前暂无写入草稿或待审建议条目。' : 'No staged drafts or pending suggestions yet.')
                     : (zh ? `当前「${domainLabel(filter, true)}」分类暂无待核对草稿条目。` : `No active items in ${domainLabel(filter, false)}.`)}
                 </div>
               ) : (

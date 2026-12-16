@@ -802,12 +802,7 @@ export function CaseDetail({
                       <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'} ${detail.pathologyRequests?.requests.length ?? 0}`} className={categoryTabClassName} value="pathology">{zh ? '病理会诊' : 'Pathology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(pathPending, pathIssued)}</span><span className="sr-only">{detail.pathologyRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
                       <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${examIssued}`} className={categoryTabClassName} value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(examPending, examIssued)}</span><span className="sr-only">{examIssued}</span></Badge></TabsTrigger>
                     </TabsList>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span>
-                        {zh
-                          ? '切换至各分类并查看报告后将自动标记已阅'
-                          : 'Reports are automatically acknowledged when viewed'}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
                       <span className="tabular-nums">
                         {zh
                           ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`

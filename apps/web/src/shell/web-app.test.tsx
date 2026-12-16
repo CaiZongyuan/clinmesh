@@ -7,6 +7,7 @@ import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebApp, type WebRuntimeOptions } from './web-app.tsx'
 import { getRegistrationQueue } from './api-client.ts'
+import { useConsultationAmbientStore } from './consultation-ambient-store.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { usageOverview } from '../features/settings/model-usage.test-fixture.ts'
 
@@ -171,6 +172,7 @@ describe('Web application shell', () => {
     clearTrackedTimers = installTrackedTimers()
     localStorage.clear()
     sessionStorage.clear()
+    useConsultationAmbientStore.getState().resetAmbientOverride()
     useSpaceNavigationStore.setState({
       assistantOpen: false,
       lastNonSettingsPath: null,
@@ -251,6 +253,10 @@ describe('Web application shell', () => {
     expect(await screen.findByText('暂无挂号记录')).toBeTruthy()
     expect(screen.queryByText('助手未连接')).toBeNull()
     expect(screen.queryByRole('button', { name: '切换导航栏' })).toBeNull()
+    // 非门诊医生岗位保持单按钮「临床助手」，不展示门诊自动建议分段胶囊
+    expect(document.querySelector('[data-cm="header-assistant-trigger"]')).not.toBeNull()
+    expect(document.querySelector('[data-cm="header-assistant-capsule"]')).toBeNull()
+    expect(screen.queryByTestId('assistant-ambient-toggle')).toBeNull()
     await user.click(screen.getByRole('button', { name: '用户菜单' }))
     expect(await screen.findByRole('menuitem', { name: '门诊挂号' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
@@ -784,6 +790,38 @@ describe('Web application shell', () => {
     expect(screen.queryByRole('menuitemradio', { name: /管理员/ })).toBeNull()
     await user.keyboard('{Escape}')
 
+    // 顶栏不含重置演示与用户菜单；用户菜单位于左下角导航轨，左侧栏不再重复展示换科室/设置/主题切换按钮
+    const header = document.querySelector('[data-cm="header"]')
+    const rail = document.querySelector('[data-cm="app-rail"]')
+    expect(header?.querySelector('[data-testid="topbar-reset-preview-demo"]')).toBeNull()
+    expect(header?.querySelector('[data-cm="rail-user-menu"]')).toBeNull()
+    expect(rail?.querySelector('[data-cm="rail-user-menu"]')).not.toBeNull()
+    expect(rail?.querySelector('[data-cm="rail-switch-department"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: '设置中心' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /切换为[亮暗]色/ })).toBeNull()
+
+    // 左上角应用 Logo 集成展开/收起左侧栏交互
+    expect(rail?.getAttribute('data-rail-mode')).toBe('rail')
+    await user.click(screen.getByRole('button', { name: '展开左侧主导航栏' }))
+    expect(document.querySelector('[data-cm="app-rail"]')?.getAttribute('data-rail-mode')).toBe('expanded')
+    await user.click(screen.getByRole('button', { name: '收起左侧主导航栏' }))
+    expect(document.querySelector('[data-cm="app-rail"]')?.getAttribute('data-rail-mode')).toBe('rail')
+
+    // 方案 C：门诊医生顶栏「临床助手」一体分段胶囊（左半段控侧栏，右半段独立总开关不误触侧栏）
+    const assistantCapsule = header?.querySelector('[data-cm="header-assistant-capsule"]')
+    const assistantTrigger = header?.querySelector('[data-cm="header-assistant-trigger"]') as HTMLElement | null
+    const ambientSwitch = screen.getByTestId('assistant-ambient-toggle')
+    expect(assistantCapsule).not.toBeNull()
+    expect(assistantTrigger?.getAttribute('aria-expanded')).toBe('false')
+    expect(ambientSwitch.getAttribute('role')).toBe('switch')
+    expect(ambientSwitch.getAttribute('aria-checked')).toBe('true')
+    await user.click(ambientSwitch)
+    expect(ambientSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(assistantTrigger?.getAttribute('aria-expanded')).toBe('false')
+    await user.click(ambientSwitch)
+    expect(ambientSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(assistantTrigger?.getAttribute('aria-expanded')).toBe('false')
+
     // 点左侧栏「专病管理」：不切角色、保持心血管内科门诊、直接进入专病管理页
     await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
     expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
@@ -797,15 +835,22 @@ describe('Web application shell', () => {
     expect(window.location.pathname).toBe('/consultation')
     expect(roleSwitchCount).toBe(0)
 
-    // 从专病管理进入设置后再点左侧栏「工作台」：同样回到门诊诊疗，不被专病管理污染临床空间记忆
+    // 从专病管理通过左下角用户菜单进入设置后再点左侧栏「工作台」：同样回到门诊诊疗，不被专病管理污染临床空间记忆
     await user.click(screen.getByRole('button', { name: '专病管理与上线准入' }))
     expect(await screen.findByTestId('disease-governance-page')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '设置中心' }))
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '设置' }))
     expect(await screen.findByRole('heading', { level: 1, name: '通用' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '临床工作台' }))
     expect(await screen.findByRole('heading', { level: 1, name: '门诊诊疗' })).toBeTruthy()
     expect(window.location.pathname).toBe('/consultation')
     expect(roleSwitchCount).toBe(0)
+
+    // 点击顶部科室切换进入选科页：右上角显示「重置演示」并移除「返回当前工作台」
+    await user.click(document.querySelector('[data-cm="header-department-switcher"]') as HTMLElement)
+    expect(await screen.findByText('选择本次登录科室')).toBeTruthy()
+    expect(screen.getByTestId('portal-reset-preview-demo')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '返回当前工作台' })).toBeNull()
   })
 
   it('opens the department portal when the chief physician enters governance before selecting a department and then clicks Workbench', async () => {

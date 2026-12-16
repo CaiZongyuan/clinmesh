@@ -2944,7 +2944,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.queryByText('尚未选择检验项目')).toBeNull()
     await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已开具/ }))
     await user.click(screen.getByRole('button', { name: '取消申请：血常规' }))
     const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
