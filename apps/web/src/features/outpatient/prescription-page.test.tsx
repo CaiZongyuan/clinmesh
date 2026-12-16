@@ -2477,4 +2477,128 @@ describe('处方页签布局整理', () => {
     expect(panel.queryByRole('checkbox')).toBeNull()
     expect(screen.queryByText(getWorkspaceMessages('zh-CN').autosavePending)).toBeNull()
   })
+
+  it('撤回旧处方并重开新处方后，按病历签署历史样式展示完整处方历史（含当前生效与已撤回）', () => {
+    const withdrawnOldRx: NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription'] = {
+      ...issuedPrescription,
+      id: 'rx-withdrawn-old',
+      number: 'RX-OLD-0001',
+      status: 'withdrawn',
+      withdrawal: {
+        id: 'wd-old-1',
+        prescriptionId: 'rx-withdrawn-old',
+        version: 2,
+        withdrawnAt: '2026-10-10T09:45:00+08:00',
+        withdrawnByActorId: 'actor-synthetic',
+        withdrawnByPractitionerRoleId: 'role-doctor',
+      },
+    }
+    const activeNewRx: NonNullable<DoctorCaseDetail['medicationConclusion']>['prescription'] = {
+      authoredAt: '2026-10-10T09:50:00+08:00',
+      authoredByName: '张医生',
+      authoredByPractitionerRoleId: 'role-doctor',
+      id: 'rx-active-new',
+      items: [{
+        catalogItemId: medication.id,
+        courseDays: 5,
+        display: medication.nameZh,
+        doseText: '500 mg',
+        frequencyCode: 'BID',
+        medicationRequestId: 'request-new-1',
+        medicationRequestVersion: '1',
+        quantity: 2,
+        routeCode: 'PO',
+      }],
+      number: 'RX-NEW-0002',
+      status: 'signed',
+      version: 1,
+    }
+    renderPage({
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 3,
+          prescription: activeNewRx,
+          prescriptionHistory: [activeNewRx, withdrawnOldRx],
+        },
+      },
+    })
+
+    // 当前有效处方区正常展示
+    expect(screen.getAllByText(/处方号 RX-NEW-0002/).length).toBeGreaterThanOrEqual(1)
+    // 下方处方历史采用与病历签署历史一致的有序折叠列表
+    const historySection = screen.getByRole('region', { name: '处方历史' })
+    const items = within(historySection).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(within(items[0]!).getByText('第 2 次开方')).toBeTruthy()
+    expect(within(items[0]!).getByText('当前生效')).toBeTruthy()
+    expect(within(items[0]!).getByText(/处方号 RX-NEW-0002/)).toBeTruthy()
+    expect(within(items[1]!).getByText('第 1 次开方')).toBeTruthy()
+    expect(within(items[1]!).getByText('已撤回')).toBeTruthy()
+    expect(within(items[1]!).getByText(/处方号 RX-OLD-0001/)).toBeTruthy()
+    expect(within(items[1]!).getByRole('cell', { name: '合成奥司他韦' })).toBeTruthy()
+  })
+
+  it('确认无需用药后支持撤回并自动切回开具处方模式，且在处方历史保留撤回留痕', async () => {
+    const user = userEvent.setup()
+    const withdrawNoMedication = { error: null, onSubmit: vi.fn(), pending: false }
+    const activeNoMed = {
+      authoredAt: '2026-10-10T09:30:00+08:00',
+      authoredByActorId: 'actor-synthetic',
+      authoredByPractitionerRoleId: 'role-doctor',
+      id: 'no-med-1',
+      version: 1,
+    }
+    const mounted = renderPage({
+      actions: {
+        ...createActions(),
+        withdrawNoMedication,
+      },
+      detail: {
+        ...detail,
+        medicationConclusion: {
+          draftVersion: 2,
+          noMedication: activeNoMed,
+          noMedicationHistory: [activeNoMed],
+        },
+      },
+    })
+
+    expect(screen.getByText('已确认无需用药')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '撤回无需用药' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '确认撤回无需用药' })
+    await user.click(within(dialog).getByRole('button', { name: '确认撤回' }))
+    expect(withdrawNoMedication.onSubmit).toHaveBeenCalledOnce()
+
+    // 模拟服务端撤回成功刷新：noMedication 置空、历史保留撤回记录、页面自动切回开具处方模式
+    mounted.rerender(
+      <PrescriptionPage
+        {...mounted.props}
+        detail={{
+          ...detail,
+          medicationConclusion: {
+            draftVersion: 2,
+            noMedicationHistory: [{
+              ...activeNoMed,
+              version: 2,
+              withdrawal: {
+                conclusionId: activeNoMed.id,
+                id: 'no-med-wd-1',
+                version: 1,
+                withdrawnAt: '2026-10-10T09:35:00+08:00',
+                withdrawnByActorId: 'actor-synthetic',
+                withdrawnByPractitionerRoleId: 'role-doctor',
+              },
+            }],
+          },
+        }}
+      />,
+    )
+
+    expect(screen.queryByText('已确认无需用药')).toBeNull()
+    expect(screen.getByRole('region', { name: '填写处方' })).toBeTruthy()
+    const historySection = screen.getByRole('region', { name: '处方历史' })
+    expect(within(historySection).getByText('无需用药结论')).toBeTruthy()
+    expect(within(historySection).getByText('已撤回')).toBeTruthy()
+  })
 })

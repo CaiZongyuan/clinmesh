@@ -25,6 +25,7 @@ import {
   paymentResponseSchema,
   pharmacyQueueSchema,
   prescriptionDraftResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
@@ -1683,7 +1684,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(charge2Id).not.toBe(charge1Id)
     expect(issuedP2.data.prescription.id).not.toBe(issuedP1.data.prescription.id)
 
-    // Doctor case detail returns the active replacement prescription P2 (not withdrawn P1)
+    // Doctor case detail returns the active replacement prescription P2 while preserving withdrawn P1 in prescriptionHistory
     const caseAfterReissue = doctorCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, {
         headers: { cookie: visit.doctor },
@@ -1693,8 +1694,18 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       id: issuedP2.data.prescription.id,
       status: 'signed',
     })
+    expect(caseAfterReissue.medicationConclusion?.prescriptionHistory).toHaveLength(2)
+    expect(caseAfterReissue.medicationConclusion?.prescriptionHistory?.[0]).toMatchObject({
+      id: issuedP2.data.prescription.id,
+      status: 'signed',
+    })
+    expect(caseAfterReissue.medicationConclusion?.prescriptionHistory?.[1]).toMatchObject({
+      id: issuedP1.data.prescription.id,
+      status: 'withdrawn',
+    })
+    expect(caseAfterReissue.medicationConclusion?.prescriptionHistory?.[1]?.withdrawal).toBeDefined()
 
-    // 5. Complete encounter -> old P1 charge stays blocked, P2 charge pays cleanly and enters pharmacy queue
+    // 5. Complete encounter -> completed case preserves both P2 and withdrawn P1 in history & timeline
     const completeRes = await runtime.app.request(
       `/api/his/v1/encounters/${visit.encounterId}/actions/complete`,
       {
@@ -1704,6 +1715,28 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       },
     )
     expect(completeRes.status, await completeRes.clone().text()).toBe(200)
+
+    const completedDetail = doctorCompletedCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${visit.caseId}`, {
+        headers: { cookie: visit.doctor },
+      })).json(),
+    )
+    expect(completedDetail.medicationConclusion?.prescription).toMatchObject({
+      id: issuedP2.data.prescription.id,
+      status: 'signed',
+    })
+    expect(completedDetail.medicationConclusion?.prescriptionHistory?.map(item => ({
+      id: item.id,
+      status: item.status,
+    }))).toEqual([
+      { id: issuedP2.data.prescription.id, status: 'signed' },
+      { id: issuedP1.data.prescription.id, status: 'withdrawn' },
+    ])
+    expect(completedDetail.timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'prescription-issued', reference: `Prescription/${issuedP1.data.prescription.id}` }),
+      expect.objectContaining({ kind: 'prescription-withdrawn', relatedReferences: [`Prescription/${issuedP1.data.prescription.id}`] }),
+      expect.objectContaining({ kind: 'prescription-issued', reference: `Prescription/${issuedP2.data.prescription.id}` }),
+    ]))
 
     const staleChargePreview = await runtime.app.request('/api/his/v1/payments/actions/preview', {
       body: JSON.stringify({
@@ -1757,5 +1790,150 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(caseRxItems).toHaveLength(1)
     expect(caseRxItems[0]?.prescriptionId).toBe(issuedP2.data.prescription.id)
     expect(caseRxItems[0]?.medications[0]?.medicationId).toBe('medication-acetaminophen')
+  })
+
+  it('withdraws a confirmed no-medication conclusion while in-progress, unlocks prescribing, and preserves full history on completion', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password, { includeBillingRoles: true })
+    await signClinicalDocument(runtime, visit.doctor, visit.encounterId, visit.encounterVersion)
+    const encounterVersion = await confirmDiagnosis(
+      runtime,
+      visit.doctor,
+      visit.encounterId,
+      visit.encounterVersion,
+      'diagnosis-fever',
+    )
+
+    // 1. Confirm no medication
+    const confirmNoMedRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/medication-conclusion/actions/confirm-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: 0 },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(confirmNoMedRes.status, await confirmNoMedRes.clone().text()).toBe(200)
+    const confirmedNoMed = confirmNoMedicationResponseSchema.parse(await confirmNoMedRes.json()).data
+
+    // 2. Withdraw no medication
+    const withdrawNoMedRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/medication-conclusion/actions/withdraw-no-medication`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedConclusionVersion: confirmedNoMed.noMedication.version },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(withdrawNoMedRes.status, await withdrawNoMedRes.clone().text()).toBe(200)
+    const withdrawnNoMed = withdrawNoMedicationResponseSchema.parse(await withdrawNoMedRes.json()).data
+    expect(withdrawnNoMed.status).toBe('withdrawn')
+    expect(withdrawnNoMed.conclusionId).toBe(confirmedNoMed.noMedication.id)
+    expect(withdrawnNoMed.withdrawal.conclusionId).toBe(confirmedNoMed.noMedication.id)
+
+    // Active noMedication is cleared, history retains the withdrawn conclusion, and completion requires a new conclusion
+    const detailAfterWithdraw = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}`, {
+        headers: { cookie: visit.doctor },
+      })).json(),
+    )
+    expect(detailAfterWithdraw.medicationConclusion?.noMedication).toBeUndefined()
+    expect(detailAfterWithdraw.medicationConclusion?.noMedicationHistory).toHaveLength(1)
+    expect(detailAfterWithdraw.medicationConclusion?.noMedicationHistory?.[0]?.withdrawal?.id).toBe(
+      withdrawnNoMed.withdrawal.id,
+    )
+
+    const previewAfterWithdraw = encounterCompletionPreviewSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/completion`, {
+        headers: { cookie: visit.doctor },
+      })).json(),
+    )
+    expect(previewAfterWithdraw.canComplete).toBe(false)
+    expect(previewAfterWithdraw.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'medication-conclusion-recorded', status: 'incomplete' }),
+    ]))
+
+    // 3. Prescribing is now unlocked -> save draft and issue prescription
+    const saveDraftRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: {
+            expectedDraftVersion: confirmedNoMed.draftVersion,
+            items: [{
+              catalogItemId: 'medication-acetaminophen',
+              courseDays: 3,
+              doseText: '0.5 g',
+              frequencyCode: 'PRN',
+              quantity: 1,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'PUT',
+      },
+    )
+    expect(saveDraftRes.status, await saveDraftRes.clone().text()).toBe(200)
+    const savedDraft = prescriptionDraftResponseSchema.parse(await saveDraftRes.json()).data
+
+    const issueRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions: { [visit.encounterRef]: encounterVersion },
+          input: { expectedDraftVersion: savedDraft.draftVersion },
+        }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(issueRes.status, await issueRes.clone().text()).toBe(200)
+    const issued = issuePrescriptionResponseSchema.parse(await issueRes.json()).data
+
+    // 4. Complete encounter -> completed detail preserves prescription + withdrawn no-medication history & timeline
+    const completeRes = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/actions/complete`,
+      {
+        body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: encounterVersion }, input: {} }),
+        headers: commandHeaders(visit.doctor),
+        method: 'POST',
+      },
+    )
+    expect(completeRes.status, await completeRes.clone().text()).toBe(200)
+
+    const completedDetail = doctorCompletedCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${visit.caseId}`, {
+        headers: { cookie: visit.doctor },
+      })).json(),
+    )
+    expect(completedDetail.medicationConclusion?.prescription?.id).toBe(issued.prescription.id)
+    expect(completedDetail.medicationConclusion?.noMedication).toBeUndefined()
+    expect(completedDetail.medicationConclusion?.noMedicationHistory).toHaveLength(1)
+    expect(completedDetail.medicationConclusion?.noMedicationHistory?.[0]?.withdrawal?.id).toBe(
+      withdrawnNoMed.withdrawal.id,
+    )
+    expect(completedDetail.timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'no-medication-confirmed',
+        reference: `NoMedicationConclusion/${confirmedNoMed.noMedication.id}`,
+      }),
+      expect.objectContaining({
+        kind: 'no-medication-withdrawn',
+        reference: `NoMedicationConclusionWithdrawal/${withdrawnNoMed.withdrawal.id}`,
+        relatedReferences: [`NoMedicationConclusion/${confirmedNoMed.noMedication.id}`],
+      }),
+      expect.objectContaining({
+        kind: 'prescription-issued',
+        reference: `Prescription/${issued.prescription.id}`,
+      }),
+    ]))
   })
 })

@@ -45,6 +45,7 @@ const timelineMessageKeys = {
   'laboratory-request-cancelled': 'timeline_laboratoryRequestCancelled',
   'laboratory-request-issued': 'timeline_laboratoryRequestIssued',
   'no-medication-confirmed': 'timeline_noMedicationConfirmed',
+  'no-medication-withdrawn': 'timeline_noMedicationWithdrawn',
   'prescription-draft-deleted': 'timeline_prescriptionDraftDeleted',
   'prescription-issued': 'timeline_prescriptionIssued',
   'prescription-withdrawn': 'timeline_prescriptionWithdrawn',
@@ -495,7 +496,14 @@ function describeEvent(
       return { detailLines: [], subject: entry?.request.service.name, tone: 'success' }
     }
     case 'prescription-issued': {
-      const prescription = detail.medicationConclusion?.prescription
+      const history = detail.medicationConclusion?.prescriptionHistory
+      const allPrescriptions = history !== undefined && history.length > 0
+        ? history
+        : detail.medicationConclusion?.prescription === undefined
+          ? []
+          : [detail.medicationConclusion.prescription]
+      const prescription = allPrescriptions.find(item => `Prescription/${item.id}` === event.reference)
+        ?? detail.medicationConclusion?.prescription
       if (prescription === undefined) return { detailLines: [], tone: 'success' }
       const names = prescription.items.slice(0, 3).map(item => item.display)
       const summary = prescription.items.length > 3
@@ -508,7 +516,16 @@ function describeEvent(
       }
     }
     case 'prescription-withdrawn': {
-      const prescription = detail.medicationConclusion?.prescription
+      const history = detail.medicationConclusion?.prescriptionHistory
+      const allPrescriptions = history !== undefined && history.length > 0
+        ? history
+        : detail.medicationConclusion?.prescription === undefined
+          ? []
+          : [detail.medicationConclusion.prescription]
+      const prescription = allPrescriptions.find(
+        item => (item.withdrawal !== undefined && `PrescriptionWithdrawal/${item.withdrawal.id}` === event.reference)
+          || event.relatedReferences.includes(`Prescription/${item.id}`),
+      ) ?? detail.medicationConclusion?.prescription
       return {
         badge: prescription === undefined ? undefined : { label: prescription.number, variant: 'outline' },
         detailLines: [],
@@ -519,6 +536,13 @@ function describeEvent(
       return {
         detailLines: [zh ? '本诊次确认无需开具药品处方' : 'Confirmed no medication prescription needed'],
         tone: 'success',
+      }
+    }
+    case 'no-medication-withdrawn': {
+      return {
+        badge: { label: zh ? '已撤回' : 'Withdrawn', variant: 'outline' },
+        detailLines: [zh ? '已撤回无需用药结论，恢复用药评估与开方' : 'Withdrew no-medication conclusion to resume prescribing'],
+        tone: 'muted',
       }
     }
     case 'encounter-completed': {
@@ -568,6 +592,7 @@ function eventDomain(kind: DoctorCompletedCaseTimelineEvent['kind']): Exclude<Ti
     || kind === 'prescription-withdrawn'
     || kind === 'prescription-draft-deleted'
     || kind === 'no-medication-confirmed'
+    || kind === 'no-medication-withdrawn'
   ) return 'medication'
   if (kind === 'encounter-completed') return 'encounter'
   return 'diagnostics'

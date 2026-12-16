@@ -311,6 +311,7 @@ function createStubPharmacyPort(): {
     deletePrescriptionDraft: unsupported,
     issuePrescription: unsupported,
     confirmNoMedication: unsupported,
+    withdrawNoMedication: unsupported,
     withdrawPrescription: unsupported,
     pharmacyQueue: unsupported,
     reviewPrescription: unsupported,
@@ -409,7 +410,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     }
   }
 
-  it('enforces pure domain/, strict 16-table SQL ownership, same-layer ports.ts-only imports, and zero reverse imports', () => {
+  it('enforces pure domain/, strict 17-table SQL ownership, same-layer ports.ts-only imports, and zero reverse imports', () => {
     const pharmacyDir = resolve(SERVER_SRC_DIR, 'modules/pharmacy')
     const files = globSync('**/*.ts', { cwd: pharmacyDir }).map(rel => rel.replaceAll('\\', '/')).toSorted()
 
@@ -429,7 +430,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     ]))
 
     const ownedTables = getTablesByOwner('pharmacy')
-    expect(ownedTables).toHaveLength(16)
+    expect(ownedTables).toHaveLength(17)
     const ownedTableSet = new Set(ownedTables)
 
     for (const rel of files) {
@@ -621,7 +622,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(health.checks.pharmacy).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 16,
+        ownedTableCount: 17,
         domainEventCount: 6,
       },
     })

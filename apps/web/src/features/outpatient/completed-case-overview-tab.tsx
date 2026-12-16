@@ -27,6 +27,7 @@ import {
   formatCompletedClock,
   LabRangeBar,
 } from './completed-case-visual-primitives.tsx'
+import { resolveCompletedMedicationHistory } from './prescription-history.tsx'
 
 export type CompletedCaseTabId = 'overview' | 'document' | 'diagnostics' | 'diagnosis-med' | 'lineage'
 
@@ -66,6 +67,7 @@ export function CompletedCaseOverviewTab({
     'prescription-issued',
     'prescription-withdrawn',
     'no-medication-confirmed',
+    'no-medication-withdrawn',
     'encounter-completed',
   ])
   const sortedTimeline = [...detail.timeline].toSorted(
@@ -79,7 +81,7 @@ export function CompletedCaseOverviewTab({
       seenConsultation.value = true
     }
     return true
-  }).slice(0, 6)
+  }).slice(0, 10)
 
   const milestoneLabel = (kind: DoctorCompletedCaseDetail['timeline'][number]['kind']): string => {
     switch (kind) {
@@ -107,6 +109,8 @@ export function CompletedCaseOverviewTab({
         return messages.timeline_prescriptionWithdrawn
       case 'no-medication-confirmed':
         return messages.timeline_noMedicationConfirmed
+      case 'no-medication-withdrawn':
+        return messages.timeline_noMedicationWithdrawn
       case 'encounter-completed':
         return messages.timeline_encounterCompleted
       default:
@@ -325,10 +329,21 @@ export function CompletedCaseOverviewTab({
               <PillIcon aria-hidden="true" className="size-4 text-info" />
               <span>{messages.medicationConclusion}</span>
             </CardTitle>
-            <Button onClick={() => onNavigateTab('diagnosis-med')} size="xs" type="button" variant="ghost">
-              {zh ? '诊断演进与处方详情' : 'Dx evolution & Rx'}
-              <ArrowRightIcon aria-hidden="true" className="size-3" />
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {(() => {
+                const medicationSummary = resolveCompletedMedicationHistory(detail.medicationConclusion)
+                if (medicationSummary.revisions.length === 0) return null
+                return (
+                  <Badge className="font-mono text-[11px]" variant="secondary">
+                    {zh ? `处方 v${medicationSummary.revisions.length}` : `Rx v${medicationSummary.revisions.length}`}
+                  </Badge>
+                )
+              })()}
+              <Button onClick={() => onNavigateTab('diagnosis-med')} size="xs" type="button" variant="ghost">
+                {zh ? '诊断演进与处方详情' : 'Dx evolution & Rx'}
+                <ArrowRightIcon aria-hidden="true" className="size-3" />
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="p-3.5">
             <CompletedMedicationSection catalog={catalog} detail={detail} locale={locale} />

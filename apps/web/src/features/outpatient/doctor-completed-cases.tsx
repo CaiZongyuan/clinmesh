@@ -65,6 +65,7 @@ import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/wo
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { DiagnosisHistory } from './diagnosis-history.tsx'
+import { PrescriptionHistoryDialog, resolveCompletedMedicationHistory } from './prescription-history.tsx'
 import { sortDiagnosesPrimaryFirst } from './diagnosis-role-control.tsx'
 import { DiagnosisVerificationBadge, diagnosisVerificationLabel } from './diagnosis-verification.tsx'
 import { patientAge } from './patient-summary.tsx'
@@ -955,6 +956,7 @@ function CompletedCaseDiagnosisAndMedicationTab({
     }
     return tags
   })()
+  const medicationSummary = resolveCompletedMedicationHistory(detail.medicationConclusion)
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -1033,11 +1035,26 @@ function CompletedCaseDiagnosisAndMedicationTab({
       </Card>
 
       <Card className="shadow-none">
-        <CardHeader className="border-b px-3.5 py-2.5">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5">
           <CardTitle className="text-sm font-semibold">{messages.medicationConclusion}</CardTitle>
+          {medicationSummary.revisions.length === 0 ? null : (
+            <div className="flex flex-wrap items-center gap-2">
+              {medicationSummary.latestAuthoredAt === undefined ? null : (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {messages.authoredAt} {formatCompletedDateTime(medicationSummary.latestAuthoredAt, locale)}
+                </span>
+              )}
+              <PrescriptionHistoryDialog
+                catalog={catalog}
+                conclusion={detail.medicationConclusion}
+                locale={locale}
+                showResourceIds
+              />
+            </div>
+          )}
         </CardHeader>
         <CardContent className="p-3.5">
-          <CompletedMedicationSection catalog={catalog} detail={detail} locale={locale} showResourceIds />
+          <CompletedMedicationSection catalog={catalog} detail={detail} locale={locale} showEvolution showResourceIds />
         </CardContent>
       </Card>
     </div>

@@ -5,10 +5,12 @@ import {
   issuePrescriptionResponseSchema,
   issuedPrescriptionSchema,
   noMedicationConclusionSchema,
+  noMedicationConclusionWithdrawalSchema,
   prescriptionDraftContentSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
   prescriptionWithdrawalSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
   type ApiConflict,
   type PrescriptionConflictReason,
@@ -305,8 +307,10 @@ export class OutpatientPrescriptionService {
   medicationConclusionState(context: ActorContext, caseId: string) {
     const prescriptionDraftState = this.#repository.findPrescriptionDraftState(context, caseId)
     if (prescriptionDraftState === undefined) return undefined
-    const issuedPrescription = this.issuedPrescription(context, caseId)
-    const noMedication = this.noMedicationConclusion(context, caseId)
+    const prescriptionHistory = this.issuedPrescriptions(context, caseId)
+    const issuedPrescription = prescriptionHistory[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => item.withdrawal === undefined)
     return {
       ...(prescriptionDraftState.draft_json === null
         ? {}
@@ -317,28 +321,34 @@ export class OutpatientPrescriptionService {
           }),
       draftVersion: prescriptionDraftState.version,
       ...(noMedication === undefined ? {} : { noMedication }),
+      ...(noMedicationHistory.length === 0 ? {} : { noMedicationHistory }),
       ...(issuedPrescription === undefined ? {} : { prescription: issuedPrescription }),
+      ...(prescriptionHistory.length === 0 ? {} : { prescriptionHistory }),
     }
   }
 
   completedCaseMedicationConclusion(context: ActorContext, caseId: string) {
-    const prescription = this.issuedPrescription(context, caseId)
-    const completedPrescription = prescription === undefined
-      ? undefined
-      : {
-          ...prescription,
-          withdrawalSupported: this.prescriptionConclusionSupportedInContext(context)
-            && (
-              prescription.status === 'signed' || prescription.status === 'paid'
-            )
-            && !this.prescriptionHasDispensedQuantity(context, prescription.id)
-            && !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id),
-        }
-    const noMedication = this.noMedicationConclusion(context, caseId)
-    if (completedPrescription === undefined && noMedication === undefined) return undefined
+    const prescriptionConclusionSupported = this.prescriptionConclusionSupportedInContext(context)
+    const completedPrescriptions = this.issuedPrescriptions(context, caseId).map(prescription => ({
+      ...prescription,
+      withdrawalSupported: prescriptionConclusionSupported
+        && (
+          prescription.status === 'signed' || prescription.status === 'paid'
+        )
+        && !this.prescriptionHasDispensedQuantity(context, prescription.id)
+        && !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id),
+    }))
+    const completedPrescription = completedPrescriptions[0]
+    const noMedicationHistory = this.noMedicationConclusionHistory(context, caseId)
+    const noMedication = noMedicationHistory.find(item => item.withdrawal === undefined)
+    if (completedPrescription === undefined && noMedication === undefined && noMedicationHistory.length === 0) {
+      return undefined
+    }
     return {
       ...(noMedication === undefined ? {} : { noMedication }),
+      ...(noMedicationHistory.length === 0 ? {} : { noMedicationHistory }),
       ...(completedPrescription === undefined ? {} : { prescription: completedPrescription }),
+      ...(completedPrescriptions.length === 0 ? {} : { prescriptionHistory: completedPrescriptions }),
     }
   }
 
@@ -1312,6 +1322,110 @@ export class OutpatientPrescriptionService {
     })
   }
 
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>> {
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+        this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      },
+      context: input.context,
+      dataSchema: withdrawNoMedicationResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: {
+        encounterId: input.encounterId,
+        expectedConclusionVersion: input.expectedConclusionVersion,
+      },
+      operation: 'encounter.withdraw-no-medication',
+    }, () => {
+      this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
+      this.assertPrescriptionConclusionSupported(input.context)
+      if (input.context.practitionerRoleId === undefined) {
+        throw this.#workflowError(
+          'ROLE_NOT_ALLOWED',
+          'A Practitioner Role is required to withdraw a no-medication conclusion',
+        )
+      }
+      const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+      const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
+      if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'The Encounter is not available for withdrawing a no-medication conclusion',
+          undefined,
+          'PRESCRIPTION_ENCOUNTER_NOT_ACTIVE',
+        )
+      }
+      this.#outpatient.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
+      const activeConclusion = this.#repository.findNoMedicationConclusion(input.context, outpatientCase.case_id)
+      if (activeConclusion === undefined) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          'No active no-medication conclusion exists for this Encounter',
+        )
+      }
+      if (activeConclusion.version !== input.expectedConclusionVersion) {
+        throw this.#workflowError(
+          'WORKFLOW_CONFLICT',
+          `The no-medication conclusion version has changed to ${activeConclusion.version}`,
+        )
+      }
+      const withdrawnAt = this.#contextPort.virtualTime(input.context)
+      const withdrawalId = uuidv7()
+      this.#repository.insertNoMedicationConclusionWithdrawal(input.context, {
+        withdrawalId,
+        conclusionId: activeConclusion.conclusion_id,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+        withdrawnAt,
+      })
+      const updated = this.#repository.bumpNoMedicationConclusionVersionForWithdrawal(
+        input.context,
+        activeConclusion.conclusion_id,
+        input.expectedConclusionVersion,
+      )
+      if (!updated) {
+        throw this.#workflowError('WORKFLOW_CONFLICT', 'The no-medication conclusion changed concurrently')
+      }
+      const nextVersion = input.expectedConclusionVersion + 1
+      const withdrawal = noMedicationConclusionWithdrawalSchema.parse({
+        conclusionId: activeConclusion.conclusion_id,
+        id: withdrawalId,
+        version: 1,
+        withdrawnAt,
+        withdrawnByActorId: input.context.actorId,
+        withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
+      })
+      return {
+        data: {
+          conclusionId: activeConclusion.conclusion_id,
+          conclusionVersion: nextVersion,
+          status: 'withdrawn' as const,
+          withdrawal,
+        },
+        effects: [
+          {
+            kind: 'created' as const,
+            reference: `NoMedicationConclusionWithdrawal/${withdrawalId}`,
+            versionId: '1',
+          },
+          {
+            kind: 'updated' as const,
+            reference: `NoMedicationConclusion/${activeConclusion.conclusion_id}`,
+            versionId: String(nextVersion),
+          },
+        ],
+      }
+    })
+  }
+
   withdrawPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number
@@ -2039,6 +2153,33 @@ export class OutpatientPrescriptionService {
     })
   }
 
+  noMedicationConclusionHistory(
+    context: ActorContext,
+    caseId: string,
+  ): Array<z.infer<typeof noMedicationConclusionSchema>> {
+    return this.#repository.listNoMedicationConclusionsByCase(context, caseId).map(row =>
+      noMedicationConclusionSchema.parse({
+        authoredAt: row.authored_at,
+        authoredByActorId: row.authored_by_actor_id,
+        authoredByPractitionerRoleId: row.authored_by_practitioner_role_id,
+        id: row.conclusion_id,
+        version: row.version,
+        ...(row.withdrawal_id === null
+          ? {}
+          : {
+              withdrawal: noMedicationConclusionWithdrawalSchema.parse({
+                conclusionId: row.conclusion_id,
+                id: row.withdrawal_id,
+                version: row.withdrawal_version!,
+                withdrawnAt: row.withdrawn_at!,
+                withdrawnByActorId: row.withdrawn_by_actor_id!,
+                withdrawnByPractitionerRoleId: row.withdrawn_by_practitioner_role_id!,
+              }),
+            }),
+      }),
+    )
+  }
+
   prescriptionWithdrawal(
     context: ActorContext,
     prescriptionId: string,
@@ -2335,12 +2476,27 @@ export class OutpatientPrescriptionService {
     return prescription.status
   }
 
+  issuedPrescriptions(
+    context: ActorContext,
+    caseId: string,
+  ): Array<z.infer<typeof issuedPrescriptionSchema>> {
+    return this.#repository.listIssuedPrescriptionsByCase(context, caseId)
+      .map(row => this.#projectIssuedPrescription(context, row))
+  }
+
   issuedPrescription(
     context: ActorContext,
     caseId: string,
   ): z.infer<typeof issuedPrescriptionSchema> | undefined {
     const prescription = this.#repository.findIssuedPrescriptionByCase(context, caseId)
     if (prescription === undefined) return undefined
+    return this.#projectIssuedPrescription(context, prescription)
+  }
+
+  #projectIssuedPrescription(
+    context: ActorContext,
+    prescription: NonNullable<ReturnType<PharmacyRepository['findIssuedPrescriptionByCase']>>,
+  ): z.infer<typeof issuedPrescriptionSchema> {
     const withdrawal = this.prescriptionWithdrawal(
       context,
       prescription.prescription_id,

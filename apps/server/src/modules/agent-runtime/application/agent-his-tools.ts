@@ -776,7 +776,13 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
         hasPrescription: medConclusion.prescription != null,
         hasNoMedication: medConclusion.noMedication != null,
         prescription: medConclusion.prescription ?? null,
+        ...(Array.isArray(medConclusion.prescriptionHistory) && medConclusion.prescriptionHistory.length > 1
+          ? { prescriptionHistory: medConclusion.prescriptionHistory }
+          : {}),
         noMedication: medConclusion.noMedication ?? null,
+        ...(Array.isArray(medConclusion.noMedicationHistory) && medConclusion.noMedicationHistory.length > 1
+          ? { noMedicationHistory: medConclusion.noMedicationHistory }
+          : {}),
       } : null,
       laboratoryDraftVersion: labState?.draftVersion ?? 0,
       laboratoryDraft: labState?.draft ? {
@@ -999,6 +1005,7 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'encounter.prescription.issue': '正式开立门诊处方',
   'prescription.withdraw': '撤回已开立门诊处方',
   'encounter.medication-conclusion.confirm-none': '确认本次无需用药结论',
+  'encounter.medication-conclusion.withdraw-none': '撤回本次无需用药结论',
   'encounter.complete': '正式完成本次门诊接诊（完诊）',
   'encounter.laboratory-request.issue': '正式开立门诊检验申请',
   'laboratory-request.cancel': '取消门诊检验申请',
@@ -1110,6 +1117,7 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'encounter.prescription.issue': '正式签发当前草稿处方并生成待发药/收费医嘱。',
   'prescription.withdraw': '撤回尚未发药的正式处方并解除关联药房任务。',
   'encounter.medication-conclusion.confirm-none': '登记本次就诊无需开具处方药的正式用药结论。',
+  'encounter.medication-conclusion.withdraw-none': '撤回当前无需用药结论并解锁重新开具处方或再次确认无需用药。',
   'encounter.complete': '完结本次门诊接诊并锁定门诊文书与医嘱。',
   'encounter.laboratory-request.issue': '正式开立当前草稿检验申请并冻结价目计费。',
   'laboratory-request.cancel': '取消未受理的门诊检验申请并冲减原费用。',

@@ -11,7 +11,14 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
 import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
-import { parseLabReferenceRangeGeometry, projectCompletedCaseSqlOnFhir } from './completed-case-governance-model.ts'
+import { CompletedMedicationSection } from './completed-case-visual-primitives.tsx'
+import { PrescriptionHistoryDialog } from './prescription-history.tsx'
+import {
+  buildCompletedCaseLineageGraph,
+  computeCompletedCaseGovernanceMetrics,
+  parseLabReferenceRangeGeometry,
+  projectCompletedCaseSqlOnFhir,
+} from './completed-case-governance-model.ts'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -611,5 +618,172 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     const observations = projectCompletedCaseSqlOnFhir(detail, 'clinical_observations', 'zh-CN')
     expect(observations.viewDefinitionId).toBe('clinmesh-clinical-observations-v1')
     expect(observations.rows).toHaveLength(0)
+  })
+
+  it('renders unified medication evolution bar and revision history dialog matching DiagnosisHistory alongside timeline resolution', async () => {
+    const user = userEvent.setup()
+    const withdrawnRx = {
+      authoredAt: '2026-12-14T14:35:00+08:00',
+      authoredByName: '张医生',
+      authoredByPractitionerRoleId: 'pr-doc-1',
+      id: 'rx-old-1',
+      items: [{
+        catalogItemId: 'med-oseltamivir',
+        courseDays: 5,
+        display: '磷酸奥司他韦胶囊',
+        doseText: '75 mg',
+        frequencyCode: 'BID',
+        medicationRequestId: 'mr-old-1',
+        medicationRequestVersion: '2',
+        quantity: 1,
+        routeCode: 'PO' as const,
+      }],
+      number: 'CM-RX-OLD-0001',
+      status: 'withdrawn' as const,
+      version: 2,
+      withdrawal: {
+        id: 'wd-old-1',
+        prescriptionId: 'rx-old-1',
+        version: 1,
+        withdrawnAt: '2026-12-14T14:36:00+08:00',
+        withdrawnByActorId: 'actor-doc-1',
+        withdrawnByPractitionerRoleId: 'pr-doc-1',
+      },
+      withdrawalSupported: false,
+    }
+    const withdrawnNoMed = {
+      authoredAt: '2026-12-14T14:36:30+08:00',
+      authoredByActorId: 'actor-doc-1',
+      authoredByPractitionerRoleId: 'pr-doc-1',
+      id: 'nm-old-1',
+      version: 2,
+      withdrawal: {
+        conclusionId: 'nm-old-1',
+        id: 'nm-wd-1',
+        version: 1,
+        withdrawnAt: '2026-12-14T14:37:00+08:00',
+        withdrawnByActorId: 'actor-doc-1',
+        withdrawnByPractitionerRoleId: 'pr-doc-1',
+      },
+    }
+    const activeRx = {
+      authoredAt: '2026-12-14T14:38:00+08:00',
+      authoredByName: '张医生',
+      authoredByPractitionerRoleId: 'pr-doc-1',
+      id: 'rx-new-2',
+      items: [{
+        catalogItemId: 'med-acetaminophen',
+        courseDays: 3,
+        display: '对乙酰氨基酚片',
+        doseText: '0.5 g',
+        frequencyCode: 'PRN',
+        medicationRequestId: 'mr-new-1',
+        medicationRequestVersion: '1',
+        quantity: 1,
+        routeCode: 'PO' as const,
+      }],
+      number: 'CM-RX-NEW-0002',
+      status: 'signed' as const,
+      version: 1,
+      withdrawalSupported: true,
+    }
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-rx-history-1',
+      clinicalDocuments: [],
+      completedAt: '2026-12-14T14:42:00+08:00',
+      encounter: { id: 'enc-1', status: 'completed', versionId: '4' },
+      laboratoryRequests: [],
+      medicationConclusion: {
+        noMedicationHistory: [withdrawnNoMed],
+        prescription: activeRx,
+        prescriptionHistory: [activeRx, withdrawnRx],
+      },
+      patient: {
+        birthDate: '1988-05-01',
+        gender: 'female',
+        id: 'pat-1',
+        identifier: 'P-RX-001',
+        name: '林测试',
+        synthetic: true,
+        versionId: '1',
+      },
+      timeline: [
+        {
+          kind: 'prescription-issued',
+          occurredAt: withdrawnRx.authoredAt,
+          reference: `Prescription/${withdrawnRx.id}`,
+          relatedReferences: ['MedicationRequest/mr-old-1'],
+        },
+        {
+          kind: 'prescription-withdrawn',
+          occurredAt: withdrawnRx.withdrawal.withdrawnAt,
+          reference: `PrescriptionWithdrawal/${withdrawnRx.withdrawal.id}`,
+          relatedReferences: [`Prescription/${withdrawnRx.id}`],
+        },
+        {
+          kind: 'no-medication-confirmed',
+          occurredAt: withdrawnNoMed.authoredAt,
+          reference: `NoMedicationConclusion/${withdrawnNoMed.id}`,
+          relatedReferences: [],
+        },
+        {
+          kind: 'no-medication-withdrawn',
+          occurredAt: withdrawnNoMed.withdrawal.withdrawnAt,
+          reference: `NoMedicationConclusionWithdrawal/${withdrawnNoMed.withdrawal.id}`,
+          relatedReferences: [`NoMedicationConclusion/${withdrawnNoMed.id}`],
+        },
+        {
+          kind: 'prescription-issued',
+          occurredAt: activeRx.authoredAt,
+          reference: `Prescription/${activeRx.id}`,
+          relatedReferences: ['MedicationRequest/mr-new-1'],
+        },
+      ],
+    })
+
+    render(
+      <div>
+        <PrescriptionHistoryDialog catalog={undefined} conclusion={detail.medicationConclusion} locale="zh-CN" showResourceIds />
+        <CompletedMedicationSection catalog={undefined} detail={detail} locale="zh-CN" showEvolution showResourceIds />
+        <CompletedCaseTimeline catalog={undefined} detail={detail} locale="zh-CN" />
+      </div>,
+    )
+
+    // 卡片体内不再平铺内嵌折叠手风琴，而是与当前诊断一致地展示演进摘要条 + 当前有效处方
+    expect(screen.queryByRole('region', { name: '处方历史' })).toBeNull()
+    expect(screen.getByText(/用药变更演进（v1 .* → v3 .*）：/)).toBeTruthy()
+    expect(screen.getByText('含 2 次撤回')).toBeTruthy()
+    expect(screen.getByText('+ 新增 对乙酰氨基酚片')).toBeTruthy()
+    expect(screen.getByText('− 移除 磷酸奥司他韦胶囊')).toBeTruthy()
+    expect(screen.getByText('MedicationRequest/mr-new-1')).toBeTruthy()
+
+    const timelineRegion = screen.getByRole('region', { name: '诊疗时间线' })
+    expect(within(timelineRegion).getByText('撤回无需用药')).toBeTruthy()
+    expect(within(timelineRegion).getAllByText(/CM-RX-OLD-0001/)).toHaveLength(2)
+    expect(within(timelineRegion).getByText(/CM-RX-NEW-0002/)).toBeTruthy()
+
+    // 点击卡片头“查看修改历史”按钮，在弹窗内按版本展示差异与完整明细
+    await user.click(screen.getByRole('button', { name: '查看修改历史' }))
+    const dialog = await screen.findByRole('dialog', { name: '处方修改历史' })
+    const rev3 = within(dialog).getByRole('region', { name: '处方版本 3' })
+    expect(within(rev3).getByText('当前版本')).toBeTruthy()
+    expect(within(rev3).getByText('撤回无需用药并重新开具处方')).toBeTruthy()
+    expect(within(rev3).getByText('MedicationRequest/mr-new-1')).toBeTruthy()
+
+    const rev2 = within(dialog).getByRole('region', { name: '处方版本 2' })
+    expect(within(rev2).getByText('已撤回')).toBeTruthy()
+    expect(within(rev2).getByText('由处方调整为无需用药')).toBeTruthy()
+    expect(within(rev2).getByText('NoMedicationConclusion/nm-old-1')).toBeTruthy()
+
+    const rev1 = within(dialog).getByRole('region', { name: '处方版本 1' })
+    expect(within(rev1).getByText('初次开具处方')).toBeTruthy()
+    expect(within(rev1).getByText('MedicationRequest/mr-old-1')).toBeTruthy()
+
+    const graph = buildCompletedCaseLineageGraph(detail, undefined, 'zh-CN')
+    expect(graph.nodes.filter(node => node.type === 'MedicationRequest')).toHaveLength(2)
+    expect(graph.nodes.filter(node => node.type === 'Attestation')).toHaveLength(1)
+    expect(graph.nodes.find(node => node.id === 'NoMedicationConclusion/nm-old-1')?.tone).toBe('warning')
+    const metrics = computeCompletedCaseGovernanceMetrics(detail, undefined, 'zh-CN', graph.nodes.length)
+    expect(metrics.revisionCount).toBe(2)
   })
 })

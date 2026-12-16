@@ -114,6 +114,7 @@ import {
   startVisitResponseSchema,
   triageQueueSchema,
   triageResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
   type ApiConflict,
   type ClinicalDocumentContent,
@@ -1537,6 +1538,22 @@ export function confirmNoMedication(input: {
     {
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
       input: { expectedDraftVersion: input.expectedDraftVersion },
+    },
+    { idempotencyKey },
+  )
+}
+
+export function withdrawNoMedication(input: {
+  encounterId: string
+  encounterVersion: string
+  expectedConclusionVersion: number
+}, idempotencyKey: string) {
+  return apiMutation(
+    `/api/his/v1/encounters/${encodeURIComponent(input.encounterId)}/medication-conclusion/actions/withdraw-no-medication`,
+    withdrawNoMedicationResponseSchema,
+    {
+      expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
+      input: { expectedConclusionVersion: input.expectedConclusionVersion },
     },
     { idempotencyKey },
   )

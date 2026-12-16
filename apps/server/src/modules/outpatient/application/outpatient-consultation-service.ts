@@ -1521,8 +1521,13 @@ export class OutpatientConsultationService {
         ],
       })
     }
-    const prescription = input.medicationConclusion?.prescription
-    if (prescription !== undefined) {
+    const prescriptionHistory = input.medicationConclusion?.prescriptionHistory
+    const prescriptions = prescriptionHistory !== undefined && prescriptionHistory.length > 0
+      ? prescriptionHistory
+      : input.medicationConclusion?.prescription === undefined
+        ? []
+        : [input.medicationConclusion.prescription]
+    for (const prescription of prescriptions) {
       events.push({
         kind: 'prescription-issued',
         occurredAt: prescription.authoredAt,
@@ -1538,14 +1543,27 @@ export class OutpatientConsultationService {
         })
       }
     }
-    const noMedication = input.medicationConclusion?.noMedication
-    if (noMedication !== undefined) {
+    const noMedicationHistory = input.medicationConclusion?.noMedicationHistory
+    const noMedications = noMedicationHistory !== undefined && noMedicationHistory.length > 0
+      ? noMedicationHistory
+      : input.medicationConclusion?.noMedication === undefined
+        ? []
+        : [input.medicationConclusion.noMedication]
+    for (const noMedication of noMedications) {
       events.push({
         kind: 'no-medication-confirmed',
         occurredAt: noMedication.authoredAt,
         reference: `NoMedicationConclusion/${noMedication.id}`,
         relatedReferences: [],
       })
+      if (noMedication.withdrawal !== undefined) {
+        events.push({
+          kind: 'no-medication-withdrawn',
+          occurredAt: noMedication.withdrawal.withdrawnAt,
+          reference: `NoMedicationConclusionWithdrawal/${noMedication.withdrawal.id}`,
+          relatedReferences: [`NoMedicationConclusion/${noMedication.id}`],
+        })
+      }
     }
     events.push({
       kind: 'encounter-completed',

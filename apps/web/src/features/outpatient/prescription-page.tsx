@@ -72,6 +72,7 @@ import { DoctorRecommendationsPanel, type ManualPreparedItem, type PreparationDr
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { useAutosave } from '../../shell/use-autosave.ts'
 import { prescriptionChangedEditorKeys, usePrescriptionComposerDraft, usePrescriptionDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
+import { PrescriptionHistory } from './prescription-history.tsx'
 import { PendingEditorChangesNotice } from './pending-editor-changes.tsx'
 import { syncOrderSetPrefs, useInvestigationConfirmationIntent, useInvestigationPreferences } from './investigation-draft-storage.ts'
 
@@ -114,6 +115,11 @@ export interface PrescriptionPageActions {
     onSubmit: () => void
     pending: boolean
   }
+  withdrawNoMedication?: {
+    error: Error | null
+    onSubmit: () => void
+    pending: boolean
+  } | undefined
 }
 
 type PrescriptionClinicalCatalog = Extract<
@@ -195,7 +201,7 @@ export function PrescriptionPage({
     && onReviseRecord !== undefined
 
   const preparationSubmitting = useDoctorPreparation()?.submitting('prescription') ?? false
-  const operationPending = actions.saveDraft.pending || actions.issue.pending || actions.deleteDraft.pending || actions.confirmNoMedication.pending || preparationSubmitting
+  const operationPending = actions.saveDraft.pending || actions.issue.pending || actions.deleteDraft.pending || actions.confirmNoMedication.pending || actions.withdrawNoMedication?.pending === true || preparationSubmitting
   const state = detail.medicationConclusion
   const prescription = state?.prescription
   const noMedicationConclusion = state?.noMedication
@@ -314,7 +320,11 @@ export function PrescriptionPage({
         edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)),
       }))
     }
-  }, [activePrescriptionId, detail.caseId, dirty, items.length, noMedicationAt, state?.draft])
+    // 撤回“无需用药”结论后自动切回开具处方模式，方便医生直接重新选药开方。
+    if (!readOnly && prev.caseId === detail.caseId && prev.noMedicationAt !== undefined && noMedicationAt === undefined) {
+      setMode('prescription')
+    }
+  }, [activePrescriptionId, detail.caseId, dirty, items.length, noMedicationAt, readOnly, state?.draft])
   const deletedCaseId = actions.deleteDraft.data?.caseId
   const deletedDraftVersion = actions.deleteDraft.data?.draftVersion
   const draftDeletionRef = useRef<({
@@ -1062,6 +1072,22 @@ export function PrescriptionPage({
 
   const issuedSet = new Set(prescription?.status === 'withdrawn' ? [] : prescription?.items.map(item => item.catalogItemId) ?? [])
   const unissuedManualItems = items.filter(item => !issuedSet.has(item.catalogItemId))
+  const allPrescriptions = state?.prescriptionHistory !== undefined && state.prescriptionHistory.length > 0
+    ? state.prescriptionHistory
+    : prescription === undefined
+      ? []
+      : [prescription]
+  const allNoMedications = state?.noMedicationHistory !== undefined && state.noMedicationHistory.length > 0
+    ? state.noMedicationHistory
+    : noMedicationConclusion === undefined
+      ? []
+      : [noMedicationConclusion]
+  const hasWithdrawnRecord = allPrescriptions.some(item => item.status === 'withdrawn')
+    || allNoMedications.some(item => item.withdrawal !== undefined)
+  const showActiveOrReadOnlyPrescriptionCard = prescription !== undefined && (hasActivePrescription || readOnly)
+  const showPrescriptionHistory = readOnly && showActiveOrReadOnlyPrescriptionCard
+    ? allPrescriptions.length + allNoMedications.length > 1
+    : hasWithdrawnRecord || allPrescriptions.length + allNoMedications.length > 1
 
   return (
     <section
@@ -1131,8 +1157,60 @@ export function PrescriptionPage({
         </h3>
       </div>
 
+      {noMedicationConclusion === undefined ? null : (
+        <Alert>
+          <CheckIcon aria-hidden="true" />
+          <AlertTitle>{messages.noMedicationConfirmed}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {canNavigateToRecordRevision ? (
+                <Button
+                  className="h-auto max-w-full whitespace-normal py-1 text-left"
+                  onClick={() => onReviseRecord?.('本次门诊评估无需开具药物处方。')}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {locale === 'zh-CN' ? '补充病历评估/处置/随访' : 'Update clinical record'}
+                </Button>
+              ) : null}
+              {!readOnly && actions.withdrawNoMedication !== undefined ? (
+                <AlertDialog pending={actions.withdrawNoMedication.pending}>
+                  <AlertDialogTrigger render={<Button disabled={operationPending} size="sm" type="button" variant="outline" />}>
+                    <RotateCcwIcon data-icon="inline-start" />{messages.withdrawNoMedication}
+                  </AlertDialogTrigger>
+                  <AlertDialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto">
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{messages.withdrawNoMedicationTitle}</AlertDialogTitle>
+                      <AlertDialogDescription>{messages.withdrawNoMedicationDescription}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
+                      <AlertDialogAction
+                        data-agent-confirm={messages.confirmWithdrawal}
+                        disabled={actions.withdrawNoMedication.pending}
+                        onClick={actions.withdrawNoMedication.onSubmit}
+                      >
+                        <RotateCcwIcon data-icon="inline-start" />{messages.confirmWithdrawal}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              ) : null}
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+      {actions.withdrawNoMedication?.error == null ? null : (
+        <ErrorAlert
+          message={getWorkspaceErrorMessage(actions.withdrawNoMedication.error, messages)}
+          title={getWorkspaceErrorTitle(actions.withdrawNoMedication.error, messages, messages.operationFailed)}
+        />
+      )}
+
       <DoctorOrderWorkspace
-        hasRecords={prescription !== undefined}
+        hasRecords={showActiveOrReadOnlyPrescriptionCard || showPrescriptionHistory}
         entry={readOnly || noMedicationConclusion !== undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3">
             {conclusionModeControl}
@@ -1220,87 +1298,81 @@ export function PrescriptionPage({
             />
           </div>
         }
-        records={prescription === undefined ? null : (
-          <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
-            {issuedSummary}
-            <section aria-label={locale === 'zh-CN' ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3">
-              <Input
-                aria-label={locale === 'zh-CN' ? '搜索处方药品' : 'Search prescription medications'}
-                onChange={event => setRecordSearch(event.currentTarget.value)}
-                placeholder={locale === 'zh-CN' ? '搜索药品名称、编码或厂家' : 'Search name, code, or manufacturer'}
-                ref={recordSearchRef}
-                value={recordSearch}
-              />
-              {visibleRecords.length === 0 ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>{locale === 'zh-CN' ? '没有匹配的记录' : 'No matching records'}</EmptyTitle>
-                    <EmptyDescription>{locale === 'zh-CN' ? '搜索为空不会删除处方记录。' : 'Searching does not delete prescription records.'}</EmptyDescription>
-                  </EmptyHeader>
-                  <Button onClick={() => setRecordSearch('')} size="sm" type="button" variant="outline">
-                    {locale === 'zh-CN' ? '查看全部记录' : 'Show all records'}
-                  </Button>
-                </Empty>
-              ) : (
-                <div className="min-w-0 overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{locale === 'zh-CN' ? '药品通用名' : 'Medication'}</TableHead>
-                        <TableHead>{locale === 'zh-CN' ? '规格与包装' : 'Strength & package'}</TableHead>
-                        <TableHead>{locale === 'zh-CN' ? '用法用量与疗程' : 'Directions & course'}</TableHead>
-                        <TableHead className="w-20">{messages.quantity}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {visibleRecords.map(item => {
-                        const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(item, catalogById.get(item.catalogItemId))
-                        return (
-                          <TableRow key={item.medicationRequestId}>
-                            <TableCell className="whitespace-normal break-words font-medium">
-                              <span className="break-words" data-agent-medication-name="">{item.display}</span>
-                            </TableCell>
-                            <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                              {specText ? <span title={packageDescription}>{specText}</span> : '—'}
-                            </TableCell>
-                            <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                              {item.doseText} · {formatMedicationFrequency(item.frequencyCode, locale)} · {formatMedicationRoute(item.routeCode, locale)} · {item.courseDays} {messages.days}{item.instructions ? ` · ${item.instructions}` : ''}
-                            </TableCell>
-                            <TableCell className="tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
+        records={!showActiveOrReadOnlyPrescriptionCard && !showPrescriptionHistory ? null : (
+          <div className="flex min-w-0 flex-col gap-4">
+            {!showActiveOrReadOnlyPrescriptionCard || prescription === undefined ? null : (
+              <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
+                {issuedSummary}
+                <section aria-label={locale === 'zh-CN' ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3">
+                  <Input
+                    aria-label={locale === 'zh-CN' ? '搜索处方药品' : 'Search prescription medications'}
+                    onChange={event => setRecordSearch(event.currentTarget.value)}
+                    placeholder={locale === 'zh-CN' ? '搜索药品名称、编码或厂家' : 'Search name, code, or manufacturer'}
+                    ref={recordSearchRef}
+                    value={recordSearch}
+                  />
+                  {visibleRecords.length === 0 ? (
+                    <Empty>
+                      <EmptyHeader>
+                        <EmptyTitle>{locale === 'zh-CN' ? '没有匹配的记录' : 'No matching records'}</EmptyTitle>
+                        <EmptyDescription>{locale === 'zh-CN' ? '搜索为空不会删除处方记录。' : 'Searching does not delete prescription records.'}</EmptyDescription>
+                      </EmptyHeader>
+                      <Button onClick={() => setRecordSearch('')} size="sm" type="button" variant="outline">
+                        {locale === 'zh-CN' ? '查看全部记录' : 'Show all records'}
+                      </Button>
+                    </Empty>
+                  ) : (
+                    <div className="min-w-0 overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>{locale === 'zh-CN' ? '药品通用名' : 'Medication'}</TableHead>
+                            <TableHead>{locale === 'zh-CN' ? '规格与包装' : 'Strength & package'}</TableHead>
+                            <TableHead>{locale === 'zh-CN' ? '用法用量与疗程' : 'Directions & course'}</TableHead>
+                            <TableHead className="w-20">{messages.quantity}</TableHead>
                           </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-            </section>
+                        </TableHeader>
+                        <TableBody>
+                          {visibleRecords.map(item => {
+                            const { packageDescription, specText, unit } = resolveMedicationDisplayMeta(item, catalogById.get(item.catalogItemId))
+                            return (
+                              <TableRow key={item.medicationRequestId}>
+                                <TableCell className="whitespace-normal break-words font-medium">
+                                  <span className="break-words" data-agent-medication-name="">{item.display}</span>
+                                </TableCell>
+                                <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                                  {specText ? <span title={packageDescription}>{specText}</span> : '—'}
+                                </TableCell>
+                                <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                                  {item.doseText} · {formatMedicationFrequency(item.frequencyCode, locale)} · {formatMedicationRoute(item.routeCode, locale)} · {item.courseDays} {messages.days}{item.instructions ? ` · ${item.instructions}` : ''}
+                                </TableCell>
+                                <TableCell className="tabular-nums">{unit ? `${item.quantity} ${unit}` : item.quantity}</TableCell>
+                              </TableRow>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+            {!showPrescriptionHistory ? null : (
+              <PrescriptionHistory
+                activeNoMedicationId={noMedicationConclusion?.id}
+                activePrescriptionId={hasActivePrescription ? prescription.id : undefined}
+                catalogById={catalogById}
+                locale={locale}
+                noMedications={allNoMedications}
+                prescriptions={allPrescriptions}
+                showWithdrawalRefundNote={!readOnly}
+                withTopBorder={showActiveOrReadOnlyPrescriptionCard || noMedicationConclusion !== undefined}
+              />
+            )}
           </div>
         )}
         details={null}
       />
-
-
-      {noMedicationConclusion === undefined ? null : (
-        <Alert>
-          <CheckIcon aria-hidden="true" />
-          <AlertTitle>{messages.noMedicationConfirmed}</AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</span>
-            {canNavigateToRecordRevision ? (
-              <Button
-                className="h-auto max-w-full whitespace-normal py-1 text-left"
-                onClick={() => onReviseRecord?.('本次门诊评估无需开具药物处方。')}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {locale === 'zh-CN' ? '补充病历评估/处置/随访' : 'Update clinical record'}
-              </Button>
-            ) : null}
-          </AlertDescription>
-        </Alert>
-      )}
 
       {/* 结论方式控制位于左主列顶部（见 conclusionModeControl）；页脚只保留需要整页可见的错误提示。 */}
       {hasActivePrescription || noMedicationConclusion !== undefined || actions.saveDraft.error === null ? null : extractClinicalQualityError(actions.saveDraft.error) ? (

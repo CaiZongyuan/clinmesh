@@ -364,8 +364,21 @@ export function computeCompletedCaseGovernanceMetrics(
 
   const docRevisionCount = Math.max(0, detail.clinicalDocuments.length - 1)
   const dxRevisionCount = Math.max(0, (detail.diagnosisHistory?.length ?? 0) - 1)
-  const rxWithdrawalCount = prescription?.withdrawal !== undefined ? 1 : 0
-  const revisionCount = docRevisionCount + revisedReportCount + dxRevisionCount + rxWithdrawalCount
+  const allPrescriptions = detail.medicationConclusion?.prescriptionHistory !== undefined
+    && detail.medicationConclusion.prescriptionHistory.length > 0
+    ? detail.medicationConclusion.prescriptionHistory
+    : prescription === undefined
+      ? []
+      : [prescription]
+  const allNoMedications = detail.medicationConclusion?.noMedicationHistory !== undefined
+    && detail.medicationConclusion.noMedicationHistory.length > 0
+    ? detail.medicationConclusion.noMedicationHistory
+    : noMedication === undefined
+      ? []
+      : [noMedication]
+  const rxWithdrawalCount = allPrescriptions.filter(item => item.withdrawal !== undefined).length
+  const noMedWithdrawalCount = allNoMedications.filter(item => item.withdrawal !== undefined).length
+  const revisionCount = docRevisionCount + revisedReportCount + dxRevisionCount + rxWithdrawalCount + noMedWithdrawalCount
 
   const resourceCount = precomputedResourceCount ?? buildCompletedCaseLineageGraph(detail, catalog, locale).nodes.length
 
@@ -730,20 +743,38 @@ export function buildCompletedCaseLineageGraph(
 
   // Col 4: Medication / No-Medication Closure
   const prescription = detail.medicationConclusion?.prescription
+  const allPrescriptions = detail.medicationConclusion?.prescriptionHistory !== undefined
+    && detail.medicationConclusion.prescriptionHistory.length > 0
+    ? detail.medicationConclusion.prescriptionHistory
+    : prescription === undefined
+      ? []
+      : [prescription]
   const noMedication = detail.medicationConclusion?.noMedication
+  const allNoMedications = detail.medicationConclusion?.noMedicationHistory !== undefined
+    && detail.medicationConclusion.noMedicationHistory.length > 0
+    ? detail.medicationConclusion.noMedicationHistory
+    : noMedication === undefined
+      ? []
+      : [noMedication]
   const firstDrNode = rawNodes.find(n => n.col === 3 && n.type === 'DiagnosticReport')
-  let rxRef: string | undefined
-  if (prescription !== undefined) {
-    rxRef = prescription.items[0] !== undefined
-      ? `MedicationRequest/${prescription.items[0].medicationRequestId}`
-      : `Prescription/${prescription.id}`
+  let activeRxRef: string | undefined
+  let withdrawnRxRef: string | undefined
+  for (const record of allPrescriptions) {
+    const nodeRef = record.items[0] !== undefined
+      ? `MedicationRequest/${record.items[0].medicationRequestId}`
+      : `Prescription/${record.id}`
+    if (record.status === 'withdrawn') {
+      withdrawnRxRef ??= nodeRef
+    } else {
+      activeRxRef ??= nodeRef
+    }
     addNode({
       col: 4,
-      id: rxRef,
+      id: nodeRef,
       meta: {
-        authoredAt: prescription.authoredAt,
-        authoredByName: prescription.authoredByName ?? null,
-        items: prescription.items.map(item => ({
+        authoredAt: record.authoredAt,
+        authoredByName: record.authoredByName ?? null,
+        items: record.items.map(item => ({
           display: item.display,
           doseText: item.doseText,
           frequencyCode: item.frequencyCode,
@@ -751,39 +782,49 @@ export function buildCompletedCaseLineageGraph(
           quantity: item.quantity,
           routeCode: item.routeCode,
         })),
-        number: prescription.number,
+        number: record.number,
         resourceType: 'MedicationRequestBundle',
-        status: prescription.status,
-        withdrawal: prescription.withdrawal ?? null,
+        status: record.status,
+        withdrawal: record.withdrawal ?? null,
       },
-      sub: `${prescription.items.length} ${zh ? '种药品' : 'meds'} · ${prescription.status}`,
-      title: `${zh ? '处方' : 'Rx'} ${prescription.number}`,
-      tone: prescription.status === 'withdrawn' ? 'warning' : 'success',
+      sub: `${record.items.length} ${zh ? '种药品' : 'meds'} · ${record.status}`,
+      title: `${zh ? '处方' : 'Rx'} ${record.number}`,
+      tone: record.status === 'withdrawn' ? 'warning' : 'success',
       type: 'MedicationRequest',
     })
-    addEdge(diagSourceRef, rxRef, 'treats')
-    if (firstDrNode !== undefined) addEdge(firstDrNode.id, rxRef, 'informedBy')
+    addEdge(diagSourceRef, nodeRef, 'treats')
+    if (firstDrNode !== undefined) addEdge(firstDrNode.id, nodeRef, 'informedBy')
   }
 
-  if (noMedication !== undefined) {
-    const nmRef = `NoMedicationConclusion/${noMedication.id}`
+  for (const record of allNoMedications) {
+    const nmRef = `NoMedicationConclusion/${record.id}`
+    const isWithdrawn = record.withdrawal !== undefined
     addNode({
       col: 4,
       id: nmRef,
       meta: {
-        authoredAt: noMedication.authoredAt,
-        authoredByActorId: noMedication.authoredByActorId,
-        id: noMedication.id,
+        authoredAt: record.authoredAt,
+        authoredByActorId: record.authoredByActorId,
+        id: record.id,
         resourceType: 'NoMedicationConclusion',
-        version: noMedication.version,
+        version: record.version,
+        withdrawal: record.withdrawal ?? null,
       },
-      sub: zh ? '显式无用药结案' : 'Explicit attestation',
-      title: zh ? '确认无需用药' : 'No medication',
-      tone: 'success',
+      sub: isWithdrawn
+        ? (zh ? '已撤回留痕' : 'Withdrawn')
+        : (zh ? '显式无用药结案' : 'Explicit attestation'),
+      title: isWithdrawn
+        ? (zh ? '无需用药（已撤回）' : 'No medication (withdrawn)')
+        : (zh ? '确认无需用药' : 'No medication'),
+      tone: isWithdrawn ? 'warning' : 'success',
       type: 'Attestation',
     })
     addEdge(diagSourceRef, nmRef, 'concludedAs')
-    if (rxRef !== undefined) addEdge(rxRef, nmRef, 'replacedBy')
+    if (!isWithdrawn && withdrawnRxRef !== undefined) {
+      addEdge(withdrawnRxRef, nmRef, 'replacedBy')
+    } else if (isWithdrawn && activeRxRef !== undefined) {
+      addEdge(nmRef, activeRxRef, 'replacedBy')
+    }
   }
 
   // Enrich edges from server timeline relatedReferences if both nodes exist and are not already connected

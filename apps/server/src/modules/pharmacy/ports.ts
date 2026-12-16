@@ -15,6 +15,7 @@ import type {
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  withdrawNoMedicationResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type {
@@ -613,6 +614,13 @@ export interface PharmacyPort {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmNoMedicationResponseSchema.shape.data>>
+  withdrawNoMedication(input: {
+    context: ActorContext
+    encounterId: string
+    expectedConclusionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+  }): CommandResponse<z.infer<typeof withdrawNoMedicationResponseSchema.shape.data>>
   withdrawPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number

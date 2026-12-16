@@ -53,6 +53,7 @@ import {
   signStructuredClinicalDocument,
   startFirstVisit,
   startRevisit,
+  withdrawNoMedication,
   withdrawPrescription
 } from '../../shell/api-client.ts'
 import { useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
@@ -1044,6 +1045,22 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
   })
+  const withdrawCaseNoMedication = useMutation({
+    mutationFn: ({ caseId, conclusionId }: { caseId: string; conclusionId: string }) => {
+      const current = detail.data
+      const noMedication = current?.medicationConclusion?.noMedication
+      if (current?.caseId !== caseId || noMedication?.id !== conclusionId) {
+        throw new Error(messages.consultationUnavailable)
+      }
+      return withdrawNoMedication({
+        encounterId: current.encounter.id,
+        encounterVersion: current.encounter.versionId,
+        expectedConclusionVersion: noMedication.version,
+      }, newIdempotencyKey())
+    },
+    onError: async (_error, variables) => refreshCaseById(variables.caseId),
+    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
+  })
   const withdrawCasePrescription = useMutation({
     mutationFn: ({ caseId, prescriptionId }: { caseId: string; prescriptionId: string }) => {
       const current = detail.data
@@ -1279,6 +1296,7 @@ export function useDoctorCaseModel({
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,

@@ -192,6 +192,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,
@@ -899,6 +900,22 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                   },
                   pending: withdrawCasePrescription.isPending
                     && withdrawCasePrescription.variables?.caseId === detail.data.caseId,
+                },
+                withdrawNoMedication: {
+                  error: withdrawCaseNoMedication.variables?.caseId === detail.data.caseId
+                    ? withdrawCaseNoMedication.error
+                    : null,
+                  onSubmit: () => {
+                    const noMedication = detail.data.medicationConclusion?.noMedication
+                    if (noMedication !== undefined) {
+                      withdrawCaseNoMedication.mutate({
+                        caseId: detail.data.caseId,
+                        conclusionId: noMedication.id,
+                      })
+                    }
+                  },
+                  pending: withdrawCaseNoMedication.isPending
+                    && withdrawCaseNoMedication.variables?.caseId === detail.data.caseId,
                 },
               }}
               referenceCatalogSearches={referenceCatalogSearches}
