@@ -217,6 +217,8 @@ export function ClinicalDocumentPage({
   const revisionInsertHandlerRef = useRef<((selected: PaperDiagnosisEntry[]) => void) | null>(null)
   const [signPreviewTimestamp, setSignPreviewTimestamp] = useState<string>()
   const currentPreviewId = actions.prepareSign.data?.previewId
+  const revisionPreviewRef = useRef(revisionPreview)
+  revisionPreviewRef.current = revisionPreview
   const lastSignedMetaRef = useRef<{ caseId: string; revisionNumber: number; documentId: string | undefined }>({
     caseId: detail.caseId,
     revisionNumber: latestSignedDocument?.revisionNumber ?? 0,
@@ -229,7 +231,7 @@ export function ClinicalDocumentPage({
     if (defaultRevisionOpen || hasPendingRevisionDraft) setRevisionOpen(true)
   }, [defaultRevisionOpen, hasPendingRevisionDraft])
   // Auto-exit revision editing mode once a newly signed revision lands (via manual submit OR AI approval card),
-  // preventing the clinician from seeing stale edit mode and accidentally signing a duplicate next revision.
+  // while preserving an open confirmation dialog so its previewed source version still goes through server conflict validation.
   useEffect(() => {
     const prev = lastSignedMetaRef.current
     const nextRevisionNumber = latestSignedDocument?.revisionNumber ?? 0
@@ -245,9 +247,9 @@ export function ClinicalDocumentPage({
         || (nextDocumentId !== undefined && prev.documentId !== undefined && nextDocumentId !== prev.documentId))
       && !defaultRevisionOpen
       && serverRevisionDraft === undefined
+      && revisionPreviewRef.current === undefined
     ) {
       setRevisionOpen(false)
-      setRevisionPreview(undefined)
     }
   }, [defaultRevisionOpen, detail.caseId, latestSignedDocument?.documentId, latestSignedDocument?.revisionNumber, serverRevisionDraft])
   useEffect(() => {
