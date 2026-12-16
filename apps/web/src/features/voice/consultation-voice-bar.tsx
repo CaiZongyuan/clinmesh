@@ -523,11 +523,11 @@ export function ConsultationVoiceBar({
         </span>
       </div>
 
-      {capture.error !== null || speechError !== null ? (
+      {capture.error !== null ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertDescription className="space-y-2 text-xs">
-            <p>{capture.error ?? speechError}</p>
+            <p>{capture.error}</p>
             {capture.needsVoiceConfig ? (
               <VoiceSettingsLinkButton
                 iconClassName="size-3.5"
@@ -537,6 +537,10 @@ export function ConsultationVoiceBar({
             ) : null}
           </AlertDescription>
         </Alert>
+      ) : speechError !== null ? (
+        <p className="rounded-md bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground" role="status">
+          {speechError}
+        </p>
       ) : null}
     </div>
   )

@@ -46,3 +46,59 @@ it('接诊时展示主诉、待补问及上传份数，点击展开资料列表�
   expect(screen.queryByText(/快走时胸闷/)).toBeNull()
   expect(await screen.findByRole("button", {name: '外院资料'})).toBeTruthy()
 })
+
+it('结构化事实分组展示既往史/个人史/家族史并支持手动收起与展开记忆，不显示工程化合成标签', async () => {
+  const client = new QueryClient()
+  const at = '2026-08-24T10:00:00Z'
+  const sessionId = crypto.randomUUID()
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    return Response.json({
+      sessions: [{
+        roleplayMode: 'simulated-agent',
+        sessionId,
+        respondent: 'self',
+        flags: [],
+        chiefComplaint: '劳力性胸闷近三周',
+        summary: '主诉 劳力性胸闷近三周',
+        rounds: 4,
+        unresolved: ['近期用药', '过敏史'],
+        facts: [
+          { item: 'complaint', label: '主诉', value: '胸骨后发紧', subject: 'patient', presence: 'present', source: { answerId: 'a1', turn: 1, version: 1, quote: '胸骨后发紧' } },
+          { item: 'trigger', label: '诱因', value: '快走、上楼', subject: 'patient', presence: 'present', source: { answerId: 'a1', turn: 1, version: 1, quote: '快走、上楼' } },
+          { item: 'duration', label: '持续时间', value: '5分钟', subject: 'patient', presence: 'present', source: { answerId: 'a1', turn: 1, version: 1, quote: '5分钟' } },
+          { item: 'pastHistory', label: '既往病史', value: '高血压', subject: 'patient', presence: 'present', source: { answerId: 'a2', turn: 2, version: 1, quote: '高血压' } },
+          { item: 'smoking', label: '个人史', value: '吸烟', subject: 'patient', presence: 'present', source: { answerId: 'a2', turn: 2, version: 1, quote: '平时抽烟' } },
+          { item: 'familyHistory', label: '家族史', value: '兄长54岁放过心脏支架', subject: 'relative', presence: 'present', source: { answerId: 'a3', turn: 3, version: 1, quote: '兄长54岁放过心脏支架' } },
+        ],
+        sources: [{ answerId: 'a1', turn: 1, version: 1, question: '这次主要哪里不舒服？', item: 'complaint', quote: '胸骨后发紧', at }],
+      }],
+    })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitSummary caseId="case-structured" patientId="p-1" session={session} scope="scope-1" canWrite zh showDocumentEntry={false} />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText('劳力性胸闷近三周')).toBeTruthy()
+  expect(screen.getByText('既往病史')).toBeTruthy()
+  expect(screen.getByText('高血压')).toBeTruthy()
+  expect(screen.getByText('个人史')).toBeTruthy()
+  expect(screen.getByText('吸烟')).toBeTruthy()
+  expect(screen.getByText('家族史')).toBeTruthy()
+  expect(screen.getByText('兄长54岁放过心脏支架')).toBeTruthy()
+  expect(screen.queryByText(/AI 患者 · 合成原答/)).toBeNull()
+  expect(screen.getByText(/待补问 2 项/)).toBeTruthy()
+
+  // Collapse manually to compact bar: chief complaint & unresolved count stay visible
+  fireEvent.click(screen.getByRole('button', { name: '收起' }))
+  expect(screen.getByText('劳力性胸闷近三周')).toBeTruthy()
+  expect(screen.getByText(/待补问 2 项/)).toBeTruthy()
+  expect(screen.queryByText('兄长54岁放过心脏支架')).toBeNull()
+
+  // Expand back
+  fireEvent.click(screen.getByRole('button', { name: '展开' }))
+  expect(screen.getByText('兄长54岁放过心脏支架')).toBeTruthy()
+})

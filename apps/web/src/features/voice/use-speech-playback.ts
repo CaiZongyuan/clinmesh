@@ -31,6 +31,25 @@ export interface UseSpeechPlaybackResult {
   interrupt: () => void
 }
 
+const BROWSER_TTS_UNAVAILABLE_ERRORS = new Set([
+  'synthesis-failed',
+  'synthesis-unavailable',
+  'voice-unavailable',
+  'audio-hardware',
+  'audio-busy',
+  'language-unavailable',
+  'not-allowed',
+])
+
+class BrowserSpeechUnavailableError extends Error {
+  readonly code: string
+  constructor(code: string, locale: 'zh-CN' | 'en-US') {
+    super(locale === 'zh-CN' ? '当前环境暂不支持语音播报，可继续阅读文字。' : 'Speech playback is unavailable in this environment.')
+    this.name = 'BrowserSpeechUnavailableError'
+    this.code = code
+  }
+}
+
 function speakWithBrowserSynthesis(
   text: string,
   locale: 'zh-CN' | 'en-US',
@@ -39,7 +58,7 @@ function speakWithBrowserSynthesis(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-      reject(new Error(locale === 'zh-CN' ? '当前浏览器不支持语音合成。' : 'Speech synthesis is unavailable in this browser.'))
+      reject(new BrowserSpeechUnavailableError('unsupported', locale))
       return
     }
     if (isCancelled()) {
@@ -55,7 +74,11 @@ function speakWithBrowserSynthesis(
         resolve()
         return
       }
-      reject(new Error(`Web Speech synthesis error: ${event.error}`))
+      if (BROWSER_TTS_UNAVAILABLE_ERRORS.has(event.error)) {
+        reject(new BrowserSpeechUnavailableError(event.error, locale))
+        return
+      }
+      reject(new Error(locale === 'zh-CN' ? '语音播报未完成，可继续阅读文字。' : `Speech playback error: ${event.error}`))
     }
     window.speechSynthesis.speak(utterance)
   })
@@ -204,6 +227,11 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
           if (isCancelled()) return
           await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)
         }
+      } catch (err) {
+        if (err instanceof BrowserSpeechUnavailableError && speakOptions?.silentOnUnsupported) {
+          return
+        }
+        throw err
       } finally {
         if (browserPlaybackGenerationRef.current === myGen) browserPlaybackGenerationRef.current = null
       }

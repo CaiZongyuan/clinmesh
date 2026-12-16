@@ -26,7 +26,8 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
-import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
   apiGet,
   getClinicalCatalog,
@@ -670,8 +671,43 @@ export function CaseDetail({
     }
   }, [changesetController])
 
+  const handleAppendHistoryFromAdvice = useCallback((nextHistory: string) => {
+    const nextDocument: ClinicalDocumentContent = {
+      ...workingClinicalDocument,
+      historyOfPresentIllness: nextHistory,
+    }
+    onClinicalDocumentChange(nextDocument)
+    if (changesetController !== undefined && clinicalProposalEnabled) {
+      void changesetController.enqueueEdit([{
+        groupKind: 'clinical-note',
+        action: 'patch',
+        operations: [{ kind: 'set', fieldPath: 'clinicalNote.historyOfPresentIllness', value: nextHistory }],
+      }]).catch(() => {})
+    }
+  }, [changesetController, clinicalProposalEnabled, onClinicalDocumentChange, workingClinicalDocument])
+  const hasSignedClinicalDocument = (detail.clinicalDocument?.signed.length ?? 0) > 0
+
   return (
     <DoctorCaseLayout>
+      {!clinicalReadOnly && detail.consultation !== undefined && usesStructuredClinicalDocument(detail) ? (
+        <AdvicePortal>
+          <ClinicalAdvice
+            key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
+            activeSection={activeSection}
+            appendHistory={hasSignedClinicalDocument ? undefined : handleAppendHistoryFromAdvice}
+            caseId={detail.caseId}
+            catalog={catalog.data}
+            detail={detail}
+            history={workingClinicalDocument.historyOfPresentIllness}
+            locale={locale}
+            onReviewAssessment={onReviewAssessment}
+            patientId={detail.patient.id}
+            revision={recommendationRevision}
+            scope={recommendationScope}
+            turns={detail.consultation.turns}
+          />
+        </AdvicePortal>
+      ) : null}
       <div
         ref={detailRoot}
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
@@ -836,7 +872,6 @@ export function CaseDetail({
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
-                    advice={clinicalReadOnly ? undefined : { scope: recommendationScope, revision: recommendationRevision, catalog: catalog.data, onReviewAssessment }}
                     allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
                     defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
                     formalCorrectionMode={correctionTarget === 'clinical-document'}

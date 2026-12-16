@@ -42,33 +42,8 @@ import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { CollaborationCanvasCardSlot } from '../../shell/plugin-registry.tsx'
 import { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
+import { useRightRailWidth } from '../../shell/use-right-rail-width.ts'
 import './assistant-panel.css'
-
-const WIDTH_STORAGE_KEY = 'clinmesh.assistant.sidebarWidth.v1'
-const DEFAULT_SIDEBAR_WIDTH = 396
-const MIN_SIDEBAR_WIDTH = 320
-const MAX_SIDEBAR_WIDTH = 680
-
-function clampSidebarWidth(width: number): number {
-  const maxByViewport = typeof window !== 'undefined'
-    ? Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.56)))
-    : MAX_SIDEBAR_WIDTH
-  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(maxByViewport, Math.round(width)))
-}
-
-function readStoredSidebarWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_SIDEBAR_WIDTH
-  try {
-    const raw = window.localStorage.getItem(WIDTH_STORAGE_KEY)
-    const parsed = raw === null ? Number.NaN : Number(raw)
-    if (Number.isFinite(parsed) && parsed >= MIN_SIDEBAR_WIDTH) {
-      return clampSidebarWidth(parsed)
-    }
-  } catch {
-    // Ignore storage failures.
-  }
-  return DEFAULT_SIDEBAR_WIDTH
-}
 
 const STARTER_PROMPTS = [
   {
@@ -462,6 +437,7 @@ export function describeToolPresence(toolName: string, zh: boolean): {
 }
 
 export interface ClinicianAssistantSidebarProps {
+  embedded?: boolean | undefined
   locale: WorkspaceLocale
   open: boolean
   onAdvice?: (() => void) | undefined
@@ -472,17 +448,17 @@ export interface ClinicianAssistantSidebarProps {
 }
 
 export function ClinicianAssistantSidebar({
-  locale, open, onAdvice, onCollapse, onExpand, onRunningChange, session,
+  embedded = false, locale, open, onAdvice, onCollapse, onExpand, onRunningChange, session,
 }: ClinicianAssistantSidebarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const activeEncounter = useActiveEncounterStore()
   const llmSettings = useLlmSettings()
   const navigate = useNavigate()
-  const sidebarRef = useRef<HTMLElement | null>(null)
+  const sidebarRef = useRef<HTMLDivElement | null>(null)
   const handledUiBridgeIdsRef = useRef(new Set<string>())
   const scopeGenerationRef = useRef(0)
-  const [sidebarWidth, setSidebarWidth] = useState(readStoredSidebarWidth)
+  const railWidth = useRightRailWidth()
   const [hasAgentUiEdits, setHasAgentUiEdits] = useState(false)
   const [activeArtifact, setActiveArtifact] = useState<{ artifactId: string; versionId: string; title: string } | null>(null)
   const scopeKey = JSON.stringify([session.user.id, session.actor.workspaceId, session.actor.epoch,
@@ -572,28 +548,19 @@ export function ClinicianAssistantSidebar({
       openArtifactTarget: target && 'url' in target ? target : null })
     void navigate({ to: '/chat' })
   }, [selectedSessionId, activeArtifact, navigate])
-  if (!open) return isRunning ? <Button className="fixed right-3 bottom-3 z-20" onClick={onExpand}>{zh ? '助手生成中…' : 'Assistant running…'}</Button> : null
-  return <aside aria-label={zh ? '临床助手侧栏' : 'Clinician Assistant sidebar'} className="cm-assistant-sidebar"
-    data-agent-hidden="" data-clinmesh-assistant-sidebar="" ref={sidebarRef} style={{ width: `${sidebarWidth}px` }}>
-    <div aria-label={zh ? '调整临床助手侧栏宽度' : 'Resize clinician assistant sidebar'} aria-orientation="vertical"
-      aria-valuemax={MAX_SIDEBAR_WIDTH} aria-valuemin={MIN_SIDEBAR_WIDTH} aria-valuenow={sidebarWidth}
-      className="cm-assistant-resizer" role="separator" tabIndex={0}
-      onPointerDown={event => event.currentTarget.setPointerCapture?.(event.pointerId)}
-      onPointerMove={event => {
-        if (event.buttons === 1) {
-          const width = clampSidebarWidth(window.innerWidth - event.clientX)
-          setSidebarWidth(width)
-          try { window.localStorage.setItem(WIDTH_STORAGE_KEY, String(width)) } catch { /* Storage is optional. */ }
-        }
-      }} onKeyDown={event => {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setSidebarWidth(width => clampSidebarWidth(width + (event.key === 'ArrowLeft' ? 24 : -24)))
-      }} />
-    {onAdvice && <div className="mx-3 mt-3 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+  if (!open) {
+    if (embedded) return null
+    return isRunning ? <Button className="fixed right-3 bottom-3 z-20" onClick={onExpand}>{zh ? '助手生成中…' : 'Assistant running…'}</Button> : null
+  }
+  const inner = <>
+    {!embedded && onAdvice && <div className="mx-3 mt-3 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
       <Button className="flex-1 text-muted-foreground" aria-pressed={false} variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
       <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '助手对话' : 'Assistant chat'}</Button>
     </div>}
-    <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
-      <span className="truncate text-sm font-semibold" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
+    <header className={embedded
+      ? 'flex h-10 shrink-0 items-center justify-between gap-1.5 border-y border-border/70 px-3'
+      : 'flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3'}>
+      <span className="truncate text-xs font-semibold text-muted-foreground" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
       <div className="flex items-center gap-0.5">
         <Button aria-label={zh ? '新建助手会话' : 'New assistant session'} onClick={startNewDraftSession} size="icon-sm" variant="ghost"><MessageSquarePlusIcon aria-hidden="true" /></Button>
         <AssistantHistoryMenu createPending={false} deletePending={deleteMutation.isPending} encounterId={activeEncounter.encounterId}
@@ -609,7 +576,7 @@ export function ClinicianAssistantSidebar({
             {import.meta.env.DEV ? <DropdownMenuItem onClick={() => { void navigate({ to: '/settings/developer/reflections' }) }}>{zh ? '开发者工具' : 'Developer tools'}</DropdownMenuItem> : null}
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'} onClick={onCollapse} size="icon-sm" variant="ghost"><PanelRightCloseIcon aria-hidden="true" /></Button>
+        {!embedded ? <Button aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'} onClick={onCollapse} size="icon-sm" variant="ghost"><PanelRightCloseIcon aria-hidden="true" /></Button> : null}
       </div>
     </header>
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -668,5 +635,25 @@ export function ClinicianAssistantSidebar({
     </div>
     {activeArtifact !== null ? <ArtifactPanel artifactId={activeArtifact.artifactId} initialVersionId={activeArtifact.versionId} layout="overlay"
       onClose={() => setActiveArtifact(null)} onOpenInFullChat={openFullChat} onVersionSelected={setActiveArtifact} zh={zh} /> : null}
+  </>
+  if (embedded) {
+    return (
+      <div
+        aria-label={zh ? '临床助手侧栏' : 'Clinician Assistant sidebar'}
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        ref={sidebarRef}
+      >
+        {inner}
+      </div>
+    )
+  }
+  return <aside aria-label={zh ? '临床助手侧栏' : 'Clinician Assistant sidebar'} className="cm-assistant-sidebar"
+    data-agent-hidden="" data-clinmesh-assistant-sidebar="" ref={sidebarRef} style={{ width: `${railWidth.width}px` }}>
+    <div aria-label={zh ? '调整临床助手侧栏宽度' : 'Resize clinician assistant sidebar'} aria-orientation="vertical"
+      aria-valuemax={railWidth.maxWidth} aria-valuemin={railWidth.minWidth} aria-valuenow={railWidth.width}
+      className="cm-assistant-resizer" role="separator" tabIndex={0}
+      onPointerDown={event => event.currentTarget.setPointerCapture?.(event.pointerId)}
+      onPointerMove={railWidth.onPointerMove} onKeyDown={railWidth.onKeyDown} />
+    {inner}
   </aside>
 }

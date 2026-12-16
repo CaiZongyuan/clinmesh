@@ -99,6 +99,7 @@ import { useIsPluginEnabled, usePluginRegistry } from './plugin-registry.tsx'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
+import { useRightRailWidth } from './use-right-rail-width.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
@@ -1031,10 +1032,24 @@ export function WorkspaceShell({
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
+  const [hasAdviceContent, setHasAdviceContent] = useState(false)
   const [chatSelected, setChatSelected] = useState(false)
+  const rightRailWidth = useRightRailWidth()
   const doctorStation = activeSection === 'consultation' && session.actor.roleCode === 'outpatient-doctor'
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
+
+  useEffect(() => {
+    if (!adviceSlot) {
+      setHasAdviceContent(false)
+      return
+    }
+    const update = () => setHasAdviceContent(adviceSlot.childElementCount > 0)
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(adviceSlot, { childList: true })
+    return () => observer.disconnect()
+  }, [adviceSlot])
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const routeKey = `${activeSection}:${location.pathname}${location.searchStr}${location.hash}`
@@ -1083,8 +1098,9 @@ export function WorkspaceShell({
   const railVisible = doctorStation ? assistantOpen !== false : assistantOpen === true
   const showAdvicePane = doctorStation && railVisible && !chatSelected
   const showChatPane = clinicalMode && agentRuntimeEnabled && railVisible && (!doctorStation || chatSelected)
+  const railVisuallyOpen = railVisible && (!showAdvicePane || hasAdviceContent)
   const assistantRailControls = useMemo<AssistantRailControls>(() => ({
-    open: railVisible,
+    open: railVisuallyOpen,
     mode: chatSelected ? 'chat' : 'advice',
     openRail: (nextMode) => {
       if (nextMode === 'chat') setChatSelected(true)
@@ -1092,7 +1108,7 @@ export function WorkspaceShell({
       setAssistantOpen(true)
     },
     closeRail: () => setAssistantOpen(false),
-  }), [chatSelected, railVisible])
+  }), [chatSelected, railVisuallyOpen])
   const micDestination = useMicrophoneStatusStore(state => state.activeDestination)
   const micPausedByWhisper = useMicrophoneStatusStore(state => state.pausedByWhisper)
   const micResumeClinical = useMicrophoneStatusStore(state => state.onResumeClinical)
@@ -1251,30 +1267,30 @@ export function WorkspaceShell({
           ) : null}
           {clinicalMode && agentRuntimeEnabled ? (
             <Button
-              aria-expanded={railVisible}
+              aria-expanded={railVisuallyOpen}
               aria-label={locale === 'zh-CN'
-                ? (railVisible ? '收起临床助手' : '展开临床助手')
-                : (railVisible ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
+                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
               className="relative"
               onClick={() => {
-                if (railVisible) {
+                if (railVisuallyOpen) {
                   setAssistantOpen(false)
                 } else {
-                  if (!doctorStation) setChatSelected(true)
+                  if (!doctorStation || !hasAdviceContent) setChatSelected(true)
                   setAssistantOpen(true)
                 }
               }}
               size="icon"
               title={locale === 'zh-CN'
-                ? (railVisible ? '收起临床助手' : '展开临床助手')
-                : (railVisible ? 'Hide clinician assistant' : 'Show clinician assistant')}
+                ? (railVisuallyOpen ? '收起临床助手' : '展开临床助手')
+                : (railVisuallyOpen ? 'Hide clinician assistant' : 'Show clinician assistant')}
               type="button"
               variant="ghost"
             >
-              {railVisible
+              {railVisuallyOpen
                 ? <PanelRightCloseIcon aria-hidden="true" />
                 : <PanelRightOpenIcon aria-hidden="true" />}
-              {!railVisible && assistantRunning ? (
+              {!railVisuallyOpen && assistantRunning ? (
                 <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
               ) : null}
             </Button>
@@ -1347,10 +1363,10 @@ export function WorkspaceShell({
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
       onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => {
-        if (railVisible) {
+        if (railVisuallyOpen) {
           setAssistantOpen(false)
         } else {
-          if (!doctorStation) setChatSelected(true)
+          if (!doctorStation || !hasAdviceContent) setChatSelected(true)
           setAssistantOpen(true)
         }
       } : undefined}
@@ -1397,17 +1413,32 @@ export function WorkspaceShell({
               {doctorStation && <aside
                 aria-label={zh ? '诊疗建议侧栏' : 'Clinical advice sidebar'}
                 data-agent-hidden=""
-                data-clinmesh-right-rail={railVisible ? 'open' : 'closed'}
-                className={
-                  showAdvicePane
-                    ? 'cm-doctor-advice flex min-h-0 w-[clamp(19rem,26vw,26rem)] max-w-full shrink-0 flex-col border-l bg-card has-[>section:empty]:hidden max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20'
-                    : 'hidden'
-                }
+                data-clinmesh-assistant-sidebar={showChatPane ? '' : undefined}
+                data-clinmesh-right-rail={railVisuallyOpen ? 'open' : 'closed'}
+                style={railVisuallyOpen ? { width: `${rightRailWidth.width}px` } : undefined}
+                className={cn(
+                  'cm-doctor-advice relative flex min-h-0 max-w-full shrink-0 flex-col border-l bg-card max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20',
+                  !railVisuallyOpen && 'hidden',
+                  showAdvicePane && 'has-[>section[data-advice-pane]:empty]:hidden',
+                )}
               >
+                <div
+                  aria-label={zh ? '调整临床助手侧栏宽度' : 'Resize clinician assistant sidebar'}
+                  aria-orientation="vertical"
+                  aria-valuemax={rightRailWidth.maxWidth}
+                  aria-valuemin={rightRailWidth.minWidth}
+                  aria-valuenow={rightRailWidth.width}
+                  className="cm-assistant-resizer max-lg:hidden"
+                  role="separator"
+                  tabIndex={0}
+                  onPointerDown={event => event.currentTarget.setPointerCapture?.(event.pointerId)}
+                  onPointerMove={rightRailWidth.onPointerMove}
+                  onKeyDown={rightRailWidth.onKeyDown}
+                />
                 <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3.5 pb-2.5">
                   <div className="flex items-center gap-2">
                     <ClinicalSparkles aria-hidden="true" className="size-4.5 text-info" />
-                    <h2 className="text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</h2>
+                    <span className="text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</span>
                   </div>
                   <Button
                     aria-label={zh ? '收起临床助手' : 'Collapse clinician assistant'}
@@ -1420,13 +1451,58 @@ export function WorkspaceShell({
                     <PanelRightCloseIcon aria-hidden="true" className="size-4" />
                   </Button>
                 </div>
-                {agentRuntimeEnabled && <div className="mx-3 mb-1 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
-                  <Button className="flex-1 bg-card font-semibold text-info shadow-xs" variant="ghost" aria-pressed>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
-                  <Button className="flex-1 text-muted-foreground" variant="ghost" aria-pressed={false} onClick={() => { setChatSelected(true); setAssistantOpen(true) }}>{zh ? '助手对话' : 'Assistant chat'}</Button>
+                {agentRuntimeEnabled && hasAdviceContent && <div className="mx-3 mb-2 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+                  <Button
+                    className={cn('flex-1', !chatSelected ? 'bg-card font-semibold text-info shadow-xs' : 'text-muted-foreground')}
+                    variant="ghost"
+                    aria-pressed={!chatSelected}
+                    onClick={() => { setChatSelected(false); setAssistantOpen(true) }}
+                  >
+                    {zh ? '诊疗建议' : 'Clinical advice'}
+                  </Button>
+                  <Button
+                    className={cn('relative flex-1', chatSelected ? 'bg-card font-semibold text-info shadow-xs' : 'text-muted-foreground')}
+                    variant="ghost"
+                    aria-pressed={chatSelected}
+                    onClick={() => { setChatSelected(true); setAssistantOpen(true) }}
+                  >
+                    <span>{zh ? '助手对话' : 'Assistant chat'}</span>
+                    {!chatSelected && assistantRunning ? (
+                      <span aria-hidden="true" className="ml-1.5 inline-block size-1.5 rounded-full bg-info" />
+                    ) : null}
+                  </Button>
                 </div>}
-                <section aria-label={zh ? '诊疗建议' : 'Clinical advice'} className="min-h-0 flex-1 overflow-y-auto" ref={setAdviceSlot} />
+                <section
+                  aria-label={zh ? '诊疗建议' : 'Clinical advice'}
+                  data-advice-pane=""
+                  className={showAdvicePane ? 'min-h-0 flex-1 overflow-y-auto' : 'hidden'}
+                  ref={setAdviceSlot}
+                />
+                {agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
+                  <SectionErrorBoundary
+                    agentHidden
+                    className={showChatPane ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+                    locale={locale}
+                    onDismiss={() => setAssistantOpen(false)}
+                    resetKey={`${showChatPane}:${activeSection}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`}
+                    sectionLabel={zh ? '临床助手侧栏' : 'Clinician Assistant'}
+                    testId="assistant-sidebar-error-boundary"
+                    variant={showChatPane ? 'panel' : 'silent'}
+                  >
+                    <ClinicianAssistantSidebar
+                      embedded
+                      locale={locale}
+                      onAdvice={() => { setChatSelected(false); setAssistantOpen(true) }}
+                      onCollapse={() => setAssistantOpen(false)}
+                      onExpand={() => { setChatSelected(true); setAssistantOpen(true) }}
+                      onRunningChange={setAssistantRunning}
+                      open={showChatPane}
+                      session={session}
+                    />
+                  </SectionErrorBoundary>
+                ) : null}
               </aside>}
-              {clinicalMode && agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
+              {!doctorStation && clinicalMode && agentRuntimeEnabled && (assistantOpen !== undefined || showChatPane) ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={showChatPane ? 'w-80 shrink-0 border-l bg-card' : undefined}
@@ -1438,7 +1514,6 @@ export function WorkspaceShell({
                   variant={showChatPane ? 'panel' : 'silent'}
                 >
                   <ClinicianAssistantSidebar
-                    onAdvice={doctorStation ? () => { setChatSelected(false); setAssistantOpen(true) } : undefined}
                     locale={locale}
                     onCollapse={() => setAssistantOpen(false)}
                     onExpand={() => { setChatSelected(true); setAssistantOpen(true) }}

@@ -1,16 +1,17 @@
 import { AdviceReview } from './advice-review.tsx'
-import { ChestPainAdvice } from './chest-pain-advice.tsx'
+import { ChestPainAdvice, chestPainReviewState } from './chest-pain-advice.tsx'
 import { SourceLink } from './source-window.tsx'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
-import { useState } from 'react'
+import type { ClinicalPromptCard, ChestPainAssessment, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
+import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
+import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { useEffect, useRef, useState } from 'react'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { packSuggestionRows } from './pack-suggestion-model.ts'
-import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
-import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -19,9 +20,21 @@ import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 
 type Turns = NonNullable<DoctorCaseDetail['consultation']>['turns']
 
+function useDelayedFlag(active: boolean, delayMs: number): boolean {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!active) {
+      setVisible(false)
+      return
+    }
+    const timer = window.setTimeout(() => setVisible(true), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [active, delayMs])
+  return active && visible
+}
+
 function currentCards(query: ReturnType<typeof useClinicalPrompts>, caseId: string): ClinicalPromptCard[] {
-  if (!query.isSuccess || query.isFetching || query.isPlaceholderData || query.data.subjectKind !== 'outpatient'
-    || query.data.subjectId !== caseId) return []
+  if (!query.isSuccess || query.data.subjectKind !== 'outpatient' || query.data.subjectId !== caseId) return []
   return query.data.cards.filter(card => !card.stale && card.status === 'active' && !card.dismissal && card.knowledgeStatus !== 'retired')
 }
 
@@ -48,7 +61,26 @@ function supportsOrder(claim: ClinicalPromptCard, checklist: ClinicalPromptCard,
     && claim.suggestions.some(item => item.actionKind === 'review-guideline' && item.itemCodes?.some(code => codes.includes(code)))
 }
 
-export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, scope, revision, turns, appendHistory, history = '', onReviewAssessment }: {
+interface StableAdviceSnapshot {
+  scopeKey: string
+  basis: ChestPainAssessment | undefined
+  adviceRevisions: OutpatientAdviceRevision[]
+}
+
+export function ClinicalAdvice({
+  detail,
+  catalog,
+  caseId,
+  patientId,
+  locale,
+  scope,
+  revision,
+  turns,
+  appendHistory,
+  history = '',
+  onReviewAssessment,
+  activeSection,
+}: {
   onReviewAssessment?: (() => void) | undefined
   caseId: string
   detail?: DoctorCaseDetail
@@ -60,6 +92,7 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
   history?: string
   appendHistory?: ((value: string) => void) | undefined
   turns: Turns
+  activeSection?: DoctorCaseSection | undefined
 }) {
   const zh = locale === 'zh-CN'
   const target = { kind: 'outpatient', caseId } as const
@@ -67,12 +100,20 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
   const report = useClinicalPrompts(target, scope, { timing: 'report-arrived' }, { revision })
   const cards = new Map([...currentCards(open, caseId), ...currentCards(report, caseId)].map(card => [card.cardId, card]))
   const options = clinicalFactLedgerQueryOptions(scope, target)
+  const ledgerQueryKey = [...options.queryKey, revision] as const
+  const ledgerPrefix = JSON.stringify(options.queryKey)
   const ledger = useQuery({
     ...options,
     enabled: !!patientId && [...cards.values()].some(card => card.basedOnFactVersions.length > 0),
-    queryKey: [...options.queryKey, revision],
+    queryKey: ledgerQueryKey,
+    placeholderData: (previous, previousQuery) => (
+      previousQuery !== undefined
+      && JSON.stringify(previousQuery.queryKey.slice(0, -1)) === ledgerPrefix
+        ? previous
+        : undefined
+    ),
   })
-  const facts = ledger.isSuccess && !ledger.isFetching && ledger.data.subjectKind === 'outpatient'
+  const facts = ledger.isSuccess && ledger.data.subjectKind === 'outpatient'
     && ledger.data.subjectId === caseId && ledger.data.patientId === patientId ? ledger.data.facts : undefined
   const evidence = new Map([...cards.values()].map(card => [card, caseEvidence(card, facts)]))
   const changes = useOutpatientChangeset()
@@ -81,6 +122,9 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
   const adopted = parseAdoptedLabItems(group?.payload.items)
   const [selected, select] = useState<string[]>([])
   const [failed, setFailed] = useState(false)
+  const isRefreshing = open.isFetching || open.isPlaceholderData || report.isFetching || report.isPlaceholderData || ledger.isFetching
+  const showUpdating = useDelayedFlag(isRefreshing, 300)
+
   const labs = [...cards.values()].flatMap(card => {
     if (!evidence.get(card)) return []
     return packSuggestionRows('laboratory', [card]).flatMap(row => {
@@ -94,9 +138,9 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
   })
   const checked = labs.filter(lab => selected.includes(lab.key) && !lab.added)
   const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
-  const outdated = selected.length !== checked.length
+  const outdated = !isRefreshing && selected.length !== checked.length
   const add = async () => {
-    if (!controller || busy || !checked.length || outdated) return
+    if (!controller || busy || isRefreshing || !checked.length || outdated) return
     setFailed(false)
     try {
       await controller.enqueueEdit([labDraftEdit(checked.map(lab => lab.draft))], { expectedRev: controller.changeset?.rev ?? 0 })
@@ -117,22 +161,70 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
       {added ? (zh ? '已追加' : 'Added') : (zh ? '追加到现病史' : 'Append to history')}
     </Button>
   }
+
   const selectionScope = JSON.stringify([scope, caseId, patientId, detail?.encounter.id])
-  const basis = open.isSuccess && open.data.subjectKind === 'outpatient'
+  const stableRef = useRef<StableAdviceSnapshot>({ scopeKey: selectionScope, basis: undefined, adviceRevisions: [] })
+  if (stableRef.current.scopeKey !== selectionScope) {
+    stableRef.current = { scopeKey: selectionScope, basis: undefined, adviceRevisions: [] }
+  }
+
+  const liveBasis = open.isSuccess && open.data.subjectKind === 'outpatient'
     && open.data.subjectId === caseId ? open.data.chestPainAssessment : undefined
-  const adviceRevisions = basis && open.data?.adviceHistory && !open.isPlaceholderData
+  const liveRevisions = liveBasis && open.data?.adviceHistory
     ? open.data.adviceHistory.filter(item =>
-      item.patientId === patientId && item.encounterId === basis.encounterId && item.sessionId === basis.sessionId
-      && item.packId === basis.packId)
+      item.patientId === patientId && item.encounterId === liveBasis.encounterId && item.sessionId === liveBasis.sessionId
+      && item.packId === liveBasis.packId)
     : []
-  const specialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
+
+  if (open.isSuccess && open.data.subjectKind === 'outpatient' && open.data.subjectId === caseId) {
+    if (!open.isPlaceholderData) {
+      stableRef.current = { scopeKey: selectionScope, basis: liveBasis, adviceRevisions: liveRevisions }
+    } else {
+      // Preserve existing valid snapshot across same-encounter placeholder refreshes
+      if (liveBasis && !stableRef.current.basis) stableRef.current.basis = liveBasis
+      if (liveRevisions.length > 0 && stableRef.current.adviceRevisions.length === 0) {
+        stableRef.current.adviceRevisions = liveRevisions
+      }
+    }
+  }
+
+  const basis = liveBasis ?? stableRef.current.basis
+  const adviceRevisions = liveRevisions.length > 0
+    ? liveRevisions
+    : stableRef.current.adviceRevisions
+
+  const validSpecialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
     && detail.caseId === caseId && basis.encounterId === detail.encounter.id
-    ? <ChestPainAdvice key={`chest-pain-advice:${selectionScope}`} refreshing={open.isFetching || open.isPlaceholderData}
-        hasVersionedAdvice={adviceRevisions.length > 0}
-        onReviewAssessment={onReviewAssessment} basis={basis} detail={detail} catalog={catalog} turns={turns} /> : null
-  return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere">
-    {specialist && adviceRevisions.length > 0 &&
-      <AdviceReview key={`advice-review:${selectionScope}`} caseId={caseId} revisions={adviceRevisions} />}
+  const complaintCorrected = validSpecialist
+    ? chestPainReviewState(detail, turns, catalog, undefined, basis).corrected
+    : false
+  const hasVersionedAdvice = Boolean(validSpecialist && !complaintCorrected && adviceRevisions.length > 0)
+
+  const specialist = validSpecialist
+    ? <ChestPainAdvice
+        key={`chest-pain-advice:${selectionScope}`}
+        activeSection={activeSection}
+        refreshing={isRefreshing}
+        hasVersionedAdvice={hasVersionedAdvice}
+        onReviewAssessment={onReviewAssessment}
+        basis={basis}
+        detail={detail}
+        catalog={catalog}
+        turns={turns}
+      />
+    : null
+
+  return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere" data-advice-rail-scope={caseId}>
+    {hasVersionedAdvice && (
+      <AdviceReview
+        key={`advice-review:${selectionScope}`}
+        caseId={caseId}
+        revisions={adviceRevisions}
+        updating={showUpdating}
+        refreshError={open.isError}
+        onRetry={() => { void open.refetch() }}
+      />
+    )}
     {specialist}
     {!specialist && <section className="space-y-2">
       <div className="flex items-center justify-between">
@@ -153,12 +245,12 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
     {!specialist && !open.isFetching && !report.isFetching && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
       <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {
-      const basis = evidence.get(card)
-      const citation = basis ? card.source.citation : undefined
+      const cardBasis = evidence.get(card)
+      const citation = cardBasis ? card.source.citation : undefined
       if (!citation) return null
       return <article className="space-y-2 rounded-lg border bg-card p-3" key={card.cardId}>
         <h3 className="font-semibold">{card.summary}</h3>
-        <p>{zh ? '病例依据' : 'Evidence'} · {basis}</p>
+        <p>{zh ? '病例依据' : 'Evidence'} · {cardBasis}</p>
         {card.detail !== card.summary && <p>{card.detail}</p>}
         {card.trialDisclaimerZh && <p className="text-xs text-muted-foreground">{card.trialDisclaimerZh}</p>}
         <SourceLink key={JSON.stringify([caseId, citation])} title={zh ? '指南依据' : 'Guideline source'} zh={zh}
@@ -181,7 +273,7 @@ export function ClinicalAdvice({ detail, catalog, caseId, patientId, locale, sco
     {controller && selected.length > 0 && <div className="sticky bottom-0 space-y-1 border-t bg-card py-2">
       {outdated && <p role="status">{zh ? '依据或草稿已变化，请重新勾选。' : 'Evidence or draft changed. Review again.'}</p>}
       {failed && <p role="alert">{zh ? '未能加入，请核对最新草稿。' : 'Unable to add. Review current draft.'}</p>}
-      <Button agentResponsibility size="sm" disabled={busy || outdated || adopted.length + checked.length > 8} onClick={add}>
+      <Button agentResponsibility size="sm" disabled={busy || isRefreshing || outdated || adopted.length + checked.length > 8} onClick={add}>
         {zh ? `加入检验草稿 · ${checked.length} 项` : `Add to lab draft · ${checked.length}`}
       </Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => select([])}>{zh ? '清除勾选' : 'Clear'}</Button>

@@ -1,16 +1,19 @@
 import { chestPainInvestigations, chestPainReportsReviewed } from './chest-pain-reports.ts'
 import type { ChestPainAssessment } from '@clinmesh/contracts/clinical-prompt-cards'
 import { diagnosisGroupItemSchema, serviceIndicationBatchItemSchema, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
+import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { useQuery } from '@tanstack/react-query'
 import { searchReferenceLaboratory } from '../../shell/api-client.ts'
 import { useExaminationServices } from './outpatient-reference-queries.ts'
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
-import { FlaskConical, Stethoscope } from 'lucide-react'
+import { FlaskConical, MessageSquareIcon, Stethoscope } from 'lucide-react'
 import { useState } from 'react'
 import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
 
@@ -28,8 +31,8 @@ function PrevisitSources({ basis }: { basis: ChestPainAssessment }) {
 
 type Interview = NonNullable<DoctorCaseDetail['consultation']>['turns']
 type Choice = { id: string; label: string; added: boolean; edit: EditGroupInput }
-const card = 'space-y-2.5 rounded-xl border border-border/80 bg-card p-3 text-sm leading-relaxed'
-const heading = 'flex items-center gap-2 font-semibold text-foreground [&_svg]:text-info'
+const card = 'space-y-2 rounded-lg border border-border/80 bg-card p-2.5 text-sm leading-relaxed'
+const heading = 'flex items-center gap-1.5 text-xs font-semibold text-foreground [&_svg]:text-info'
 
 export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview, catalog: ClinicalCatalog | undefined,
   items: ReadonlyArray<{ catalogItemId: string; verificationStatus?: string | undefined }> | undefined, basis: ChestPainAssessment) {
@@ -53,7 +56,23 @@ export function chestPainReviewState(detail: DoctorCaseDetail, turns: Interview,
   return { patientTurns, lipidCorrection, corrected, codes, confirmed, refuted, lipid }
 }
 
-export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onReviewAssessment, hasVersionedAdvice = false }: {
+const sectionTitles: Record<Exclude<DoctorCaseSection, 'consultation'>, string> = {
+  record: '病历记录',
+  diagnosis: '诊断',
+  laboratory: '检验检查',
+  prescription: '处方',
+}
+
+export function ChestPainAdvice({
+  basis,
+  detail,
+  catalog,
+  turns,
+  refreshing,
+  onReviewAssessment,
+  hasVersionedAdvice = false,
+  activeSection,
+}: {
   onReviewAssessment: (() => void) | undefined
   refreshing: boolean
   basis: ChestPainAssessment
@@ -61,9 +80,11 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
   turns: Interview
   catalog: ClinicalCatalog | undefined
   hasVersionedAdvice?: boolean | undefined
+  activeSection?: DoctorCaseSection | undefined
 }) {
   const changes = useOutpatientChangeset()
   const controller = changes?.clinicalProposalEnabled ? changes.controller : undefined
+  const expandConsultation = useFloatingConsultationStore(state => state.setExpanded)
   const [failed, fail] = useState(false)
   const [selected, select] = useState<{ id: string; version: string; label: string }[]>([])
   const busy = controller?.editMutation.isPending || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending
@@ -115,12 +136,15 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
   }
   const reports = [...exams, ...labs].flatMap(item => item.report ?? [])
   const reviewed = chestPainReportsReviewed(detail)
-  if (corrected) return <article className={card}>
-    <p role="status">请核对更正后的问诊原话，再评估诊前主诉。</p>
+
+  // Correction immediately overrides downstream advice actions regardless of tab.
+  if (corrected) return <article className={card + ' border-warning/40 bg-warning/5'}>
+    <p role="status" className="text-xs font-medium text-warning">请核对更正后的问诊原话，再评估诊前主诉。</p>
     <SourceLink zh label="诊间补问" title="诊间补问">
       {patientTurns.map(turn => <p key={turn.id}>第 {turn.sequence} 条 · {turn.messageText}</p>)}
     </SourceLink>
   </article>
+
   const choices = [...dx, ...tests]
   const version = (choice: Choice) => {
     const lipidItem = choice.edit.investigationKind === 'laboratory' || candidates.some(item => item.id === choice.id && item.code === 'E78.5')
@@ -129,7 +153,7 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
   }
   const chosen = (item: Choice) => selected.some(pick => pick.id === item.id && pick.version === version(item))
   const checked = choices.filter(item => chosen(item) && !item.added)
-  const invalid = selected.filter(pick => !checked.some(item => item.id === pick.id))
+  const invalid = refreshing ? [] : selected.filter(pick => !checked.some(item => item.id === pick.id))
   const stale = invalid.length > 0
   const checking = refreshing || checked.some(item => item.edit.investigationKind === 'examination' ? ecg.isFetching
     : item.edit.investigationKind === 'laboratory' && lipidSearch.isFetching)
@@ -143,6 +167,15 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
       fail(true)
     }
   }
+  const addSingle = async (choice: Choice) => {
+    if (refreshing || busy || !controller || choice.added) return
+    fail(false)
+    try {
+      await controller.enqueueEdit([choice.edit], { expectedRev: controller.changeset?.rev ?? 0 })
+    } catch {
+      fail(true)
+    }
+  }
   const row = (choice: Choice) => <label key={choice.id} className="flex cursor-pointer items-center gap-2 text-sm font-medium has-[[data-checked]]:text-info">
     <Checkbox aria-label={choice.label} checked={choice.added || chosen(choice)}
       disabled={busy || !controller || choice.added || (dx.includes(choice) && checked.some(other => dx.includes(other) && other !== choice))}
@@ -152,7 +185,188 @@ export function ChestPainAdvice({ basis, detail, catalog, turns, refreshing, onR
     {choice.label}
     {choice.added && <span className="text-xs text-muted-foreground">已加入</span>}
   </label>
+
   const ordered = exams.length + labs.length
+  const unaddedDx = dx.filter(item => !item.added)
+  const unaddedEcg = tests.filter(item => item.edit.investigationKind === 'examination' && !item.added)
+  const contextualTab = activeSection && activeSection !== 'consultation' ? activeSection : undefined
+
+  // Tab-aware contextual helper when hosted inside the persistent doctor right rail
+  if (hasVersionedAdvice && contextualTab !== undefined) {
+    const reportsBlock = reports.length > 0 ? (
+      <div className="space-y-2">
+        <h4 className={heading}><FlaskConical size={14} />本院报告摘要</h4>
+        {reports.map(report => (
+          <div
+            key={report.diagnosticReportId}
+            className={report.acknowledgement
+              ? 'space-y-1 rounded-lg border border-border/70 bg-muted/20 p-2 text-xs'
+              : 'cm-evidence-arrival space-y-1 rounded-lg border border-info/30 bg-info/5 p-2 text-xs'}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">{'impression' in report ? '心电图' : '血脂'}</span>
+              <Badge
+                role="status"
+                className="px-1.5 py-0 text-[11px]"
+                variant={report.acknowledgement ? 'success' : report.revisionNumber > 1 ? 'warning' : 'info'}
+              >
+                第 {report.revisionNumber} 版{report.acknowledgement ? '已阅' : report.revisionNumber > 1 ? '已修订，请重新核对' : '待核对'}
+              </Badge>
+            </div>
+            {'impression' in report ? (
+              <p className="text-foreground/90">静息心电图 · {report.impression}</p>
+            ) : (
+              report.results.filter(result => typeof result.value === 'number').map(result => (
+                <p key={result.observationId} className="text-foreground/90">
+                  {result.display} · {String(result.value)} {'unit' in result ? result.unit.display : ''} {{ high: '↑', low: '↓', abnormal: '异常', normal: '正常' }[result.interpretation]}
+                </p>
+              ))
+            )}
+            <SourceLink zh label={'本院报告 · 第 ' + report.revisionNumber + ' 版'} title="本院检查依据">
+              <p>{report.issuedAt} · 第 {report.revisionNumber} 版</p>
+              <p>{'impression' in report ? report.findings + ' · ' + report.impression : report.conclusion}</p>
+            </SourceLink>
+          </div>
+        ))}
+      </div>
+    ) : null
+
+    const body = (() => {
+      if (contextualTab === 'record') {
+        const showRecordReview = reviewed && !confirmed && !refuted && onReviewAssessment
+        return (
+          <div className="space-y-2">
+            {showRecordReview ? (
+              <article className={card + ' cm-evidence-arrival border-info/30'}>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className={heading}>病历复核</h4>
+                  <Badge variant="info" className="px-1.5 py-0 text-[11px]">待医生判断</Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">本院已回报报告均已阅，可跳转至辅助检查区完善评估。</p>
+                <div className="flex justify-end">
+                  <Button size="xs" variant="outline" onClick={onReviewAssessment}>查看病历建议</Button>
+                </div>
+              </article>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="xs" variant="outline" className="gap-1" onClick={() => expandConsultation(true)}>
+                <MessageSquareIcon aria-hidden="true" className="size-3" />
+                <span>询问患者</span>
+              </Button>
+              <SourceLink zh label="诊前原话" title="诊前原话">
+                <PrevisitSources basis={basis} />
+              </SourceLink>
+              {patientTurns.length > 0 ? (
+                <SourceLink zh label="诊间补问" title="诊间补问">
+                  {patientTurns.map(turn => <p key={turn.id}>第 {turn.sequence} 条 · {turn.messageText}</p>)}
+                </SourceLink>
+              ) : null}
+            </div>
+          </div>
+        )
+      }
+
+      if (contextualTab === 'diagnosis') {
+        if (!confirmed && !refuted && unaddedDx.length === 0 && !lipidCorrection) return null
+        return (
+          <div className="space-y-2">
+            {lipidCorrection ? (
+              <p role="status" className="border-l-2 border-warning pl-2 text-xs text-warning">
+                血脂自述有更正 · 第 {lipidCorrection.sequence} 条，请核对原话
+              </p>
+            ) : null}
+            {confirmed ? (
+              <div className={card}>
+                <h4 className={heading}><Stethoscope size={14} />医生已确诊 · {confirmed.display}</h4>
+                <p className="text-xs text-muted-foreground">本次门诊 · 诊断第 {detail.diagnosis?.confirmation?.revisionNumber} 版</p>
+              </div>
+            ) : refuted ? (
+              <p className="text-xs text-muted-foreground">已记录排除诊断，请结合其他病因评估。</p>
+            ) : unaddedDx.length > 0 && controller ? (
+              <div className={card}>
+                <h4 className={heading}><Stethoscope size={14} />待排诊断快捷加入</h4>
+                <ul className="space-y-1.5">
+                  {unaddedDx.map(item => (
+                    <li key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-foreground">{item.label}</span>
+                      <Button
+                        agentResponsibility
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || refreshing}
+                        onClick={() => { void addSingle(item) }}
+                      >
+                        加入草稿
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+                {failed ? <p role="alert" className="text-xs text-destructive">未能加入，请核对最新草稿。</p> : null}
+              </div>
+            ) : null}
+          </div>
+        )
+      }
+
+      if (contextualTab === 'laboratory') {
+        const hasPending = ordered > reports.length
+        const hasQuickExam = unaddedEcg.length > 0 && controller !== undefined
+        if (!hasPending && !reportsBlock && !hasQuickExam) return null
+        return (
+          <div className="space-y-2">
+            {hasPending ? (
+              <p className="text-xs text-muted-foreground">
+                {[exams.some(item => !item.report) && '心电图', labs.some(item => !item.report) && '血脂'].filter(Boolean).join('、')}已申请，等待回报
+              </p>
+            ) : null}
+            {hasQuickExam ? (
+              <div className={card}>
+                <h4 className={heading}><FlaskConical size={14} />快捷检查草稿</h4>
+                <ul className="space-y-1.5">
+                  {unaddedEcg.map(item => (
+                    <li key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-foreground">{item.label}</span>
+                      <Button
+                        agentResponsibility
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || refreshing || ecg.isFetching}
+                        onClick={() => { void addSingle(item) }}
+                      >
+                        加入草稿
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+                {failed ? <p role="alert" className="text-xs text-destructive">未能加入，请核对最新草稿。</p> : null}
+              </div>
+            ) : null}
+            {reportsBlock}
+          </div>
+        )
+      }
+
+      // Prescription tab: keep right rail quiet unless a real safety note applies.
+      return null
+    })()
+
+    if (body === null) return null
+    return (
+      <section
+        key={`context-${contextualTab}`}
+        aria-label={`${sectionTitles[contextualTab]}辅助`}
+        className="cm-context-section space-y-2 border-t border-border/70 pt-3"
+        data-advice-context-tab={contextualTab}
+      >
+        <p className="text-[11px] font-semibold tracking-wide text-muted-foreground">
+          {sectionTitles[contextualTab]}
+        </p>
+        {body}
+      </section>
+    )
+  }
+
+  // Standalone or pre-versioned fallback (preserves unit test & cold-start clinical safety behavior)
   const stage = reviewed ? '综合评估' : reports.length ? '复核报告' : ordered ? '等待回报'
     : tests.length ? '核对检查' : '诊断复核'
   const progress = reports.length ? reports.filter(report => report.acknowledgement).length + ' 份已阅'

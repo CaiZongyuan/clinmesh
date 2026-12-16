@@ -502,12 +502,12 @@ it('版本化建议展示本地指南溯源、完整版本演化与变化原因�
   expect(screen.getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()
   expect(container.innerHTML).not.toContain('nice.org.uk')
 
-  // Version evolution list is directly visible and allows inspecting older revision snapshots cleanly
-  expect(screen.getByText(/版本演化/)).toBeTruthy()
-  expect(screen.getAllByText(/第 1 版/).length).toBeGreaterThanOrEqual(1)
+  // Default rail view stays concise: 0 expanded historical version cards; evolution opens cleanly in review window
+  expect(screen.getByRole('button', { name: /查看演变（共 2 版）/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /查看第 1 版依据/ })).toBeNull()
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
 
-  await user.click(screen.getByRole('button', { name: '诊疗回顾' }))
+  await user.click(screen.getByRole('button', { name: /诊疗回顾/ }))
   const panel = screen.getByRole('dialog', { name: '诊疗回顾' })
   expect(panel.innerHTML).not.toContain('nice.org.uk')
   expect(panel.textContent).toContain('左前降支近中段重度狭窄')
@@ -520,6 +520,77 @@ it('版本化建议展示本地指南溯源、完整版本演化与变化原因�
   expect(panel.textContent).toContain('稳定性冠心病诊断与治疗指南（2018）')
   expect(panel.textContent).toContain(quote)
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
+})
+
+it('同一患者刷新或切换页签期间保留当前循证判断不消失、不回退为旧版勾选检查栏，切患者则立即清空', async () => {
+  const rev1 = {
+    ...chestPainAssessment,
+    revision: 1,
+    recordedAt: '2026-11-20T08:30:00Z',
+    evidence: [],
+    guidance: {
+      title: '结合已采信冠脉资料持续评估缺血风险',
+      clause: '稳定性冠心病诊断与治疗指南（2018）· 第 7 页',
+      explanation: '持续评估劳力性胸闷与冠脉狭窄证据，避免单凭主诉确立诊断。',
+      limitation: '尚缺本院静息心电图与功能缺血结果。',
+      generationMode: 'llm' as const,
+      previousVersion: null,
+      changeReason: '首版建议：基于预问诊主诉生成。',
+    },
+  }
+  let holdSecondFetch: ((res: Response) => void) | undefined
+  let fetchCount = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/clinical-prompts')) {
+      fetchCount += 1
+      if (fetchCount === 1) {
+        return Promise.resolve(Response.json({ ...bundle([]), chestPainAssessment, adviceHistory: [rev1] }))
+      }
+      return new Promise<Response>(resolve => { holdSecondFetch = resolve })
+    }
+    if (url.pathname.endsWith('/examination-services')) {
+      return Promise.resolve(Response.json({ items: [{ available: true, service: examinationFixture().service }] }))
+    }
+    return Promise.resolve(Response.json({ items: [] }))
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const renderView = (props: { caseId?: string; patientId?: string; revision: string; activeSection: 'record' | 'laboratory' | 'diagnosis' | 'prescription' }) => (
+    <QueryClientProvider client={client}>
+      <OutpatientTestChangesetProvider subjectId={props.caseId ?? 'case-1'}>
+        <ClinicalAdvice
+          activeSection={props.activeSection}
+          caseId={props.caseId ?? 'case-1'}
+          patientId={props.patientId ?? 'patient-1'}
+          locale="zh-CN"
+          scope="scope"
+          revision={props.revision}
+          turns={[]}
+          detail={{ ...visit, caseId: props.caseId ?? 'case-1', patient: { ...visit.patient, id: props.patientId ?? 'patient-1' } }}
+        />
+      </OutpatientTestChangesetProvider>
+    </QueryClientProvider>
+  )
+
+  const view = render(renderView({ revision: 'r1', activeSection: 'record' }))
+  expect(await screen.findByRole('heading', { name: '结合已采信冠脉资料持续评估缺血风险' })).toBeTruthy()
+
+  // Switch to laboratory AND bump revision while server LLM fetch is still pending:
+  view.rerender(renderView({ revision: 'r2', activeSection: 'laboratory' }))
+  expect(screen.getByRole('heading', { name: '结合已采信冠脉资料持续评估缺血风险' })).toBeTruthy()
+  expect(screen.queryByText('核对检查')).toBeNull()
+  expect(screen.queryByText('可选检查草稿')).toBeNull()
+  // Prescription tab keeps persistent judgment anchored with quiet empty contextual section
+  view.rerender(renderView({ revision: 'r2', activeSection: 'prescription' }))
+  expect(screen.getByRole('heading', { name: '结合已采信冠脉资料持续评估缺血风险' })).toBeTruthy()
+  expect(document.querySelector('[data-advice-context-tab="prescription"]')).toBeNull()
+
+  // Switch to another patient/case: previous patient's judgment must vanish immediately
+  view.rerender(renderView({ caseId: 'case-2', patientId: 'patient-2', revision: 'r1', activeSection: 'record' }))
+  expect(screen.queryByRole('heading', { name: '结合已采信冠脉资料持续评估缺血风险' })).toBeNull()
+
+  holdSecondFetch?.(Response.json({ ...bundle([]), chestPainAssessment, adviceHistory: [rev1] }))
 })
 
 it('降级建议诚实标注降级状态而非伪造固定冠心病结论', async () => {
