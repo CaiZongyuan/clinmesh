@@ -323,4 +323,73 @@ describe('patient-h5 previsit (#1011)', () => {
       window.location.hash = ''
     }
   })
+
+  it('supports radiation-mode BodyAtlas with known primary site, suppresses duplicate prompts via hidePrompt, and enforces mutual exclusion in ChoiceCards', async () => {
+    const sent: IntakeInput[] = []
+    const radiationView: Extract<IntakeView, { status: 'active' }> = {
+      status: 'active',
+      revision: 3,
+      rounds: 2,
+      department: '心血管内科',
+      respondent: 'self',
+      guidance: 'model',
+      voiceAllowed: false,
+      registration: CARDIOLOGY_REGISTRATION,
+      openuiProgram: [
+        'root = Col([w])',
+        'w = BodyAtlas("发作时还会牵扯到肩膀、手臂或后背吗？", true, ["chest-center"], "确认放射部位", "radiation", "没有牵扯到其他位置")',
+      ].join('\n'),
+      openuiLibraryVersion: 'cm-openui-v2',
+      card: {
+        id: 'radiation',
+        item: 'radiation',
+        version: 1,
+        kind: 'text',
+        allowText: true,
+        question: '发作时还会牵扯到肩膀、手臂或后背吗？',
+        options: [],
+        groups: [],
+        modelSelected: true,
+      },
+      history: [
+        { item: 'complaint', question: '这次主要哪里不舒服？', answer: '最近三周上楼胸骨后发紧' },
+      ],
+    }
+
+    const { container, getByRole, rerender } = render(
+      <Previsit busy={false} isSandbox reply={{}} send={input => sent.push(input)} upload={() => {}} view={radiationView} />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-cm-openui-node="BodyAtlas"][data-body-atlas-mode="radiation"]')).not.toBeNull()
+    })
+    // Prompt appears only once (in the bubble, NOT duplicated inside BodyAtlas)
+    const promptMatches = container.textContent?.match(/发作时还会牵扯到肩膀、手臂或后背吗？/g) ?? []
+    expect(promptMatches).toHaveLength(1)
+    expect(container.textContent).toContain('已记录主部位：胸骨后 / 胸口正中')
+
+    fireEvent.click(getByRole('button', { name: '没有牵扯到其他位置' }))
+    expect(sent[0]).toMatchObject({ action: 'answer', cardId: 'radiation', value: '没有牵扯到其他位置' })
+
+    // ChoiceCards multi-select mutual exclusion
+    const choiceView: Extract<IntakeView, { status: 'active' }> = {
+      ...radiationView,
+      revision: 4,
+      openuiProgram: [
+        'root = Col([w])',
+        'w = ChoiceCards("伴有这些症状吗？", [{id: "sweating", label: "出冷汗"}, {id: "dyspnea", label: "气短"}, {id: "none", label: "以上都没有"}], true, "确认伴随症状")',
+      ].join('\n'),
+      card: { ...radiationView.card, id: 'associated', item: 'associated', question: '伴有这些症状吗？' },
+    }
+    rerender(<Previsit busy={false} isSandbox reply={{}} send={input => sent.push(input)} upload={() => {}} view={choiceView} />)
+    await waitFor(() => {
+      expect(container.querySelector('[data-cm-openui-node="ChoiceCards"]')).not.toBeNull()
+    })
+    fireEvent.click(getByRole('button', { name: '出冷汗' }))
+    fireEvent.click(getByRole('button', { name: '以上都没有' }))
+    expect(getByRole('button', { name: '出冷汗' }).getAttribute('aria-pressed')).toBe('false')
+    expect(getByRole('button', { name: '以上都没有' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(getByRole('button', { name: '确认伴随症状' }))
+    expect(sent[1]).toMatchObject({ action: 'answer', cardId: 'associated', value: '以上都没有' })
+  })
 })

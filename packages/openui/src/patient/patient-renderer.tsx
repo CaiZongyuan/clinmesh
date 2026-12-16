@@ -8,7 +8,7 @@ import { Renderer } from '@openuidev/react-lang'
 import { AlertTriangleIcon } from 'lucide-react'
 import { Component, type ErrorInfo, type ReactNode, useMemo } from 'react'
 import { checkOpenUiClientGuard } from '../validator/openui-guard.ts'
-import { PrevisitIntakeActionContext, type PrevisitIntakeActionHandler } from './intake-context.ts'
+import { PrevisitHidePromptContext, PrevisitIntakeActionContext, type PrevisitIntakeActionHandler } from './intake-context.ts'
 import { getPatientOpenUiLibrary } from './patient-library.tsx'
 
 export interface PatientOpenUiRendererProps {
@@ -17,6 +17,7 @@ export interface PatientOpenUiRendererProps {
   readonly isStreaming?: boolean | undefined
   readonly onIntakeAction?: PrevisitIntakeActionHandler | undefined
   readonly fallbackText?: string | undefined
+  readonly hidePrompt?: boolean | undefined
 }
 
 const BLOCK_ALL_HOST_ACTIONS = (): void => {
@@ -73,6 +74,7 @@ export function PatientOpenUiRenderer({
   isStreaming = false,
   onIntakeAction,
   fallbackText,
+  hidePrompt = false,
 }: PatientOpenUiRendererProps): React.JSX.Element {
   const effectiveVersion: OpenUiLibraryVersion = isSupportedOpenUiLibraryVersion(libraryVersion)
     ? libraryVersion
@@ -99,18 +101,20 @@ export function PatientOpenUiRenderer({
 
   return (
     <div data-cm-openui-patient-state={isStreaming ? 'streaming' : 'ready'}>
-      <PrevisitIntakeActionContext.Provider value={onIntakeAction}>
-        <PatientOpenUiErrorBoundary fallbackText={fallbackText} resetKey={`${effectiveVersion}:${program.length}`}>
-          <Renderer
-            isStreaming={isStreaming}
-            library={library}
-            onAction={BLOCK_ALL_HOST_ACTIONS}
-            publishObservability={false}
-            response={program}
-            toolProvider={null}
-          />
-        </PatientOpenUiErrorBoundary>
-      </PrevisitIntakeActionContext.Provider>
+      <PrevisitHidePromptContext.Provider value={hidePrompt}>
+        <PrevisitIntakeActionContext.Provider value={onIntakeAction}>
+          <PatientOpenUiErrorBoundary fallbackText={fallbackText} resetKey={`${effectiveVersion}:${program.length}`}>
+            <Renderer
+              isStreaming={isStreaming}
+              library={library}
+              onAction={BLOCK_ALL_HOST_ACTIONS}
+              publishObservability={false}
+              response={program}
+              toolProvider={null}
+            />
+          </PatientOpenUiErrorBoundary>
+        </PrevisitIntakeActionContext.Provider>
+      </PrevisitHidePromptContext.Provider>
     </div>
   )
 }

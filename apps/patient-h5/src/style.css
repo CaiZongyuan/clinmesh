@@ -21,6 +21,22 @@
   button.danger { background: #b42318; color: white; }
   :focus-visible { outline: 3px solid #005bc4; outline-offset: 4px; }
   article button, form button[type="submit"] { margin-top: 1rem; }
+  [data-cm-openui-node] button {
+    background: transparent;
+    color: var(--foreground, #17363c);
+    border-color: var(--border, #d5e4e2);
+    font-weight: 500;
+    width: auto;
+    min-height: 0;
+  }
+  [data-cm-openui-node] input[type="range"] {
+    margin: 0;
+    padding: 0;
+    min-height: 0;
+    border: 0;
+    background: transparent;
+    accent-color: #087268;
+  }
 }
 
 @layer components {
@@ -107,6 +123,7 @@
   .role-card { flex: none; max-height: 38dvh; overflow: auto; padding: 0 1rem; background: white; overflow-wrap: anywhere; }
   .intake .reg-toggle { margin-top: 0; min-height: 36px; background: transparent; color: inherit; font-weight: 500; }
   .intake .summary-strip { flex: none; }
+  .intake [data-slot="previsit-openui-widget"] { --primary: #087268; --primary-foreground: #ffffff; }
   .intake [data-cm-openui-node] button { margin-top: 0; width: auto; min-height: 36px; }
 
   .optimistic-turn { display: flex; flex-direction: column; }
@@ -170,4 +187,16 @@
   .upload-verify button { margin-top: 0; min-height: 44px; font-size: .92rem; }
   .upload-list article { padding: .75rem; margin: .65rem 0 0; border: 1px solid #e1ecea; border-top-width: 1px; box-shadow: none; }
   .upload-list article button { margin-top: .6rem; min-height: 40px; font-size: .88rem; }
+
+  .cm-openui-enter, .cm-confirm-review {
+    animation: cm-h5-card-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes cm-h5-card-enter {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cm-openui-enter, .cm-confirm-review { animation: none; }
+    .thinking-dots i { animation: none; opacity: .75; }
+  }
 }

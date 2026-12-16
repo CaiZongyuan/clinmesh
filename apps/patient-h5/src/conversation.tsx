@@ -52,6 +52,7 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
   const [notice, setNotice] = useState('')
   const [listening, setListening] = useState(false)
   const thread = useRef<HTMLDivElement>(null)
+  const nearBottomRef = useRef(true)
   const recognition = useRef<Speech | undefined>(undefined)
   useEffect(() => () => { recognition.current?.abort(); recognition.current = undefined }, [])
   useEffect(() => {
@@ -61,7 +62,14 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
   }, [restoreGeneration, reply])
   useEffect(() => {
     const panel = thread.current
-    if (panel) panel.scrollTop = review && !editing ? 0 : panel.scrollHeight
+    if (!panel) return
+    if (review && !editing) {
+      panel.scrollTop = 0
+      return
+    }
+    if (nearBottomRef.current || pendingTurn !== undefined) {
+      panel.scrollTop = panel.scrollHeight
+    }
   }, [review, editing, history.length, card.id, pendingTurn?.text, pendingTurn?.action])
   const draft = editing ? correction : text
   const target = selected?.item
@@ -127,6 +135,10 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
     if (busy || listening) return
     switch (action.kind) {
       case 'body-regions': {
+        if (action.noRadiation) {
+          answer(action.labels[0] || '没有牵扯到其他位置')
+          return
+        }
         if (action.unclear) {
           answer('说不清 / 其他位置')
           return
@@ -155,6 +167,11 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
         return
       }
       case 'confirm': {
+        // ConfirmCard submission is strictly reserved for the deterministic review state.
+        if (!review) {
+          verify(true)
+          return
+        }
         if (draft.trim()) {
           setNotice('输入框还有未发送的内容，请先发送或清空后再提交。')
           return
@@ -209,8 +226,16 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
     </header>
     <CompactRegistrationBar queue={view.queue} registration={view.registration} />
     <RoleCard card={view.roleCard} />
-    <div className="thread" ref={thread} aria-live="polite">
-      {review ? <article>
+    <div
+      className="thread"
+      ref={thread}
+      aria-live="polite"
+      onScroll={event => {
+        const el = event.currentTarget
+        nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120
+      }}
+    >
+      {review ? <article className="cm-confirm-review" data-cm-openui-node="ConfirmCard">
         <h2>我整理了一下，您看对吗？</h2>
         {!!view.phrases?.length && <small>点下划线处可以单独修改，或在下方输入框直接用自然语言一次更正多处；原话会完整留给医生核对。</small>}
         <p className="digest">{digest()}</p>
@@ -243,10 +268,11 @@ export function Conversation({ view, busy, reply, send, upload, pendingTurn, sen
         </div>)}
         <p className="bubble">{card.question}</p>
         {!awaitingReply && view.openuiProgram ? (
-          <div className="mb-3" data-slot="previsit-openui-widget">
+          <div className="cm-openui-enter mb-3" data-slot="previsit-openui-widget">
             <Suspense fallback={<p className="text-xs text-muted-foreground">正在加载交互卡片…</p>}>
               <LazyPatientOpenUiRenderer
                 fallbackText={card.question}
+                hidePrompt
                 libraryVersion={view.openuiLibraryVersion}
                 onIntakeAction={handleOpenUiAction}
                 program={view.openuiProgram}

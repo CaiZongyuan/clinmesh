@@ -9,6 +9,7 @@ export type PrevisitIntakeAction =
       readonly radiationRegionIds?: readonly OpenUiPatientBodyRegionId[] | undefined
       readonly radiationLabels?: readonly string[] | undefined
       readonly unclear?: boolean | undefined
+      readonly noRadiation?: boolean | undefined
     }
   | {
       readonly kind: 'choice'
@@ -35,9 +36,14 @@ export type PrevisitIntakeAction =
 export type PrevisitIntakeActionHandler = (action: PrevisitIntakeAction) => void
 
 export const PrevisitIntakeActionContext = createContext<PrevisitIntakeActionHandler | undefined>(undefined)
+export const PrevisitHidePromptContext = createContext<boolean>(false)
 
 export function usePrevisitIntakeAction(): PrevisitIntakeActionHandler | undefined {
   return useContext(PrevisitIntakeActionContext)
+}
+
+export function usePrevisitHidePrompt(): boolean {
+  return useContext(PrevisitHidePromptContext)
 }
 
 export interface PatientBodyRegionMeta {

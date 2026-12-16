@@ -7,6 +7,7 @@ import {
   PATIENT_BODY_REGIONS,
   UNCLEAR_BODY_REGION_ID,
   UNCLEAR_BODY_REGION_LABEL,
+  usePrevisitHidePrompt,
   usePrevisitIntakeAction,
 } from './intake-context.ts'
 
@@ -15,6 +16,8 @@ export interface PatientBodyAtlasProps {
   readonly allowMultiple?: boolean | undefined
   readonly selectedRegions?: readonly OpenUiPatientBodyRegionId[] | undefined
   readonly submitLabel?: string | undefined
+  readonly mode?: 'primary' | 'radiation' | undefined
+  readonly noRadiationLabel?: string | undefined
   readonly disabled?: boolean | undefined
 }
 
@@ -26,11 +29,15 @@ export function PatientBodyAtlas({
   allowMultiple = true,
   selectedRegions,
   submitLabel = '确认所选部位',
+  mode = 'primary',
+  noRadiationLabel = '没有牵扯到其他位置',
   disabled = false,
 }: PatientBodyAtlasProps): React.JSX.Element {
   const onAction = usePrevisitIntakeAction()
+  const hidePrompt = usePrevisitHidePrompt()
+  const isRadiationFocus = mode === 'radiation'
   const [view, setView] = useState<AtlasView>('front')
-  const [layer, setLayer] = useState<SelectionLayer>('primary')
+  const [layer, setLayer] = useState<SelectionLayer>(isRadiationFocus ? 'radiation' : 'primary')
   const [selected, setSelected] = useState<readonly OpenUiPatientBodyRegionId[]>(
     () => (selectedRegions ?? []).filter(id => id !== UNCLEAR_BODY_REGION_ID),
   )
@@ -72,13 +79,25 @@ export function PatientBodyAtlas({
   const radiationMetas = PATIENT_BODY_REGIONS.filter(
     region => radiation.includes(region.id) && !selected.includes(region.id),
   )
-  const hasSelection = unclear || selectedMetas.length > 0 || radiationMetas.length > 0
+  const hasSelection = isRadiationFocus
+    ? unclear || radiationMetas.length > 0
+    : unclear || selectedMetas.length > 0 || radiationMetas.length > 0
 
   const handleClear = () => {
-    setSelected([])
+    if (!isRadiationFocus) setSelected([])
     setRadiation([])
     setUnclear(false)
-    setLayer('primary')
+    setLayer(isRadiationFocus ? 'radiation' : 'primary')
+  }
+
+  const handleNoRadiation = () => {
+    if (disabled || !onAction) return
+    onAction({
+      kind: 'body-regions',
+      regionIds: [],
+      labels: [noRadiationLabel],
+      noRadiation: true,
+    })
   }
 
   const handleSubmit = () => {
@@ -109,18 +128,24 @@ export function PatientBodyAtlas({
 
   return (
     <div
+      aria-label={prompt}
       className="space-y-3 rounded-xl border border-border bg-card p-3.5 text-card-foreground"
       data-cm-openui-node="BodyAtlas"
+      data-body-atlas-mode={mode}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-0.5">
-          <div className="text-sm font-semibold text-foreground">{prompt}</div>
+          {!hidePrompt ? <div className="text-sm font-semibold text-foreground">{prompt}</div> : null}
           <div className="text-xs text-muted-foreground">
-            {layer === 'radiation'
-              ? '当前为放射部位标注：点击图示或标签标记牵涉 / 放射区域'
-              : allowMultiple
-                ? '可点击图示或下方标签点选主要不适部位，也可切换标注放射部位'
-                : '请点击图示或下方标签选择主要不适部位'}
+            {isRadiationFocus
+              ? (selectedMetas.length > 0
+                ? `已记录主部位：${selectedMetas.map(item => item.label).join('、')} · 可直接点选牵扯/放射区域`
+                : '点选发作时牵扯或放射到的位置，或直接选择无牵扯')
+              : layer === 'radiation'
+                ? '当前为放射部位标注：点击图示或标签标记牵涉 / 放射区域'
+                : allowMultiple
+                  ? '可点击图示或下方标签点选主要不适部位，也可切换标注放射部位'
+                  : '请点击图示或下方标签选择主要不适部位'}
           </div>
         </div>
         <div
@@ -149,19 +174,30 @@ export function PatientBodyAtlas({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          aria-pressed={layer === 'primary' && !unclear}
-          className={`inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-            layer === 'primary' && !unclear
-              ? 'border-primary bg-primary/15 text-primary'
-              : 'border-border bg-background text-muted-foreground hover:text-foreground'
-          }`}
-          disabled={disabled}
-          onClick={() => setLayer('primary')}
-          type="button"
-        >
-          <span>主要部位</span>
-        </button>
+        {isRadiationFocus ? (
+          <button
+            className="inline-flex min-h-9 items-center gap-1 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            disabled={disabled || !onAction}
+            onClick={handleNoRadiation}
+            type="button"
+          >
+            <span>{noRadiationLabel}</span>
+          </button>
+        ) : (
+          <button
+            aria-pressed={layer === 'primary' && !unclear}
+            className={`inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+              layer === 'primary' && !unclear
+                ? 'border-primary bg-primary/15 text-primary'
+                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+            }`}
+            disabled={disabled}
+            onClick={() => setLayer('primary')}
+            type="button"
+          >
+            <span>主要部位</span>
+          </button>
+        )}
         <button
           aria-pressed={layer === 'radiation' && !unclear}
           className={`inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${

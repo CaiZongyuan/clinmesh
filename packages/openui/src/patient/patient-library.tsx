@@ -28,7 +28,7 @@ import { AlertTriangleIcon, CheckCircle2Icon, CheckIcon, CircleAlertIcon, InfoIc
 import { useState } from 'react'
 import { z } from 'zod'
 import { PatientBodyAtlas } from './body-atlas.tsx'
-import { usePrevisitIntakeAction } from './intake-context.ts'
+import { usePrevisitHidePrompt, usePrevisitIntakeAction } from './intake-context.ts'
 
 // Ensure strict CSP compatibility when patient-h5 lazy-loads OpenUI without 'unsafe-eval'.
 z.config({ jitless: true })
@@ -293,6 +293,8 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     component: ({ props }) => (
       <PatientBodyAtlas
         allowMultiple={props.allowMultiple}
+        mode={props.mode}
+        noRadiationLabel={props.noRadiationLabel}
         prompt={props.prompt}
         selectedRegions={props.selectedRegions}
         submitLabel={props.submitLabel}
@@ -306,8 +308,18 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ChoiceCards,
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
+      const hidePrompt = usePrevisitHidePrompt()
       const [selectedIds, setSelectedIds] = useState<string[]>([])
-      const isExclusiveOption = (optionId: string) => ['none', 'unsure', 'unchecked'].includes(optionId)
+      const isExclusiveOption = (option: { id: string; label: string }) => (
+        ['none', 'unsure', 'unchecked', 'no-other'].includes(option.id)
+        || /^(?:以上都没有|都没有|没有其他|无明显伴随|记不清|不清楚|没查过)$/.test(option.label.trim())
+      )
+      const isExclusiveId = (optionId: string) => {
+        const match = props.options.find(item => item.id === optionId)
+        return match ? isExclusiveOption(match) : ['none', 'unsure', 'unchecked'].includes(optionId)
+      }
+      const compactTwoCol = props.options.length >= 4
+        && props.options.every(option => !option.description && option.label.length <= 10)
       const toggle = (id: string) => {
         if (!props.multiple) {
           const picked = props.options.find(item => item.id === id)
@@ -318,8 +330,8 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
         }
         setSelectedIds(prev => {
           if (prev.includes(id)) return prev.filter(item => item !== id)
-          if (isExclusiveOption(id)) return [id]
-          return [...prev.filter(item => !isExclusiveOption(item)), id]
+          if (isExclusiveId(id)) return [id]
+          return [...prev.filter(item => !isExclusiveId(item)), id]
         })
       }
       const submitMulti = () => {
@@ -332,15 +344,22 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
         })
       }
       return (
-        <div className="space-y-2.5 rounded-xl border border-border bg-card p-3.5" data-cm-openui-node="ChoiceCards">
-          <div className="text-sm font-semibold text-foreground">{props.prompt}</div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div
+          aria-label={props.prompt}
+          className="space-y-2.5 rounded-xl border border-border bg-card p-3.5"
+          data-cm-openui-node="ChoiceCards"
+        >
+          {!hidePrompt ? <div className="text-sm font-semibold text-foreground">{props.prompt}</div> : null}
+          {props.multiple ? (
+            <div className="text-xs text-muted-foreground">可多选，也可在下方直接文字说明</div>
+          ) : null}
+          <div className={`grid gap-2 ${compactTwoCol ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'}`}>
             {props.options.map(option => {
               const isSelected = selectedIds.includes(option.id)
               return (
                 <button
                   aria-pressed={isSelected}
-                  className={`flex min-h-11 flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
+                  className={`flex min-h-11 flex-col items-start justify-center rounded-lg border px-3 py-2 text-left transition-colors ${
                     isSelected
                       ? 'border-primary bg-primary/10 text-primary'
                       : 'border-border bg-background text-foreground hover:bg-muted/50'
@@ -378,17 +397,22 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.TimelinePills,
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
+      const hidePrompt = usePrevisitHidePrompt()
       const [activeId, setActiveId] = useState<string>('')
       return (
-        <div className="space-y-2.5 rounded-xl border border-border bg-card p-3.5" data-cm-openui-node="TimelinePills">
-          <div className="text-sm font-semibold text-foreground">{props.prompt}</div>
+        <div
+          aria-label={props.prompt}
+          className="space-y-2.5 rounded-xl border border-border bg-card p-3.5"
+          data-cm-openui-node="TimelinePills"
+        >
+          {!hidePrompt ? <div className="text-sm font-semibold text-foreground">{props.prompt}</div> : null}
           <div className="flex flex-wrap gap-2">
             {props.options.map(option => {
               const isSelected = activeId === option.id
               return (
                 <button
                   aria-pressed={isSelected}
-                  className={`min-h-10 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  className={`min-h-11 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
                     isSelected
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-background text-foreground hover:bg-muted'
@@ -416,27 +440,64 @@ function buildPatientOpenUiLibrary(version: OpenUiLibraryVersion): Library {
     description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ScaleSlider,
     component: ({ props }) => {
       const onAction = usePrevisitIntakeAction()
+      const hidePrompt = usePrevisitHidePrompt()
       const unit = props.unit ?? '分'
       const [selectedValue, setSelectedValue] = useState<number | null>(null)
       const sliderDisplayValue = selectedValue ?? props.min
       const showQuickTicks = Number.isInteger(props.min) && Number.isInteger(props.max) && props.max - props.min <= 10 && props.max > props.min
+      const stepValue = (delta: number) => {
+        setSelectedValue(prev => {
+          const base = prev === null ? Math.round((props.min + props.max) / 2) : prev
+          return Math.max(props.min, Math.min(props.max, base + delta))
+        })
+      }
       return (
-        <div className="space-y-2.5 rounded-xl border border-border bg-card p-3.5" data-cm-openui-node="ScaleSlider">
+        <div
+          aria-label={props.prompt}
+          className="space-y-2.5 rounded-xl border border-border bg-card p-3.5"
+          data-cm-openui-node="ScaleSlider"
+        >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-foreground">{props.prompt}</span>
-            <Badge variant={selectedValue === null ? 'outline' : 'secondary'}>
+            <span className="text-sm font-semibold text-foreground">
+              {hidePrompt ? '不适程度' : props.prompt}
+            </span>
+            <Badge className="tabular-nums" variant={selectedValue === null ? 'outline' : 'secondary'}>
               {selectedValue === null ? '未选择' : `${selectedValue}${unit}`}
             </Badge>
           </div>
-          <input
-            aria-label={props.prompt}
-            className="w-full accent-primary"
-            max={props.max}
-            min={props.min}
-            onChange={event => setSelectedValue(Number(event.currentTarget.value))}
-            type="range"
-            value={sliderDisplayValue}
-          />
+          <div className="flex items-center gap-2">
+            <Button
+              aria-label="减少 1 分"
+              className="size-9 shrink-0 px-0"
+              disabled={selectedValue !== null && selectedValue <= props.min}
+              onClick={() => stepValue(-1)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              －
+            </Button>
+            <input
+              aria-label={props.prompt}
+              className="w-full accent-primary"
+              max={props.max}
+              min={props.min}
+              onChange={event => setSelectedValue(Number(event.currentTarget.value))}
+              type="range"
+              value={sliderDisplayValue}
+            />
+            <Button
+              aria-label="增加 1 分"
+              className="size-9 shrink-0 px-0"
+              disabled={selectedValue !== null && selectedValue >= props.max}
+              onClick={() => stepValue(1)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              ＋
+            </Button>
+          </div>
           {showQuickTicks ? (
             <div className="flex flex-wrap gap-1" role="group" aria-label={`${props.prompt}快捷分值`}>
               {Array.from({ length: props.max - props.min + 1 }, (_, index) => props.min + index).map(score => {
