@@ -210,6 +210,27 @@ export function isNonNormalInterpretation(interpretation: string | undefined): b
   return interpretation !== undefined && interpretation !== 'normal'
 }
 
+const IMPRESSION_NEGATION_PATTERN = /未见|未及|未发现|未显示|无|排除/g
+const IMPRESSION_AFFIRMING_PATTERN = /见|示|呈/
+
+/** 按分句判断印象文本是否存在未被否定词覆盖的阳性异常关键词，避免“未见明显异常/气胸”被误判为异常。 */
+function hasPositiveImpressionFinding(text: string, positivePattern: RegExp): boolean {
+  const globalPositive = new RegExp(positivePattern.source, 'g')
+  const sentences = text.split(/[。；;\n]/).map(s => s.trim()).filter(Boolean)
+  return sentences.some(sentence =>
+    sentence.split(/[，,：:]/).map(c => c.trim()).filter(Boolean).some((clause) => {
+      const negations = [...clause.matchAll(IMPRESSION_NEGATION_PATTERN)]
+      return [...clause.matchAll(globalPositive)].some((match) => {
+        const matchIndex = match.index ?? 0
+        const precedingNegation = negations.findLast(neg => (neg.index ?? 0) + neg[0].length <= matchIndex)
+        if (precedingNegation === undefined) return true
+        const between = clause.slice((precedingNegation.index ?? 0) + precedingNegation[0].length, matchIndex)
+        return IMPRESSION_AFFIRMING_PATTERN.test(between)
+      })
+    }),
+  )
+}
+
 export function computeCompletedCaseGovernanceMetrics(
   detail: DoctorCompletedCaseDetail,
   catalog: ClinicalCatalog | undefined,
@@ -293,7 +314,7 @@ export function computeCompletedCaseGovernanceMetrics(
   for (const request of detail.examinationRequests) {
     if (request.report === undefined) continue
     const hasAbnormal = request.report.results.some(r => isNonNormalInterpretation(r.interpretation))
-      || /压低|抬高|倒置|异常|狭窄|减弱|缺血|梗死/.test(request.report.impression)
+      || hasPositiveImpressionFinding(request.report.impression, /压低|抬高|倒置|异常|狭窄|减弱|缺血|梗死/)
     if (hasAbnormal) {
       abnormalNonLabs.push({
         detail: request.report.impression,
@@ -306,7 +327,10 @@ export function computeCompletedCaseGovernanceMetrics(
   }
   for (const request of detail.imagingRequests) {
     if (request.report === undefined) continue
-    const hasAbnormal = /异常|渗出|实变|占位|结节|积液|气胸|骨折|狭窄|梗死/.test(request.report.impression)
+    const hasAbnormal = hasPositiveImpressionFinding(
+      request.report.impression,
+      /异常|渗出|实变|占位|结节|积液|气胸|骨折|狭窄|梗死/,
+    )
     if (hasAbnormal) {
       abnormalNonLabs.push({
         detail: request.report.impression,

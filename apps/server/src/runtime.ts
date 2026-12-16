@@ -659,6 +659,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     const imagingPreparations = new ImagingPreparationRepository(database)
     const imagingResults = new ImagingResultResolver({
+      allowPreviewFallback: previewMode,
       cases: syntheticCases,
       caseSources,
       database,

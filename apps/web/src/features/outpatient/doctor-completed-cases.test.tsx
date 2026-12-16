@@ -786,4 +786,76 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     const metrics = computeCompletedCaseGovernanceMetrics(detail, undefined, 'zh-CN', graph.nodes.length)
     expect(metrics.revisionCount).toBe(2)
   })
+
+  it('does not flag negated negative chest radiograph impressions as abnormal while still flagging positive findings', () => {
+    const baseService = {
+      applicability: '成人胸部疾病的初步评估',
+      bodySite: '胸部',
+      code: 'DX-CHEST',
+      department: '放射科',
+      examCode: 'chest-radiograph' as const,
+      id: 'imaging-chest-radiograph',
+      method: 'X 线摄影',
+      modality: 'DX' as const,
+      name: '胸片',
+      reportSections: ['technique', 'findings', 'impression'] as const,
+      version: 1,
+    }
+    const buildDetail = (impression: string) => doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-img-negation',
+      clinicalDocuments: [],
+      completedAt: '2026-12-16T09:00:00+08:00',
+      encounter: { id: 'enc-img-1', status: 'completed', versionId: '3' },
+      imagingRequests: [{
+        id: 'img-req-1',
+        indication: '排除气胸及主动脉夹层',
+        previousReports: [],
+        report: {
+          diagnosticReportId: 'dr-img-1',
+          diagnosticReportVersion: '1',
+          examinedAt: '2026-12-16T08:40:00+08:00',
+          findings: '双肺野透亮度正常，未见气胸及胸腔积液。',
+          impression,
+          issuedAt: '2026-12-16T08:45:00+08:00',
+          revisionNumber: 1,
+          status: 'final',
+          studyId: 'study-img-1',
+          technique: '数字化胸部 X 线摄影（DR）。',
+        },
+        service: baseService,
+        serviceRequestId: 'sr-img-1',
+        serviceRequestVersion: '1',
+        status: 'acknowledged',
+        taskId: 'task-img-1',
+        taskVersion: '2',
+        version: 2,
+      }],
+      laboratoryRequests: [],
+      patient: {
+        birthDate: '1959-09-15',
+        gender: 'male',
+        id: 'pat-img-1',
+        identifier: 'P-IMG-001',
+        name: '陈志远',
+        synthetic: true,
+        versionId: '1',
+      },
+      timeline: [],
+    })
+
+    const negativeMetrics = computeCompletedCaseGovernanceMetrics(
+      buildDetail('1. 心、肺、膈及纵隔未见明显异常。\n2. 未见气胸、肺水肿、胸腔积液及纵隔增宽等急性胸痛相关阳性征象。'),
+      undefined,
+      'zh-CN',
+    )
+    expect(negativeMetrics.abnormalNonLabs).toHaveLength(0)
+
+    const positiveMetrics = computeCompletedCaseGovernanceMetrics(
+      buildDetail('双肺未见积液，右肺下叶见实变影。'),
+      undefined,
+      'zh-CN',
+    )
+    expect(positiveMetrics.abnormalNonLabs).toHaveLength(1)
+    expect(positiveMetrics.abnormalNonLabs[0]?.title).toBe('胸片')
+  })
 })

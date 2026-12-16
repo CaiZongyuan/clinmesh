@@ -6,6 +6,7 @@ import {
   billingCaseSchema,
   caseImagingServiceCatalogSchema,
   doctorCaseDetailSchema,
+  doctorQueueSchema,
   encounterCompletionPreviewSchema,
   imagingRequestActionResponseSchema,
   imagingRequestDraftResponseSchema,
@@ -13,6 +14,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
 import { repairImagingAssets } from '../src/infrastructure/imaging-assets/imaging-asset-store.ts'
+import { previewChiefPhysicianAccount } from '../src/modules/identity/index.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -738,4 +740,152 @@ describe('Imaging request HTTP contract', () => {
     expect(detail.imagingRequests!.requests[0]).toMatchObject({ id: request.id, status: 'cancelled' })
     expect(detail.imagingRequests!.requests[0]?.report).toBeUndefined()
   })
+
+  it('uses verified negative imaging assets for preview fallback on Chen Zhiyuan while preserving strict mode', async () => {
+    const chestPainBundle = caseBundle({
+      gender: 'male',
+      index: [{ code: '29857009', display: 'Chest pain', resourceType: 'Condition' }],
+      name: '胸痛未配片男',
+    })
+
+    // 1. Preview mode ON: real preview-bootstrapped Chen Zhiyuan (no LIDC binding) orders chest radiograph & chest CT
+    const preview = await createImagingRuntime([], { persona: true, previewMode: true })
+    temporaryDirectories.push(preview.directory)
+    runtimes.push(preview.runtime)
+    await installSyntheticImagingAssets({
+      assetDirectory: preview.assetDirectory,
+      assets: [
+        { assetId: 'lidc-idri-0028-chest-radiograph', examCode: 'chest-radiograph' },
+        { assetId: 'lidc-idri-0668-chest-ct', examCode: 'chest-ct-plain' },
+      ],
+      catalogDirectory: preview.catalogDirectory,
+      matching: { ...matching, profiles: [] },
+    })
+
+    const doctor = await signIn(preview.runtime, previewChiefPhysicianAccount.email)
+    const selectRoleRes = await preview.runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-preview-cardio-opd' }),
+      headers: { 'content-type': 'application/json', cookie: doctor, origin: 'http://localhost' },
+      method: 'POST',
+    })
+    expect(selectRoleRes.status).toBe(200)
+
+    const queue = doctorQueueSchema.parse(
+      await (await preview.runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: doctor } })).json(),
+    )
+    const chen = queue.items.find(item => item.patient.name === '陈志远')!
+    expect(chen).toBeTruthy()
+    const prereq = await satisfyOutpatientOrderPrerequisites(preview.runtime, doctor, chen.caseId)
+    await dispatchAll(preview.runtime)
+
+    // Verify both chest radiograph and chest CT are offered in catalog
+    const catalogRes = await preview.runtime.app.request(
+      `/api/his/v1/doctor/cases/${chen.caseId}/imaging-services`,
+      { headers: { cookie: doctor } },
+    )
+    expect(catalogRes.status).toBe(200)
+    const imagingCatalog = caseImagingServiceCatalogSchema.parse(await catalogRes.json())
+    expect(imagingCatalog.items.find(item => item.service.id === radiographService)?.available).toBe(true)
+    expect(imagingCatalog.items.find(item => item.service.id === ctService)?.available).toBe(true)
+
+    const rxDraft = await preview.runtime.app.request(
+      `/api/his/v1/encounters/${chen.encounterId}/imaging-request/draft`,
+      mutation(doctor, {
+        expectedVersions: { [`Encounter/${chen.encounterId}`]: prereq.encounterVersion },
+        input: {
+          expectedDraftVersion: 0,
+          indication: '急性胸痛，排除气胸、肺水肿及主动脉夹层纵隔增宽',
+          serviceId: radiographService,
+        },
+      }, 'PUT'),
+    )
+    expect(rxDraft.status, await rxDraft.clone().text()).toBe(200)
+    const { draftVersion: rxDraftVersion } = imagingRequestDraftResponseSchema.parse(await rxDraft.json()).data
+    const rxIssue = await preview.runtime.app.request(
+      `/api/his/v1/encounters/${chen.encounterId}/imaging-request/actions/issue`,
+      mutation(doctor, {
+        expectedVersions: { [`Encounter/${chen.encounterId}`]: prereq.encounterVersion },
+        input: { expectedDraftVersion: rxDraftVersion },
+      }),
+    )
+    expect(rxIssue.status, await rxIssue.clone().text()).toBe(200)
+    const rxIssued = issueImagingRequestResponseSchema.parse(await rxIssue.json()).data.request
+    await dispatchAll(preview.runtime)
+
+    const afterRx = await caseDetail(preview.runtime, doctor, chen.caseId)
+    const reportedRx = afterRx.imagingRequests!.requests.find(item => item.id === rxIssued.id)
+    expect(reportedRx?.status).toBe('reported')
+    expect(reportedRx?.report?.findings).toContain('纵隔居中未见明显增宽')
+    expect(reportedRx?.report?.findings).toContain('未见气胸及肺水肿征象')
+    expect(reportedRx?.report?.impression).toContain('心、肺、膈及纵隔未见明显异常')
+
+    // Study pixels are genuinely readable and acknowledgement succeeds
+    const studyRes = await preview.runtime.app.request(
+      `/api/his/v1/imaging-studies/${reportedRx!.report!.studyId}`,
+      { headers: { cookie: doctor } },
+    )
+    expect(studyRes.status).toBe(200)
+    expect(await studyRes.json()).toMatchObject({ available: true, examCode: 'chest-radiograph' })
+
+    const ackRes = await preview.runtime.app.request(
+      `/api/his/v1/imaging-requests/${reportedRx!.id}/reports/${reportedRx!.report!.diagnosticReportId}/actions/acknowledge`,
+      mutation(doctor, reportVersions(reportedRx!)),
+    )
+    expect(ackRes.status, await ackRes.clone().text()).toBe(200)
+    expect(acknowledgeImagingReportResponseSchema.parse(await ackRes.json()).data.status).toBe('acknowledged')
+
+    // Chest CT plain also falls back cleanly to negative CT asset & report
+    const ctDraft = await preview.runtime.app.request(
+      `/api/his/v1/encounters/${chen.encounterId}/imaging-request/draft`,
+      mutation(doctor, {
+        expectedVersions: { [`Encounter/${chen.encounterId}`]: prereq.encounterVersion },
+        input: {
+          expectedDraftVersion: rxDraftVersion + 1,
+          indication: '进一步排除肺实质及纵隔病变',
+          serviceId: ctService,
+        },
+      }, 'PUT'),
+    )
+    expect(ctDraft.status, await ctDraft.clone().text()).toBe(200)
+    const { draftVersion: ctDraftVersion } = imagingRequestDraftResponseSchema.parse(await ctDraft.json()).data
+    const ctIssue = await preview.runtime.app.request(
+      `/api/his/v1/encounters/${chen.encounterId}/imaging-request/actions/issue`,
+      mutation(doctor, {
+        expectedVersions: { [`Encounter/${chen.encounterId}`]: prereq.encounterVersion },
+        input: { expectedDraftVersion: ctDraftVersion },
+      }),
+    )
+    expect(ctIssue.status, await ctIssue.clone().text()).toBe(200)
+    const ctIssued = issueImagingRequestResponseSchema.parse(await ctIssue.json()).data.request
+    await dispatchAll(preview.runtime)
+
+    const afterCt = await caseDetail(preview.runtime, doctor, chen.caseId)
+    const reportedCt = afterCt.imagingRequests!.requests.find(item => item.id === ctIssued.id)
+    expect(reportedCt?.status).toBe('reported')
+    expect(reportedCt?.report?.impression).toContain('胸部 CT 平扫未见明确肺部实变')
+
+    // 2. Strict mode (previewMode=false): unprepared case still fails deterministically with generation-failed
+    const strict = await createImagingRuntime([chestPainBundle], { persona: true, previewMode: false })
+    temporaryDirectories.push(strict.directory)
+    runtimes.push(strict.runtime)
+    await installSyntheticImagingAssets({
+      assetDirectory: strict.assetDirectory,
+      assets: [{ assetId: 'lidc-idri-0028-chest-radiograph', examCode: 'chest-radiograph' }],
+      catalogDirectory: strict.catalogDirectory,
+      matching: { ...matching, profiles: [] },
+    })
+    const strictAdmin = await signIn(strict.runtime)
+    const strictSyntheticCaseId = await generateCase(strict.runtime, strictAdmin)
+    const strictVisit = await startConsultation(strict.runtime, strictAdmin, strictSyntheticCaseId)
+    await satisfyOutpatientOrderPrerequisites(strict.runtime, strictVisit.doctor, strictVisit.outpatientCaseId)
+    await dispatchAll(strict.runtime)
+
+    const strictReq = await order({ ...strictVisit, runtime: strict.runtime }, radiographService)
+    await dispatchAll(strict.runtime)
+    const strictDetail = await caseDetail(strict.runtime, strictVisit.doctor, strictVisit.outpatientCaseId)
+    expect(strictDetail.imagingRequests!.requests.find(item => item.id === strictReq.id)).toMatchObject({
+      generationError: { code: 'IMAGING_RESULT_UNAVAILABLE' },
+      status: 'generation-failed',
+    })
+  }, 60_000)
 })

@@ -173,6 +173,7 @@ export async function createImagingRuntime(bundles: unknown[], options: {
   catalog?: boolean
   performanceObserver?: SqlitePerformanceObserver
   persona?: boolean
+  previewMode?: boolean
   targetedGeneration?: boolean
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-imaging-'))
@@ -205,6 +206,7 @@ export async function createImagingRuntime(bundles: unknown[], options: {
     pathologyAssetDirectory,
     pathologyCatalogDirectory,
     ...(options.performanceObserver === undefined ? {} : { performanceObserver: options.performanceObserver }),
+    ...(options.previewMode === undefined ? {} : { previewMode: options.previewMode }),
     ...(options.persona === true
       ? {
           chatCompletionsProvider: briefProvider,
