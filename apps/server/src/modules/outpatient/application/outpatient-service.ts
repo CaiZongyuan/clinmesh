@@ -1,4 +1,5 @@
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
+import { medicalSummary } from '../domain/previsit-plan.ts'
 import { rowSchema } from './previsit.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
@@ -287,12 +288,27 @@ export class OutpatientService implements OutpatientPort {
     if (!visit || ['awaiting-doctor', 'awaiting-triage'].includes(visit.status)) throw new WorkflowError('WORKFLOW_CONFLICT', '请先接诊')
     const sessions = this.context.cases.boundPrevisit(context, caseId, visit.patient_id).map(raw => {
       const row = rowSchema.parse(raw)
-      return { roleplayMode: row.roleplay_mode ?? undefined, sessionId: row.session_id, respondent: row.respondent, flags: row.flags_json, summary: row.roleplay_mode === 'simulated-agent' && row.rounds === 1 ? 'AI 预问诊不可用，仅展示合成人设开场原话。请当面补问。\n' + row.summary : row.summary,
-        rounds: row.rounds, unresolved: row.unresolved_json,
+      const chat = row.packs_json.includes('conversation')
+      const note = chat ? medicalSummary(row.turns_json, row.respondent) : undefined
+      const summaryFacts = note?.summaryFacts
+      const resolvedSummary = note?.text || row.summary
+      return {
+        roleplayMode: row.roleplay_mode ?? undefined,
+        sessionId: row.session_id,
+        respondent: row.respondent,
+        flags: row.flags_json,
+        summary: row.roleplay_mode === 'simulated-agent' && row.rounds === 1
+          ? 'AI 预问诊不可用，仅展示合成人设开场原话。请当面补问。\n' + resolvedSummary
+          : resolvedSummary,
+        ...(note?.chiefComplaint ? { chiefComplaint: note.chiefComplaint } : {}),
+        ...(summaryFacts && summaryFacts.length > 0 ? { facts: summaryFacts } : {}),
+        rounds: row.rounds,
+        unresolved: row.unresolved_json,
         sources: row.turns_json.flatMap((turn, index) => turn.extracted.filter(item => item.quote).map(item => ({
           answerId: turn.answerId, turn: index + 1, version: turn.card.version, question: turn.card.question,
           item: item.code, quote: item.quote, at: turn.at,
-        }))) }
+        }))),
+      }
     })
     this.context.commands.auditRead(context, 'outpatient.previsit.read', { caseId }, 'success')
     return previsitSummarySchema.parse({ sessions })

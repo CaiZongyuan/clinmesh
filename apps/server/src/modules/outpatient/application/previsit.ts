@@ -1,6 +1,7 @@
 import { intakeFacts } from '../domain/previsit-facts.ts'
 import { patientReply } from './previsit-patient.ts'
 import { chooseQuestion } from './previsit-question.ts'
+import { buildControlledPrevisitOpenUi } from './previsit-openui.ts'
 import { correctionCard, medicalSummary, remainingQuestions, reviewCard } from '../domain/previsit-plan.ts'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import type {
@@ -405,8 +406,12 @@ export class IntakeService implements PrevisitIntakePort {
           turns.push(turn)
         }
         const plan = remainingQuestions(row.respondent, row.packs_json, turns)
-        const pending = flags.length || input.action === 'submit' ? undefined
+        const rawPending = flags.length || input.action === 'submit' ? undefined
           : chat && turns.length >= 60 ? reviewCard : suggestion?.card ?? plan[0] ?? (chat ? reviewCard : undefined)
+        const controlledOpenUi = chat && rawPending && !suggestion && !rawPending.openuiProgram && rawPending.id !== 'review'
+          ? buildControlledPrevisitOpenUi(rawPending, turns)
+          : undefined
+        const pending = rawPending && controlledOpenUi ? { ...rawPending, ...controlledOpenUi } : rawPending
         const remaining = plan.flatMap(unasked)
         const unresolved = [...turns.flatMap(item => item.extracted), ...remaining]
           .filter(item => item.presence === 'unknown' || item.presence === 'not-asked').map(item => item.label)

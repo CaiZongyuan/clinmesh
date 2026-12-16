@@ -108,8 +108,8 @@ const ambientModelOutputSchema = z.strictObject({
     rationale: z.string().trim().min(1).max(400),
     sourceQuote: z.string().trim().min(1).max(400),
     sourceKind: z.enum(['previsit', 'consultation', 'external-document', 'report', 'ambient-exam']),
-    ambientSessionId: z.optional(z.string().min(1).max(128)),
-    ambientSegmentSeq: z.optional(z.number().int().nonnegative()),
+    ambientSessionId: z.optional(z.string().max(128).nullable()),
+    ambientSegmentSeq: z.optional(z.number().int().nonnegative().nullable()),
   })).max(6),
 })
 
@@ -125,7 +125,7 @@ const AMBIENT_SYSTEM_PROMPT = [
   '6) 返回严格符合 JSON Schema 的中文结构化对象（summaryZh 与 proposals）。',
 ].join('\n')
 
-const AMBIENT_TRIGGER_TIMEOUT_MS = 28_000
+const AMBIENT_TRIGGER_TIMEOUT_MS = 45_000
 const MAX_RUNS_PER_CASE = 40
 const MAX_EXTERNAL_EVENTS_PER_CASE = 20
 
@@ -551,7 +551,7 @@ export class AmbientTriggerService {
           seg.finalized
           && seg.examLane
           && seg.timing.status === 'known'
-          && seg.timing.endMs >= seg.timing.startMs,
+          && seg.timing.endMs > seg.timing.startMs,
         )
         .map(seg => ({
           sessionId: seg.sessionId,
@@ -629,7 +629,7 @@ export class AmbientTriggerService {
       const completion = await provider.completeJson({
         model: boundModel,
         signal: combinedSignal,
-        maxAttempts: 1,
+        maxAttempts: 2,
         schemaName: 'background_draft',
         usageContext: {
           workspaceId: doctorActor.workspaceId,
@@ -679,7 +679,12 @@ export class AmbientTriggerService {
         if (normalizeText(currentFields[item.field]) === item.value.trim()) continue
 
         if (item.field === 'physicalExamination') {
-          if (item.sourceKind !== 'ambient-exam' || !item.ambientSessionId || item.ambientSegmentSeq === undefined) {
+          if (
+            item.sourceKind !== 'ambient-exam'
+            || !item.ambientSessionId
+            || item.ambientSegmentSeq === undefined
+            || item.ambientSegmentSeq === null
+          ) {
             continue
           }
           const matchedExam = examSegmentIndex.get(`${item.ambientSessionId}:${item.ambientSegmentSeq}`)
@@ -845,6 +850,27 @@ export class AmbientTriggerService {
         return
       }
       const message = error instanceof Error ? error.message : String(error)
+      const errorCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : ''
+      const isRevisionRace = errorCode === 'EXPECTED_VERSION_CONFLICT'
+        || errorCode === 'CHANGESET_REV_CONFLICT'
+        || errorCode === 'CHANGESET_REVISION_CONFLICT'
+        || errorCode === 'CHANGESET_PREVIEW_STALE'
+        || errorCode === 'CHANGESET_GROUP_MISMATCH'
+        || /EXPECTED_VERSION_CONFLICT|CHANGESET_REV_CONFLICT|CHANGESET_REVISION_CONFLICT|CHANGESET_PREVIEW_STALE|CHANGESET_GROUP_MISMATCH|版本冲突|并发修订|版本已变化/.test(message)
+      if (isRevisionRace) {
+        this.#updateRun(key, runId, run => ({
+          ...run,
+          status: 'superseded',
+          finishedAt: this.#nowIso(),
+          toolCalls,
+          summary: '草稿已被医生或更新的临床事件修订，本次后台整理已让位',
+          canRetry: false,
+        }))
+        return
+      }
+      console.warn('[ambient-trigger] run failed:', errorCode || 'UNKNOWN', message.slice(0, 240))
       toolCalls.push({
         name: 'ambient_trigger',
         status: 'error',

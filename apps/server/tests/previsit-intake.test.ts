@@ -908,3 +908,64 @@ it('回答当前有无胸部不适时说明“现在没有，平时快步走或�
   expect(session.flags).toEqual([])
   expect(session.summary).toContain('主诉 劳力性胸闷近两周')
 })
+
+it('提问用药史或过敏史时患者回答吸烟高血压或家族支架史不串槽，正确归入既往史/个人史/家族史并保留过敏与用药待补问', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('最近三周快走或爬两层楼时胸骨后发紧，每次约五分钟，休息后缓解。')
+  await answer('现在没有不舒服')
+  // severity -> 6 分
+  await answer(6)
+  // medication question -> patient talks about smoking & hypertension off-topic
+  const afterMedOffTopic = await (await answer('平时抽烟也有高血压')).json()
+  expect(afterMedOffTopic.status).toBe('active')
+  // allergy or medication retry -> patient talks about brother's stent & external report off-topic
+  await answer('我兄长五十四岁放过心脏支架，手头带了一份近期外院冠脉检查报告准备交给医生看。')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json() as {
+    sessions: Array<{
+      summary: string
+      chiefComplaint?: string
+      unresolved: string[]
+      facts?: Array<{ item: string; value: string; subject: string; presence: string }>
+    }>
+  }
+  expect(session).toBeDefined()
+  if (!session) throw new Error('expected previsit session')
+  expect(session.summary).not.toContain('过敏史 我兄长')
+  expect(session.summary).not.toContain('近期用药 平时抽烟')
+  const facts = session.facts ?? []
+  expect(facts.some(f => f.item === 'familyHistory' && f.subject === 'relative' && f.value.includes('兄长'))).toBe(true)
+  expect(facts.some(f => f.item === 'pastHistory' && f.value.includes('高血压'))).toBe(true)
+  expect(facts.some(f => f.item === 'smoking' && f.value.includes('吸烟'))).toBe(true)
+  expect(facts.some(f => f.item === 'allergy')).toBe(false)
+  expect(facts.some(f => f.item === 'medication')).toBe(false)
+  expect(session.unresolved.some(u => u.includes('药'))).toBe(true)
+  expect(session.unresolved.some(u => u.includes('过敏'))).toBe(true)
+})
+
+it('答非所问的症状发作/无大汗描述不会串槽进入近期用药或过敏史', async context => {
+  const { request, answer, startVisit, read } = await setup(context)
+  await request({ action: 'start', revision: 0, respondent: 'self', conversation: true })
+  await answer('最近三周快走和爬两层楼时胸骨后发紧，休息五分钟能缓解。')
+  await answer('现在没有不舒服')
+  await answer(6)
+  // medication question answered with symptom frequency narrative
+  await answer('每次快步走或爬楼都会诱发，每周大概两三次，没有夜间静息痛。')
+  // allergy question answered with resting/severity narrative
+  await answer('现在坐着没有不舒服。发作时大概 6 分难受，持续五分钟左右，停下来休息就能缓解，没有大汗或晕厥。')
+  await startVisit()
+  const { sessions: [session] } = await (await read()).json() as {
+    sessions: Array<{
+      summary: string
+      facts?: Array<{ item: string; value: string }>
+    }>
+  }
+  expect(session).toBeDefined()
+  if (!session) throw new Error('expected previsit session')
+  const facts = session.facts ?? []
+  expect(facts.some(f => f.item === 'medication')).toBe(false)
+  expect(facts.some(f => f.item === 'allergy')).toBe(false)
+  expect(session.summary).not.toContain('近期用药 每次快步走')
+  expect(session.summary).not.toContain('过敏史 现在坐着没有不舒服')
+})

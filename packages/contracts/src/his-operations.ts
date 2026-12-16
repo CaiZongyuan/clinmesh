@@ -5007,6 +5007,8 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'longitudinal.closure.review',
   ...closureActionMetadata.map(({ id }) => id),
   ...ambientMetadata.map(({ id }) => id),
+  'doctor.case.ambient-trigger.pause',
+  'doctor.case.ambient-trigger.retry',
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',

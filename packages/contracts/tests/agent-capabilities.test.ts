@@ -246,6 +246,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
       'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
       'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
+      'voice.ambient-scribe.manual-segment',
+      'doctor.case.ambient-trigger.pause', 'doctor.case.ambient-trigger.retry',
       'longitudinal.closure.claim-orphan',
       'longitudinal.closure.return-visit',
       'longitudinal.closure.abnormal-followup',

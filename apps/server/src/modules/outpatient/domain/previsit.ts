@@ -154,7 +154,13 @@ export const extractionSchema = z.strictObject({ code: z.string().min(1), label:
   presence: z.enum(['present', 'absent', 'unknown', 'not-asked']), quote: z.string() })
 export type Extraction = z.infer<typeof extractionSchema>
 export const observationSchema = z.strictObject({
-  item: z.enum(['complaint', 'site', 'intent', 'now', 'onset', 'duration', 'severity', 'associated', 'medication', 'allergy', 'trigger', 'relief', 'report']),
+  item: z.enum([
+    'complaint', 'site', 'radiation', 'intent', 'now',
+    'onset', 'duration', 'frequency', 'severity',
+    'associated', 'medication', 'allergy',
+    'trigger', 'relief', 'report',
+    'pastHistory', 'familyHistory', 'smoking',
+  ]),
   presence: z.enum(['present', 'absent', 'unknown']), quote: z.string().trim().min(1).max(120),
 })
 export type Observation = z.infer<typeof observationSchema>
@@ -201,6 +207,26 @@ export function isPatientQuestionOnly(text: string): boolean {
   return parts.every(part => isPatientQuestionClause(part))
 }
 
+const SHORT_DENIAL_RE = /^(?:(?:我|患者|本人|目前|现在|平时|最近|之前|以前|暂时)?(?:都|也)?(?:没有|没|无|否认|未|不过敏|没吃过?|没用过?|不吃药|不抽烟|都不|都没|全无)(?:过敏|吃药|用药|服药|症状|不适|明显不适)?)[。.!！]?$/
+const ALLERGY_RELEVANT_RE = /过敏|皮疹|风团|荨麻疹|青霉素|头孢|磺胺|阿莫西林|链霉素|解热镇痛|造影剂|碘|海鲜|芒果|花粉|食物|药物/
+const MEDICATION_RELEVANT_RE = /吃.{0,6}药|服药|服用|用药|药名|药盒|片|粒|胶囊|注射|胰岛素|降压|降糖|降脂|他汀|阿司匹林|氨氯地平|硝苯地平|氯吡格雷|波立维|替格瑞洛|美托洛尔|倍他乐克|普利|沙坦|硝酸甘油|二甲双胍|中药|保健品|停药|没吃|未吃|没用/
+const UNRELATED_HISTORY_RE = /兄长|哥哥|姐姐|父亲|母亲|我爸|我妈|父母|家族|亲属|支架|搭桥|抽烟|吸烟|高血压|糖尿病|外院|带了.{0,10}报告|检查报告|体检报告/
+const UNRELATED_SYMPTOM_RE = /快步走|快走|爬楼|上坡|诱发|发作|持续.{0,6}(?:分钟|小时|秒)|停下来|休息.{0,6}缓解|大汗|晕厥|几分|难受|不舒服|胸骨后|胸口|胸闷|胸痛|发紧|静息痛|每周|每天|气短|心慌/
+
+export function isRelevantAllergyAnswer(quote: string): boolean {
+  const cleaned = quote.trim()
+  if (!cleaned) return false
+  if (SHORT_DENIAL_RE.test(cleaned) || ALLERGY_RELEVANT_RE.test(cleaned)) return true
+  return !UNRELATED_HISTORY_RE.test(cleaned) && !UNRELATED_SYMPTOM_RE.test(cleaned)
+}
+
+export function isRelevantMedicationAnswer(quote: string): boolean {
+  const cleaned = quote.trim()
+  if (!cleaned) return false
+  if (SHORT_DENIAL_RE.test(cleaned) || MEDICATION_RELEVANT_RE.test(cleaned)) return true
+  return !UNRELATED_HISTORY_RE.test(cleaned) && !UNRELATED_SYMPTOM_RE.test(cleaned)
+}
+
 export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answer' }>): Extraction[] {
   const { value } = answer
   if (answer.cardId !== card.id || answer.version !== card.version) throw new InvalidAnswer()
@@ -227,6 +253,14 @@ export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answ
   // Not taking a long-term drug leaves recent or short-term use unknown.
   if (card.item === 'medication' && /^(?:没有|没|未)长期(?:吃药|用药|服药)[。.]?$/.test(quote)) {
     return [{ code: card.item, label: card.question, presence: 'unknown', quote }]
+  }
+  // Off-topic narrative answers to allergy/medication questions (e.g., family history or smoking/HTN)
+  // must not be falsely recorded as present allergy/medication facts.
+  if (card.kind === 'text' && !uncertain && card.item === 'allergy' && !isRelevantAllergyAnswer(quote)) {
+    return [{ code: card.item, label: card.question, presence: 'not-asked', quote }]
+  }
+  if (card.kind === 'text' && !uncertain && card.item === 'medication' && !isRelevantMedicationAnswer(quote)) {
+    return [{ code: card.item, label: card.question, presence: 'not-asked', quote }]
   }
   const denied = card.kind === 'text' && (/^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
     || (card.id === 'allergy' && /^(?:否认|没有|无)(?:药物?)?过敏(?:史)?[。.]?$/.test(quote))

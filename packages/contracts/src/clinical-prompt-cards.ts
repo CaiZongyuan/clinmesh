@@ -348,6 +348,13 @@ export const outpatientAdviceSchema = chestPainAssessmentSchema.extend({
     changeReason: z.string().trim().min(1).max(500).optional(),
     previousVersion: z.number().int().positive().nullable().optional(),
     guidelineRefs: z.array(outpatientAdviceGuidelineRefSchema).max(8).optional(),
+    rationale: z.string().trim().min(1).max(240).optional(),
+    attention: z.string().trim().min(1).max(240).optional(),
+    changeSummary: z.string().trim().min(1).max(240).optional(),
+    keyEvidenceRefs: z.array(z.strictObject({
+      factId: nonEmptyId,
+      version: nonEmptyId,
+    })).max(16).optional(),
   }),
   evidence: z.array(z.strictObject({
     factId: nonEmptyId, recordId: nonEmptyId, version: nonEmptyId,
@@ -355,6 +362,7 @@ export const outpatientAdviceSchema = chestPainAssessmentSchema.extend({
     unit: z.string().trim().min(1).max(64).optional(),
     method: z.string().trim().min(1).max(128).optional(),
     sourceLabel: nonEmptyText.optional(),
+    abnormal: z.boolean().optional(),
     comparability: outpatientAdviceEvidenceComparabilitySchema.optional(),
     comparisonSummary: z.string().trim().min(1).max(500).optional(),
     recordedAt: dt.optional(),

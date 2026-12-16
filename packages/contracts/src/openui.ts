@@ -669,7 +669,7 @@ export const CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS: Readonly<Record<Cli
   List: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List,
   KeyValue: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue,
   Progress: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress,
-  BodyAtlas: 'Interactive pure-JSX human body silhouette for selecting discomfort and radiation sites. Args: (prompt, allowMultiple?, selectedRegions?, submitLabel?)',
+  BodyAtlas: 'Interactive pure-JSX human body silhouette for selecting discomfort and radiation sites. Args: (prompt, allowMultiple?, selectedRegions?, submitLabel?, mode?, noRadiationLabel?)',
   ChoiceCards: 'Controlled single or multi-select clinical intake choice cards. Args: (prompt, options, multiple?, submitLabel?)',
   TimelinePills: 'Controlled onset/duration quick-selection pills. Args: (prompt, options, submitLabel?)',
   ScaleSlider: 'Controlled 0-10 symptom severity or duration slider with explicit confirmation. Args: (prompt, min, max, unit?, lowLabel?, highLabel?, submitLabel?)',
@@ -683,6 +683,8 @@ export function createClinMeshOpenUiPatientLeafSchemas() {
       allowMultiple: z.boolean().optional(),
       selectedRegions: z.array(openUiPatientBodyRegionIdSchema).optional(),
       submitLabel: z.string().optional(),
+      mode: z.enum(['primary', 'radiation']).optional(),
+      noRadiationLabel: z.string().optional(),
     }),
     ChoiceCards: z.object({
       prompt: z.string(),

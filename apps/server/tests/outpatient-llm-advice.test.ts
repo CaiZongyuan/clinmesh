@@ -8,7 +8,11 @@ import { doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { documentReceiptSchema, intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { describe, expect, it } from 'vitest'
-import { buildVerifiedOutpatientEvidence } from '../src/modules/cds/application/outpatient-advice-generator.ts'
+import {
+  buildShortIndexedEvidenceGroups,
+  buildVerifiedOutpatientEvidence,
+  resolveVerifiedKeyEvidenceRefs,
+} from '../src/modules/cds/application/outpatient-advice-generator.ts'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -129,6 +133,37 @@ describe('buildVerifiedOutpatientEvidence 证据核验与可比性语义', () =>
       expect(item.comparability).toBe('incomparable')
       expect(item.comparisonSummary).toMatch(/方法|分列原值/)
     }
+  })
+
+  it('短编号分组仅合并同份报告且保留异常标识，非法或编造编号被过滤不入快照', () => {
+    const subject = { id: 'case-1', encounterId: 'enc-1' }
+    const ecgA: ClinicalFact = {
+      ...makeLabFact({ factId: 'ecg-hr', recordId: 'report-ecg-1', display: '心室率', value: 76, unit: '/min', effectiveAt: '2026-08-24T09:00:00+08:00' }),
+      category: 'examination',
+      abnormal: false,
+    }
+    const ecgB: ClinicalFact = {
+      ...makeLabFact({ factId: 'ecg-stt', recordId: 'report-ecg-1', display: '前壁导联组 ST-T', value: 1, unit: 'grade', effectiveAt: '2026-08-24T09:00:00+08:00' }),
+      category: 'examination',
+      value: { rawText: 'V4-V6 导联 T 波轻度低平', normalizedValue: null },
+      abnormal: true,
+    }
+    const ldl = makeLabFact({ factId: 'lab-ldl', recordId: 'report-lab-1', display: '低密度脂蛋白胆固醇', value: 5.2, unit: 'mmol/L', effectiveAt: '2026-08-24T09:05:00+08:00' })
+    const evidence = buildVerifiedOutpatientEvidence(subject, [ecgA, ecgB, ldl])
+    expect(evidence.find(item => item.factId === 'ecg-stt')?.abnormal).toBe(true)
+
+    const groups = buildShortIndexedEvidenceGroups(evidence)
+    expect(groups).toHaveLength(2)
+    const ecgGroup = groups.find(group => group.refs.some(ref => ref.factId === 'ecg-stt'))
+    expect(ecgGroup?.refs).toHaveLength(2)
+    expect(ecgGroup?.items.some(item => item.abnormal === true)).toBe(true)
+
+    const resolved = resolveVerifiedKeyEvidenceRefs([ecgGroup!.id, 'E99', 'hallucinated-uuid', ecgGroup!.id], groups)
+    expect(resolved).toEqual([
+      { factId: 'ecg-hr', version: '1' },
+      { factId: 'ecg-stt', version: '1' },
+    ])
+    expect(resolveVerifiedKeyEvidenceRefs(['E99'], groups)).toBeUndefined()
   })
 })
 
