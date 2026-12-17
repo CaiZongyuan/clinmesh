@@ -316,9 +316,11 @@ export async function step1PrevisitIntake(
     await patientPage.getByLabel('回复').fill('发热伴咳嗽两天，以前住过院')
     await patientPage.getByRole('button', { name: '发送', exact: true }).click()
     await expect(patientPage.locator('p.bubble.mine', { hasText: '发热伴咳嗽两天，以前住过院' })).toBeVisible()
-    await patientPage.getByRole('button', { name: '记不清', exact: true }).click()
-    const confirmChoice = patientPage.locator('[data-cm-openui-node="ChoiceCards"]').getByRole('button', { name: /^确认/ })
-    if (await confirmChoice.isVisible()) await confirmChoice.click()
+    // 预问诊不再出固定选项卡（#1045）：本旅程未配置模型，走通用补充问法，患者用自己的话继续回答。
+    await expect(patientPage.getByText('还有什么想补充给医生的？')).toBeVisible()
+    await expect(patientPage.locator('[data-cm-openui-node="ChoiceCards"]')).toHaveCount(0)
+    await patientPage.getByLabel('回复').fill('记不清')
+    await patientPage.getByRole('button', { name: '发送', exact: true }).click()
     await expect(patientPage.locator('p.bubble.mine', { hasText: '记不清' })).toBeVisible()
     await patientPage.getByRole('button', { name: '先结束', exact: true }).click()
     await patientPage.getByRole('button', { name: '确认交给医生', exact: true }).click()
@@ -430,7 +432,7 @@ async function payLaboratoryChargeAsCashier(
 
 /**
  * 第 2 段：接诊签批开单（含在途完诊）
- * 门诊医生登录 `/consultation` 接诊患者 -> 核验诊前已答与待补问（采信前不参与评分）->
+ * 门诊医生登录 `/consultation` 接诊患者 -> 核验诊前原话（未配置模型时不推断事实）->
  * 经 W3 单轨待签批变更签署病历、诊断、开立合成检验申请与用药结论 ->
  * 缴费放行 -> 检查仍在途时由医生本人完诊，同事务建立 `in-flight-encounter` 闭环，场景运行保持 `active`。
  */
@@ -449,24 +451,20 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expectConsultationStarted(doctorPage)
   await closeQueue(doctorPage)
 
-  // 核验诊前小结与待补问可见
-  const previsitRegion = doctorPage.getByRole('region', { name: '诊前小结', exact: true })
+  // 核验诊前交接区只读交接包并展示患者提交的原话
+  const previsitRegion = doctorPage.getByRole('region', { name: '诊前交接', exact: true })
   await expect(previsitRegion).toBeVisible()
-  await expect(previsitRegion).toContainText('诊前小结')
-  await expect(previsitRegion).toContainText('患者自述')
-  await previsitRegion.getByRole('button', { name: '预问诊原话', exact: true }).click()
-  const originalAnswers = doctorPage.getByRole('dialog', { name: '预问诊原话', exact: true })
-  await expect(originalAnswers).toBeVisible()
-  await expect(originalAnswers).toContainText('发热伴咳嗽两天，以前住过院')
-  await expect(originalAnswers).toContainText('记不清')
-  await originalAnswers.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(originalAnswers).toBeHidden()
-  await expect(previsitRegion).toContainText('住过院')
-  await expect(previsitRegion).toContainText('发作特点')
-  await expect(previsitRegion).toContainText('伴随记不清')
-  await expect(previsitRegion).toContainText('待补问')
+  // 本旅程未配置模型，预问诊走降级路径（#1035 决策 13、PF-10）：只保存原话、不推断事实，
+  // 交接区顶部提示未经智能整理，只列患者原话，不出现按规则拆出的“发作特点”“待补问”等条目。
+  await expect(previsitRegion).toContainText('诊前交接')
+  await expect(previsitRegion).toContainText('患者提交')
+  await expect(previsitRegion).toContainText('本次预问诊未经智能整理，以下为患者原话')
+  await expect(previsitRegion).toContainText('发热伴咳嗽两天，以前住过院')
+  await expect(previsitRegion).toContainText('记不清')
+  await expect(previsitRegion).not.toContainText('发作特点')
+  await expect(previsitRegion).not.toContainText('待补问')
 
-  // 核验临床事实总账：诊前“记不清”落盘为 unknown，且所有未采信诊前事实不参与评分/红线
+  // 核验临床事实总账：降级路径不从原话推断任何诊前事实，因而也不会有诊前事实进入评分或红线
   const ledgerResponse = await doctorPage.request.get(
     `${server.origin}/api/his/v1/outpatient/cases/${encodeURIComponent(step1.caseId)}/clinical-fact-ledger`,
   )
@@ -474,10 +472,7 @@ export async function step2ConsultationSignAndInFlightComplete(
   const previsitFacts = clinicalFactLedgerSchema
     .parse(await ledgerResponse.json())
     .facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-previsit-intake')
-  expect(previsitFacts.length).toBeGreaterThan(0)
-  expect(previsitFacts.every(fact => fact.eligibleForScoringAndRedLine === false)).toBe(true)
-  expect(previsitFacts.some(fact => fact.presence === 'unknown')).toBe(true)
-  expect(previsitFacts.find(fact => fact.itemCode.code === 'complaint')?.value.rawText).toContain('住过院')
+  expect(previsitFacts).toEqual([])
 
   // 1) W3 单轨签署门诊病历
   await signInitialOutpatientRecordInWorkspace(doctorPage, {

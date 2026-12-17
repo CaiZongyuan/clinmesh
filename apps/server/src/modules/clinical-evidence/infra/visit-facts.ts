@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { latestVisitFacts, visitFactsSchema, visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { CommandConflictError, type UnitOfWork } from '../../../kernel/index.ts'
-import type { VisitFactsPort } from '../ports.ts'
+import { InvalidVisitFactSource, type VisitFactsPort } from '../ports.ts'
 
-export class InvalidVisitFactSource extends Error {}
+export { InvalidVisitFactSource }
 
 export function createVisitFactsPort({ database }: UnitOfWork): VisitFactsPort {
   const { driver } = database

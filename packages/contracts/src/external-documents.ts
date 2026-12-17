@@ -17,6 +17,7 @@ export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: 
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
   ...documentOriginSchema.shape,
+  title: z.string().trim().min(1).max(120).optional(),
   supplementOwner: z.string().optional(), viewedByMe: z.boolean().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
   source: z.literal('patient-upload'), mediaType: z.enum(['image/jpeg', 'application/pdf', 'application/json']),

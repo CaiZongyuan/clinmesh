@@ -43,14 +43,15 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
         const { resource } = exact(scope, row.document_id, row.version)
         const data = z.object({
           extension: z.array(z.object({ url: z.string(), valueString: z.string().optional() })).optional(),
-          content: z.tuple([z.object({ attachment: z.object({ creation: z.string().optional() }) })]),
+          content: z.tuple([z.object({ attachment: z.object({ creation: z.string().optional(), title: z.string().optional() }) })]),
         }).parse(resource)
         const origin = documentOriginSchema.parse({
           institution: data.extension?.find(entry => entry.url === documentInstitutionUrl)?.valueString,
           date: data.content[0].attachment.creation,
         })
+        const title = data.content[0].attachment.title
         return {
-          ...origin, supplementOwner: row.supplement_owner ?? undefined,
+          ...origin, ...(title ? { title } : {}), supplementOwner: row.supplement_owner ?? undefined,
           viewedByMe: hasViewed(actor, caseId, row.document_id, row.version),
           verifiedByMe: row.verified_by === actor.actorId,
           patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
