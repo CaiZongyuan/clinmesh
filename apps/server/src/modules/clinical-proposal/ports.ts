@@ -106,6 +106,12 @@ export interface AmbientSourcePort {
 
 export { collectPersonalItems, type PersonalItemSource } from './domain/personal-items.ts'
 
+export interface OpenChangesetDraftGroupSummary {
+  readonly groupKind: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetGroupKind
+  readonly investigationKind: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetInvestigationKind | null
+  readonly status: import('@clinmesh/contracts/clinical-proposal').ClinicalChangesetGroupStatus
+}
+
 export interface ClinicalProposalPort {
   attachAmbientSource?(port: AmbientSourcePort | undefined): void
   registerPersonalItemSource(source: PersonalItemSource): () => void
@@ -113,6 +119,11 @@ export interface ClinicalProposalPort {
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined
+  listOpenDraftGroups?(
+    scope: { workspaceId: string; epoch: string },
+    subjectKind: ClinicalChangesetSubjectKind,
+    subjectId: string,
+  ): readonly OpenChangesetDraftGroupSummary[]
   readChangeset(
     context: ActorContext,
     query: ReadClinicalChangesetQuery,

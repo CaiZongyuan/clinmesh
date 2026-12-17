@@ -577,6 +577,12 @@ export interface DiagnosticsPort {
     requestId: string
     status: ClinicalRequestStatus
   }[]
+  listCaseRequestSummaries?(context: ActorContext, caseId: string): {
+    readonly requestId: string
+    readonly kind: ClinicalRequestKind
+    readonly title: string
+    readonly status: ClinicalRequestStatus
+  }[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(

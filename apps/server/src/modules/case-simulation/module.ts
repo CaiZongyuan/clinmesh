@@ -14,6 +14,7 @@ import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
 } from '../clinical-evidence/ports.ts'
+import { CLINICAL_PROPOSAL_PORT } from '../clinical-proposal/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
 import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
@@ -138,6 +139,7 @@ const CASE_SIMULATION_MODULE_METADATA = {
   ],
   optionalConsumes: [
     'cds',
+    'clinical-proposal',
     'diagnostics',
     'pharmacy',
     'billing',
@@ -731,7 +733,8 @@ export function createCaseSimulationModule(
               linkContext.ports.tryResolve(BILLING_PORT), linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
               scope => workspaceRepo.getWorkspaceState(scope.workspaceId)?.worldMode === 'sandbox'
                 && workspaceRepo.getActiveScenarioRunId(scope.workspaceId, scope.epoch) === scope.scenarioRunId,
-              linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT))
+              linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT),
+              linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT))
           }
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')

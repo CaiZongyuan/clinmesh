@@ -40,8 +40,12 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选�
     participation: mode === 'ended' ? 'human' as const : 'ai' as const,
     handoff: 'automatic' as const,
   }
-  const prepare = (cookie: string, choice: typeof selection | Record<string, unknown> = selection) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
-    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice },
+  const prepare = (
+    cookie: string,
+    choice: typeof selection | Record<string, unknown> = selection,
+    extra: { restart?: boolean; confirmPending?: boolean } = {},
+  ) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
+    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice, ...extra },
   })
   if (mode === 'manual') {
     const base = '/api/sim/v1/synthetic-cases/golden-pack'
@@ -99,8 +103,21 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选�
   } }, 'PUT')
   expect(draft.status, await draft.clone().text()).toBe(200)
   if (mode === 'ended') {
-    expect((await post('/api/sim/v1/synthetic-cases/golden-pack/end', doctor, {
+    // 存在未签发的检查申请草稿时，未确认直接结束返回 409 并列出未完成事项；确认后结束并退出活动队列
+    const needConfirmEnd = await post('/api/sim/v1/synthetic-cases/golden-pack/end', doctor, {
       input: { expectedEpoch: scenario.epoch, selection },
+    })
+    expect(needConfirmEnd.status).toBe(409)
+    expect((await needConfirmEnd.json()).error).toMatchObject({
+      code: 'HANDOFF_PENDING',
+      details: {
+        pendingItems: expect.arrayContaining([
+          expect.objectContaining({ kind: 'investigation-draft', statusLabel: '未签发' }),
+        ]),
+      },
+    })
+    expect((await post('/api/sim/v1/synthetic-cases/golden-pack/end', doctor, {
+      input: { expectedEpoch: scenario.epoch, selection, confirmPending: true },
     })).status).toBe(200)
     const afterEndQueue = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue', doctor))
     expect(afterEndQueue.items.some(item => item.caseId === visit.caseId)).toBe(false)
@@ -128,9 +145,10 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选�
   expect((await bill()).payments).toHaveLength(1)
   expect((await end(registrar)).status).toBe(403)
 
-  // 同 Epoch 重新体验：自动归档原演练退出活动队列，不产生同名重复患者
+  // 同 Epoch 重新体验：不带 restart 拒绝重复创建（409），显式 restart=true 归档原演练退出活动队列，不产生同名重复患者
   const restarted = { ...selection, runId: randomUUID() }
-  expect((await prepare(doctor, restarted)).status).toBe(200)
+  expect((await prepare(doctor, restarted)).status).toBe(409)
+  expect((await prepare(doctor, restarted, { restart: true })).status).toBe(200)
   const sameEpochQueue = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue', doctor))
   expect(sameEpochQueue.items).toHaveLength(1)
   expect(sameEpochQueue.items[0]!.caseId).not.toBe(visit.caseId)

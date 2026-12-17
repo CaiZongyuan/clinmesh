@@ -120,11 +120,35 @@ export const coronarySelectionSchema = z.object({
   participation: z.enum(['human', 'ai']),
 }).strict()
 export type CoronarySelection = z.infer<typeof coronarySelectionSchema>
+export const coronaryPendingItemSchema = z.object({
+  kind: z.enum([
+    'clinical-document',
+    'diagnosis',
+    'prescription',
+    'investigation-draft',
+    'investigation',
+    'payment',
+    'previsit-risk',
+    'registration',
+  ]),
+  title: text,
+  statusLabel: text,
+}).strict()
+export type CoronaryPendingItem = z.infer<typeof coronaryPendingItemSchema>
 export const goldenCasePackPrepareRequestSchema = z.object({
   input: authoredCasePackPrepareRequestSchema.shape.input.extend({
     journey: z.literal('coronary-outpatient').optional(),
     selection: coronarySelectionSchema.optional(),
+    restart: z.boolean().optional(),
+    confirmPending: z.boolean().optional(),
   }).refine(value => !value.selection || value.journey),
+}).strict()
+export const goldenCasePackEndRequestSchema = z.object({
+  input: z.object({
+    expectedEpoch: id,
+    selection: coronarySelectionSchema,
+    confirmPending: z.boolean().optional(),
+  }).strict(),
 }).strict()
 export const authoredCasePackEntrySchema = z.object({
   draftId: id, title: text, titleEn: text,
@@ -136,6 +160,28 @@ export const coronaryHandoffSchema = z.object({
   outpatientCaseId: id.nullish(), registrationId: id.nullish(), encounterId: id.nullish(),
   patientEntryPath: z.string().regex(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/).optional(),
 }).strict()
+export const coronaryActiveRunSchema = z.object({
+  draftId: coronarySelectionSchema.shape.draftId,
+  caseId: id,
+  patientName: text,
+  caseTitle: text,
+  selection: coronarySelectionSchema,
+  stage: coronaryHandoffSchema.shape.stage,
+  startedAt: z.iso.datetime({ offset: true }),
+  encounterStatus: z.enum([
+    'not-registered',
+    'awaiting-triage',
+    'awaiting-doctor',
+    'in-progress',
+    'completed',
+  ]),
+  reportedCount: z.number().int().nonnegative(),
+  outpatientCaseId: id.nullish(),
+  registrationId: id.nullish(),
+  encounterId: id.nullish(),
+  pendingItems: z.array(coronaryPendingItemSchema),
+}).strict()
+export type CoronaryActiveRun = z.infer<typeof coronaryActiveRunSchema>
 export const authoredCasePackSummarySchema = z.object({
   handoff: coronaryHandoffSchema.optional(),
   packageId: id, packageVersion: id, name: text, nameEn: text,

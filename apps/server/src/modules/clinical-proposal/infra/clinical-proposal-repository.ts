@@ -228,6 +228,28 @@ export class ClinicalProposalRepository {
     this.#database = database
   }
 
+  findOpenDraftGroups(
+    scope: ClinicalProposalScope,
+    subjectKind: ClinicalChangesetSubjectKind,
+    subjectId: string,
+  ) {
+    return z.array(z.object({
+      groupKind: clinicalChangesetGroupKindSchema,
+      investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+      status: clinicalChangesetGroupStatusSchema,
+      payloadJson: z.string(),
+    })).parse(this.#database.driver.prepare(`
+      SELECT g.group_kind AS groupKind, g.investigation_kind AS investigationKind,
+             g.status, g.payload_json AS payloadJson
+      FROM clinical_changeset c
+      JOIN clinical_changeset_group g USING (workspace_id, epoch, changeset_id)
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.subject_kind = ? AND c.subject_id = ?
+        AND c.status != 'closed'
+        AND g.status IN ('draft', 'queued', 'executing', 'ambiguous', 'failed')
+      ORDER BY g.created_seq, g.group_id
+    `).all(scope.workspaceId, scope.epoch, subjectKind, subjectId))
+  }
+
   findSessionReference(
     scope: ClinicalProposalScope,
     query: { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string },

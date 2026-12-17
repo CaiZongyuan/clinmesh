@@ -48,7 +48,7 @@ describe('GoldenCaseEntry', () => {
   it('仅呈现 2 张干净中性的冠心病黄金案例卡片，无病例 3、无支付故障开关、无答案泄漏标签，保留 previsitMode 默认亲自体验预问诊', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
-      if (url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
       return Response.json({})
     }))
 
@@ -72,7 +72,7 @@ describe('GoldenCaseEntry', () => {
     const entryPath = `/p/previsit#${'a'.repeat(43)}`
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
-      if (url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
       if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { input: { selection: { previsitMode: string } } }
         expect(body.input.selection.previsitMode).toBe('human')
@@ -141,7 +141,7 @@ describe('GoldenCaseEntry', () => {
   it('previsitMode 为 ai 时进入医生站并展示后台预问诊状态', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
-      if (url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
+      if (url.pathname.endsWith('/golden-pack/active') || url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([])
       if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { input: { selection: { previsitMode: string } } }
         expect(body.input.selection.previsitMode).toBe('ai')
@@ -205,5 +205,236 @@ describe('GoldenCaseEntry', () => {
     await waitFor(() => expect(onContinue).toHaveBeenCalledWith('case-ai-1'))
     expect(onNavigate).not.toHaveBeenCalled()
     expect(await screen.findByText(/AI 后台预问诊已启动/)).toBeTruthy()
+  })
+
+  it('DR-11 再次选择已有进行中体验的病例时弹出“继续上次 / 重新开始”，点击继续上次直接进入原病例', async () => {
+    const activeRun = {
+      draftId: 'chest-b',
+      caseId: 'syn-case-b1',
+      patientName: '林婉清',
+      caseTitle: '间断活动后胸闷两周',
+      selection: {
+        draftId: 'chest-b',
+        version: '2026-12-15.r1',
+        runId: '11111111-1111-4111-8111-111111111111',
+        previsitMode: 'ai',
+        participation: 'ai',
+        handoff: 'automatic',
+      },
+      stage: 'doctor',
+      startedAt: '2026-12-16T09:12:00+08:00',
+      encounterStatus: 'in-progress',
+      reportedCount: 3,
+      outpatientCaseId: 'outpatient-case-b1',
+      registrationId: 'reg-b1',
+      encounterId: 'enc-b1',
+      pendingItems: [],
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active')) return Response.json([activeRun])
+      if (url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([activeRun.selection])
+      return Response.json({})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    const caseBButton = await screen.findByRole('button', { name: /病例二/ })
+    await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(caseBButton)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('林婉清 · 间断活动后胸闷两周')
+    expect(dialog.textContent).toContain('进行中')
+    expect(dialog.textContent).toContain('已接诊')
+    expect(dialog.textContent).toContain('报告回传 3 份')
+    expect(screen.getByRole('button', { name: '重新开始' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '继续上次' }))
+
+    expect(onContinue).toHaveBeenCalledWith('outpatient-case-b1')
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/golden-pack/prepare'))).toBe(false)
+  })
+
+  it('DR-11 存在未完成事项时点重新开始先列出未完成事项并要求确认，点结束并重新开始才带 confirmPending 重开', async () => {
+    const activeRun = {
+      draftId: 'chest-b',
+      caseId: 'syn-case-b1',
+      patientName: '林婉清',
+      caseTitle: '间断活动后胸闷两周',
+      selection: {
+        draftId: 'chest-b',
+        version: '2026-12-15.r1',
+        runId: '22222222-2222-4222-8222-222222222222',
+        previsitMode: 'ai',
+        participation: 'ai',
+        handoff: 'automatic',
+      },
+      stage: 'diagnostics',
+      startedAt: '2026-12-16T09:12:00+08:00',
+      encounterStatus: 'in-progress',
+      reportedCount: 3,
+      outpatientCaseId: 'outpatient-case-b1',
+      registrationId: 'reg-b1',
+      encounterId: 'enc-b1',
+      pendingItems: [
+        { kind: 'clinical-document', title: '门诊病历第 2 版', statusLabel: '未签署' },
+        { kind: 'investigation', title: '血脂四项', statusLabel: '检验中' },
+      ],
+    }
+    const prepareBodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active')) return Response.json([activeRun])
+      if (url.pathname.endsWith('/golden-pack/unfinished')) return Response.json([activeRun.selection])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        prepareBodies.push(JSON.parse(String(init.body)))
+        return Response.json({
+          auditId: 'audit-restart',
+          requestId: 'req-restart',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai',
+            packageVersion: '2026-12-15.r1',
+            name: '心血管内科门诊评估',
+            nameEn: 'Cardiology outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-b',
+              title: '间断活动后胸闷两周伴外院资料',
+              titleEn: 'Intermittent chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-b2',
+              sourceHash: 'b'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'outpatient-case-b2',
+              registrationId: 'reg-b2',
+              encounterId: 'enc-b2',
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    const caseBButton = await screen.findByRole('button', { name: /病例二/ })
+    await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(caseBButton)
+    await user.click(await screen.findByRole('button', { name: '重新开始' }))
+
+    const confirmDialog = await screen.findByRole('dialog')
+    expect(confirmDialog.textContent).toContain('重新开始林婉清')
+    expect(confirmDialog.textContent).toContain('这次体验还有未完成事项')
+    expect(confirmDialog.textContent).toContain('门诊病历第 2 版')
+    expect(confirmDialog.textContent).toContain('未签署')
+    expect(confirmDialog.textContent).toContain('血脂四项')
+    expect(confirmDialog.textContent).toContain('检验中')
+    expect(prepareBodies).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: '结束并重新开始' }))
+    await waitFor(() => expect(prepareBodies).toHaveLength(1))
+    expect(prepareBodies[0]).toMatchObject({
+      input: {
+        journey: 'coronary-outpatient',
+        restart: true,
+        confirmPending: true,
+        selection: { draftId: 'chest-b' },
+      },
+    })
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b2'))
+  })
+
+  it('DR-11 无未完成事项时点重新开始直接带 restart 重开而不弹未完成事项确认', async () => {
+    const activeRun = {
+      draftId: 'chest-b',
+      caseId: 'syn-case-b1',
+      patientName: '林婉清',
+      caseTitle: '间断活动后胸闷两周',
+      selection: {
+        draftId: 'chest-b',
+        version: '2026-12-15.r1',
+        runId: '33333333-3333-4333-8333-333333333333',
+        previsitMode: 'ai',
+        participation: 'ai',
+        handoff: 'automatic',
+      },
+      stage: 'doctor',
+      startedAt: '2026-12-16T09:12:00+08:00',
+      encounterStatus: 'awaiting-doctor',
+      reportedCount: 0,
+      outpatientCaseId: 'outpatient-case-b1',
+      registrationId: 'reg-b1',
+      encounterId: 'enc-b1',
+      pendingItems: [],
+    }
+    const prepareBodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/golden-pack/active')) return Response.json([activeRun])
+      if (url.pathname.endsWith('/golden-pack/prepare') && init?.method === 'POST') {
+        prepareBodies.push(JSON.parse(String(init.body)))
+        return Response.json({
+          auditId: 'audit-restart-clean',
+          requestId: 'req-restart-clean',
+          warnings: [],
+          effects: [],
+          data: {
+            packageId: 'chest-outpatient-ai',
+            packageVersion: '2026-12-15.r1',
+            name: '心血管内科门诊评估',
+            nameEn: 'Cardiology outpatient assessment',
+            readyCount: 1,
+            totalCount: 1,
+            cases: [{
+              draftId: 'chest-b',
+              title: '间断活动后胸闷两周伴外院资料',
+              titleEn: 'Intermittent chest tightness',
+              recommendedEntry: 'outpatient',
+              profileId: 'prof-b2',
+              sourceHash: 'b'.repeat(64),
+              case: null,
+            }],
+            handoff: {
+              stage: 'doctor',
+              outpatientCaseId: 'outpatient-case-b3',
+              registrationId: 'reg-b3',
+              encounterId: 'enc-b3',
+            },
+          },
+        })
+      }
+      return Response.json({})
+    }))
+
+    const onContinue = vi.fn()
+    renderEntry({ onContinue })
+    const user = userEvent.setup()
+
+    const caseBButton = await screen.findByRole('button', { name: /病例二/ })
+    await waitFor(() => expect(caseBButton.textContent).toContain('进行中'))
+    await user.click(caseBButton)
+    await user.click(await screen.findByRole('button', { name: '重新开始' }))
+
+    await waitFor(() => expect(prepareBodies).toHaveLength(1))
+    expect(prepareBodies[0]).toMatchObject({
+      input: {
+        journey: 'coronary-outpatient',
+        restart: true,
+        selection: { draftId: 'chest-b' },
+      },
+    })
+    expect((prepareBodies[0] as { input: { confirmPending?: boolean } }).input.confirmPending).toBeUndefined()
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith('outpatient-case-b3'))
   })
 })

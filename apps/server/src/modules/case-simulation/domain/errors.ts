@@ -59,6 +59,7 @@ export class AuthoredCasePackError extends Error {
     readonly code: string,
     message: string,
     readonly status: 403 | 409,
+    readonly details?: Record<string, unknown> | undefined,
   ) {
     super(message)
     this.name = 'AuthoredCasePackError'

@@ -173,18 +173,34 @@ export class ScenarioDataService {
   }
 
   unfinishedGoldenCases(context: ActorContext) {
+    return this.activeGoldenCases(context).map(run => run.selection)
+  }
+
+  activeGoldenCases(context: ActorContext) {
     if (!this.#allowCoronaryJourney || !this.handoff || (context.actorKind ?? 'human') !== 'human'
       || !['administrator', 'outpatient-doctor'].includes(context.roleCode)) {
       throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '无权查看演练', 403)
     }
-    // Rebuild the original role-scoped selection before returning any recovery handle.
-    return this.handoff.repository.unfinished(context).flatMap(({ caseId, selection }) =>
-      this.readGoldenCasePack(context, selection).cases[0]?.case?.caseId === caseId ? [selection] : [])
+    return this.handoff.listActiveRuns(context)
   }
 
-  endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
+  archivedGoldenCases(context: ActorContext) {
+    if (!this.#allowCoronaryJourney || !this.handoff || (context.actorKind ?? 'human') !== 'human'
+      || !['administrator', 'outpatient-doctor'].includes(context.roleCode)) {
+      throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '无权查看归档演练', 403)
+    }
+    return this.handoff.listArchivedRuns(context)
+  }
+
+  endGoldenCase(
+    context: ActorContext,
+    selection: CoronarySelection,
+    expectedEpoch: string,
+    idempotencyKey: string,
+    options?: { readonly confirmPending?: boolean | undefined },
+  ) {
     return this.#commands.execute({
-      context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch },
+      context, idempotencyKey, operation: 'coronary-case.end', input: { selection, expectedEpoch, ...(options?.confirmPending ? { confirmPending: true } : {}) },
       expectedVersions: {}, dataSchema: authoredCasePackSummarySchema,
       authorize: () => {
         if (!this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human'
@@ -197,11 +213,25 @@ export class ScenarioDataService {
       const selected = data.cases[0]?.case
       if (!selected || !this.handoff || !data.handoff) throw new AuthoredCasePackError('ROLE_NOT_ALLOWED', '找不到本人的演练', 403)
       if (data.handoff.stage === 'ended') return { data, effects: [] }
-      const canEnd = data.handoff.outpatientCaseId
-        ? this.handoff.canEnd(context, data.handoff.outpatientCaseId)
-        : data.handoff.stage === 'registration' && selected.status === 'brief-ready'
-      if (!canEnd || !this.handoff.repository.setStage(context, selected.caseId, 'ended')) {
-        throw new AuthoredCasePackError('HANDOFF_PENDING', '请先核对挂号、在途支付、医技任务和风险提示', 409)
+      if (data.handoff.outpatientCaseId) {
+        const visit = this.handoff.outpatient.resolveOutpatientSubjectSummary?.(context, data.handoff.outpatientCaseId)
+        if (!visit || visit.status === 'completed' || visit.encounterStatus === 'completed') {
+          throw new AuthoredCasePackError('HANDOFF_PENDING', '该次门诊已完诊或不存在，无需结束演练', 409)
+        }
+        const { pendingItems } = this.handoff.inspectCaseRunState(context, data.handoff.outpatientCaseId)
+        if (pendingItems.length > 0 && options?.confirmPending !== true) {
+          throw new AuthoredCasePackError(
+            'HANDOFF_PENDING',
+            '这次体验还有未完成事项，请确认后再结束',
+            409,
+            { pendingItems },
+          )
+        }
+      } else if (!(data.handoff.stage === 'registration' && selected.status === 'brief-ready')) {
+        throw new AuthoredCasePackError('HANDOFF_PENDING', '请先核对挂号状态后再结束演练', 409)
+      }
+      if (!this.handoff.repository.setStage(context, selected.caseId, 'ended')) {
+        throw new AuthoredCasePackError('HANDOFF_PENDING', '该次演练状态已变化，请刷新后重试', 409)
       }
       data.handoff.stage = 'ended'
       return { data, effects: [{ kind: 'updated' as const, reference: 'CoronaryHandoff/' + selected.caseId, versionId: 'ended' }] }
@@ -226,7 +256,10 @@ export class ScenarioDataService {
             if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
               throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')
             }
-            previsitEntryPath = this.handoff.select(context, current, input.selection)?.previsitEntryPath
+            previsitEntryPath = this.handoff.select(context, current, input.selection, {
+              restart: input.restart,
+              confirmPending: input.confirmPending,
+            })?.previsitEntryPath
           }
         },
         prepareOperation: 'synthetic-case.golden-pack.prepare',
