@@ -1,3 +1,4 @@
+import { previsitExtension, runPrevisitTurn } from './previsit-agent.ts'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { isNonClinicalApproval } from '@clinmesh/contracts/agent-capabilities'
 import { randomUUID } from 'node:crypto'
@@ -2061,6 +2062,7 @@ export class AgentSessionService {
       registry.install(ext)
     }
 
+    registry.install(previsitExtension)
     const recoveryGuard = live ? await guardLiveRecoveryStorage(storage) : undefined
     const openHarness = () => Harness.open(
       recoveryGuard?.storage ?? storage,
@@ -5437,6 +5439,13 @@ export class AgentSessionService {
       mergeReferences(evidence, references)
       stored.referenceEvidence = evidence
     }, BACKGROUND_CONTEXT)
+  }
+
+  executePrevisitTurn(input: Parameters<typeof runPrevisitTurn>[3]) {
+    return runPrevisitTurn(this.#harness, this.#providers, conversation => {
+      this.#assertRecoveryReady(conversation.id)
+      return this.#ensureProviderSessionId(conversation)
+    }, input)
   }
 
   async #ensureProviderSessionId(conversation: Conversation): Promise<string> {

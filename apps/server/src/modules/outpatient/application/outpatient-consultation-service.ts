@@ -1,4 +1,3 @@
-import { medicalSummary } from '../domain/previsit-plan.ts'
 import { rowSchema } from './previsit.ts'
 import { createHash } from 'node:crypto'
 import { type ClinicianParticipationInput, consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
@@ -490,7 +489,7 @@ export class OutpatientConsultationService {
         const presentation = casePresentation(triage)
         const intake = intakeByCase.get(row.case_id)
         if (presentation && intake?.packs_json.includes('conversation') && intake.rounds) {
-          const { chiefComplaint } = medicalSummary(intake.turns_json, intake.respondent)
+          const chiefComplaint = intake.turns_json.at(-1)?.chiefComplaint
           if (chiefComplaint) presentation.chiefComplaint = chiefComplaint
         }
         const payerType = insuredPatientIds.has(row.patient_id)
@@ -931,7 +930,7 @@ export class OutpatientConsultationService {
       const bound = this.#context.cases.boundPrevisit(context, row.case_id, row.patient_id)
       const intake = bound.length === 1 ? rowSchema.parse(bound[0]) : undefined
       if (intake?.packs_json.includes('conversation') && intake.rounds) {
-        const note = medicalSummary(intake.turns_json, intake.respondent)
+        const note = { chiefComplaint: intake.turns_json.at(-1)?.chiefComplaint, summary: intake.summary }
         if (note.chiefComplaint) {
           presentation.chiefComplaint = note.chiefComplaint
           presentation.summary = note.summary

@@ -145,6 +145,7 @@ export interface JsonChatCompletionInput {
   onFirstText?: (elapsedMs: number) => void
   jsonSchema: Record<string, unknown>
   model: string
+  reasoningEffort?: 'medium'
   schemaName: string
   signal?: AbortSignal
   systemPrompt: string
@@ -253,7 +254,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         content: JSON.stringify(input.userPayload),
       }],
       model: input.model,
-      temperature: 0,
+      ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : { temperature: 0 }),
     }
     const jsonSchemaBody = {
       ...commonBody,

@@ -94,7 +94,7 @@ export class CoronaryHandoff {
   }
 
   #pending(actor: ActorContext, caseId: string) {
-    if (!this.diagnostics || !this.billing || this.outpatient.hasPendingPrevisitRisk?.(actor, caseId)) return true
+    if (!this.diagnostics || !this.billing) return true
     if (this.diagnostics.queueRequests(actor, [caseId])
       .some(r => !['reported', 'acknowledged', 'cancelled'].includes(r.status))) return true
     const context = this.#cashier(actor, caseId)
@@ -127,7 +127,6 @@ export class CoronaryHandoff {
     const visit = this.outpatient.resolveOutpatientSubjectSummary?.(run, caseId)
     if (!visit || visit.encounterId !== encounterId || visit.patientId !== patientId) return 'blocked'
     if (visit.status === 'completed' || visit.encounterStatus === 'completed') return 'finished'
-    if (this.outpatient.hasPendingPrevisitRisk?.(run, caseId)) return 'blocked'
     if (visit.status === 'awaiting-triage') return 'triage'
     if (visit.status === 'awaiting-doctor') return 'doctor'
     if (!this.billing || !this.diagnostics) return 'blocked'

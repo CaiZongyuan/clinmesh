@@ -459,11 +459,6 @@ export interface OutpatientChangesetExecutorPort {
 
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
-export interface PrevisitItems {
-  list(actor: ActorContext): { practitionerRoleId: string; kind: 'previsit-red-flag'; target: { reference: string; revision: number } }[]
-  canAct(actor: ActorContext, item: { practitionerRoleId: string }): boolean
-}
-
 export interface PrevisitIntakePort {
   read(session: PatientChannelSession): IntakeView
   suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined>
@@ -480,11 +475,9 @@ export interface OutpatientClinicalEventPayload {
 export interface OutpatientPort {
   simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void | (() => Promise<void>)
   onClinicalEvent?(listener: (event: OutpatientClinicalEventPayload) => void): () => void
-  previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
-  hasPendingPrevisitRisk?(actor: RepositoryContext, caseId: string): boolean
   resolveOutpatientSubjectSummary?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

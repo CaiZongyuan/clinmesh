@@ -2,8 +2,7 @@ import { z } from 'zod'
 import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
 import type { KernelModelExecutionPort } from '../../../kernel/index.ts'
 import type { PatientChannelSession } from '../../identity/ports.ts'
-import { containsForbiddenClinicalDirective } from '../domain/previsit-output-guard.ts'
-import { reviewCard } from '../domain/previsit-plan.ts'
+import { containsForbiddenClinicalDirective } from '../../previsit/ports.ts'
 
 export const PREVISIT_PATIENT_TIMEOUT_MS = 28_000
 
@@ -55,7 +54,7 @@ export async function patientReply(
     ? AbortSignal.any([timeoutSignal, options.abortSignal])
     : timeoutSignal
   const userPayload = {
-    question: options.question ?? reviewCard.question,
+    question: options.question,
     ...(options.history && options.history.length > 0 ? { history: options.history } : {}),
     role,
   }

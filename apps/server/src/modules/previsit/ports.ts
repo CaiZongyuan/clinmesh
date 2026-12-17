@@ -1,3 +1,5 @@
+import type { Suggestion, TurnContext } from './turn.ts'
+import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PrevisitHandoff, PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
@@ -13,7 +15,8 @@ export interface PrevisitTaskPort {
     visitDate: string
     registration?: PrevisitRegistrationContext | undefined
   }): void
-  record(session: PatientChannelSession, at: string, text?: string): void
+  suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion): PrevisitTurn
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void
   submit(actor: ActorContext, scope: TaskScope, handedAt: string, revision?: number): void
   receive(actor: ActorContext, scope: TaskScope, now: string): PrevisitHandoff | undefined
@@ -23,3 +26,6 @@ export interface PrevisitTaskPort {
 export const PREVISIT_TASK_PORT = createPortToken<PrevisitTaskPort>('previsit.task', {
   owner: 'previsit', description: '创建预问诊任务并按就诊读取已交出的交接包',
 })
+export { rawTurn, openingReply } from './turn.ts'
+export type { Suggestion } from './turn.ts'
+export { containsForbiddenClinicalDirective, buildPrevisitForbiddenTerms } from './output-guard.ts'

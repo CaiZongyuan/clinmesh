@@ -549,6 +549,7 @@ export function createAgentRuntimeModule(
       })
 
       const kernelModelExecutionPort: KernelModelExecutionPort = {
+        executePrevisitTurn: input => agentSessions.executePrevisitTurn(input),
         hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
           modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),
         hasPendingModelReplyWait: (scope, attemptId) =>
