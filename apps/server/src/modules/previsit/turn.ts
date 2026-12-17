@@ -37,6 +37,8 @@ const modelSchema = previsitTurnSchema.omit({ presentation: true, mode: true, ch
 const qualifierCodes = {
   onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
   episodeDuration: '一次发作持续多久。患者说经过多久才缓解、多久就好，均把该时长写在此处，无论语序。相邻数字连读给出上下限和 approx=true。',
+  quitAgo: '戒除至今的时长，持续年限另记。',
+  stoppedAgo: '停止使用至今的时长。',
   frequency: '每个时间单位发作次数。保留上下限和约数标记，用 per 表示时间单位。',
   trigger: '诱因编码按活动性质选择。明确的体育项目、运动训练期间或结束后统一用 exercise。日常出行或生活用力统一用 exertion，无论强度。情绪用 emotion。仅有活动诱因不推断活动耐量下降。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
@@ -72,6 +74,10 @@ const wireSchema = z.strictObject({
 })
 const jsonSchema = z.toJSONSchema(wireSchema, {
   override({ jsonSchema: node, zodSchema }) {
+    // 存储层兼容旧文本时长。新请求只允许结构化范围或明确不详，不在服务端解析数量。
+    if (zodSchema === change.shape.q.shape.onset.unwrap() || zodSchema === change.shape.q.shape.frequency.unwrap()) {
+      node.anyOf = node.anyOf!.filter(branch => typeof branch === 'object' && branch.type !== 'string')
+    }
     if (zodSchema === previsitGuideSchema) node.maxLength = 16
     // 模型服务不支持 JS 的 Unicode Script 属性。展开 Unicode 17.0 的 Han 字符范围，入库仍走原 Zod。
     if (node.pattern === '\\p{Script=Han}') {
@@ -157,7 +163,7 @@ const framework = [
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。明确限定范围也有否定含义。患者明确不适仅限原部位，另记 symptom.radiation absent，出处用本轮限定范围的原话。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
+  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
   qualifierCodes.trigger,
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。',
   '5. reply 简短通俗，先回应担忧、说明记下或改了什么，再问一个问题。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',

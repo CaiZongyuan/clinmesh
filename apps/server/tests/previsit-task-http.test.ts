@@ -540,6 +540,16 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       quote: expect.objectContaining({ type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') }),
     }) }))
   }
+  for (const variant of variants) {
+    const { q } = (variant as { properties: { q: { properties: Record<string, unknown> } } }).properties
+    for (const key of ['onset', 'episodeDuration', 'quitAgo', 'stoppedAgo', 'frequency']) {
+      if (!(key in q.properties)) continue
+      expect(q.properties[key]).toMatchObject({ anyOf: [{ anyOf: [
+        { type: 'object', properties: { min: {}, max: {}, [key === 'frequency' ? 'per' : 'unit']: {} } },
+        { type: 'object', properties: { numeric: { const: false } } },
+      ] }, { type: 'null' }] })
+    }
+  }
   const currentState = '仅当原话明确指向说话当下才记录 .now'
   expect(input.systemPrompt).toContain(currentState)
   for (const key of Object.keys(visitFactVocabulary.shape).filter(key => key.endsWith('.now'))) {
