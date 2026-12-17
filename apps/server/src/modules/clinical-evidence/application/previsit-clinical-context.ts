@@ -63,26 +63,6 @@ function latestRowsByResourceId<T extends { readonly resource_id: string; readon
   return [...latest.values()].filter(row => row.deleted !== 1)
 }
 
-function inferQuestionCategory(
-  conceptCode: string,
-  promptZh: string,
-): PrevisitPackQuestionHint['category'] {
-  const lowered = conceptCode.toLowerCase()
-  if (/bleed|hemorrh|syncope|chest-pain|red-flag|hypoglyc|fluid-overload/.test(lowered) || /出血|黑便|呕血|晕厥|低血糖|呼吸困难/.test(promptZh)) {
-    return 'red-flag'
-  }
-  if (/med|drug|statin|insulin|antithrom|dose/.test(lowered) || /用药|服药|吃药/.test(promptZh)) {
-    return 'medication'
-  }
-  if (/smok|family|risk|xanthoma|ldl|creatinine|lipid|13457-7|2160-0/.test(lowered) || /吸烟|家族|血脂|胆固醇|肌酐/.test(promptZh)) {
-    return 'risk'
-  }
-  if (/symptom|discomfort|pain|r07/.test(lowered) || /不舒服|不适|胸闷|胸痛|疼痛/.test(promptZh)) {
-    return 'symptom'
-  }
-  return 'history'
-}
-
 function projectPackContext(
   declaration: DiseasePackDeclaration,
   isTriggered: boolean,
@@ -90,7 +70,6 @@ function projectPackContext(
   const questionHints: PrevisitPackQuestionHint[] = declaration.preVisitQuestions.map(question => ({
     itemId: question.id,
     promptZh: question.promptZh,
-    category: inferQuestionCategory(question.conceptCode, question.promptZh),
     priority: isTriggered ? 'high' : 'normal',
   }))
 

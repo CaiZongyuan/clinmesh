@@ -402,3 +402,13 @@ it('独立装配经患者通道读取开场、意图、未上传线索、科室�
     organized: true, questions: ['能帮忙看看吗'], departmentMismatch: '请核对科室', intents: ['intent.report-review'],
   })
 })
+
+it('同轮并发重放只提交一次受控输出，不能让竞争请求以降级原话抢先落库', async context => {
+  const { request, calls } = await controlledPage(context, () => controlled)
+  const body = { action: 'answer', cardId: 'complaint', revision: 1, version: 1, value: '有点头晕' }
+  const [first, replay] = await Promise.all([request(body), request(body)])
+  expect(first).toEqual(replay)
+  expect(first).toMatchObject({ guidance: 'model', rounds: 1, revision: 2 })
+  expect(await request()).toMatchObject({ messages: [{ text: body.value }], turns: [{ mode: 'model', reply: controlled.reply }] })
+  expect(calls).toHaveLength(1)
+})

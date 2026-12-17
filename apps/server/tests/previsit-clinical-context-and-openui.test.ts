@@ -149,6 +149,10 @@ it('PrevisitClinicalContextPort 动态读取获准专病采集项与可见既往
   expect(snapshot.visibleAllergies).toContain('磺胺类药物')
   expect(snapshot.matchedPacks.length).toBeGreaterThan(0)
   expect(snapshot.matchedPacks.some(pack => pack.questionHints.length > 0)).toBe(true)
+  for (const hint of snapshot.matchedPacks.flatMap(pack => pack.questionHints)) {
+    expect(hint).not.toHaveProperty('category')
+    expect(hint).toMatchObject({ itemId: expect.any(String), promptZh: expect.any(String) })
+  }
 
   // Initial identity view exposes real registration & queue context and ZERO prior PHI / pack names
   const identityView = intakeViewSchema.parse(await (await request()).json())

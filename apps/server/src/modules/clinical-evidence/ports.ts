@@ -421,7 +421,6 @@ export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectR
 export interface PrevisitPackQuestionHint {
   readonly itemId: string
   readonly promptZh: string
-  readonly category: 'symptom' | 'risk' | 'medication' | 'red-flag' | 'history'
   readonly priority: 'high' | 'normal'
 }
 

@@ -75,8 +75,25 @@ export class PrevisitTasks implements PrevisitTaskPort {
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
   }
 
-  suggest: PrevisitTaskPort['suggest'] = (session, text, respondent, context) =>
-    suggest(this.runtime(), session, this.view(session), text, respondent, context)
+  private readonly pending = new Map<string, { text: string; result: Promise<Suggestion> }>()
+
+  suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
+    const view = this.view(session)
+    if (view.receipt) throw new CommandConflictError('预问诊任务已关闭')
+    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, view.revision])
+    const current = this.pending.get(key)
+    if (current) {
+      if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
+      return current.result
+    }
+    const result = suggest(this.runtime(), session, view, text, respondent, context)
+    this.pending.set(key, { text, result })
+    try {
+      return await result
+    } finally {
+      this.pending.delete(key)
+    }
+  }
 
   record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion, revision?: number) {
     const { sessionId, scopeId: visitId, patientId } = session
