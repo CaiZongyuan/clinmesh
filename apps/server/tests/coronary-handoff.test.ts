@@ -402,7 +402,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
   })
   await slowTurnReady
   const waiting2 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
-  const visit2 = waiting2.items.find(item => item.caseId !== visit1.caseId)!
+  const visit2 = waiting2.items.find(item => item.patient.name === '林婉清' && item.caseId !== visit1.caseId)!
   const preemptStart = await post(`/api/his/v1/encounters/${visit2.encounterId}/actions/start-first-visit`, doctor, {
     expectedVersions: { [`Encounter/${visit2.encounterId}`]: visit2.encounterVersion, [`Task/${visit2.taskId}`]: visit2.taskVersion },
     input: {},

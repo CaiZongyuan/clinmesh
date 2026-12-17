@@ -236,8 +236,9 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     const prepared = authoredCasePackPrepareResponseSchema.parse(await (await prepare(admin, next)).json()).data
     const resumed = await get('/api/sim/v1/synthetic-cases/golden-pack?' + new URLSearchParams(next), admin)
     expect(resumed.cases).toEqual(prepared.cases)
-    const [candidate] = (await queue()).items
-    expect(candidate?.caseId).toBe(prepared.cases[0]!.case!.caseId)
+    const expectedCaseId = prepared.cases.find(entry => entry.draftId === draftId)!.case!.caseId
+    const candidate = (await queue()).items.find(item => item.caseId === expectedCaseId)
+    expect(candidate?.caseId).toBe(expectedCaseId)
     const current = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await register(candidate!)).json()).data
     expect(patients.has(current.patientId)).toBe(false)
     patients.add(current.patientId)
@@ -246,8 +247,11 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   }
   const ai = { ...selection, participation: 'ai', runId: randomUUID() }
-  expect((await prepare(admin, ai)).status).toBe(200)
-  const aiReceipt = await register((await queue()).items[0]!)
+  const aiResponse = await prepare(admin, ai)
+  expect(aiResponse.status).toBe(200)
+  const aiPack = authoredCasePackPrepareResponseSchema.parse(await aiResponse.json()).data
+  const aiCaseId = aiPack.cases.find(entry => entry.draftId === ai.draftId)!.case!.caseId
+  const aiReceipt = await register((await queue()).items.find(item => item.caseId === aiCaseId)!)
   expect(aiReceipt.status, await aiReceipt.clone().text()).toBe(200)
   const simulated = commandResponseSchema(startSyntheticCaseResultSchema).parse(await aiReceipt.json()).data
   const assigned = await post('/api/his/v1/encounters/' + simulated.encounterId + '/actions/record-triage',
