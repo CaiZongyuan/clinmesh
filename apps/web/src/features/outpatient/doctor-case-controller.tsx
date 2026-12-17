@@ -43,6 +43,7 @@ import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
+import { useExternalDocuments } from './use-external-documents.ts'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
@@ -396,6 +397,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,
@@ -431,7 +433,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     })
   }, [clearActiveEncounter, detail.data, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
-  const completionSignature = stableViewKey(completion.data ?? {})
+  const external = useExternalDocuments(activeCaseId ?? '', pageScope, false)
+  const completionSignature = stableViewKey({
+    preview: completion.data, diagnosis: detail.data?.diagnosis?.confirmation,
+    signed: detail.data?.clinicalDocument?.signed, medication: detail.data?.medicationConclusion,
+    documents: external.data,
+  })
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
@@ -518,6 +525,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           <WorkspaceActionBar tone="complete" summary={messages.encounterCompleted}
             reason={locale === 'zh-CN' ? '下一步：可在完诊列表回看病例。' : 'Next: review the case in Completed visits.'} />
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
+          detail={detail.data} documents={external.data?.documents}
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
           onRead={reportId => { setCompletionReview(undefined); openReport(reportId) }}
@@ -1017,6 +1025,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                     : undefined,
                   success: savePrescription.isSuccess
                     && savePrescription.variables?.caseId === detail.data.caseId,
+                },
+                withdrawNoMedication: {
+                  error: withdrawCaseNoMedication.variables?.caseId === detail.data.caseId
+                    ? withdrawCaseNoMedication.error : null,
+                  onSubmit: conclusionId => withdrawCaseNoMedication.mutate({ caseId: detail.data.caseId, conclusionId }),
+                  pending: withdrawCaseNoMedication.isPending && withdrawCaseNoMedication.variables?.caseId === detail.data.caseId,
                 },
                 withdraw: {
                   error: withdrawCasePrescription.variables?.caseId === detail.data.caseId

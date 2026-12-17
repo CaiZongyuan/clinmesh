@@ -61,13 +61,14 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await expect(patient.getByRole('button', { name: /完诊清单/ })).toHaveCount(0)
   await completionBar.getByRole('button', { name: '完诊核对 5/7', exact: true }).click()
   const checklist = page.getByRole('region', { name: '完诊清单', exact: true })
-  for (const label of ['主诊断确认', '门诊病历签署', '必需报告查阅', '用药结论记录', '待提交草稿处理', '处置方案', '随访安排']) {
+  for (const label of ['主诊断', '门诊病历', '用药结论', '外院资料', '报告']) {
     await expect(checklist.getByText(label, { exact: true })).toBeVisible()
   }
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   const actions = page.getByRole('region', { name: '完诊操作', exact: true })
-  await expect(actions).toContainText('主诊断确认')
-  await expect(actions).toContainText('门诊病历签署')
+  await expect(checklist.getByRole('listitem')).toHaveCount(5)
+  await expect(actions).toContainText('主诊断')
+  await expect(actions).toContainText('门诊病历')
   await actions.getByRole('button', { name: '前往诊断', exact: true }).click()
   await expect(page.getByRole('tab', { name: '诊断', exact: true })).toHaveAttribute('aria-selected', 'true')
   expect(submissions).toBe(0)

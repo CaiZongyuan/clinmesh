@@ -1,3 +1,4 @@
+import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { ReportFieldReview } from './report-draft-feedback.tsx'
 import { useAmbientRecordControls } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
@@ -600,6 +601,22 @@ function ClinicalDocumentPageContent({
   }, [openRevisionRequest])
   const root = useRef<HTMLElement>(null)
 
+  const signedPaper = latestSignedDocument && (
+    <ClinicalDocumentPaper key={latestSignedDocument.documentId} locale={locale}>
+      <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
+        <div>
+          <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
+          <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
+          <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
+        </div>
+      </header>
+      <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
+    </ClinicalDocumentPaper>
+  )
+
   const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
 
   if (signedDocuments.length === 0 && !isInProgress) {
@@ -739,21 +756,7 @@ function ClinicalDocumentPageContent({
             </Alert>
           ) : null}
 
-          {!allowRevision && latestSignedDocument !== undefined ? (
-            <article className="rounded-xl border border-border bg-card p-5 shadow-xs" data-clinical-document-signed-paper="">
-              <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
-                <div>
-                  <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
-                  <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
-                  <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
-                </div>
-              </header>
-              <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
-            </article>
-          ) : null}
+          {!allowRevision && latestSignedDocument !== undefined ? signedPaper : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -791,19 +794,7 @@ function ClinicalDocumentPageContent({
               </div>
 
               {!revisionOpen ? (
-                <article className="rounded-xl border border-border bg-card p-5 shadow-xs" data-clinical-document-signed-paper="">
-                  <header className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b-2 border-border pb-3">
-                    <div>
-                      <p className="text-xs font-medium tracking-wider text-muted-foreground">{locale === 'zh-CN' ? 'ClinMesh 医疗中心 · 门诊病历' : 'ClinMesh Medical Center · Outpatient Record'}</p>
-                      <h4 className="mt-0.5 text-base font-semibold text-foreground">{detail.patient.name}</h4>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <Badge variant="success">{locale === 'zh-CN' ? `已签章 · 第 ${latestSignedDocument.revisionNumber} 版` : `Signed · v${latestSignedDocument.revisionNumber}`}</Badge>
-                      <time className="tabular-nums">{formatClinicalDateTime(latestSignedDocument.signedAt, locale)}</time>
-                    </div>
-                  </header>
-                  <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
-                </article>
+                signedPaper
               ) : isInProgress && !formalCorrectionMode ? (
                 renderSingleTrackEditor()
               ) : (

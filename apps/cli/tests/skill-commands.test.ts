@@ -3256,3 +3256,12 @@ it('问诊参与方式仅限责任医生本人明确确认', async () => {
   expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
     grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
 })
+
+it('撤回无需用药示例绑定当前结论和就诊版本', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('encounter.medication-conclusion.withdraw-none')
+  const example = JSON.parse(skill.split('填写 `withdraw-none.json`')[1]!.split('```json')[1]!.split('```')[0]!)
+  expect(operation.input.parse(example)).toEqual(example)
+  expect(operation.input.safeParse({ ...example, conclusionId: undefined }).success).toBe(false)
+  expect(operation.risk).toBe('high-risk-write')
+})

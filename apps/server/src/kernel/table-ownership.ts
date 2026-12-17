@@ -135,6 +135,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inventory_lot: { owner: 'pharmacy' },
   inventory_movement: { owner: 'pharmacy' },
   no_medication_conclusion: { owner: 'pharmacy' },
+  no_medication_conclusion_withdrawal: { owner: 'pharmacy' },
   prescription: { owner: 'pharmacy' },
   prescription_authorship: { owner: 'pharmacy' },
   prescription_draft_state: { owner: 'pharmacy' },

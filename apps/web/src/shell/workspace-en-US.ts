@@ -678,6 +678,7 @@ const enUS = {
   timeline_prescriptionIssued: 'Prescription issued',
   timeline_prescriptionWithdrawn: 'Prescription withdrawn',
   timeline_noMedicationConfirmed: 'No medication confirmed',
+  timeline_noMedicationWithdrawn: 'No medication withdrawn',
   timeline_encounterCompleted: 'Encounter completed',
   encounterCompletionChecklist: 'Encounter completion checklist',
   encounterCompletionGoTo: 'Go to {section}',

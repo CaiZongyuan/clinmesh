@@ -19,6 +19,8 @@
 
 `无需用药` 结论是独立的 domain-native 正式事实（现代 `Consultation` 门诊同样受首版病历签署与主诊断确认前置门禁约束），记录负责 Actor、`Practitioner Role` 与虚拟业务时间，绝不用空 `Prescription` 或空 `MedicationRequest` 冒充。有效未撤回、未退回处方与无需用药结论严格互斥；确认无需用药同步清空处方草稿并递增草稿版本，已开具处方在合法撤回后方可改记无需用药结论。
 
+负责医生在接诊中通过 `encounter.medication-conclusion.withdraw-none` 撤回无需用药结论，携带就诊版本、当前结论 ID 与结论版本。系统在同一事务内追加 `no_medication_conclusion_withdrawal` 并递增原结论版本。撤回后可重新确认或开方，完诊后不可撤回该结论。病例详情的 `prescriptionHistory`、`noMedicationHistory` 分别保留签发和撤回事实，已撤回项不满足完诊条件。
+
 处方撤回通过追加不可变的 `prescription_withdrawal` 事实表达（`prescription.withdraw`），严禁物理删除或覆盖原 `Prescription`。仅当处方处于 `signed` 或 `paid`、尚未发生任何药房调剂、不存在未知或部分收款、且不存在有效医保分配时，才允许携带 `Prescription` expected version 与全部关联 `MedicationRequest` expected versions 执行撤回（即使基金与个人账户支付均为零的医保分配也可能已累计患者年度起付线，须先由收费员撤销原医保待遇并追加年度补偿后才能撤回处方）。撤回成功后，全部 `MedicationRequest` 更新为 `cancelled` 并保留完整 FHIR 历史，`Prescription` 版本递增且读模型投影为 `withdrawn`；未收款的药品费用移出收费员待收队列，已全额收款的记录保留原支付历史且不隐式触发退款（由收费员按需办理费用冲减与原款退回），药房队列、审核与发药入口全面拒绝已撤回处方。
 
 ## 下游退回与新组重签

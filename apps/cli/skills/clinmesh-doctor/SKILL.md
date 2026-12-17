@@ -174,7 +174,14 @@ clinmesh encounter prescription draft set --input @prescription.json --idempoten
 clinmesh encounter clinical-quality get --encounter-id <encounter-id> --gate outpatient-prescription
 clinmesh encounter prescription issue --input @prescription-issue.json --idempotency-key <key>
 clinmesh encounter medication-conclusion confirm-none --input @no-medication.json --idempotency-key <key>
+clinmesh encounter medication-conclusion withdraw-none --input @withdraw-none.json --idempotency-key <key>
 clinmesh prescription withdraw --input @withdrawal.json --idempotency-key <key>
+```
+
+仅可撤回当前接诊中的有效“无需用药”结论。用病例详情的 Encounter 和当前结论填写 `withdraw-none.json`，不从撤回历史取值。若版本冲突，重读病例并重新确认意图。撤回成功后可改开处方或再次确认无需用药。
+
+```json
+{"encounterId":"encounter-example","encounterVersion":"3","conclusionId":"conclusion-example","expectedConclusionVersion":1}
 ```
 
 `encounter.diagnosis.draft.set` version 2 accepts empty `entries` to explicitly discard only the unconfirmed diagnosis draft. Read the current case first; retain the original payload and idempotency key if the outcome is unknown, then read its Command receipt before deciding to retry. Confirmed diagnoses remain unchanged. `diagnosis-discard.json`:

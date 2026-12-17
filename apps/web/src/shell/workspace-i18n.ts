@@ -678,6 +678,7 @@ const zhCN = {
   timeline_prescriptionIssued: '开具处方',
   timeline_prescriptionWithdrawn: '撤回处方',
   timeline_noMedicationConfirmed: '确认无需用药',
+  timeline_noMedicationWithdrawn: '撤回无需用药',
   timeline_encounterCompleted: '完成门诊接诊',
   encounterCompletionChecklist: '完诊清单',
   encounterCompletionGoTo: '前往{section}',
