@@ -139,6 +139,14 @@ export class DiagnosticsService implements DiagnosticsPort {
     return report?.diagnosticReportId === reportId && report.diagnosticReportVersion === String(version) ? report : undefined
   }
 
+  attachReportClock(clock: DiagnosticsContextPort['reportClock']) {
+    this.#options.contextPort.reportClock = clock
+  }
+
+  timeAdvances(context: ActorContext, caseId: string) {
+    return this.#options.contextPort.reportClock?.history(context, caseId) ?? []
+  }
+
   sameVisitReportViews(context: ActorContext, caseId: string) {
     return context.practitionerId ? this.#options.repository.sameVisitReportViews(context, caseId, context.practitionerId) : []
   }

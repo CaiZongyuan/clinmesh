@@ -38,6 +38,29 @@ export interface ActorHandoffRunRow {
 export class HandoffRepository {
   constructor(readonly db: ClinMeshDatabase) {}
 
+  automatic(actor: ActorContext, caseId: string) {
+    return this.db.driver.prepare(`
+      SELECT 1 FROM coronary_handoff h JOIN synthetic_case_materialization m USING(workspace_id,epoch,case_id)
+      WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND m.outpatient_case_id=?
+        AND h.mode='automatic' AND h.stage NOT IN ('ended','finished')
+    `).get(actor.workspaceId, actor.epoch, actor.scenarioRunId, caseId) !== undefined
+  }
+
+  recordAdvance(actor: ActorContext, caseId: string, revision: number, occurredAt: string, minutes: number, service: string) {
+    this.db.driver.prepare('INSERT INTO coronary_time_advance VALUES (?,?,?,?,?,?,?)')
+      .run(actor.workspaceId, actor.epoch, caseId, revision, occurredAt, minutes, service)
+  }
+
+  history(actor: ActorContext, caseId: string) {
+    return z.array(z.object({ occurredAt: z.iso.datetime({ offset: true }), minutes: z.number().int().positive(),
+      service: z.string().min(1) })).parse(this.db.driver.prepare(`
+      SELECT occurred_at AS occurredAt, minutes, service FROM coronary_time_advance
+      WHERE workspace_id=? AND epoch=? AND outpatient_case_id=? ORDER BY revision
+    `).all(actor.workspaceId, actor.epoch, caseId)).map(({ service, ...event }) => ({
+      ...event, title: '时间快进：等待' + service + '回报',
+    }))
+  }
+
   read(actor: ActorContext, caseId: string) {
     const row = this.db.driver.prepare(`
       SELECT stage, outpatient_case_id AS outpatientCaseId, registration_id AS registrationId, encounter_id AS encounterId

@@ -98,7 +98,7 @@ export const ambientSessionSchema = z.object({
 export type AmbientSession = z.infer<typeof ambientSessionSchema>
 export const ambientViewSchema = z.object({
   session: ambientSessionSchema.nullable(),
-  segments: z.array(voiceSegmentSchema.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
+  segments: z.array(voiceSegmentSchema.extend({ recordedAt: z.iso.datetime({ offset: true }).optional(), sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
 }).strict()
 export type AmbientView = z.infer<typeof ambientViewSchema>
 export const ambientManualSegmentInputSchema = z.object({

@@ -60,6 +60,7 @@ const triageQueueRowSchema = z.object({
 })
 
 const doctorCaseJoinRowSchema = z.object({
+  triage_recorded_at: z.string().nullable(),
   acuity_code: z.string().nullable(),
   arrived_at: z.string(),
   case_id: z.string(),
@@ -939,7 +940,7 @@ export class OutpatientCaseRepository {
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id
@@ -983,7 +984,7 @@ export class OutpatientCaseRepository {
         outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
         outpatient_case.doctor_task_id, outpatient_case.arrived_at,
         registration.registration_number,
-        triage.acuity_code, triage.chief_complaint, triage.vital_json
+        triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
       FROM outpatient_case
       LEFT JOIN registration
         ON registration.workspace_id = outpatient_case.workspace_id
@@ -1171,7 +1172,7 @@ export class OutpatientCaseRepository {
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id
@@ -1196,7 +1197,7 @@ export class OutpatientCaseRepository {
           outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
           outpatient_case.doctor_task_id, outpatient_case.arrived_at,
           registration.registration_number,
-          triage.acuity_code, triage.chief_complaint, triage.vital_json
+          triage.acuity_code, triage.chief_complaint, triage.recorded_at AS triage_recorded_at, triage.vital_json
         FROM outpatient_case
         LEFT JOIN registration
           ON registration.workspace_id = outpatient_case.workspace_id

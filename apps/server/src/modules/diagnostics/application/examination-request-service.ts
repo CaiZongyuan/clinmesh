@@ -756,8 +756,10 @@ export class ExaminationRequestService {
         }
         const serviceRequest = transaction.fhir.read(input.context, 'ServiceRequest', request.service_request_id)
         const task = transaction.fhir.read(input.context, 'Task', request.execution_task_id)
-        const now = this.#host.virtualTime(input.context)
         const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+        const now = this.#contextPort.reportClock?.complete(
+          input.context, request.case_id, service.name, service.modality === 'ECG' ? 15 : 30,
+        ) ?? this.#host.virtualTime(input.context)
         const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
           content: input.result.content,
           now,

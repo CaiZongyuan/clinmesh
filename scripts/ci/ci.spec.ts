@@ -251,9 +251,14 @@ describe('CI stage execution contracts', () => {
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=1/4'],
     ])
-    expect(ciCommands(plan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-      ['test:scripts', '--shard=1/2'],
+    expect(ciCommands(plan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
+    ])
+    expect(ciCommands(plan, 'unit', '4/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=4/4'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/agent-mirage', '--filter=@clinmesh/ontology', '--', '--maxWorkers=1'],
+      ['test:scripts', '--maxWorkers=1', '--shard=4/4'],
     ])
     expect(ciCommands(plan, 'browser', '2/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=2/2'],
@@ -275,8 +280,8 @@ describe('CI stage execution contracts', () => {
   it('keeps all frontend consumers and sharded browser journeys without the full Server unit suite', () => {
     const plan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(ciCommands(plan, 'checks')).toContainEqual(['lint:ui-consistency'])
-    expect(ciCommands(plan, 'unit', '2/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
+    expect(ciCommands(plan, 'unit', '2/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=2/4'],
     ])
     expect(ciCommands(plan, 'browser', '1/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
@@ -297,13 +302,13 @@ describe('CI stage execution contracts', () => {
     expect(stageShards(full, 'checks')).toEqual(['1/1'])
     expect(stageShards(full, 'boot-matrix')).toEqual(['1/1'])
     expect(stageShards(full, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
-    expect(stageShards(full, 'unit')).toEqual(['1/2', '2/2'])
+    expect(stageShards(full, 'unit')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(full, 'browser')).toEqual(['1/2', '2/2'])
     expect(stageShards(full, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
     const frontend = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(stageShards(frontend, 'unit-server')).toEqual(['1/1'])
-    expect(stageShards(frontend, 'unit')).toEqual(['1/2', '2/2'])
+    expect(stageShards(frontend, 'unit')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(frontend, 'browser')).toEqual(['1/2', '2/2'])
     expect(stageShards(frontend, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
@@ -327,7 +332,7 @@ describe('CI stage execution contracts', () => {
     { name: 'a sharded selected server test', plan: createCiPlan('pull_request', [
       { status: 'M', path: 'apps/server/tests/payment-ledger-migration.test.ts' }]), stage: 'unit-server' as const, shard: '1/4' },
     { name: 'a sharded selected unit test', plan: createCiPlan('pull_request', [
-      { status: 'M', path: 'packages/core/tests/example.test.ts' }]), stage: 'unit' as const, shard: '1/2' },
+      { status: 'M', path: 'packages/core/tests/example.test.ts' }]), stage: 'unit' as const, shard: '1/4' },
   ])('rejects $name', ({ plan, stage, shard }) => {
     expect(() => ciCommands(plan, stage, shard)).toThrow()
   })
@@ -406,9 +411,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
-    expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts:core', '--shard=1/2'],
+    expect(ciCommands(serverPlan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--filter=!@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:core', '--maxWorkers=1', '--shard=1/4'],
     ])
 
     const inpatientFrontendPlan = createCiPlan('pull_request', [
@@ -419,11 +424,11 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(inpatientFrontendPlan.docsPortal).toBe(false)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).toContainEqual(skippedDocsBuild)
     expect(ciCommands(inpatientFrontendPlan, 'checks')).not.toContainEqual(['build'])
-    expect(ciCommands(inpatientFrontendPlan, 'unit', '1/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=1/2'],
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '1/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=1/4'],
     ])
-    expect(ciCommands(inpatientFrontendPlan, 'unit', '2/2')).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=2/2'],
+    expect(ciCommands(inpatientFrontendPlan, 'unit', '2/4')).toEqual([
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=2/4'],
     ])
 
     const backendPackagePlan = createCiPlan('pull_request', [
@@ -488,19 +493,19 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
     expect(ciCommands(plan, 'checks')).not.toContainEqual(skippedDocsBuild)
 
-    const unitCommands = ciCommands(plan, 'unit', '1/2')
+    const unitCommands = ciCommands(plan, 'unit', '1/4')
     if (expectedMode === 'frontend') {
       expect(unitCommands).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
-        ['test:scripts:docs'],
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts:docs', '--maxWorkers=1'],
       ])
-      expect(ciCommands(plan, 'unit', '2/2')).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=2/2'],
+      expect(ciCommands(plan, 'unit', '2/4')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=2/4'],
       ])
     } else {
       expect(unitCommands).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-        ['test:scripts', '--shard=1/2'],
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
       ])
     }
   })
@@ -530,9 +535,9 @@ describe('CI docs portal and ontology path-based splitting', () => {
       expect(plan.mode).toBe('full')
       expect(plan.docsPortal).toBe(true)
       expect(ciCommands(plan, 'checks')).toContainEqual(['build'])
-      expect(ciCommands(plan, 'unit', '1/2')).toEqual([
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=1/2'],
-        ['test:scripts', '--shard=1/2'],
+      expect(ciCommands(plan, 'unit', '1/4')).toEqual([
+        ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=1/4'],
+        ['test:scripts', '--maxWorkers=1', '--shard=1/4'],
       ])
     }
   })

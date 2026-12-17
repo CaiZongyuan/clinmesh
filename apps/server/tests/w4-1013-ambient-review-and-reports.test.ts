@@ -487,6 +487,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(reviewRes.status, await reviewRes.clone().text()).toBe(200)
     const review = encounterReviewResponseSchema.parse(await reviewRes.json())
+    expect(ambientView.segments.map(segment => segment.recordedAt)).toEqual([scenario.virtualTime, scenario.virtualTime])
     expect(review.timeline.some(item => item.category === 'ambient-scribe' && item.body.includes('心脏支架'))).toBe(true)
     expect(review.recordChanges.some(item => item.field === 'familyHistory' && item.status === 'pending-review' && item.draftId)).toBe(true)
     expect(review.agentWorkLog.some(item => item.status === 'superseded')).toBe(true)
@@ -570,7 +571,9 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
   it('字段来源元数据区分未改 AI / 改过 AI / 医生手写，清空最后一项不回填旧来源，锁定字段不绕过手改保护，且签署后不按提交组顺序错配', async () => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1013-provenance-'))
     let ambientRound = 0
+    let wall = Date.parse('2026-08-24T01:00:00Z')
     const runtime = await createTestClinMeshRuntime({
+      businessNow: () => new Date(wall),
       consultationModel: 'controlled-provenance',
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
@@ -657,9 +660,11 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
 
     const admin = await signIn(runtime)
     const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    wall += 375
     const scenario = scenarioStateSchema.parse(
       await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: admin } })).json(),
     )
+    expect(scenario.virtualTime).toBe('2026-08-24T01:00:00.375Z')
 
     const prep = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', post(doctor, {
       input: {

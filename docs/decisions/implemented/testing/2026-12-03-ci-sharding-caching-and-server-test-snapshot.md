@@ -14,9 +14,11 @@ Status: implemented
 
 在保留原保守差异核验、主线 `push` 全量门禁、`verify` 失败关闭门禁、Tailwind 候选扫描与 `@surgery-flow` 无分片隔离的前提下，部分取代原四组分片布局：
 
-1. **五组扩容分片与并发控制**：`.github/workflows/ci.yml` 增加 PR 并发取消（主线 `push` 不取消）；`unit` 解耦为 `unit-server`（`@clinmesh/server` `1/4`..`4/4`）与 `unit`（其余 9 包 `--concurrency=2` 防 4 vCPU 过度并发 + `test:scripts`，`1/2`..`2/2`）；`e2e` 在独立 runner 上运行 12 个常规分片和 1 个 `@dedicated-e2e` 独占分片（含 `@surgery-flow` 与 `@pci-flow`）；`turbo.json` 声明 `globalDependencies`、移除 `test` 的 `^test` 依赖并关闭 `test` 与 `@clinmesh/docs#build` 缓存。
+1. **五组扩容分片与并发控制**：`.github/workflows/ci.yml` 增加 PR 并发取消（主线 `push` 不取消）；`unit` 解耦为 `unit-server`（`@clinmesh/server` `1/4`..`4/4`）与 `unit`（全量与前端计划使用四片，每片串行运行各包和脚本）；`e2e` 在独立 runner 上运行 12 个常规分片和 1 个 `@dedicated-e2e` 独占分片（含 `@surgery-flow` 与 `@pci-flow`）；`turbo.json` 声明 `globalDependencies`、移除 `test` 的 `^test` 依赖并关闭 `test` 与 `@clinmesh/docs#build` 缓存。
 2. **持久化缓存与 `v2` 路由／指纹**：`.github/actions/ci-setup/action.yml` 仅在 `pull_request` 的 `checks` 读写 `.turbo/cache`（主线 `push` 永不读写）；`.github/actions/playwright-cache/action.yml` 由 CI 检查组和文档工作流共用，按冻结锁文件安装的 `@playwright/test` 版本、OS 与架构缓存 `~/.cache/ms-playwright`，命中且存在 Chromium 目录时仅跑 `playwright install-deps chromium`；浏览器及系统依赖安装失败最多尝试三次，间隔 10 秒，最终失败继续阻断作业，测试命令不重试。`scripts/ci/ci.ts` 补齐两后端包到 `testPackages`，`tests` 模式将 `apps/server/` 测试路由到 `unit-server`，新增保守 `backend-packages` 分流，并升级 `v2` 指纹（`browser` 排除纯后端源码 blob 哈希但保留 Tailwind 扫描，`unit-server` 与 `unit` 独立测试互不失效）。
 3. **服务端冷启动与模板快照**：缓存不可变 `computeOperationCatalogHash()`、`applyMigrations()` 直接读迁移版本并缓存默认 `drizzle/`、`seedSyntheticAccounts()` 并发注册缺失账号（保持独立盐与 `scrypt`）。`openClinMeshDatabase` 与 `createClinMeshRuntime` 接受默认关闭的显式测试选项（生产与认证／CSRF／Origin／迁移测试保持标准 `scrypt` 与默认持久性）；非认证测试与 `browser-server.ts` 经 `apps/server/tests/fixtures/test-runtime.ts` 使用 worker 级只读模板快照（业务库与文件化 `clinmesh-catalog.sqlite`），每用例 `copyFileSync` 物理隔离并支持向后兼容验证既有 `scrypt` 密码。拆出 6 份门诊工作流测试（同步本体 YAML 绑定）与 3 份前端工作台测试，用例数零缩减。
+
+Turbo 的并发上限只约束包数，各包的 Vitest 仍会按可见 CPU 数启动多个 worker。全量与前端计划同时指定 `--concurrency=1` 和 `--maxWorkers=1`，将 jsdom 并行移到独立 runner，代价是增加两台 runner 的启动开销。Vitest 默认拒绝分片数多于测试文件数的包，因此文件不足四个的严格套件集中在末片完整执行，保留缺失测试时的失败检查。
 
 每个 Playwright worker 都会启动真实服务端，同机运行两个 worker 会争用 CPU，使较慢 runner 上的时序断言偶发失败。仅在 `e2e` 作业设置 `PLAYWRIGHT_WORKERS: 1`，保留 `browser` 和本地默认并发。常规集合从 6 台双 worker 改为 12 台单 worker，维持 12 个并行执行槽位。代价是更多 runner 的初始化开销，实际耗时还取决于排队时间和独占分片的串行耗时。
 

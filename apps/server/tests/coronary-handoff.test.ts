@@ -11,7 +11,7 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const mode of ['success', 'manual', 'ended'] as const) it('重复选例只挂号一次，心血管内科自动交接且重开/重置零重复患者 · ' + mode, async context => {
+for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选例只挂号一次，心血管内科自动交接且重开/重置零重复患者 · ' + mode, async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const runtime = await createTestClinMeshRuntime({
     autoDispatchIntervalMs: 100, authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
@@ -137,6 +137,11 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('重复选例只�
   })
   await expect.poll(async () => (await bill()).charges.find(c => c.requestId === issued.request.id)?.status).toBe('paid')
   await expect.poll(async () => (await get('/api/his/v1/doctor/cases/' + visit.caseId, doctor)).examinationRequests.requests[0].status, { timeout: 8000 }).toBe('reported')
+  const after = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
+  expect(Date.parse(after.virtualTime) - Date.parse(scenario.virtualTime)).toBe(15 * 60_000)
+  const detail = await get('/api/his/v1/doctor/cases/' + visit.caseId, doctor)
+  expect(detail.examinationRequests.requests).toMatchObject([{ report: { issuedAt: after.virtualTime } }])
+  expect(detail.timeAdvances).toEqual([{ minutes: 15, occurredAt: after.virtualTime, title: '时间快进：等待常规十二导联心电图回报' }])
   expect((await bill()).payments).toHaveLength(1)
   expect((await end(registrar)).status).toBe(403)
 

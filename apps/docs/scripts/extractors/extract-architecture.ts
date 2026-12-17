@@ -112,6 +112,8 @@ const CORE_NODE_BUILTIN_EXEMPTIONS = new Set(['packages/ontology/src/node.ts'])
 const DOM_GLOBAL_IDENTIFIERS = new Set(['window', 'document', 'localStorage'])
 
 function hasForbiddenDomOrEnvReference(text: string): boolean {
+  // 仅当源码含候选标识符时才分词，注释、字符串与成员访问仍交给下方扫描器判定。
+  if (!text.includes('process') && ![...DOM_GLOBAL_IDENTIFIERS].some(name => text.includes(name))) return false
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.JSX, text)
   const tokens: Array<{ kind: ts.SyntaxKind; text: string }> = []
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {

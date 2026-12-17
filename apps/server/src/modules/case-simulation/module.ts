@@ -776,6 +776,19 @@ export function createCaseSimulationModule(
           diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
+          const handoffs = scenarioData.handoff?.repository
+          if (handoffs && businessClock.mode === 'virtual') {
+            diagnosticsRef?.attachReportClock?.({
+              complete(actor, caseId, service, minutes) {
+                if (minutes <= 0 || !handoffs.automatic(actor, caseId)) return undefined
+                const target = new Date(Date.parse(businessClock.now(actor)) + minutes * 60_000).toISOString()
+                const advanced = businessClock.advanceTo(actor, target)
+                handoffs.recordAdvance(actor, caseId, advanced.clockRevision, advanced.virtualTime, minutes, service)
+                return advanced.virtualTime
+              },
+              history: (actor, caseId) => handoffs.history(actor, caseId),
+            })
+          }
           scenarioData.attachAccessJudgment(linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT))
           scenarioData.attachPatientChannel(linkContext.ports.tryResolve(PATIENT_CHANNEL_PORT))
         },
@@ -816,6 +829,7 @@ export function createCaseSimulationModule(
           attachableInpatient.detach()
           attachableAi.detach()
           pharmacyRef = undefined
+          diagnosticsRef?.attachReportClock?.(undefined)
           diagnosticsRef = undefined
           scenarioData.attachAccessJudgment(undefined)
         },

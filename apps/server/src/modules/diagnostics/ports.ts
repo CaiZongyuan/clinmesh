@@ -297,7 +297,13 @@ export interface DiagnosticsInpatientAdmissionOwner {
   readonly source_case_id: string | null
 }
 
+export interface SimulationReportClock {
+  complete(actor: ActorContext, caseId: string, service: string, minutes: number): string | undefined
+  history(actor: ActorContext, caseId: string): Array<{ occurredAt: string; minutes: number; title: string }>
+}
+
 export interface DiagnosticsContextPort {
+  reportClock?: SimulationReportClock | undefined
   virtualTime(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>): string
   listActiveWorkspaceEpochs(): Array<{ readonly workspaceId: string; readonly epoch: string }>
   readInpatientAdmissionOwner(
@@ -539,6 +545,8 @@ export type DiagnosticsUncommittedInvestigationDraft =
 // ── Public DiagnosticsPort ──────────────────────────────────────────────────
 
 export interface DiagnosticsPort {
+  attachReportClock?(clock: SimulationReportClock | undefined): void
+  timeAdvances?(context: ActorContext, caseId: string): ReturnType<SimulationReportClock['history']>
   pendingSameVisitReview(context: ActorContext, caseId: string): import('@clinmesh/contracts/clinical-proposal').PendingReportReview[] | undefined
   prepareSameVisitReview(context: ActorContext, caseId: string, reports: import('@clinmesh/contracts/clinical-proposal').PendingReportReview[]):
     Promise<(key: string) => readonly CommandEffect[]>

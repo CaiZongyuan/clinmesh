@@ -187,7 +187,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'candidate-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
   density: {
     clinicalReview: null,
@@ -209,7 +208,6 @@ const legacyScenarioBlueprints = {
     ],
     scenarioId: 'density-fever-outpatient-v1',
     version: '1.0.0',
-    virtualTime: '2026-08-24T09:00:00+08:00',
   },
 } as const
 
@@ -276,7 +274,6 @@ interface ScenarioBlueprint {
   seed: number
   simulatorRules: ReadonlyArray<{ code: string; outcome: string; simulator: string }>
   version: string
-  virtualTime: string
 }
 
 function blueprintHash(blueprint: ScenarioBlueprint): string {
@@ -643,13 +640,7 @@ export class ScenarioService {
       scenarioRunId,
       seed: blueprint.seed,
       status: 'active',
-      virtualTime: this.#businessClock.mode === 'virtual'
-        ? blueprint.virtualTime
-        : this.#businessClock.now({
-            workspaceId: context.workspaceId,
-            epoch,
-            scenarioRunId,
-          }),
+      virtualTime: this.#businessClock.now({ workspaceId: context.workspaceId, epoch, scenarioRunId }),
       workspaceId: context.workspaceId,
     }
     return {
@@ -707,7 +698,6 @@ export class ScenarioService {
       scenarioRunId: input.scenarioRunId,
       scenarioId: blueprint.scenarioId,
       deterministicSeed: blueprint.seed,
-      virtualTime: blueprint.virtualTime,
       initialStateHash: blueprintHash(blueprint),
     })
     this.#scenarioRepo.seedEpochScenarioRows({

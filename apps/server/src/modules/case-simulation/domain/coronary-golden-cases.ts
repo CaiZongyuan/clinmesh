@@ -9,7 +9,12 @@ const wst886 = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2
 const loinc = 'http://loinc.org'
 const icd10 = 'http://hl7.org/fhir/sid/icd-10'
 
-const indexDateTime = '2026-08-24T08:00:00+08:00'
+function yearsBefore(visit: string, years: number) {
+  const day = new Date(visit)
+  day.setUTCFullYear(day.getUTCFullYear() - years)
+  if (day.getUTCMonth() !== new Date(visit).getUTCMonth()) day.setUTCDate(0)
+  return day.toISOString().slice(0, 10)
+}
 
 type LabSpec = {
   codings: AuthoredLabObservation['codings']
@@ -352,7 +357,10 @@ export interface CoronaryGoldenCaseDefinition {
  * - `chest-b`：46 岁女性，间断活动后胸闷两周，无传统心血管高危慢病史，随身携带外院冠脉 CTA（各主要冠脉未见明显狭窄）。
  * 入口标题、主诉与角色卡文案保持完全中性，绝不向模型或界面泄露最终诊断或隐藏真值。
  */
-export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryGoldenCaseDefinition> = {
+export function coronaryGoldenCases(visit: string): Record<CoronarySelection['draftId'], CoronaryGoldenCaseDefinition> {
+  const indexDateTime = visit + 'T08:00:00+08:00'
+  const date = new Date(Date.parse(visit) - 3 * 86400000).toISOString().slice(0, 10)
+  return {
   'chest-a': {
     authoredCase: {
       id: 'chest-a',
@@ -363,7 +371,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
       patient: {
         id: 'coronary-golden-chest-a',
         name: '沈明辉',
-        birthDate: '1970-05-14',
+        birthDate: yearsBefore(visit, 56),
         gender: 'male',
       },
       indexDateTime,
@@ -379,7 +387,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
       visibleHistory: [
         {
           id: 'chest-a-checkup-2024',
-          encounterDateTime: '2024-10-16T09:15:00+08:00',
+          encounterDateTime: yearsBefore(visit, 2) + 'T09:15:00+08:00',
           reasonText: '外院年度健康体检',
           conditions: [
             { id: 'chest-a-htn-2024', system: icd10, code: 'I10', display: '原发性高血压', note: '血压控制欠规律，偶测 148/92 mmHg。' },
@@ -399,7 +407,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
         },
         {
           id: 'chest-a-followup-2025',
-          encounterDateTime: '2025-11-08T09:40:00+08:00',
+          encounterDateTime: yearsBefore(visit, 1) + 'T09:40:00+08:00',
           reasonText: '外院复查血压、血脂及心血管家族史登记',
           conditions: [
             { id: 'chest-a-lipid-2025', system: icd10, code: 'E78.5', display: '血脂异常', note: '复查低密度脂蛋白胆固醇 5.1 mmol/L，建议规范降脂并戒烟。' },
@@ -416,7 +424,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
             lab('hba1c', 6.0, { idSuffix: 'chest-a-2025', interpretation: 'N' }),
           ],
           medications: [
-            { id: 'chest-a-atorvastatin-2025', code: 'CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET', display: '阿托伐他汀钙片', dosageText: '20 mg 每晚一次 口服（自行停药半年）' },
+            { id: 'chest-a-atorvastatin-2025', code: 'CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET', display: '阿托伐他汀钙片', dosageText: '20 mg 每晚一次 口服（服用两个月后自行停药）' },
           ],
         },
       ],
@@ -482,7 +490,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
     },
     outsideMaterial: {
       institution: '青川市第二医院（合成）',
-      date: '2026-08-18',
+      date,
       title: '冠脉 CTA 文字报告',
       page: 2,
       finding: '左前降支近中段钙化伴非钙化混合斑块，局部管腔重度狭窄（约 75%–80%）。左主干、回旋支及右冠状动脉管壁轻度不规则，未见明显狭窄。建议结合临床症状进一步评估心肌缺血及冠脉干预指征。',
@@ -499,7 +507,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
       patient: {
         id: 'coronary-golden-chest-b',
         name: '林婉清',
-        birthDate: '1980-09-22',
+        birthDate: yearsBefore(visit, 46),
         gender: 'female',
       },
       indexDateTime,
@@ -515,7 +523,7 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
       visibleHistory: [
         {
           id: 'chest-b-checkup-2025',
-          encounterDateTime: '2025-05-20T08:50:00+08:00',
+          encounterDateTime: yearsBefore(visit, 1) + 'T08:50:00+08:00',
           reasonText: '外院社区年度健康体检',
           conditions: [
             { id: 'chest-b-sleep-2025', system: icd10, code: 'G47.0', display: '入睡和维持睡眠障碍', note: '近期工作节奏较快，夜间睡眠偏浅。' },
@@ -592,11 +600,12 @@ export const coronaryGoldenCases: Record<CoronarySelection['draftId'], CoronaryG
     },
     outsideMaterial: {
       institution: '明州市中心医院（合成）',
-      date: '2026-08-21',
+      date,
       title: '冠脉 CTA 文字报告',
       page: 2,
       finding: '左主干、左前降支、回旋支及右冠状动脉起源及走行正常，管腔通畅，未见明显狭窄，前降支近段仅见微小点状钙化斑块，无明显管腔受累。',
       stenosis: 'none-significant',
     },
   },
+}
 }
