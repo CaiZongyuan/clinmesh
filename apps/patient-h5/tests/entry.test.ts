@@ -15,13 +15,18 @@ const data = {
     supplements: null,
   })),
 }
-const picker = () => document.querySelector<HTMLInputElement>('input[type=file]')!
+const picker = () => document.querySelector<HTMLInputElement>('input[aria-label="文件"]')!
 function choose(content = 'synthetic') {
   const input = picker()
   let files = [new File([content], 'report.pdf', { type: 'application/pdf' })]
   Object.defineProperties(input, {
     files: { configurable: true, get: () => files },
-    value: { configurable: true, set: () => { files = [] } },
+    value: {
+      configurable: true,
+      set: () => {
+        files = []
+      },
+    },
   })
   fireEvent.change(input)
 }
@@ -40,40 +45,87 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
   document.body.innerHTML = '<main></main>'
   const keys: string[] = []
   let offline = false
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static override createObjectURL() {
+        return 'blob:synthetic'
+      }
+      static override revokeObjectURL() {}
+    },
+  )
+  vi.stubGlobal(
+    'XMLHttpRequest',
+    class {
+      upload = {}
+      headers = new Headers()
+      open() {}
+      setRequestHeader(name: string, value: string) {
+        this.headers.set(name, value)
+      }
+      onerror?: () => void
+      onloadend?: () => void
+      send() {
+        keys.push(this.headers.get('Idempotency-Key')!)
+        this.onerror?.()
+        this.onloadend?.()
+      }
+    },
+  )
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
-    if (path.endsWith('/exchange')) return Response.json({ scopeKind: 'previsit', scopeId: 'visit', verified: true,
-      expiresAt: new Date().toISOString() }, { headers: { 'x-patient-page': page } })
-    if (init.method === 'POST') {
-      keys.push(new Headers(init.headers).get('Idempotency-Key')!)
-      throw new Error()
-    }
+    if (path.endsWith('/exchange'))
+      return Response.json(
+        { scopeKind: 'previsit', scopeId: 'visit', verified: true, expiresAt: new Date().toISOString() },
+        { headers: { 'x-patient-page': page } },
+      )
     if (offline) throw new Error()
+    if (path.endsWith('/task')) {
+      if (new Headers(init.headers).has('X-Previsit-Wait')) return new Promise<Response>(() => {})
+      return Response.json({
+        revision: 1,
+        opened: true,
+        opening: { reply: '您好', guides: [], card: null },
+        messages: [],
+        turns: [],
+        visitFacts: { version: 0, facts: [], clues: [] },
+      })
+    }
     return Response.json(data)
   })
   await act(async () => {
     await import('../src/main.tsx')
   })
-  const findButton = (text: string) => Array.from(document.querySelectorAll('button')).find(button => (button.getAttribute('aria-label') ?? button.textContent) === text)
-  await vi.waitFor(() => expect(findButton('进入诊前上传')).toBeTruthy())
+  const findButton = (text: string) =>
+    Array.from(document.querySelectorAll('button')).find(
+      (button) => (button.getAttribute('aria-label') ?? button.textContent) === text,
+    )
+  await vi.waitFor(() => expect(findButton('添加资料')).toBeTruthy())
   await act(async () => {
-    fireEvent.click(findButton('进入诊前上传')!)
+    fireEvent.click(findButton('添加资料')!)
   })
   await vi.waitFor(() => expect(!!picker()).toBe(true))
-  const send = () => act(async () => {
-    choose()
-    fireEvent.submit(picker().form!)
-  })
+  const send = () =>
+    act(async () => {
+      choose()
+    })
   await send()
   await vi.waitFor(() => expect(keys.length).toBe(1))
   offline = true
-  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
   await vi.waitFor(() => expect(document.body.textContent?.includes('重新加载')).toBe(true))
   offline = false
   await act(async () => {
     fireEvent.click(findButton('重新加载')!)
   })
+  await vi.waitFor(() => expect(findButton('添加资料')).toBeTruthy())
+  await act(async () => {
+    fireEvent.click(findButton('添加资料')!)
+  })
   await vi.waitFor(() => expect(!!picker()).toBe(true))
   await send()
   await vi.waitFor(() => expect(keys.length).toBe(2))
+  expect(keys[0]).toBeTruthy()
   expect(keys[0] === keys[1]).toBe(true)
 })

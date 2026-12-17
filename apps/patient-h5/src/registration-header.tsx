@@ -1,146 +1,138 @@
-import type { PrevisitQueueStatus, PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
-import { Badge } from '@clinmesh/ui/components/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
-import { CalendarIcon, ChevronDownIcon, ChevronUpIcon, ClockIcon, MapPinIcon, StethoscopeIcon, UsersIcon } from 'lucide-react'
+import { Bell, DoorOpen, ChevronDown, Check, User, Users } from 'lucide-react'
 import { useState } from 'react'
+import { people, type Task } from './task.ts'
 
-function queueSummaryText(queue: PrevisitQueueStatus): string {
-  return queue.aheadCount === 0 ? '即将叫号' : `前方候诊 ${queue.aheadCount} 人`
+export function recipient(view: Task) {
+  return [view.registration?.room, view.waiting?.doctor].filter(Boolean).join(' · ') || view.registration?.department
 }
 
-export function RegistrationCard({
-  registration,
-  queue,
+export function Registration({
+  view,
+  compact,
+  family,
+  change,
 }: {
-  readonly registration?: PrevisitRegistrationContext | undefined
-  readonly queue?: PrevisitQueueStatus | undefined
+  view: Task
+  compact: boolean
+  family: boolean
+  change: (family: boolean) => void
 }) {
-  const [queueOpen, setQueueOpen] = useState(false)
-  if (!registration && !queue) return null
-
+  const [toggle, setToggle] = useState(false)
+  const [menu, setMenu] = useState(false)
+  const { registration: reg, waiting, speakingFor } = view
+  const number = waiting?.ticketNumber
+  const count = waiting?.aheadCount
+  const received = waiting?.phase === 'received' || view.receipt?.method === 'reception'
+  const called = waiting?.phase === 'called'
+  const tone = received ? 'done' : called ? 'called' : count === 0 ? 'soon' : ''
+  const label = received
+    ? '医生已接诊'
+    : called
+      ? '已叫号'
+      : count === undefined
+        ? '暂无排队信息'
+        : count === 0
+          ? '即将叫号'
+          : '等待叫号'
+  const ahead = !tone && count !== undefined ? '前面 ' + count + ' 人' : undefined
+  const primary = received ? label : called && reg?.room ? '请进 ' + reg.room : tone ? label : number ? number + ' 号' : undefined
+  const detail = received
+    ? recipient(view)
+    : called
+      ? number && number + ' 号'
+      : tone === 'soon'
+        ? reg?.room && '请到 ' + reg.room + '门口'
+        : [ahead ?? label, reg?.room].filter(Boolean).join(' · ')
+  const folded = compact !== toggle
   return (
-    <Card className="mb-3 border-border bg-card shadow-xs" data-slot="previsit-registration-card" size="sm">
-      {registration ? (
-        <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-xs text-muted-foreground">{registration.hospital}</div>
-              <CardTitle className="flex flex-wrap items-center gap-1.5 text-base font-semibold text-foreground">
-                <StethoscopeIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                <span>{registration.department}</span>
-                {registration.slotLabel ? (
-                  <Badge variant="secondary">{registration.slotLabel}</Badge>
-                ) : null}
-              </CardTitle>
-            </div>
-            {queue ? (
-              <Badge className="shrink-0" variant="outline">{queue.statusLabel}</Badge>
-            ) : null}
-          </div>
-        </CardHeader>
-      ) : null}
-      <CardContent className="space-y-2 text-xs text-muted-foreground">
-        {registration ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="inline-flex items-center gap-1">
-              <CalendarIcon aria-hidden="true" className="size-3.5" />
-              <span>{registration.visitDate}</span>
-            </span>
-            {registration.sessionPeriod ? (
-              <span className="inline-flex items-center gap-1">
-                <ClockIcon aria-hidden="true" className="size-3.5" />
-                <span>{registration.sessionPeriod}</span>
-              </span>
-            ) : null}
-            {registration.room ? (
-              <span className="inline-flex items-center gap-1">
-                <MapPinIcon aria-hidden="true" className="size-3.5" />
-                <span>{registration.room}</span>
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-        {queue ? (
-          <div className="border-t border-border/70 pt-2">
-            <button
-              aria-expanded={queueOpen}
-              className="reg-toggle flex w-full items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-2 text-left text-xs font-medium text-foreground"
-              onClick={() => setQueueOpen(open => !open)}
-              type="button"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <UsersIcon aria-hidden="true" className="size-3.5 text-primary" />
-                <span>候诊排队状态 · {queue.statusLabel}</span>
-              </span>
-              {queueOpen ? (
-                <ChevronUpIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-              ) : (
-                <ChevronDownIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-              )}
-            </button>
-            {queueOpen ? (
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-foreground">
-                <span>{queueSummaryText(queue)}</span>
-                {queue.ticketNumber ? (
-                  <span className="text-muted-foreground">挂号单号 {queue.ticketNumber}</span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </CardContent>
-    </Card>
-  )
-}
-
-export function CompactRegistrationBar({
-  registration,
-  queue,
-}: {
-  readonly registration?: PrevisitRegistrationContext | undefined
-  readonly queue?: PrevisitQueueStatus | undefined
-}) {
-  const [expanded, setExpanded] = useState(false)
-  if (!registration && !queue) return null
-
-  return (
-    <div className="reg-compact border-b border-border bg-card px-3 py-1.5" data-slot="previsit-registration-compact">
-      <button
-        aria-expanded={expanded}
-        className="reg-toggle flex w-full items-center justify-between gap-2 text-left text-xs text-foreground"
-        onClick={() => setExpanded(open => !open)}
-        type="button"
-      >
-        <span className="flex min-w-0 flex-wrap items-center gap-1.5 truncate">
-          {registration ? <strong className="font-semibold text-foreground">{registration.department}</strong> : null}
-          {registration?.room ? <span className="text-muted-foreground">· {registration.room}</span> : null}
-          {queue ? (
-            <Badge className="px-1.5 py-0 text-[11px]" variant="secondary">
-              {queue.statusLabel} · {queueSummaryText(queue)}
-            </Badge>
-          ) : null}
-        </span>
-        {expanded ? (
-          <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        ) : (
-          <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        )}
-      </button>
-      {expanded ? (
-        <div className="mt-2 space-y-1 border-t border-border/70 pt-2 text-xs text-muted-foreground">
-          {registration ? (
-            <div className="flex flex-wrap gap-x-3 gap-y-1">
-              <span>{registration.hospital}</span>
-              {registration.slotLabel ? <span>{registration.slotLabel}</span> : null}
-              <span>{registration.visitDate}</span>
-              {registration.sessionPeriod ? <span>{registration.sessionPeriod}</span> : null}
-            </div>
-          ) : null}
-          {queue?.ticketNumber ? (
-            <div>挂号单号 {queue.ticketNumber}</div>
-          ) : null}
+    <>
+      <div className="appbar">
+        <div className="where">
+          <div className="hosp">{reg?.hospital}</div>
+          <div className="dept">{reg?.department}</div>
         </div>
-      ) : null}
-    </div>
+        <button
+          className={family ? 'who proxy' : 'who'}
+          disabled={!!view.receipt}
+          aria-expanded={menu}
+          onClick={() => setMenu(!menu)}
+        >
+          {family ? (speakingFor && speakingFor !== 'self' ? '代填 · ' + people[speakingFor] : '帮家人填写') : '本人'}
+          <ChevronDown size={14} />
+        </button>
+      </div>
+      {menu && !view.receipt && (
+        <>
+          <button className="scrim clear" aria-label="关闭" onClick={() => setMenu(false)} />
+          <div className="menu" role="menu">
+            {[false, true].map((proxy) => (
+              <button
+                role="menuitemradio"
+                key={String(proxy)}
+                aria-checked={proxy === family}
+                onClick={() => {
+                  change(proxy)
+                  setMenu(false)
+                }}
+              >
+                {proxy ? <Users /> : <User />}
+                {proxy ? '帮家人填写' : '本人填写'}
+                {proxy === family && <Check className="ck" />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {reg && (
+        <button
+          aria-label="本次挂号"
+          aria-expanded={!folded}
+          onClick={() => setToggle(!toggle)}
+          className={folded ? 'regbar ' + tone : 'reg'}
+        >
+          {folded ? (
+            <>
+              {called ? (
+                <DoorOpen size={16} />
+              ) : tone === 'soon' ? (
+                <Bell size={16} />
+              ) : (
+                <span className={'dot ' + (received ? 'ok' : 'live')} />
+              )}
+              {primary && (
+                <>
+                  <b>{primary}</b>
+                  <span className="sep" />
+                </>
+              )}
+              <span className="grow">{detail}</span>
+              <ChevronDown size={16} />
+            </>
+          ) : (
+            <>
+              <span className="row1">
+                <span className="visit">{[reg.slotLabel, waiting?.doctor].filter(Boolean).join(' · ')}</span>
+                {number && (
+                  <span className="num">
+                    {number}
+                    <small>号</small>
+                  </span>
+                )}
+              </span>
+              <span className="meta">
+                {reg.visitDate} {reg.sessionPeriod}
+                <br />
+                {reg.room}
+              </span>
+              <span className="queue">
+                <span className={'dot ' + (tone || 'live')} />
+                {label}
+                {ahead && <span className="ahead">{ahead}</span>}
+              </span>
+            </>
+          )}
+        </button>
+      )}
+    </>
   )
 }

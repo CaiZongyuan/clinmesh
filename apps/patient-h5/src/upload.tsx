@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
 import { Badge } from '@clinmesh/ui/components/badge'
 
-async function prepare(file: File): Promise<Blob> {
+export async function prepare(file: File): Promise<Blob> {
   if (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))) return file.slice(0, file.size, 'application/pdf')
   if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type)) throw new Error()
   const image = new Image()
@@ -36,7 +36,7 @@ export type UploadDraft = {
   pending?: Map<string, { scope: string; content: string | Blob }>
 }
 
-async function sameContent(left: Blob, right: Blob) {
+export async function sameContent(left: Blob, right: Blob) {
   if (left.size !== right.size || left.type !== right.type) return false
   const first = new Uint8Array(await left.arrayBuffer())
   const second = new Uint8Array(await right.arrayBuffer())

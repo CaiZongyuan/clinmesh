@@ -59,12 +59,35 @@ export const previsitModule: ModuleDefinition = {
       if (Object.keys(c.req.query()).length) return invalidInputResponse(c)
       await next()
     })
-    router.get(path, c => {
+    router.get(path, async c => {
       const session = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
       if (session.scopeKind !== 'previsit' || c.req.header('x-patient-page') !== session.sessionId) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }
-      return c.json(tasks.view(session))
+      const wait = c.req.header('x-previsit-wait')
+      const view = tasks.view(session)
+      if (wait !== String(view.revision)) return c.json(view)
+      // 只传递本会话可见的新快照，事件内容和其他就诊标识不下发。
+      const signal = c.req.raw.signal
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          clearTimeout(deadline)
+          unsubscribe()
+          signal.removeEventListener('abort', finish)
+          resolve()
+        }
+        const deadline = setTimeout(finish, 25000)
+        const unsubscribe = unit.commands.subscribe((scope, effects) => {
+          if (session.workspaceId === scope.workspaceId && session.epoch === scope.epoch &&
+            effects.some(({ reference }) => ['PrevisitTask', 'Registration', 'Encounter', 'Task', 'OutpatientCase'].includes(reference.split('/')[0]!))) finish()
+        })
+        if (signal.aborted) finish()
+        else signal.addEventListener('abort', finish, { once: true })
+      })
+      if (signal.aborted) return c.body(null, 204)
+      const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
+      if(current.sessionId !== session.sessionId) throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+      return c.json(tasks.view(current))
     })
     if (context.preset === 'previsit-only') {
       channel.registerResolver('previsit', (target, issuer) => {
@@ -84,8 +107,14 @@ export const previsitModule: ModuleDefinition = {
       if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
         throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
       }
-      const suggestion = input.action === 'message' && tasks.view(session).revision === input.revision
-        ? await tasks.suggest(session, input.text, 'self')
+      const view = tasks.view(session)
+      const current = view.revision === input.revision
+      if (current && input.action === 'message' && input.source === 'guide'
+        && !(view.latestTurn ?? view.opening)?.guides.some(guide => guide === input.text)) return invalidInputResponse(c)
+      const suggestion = input.action === 'open' && current && !view.messages.length && !view.opened
+        ? await tasks.suggest(session, '', 'self')
+        : input.action === 'message' && current
+        ? await tasks.suggest(session, input.text, input.respondent ?? (view.speakingFor && view.speakingFor !== 'self' ? 'family' : 'self'))
         : undefined
       return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
         const { patientId, sessionId, scopeId: visitId } = currentSession
@@ -95,7 +124,11 @@ export const previsitModule: ModuleDefinition = {
           input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
         }, () => {
           const now = new Date(unit.businessClock.now(raw)).toISOString()
-          if (input.action === 'message') tasks.record(raw, currentSession, now, input.text, suggestion, input.revision)
+          if (input.action === 'message') {
+            const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source)
+            if (view.opened) tasks.patientTurn?.(currentSession, view, input.text, turn, now)
+          }
+          else if (input.action === 'open') tasks.open(currentSession, input.revision, suggestion)
           else tasks.submit(raw, { visitId, patientId }, now, { revision: input.revision })
           return { data: tasks.view(currentSession), effects: [
             { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },

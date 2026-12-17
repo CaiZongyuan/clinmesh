@@ -1,6 +1,7 @@
 import * as z from 'zod/mini'
 import '@clinmesh/ui/styles.css'
 import './style.css'
+import './previsit.css'
 import { createFollowupController } from './followup-app.tsx'
 import { createPrevisitController } from './previsit-app.tsx'
 import { createResultsController } from './results-app.tsx'
@@ -40,7 +41,7 @@ function navigate() {
   if (nextKind === 'followup') {
     followupController.mount(navigate)
   } else if (nextKind === 'previsit') {
-    previsitController.mount(navigate)
+    previsitController.mount()
   } else {
     resultsController.mount(navigate)
   }

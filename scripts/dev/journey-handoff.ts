@@ -8,7 +8,8 @@ import {
 } from '../../packages/contracts/src/his.ts'
 import { signClinicalChangesetResponseSchema } from '../../packages/contracts/src/clinical-proposal.ts'
 import { authoredCasePackPrepareResponseSchema, goldenCasePackPrepareRequestSchema } from '../../packages/contracts/src/inpatient-pci-data.ts'
-import { intakeViewSchema, patientSessionSchema } from '../../packages/contracts/src/patient-channel.ts'
+import { previsitTaskViewSchema } from '../../packages/contracts/src/previsit-task.ts'
+import { patientSessionSchema } from '../../packages/contracts/src/patient-channel.ts'
 import { issueEntryRequestSchema, issueEntryResponseSchema } from '../../packages/contracts/src/patient-channel-issue.ts'
 import { startSyntheticCaseRequestSchema, startSyntheticCaseResultSchema } from '../../packages/contracts/src/scenario.ts'
 
@@ -190,7 +191,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     let binding: string | undefined
     patient.on('response', result => {
       if (!active || submitted || result.request().method() !== 'POST') return
-      if (result.url() !== origin + '/api/patient-channel/previsit' && result.url() !== origin + '/api/patient-channel/exchange') return
+      if (result.url() !== origin + '/api/patient-channel/previsit/task' && result.url() !== origin + '/api/patient-channel/exchange') return
       void (async () => {
         ensure(result.ok())
         if (result.url().endsWith('/exchange')) {
@@ -200,17 +201,17 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
           return
         }
         ensure(binding && result.request().headers()['x-patient-page'] === binding)
-        const view = intakeViewSchema.parse(await result.json())
-        if (view.status !== 'submitted' || submitted) return
+        const view = previsitTaskViewSchema.parse(await result.json())
+        if (view.receipt?.method !== 'patient' || submitted) return
         submitted = true
         update('正在核对本次预问诊回执')
-        const receipt = await patient.request.get(origin + '/api/patient-channel/previsit', {
+        const receipt = await patient.request.get(origin + '/api/patient-channel/previsit/task', {
           headers: { 'X-Patient-Page': binding }, maxRedirects: 0, timeout: 15_000,
         })
         ensure(receipt.ok())
-        const current = intakeViewSchema.parse(await receipt.json())
-        ensure(current.status === 'submitted' && current.urgent === view.urgent)
-        await triage(visit, current.urgent)
+        const current = previsitTaskViewSchema.parse(await receipt.json())
+        ensure(current.receipt?.method === 'patient' && current.receipt.handedAt === view.receipt.handedAt && current.revision === view.revision)
+        await triage(visit, current.turns.some(turn => turn.needsOnsite))
       })().catch(() => stop('预问诊或分诊未核实，请在 3 分诊台人工核对。'))
     })
     await patient.goto(origin + entryPath)

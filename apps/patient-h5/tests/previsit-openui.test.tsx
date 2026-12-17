@@ -1,9 +1,8 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
+import type { Task } from '../src/task.ts'
 import { createPrevisitController } from '../src/previsit-app.tsx'
 import { Previsit } from '../src/previsit.tsx'
-import type { ReplyDraft } from '../src/conversation.tsx'
 
 afterEach(() => {
   cleanup()
@@ -18,238 +17,134 @@ const CARDIOLOGY_REGISTRATION = {
   room: '门诊楼 3 层 02 诊室',
   visitDate: '2026-08-24',
 }
-
-describe('patient-h5 previsit (#1011)', () => {
-  it('renders real cardiology registration card and collapsible queue status on welcome screen without fabricating missing fields', () => {
-    const sent: IntakeInput[] = []
-    const view: IntakeView = {
-      status: 'identity',
-      revision: 0,
-      registration: CARDIOLOGY_REGISTRATION,
-      queue: { aheadCount: 2, statusLabel: '候诊中' },
-      sandbox: true,
-      roleCard: {
-        openingStatement: '最近三周快走时胸口发紧。',
-        symptomExperience: '每次持续约五分钟，休息缓解。',
-        knownHistorySummary: '血脂偏高，带了一份外院资料。',
-        medicationMemory: '规律口服阿托伐他汀。',
-      },
-    }
-
-    const { container, getByRole } = render(
-      <Previsit
-        busy={false}
-        isSandbox
-        reply={{}}
-        send={input => sent.push(input)}
-        upload={() => {}}
-        view={view}
-      />,
+const message = { text: '快走时胸口发紧', sessionId: crypto.randomUUID(), turn: 1, at: new Date().toISOString() }
+const turn = { mode: 'model' as const, reply: '这是什么时候发生的？', guides: [], needsOnsite: false, closure: null }
+const baseView: Task = {
+  revision: 1,
+  registration: CARDIOLOGY_REGISTRATION,
+  waiting: { aheadCount: 2, phase: 'waiting', voiceAllowed: false },
+  opening: { reply: '问题', guides: [], card: null },
+  messages: [message],
+  turns: [turn],
+  visitFacts: { version: 1, facts: [], clues: [] },
+}
+const props = { page: 'test', send: async () => true }
+describe('患者任务', () => {
+  it('挂号卡展示真实科室号别和候诊人数，身份菜单不阻塞开口，角色卡不进入患者对话', () => {
+    const { container, getByRole, getByLabelText } = render(
+      <Previsit {...props} view={{ ...baseView, messages: [], turns: [] }} />,
     )
-
-    expect(container.textContent).toContain('心血管内科')
-    expect(container.textContent).toContain('冠心病专病门诊')
-    expect(container.textContent).toContain('门诊楼 3 层 02 诊室')
-    expect(container.textContent).toContain('候诊中')
-    // ticketNumber omitted -> should not fabricate fake ticket number
-    expect(container.textContent).not.toContain('号牌：undefined')
-
-    const queueToggle = getByRole('button', { name: /候诊排队/ })
-    expect(queueToggle.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(queueToggle)
-    expect(queueToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).toContain('前方候诊 2 人')
-
-    // Sandbox role card is present and expandable
-    expect(container.textContent).toContain('本次角色卡')
-    expect(container.textContent).toContain('规律口服阿托伐他汀')
+    for (const text of ['心血管内科', '冠心病专病门诊', '门诊楼 3 层 02 诊室', '等待叫号', '前面 2 人'])
+      expect(container.textContent).toContain(text)
+    expect(container.textContent).not.toContain('undefined')
+    const queue = getByRole('button', { name: '本次挂号' })
+    expect(queue.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(queue)
+    expect(queue.getAttribute('aria-expanded')).toBe('false')
+    expect(getByLabelText('回复')).toBeTruthy()
+    expect(container.textContent).not.toContain('本次角色卡')
+    expect(container.textContent).not.toContain('规律口服阿托伐他汀')
   })
-
-  it('auto-collapses registration bar in active conversation, displays the front view, preserves draft across summary toggle, and degrades Web Speech without calling /api/voice/*', async () => {
+  it('自动折叠挂号条，核对后草稿保留，语音降级且人体图只发送原话', () => {
+    const sent: unknown[] = []
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
-    const sent: IntakeInput[] = []
-    const reply: ReplyDraft = { revision: 2, text: '先写下的草稿文字' }
-    const view: Extract<IntakeView, { status: 'active' }> = {
-      status: 'active',
-      revision: 2,
-      rounds: 1,
-      department: '心血管内科',
-      respondent: 'self',
-      guidance: 'model',
-      voiceAllowed: true,
-      registration: CARDIOLOGY_REGISTRATION,
-      queue: { ticketNumber: 'A018', aheadCount: 1, statusLabel: '候诊中' },
-      card: {
-        presentation: { type: 'location', recordIds: [] },
-        id: 'site',
-        item: 'site',
-        version: 1,
-        kind: 'text',
-        allowText: true,
-        question: '请问最不舒服的位置在哪里？可以直接在人体图上点选。',
-        options: [
-          { id: 'unsure', label: '记不清' },
-          { id: 'unchecked', label: '没查过' },
-        ],
-        groups: [],
-        modelSelected: true,
-      },
-      history: [
-        { item: 'complaint', question: '您这次主要哪里不舒服？', answer: '最近三周上坡胸口发紧' },
-      ],
-      digest: '上坡时胸口发紧。这样大约有三周了',
-      phrases: [
-        { item: 'complaint', quote: '胸口发紧' },
-        { item: 'onset', quote: '三周' },
-      ],
-    }
-
-    const { container, getByLabelText, getByRole } = render(
+    const { container, getByLabelText, getByRole, getByText } = render(
       <Previsit
-        busy={false}
-        isSandbox
-        reply={reply}
-        send={input => sent.push(input)}
-        upload={() => {}}
-        view={view}
+        {...props}
+        send={async (input) => {
+          sent.push(input)
+          return true
+        }}
+        view={{ ...baseView, turns: [{ ...turn, presentation: { type: 'location', recordIds: [] } }] }}
       />,
     )
-
-    // Compact top bar is collapsed by default in active conversation
-    const compactToggle = getByRole('button', { name: /心血管内科/ })
-    expect(compactToggle.getAttribute('aria-expanded')).toBe('false')
-
-    // Persistent lightweight summary entry opens unified summary page & returns without losing draft
-    const summaryEntry = getByRole('button', { name: /已整理 2 项情况/ })
-    fireEvent.click(summaryEntry)
-    expect(container.textContent).toContain('我整理了一下，您看对吗？')
-    expect((getByLabelText('回复') as HTMLTextAreaElement).value).toBe('先写下的草稿文字')
-    fireEvent.click(getByRole('button', { name: '再补充几句' }))
-    expect((getByLabelText('回复') as HTMLTextAreaElement).value).toBe('先写下的草稿文字')
-
-    // Native Web Speech fallback when SpeechRecognition is unavailable (strictly zero /api/voice/* call)
-    fireEvent.click(getByRole('button', { name: '语音' }))
+    expect(getByRole('button', { name: '本次挂号' }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(getByLabelText('语音输入'))
     expect(container.textContent).toContain('当前无法使用语音，请用文字回复。')
     expect(fetchSpy).not.toHaveBeenCalled()
-
+    const reply = getByLabelText('回复') as HTMLTextAreaElement
+    fireEvent.change(reply, { target: { value: '先写下的草稿文字' } })
+    fireEvent.click(getByText('查看'))
+    expect(getByText('整理的情况')).toBeTruthy()
+    expect(reply.value).toBe('先写下的草稿文字')
+    fireEvent.click(getByLabelText('关闭'))
+    expect(reply.value).toBe('先写下的草稿文字')
     const diagram = getByLabelText('人体正面示意')
     fireEvent.click(getByRole('button', { name: '左肩' }))
     const send = diagram.parentElement!.querySelector('button')!
     expect(send.disabled).toBe(true)
-    fireEvent.change(getByLabelText('回复'), { target: { value: '' } })
+    fireEvent.change(reply, { target: { value: '' } })
     fireEvent.click(getByRole('button', { name: '左肩' }))
     fireEvent.click(send)
-
-    expect(sent).toEqual([
-      {
-        action: 'answer',
-        revision: 2,
-        cardId: 'site',
-        version: 1,
-        value: '左肩',
-      },
-    ])
+    expect(sent).toEqual([{ action: 'message', text: '左肩' }])
   })
-
-  it('shows sandbox return-to-doctor-station guidance only in sandbox mode, never in live /p/', () => {
-    const liveView: IntakeView = { status: 'submitted', urgent: false }
-    const { container: liveContainer, unmount } = render(
-      <Previsit busy={false} isSandbox={false} reply={{}} send={() => {}} upload={() => {}} view={liveView} />,
+  it('PF-09 交出后只读，回执含诊室医生且只保留补充资料，不显示医生站跳转', () => {
+    const { container, getByText } = render(
+      <Previsit
+        {...props}
+        view={{
+          ...baseView,
+          waiting: { phase: 'waiting', doctor: '余医生', voiceAllowed: false },
+          receipt: { method: 'patient', handedAt: message.at },
+        }}
+      />,
     )
-    expect(liveContainer.textContent).toContain('已收到')
-    expect(liveContainer.textContent).not.toContain('返回医生站')
-    unmount()
-
-    const sandboxView: IntakeView = { status: 'submitted', urgent: false, sandbox: true }
-    const { container: sandboxContainer, getByRole } = render(
-      <Previsit busy={false} isSandbox reply={{}} send={() => {}} upload={() => {}} view={sandboxView} />,
-    )
-    expect(sandboxContainer.textContent).toContain('已收到')
-    const backLink = getByRole('link', { name: /返回医生站/ })
-    expect(backLink.getAttribute('href')).toBe('/consultation')
+    expect(container.textContent).toContain('已交给医生')
+    expect(container.textContent).toContain('门诊楼 3 层 02 诊室 · 余医生')
+    expect(container.textContent).not.toContain('返回医生站')
+    expect(container.querySelector('a,form')).toBeNull()
+    expect(getByText('补充资料')).toBeTruthy()
   })
-
-  it('pins urgent emergency alert at top and aborts form on urgent submission', () => {
-    const urgentView: IntakeView = { status: 'submitted', urgent: true }
-    const { container, getByRole } = render(
-      <Previsit busy={false} isSandbox={false} reply={{}} send={() => {}} upload={() => {}} view={urgentView} />,
+  it('PF-14 需现场处理只用普通文字，保留输入框，后续不再显示引导或急救按钮', () => {
+    const { container, getByText } = render(
+      <Previsit
+        {...props}
+        view={{ ...baseView, turns: [{ ...turn, needsOnsite: true, reply: '请立即联系现场医护人员。', guides: ['不应出现'] }] }}
+      />,
     )
-    const alert = getByRole('alert')
-    expect(alert.textContent).toContain('立即联系现场医护人员')
-    expect(alert.textContent).toContain('120')
-    expect(container.querySelector('form')).toBeNull()
+    expect(getByText('请立即联系现场医护人员。').tagName).toBe('B')
+    expect(container.textContent).not.toMatch(/120|不应出现/)
+    expect(container.querySelector('form')).not.toBeNull()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
-
   it('shows optimistic user bubble and AI thinking indicator immediately on send, transitions cleanly on success, and rolls back draft on network failure', async () => {
     const pageId = crypto.randomUUID()
-    const baseView: Extract<IntakeView, { status: 'active' }> = {
-      status: 'active',
-      revision: 1,
-      rounds: 1,
-      department: '心血管内科',
-      respondent: 'self',
-      guidance: 'model',
-      voiceAllowed: true,
-      registration: CARDIOLOGY_REGISTRATION,
-      queue: { aheadCount: 1, statusLabel: '候诊中' },
-      card: {
-        id: 'severity',
-        item: 'severity',
-        version: 1,
-        kind: 'text',
-        allowText: true,
-        question: '发作时最难受大概有几分？',
-        options: [],
-        groups: [],
-        modelSelected: true,
-      },
-      history: [{ item: 'complaint', question: '您这次主要哪里不舒服？', answer: '快走时胸口发紧' }],
-      digest: '快走时胸口发紧',
-      phrases: [{ item: 'complaint', quote: '胸口发紧' }],
-    }
-    const nextView: Extract<IntakeView, { status: 'active' }> = {
+
+    const nextView: Task = {
       ...baseView,
       revision: 2,
-      rounds: 2,
-      card: {
-        id: 'medication',
-        item: 'medication',
-        version: 1,
-        kind: 'text',
-        allowText: true,
-        question: '您平时有规律服药吗？',
-        options: [{ id: 'unsure', label: '记不清' }, { id: 'unchecked', label: '没查过' }],
-        groups: [],
-        modelSelected: true,
-      },
-      history: [
-        { item: 'complaint', question: '您这次主要哪里不舒服？', answer: '快走时胸口发紧' },
-        { item: 'severity', question: '发作时最难受大概有几分？', answer: '6分' },
-      ],
+      messages: [message, { ...message, turn: 2, text: '6分' }],
+      turns: [turn, { ...turn, reply: '您平时有规律服药吗？' }],
     }
-
     let resolvePost!: (response: Response) => void
     let rejectPost!: (error: unknown) => void
     let postAttempt = 0
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/patient-channel/exchange') {
-        return new Response(JSON.stringify({
-          scopeKind: 'previsit',
-          scopeId: 'reg-1',
-          verified: false,
-          expiresAt: '2026-12-31T00:00:00.000Z',
-        }), { status: 200, headers: { 'Content-Type': 'application/json', 'x-patient-page': pageId } })
-      }
-      if (url === '/api/patient-channel/previsit' && !init?.method) {
-        return Response.json(baseView)
-      }
-      postAttempt += 1
-      return await new Promise<Response>((resolve, reject) => {
-        resolvePost = resolve
-        rejectPost = reject
-      })
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/patient-channel/exchange') {
+          return new Response(
+            JSON.stringify({
+              scopeKind: 'previsit',
+              scopeId: 'reg-1',
+              verified: false,
+              expiresAt: '2026-12-31T00:00:00.000Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json', 'x-patient-page': pageId } },
+          )
+        }
+        if (url === '/api/patient-channel/previsit/task' && !init?.method) {
+          if (new Headers(init?.headers).has('X-Previsit-Wait')) return new Promise<Response>(() => {})
+          return Response.json(baseView)
+        }
+        postAttempt += 1
+        return await new Promise<Response>((resolve, reject) => {
+          resolvePost = resolve
+          rejectPost = reject
+        })
+      }),
+    )
 
     const host = document.createElement('main')
     document.body.appendChild(host)
@@ -257,7 +152,7 @@ describe('patient-h5 previsit (#1011)', () => {
     const controller = createPrevisitController(host)
     try {
       act(() => {
-        controller.mount(() => {})
+        controller.mount()
       })
 
       await waitFor(() => {
@@ -268,7 +163,7 @@ describe('patient-h5 previsit (#1011)', () => {
       fireEvent.change(textarea, { target: { value: '6分' } })
       expect(textarea.value).toBe('6分')
 
-      const sendBtn = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent === '发送')!
+      const sendBtn = Array.from(host.querySelectorAll('button')).find((btn) => btn.getAttribute('aria-label') === '发送')!
       fireEvent.click(sendBtn)
 
       await waitFor(() => {
@@ -294,7 +189,7 @@ describe('patient-h5 previsit (#1011)', () => {
       expect(host.textContent).toContain('快走时胸口发紧')
 
       // 3) Retry Send -> optimistic bubble appears again and transitions cleanly to authoritative server response
-      const retrySendBtn = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent === '发送')!
+      const retrySendBtn = Array.from(host.querySelectorAll('button')).find((btn) => btn.getAttribute('aria-label') === '发送')!
       fireEvent.click(retrySendBtn)
       await waitFor(() => {
         expect(host.querySelector('[data-slot="optimistic-turn"]')?.textContent).toContain('6分')
@@ -316,15 +211,8 @@ describe('patient-h5 previsit (#1011)', () => {
     }
   })
 
-  it('旧问卷数据仅显示一次问题，保留自由文字入口', () => {
-    const { getAllByText, getByLabelText, queryByText, queryByRole } = render(
-      <Previsit busy={false} isSandbox reply={{}} send={() => {}} upload={() => {}} view={{
-        status: 'active', revision: 1, rounds: 0,
-        openuiProgram: 'root = Col([w])\nw = ChoiceCards("问题", [{id:"a",label:"伴随症状"}])',
-        card: { id: 'severity', item: 'severity', question: '问题', version: 1, options: [{ id: 'a', label: '伴随症状' }],
-          groups: [], kind: 'number', unit: '分', control: { kind: 'scale', item: 'severity', version: 1, min: 0, max: 10, unit: '分' } },
-      }} />,
-    )
+  it('任务问题只出现一次，保留自由文字入口', () => {
+    const { getAllByText, queryByText, queryByRole, getByLabelText } = render(<Previsit {...props} view={baseView} />)
     expect(getAllByText('问题')).toHaveLength(1)
     expect(queryByText('伴随症状')).toBeNull()
     expect(queryByRole('slider')).toBeNull()

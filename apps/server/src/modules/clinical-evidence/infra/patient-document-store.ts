@@ -48,6 +48,10 @@ export class PatientDocumentStore {
       ORDER BY uploaded_at DESC, rowid DESC`).all(scope.workspaceId, scope.epoch, scope.patientId, registration ?? null, registration ?? null))
   }
 
+  ownsUpload(sessionId: string, documentId: string) {
+    return !!this.database.driver.prepare('SELECT 1 FROM patient_document WHERE session_id=? AND document_id=?').get(sessionId, documentId)
+  }
+
   used(sessionId: string) {
     return z.object({ total: z.int() }).parse(this.database.driver.prepare(
       'SELECT coalesce(sum(size),0) AS total FROM patient_document WHERE session_id=?').get(sessionId)).total

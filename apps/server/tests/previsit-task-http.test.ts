@@ -1,3 +1,4 @@
+import jpeg from 'jpeg-js'
 import { OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
 import { CLINICAL_EVIDENCE_PORT, VISIT_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
@@ -435,7 +436,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
     conceptName: null, factId: null, q: { ...q, onset: { min: 2, max: 2, unit: 'day', approx: null } },
   }
   const result = {
-    ...controlled, departmentMismatch: null, questions: [], summary: null, chiefComplaint: null, clues: [],
+    ...controlled, speakingFor: null, departmentMismatch: null, questions: [], summary: null, chiefComplaint: null, clues: [],
     changes: [fact, { ...fact, q: { onset: { min: 2, max: 1, unit: 'day', approx: null } } },
       { ...fact, conceptName: '词表内禁止自命名' }, { ...fact, q: { unexpected: null } }],
   }
@@ -848,4 +849,66 @@ it('授权前置记录按就诊日还原日期，药品分类取词表，指标�
   const previous = new Date(Date.parse(visitDate) - 86400000).toISOString().slice(0, 10)
   expect(prescription.latestTurn.card).toMatchObject({ items: [{ id: 'dose', alias: '降压药', date: previous, dose: '每天一次' }] })
   expect((await answer('这个结果呢')).latestTurn.card).toMatchObject({ items: [{ id: 'result', date: visitDate, value: '5.2', ref: '< 6' }] })
+})
+
+it('PF-11 患者通道仅为点击当前引导的原话记录来源', async context => {
+  const { runtime, page } = await controlledPage(context, () => controlled)
+  const post = async (text: string, revision: number, source?: string) => runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: page, body: JSON.stringify({ action: 'message', text, revision, source }),
+  })
+  expect((await post('最近睡得不好', 1)).status).toBe(200)
+  expect((await post('未给出的回答', 2, 'guide')).status).toBe(400)
+  const response = await post(controlled.guides[0]!, 2, 'guide')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ messages: [{ text: '最近睡得不好' }, { text: controlled.guides[0], source: 'guide' }] })
+})
+
+it('PF-06 代述对象由智能体标明，下一轮沿用母亲，亲属病史不触发代填', async context => {
+  const outputs = [
+    { ...controlled, changes: [{ subject: 'father', concept: 'history.diabetes', status: 'present', q: {}, time: null, quote: '父亲有糖尿病' }] },
+    { ...controlled, speakingFor: 'mother' },
+    { ...controlled, changes: [{ concept: 'symptom.dizziness', status: 'present', q: {}, time: null, quote: '有点头晕' }] },
+  ]
+  const { answer, request } = await controlledPage(context, () => outputs.shift())
+  await answer('父亲有糖尿病')
+  expect(await request()).not.toHaveProperty('speakingFor')
+  await answer('这次替妈妈讲')
+  expect(await request()).toHaveProperty('speakingFor', 'mother')
+  await answer('有点头晕')
+  expect(await request()).toMatchObject({ visitFacts: { facts: [{ subject: 'father' }, { subject: 'mother' }] } })
+})
+
+it('PF-05 患者任务按挂号返回候诊位置，开场不计作患者消息', async context => {
+  const { runtime, page } = await controlledPage(context, () => ({ ...controlled, reply: '您好，想聊聊哪方面？', guides: [] }))
+  const response = await runtime.app.request('/api/patient-channel/previsit/task', {
+    method: 'POST', headers: page, body: JSON.stringify({ action: 'open', revision: 1 }),
+  })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({
+    messages: [], opening: { reply: '您好，想聊聊哪方面？', guides: [] },
+    registration: { room: expect.any(String) }, waiting: { aheadCount: expect.any(Number) },
+  })
+})
+
+it('PF-12 同版本订阅等待接诊事件才返回，响应重验原患者会话', async context => {
+  const { runtime, page, start } = await consultation(context)
+  const path='/api/patient-channel/previsit/task'
+  const state=await (await runtime.app.request(path,{headers:page})).json()
+  const next=runtime.app.request(path,{headers:{...page,'x-previsit-wait': String(state.revision)}})
+  await start()
+  expect(await (await next).json()).toMatchObject({receipt:{method:'reception'},waiting:{phase:'received'}})
+})
+
+it('患者只可从原上传会话撤下尚未核对的照片，重复撤下重放同一回执',async context=>{
+ const {runtime,page}=await consultation(context)
+ const path='/api/patient-channel/documents'
+ const res=await runtime.app.request(path,{method:'POST',headers:{...page,'content-type':'image/jpeg','idempotency-key':randomUUID()},body:new Uint8Array(jpeg.encode({data:Buffer.alloc(16),width:2,height:2}).data)})
+ const {documentId}=documentReceiptSchema.parse(await res.json())
+ const withdraw=(id:string)=>runtime.app.request(path+'/'+id+'/withdraw',{method:'POST',headers:page})
+ expect((await withdraw(randomUUID())).status).toBe(403)
+ for(let i=0;i<2;i++){
+ const response=await withdraw(documentId)
+ expect(response.status).toBe(200)
+ expect(await response.json()).toEqual({documentId,version:2})
+ }
 })

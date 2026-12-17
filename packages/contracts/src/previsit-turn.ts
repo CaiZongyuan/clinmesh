@@ -12,6 +12,7 @@ export const previsitReferenceSchema = z.strictObject({
 export type PrevisitReference = z.infer<typeof previsitReferenceSchema>
 export const previsitGuideSchema = z.string().trim().min(1).refine(value => Array.from(value).length <= 16)
 export const previsitTurnSchema = z.strictObject({
+  speakingFor: visitFactsSchema.shape.facts.element.shape.subject.optional(),
   presentation: z.optional(presentationSchema),
   mode: z.enum(['model', 'raw']),
   questions: z.array(z.string().trim().min(1).max(4000)).max(64).optional(),
