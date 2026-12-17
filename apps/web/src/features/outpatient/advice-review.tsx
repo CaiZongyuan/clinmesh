@@ -253,11 +253,13 @@ export function AdviceReview({
         {updating ? (
           <span
             className="inline-flex items-center gap-1 rounded-md bg-info/10 px-1.5 py-0.5 text-[11px] font-medium text-info"
-            role="status"
+            role="status" aria-label="建议生成"
           >
             <Loader2Icon aria-hidden="true" className="size-3 motion-safe:animate-spin" />
             <span>正在核对…</span>
           </span>
+        ) : !refreshError && !isDegraded ? (
+          <span role="status" aria-label="建议生成" className="text-xs text-muted-foreground">已完成</span>
         ) : null}
       </div>
     </div>
@@ -266,7 +268,7 @@ export function AdviceReview({
     {refreshError ? (
       <div
         className="flex items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/5 px-2.5 py-1.5 text-xs text-warning"
-        role="status"
+        role="status" aria-label="建议生成"
       >
         <span>新资料核对失败，当前仍显示上一版可追溯判断。</span>
         {onRetry ? (

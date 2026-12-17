@@ -497,6 +497,7 @@ it('版本化建议展示本地指南溯源、完整版本演化与变化原因�
   const user = userEvent.setup()
   const { container } = wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r2" turns={[]} detail={visit} />)
   expect(await screen.findByRole('heading', { name: '结合已采信外院重度狭窄 CTA 更新评估建议' })).toBeTruthy()
+  expect(await screen.findByRole('status', { name: '建议生成' })).toHaveProperty('textContent', '已完成')
   expect(screen.getAllByText(/新增已采信的外院冠脉 CTA 报告/).length).toBeGreaterThanOrEqual(1)
   expect(screen.getByText(/2021 ACC\/AHA\/SCAI 血运重建指南/)).toBeTruthy()
   expect(screen.getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()

@@ -404,6 +404,14 @@ export class ClinicalPromptCardService {
     return this.#inpatient
   }
 
+  readAdviceHistory(context: ActorContext, caseId: string) {
+    this.#outpatient.assertRole(context, ['outpatient-doctor'])
+    if (this.#outpatient.assertCaseReadable) this.#outpatient.assertCaseReadable(context, caseId)
+    else this.#outpatient.assertCaseResponsibility(context, caseId)
+    const subject = this.#resolveOutpatientSubject(context, caseId)
+    return this.#promptCards.listAdviceRevisions(context, caseId, subject.encounterId, subject.patientId).revisions
+  }
+
   async readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): Promise<ClinicalPromptBundle> {
     try {
       this.#outpatient.assertRole(context, ['outpatient-doctor'])

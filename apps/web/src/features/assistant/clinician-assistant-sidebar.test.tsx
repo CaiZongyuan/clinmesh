@@ -91,6 +91,7 @@ it.each([false, true])('auto 问诊提议完成后刷新普通就诊的 doctor-c
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/'] }) })
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
   await screen.findByText('准备追问。')
+  expect(screen.getByRole('status', { name: '助手对话' }).textContent).toBe('已完成')
   await waitFor(() => expect(caseReads).toBe(1))
   const composer = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '向临床助手提问' })
   fireEvent.change(composer, { target: { value: '保留本地输入' } })

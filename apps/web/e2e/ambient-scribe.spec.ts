@@ -105,6 +105,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await expect(field).toHaveValue('院内口述。未定稿尾句')
     expect(voice.starts).toBe(2)
 
+    await page.getByRole('button', { name: '家族史', exact: true }).click()
     const other = page.getByLabel('家族史', { exact: true })
     const prior = await other.inputValue()
     const before = voice.audioFrames

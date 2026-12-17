@@ -915,8 +915,7 @@ export class AmbientTriggerService {
     let adviceHistory: OutpatientAdviceRevision[] = []
     if (cds) {
       try {
-        const bundle = await cds.readOutpatientClinicalPrompts(actor, caseId, {})
-        adviceHistory = [...(bundle.adviceHistory ?? [])]
+        adviceHistory = cds.readAdviceHistory(actor, caseId) ?? []
       } catch {
         adviceHistory = []
       }

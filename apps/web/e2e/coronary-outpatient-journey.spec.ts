@@ -260,6 +260,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     await interview.getByRole('button', { name: '向患者提问', exact: true }).click()
     await expect(interview).toContainText('我父亲52岁时得过心梗')
     await doctor.getByRole('button', { name: '收起问诊悬浮窗' }).click()
+    await doctor.getByRole('button', { name: '家族史', exact: true }).click()
     await doctor.getByLabel('家族史', { exact: true }).fill('父亲52岁时曾患心肌梗死。')
     await doctor.getByLabel('家族史', { exact: true }).blur()
     await signFirstAssessment(doctor, true)

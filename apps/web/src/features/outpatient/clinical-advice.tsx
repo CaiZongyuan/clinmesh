@@ -239,9 +239,17 @@ export function ClinicalAdvice({
         </p>)}
       </SourceLink>}
     </section>}
-    {!specialist && (open.isError || report.isError ? <p role="status">{zh ? '部分建议暂不可用' : 'Some advice is unavailable'}</p>
-      : open.isFetching || report.isFetching ? <p role="status">{zh ? '正在核对最新证据…' : 'Checking current evidence…'}</p>
-        : cards.size === 0 && <p className="text-muted-foreground">{zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.'}</p>)}
+    {!hasVersionedAdvice && <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="text-xs text-muted-foreground">
+      {open.isError || report.isError ? <>
+        {zh ? '部分建议暂不可用' : 'Some advice is unavailable'}
+        <Button type="button" size="xs" variant="ghost" onClick={() => {
+          if (open.isError) void open.refetch()
+          if (report.isError) void report.refetch()
+        }}>{zh ? '重试' : 'Retry'}</Button>
+      </> : isRefreshing ? (zh ? '正在核对最新证据…' : 'Checking current evidence…')
+        : cards.size > 0 || specialist ? (zh ? '已完成' : 'Completed')
+          : (zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.')}
+    </div>}
     {!specialist && !open.isFetching && !report.isFetching && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
       <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {

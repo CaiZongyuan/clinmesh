@@ -466,6 +466,10 @@ export class CdsService implements CdsPort {
     return this.#clinicalQuality.enforce(context, input)
   }
 
+  readAdviceHistory(context: ActorContext, caseId: string) {
+    return this.#requirePromptCards().readAdviceHistory(context, caseId)
+  }
+
   readOutpatientClinicalPrompts(
     context: ActorContext,
     caseId: string,

@@ -54,6 +54,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
+  listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
@@ -441,6 +442,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
   const showPrevisitHandoff = !detailUnavailable && detail.data !== undefined
     && detail.data.status !== 'awaiting-doctor' && detail.data.status !== 'awaiting-triage'
+  const previewNoteRef = useRef<() => void>(null)
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
@@ -499,6 +501,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   const dockConsultationPill = consulting && !completionAction.success
   return (
     <OutpatientChangesetProvider value={{
+      onPreviewSign: () => previewNoteRef.current?.(),
+      previewSignDisabled: Boolean(completionReview) || changesetController.previewSignMutation.isPending
+        || changesetController.signMutation.isPending
+        || !listSignableDraftGroups(changesetController.changeset).some(group => group.groupKind === 'clinical-note'),
       controller: changesetController,
       previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
@@ -521,6 +527,8 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            previewNoteRef={previewNoteRef}
+            onConfirmNote={groupId => changesetController.adoptMutation.mutateAsync({ scope: 'section', groupId })}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
