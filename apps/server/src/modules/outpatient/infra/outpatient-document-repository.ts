@@ -323,7 +323,7 @@ export class OutpatientDocumentRepository {
           revision_of_document_id, signed_at
         FROM signed_clinical_document
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        ORDER BY signed_at, document_id
+        ORDER BY julianday(signed_at), document_id
       `).all(context.workspaceId, context.epoch, caseId),
     )
   }
