@@ -29,14 +29,6 @@
     width: auto;
     min-height: 0;
   }
-  [data-cm-openui-node] input[type="range"] {
-    margin: 0;
-    padding: 0;
-    min-height: 0;
-    border: 0;
-    background: transparent;
-    accent-color: #087268;
-  }
 }
 
 @layer components {
@@ -73,7 +65,7 @@
   main:has(.dialogue, .welcome, .upload-shell) { padding: 0; background: #f3f7f8; min-height: 100dvh; }
   .intake header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; }
   .intake header h1 { font-size: 1.0625rem; margin: 0; }
-  .intake header button, .tools button, .hints button { background: transparent; color: #086962; font-size: .98rem; margin: 0; min-height: 44px; width: auto; }
+  .intake header button, .tools button { background: transparent; color: #086962; font-size: .98rem; margin: 0; min-height: 44px; width: auto; }
   .dialogue { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: #f3f7f8; font-size: 1rem; }
   .intake header, .dialogue form { background: white; border: 0 solid #dee8e7; flex: none; }
   .intake header { border-bottom-width: 1px; }
@@ -82,13 +74,9 @@
   .intake header small, .dialogue small, .stamp { font-size: .8rem; margin-top: .1rem; color: #546f70; }
   .stamp { text-align: center; margin: .25rem 0 .94rem; }
   .thread { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .75rem .875rem 1rem; }
-  .bubble, .scale { background: white; width: fit-content; max-width: 92%; margin: 0 auto .8rem 0; line-height: 1.68; border: 1px solid #e0e9eb; padding: .78rem 1rem; border-radius: .25rem 1.1rem 1.1rem; box-shadow: 0 2px 7px #16382e0b; }
+  .bubble { background: white; width: fit-content; max-width: 92%; margin: 0 auto .8rem 0; line-height: 1.68; border: 1px solid #e0e9eb; padding: .78rem 1rem; border-radius: .25rem 1.1rem 1.1rem; box-shadow: 0 2px 7px #16382e0b; }
   .mine { margin-left: auto; margin-right: 0; background: #086e66; color: white; border-color: #086e66; border-radius: 1.1rem .25rem 1.1rem 1.1rem; }
-  .scale { width: 100%; max-width: none; }
-  .scale input { margin: 0; padding: 0; accent-color: #087268; }
-  .hints, .tools, .compose { display: flex; align-items: center; gap: .5rem; }
-  .hints { flex-wrap: wrap; margin-bottom: .65rem; }
-  .hints button { border-radius: 2rem; border: 1px solid #aad2cb; padding: .45rem .85rem; background: white; }
+  .tools, .compose { display: flex; align-items: center; gap: .5rem; }
   .dialogue form { margin: 0; padding: .8rem 1rem max(.3rem, env(safe-area-inset-bottom)); border-radius: 0; border-top-width: 1px; }
   .dialogue textarea { flex: 1; width: 100%; min-width: 0; padding: .6rem; border-radius: .8rem; border: 1px solid #acc8c4; font: inherit; resize: none; color: inherit; background: #f7fafa; }
   .compose { padding: .4rem; border: 1px solid #dbe5ed; border-radius: .9rem; background: #f5f8fa; }
@@ -108,7 +96,7 @@
   .welcome button, .dialogue button { font-size: .94rem; min-height: 44px; }
   .welcome .secondary, .dialogue .secondary { background: white; border: 1px solid #cddbeb; }
   .dialogue .again { background: none; color: #006a61; }
-  .dialogue article, .scale { padding: 1rem; border: 1px solid #dbe7e8; border-radius: .88rem; }
+  .dialogue article { padding: 1rem; border: 1px solid #dbe7e8; border-radius: .88rem; }
   .dialogue article h2 { margin: 0; }
   .dialogue details { margin-bottom: .7rem; border-top: 1px solid #e6edef; }
   .dialogue summary { cursor: pointer; padding: .65rem 0; color: #006a61; font-size: .9rem; }
@@ -199,4 +187,33 @@
     .cm-openui-enter, .cm-confirm-review { animation: none; }
     .thinking-dots i { animation: none; opacity: .75; }
   }
+}
+
+.previsit-card {
+  --card: #fffdf9;
+  --foreground: #1c1a17;
+  --muted: #efeae2;
+  --muted-foreground: #6d665c;
+  --border: #e6dfd3;
+  --border-strong: #cfc6b7;
+  --info: #0e7490;
+}
+.previsit-card button {
+  margin: 0;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+  background: var(--info);
+  color: var(--info-foreground);
+  font-weight: 600;
+}
+.previsit-card button[data-variant="outline"] {
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+}
+.previsit-card svg { fill: var(--muted); stroke: var(--border-strong); }
+.previsit-card svg g[aria-pressed="true"] {
+  fill: color-mix(in oklab, var(--info) 55%, var(--card));
+  stroke: var(--info);
 }

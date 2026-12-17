@@ -39,6 +39,8 @@ export const rowSchema = z.strictObject({
 const viewSchema = z.pipe(z.unknown(), z.transform(value => intakeViewSchema.parse(value)))
 
 export interface PrevisitDisplayContext {
+  readonly departmentCode?: string | undefined
+  readonly clinicCode?: string | undefined
   readonly department: string
   readonly voiceAllowed: boolean
   readonly registration?: PrevisitRegistrationContext | undefined
@@ -138,8 +140,10 @@ export class IntakeService implements PrevisitIntakePort {
           actorId: 'actor-previsit-intake-system', actorKind: 'system', roleCode: 'system-background' },
         patientId: session.patientId, departmentId: visit.departmentId,
       })
+      const { departmentCode, clinicCode, registration } = this.context(session, visit)
       return this.tasks?.()?.suggest(session, text, row.respondent, {
-        signal, forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false }),
+        signal, registration, departmentCode, clinicCode, revisit: visit.revisit,
+        forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false }),
       })
     } catch {
       return undefined
@@ -252,6 +256,7 @@ export class IntakeService implements PrevisitIntakePort {
         const tasks = this.tasks?.()
         const response = text ? tasks?.record(recorder, session, now, text, suggestion) ?? rawTurn() : rawTurn()
         const pending = input.action === 'submit' ? undefined : textCard(response.reply, input.revision + 1, response.mode === 'model')
+        if (pending && response.presentation) pending.presentation = response.presentation
         const chiefComplaint = response.chiefComplaint
         if (chiefComplaint && turns.at(-1)) turns[turns.length - 1]!.chiefComplaint = chiefComplaint
         const summary = !text ? row.summary : response.summary ?? (chiefComplaint

@@ -1,3 +1,5 @@
+import type { PrevisitRecord } from '@clinmesh/contracts/patient-channel'
+import { visitFactConceptNames } from '@clinmesh/contracts/visit-facts'
 import { respondentSchema } from '@clinmesh/contracts/patient-channel'
 import { z } from 'zod'
 
@@ -35,3 +37,16 @@ export const previsitIntakeSchema = z.strictObject({
   }).optional(),
 })
 export type PrevisitIntake = z.infer<typeof previsitIntakeSchema>
+
+export function intakeRecords(visible: PrevisitIntake['visible'], visitDate: string): PrevisitRecord[] {
+  const date = (days: number) => new Date(Date.parse(visitDate) - days * 86_400_000).toISOString().slice(0, 10)
+  const names = new Map<string, string>(Object.entries(visitFactConceptNames))
+  return [
+    ...(visible?.prescriptions ?? []).map(({ daysBeforeVisit, class: concept, ...item }) => ({
+      ...item, type: 'prescription' as const, date: date(daysBeforeVisit), alias: names.get(concept ?? '') ?? '处方药',
+    })),
+    ...(visible?.results ?? []).map(({ daysBeforeVisit, value, ...item }) => ({
+      ...item, type: 'metric' as const, date: date(daysBeforeVisit), value: String(value),
+    })),
+  ]
+}

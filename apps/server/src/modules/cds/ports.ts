@@ -111,7 +111,7 @@ export interface ClinicalPromptCardReadPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
-  readBoundChestComplaint?(context: ActorContext, caseId: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -874,7 +874,7 @@ export interface CdsOutpatientPeerPort extends CdsOutpatientDataPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
   ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
-  readBoundChestComplaint?(context: ActorContext, caseId: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
+  readBoundComplaint?(context: ActorContext, caseId: string, concept: string): Pick<ChestPainAssessment, 'sessionId' | 'respondent' | 'complaint' | 'interview'> | undefined
   findOutpatientCaseById(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

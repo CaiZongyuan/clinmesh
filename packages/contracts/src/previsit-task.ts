@@ -1,4 +1,5 @@
 import { previsitTurnSchema } from './previsit-turn.ts'
+import { presentationSchema } from './patient-channel.ts'
 import { z } from 'zod'
 import { previsitRegistrationContextSchema } from './patient-channel.ts'
 import { visitFactsSchema } from './visit-facts.ts'
@@ -24,7 +25,7 @@ export const previsitTaskViewSchema = z.strictObject({
     nextTarget: previsitTurnSchema.shape.gap,
     urgentInPerson: z.boolean(), wrapUp: z.boolean(), wrapUpReason: previsitTurnSchema.shape.closure,
     modelUnavailable: z.boolean(),
-    card: z.strictObject({ type: z.string(), recordIds: z.array(z.string()) }).nullable(),
+    card: z.nullable(presentationSchema),
   }).optional(),
   revision, turns: z.array(previsitTurnSchema).default([]), visitFacts: visitFactsSchema.default({ version: 0, facts: [], clues: [] }), registration: z.optional(previsitRegistrationContextSchema),
   messages: z.array(message), receipt: previsitReceiptSchema.optional(),
