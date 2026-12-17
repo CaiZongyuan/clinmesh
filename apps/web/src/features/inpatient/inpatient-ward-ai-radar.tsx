@@ -50,8 +50,8 @@ function buildFullWardPrompt(overview: InpatientWardMonitoringOverview, zh: bool
     return `- ${bed.bedName} ${bed.patientName ?? ''}（${bed.primaryDiagnosisDisplay ?? '待诊断'}）：${mews} ${hr} ${spo2}${flags ? `；关注：${flags}` : ''}${bed.hasStandbyPciDecision ? (zh ? '；待同台 PCI 决策' : '; pending Ad-hoc PCI decision') : ''}`
   })
   return zh
-    ? `请根据当前病区实时床位监护摘要，生成今日全病区查房优先级简报（按高危干预 → 围术期/待决策 → 平稳出院评估排序），逐床给出 1 句核心风险与首要查房动作：\n${lines.join('\n')}`
-    : `Based on current live ward telemetry, generate a prioritized ward rounding brief (high-risk -> perioperative/decision -> discharge-ready) with one core risk and first action per bed:\n${lines.join('\n')}`
+    ? `请结合以下当前病区实时床位监护摘要，直接输出一份精炼的「全病区查房巡检简报」（严禁寒暄，控制在 300 字以内），固定按三段 Markdown 归纳：\n1. **病区整体态势**（一句话总结在床/高危/待决策/待回应上报情况）\n2. **查房优先级清单**（按 P1→P2→P3 逐床列出床号姓名、核心异常指标与 1 句首要动作）\n3. **今日必查安全红线**（合并列举全病区需重点拦截的药物、容量或肾功能风险）\n\n实时床位摘要：\n${lines.join('\n')}`
+    : `Using the live ward telemetry below, output a concise "Ward Rounding Brief" (under 200 words, no preamble) in 3 Markdown sections: 1) **Ward Status**, 2) **Priority Bed List** (P1->P3 with core alert & first action), 3) **Key Safety Redlines**:\n${lines.join('\n')}`
 }
 
 export function InpatientWardAiRadar({
@@ -165,7 +165,8 @@ export function InpatientWardAiRadar({
           onClick={() => {
             useInpatientCopilotBridgeStore.getState().requestOpenCopilot({
               admissionId: null,
-              openTab: 'chat',
+              inPlaceBrief: true,
+              openTab: 'suggestions',
               prompt: buildFullWardPrompt(wardMonitoring, zh),
             })
           }}

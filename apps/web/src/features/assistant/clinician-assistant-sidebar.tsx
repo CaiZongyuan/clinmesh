@@ -76,6 +76,7 @@ import {
   AssistantTurnView,
   ClinicianApprovalCard,
   DevReflectionCard,
+  extractMessagePlainText,
   RetryCountdownBanner,
 } from './assistant-turn-components.tsx'
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
@@ -85,7 +86,7 @@ import {
   useUnifiedClinicalSuggestions,
 } from './clinical-suggestions-pane.tsx'
 import { useInpatientCopilotData } from './inpatient-copilot-data.ts'
-import { InpatientSuggestionsPane } from './inpatient-suggestions-pane.tsx'
+import { InpatientSuggestionsPane, type InpatientAiBriefView } from './inpatient-suggestions-pane.tsx'
 import {
   deriveInpatientRedlines,
   deriveInpatientSuggestions,
@@ -676,6 +677,22 @@ export function ClinicianAssistantSidebar({
       setSideChatQuestion(null)
       setHasAgentUiEdits(false)
       clearAgentDraftMarks()
+      activeInpatientBriefScopeRef.current = null
+      setInpatientBriefsByScope((prev) => {
+        let changed = false
+        const next: typeof prev = {}
+        for (const [key, entry] of Object.entries(prev)) {
+          if (entry.pending) {
+            changed = true
+            if (entry.content.length > 0) {
+              next[key] = { ...entry, pending: false }
+            }
+          } else {
+            next[key] = entry
+          }
+        }
+        return changed ? next : prev
+      })
     },
     onStartNewDraft: () => {
       setActiveArtifact(null)
@@ -797,6 +814,133 @@ export function ClinicianAssistantSidebar({
     state => state.dismissedIdsByAdmission[inpatientScopeKey] ?? EMPTY_INPATIENT_FLAG_MAP,
   )
   const inpatientPendingOpenRequest = useInpatientCopilotBridgeStore(state => state.pendingOpenRequest)
+  const [inpatientBriefsByScope, setInpatientBriefsByScope] = useState<
+    Record<
+      string,
+      {
+        readonly baselineAssistantCount: number
+        readonly content: string
+        readonly errorText: string | null
+        readonly generatedAt: string | null
+        readonly kind: 'ward' | 'bedside'
+        readonly observedRun: boolean
+        readonly pending: boolean
+        readonly prevSubmittedAt: number
+        readonly sessionId: string | null
+      }
+    >
+  >({})
+  const activeInpatientBriefScopeRef = useRef<string | null>(null)
+  const inpatientBriefActorScopeKey = `${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId ?? session.actor.roleCode}`
+  const prevInpatientBriefActorScopeRef = useRef(inpatientBriefActorScopeKey)
+
+  useEffect(() => {
+    if (prevInpatientBriefActorScopeRef.current === inpatientBriefActorScopeKey) return
+    prevInpatientBriefActorScopeRef.current = inpatientBriefActorScopeKey
+    activeInpatientBriefScopeRef.current = null
+    setInpatientBriefsByScope({})
+  }, [inpatientBriefActorScopeKey])
+
+  const handleGenerateInpatientBrief = useCallback((prompt: string, kind: 'ward' | 'bedside') => {
+    setRightSidebarTabPref('suggestions')
+    if (sendMutation.isPending) return
+    const baselineAssistantCount = (activeDetail?.messages ?? []).filter(m => m.role === 'assistant').length
+    activeInpatientBriefScopeRef.current = inpatientScopeKey
+    setInpatientBriefsByScope(prev => ({
+      ...prev,
+      [inpatientScopeKey]: {
+        baselineAssistantCount,
+        content: '',
+        errorText: null,
+        generatedAt: null,
+        kind,
+        observedRun: false,
+        pending: true,
+        prevSubmittedAt: sendMutation.submittedAt,
+        sessionId: selectedSessionId,
+      },
+    }))
+    sendDirect(prompt)
+  }, [activeDetail?.messages, inpatientScopeKey, selectedSessionId, sendDirect, sendMutation.isPending, sendMutation.submittedAt, setRightSidebarTabPref])
+
+  useEffect(() => {
+    const scope = activeInpatientBriefScopeRef.current
+    if (!scope) return
+    const req = inpatientBriefsByScope[scope]
+    if (!req || !req.pending) return
+
+    const mutationStarted = sendMutation.isPending || sendMutation.submittedAt !== req.prevSubmittedAt
+    const runningNow = isRunning || sendMutation.isPending
+    const observedRun = req.observedRun || runningNow || mutationStarted
+
+    const detailSessionId = activeDetail?.session.sessionId ?? null
+    const resolvedSessionId = req.sessionId ?? (
+      mutationStarted && !sendMutation.isPending
+        ? (sendMutation.data?.session.sessionId ?? detailSessionId)
+        : null
+    )
+    const canReadDetail = resolvedSessionId !== null && detailSessionId === resolvedSessionId
+
+    const assistantMessages = canReadDetail
+      ? (activeDetail?.messages ?? []).filter(m => m.role === 'assistant')
+      : []
+    const sliceStart = req.sessionId === null && resolvedSessionId !== null ? 0 : req.baselineAssistantCount
+    const extracted = canReadDetail && assistantMessages.length > sliceStart
+      ? assistantMessages
+          .slice(sliceStart)
+          .map(extractMessagePlainText)
+          .filter(Boolean)
+          .join('\n\n')
+          .trim()
+      : req.content
+    const nextContent = extracted.length > 0 ? extracted : req.content
+    const mutationFailed = sendMutation.isError && sendMutation.submittedAt !== req.prevSubmittedAt
+    const waitingForSessionDetail = !mutationFailed && resolvedSessionId !== null && !canReadDetail
+    const finished = mutationFailed || (!runningNow && observedRun && !waitingForSessionDetail)
+    const nextErrorText = finished && nextContent.length === 0
+      ? (displayedError?.message ?? (zh ? '暂未能生成查房简报，请检查 AI 配置或重试。' : 'Unable to generate rounding brief. Check AI settings or retry.'))
+      : null
+
+    if (
+      observedRun === req.observedRun
+      && nextContent === req.content
+      && resolvedSessionId === req.sessionId
+      && !finished
+    ) {
+      return
+    }
+
+    setInpatientBriefsByScope((prev) => {
+      const current = prev[scope]
+      if (!current || !current.pending) return prev
+      return {
+        ...prev,
+        [scope]: {
+          ...current,
+          content: nextContent,
+          errorText: nextErrorText,
+          generatedAt: finished ? new Date().toISOString() : current.generatedAt,
+          observedRun,
+          pending: !finished,
+          sessionId: resolvedSessionId,
+        },
+      }
+    })
+    if (finished) {
+      activeInpatientBriefScopeRef.current = null
+    }
+  }, [
+    activeDetail?.messages,
+    activeDetail?.session.sessionId,
+    displayedError?.message,
+    inpatientBriefsByScope,
+    isRunning,
+    sendMutation.data?.session.sessionId,
+    sendMutation.isError,
+    sendMutation.isPending,
+    sendMutation.submittedAt,
+    zh,
+  ])
 
   useEffect(() => {
     if (!isInpatientDoctor) return
@@ -854,11 +998,15 @@ export function ClinicianAssistantSidebar({
     // Wait until the active encounter matches the target admission so the prompt runs in the patient's isolated session
     if (req.admissionId !== null && activeEncounter.encounterId !== req.admissionId) return
     useInpatientCopilotBridgeStore.getState().consumeOpenRequest(req.nonce)
+    if (req.inPlaceBrief && req.prompt && req.prompt.trim().length > 0) {
+      handleGenerateInpatientBrief(req.prompt, req.admissionId === null ? 'ward' : 'bedside')
+      return
+    }
     setRightSidebarTabPref(req.openTab)
     if (req.prompt && req.prompt.trim().length > 0) {
       sendDirect(req.prompt)
     }
-  }, [activeEncounter.encounterId, inpatientPendingOpenRequest, isInpatientDoctor, open, sendDirect, setRightSidebarTabPref])
+  }, [activeEncounter.encounterId, handleGenerateInpatientBrief, inpatientPendingOpenRequest, isInpatientDoctor, open, sendDirect, setRightSidebarTabPref])
 
   useEffect(() => {
     useClinicalSuggestionsBridgeStore.getState().setHeaderStatus({
@@ -1728,10 +1876,35 @@ export function ClinicianAssistantSidebar({
           isInpatientDoctor ? (
             <InpatientSuggestionsPane
               approvalPending={resolveApprovalMutation.isPending}
+              brief={(() => {
+                const entry = inpatientBriefsByScope[inpatientScopeKey]
+                if (!entry) return null
+                const view: InpatientAiBriefView = {
+                  activityLabel: entry.pending ? activeToolActivityLabel : null,
+                  content: entry.content,
+                  errorText: entry.errorText,
+                  generatedAt: entry.generatedAt,
+                  isRunning: entry.pending,
+                  kind: entry.kind,
+                }
+                return view
+              })()}
               onAskAi={(prompt) => {
                 setRightSidebarTabPref('chat')
                 sendDirect(prompt)
               }}
+              onClearBrief={() => {
+                if (activeInpatientBriefScopeRef.current === inpatientScopeKey) {
+                  activeInpatientBriefScopeRef.current = null
+                }
+                setInpatientBriefsByScope((prev) => {
+                  const next = { ...prev }
+                  delete next[inpatientScopeKey]
+                  return next
+                })
+              }}
+              onGenerateBrief={handleGenerateInpatientBrief}
+              onOpenChat={() => setRightSidebarTabPref('chat')}
               onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
               pendingApprovals={pendingApprovals}
               snapshot={inpatientSnapshot}

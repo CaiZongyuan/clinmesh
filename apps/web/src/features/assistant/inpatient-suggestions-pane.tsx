@@ -6,13 +6,17 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ArrowRightIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   HeartPulseIcon,
+  LoaderCircleIcon,
+  MessageSquareIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
   SparklesIcon,
   XIcon,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
 import { ClinicianApprovalCard } from './assistant-turn-components.tsx'
 import type { InpatientCopilotSnapshot } from './inpatient-copilot-data.ts'
@@ -21,12 +25,26 @@ import {
   deriveInpatientSuggestions,
   type InpatientSuggestionCard,
 } from './inpatient-suggestions-model.ts'
+import { MarkdownRenderer } from './markdown-renderer.tsx'
+
+export interface InpatientAiBriefView {
+  readonly activityLabel: string | null
+  readonly content: string
+  readonly errorText: string | null
+  readonly generatedAt: string | null
+  readonly isRunning: boolean
+  readonly kind: 'ward' | 'bedside'
+}
 
 const EMPTY_FLAG_MAP: Readonly<Record<string, boolean>> = {}
 
 export function InpatientSuggestionsPane({
   approvalPending,
+  brief = null,
   onAskAi,
+  onClearBrief,
+  onGenerateBrief,
+  onOpenChat,
   onResolveApproval,
   pendingApprovals,
   snapshot,
@@ -34,7 +52,11 @@ export function InpatientSuggestionsPane({
   zh,
 }: {
   approvalPending: boolean
+  brief?: InpatientAiBriefView | null | undefined
   onAskAi: (prompt: string) => void
+  onClearBrief?: (() => void) | undefined
+  onGenerateBrief?: ((prompt: string, kind: 'ward' | 'bedside') => void) | undefined
+  onOpenChat?: (() => void) | undefined
   onResolveApproval: (approvalId: string, approved: boolean) => void
   pendingApprovals: readonly AgentPendingApproval[]
   snapshot: InpatientCopilotSnapshot | null
@@ -43,6 +65,8 @@ export function InpatientSuggestionsPane({
 }): React.JSX.Element {
   const t = (cnText: string, enText: string) => (zh ? cnText : enText)
   const scopeKey = snapshot?.admissionId ?? '__ward__'
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const [briefCollapsed, setBriefCollapsed] = useState(false)
 
   const adoptedMap = useInpatientCopilotBridgeStore(
     state => state.adoptedIdsByAdmission[scopeKey] ?? EMPTY_FLAG_MAP,
@@ -94,8 +118,48 @@ export function InpatientSuggestionsPane({
     onAskAi(card.askPrompt)
   }
 
+  const buildBriefPrompt = (): { kind: 'ward' | 'bedside'; prompt: string } => {
+    if (snapshot) {
+      return {
+        kind: 'bedside',
+        prompt: t(
+          `请针对 ${snapshot.bedName} ${snapshot.patientName}（${snapshot.primaryDiagnosisDisplay ?? '在院患者'}）直接输出一份精炼的「床旁查房研判摘要」（严禁寒暄，控制在 300 字以内），固定按三段 Markdown 归纳：\n1. **病情演变结论**（生命体征、MEWS、出入量与关键检验变化）\n2. **安全红线与风险归因**\n3. **今日查房处置清单**（医嘱、检查、手术或出院下一步要点）`,
+          `Output a concise bedside rounding summary for ${snapshot.bedName} ${snapshot.patientName} (under 200 words, no preamble) in 3 Markdown sections: 1) **Clinical Trajectory**, 2) **Safety Redlines & Drivers**, 3) **Today's Action List**.`,
+        ),
+      }
+    }
+    const wardLines = (wardOverview?.beds ?? [])
+      .filter(b => b.occupied && b.admissionId !== null)
+      .map((bed) => {
+        const mews = bed.latestMews ? `MEWS ${bed.latestMews.total}` : 'MEWS -'
+        const hr = bed.latestVital ? `HR ${bed.latestVital.pulseBpm}` : ''
+        const spo2 = bed.latestVital ? `SpO2 ${bed.latestVital.oxygenSaturationPct}%` : ''
+        const flags = bed.watchFlags.map(f => (zh ? f.labelZh : f.labelEn)).join('、')
+        return `- ${bed.bedName} ${bed.patientName ?? ''}（${bed.primaryDiagnosisDisplay ?? '待诊断'}）：${mews} ${hr} ${spo2}${flags ? `；关注：${flags}` : ''}${bed.hasStandbyPciDecision ? (zh ? '；待同台 PCI 决策' : '; pending Ad-hoc PCI') : ''}`
+      })
+    return {
+      kind: 'ward',
+      prompt: t(
+        `请读取当前病区全景监护数据（inpatient.ward-monitoring.read），直接输出一份精炼的「全病区查房巡检简报」（严禁寒暄，控制在 300 字以内），固定按三段 Markdown 归纳：\n1. **病区整体态势**（一句话总结在床/高危/待决策/待回应上报情况）\n2. **查房优先级清单**（按 P1→P2→P3 逐床列出床号姓名、核心异常指标与 1 句首要动作）\n3. **今日必查安全红线**（合并列举全病区需拦截的药物、容量或肾功能风险）${wardLines.length > 0 ? `\n\n当前病区实时摘要：\n${wardLines.join('\n')}` : ''}`,
+        `Read current ward telemetry (inpatient.ward-monitoring.read) and output a concise "Ward Rounding Brief" (under 200 words, no preamble) in 3 Markdown sections: 1) **Ward Status**, 2) **Priority Bed List** (P1->P3 with core alert & first action), 3) **Key Safety Redlines**.`,
+      ),
+    }
+  }
+
+  const triggerInPlaceBrief = () => {
+    const { kind, prompt } = buildBriefPrompt()
+    setBriefCollapsed(false)
+    if (onGenerateBrief) {
+      onGenerateBrief(prompt, kind)
+      scrollContainerRef.current?.scrollTo({ behavior: 'smooth', top: 0 })
+    } else {
+      onAskAi(prompt)
+    }
+  }
+
   return (
     <div
+      ref={scrollContainerRef}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 text-xs"
       data-testid="inpatient-suggestions-pane"
     >
@@ -155,6 +219,109 @@ export function InpatientSuggestionsPane({
           </div>
         )}
       </div>
+
+      {/* 2b. In-Place AI Rounding Brief Summary Card (stays inside Smart Suggestions, never jumps to Chat) */}
+      {brief ? (
+        <section
+          className="mb-3 space-y-2 rounded-lg border border-info/40 bg-info/5 p-2.5"
+          data-testid="inpatient-ai-brief-card"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {brief.isRunning ? (
+                <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-info" />
+              ) : (
+                <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+              )}
+              <h3 className="min-w-0 truncate text-xs font-semibold text-foreground">
+                {brief.kind === 'ward'
+                  ? t('AI 全病区查房巡检简报', 'AI Ward Rounding Brief')
+                  : t('AI 床旁完整查房研判', 'AI Bedside Rounding Brief')}
+              </h3>
+              <Badge className="shrink-0 text-[10px]" variant={brief.isRunning ? 'info' : 'success'}>
+                {brief.isRunning ? t('正在归纳…', 'Synthesizing…') : t('已归纳', 'Ready')}
+              </Badge>
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-label={t('重新生成简报', 'Regenerate brief')}
+                className="size-6 text-muted-foreground hover:text-foreground"
+                disabled={brief.isRunning}
+                size="icon-xs"
+                title={t('重新生成', 'Regenerate')}
+                type="button"
+                variant="ghost"
+                onClick={triggerInPlaceBrief}
+              >
+                <RotateCcwIcon aria-hidden="true" className="size-3" />
+              </Button>
+              <Button
+                aria-label={briefCollapsed ? t('展开简报', 'Expand brief') : t('收起简报', 'Collapse brief')}
+                className="size-6 text-muted-foreground hover:text-foreground"
+                size="icon-xs"
+                title={briefCollapsed ? t('展开', 'Expand') : t('收起', 'Collapse')}
+                type="button"
+                variant="ghost"
+                onClick={() => setBriefCollapsed(prev => !prev)}
+              >
+                {briefCollapsed ? <ChevronDownIcon aria-hidden="true" className="size-3" /> : <ChevronUpIcon aria-hidden="true" className="size-3" />}
+              </Button>
+              {onClearBrief ? (
+                <Button
+                  aria-label={t('关闭简报卡片', 'Close brief card')}
+                  className="size-6 text-muted-foreground hover:text-foreground"
+                  size="icon-xs"
+                  title={t('关闭', 'Close')}
+                  type="button"
+                  variant="ghost"
+                  onClick={onClearBrief}
+                >
+                  <XIcon aria-hidden="true" className="size-3" />
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {!briefCollapsed ? (
+            <div className="space-y-2">
+              {brief.isRunning ? (
+                <p className="text-[11px] text-info" data-testid="inpatient-ai-brief-status">
+                  {brief.activityLabel ?? t('正在结合实时床位监护与临床数据归纳要点…', 'Synthesizing live ward telemetry and clinical findings…')}
+                </p>
+              ) : null}
+
+              {brief.content.length > 0 ? (
+                <div
+                  className="max-h-72 overflow-y-auto rounded-md border border-border/80 bg-card px-2.5 py-2 text-foreground [&_.cm-md-prose]:text-xs [&_.cm-md-prose]:leading-relaxed"
+                  data-testid="inpatient-ai-brief-content"
+                >
+                  <MarkdownRenderer content={brief.content} zh={zh} />
+                </div>
+              ) : brief.errorText ? (
+                <p className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive">
+                  {brief.errorText}
+                </p>
+              ) : null}
+
+              {!brief.isRunning && onOpenChat ? (
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  <Button
+                    className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                    data-testid="inpatient-ai-brief-open-chat"
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                    onClick={onOpenChat}
+                  >
+                    <MessageSquareIcon aria-hidden="true" className="size-3" />
+                    <span>{t('在 AI 助手中继续追问', 'Continue in AI chat')}</span>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* 3. Deterministic Safety Redlines */}
       {redlines.length > 0 ? (
@@ -384,29 +551,29 @@ export function InpatientSuggestionsPane({
         ) : null}
       </section>
 
-      {/* 5. Footer Full Rounding Prompt Trigger */}
+      {/* 5. Footer In-Place AI Brief Trigger (stays inside Smart Suggestions) */}
       <div className="mt-4 border-t border-border pt-3">
         <Button
           className="w-full gap-1.5 border-info/40 bg-info/10 text-xs text-info hover:bg-info/15"
+          data-testid="inpatient-generate-brief-btn"
+          disabled={brief?.isRunning === true}
           size="sm"
           type="button"
           variant="outline"
-          onClick={() => {
-            onAskAi(
-              snapshot
-                ? t(
-                    `请针对 ${snapshot.bedName} ${snapshot.patientName}（${snapshot.primaryDiagnosisDisplay ?? '在院患者'}）生成今日完整查房分析：汇总生命体征趋势、MEWS 变化、出入量与异常检验、安全红线及下一步医嘱/手术/出院计划。`,
-                    `Generate a full rounding assessment for ${snapshot.bedName} ${snapshot.patientName} summarizing vitals, MEWS, fluid balance, labs, safety redlines, and next actions.`,
-                  )
-                : t(
-                    '请读取当前病区全景监护数据（inpatient.ward-monitoring.read），生成今日全病区查房优先级简报与逐床首要处置建议。',
-                    'Read current ward telemetry and generate today’s prioritized ward rounding brief.',
-                  ),
-            )
-          }}
+          onClick={triggerInPlaceBrief}
         >
-          <SparklesIcon aria-hidden="true" className="size-3.5" />
-          <span>{snapshot ? t('让 AI 生成完整查房研判', 'Ask AI for full bedside rounding brief') : t('让 AI 生成全病区查房巡检简报', 'Ask AI for ward rounding brief')}</span>
+          {brief?.isRunning ? (
+            <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
+          ) : (
+            <SparklesIcon aria-hidden="true" className="size-3.5" />
+          )}
+          <span>
+            {brief?.isRunning
+              ? t('正在生成并归纳简报…', 'Synthesizing brief…')
+              : snapshot
+                ? t('让 AI 生成完整查房研判', 'Generate bedside rounding brief')
+                : t('让 AI 生成全病区查房巡检简报', 'Generate ward rounding brief')}
+          </span>
         </Button>
       </div>
     </div>

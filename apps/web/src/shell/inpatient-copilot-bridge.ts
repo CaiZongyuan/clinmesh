@@ -3,6 +3,7 @@ import { create } from 'zustand'
 
 export interface PendingInpatientCopilotOpenRequest {
   readonly admissionId: string | null
+  readonly inPlaceBrief?: boolean | undefined
   readonly nonce: number
   readonly openTab: 'suggestions' | 'chat'
   readonly prompt?: string | undefined

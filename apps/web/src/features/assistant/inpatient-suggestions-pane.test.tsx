@@ -210,4 +210,91 @@ describe('InpatientSuggestionsPane (#1034)', () => {
     expect(onAskAi).toHaveBeenCalledTimes(1)
     expect(onAskAi.mock.calls[0]?.[0]).toContain('赵德明')
   })
+
+  it('点击生成全病区查房巡检简报时原位留在智能建议区归纳展示，不跳转至 AI 助手页签', async () => {
+    const user = userEvent.setup()
+    const onAskAi = vi.fn()
+    const onGenerateBrief = vi.fn()
+    const onOpenChat = vi.fn()
+    const onClearBrief = vi.fn()
+
+    const { rerender } = render(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        brief={null}
+        onAskAi={onAskAi}
+        onClearBrief={onClearBrief}
+        onGenerateBrief={onGenerateBrief}
+        onOpenChat={onOpenChat}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={null}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+
+    // Clicking the ward brief button calls onGenerateBrief (in-place) and does NOT jump to AI chat (onAskAi)
+    await user.click(screen.getByTestId('inpatient-generate-brief-btn'))
+    expect(onGenerateBrief).toHaveBeenCalledTimes(1)
+    expect(onGenerateBrief.mock.calls[0]?.[1]).toBe('ward')
+    expect(onAskAi).not.toHaveBeenCalled()
+
+    // While running, shows live synthesis status inside Smart Suggestions
+    rerender(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        brief={{
+          activityLabel: '正在读取全病区实时监护数据…',
+          content: '',
+          errorText: null,
+          generatedAt: null,
+          isRunning: true,
+          kind: 'ward',
+        }}
+        onAskAi={onAskAi}
+        onClearBrief={onClearBrief}
+        onGenerateBrief={onGenerateBrief}
+        onOpenChat={onOpenChat}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={null}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+    expect(screen.getByTestId('inpatient-ai-brief-card')).toBeDefined()
+    expect(screen.getByTestId('inpatient-ai-brief-status').textContent).toContain('正在读取全病区实时监护数据')
+
+    // Once completed, renders summarized Markdown directly inside the Smart Suggestions brief card
+    rerender(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        brief={{
+          activityLabel: null,
+          content: '1. **病区整体态势**：在床 3 床，高危 1 床（2床赵德明 MEWS 4）。\n2. **查房优先级清单**：P1 2床赵德明限液利尿；P2 1床周秀兰确认同台 PCI。',
+          errorText: null,
+          generatedAt: nowIso,
+          isRunning: false,
+          kind: 'ward',
+        }}
+        onAskAi={onAskAi}
+        onClearBrief={onClearBrief}
+        onGenerateBrief={onGenerateBrief}
+        onOpenChat={onOpenChat}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={null}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+    const content = screen.getByTestId('inpatient-ai-brief-content')
+    expect(content.textContent).toContain('病区整体态势')
+    expect(content.textContent).toContain('2床赵德明')
+
+    // Optional explicit handoff to AI chat works only when user explicitly clicks it
+    await user.click(screen.getByTestId('inpatient-ai-brief-open-chat'))
+    expect(onOpenChat).toHaveBeenCalledTimes(1)
+  })
 })
