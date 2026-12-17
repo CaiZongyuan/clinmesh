@@ -255,8 +255,11 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     update((manual ? '人工' : '合成') + '分诊完成 · 等待医生接诊与签发', false)
     watchOrders(visit)
     await focus(doctor.page)
+    const caseCard = doctor.page.locator(`[data-agent-selection="${visit.outpatientCaseId}"]`)
     const queueTab = doctor.page.getByRole('tab', { name: '待诊', exact: true })
-    if (await queueTab.isVisible()) await queueTab.click()
+    if (!(await caseCard.isVisible()) && await queueTab.isVisible() && await queueTab.getAttribute('aria-selected') !== 'true') {
+      await queueTab.click()
+    }
     console.info('请医生本人接诊、签发及复核。仅自动模拟收取本次签发的检验、功能检查和放射费用。')
   }
 

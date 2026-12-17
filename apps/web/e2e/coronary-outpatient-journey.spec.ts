@@ -8,6 +8,7 @@ import { billingQueueSchema, commandResponseSchema, registrationQueueSchema, enc
 import { syntheticCaseRegistrationListSchema, startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test, expect } from './fixtures.ts'
 import { closeQueue, openQueue, expectConsultationStarted } from './queue-overlay.fixture.ts'
 import { signInitialOutpatientRecordInWorkspace, signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
@@ -545,6 +546,67 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await expect(reviewDialog).toContainText('尚无已采信的外院资料')
   } finally {
     await Promise.all([phone.close(), doctor.close()])
+    await app.close()
+  }
+})
+
+test('诊断页在评分懒加载块与专病包提示同帧挂载时不折叠添加诊断入口', async ({ page: doctor, webRoot }) => {
+  const app = await startBrowserServer(webRoot, {
+    patientPersonaModel: 'synthetic-persona',
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: {
+      completeJson: async () => ({ model: 'synthetic-persona', content: JSON.stringify(persona) }),
+    },
+  })
+  try {
+    await startConsultationCase(app.runtime, app.password, app.origin, {
+      chiefComplaint: '劳力性胸闷两周',
+      temperatureC: 36.6,
+    })
+    await doctor.setViewportSize({ width: 1440, height: 900 })
+    await loginStaffPage(doctor, app.origin, '/consultation', 'doctor@demo.clinmesh.local', app.password)
+    await openQueue(doctor)
+    await doctor.getByRole('tab', { name: '待诊', exact: true }).click()
+    await doctor.getByRole('button', { name: /^选择病例 / }).click()
+    await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(doctor)
+    await closeQueue(doctor)
+
+    let releaseScoresChunk!: () => void
+    const scoresChunkHeld = new Promise<void>(resolve => { releaseScoresChunk = resolve })
+    let scoresChunkRequested!: () => void
+    const scoresChunkArrived = new Promise<void>(resolve => { scoresChunkRequested = resolve })
+    await doctor.route('**/assets/clinical-scores-panel*.js', async (route) => {
+      scoresChunkRequested()
+      await scoresChunkHeld
+      await route.continue()
+    })
+
+    await openWorkspaceTab(doctor, '诊断')
+    const addDiagnosis = doctor.getByRole('button', { name: '添加诊断', exact: true })
+    await expect(addDiagnosis).toBeVisible()
+    await scoresChunkArrived
+
+    // 模拟真实竞态：专病包提示在临床评分懒加载 <details> 挂载同一布局帧更新诊断工作区内部文本。
+    await doctor.evaluate(() => {
+      const panel = document.querySelector('[data-agent-section="diagnosis"]')
+      const pendingText = panel?.querySelector('[data-doctor-order-workspace] [data-order-pending] p')
+      if (!panel || !pendingText) throw new Error('Missing diagnosis workspace DOM nodes')
+      const observer = new MutationObserver(() => {
+        if (panel.querySelector('details.clinmesh-inpatient-disclosure')) {
+          pendingText.textContent = '暂无待签批诊断（专病包同步完成）'
+          observer.disconnect()
+        }
+      })
+      observer.observe(panel, { childList: true, subtree: true })
+    })
+
+    releaseScoresChunk()
+    await expect(doctor.getByText('专病风险评估与临床评分')).toBeVisible()
+    await expect(addDiagnosis).toBeVisible()
+    const box = await addDiagnosis.boundingBox()
+    expect(box?.height ?? 0).toBeGreaterThan(0)
+  } finally {
     await app.close()
   }
 })

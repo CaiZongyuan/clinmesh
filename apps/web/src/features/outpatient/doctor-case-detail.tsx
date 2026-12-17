@@ -56,7 +56,7 @@ import type { DiagnosisPageActions } from './diagnosis-page.tsx'
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
-import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
+import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, SubmittingFieldset, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { RevisitEditor } from './doctor-revisit-editor.tsx'
@@ -949,7 +949,7 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.diagnosis} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
-            <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('diagnosis') === true}>
+            <SubmittingFieldset disabled={preparation?.submitting('diagnosis') === true}>
               {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
                 <Skeleton className="h-72 w-full" />
               ) : catalog.isError ? (
@@ -992,7 +992,7 @@ export function CaseDetail({
                   scope={recommendationScope}
                 />
               </SectionErrorBoundary>
-            </fieldset>
+            </SubmittingFieldset>
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
@@ -1045,7 +1045,7 @@ export function CaseDetail({
                 )
               })()}
               <TabsContent keepMounted value="laboratory"><DoctorDraftScope caseId={detail.caseId} kind="laboratory" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['laboratory'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('laboratory') === true}><LaboratoryPage
+                <SubmittingFieldset disabled={preparation?.submitting('laboratory') === true}><LaboratoryPage
                   actionContext={investigationActionContext}
                   actions={laboratoryRequestActions}
                   recommendationScope={recommendationScope}
@@ -1074,10 +1074,10 @@ export function CaseDetail({
                   onSelectRequest={id => onSelectInvestigationRequest('laboratory', id)}
                   selectedReportId={investigationView.reportId}
                   showCorrection={correctionTarget === 'laboratory'}
-                /></fieldset>
+                /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
               <TabsContent keepMounted value="imaging"><DoctorDraftScope caseId={detail.caseId} kind="imaging" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['imaging'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('imaging') === true}><ImagingPage
+                <SubmittingFieldset disabled={preparation?.submitting('imaging') === true}><ImagingPage
                   actionContext={investigationActionContext}
                   actions={imagingActions}
                   recommendationScope={recommendationScope}
@@ -1095,11 +1095,11 @@ export function CaseDetail({
                   selectedRequestId={investigationView.selected.imaging}
                   onSelectRequest={id => onSelectInvestigationRequest('imaging', id)}
                   selectedReportId={investigationView.reportId}
-                /></fieldset>
+                /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
               <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={investigationView.category === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
               <TabsContent keepMounted value="pathology"><DoctorDraftScope caseId={detail.caseId} kind="pathology" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['pathology'] ?? 0} locale={locale}>
-                <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('pathology') === true}><PathologyPage
+                <SubmittingFieldset disabled={preparation?.submitting('pathology') === true}><PathologyPage
                   actionContext={investigationActionContext}
                   actions={pathologyActions}
                   recommendationScope={recommendationScope}
@@ -1117,7 +1117,7 @@ export function CaseDetail({
                   selectedRequestId={investigationView.selected.pathology}
                   onSelectRequest={id => onSelectInvestigationRequest('pathology', id)}
                   selectedReportId={investigationView.reportId}
-                /></fieldset>
+                /></SubmittingFieldset>
               </DoctorDraftScope></TabsContent>
             </Tabs>
           </DoctorCasePanel>
@@ -1133,7 +1133,7 @@ export function CaseDetail({
                 title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
               />
             ) : catalog.data.prescriptionConclusionSupported ? (
-              <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('prescription') === true}><PrescriptionPage
+              <SubmittingFieldset disabled={preparation?.submitting('prescription') === true}><PrescriptionPage
                 actions={prescriptionActions}
                 recommendationScope={recommendationScope}
                 recommendationRevision={recommendationRevision}
@@ -1148,7 +1148,7 @@ export function CaseDetail({
                 orderGate={orderGate}
                 readOnly={clinicalReadOnly}
                 referenceSearch={referenceCatalogSearches.medications}
-              /></fieldset>
+              /></SubmittingFieldset>
             ) : null}
           </DoctorDraftScope></DoctorCasePanel>
         </WorkspaceTabs>

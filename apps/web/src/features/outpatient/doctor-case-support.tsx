@@ -192,6 +192,20 @@ export function ErrorAlert({ message, title }: { message: string; title: string 
   return <Alert variant="destructive"><CircleAlertIcon aria-hidden="true" /><AlertTitle>{title}</AlertTitle><AlertDescription>{message}</AlertDescription></Alert>
 }
 
+/**
+ * 门诊页签提交态容器：在 `<fieldset>` 内固定包裹单一稳定 `<div>`，
+ * 避免 Chromium Blink 在 `<fieldset>` 直接子列表变化（如懒加载 `<details>` 挂载）
+ * 与内部 `@container/order-workspace`（`container-type: inline-size`）同帧更新时
+ * 丢失容器子项布局并折叠为 `0×0`。
+ */
+export function SubmittingFieldset({ children, disabled }: { children: ReactNode; disabled: boolean }): React.JSX.Element {
+  return (
+    <fieldset className="min-w-0 border-0 p-0" disabled={disabled}>
+      <div className="min-w-0">{children}</div>
+    </fieldset>
+  )
+}
+
 export function doctorRecord(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Doctor Agent input must be an object')
