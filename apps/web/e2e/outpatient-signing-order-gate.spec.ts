@@ -236,7 +236,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await expect(pendingLab.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)
   // 清空本次手动检验草稿，测试后续直接完诊门禁
   await pendingLab.getByRole('button', { name: '清空待签批', exact: true }).click()
-  await expect(pendingLab.getByText('尚未选择检验项目', { exact: true })).toBeVisible()
+  await expect(pendingLab.getByText('暂无待签批检验项目', { exact: true })).toBeVisible()
 
   await openWorkspaceTab(page, '处方')
   await expect(pendingPrescription.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)

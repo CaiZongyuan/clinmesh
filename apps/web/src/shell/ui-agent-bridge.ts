@@ -498,6 +498,10 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     if (exact instanceof HTMLElement) return exact
     const snap = agent.snapshot().filter(entry => !entry.offPage)
     const matchedComp = snap.find(entry => entry.ref === ref || entry.label === ref)
+    if (matchedComp !== undefined) {
+      const matchedEl = elementOf(matchedComp.ref)
+      if (matchedEl instanceof HTMLElement) return matchedEl
+    }
     const searchLabel = matchedComp?.label ?? ref
     const preferRole = matchedComp?.component === 'tabs'
       ? 'tab'

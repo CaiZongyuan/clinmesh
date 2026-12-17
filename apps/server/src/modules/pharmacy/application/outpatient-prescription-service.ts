@@ -155,8 +155,9 @@ export class OutpatientPrescriptionService {
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
     catalogItemId?: string,
+    details?: Record<string, unknown>,
   ): Error {
-    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality, details)
     if (catalogItemId && Object.isExtensible(error)) Object.defineProperty(error, 'catalogItemId', { value: catalogItemId })
     return error
   }
@@ -913,25 +914,25 @@ export class OutpatientPrescriptionService {
       )
     }
     const confirmedCodes = definitive.map(entry => entry.code)
-    for (const medication of medications) {
-      if (medication.external) continue
+    const disallowedIds = medications.filter(medication => {
+      if (medication.external) return false
       const config = prescriptionMedicationCatalogConfigSchema.parse(
         JSON.parse(medication.catalog.config_json ?? '{}') as unknown,
       )
-      if (
-        config.safety
-          ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
-          : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
-      ) {
-        throw this.#workflowError(
-          'CATALOG_CONFLICT',
-          `The confirmed diagnosis does not allow ${medication.catalogItemId}`,
-          undefined,
-          'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
-          undefined,
-          medication.catalogItemId,
-        )
-      }
+      return config.safety
+        ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
+        : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
+    }).map(medication => medication.catalogItemId)
+    if (disallowedIds.length > 0) {
+      throw this.#workflowError(
+        'CATALOG_CONFLICT',
+        `The confirmed diagnosis does not allow ${disallowedIds.join(', ')}`,
+        undefined,
+        'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+        undefined,
+        disallowedIds.length === 1 ? disallowedIds[0] : undefined,
+        { medicationCatalogItemIds: disallowedIds },
+      )
     }
     const quality = this.#cds.enforceClinicalQuality(input.context, {
       check: this.#cds.evaluateOutpatientPrescriptionQuality(input.context, {
@@ -2308,13 +2309,20 @@ export class OutpatientPrescriptionService {
         && config.safety
         && !medicationIndicationMatches(config.safety.indicationPrefixes, diagnosisCodes)
       ) {
+        // 首个不符药品触发报错时一并列出其余适应证不符的药品，供医生逐行处理。
+        const disallowedIds = medications.filter(candidate => {
+          const candidateConfig = legacyMedicationCatalogConfigSchema.safeParse(JSON.parse(candidate.configJson ?? '{}'))
+          return candidateConfig.success && candidateConfig.data.safety !== undefined
+            && !medicationIndicationMatches(candidateConfig.data.safety.indicationPrefixes, diagnosisCodes)
+        }).map(candidate => candidate.catalogItemId)
         throw this.#workflowError(
           'CATALOG_CONFLICT',
-          `The diagnosis does not allow ${medication.catalogItemId}`,
+          `The diagnosis does not allow ${disallowedIds.join(', ')}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
           undefined,
-          medication.catalogItemId,
+          disallowedIds.length === 1 ? disallowedIds[0] : undefined,
+          { medicationCatalogItemIds: disallowedIds },
         )
       }
       const otherMedicationIds = medications

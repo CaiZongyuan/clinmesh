@@ -77,6 +77,7 @@ import {
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import type { LaboratoryPageActions } from './laboratory-page.tsx'
 import type { PathologyPageActions } from './pathology-page.tsx'
+import { InvestigationOverview, investigationStage } from './investigation-overview.tsx'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
@@ -317,6 +318,9 @@ export function CaseDetail({
   })
   const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
+  // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。
+  const [orderingOpenFor, setOrderingOpenFor] = useState<string>()
+  const orderingCollapsed = investigationActionContext !== undefined && orderingOpenFor !== detail.caseId && investigationStage(detail) !== 'order'
   const navigateInvestigationTarget = useCallback((target: EncounterCompletionTarget): void => {
     if (target === 'laboratory' || target === 'imaging' || target === 'pathology' || target === 'examination') {
       const requests = caseInvestigationRequests(detail)[target]
@@ -324,8 +328,9 @@ export function CaseDetail({
         ?? requests?.find(request => request.report !== undefined)
         ?? requests?.[0]
       onSelectInvestigation(target, selected?.id)
+      setOrderingOpenFor(detail.caseId)
     }
-  }, [detail.laboratoryRequests, detail.imagingRequests, detail.pathologyRequests, detail.examinationRequests, onSelectInvestigation])
+  }, [detail.caseId, detail.laboratoryRequests, detail.imagingRequests, detail.pathologyRequests, detail.examinationRequests, onSelectInvestigation])
   useEffect(() => {
     if (correctionTarget === undefined) return
     const key = `${detail.caseId}:${correctionTarget}`
@@ -980,8 +985,16 @@ export function CaseDetail({
           <DoctorCasePanel value="laboratory">
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
               groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === investigationView.category)} /> : null}
-            {investigationActionContext === undefined ? null : <OutpatientReportReader summary={noteSummary} onReview={showReportReview} context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />}
-            <Tabs onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
+            {investigationActionContext === undefined ? null : <OutpatientReportReader summary={noteSummary} onReview={showReportReview} context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly}>
+              {open => <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale} onRead={open} readOnly={clinicalReadOnly} />}
+            </OutpatientReportReader>}
+            {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
+              <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
+                <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
+                <span className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '检验 · 放射检查 · 病理会诊 · 功能检查' : 'Laboratory · Radiology · Pathology · Functional examination'}</span>
+              </Button>
+            )}
+            <Tabs className={orderingCollapsed ? 'hidden' : undefined} onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
               {(() => {
                 const countInvestigationPending = (kind: 'laboratory' | 'imaging' | 'pathology' | 'examination'): number => {
                   const group = findOpenDraftGroup(changeset, 'investigation-batch', kind)
@@ -994,13 +1007,6 @@ export function CaseDetail({
                 const imgPending = countInvestigationPending('imaging')
                 const pathPending = countInvestigationPending('pathology')
                 const examPending = countInvestigationPending('examination')
-                const allActiveRequests = [
-                  ...(detail.laboratoryRequests?.requests ?? []),
-                  ...(detail.examinationRequests?.requests ?? []),
-                  ...(detail.imagingRequests?.requests ?? []),
-                  ...(detail.pathologyRequests?.requests ?? []),
-                ].filter(r => r.status !== 'cancelled' && (r.report !== undefined || r.status === 'reported' || r.status === 'acknowledged'))
-                const reviewedReports = allActiveRequests.filter(r => r.status === 'acknowledged' || r.report?.acknowledgement !== undefined).length
                 const zh = locale === 'zh-CN'
                 return (
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
@@ -1022,11 +1028,6 @@ export function CaseDetail({
                         {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
                       </TabsTrigger>
                     </TabsList>
-                    {allActiveRequests.length === 0 ? null : <span className="text-xs text-muted-foreground tabular-nums">
-                      {zh
-                        ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`
-                        : `Required report review: ${reviewedReports}/${allActiveRequests.length} reviewed`}
-                    </span>}
                   </div>
                 )
               })()}
@@ -1152,6 +1153,7 @@ export function CaseDetail({
                     || item.previousReports.some(report => report.diagnosticReportId === reportId))
                   if (request !== undefined) {
                     onSelectInvestigation(category, request.id, reportId)
+                    setOrderingOpenFor(detail.caseId)
                     break
                   }
                 }

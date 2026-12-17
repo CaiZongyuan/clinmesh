@@ -45,7 +45,7 @@ import type { ImagingSummaryInsertion, ImagingViewState } from './imaging-page.t
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions, OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
+import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
@@ -739,7 +739,6 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="pathology" records={(state?.requests ?? []).map(request => ({ request, title: request.service.name, statusLabel: statusLabels[request.status][zh ? 0 : 1] }))} onSelectRequest={selectRequest} selectedRequestId={selectedRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}

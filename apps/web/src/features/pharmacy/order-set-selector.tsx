@@ -9,6 +9,7 @@ import {
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import { useId, useState } from 'react'
@@ -56,6 +57,8 @@ function badgeFor(d: OrderSetDraftItem['disposition'], zh: boolean): [string, 'o
 }
 
 export function OrderSetSelectorBar({
+  className,
+  collapsible = false,
   disabled = false,
   draftDestination = 'legacy',
   excludeKinds,
@@ -64,6 +67,10 @@ export function OrderSetSelectorBar({
   onApply,
   target,
 }: {
+  /** 展开后选择条容器的附加样式，供父级横排换行时使用。 */
+  className?: string | undefined
+  /** 先收成「套用组套」按钮，点击后才展开选择条。 */
+  collapsible?: boolean | undefined
   disabled?: boolean | undefined
   draftDestination?: 'legacy' | 'changeset'
   excludeKinds?: readonly OrderSetItemKind[] | undefined
@@ -81,6 +88,7 @@ export function OrderSetSelectorBar({
     && (!itemKinds || o.itemKinds.some(k => itemKinds.includes(k)))
     && (!excludeKinds || !o.itemKinds.some(k => excludeKinds.includes(k))))
   const [picked, setPicked] = useState<OrderSetTemplateId | undefined>(list[0]?.id)
+  const [open, setOpen] = useState(!collapsible)
   const active = picked && list.some(o => o.id === picked) ? picked : list[0]?.id
   const tid = target.scope === 'outpatient' ? target.caseId : target.admissionId
   const key = `${target.scope}:${tid}`
@@ -98,6 +106,9 @@ export function OrderSetSelectorBar({
   })
 
   if (!list.length || !active) return null
+  if (!open) {
+    return <Button disabled={disabled} onClick={() => setOpen(true)} size="sm" type="button" variant="outline">{t('套用组套', 'Order sets')}</Button>
+  }
 
   const busy = run.isPending
   const cur = run.data?.key === key ? run.data : null
@@ -106,10 +117,8 @@ export function OrderSetSelectorBar({
   const alert = err ? `${t('组套预筛读取失败：', 'Failed to load order set screening: ')}${getWorkspaceErrorMessage(err, getWorkspaceMessages(locale))}` : applyErr
   const flagged = cur?.draft.items.filter(i => badgeFor(i.disposition, zh) !== undefined) ?? []
 
-  const Container = target.scope === 'outpatient' ? 'details' : 'div'
   return (
-    <Container key={key} className="flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3">
-      {target.scope === 'outpatient' ? <summary className="cursor-pointer text-xs font-medium">{t('专病组套', 'Specialty order sets')}</summary> : null}
+    <div key={key} className={cn('flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3', className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">{t('专病组套', 'Specialty order set')}</span>
         <div className="min-w-40 flex-1 max-w-xs">
@@ -125,6 +134,7 @@ export function OrderSetSelectorBar({
         <Button agentResponsibility disabled={disabled || busy} onClick={() => { if (!disabled && !busy) run.mutate({ id: active, key }) }} size="sm" type="button" variant="outline">
           {busy ? t('正在预筛…', 'Screening…') : t('套用专病组套', 'Apply order set')}
         </Button>
+        {collapsible ? <Button disabled={busy} onClick={() => setOpen(false)} size="sm" type="button" variant="ghost">{t('收起', 'Collapse')}</Button> : null}
       </div>
       {alert ? <Alert variant="destructive"><AlertDescription>{alert}</AlertDescription></Alert> : null}
       {cur && !applyErr ? (
@@ -157,7 +167,7 @@ export function OrderSetSelectorBar({
           ) : null}
         </div>
       ) : null}
-    </Container>
+    </div>
   )
 }
 

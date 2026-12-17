@@ -437,6 +437,7 @@ export function CommittedRowRemoval({
 export function InlineDraftListRow({
   mode,
   fieldPath,
+  rowLabel,
   stale = false,
   issues = [],
   locale,
@@ -449,6 +450,7 @@ export function InlineDraftListRow({
 }: {
   readonly mode: 'adopted' | 'agent-add' | 'agent-remove'
   readonly fieldPath?: string | undefined
+  readonly rowLabel?: string | undefined
   readonly stale?: boolean | undefined
   readonly issues?: readonly InlineFieldIssue[] | undefined
   readonly locale: WorkspaceLocale
@@ -461,17 +463,20 @@ export function InlineDraftListRow({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const isAgentRow = mode === 'agent-add' || mode === 'agent-remove'
+  const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
 
   return (
     <div
+      aria-label={rowLabel}
       className={cn(
         'group/draft-row flex min-w-0 flex-col gap-1 rounded-md border px-3 py-2 transition-colors',
         mode === 'agent-add' && 'border-info/35 border-l-2 border-l-info bg-info/8',
         mode === 'agent-remove' && 'border-warning/40 border-l-2 border-l-warning bg-warning/8',
-        mode === 'adopted' && 'border-border bg-card',
+        mode === 'adopted' && (hasHardBlock ? 'border-destructive/40 bg-destructive/5' : 'border-border bg-card'),
       )}
       data-changeset-field={fieldPath}
       data-changeset-row-mode={mode}
+      role={rowLabel === undefined ? undefined : 'group'}
     >
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className={cn('min-w-0 flex-1', mode === 'agent-remove' && 'line-through opacity-75')}>

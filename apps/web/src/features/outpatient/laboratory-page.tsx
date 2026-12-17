@@ -1,7 +1,7 @@
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { investigationStatusLabels } from '../diagnostics/index.ts'
-import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
+import { OutpatientReportAcknowledgement, type OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
@@ -63,8 +63,6 @@ import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftFieldE
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
@@ -240,9 +238,9 @@ export function LaboratoryPage({
   showCorrection,
 }: {
   active?: boolean | undefined
+  actionContext?: OutpatientInvestigationActionContext | undefined
   editDraft?: boolean | undefined
   actions: LaboratoryPageActions
-  actionContext?: OutpatientInvestigationActionContext | undefined
   catalogError: Error | null
   catalogPending: boolean
   detail: DoctorCaseDetail
@@ -646,6 +644,7 @@ function LaboratoryRequestEditor({
     <section aria-labelledby={requestHeadingId} className="flex min-w-0 flex-col gap-2" data-changeset-section="laboratory">
       <h3 className="sr-only" id={requestHeadingId}>{messages.laboratoryOrder}</h3>
       <OrderSetSelectorBar
+        collapsible
         disabled={readOnly || mutationPending}
         itemKinds={['laboratory', 'examination']}
         locale={locale}
@@ -698,7 +697,6 @@ function LaboratoryRequestEditor({
       ),
     }
   })
-
   const agentAddRows = safeDrafts
     .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
     .flatMap((draft) => {
@@ -718,7 +716,7 @@ function LaboratoryRequestEditor({
     <OutpatientInvestigationDraftList
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
-      emptyText={messages.laboratoryItemEmpty}
+      emptyText={zh ? '暂无待签批检验项目' : 'No pending laboratory orders'}
       errorMessage={composerOpen ? null : editError}
       footerContent={
         <>
@@ -791,7 +789,6 @@ function LaboratoryRequestEditor({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, locale) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),

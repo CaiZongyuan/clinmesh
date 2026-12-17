@@ -37,7 +37,6 @@ import {
 import {
   ExaminationReportText,
   OutpatientReportAcknowledgement,
-  OutpatientInvestigationActions,
   outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
@@ -273,27 +272,11 @@ export function ExaminationPage({
   return (
     <section className="min-w-0" data-changeset-section="examination" id={elementId} tabIndex={-1}>
       <InvestigationRequestWorkspace
-        actionRecords={
-          actionContext ? (
-            <OutpatientInvestigationActions
-              context={actionContext}
-              kind="examination"
-              locale={locale}
-              onSelectRequest={onSelectRequest}
-              readOnly={propReadOnly}
-              records={requests.map(request => ({
-                request,
-                title: request.service.name,
-                statusLabel: label(request),
-              }))}
-              selectedRequestId={selected?.id}
-            />
-          ) : null
-        }
         entry={
           readOnly ? null : (
             <FieldGroup>
               <OrderSetSelectorBar
+                collapsible
                 disabled={readOnly || mutationPending}
                 excludeKinds={['medication']}
                 itemKinds={['examination']}

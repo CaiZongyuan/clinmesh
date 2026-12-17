@@ -43,7 +43,7 @@ import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions, OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
+import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
@@ -399,6 +399,7 @@ export function ImagingPage({
   state, selectedRequestId, onSelectRequest, selectedReportId, actionContext, orderGate,
 }: {
   actions: ImagingPageActions
+  actionContext?: OutpatientInvestigationActionContext | undefined
   active?: boolean | undefined
   editDraft?: boolean | undefined
   caseId: string
@@ -413,7 +414,6 @@ export function ImagingPage({
   selectedRequestId?: string | undefined
   onSelectRequest?: ((id: string) => void) | undefined
   selectedReportId?: string | undefined
-  actionContext?: OutpatientInvestigationActionContext | undefined
 }) {
   const dismissDraftItem = useDoctorDraftItemEdit()
   const zh = locale === 'zh-CN'
@@ -667,7 +667,6 @@ export function ImagingPage({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="imaging" records={(state?.requests ?? []).map(request => ({ request, title: request.service.name, statusLabel: statusLabels[request.status][zh ? 0 : 1] }))} onSelectRequest={selectRequest} selectedRequestId={selectedRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale}
         onSelectRequest={selectRequest}

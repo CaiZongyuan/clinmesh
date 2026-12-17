@@ -77,20 +77,24 @@ function server(count = 3) {
   }))
   return { controls, posts, lookups, get: () => current, update: (value: unknown) => { current = doctorCaseDetailSchema.parse(value) } }
 }
-function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US', inline = false, ready = true }) {
+function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US', inline = false, ready = true, withChildren = true }: { boundSession?: SessionContext; locale?: 'zh-CN' | 'en-US'; inline?: boolean; ready?: boolean; withChildren?: boolean }) {
   const detail = useQuery({ queryKey: ['doctor-case', 'case-1'], queryFn: () => getDoctorCase('case-1') })
   if (!detail.data) return null
   if (inline) return <>{reportRecords(detail.data, locale).map(record => <OutpatientReportAcknowledgement key={record.request.id} context={{ session: boundSession, caseId: detail.data!.caseId, patientId: detail.data!.patient.id, encounterId: detail.data!.encounter.id, patientName: detail.data!.patient.name, onChanged: () => detail.refetch() }} record={record} ready={ready} locale={locale} readOnly={detail.data!.encounter.status !== 'in-progress'} />)}</>
-  return <section aria-label="报告工作面"><OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
+  if (!withChildren) return <section aria-label="报告工作面"><OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
     patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'} /></section>
+  return <section aria-label="报告工作面"><OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
+    patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'}>
+    {open => <><button onClick={() => open()} type="button">{locale === 'zh-CN' ? '连续阅读报告' : 'Read reports continuously'}</button><button onClick={() => open('laboratory:request-2')} type="button">阅读：合成检验2</button></>}
+  </OutpatientReportReader></section>
 }
-function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN', inline = false, ready = true) {
+function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN', inline = false, ready = true, withChildren = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return {
     ...render(
       <QueryClientProvider client={client}>
         <PluginRegistryProvider enabledModules={['imaging-viewer']}>
-          <Harness boundSession={boundSession} locale={locale} inline={inline} ready={ready} />
+          <Harness boundSession={boundSession} locale={locale} inline={inline} ready={ready} withChildren={withChildren} />
         </PluginRegistryProvider>
       </QueryClientProvider>,
     ),
@@ -192,9 +196,9 @@ it('影像或切片尚未显示时，行内已阅保持禁用', async () => {
   expect(api.posts).toEqual([])
 })
 
-it.each([0, 1, 2])('仅至少两份待阅报告提供连续阅读入口（%i）', async count => {
+it.each([0, 1, 2])('无自定义入口时仅至少两份待阅报告提供连续阅读入口（%i）', async count => {
   server(count)
-  mount()
+  mount(session, 'zh-CN', false, true, false)
   await screen.findByRole('region', { name: '报告工作面' })
   if (count >= 2) expect(await screen.findByRole('button', { name: '连续阅读报告' })).toBeTruthy()
   else expect(screen.queryByRole('button', { name: '连续阅读报告' })).toBeNull()
@@ -221,11 +225,23 @@ it('没有待阅报告时隐藏待阅零计数并保留实际申请数量', asyn
   api.update({ ...api.get(), laboratoryRequests: { ...api.get().laboratoryRequests, requests: [{ ...request, status: 'acknowledged', report: {
     ...request.report, acknowledgement: { id: 'ack-1', acknowledgedAt: '2026-10-10T11:00:00+08:00', acknowledgedBy: session.actor.practitionerId },
   } }] } })
-  mount()
+  mount(session, 'zh-CN', false, true, false)
   await userEvent.setup().click(await screen.findByRole('button', { name: '查看报告' }))
   const list = within(screen.getByRole('region', { name: '报告列表' }))
   expect(list.getByText('全部申请 1', { exact: true })).toBeTruthy()
   expect(list.queryByText(/待阅 0/)).toBeNull()
+})
+
+it('从页面行打开时直接选中该报告，窗口内显示适应证并可选择已阅，页面入口不自动确认', async () => {
+  const api = server(), user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole('button', { name: '阅读：合成检验2' }))
+  const article = screen.getByRole('article', { name: '当前报告全文' })
+  expect(within(article).getByRole('heading', { name: '合成检验2' })).toBeTruthy()
+  expect(article.textContent).toContain('适应证：')
+  expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验2' }).getAttribute('aria-disabled')).not.toBe('true')
+  expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-disabled')).toBe('true')
+  expect(api.posts).toHaveLength(0)
 })
 
 it('ECG与TTE纯文本报告打开后逐项已阅，无影像请求', async () => {

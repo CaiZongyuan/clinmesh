@@ -221,7 +221,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           }
           return true
         },
-        createWorkflowError(code, message, conflict, reason, clinicalQuality) {
+        createWorkflowError(code, message, conflict, reason, clinicalQuality, details) {
           return new PharmacyError(
             code,
             message,
@@ -229,6 +229,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
             conflict,
             reason,
             clinicalQuality,
+            details,
           )
         },
         createInpatientError(code, message, status = 409, reason, clinicalQuality) {

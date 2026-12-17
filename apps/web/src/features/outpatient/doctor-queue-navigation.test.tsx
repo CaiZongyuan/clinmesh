@@ -410,9 +410,13 @@ it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份
     await user.click(screen.getByRole('button', { name: '更多' }))
     await user.click(await screen.findByRole('menuitem', { name: /^检验检查/ }))
   }
-  await screen.findByRole('tablist', { name: '检查分类' })
-  if (count) expect(screen.getByText('必需报告审阅进度：0/1 已阅')).toBeTruthy()
-  else expect(screen.queryByText(/必需报告审阅进度/)).toBeNull()
+  if (count) {
+    await screen.findByRole('region', { name: '待阅报告 1 份' })
+    expect(screen.getByText('已阅 0/1')).toBeTruthy()
+  } else {
+    await screen.findByRole('tablist', { name: '检查分类' })
+    expect(screen.queryByRole('region', { name: /待阅报告|报告已全部阅/ })).toBeNull()
+  }
 })
 
 it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首患者，并在待诊队列命中时切至待诊页签', async () => {
@@ -991,7 +995,7 @@ it('等检查自动更新，只有主动点击报告已回患者才切到原就�
   expect(opened).toContain('current')
   expect(opened).not.toContain('other')
   await user.click(screen.getByRole('button', { name: /等报告乙/ }))
-  await screen.findByRole('tablist', { name: '检查分类' })
+  await screen.findByRole('region', { name: '待阅报告 1 份' })
   expect(opened.at(-1)).toBe('other')
-  expect(screen.getByText('必需报告审阅进度：0/1 已阅')).toBeTruthy()
+  expect(screen.getByText('已阅 0/1')).toBeTruthy()
 })

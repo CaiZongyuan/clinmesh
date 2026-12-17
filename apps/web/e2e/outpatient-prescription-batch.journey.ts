@@ -119,6 +119,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
   await expect(summaryDialog).toHaveCount(0)
   await openWorkspaceTab(page, '处方')
+  await expect(pending.getByText('1 味药不能开具', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const before = await readCase()

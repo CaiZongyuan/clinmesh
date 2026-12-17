@@ -15,11 +15,13 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { cleanup, render as renderView, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
 import { getDoctorCase } from '../../shell/api-client.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { InvestigationOverview } from './investigation-overview.tsx'
 import { LaboratoryPage } from './laboratory-page.tsx'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 
@@ -251,26 +253,13 @@ function recoveryApi(initial: LaboratoryRequest, pauseResponse = false) {
   }))
   return { initialDetail, posts, facts: () => current, releaseResponse }
 }
-
-function renderRecovery(api: ReturnType<typeof recoveryApi>, overrides: Partial<ComponentProps<typeof LaboratoryPage>> = {}) {
+function renderRecovery(api: ReturnType<typeof recoveryApi>, { locale = 'zh-CN', readOnly = false }: { locale?: WorkspaceLocale; readOnly?: boolean } = {}) {
   function Harness() {
     const query = useQuery({ queryKey: ['doctor-case', detail.caseId], queryFn: () => getDoctorCase(detail.caseId), initialData: api.initialDetail })
-    return (
-      <LaboratoryPage
-        {...props({
-          ...overrides,
-          detail: query.data,
-          actionContext: {
-            session,
-            caseId: detail.caseId,
-            patientId: detail.patient.id,
-            encounterId: detail.encounter.id,
-            patientName: detail.patient.name,
-            onChanged: () => query.refetch(),
-          },
-        })}
-      />
-    )
+    return <InvestigationOverview context={{
+      session, caseId: detail.caseId, patientId: detail.patient.id, encounterId: detail.encounter.id,
+      patientName: detail.patient.name, onChanged: () => query.refetch(),
+    }} detail={query.data} locale={locale} onRead={() => undefined} readOnly={readOnly} />
   }
   return render(<Harness />)
 }
@@ -457,57 +446,96 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(recorder.current?.adoptions).toEqual([{ scope: 'section', groupId: 'grp-lab-1' }])
   })
 
-  it.each(['zh-CN', 'en-US'] as const)('lets a doctor cancel incompatible truth without offering a retry in %s', async locale => {
+  it.each(['zh-CN', 'en-US'] as const)('lets a doctor cancel incompatible truth inline without offering a retry in %s', async locale => {
     const failed: LaboratoryRequest = {
       ...request('failed', '不兼容合成检验', ''),
       status: 'generation-failed',
       generationError: { code: 'INVESTIGATION_TRUTH_INCOMPATIBLE', message: 'Synthetic truth unit mismatch' },
     }
     delete failed.report
-    const api = recoveryApi(failed)
-    renderRecovery(api, { locale, messages: getWorkspaceMessages(locale) })
-    expect(screen.getByText(locale === 'zh-CN'
-      ? '未出结果，请取消或调整申请。'
-      : 'No result. Cancel or revise the request.')).toBeTruthy()
-    const title = locale === 'zh-CN' ? '不兼容合成检验' : service.nameEn
-    expect(screen.queryByRole('button', { name: locale === 'zh-CN' ? `重试：${title}` : `Retry：${title}` })).toBeNull()
+    const api = recoveryApi(failed), zh = locale === 'zh-CN'
+    renderRecovery(api, { locale })
+    expect(screen.getByText(zh
+      ? '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
+      : 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
+    const title = zh ? '不兼容合成检验' : service.nameEn
+    expect(screen.getByText(zh ? '未出结果' : 'No result')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: zh ? `重试：${title}` : `Retry: ${title}` })).toBeNull()
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? `取消：${title}` : `Cancel：${title}` }))
-    const confirmation = within(screen.getByRole('dialog', { name: locale === 'zh-CN' ? '集中取消申请核对' : 'Review request cancellations' }))
-    expect(confirmation.getByText(locale === 'zh-CN' ? '未出结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: zh ? `取消申请：${title}` : `Cancel request: ${title}` }))
+    const confirmation = within(screen.getByRole('dialog', { name: zh ? '取消申请核对' : 'Review request cancellation' }))
+    expect(confirmation.getByText(zh ? '未出结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
+    if (!zh) expect(confirmation.queryByText(/未出结果|未取得结果|不再需要|取消申请/)).toBeNull()
     expect(api.posts).toHaveLength(0)
-    await user.click(confirmation.getByRole('button', { name: locale === 'zh-CN' ? '确认取消申请' : 'Confirm cancellations' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: locale === 'zh-CN' ? '取消申请逐项结果' : 'Cancellation results' }).textContent).toContain(locale === 'zh-CN' ? '本次办理已结束 · 成功 1/1' : 'Succeeded 1/1'))
-    expect(api.posts).toEqual([{
-      action: 'cancel',
-      key: expect.any(String),
-      body: {
-        expectedVersions: { 'ServiceRequest/service-request-failed': '1', 'Task/task-failed': '1' },
-        input: { expectedRequestVersion: 1, reasonCode: 'no-longer-needed' },
-      },
-    }])
+    await user.click(confirmation.getByRole('button', { name: zh ? '确认取消申请' : 'Confirm cancellation' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: zh ? '取消申请结果' : 'Cancellation results' }).textContent).toContain(zh ? '办理成功' : 'Completed successfully'))
+    expect(api.posts).toEqual([{ action: 'cancel', key: expect.any(String), body: {
+      expectedVersions: { 'ServiceRequest/service-request-failed': '1', 'Task/task-failed': '1' },
+      input: { expectedRequestVersion: 1, reasonCode: 'no-longer-needed' },
+    } }])
+    expect(api.facts().laboratoryRequests!.requests[0]).toMatchObject({ id: 'failed', status: 'cancelled', version: 2,
+      serviceRequestId: 'service-request-failed', serviceRequestVersion: '2', taskId: 'task-failed', taskVersion: '2' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: zh ? `取消申请：${title}` : `Cancel request: ${title}` })).toBeNull())
   })
 
   it.each(['INVESTIGATION_OUTPUT_INVALID', 'AI_TIMEOUT', 'AI_REQUEST_FAILED', 'INVESTIGATION_UNSUPPORTED'])(
-    'offers cancellation alongside retry for %s',
-    async (code) => {
-      const failed: LaboratoryRequest = {
-        ...request('failed', '失败合成检验', ''),
-        status: 'generation-failed',
-        generationError: { code, message: 'Synthetic failure' },
-      }
+    'offers inline cancellation alongside the existing recovery for %s', async code => {
+      const failed: LaboratoryRequest = { ...request('failed', '失败合成检验', ''), status: 'generation-failed',
+        generationError: { code, message: 'Synthetic failure' } }
       delete failed.report
       const api = recoveryApi(failed)
       const user = userEvent.setup()
       renderRecovery(api)
-      const unsupported = code === 'INVESTIGATION_UNSUPPORTED'
-      const label = unsupported ? '取消' : '重试'
+      expect(screen.getByRole('button', { name: '取消申请：失败合成检验' })).toBeTruthy()
+      const unsupported = code === 'INVESTIGATION_UNSUPPORTED', label = unsupported ? '取消' : '重试'
       expect(screen.queryByRole('button', { name: '重试：失败合成检验' }) === null).toBe(unsupported)
-      await user.click(screen.getByRole('button', { name: `${label}：失败合成检验` }))
-      await user.click(within(screen.getByRole('dialog', { name: `集中${label}申请核对` })).getByRole('button', { name: `确认${label}申请` }))
-      await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请逐项结果` }).textContent).toContain('本次办理已结束 · 成功 1/1'))
+      await user.click(screen.getByRole('button', { name: `${unsupported ? '取消申请' : '重试'}：失败合成检验` }))
+      const preview = within(screen.getByRole('dialog', { name: `${label}申请核对` }))
+      expect(api.posts).toHaveLength(0)
+      await user.click(preview.getByRole('button', { name: `确认${label}申请` }))
+      await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请结果` }).textContent).toContain('办理成功'))
+      expect(api.posts).toEqual([{ action: unsupported ? 'cancel' : 'retry', key: expect.any(String), body: unsupported ? {
+        expectedVersions: { 'ServiceRequest/service-request-failed': '1', 'Task/task-failed': '1' },
+        input: { expectedRequestVersion: 1, reasonCode: 'no-longer-needed' },
+      } : { expectedVersions: { 'Task/task-failed': '1' }, input: { expectedRequestVersion: 1 } } }])
+      expect(api.facts().laboratoryRequests!.requests[0]).toMatchObject({ id: 'failed', status: unsupported ? 'cancelled' : 'in-progress', version: 2,
+        serviceRequestId: 'service-request-failed', serviceRequestVersion: unsupported ? '2' : '1', taskId: 'task-failed', taskVersion: '2' })
     },
   )
+
+  it.each(['cancel', 'retry'] as const)('blocks both inline actions while %s is pending', async action => {
+    const failed: LaboratoryRequest = { ...request('failed', '失败合成检验', ''), status: 'generation-failed',
+      generationError: { code: 'INVESTIGATION_OUTPUT_INVALID', message: 'Synthetic output error' } }
+    delete failed.report
+    const api = recoveryApi(failed, true), user = userEvent.setup(), label = action === 'cancel' ? '取消' : '重试'
+    renderRecovery(api)
+    await user.click(screen.getByRole('button', { name: `${action === 'cancel' ? '取消申请' : '重试'}：失败合成检验` }))
+    await user.click(within(screen.getByRole('dialog', { name: `${label}申请核对` })).getByRole('button', { name: `确认${label}申请` }))
+    await waitFor(() => expect(api.posts).toHaveLength(1))
+    for (const name of ['取消申请：失败合成检验', '重试：失败合成检验']) {
+      const button = screen.getByRole('button', { name })
+      expect(button.hasAttribute('disabled')).toBe(true)
+      await user.click(button)
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.posts.map(item => item.action)).toEqual([action])
+    api.releaseResponse()
+    await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请结果` }).textContent).toContain('办理成功'))
+  })
+
+  it.each([
+    { readOnly: true, status: 'generation-failed' as const, word: '未出结果' },
+    { readOnly: false, status: 'in-progress' as const, word: '检查中' },
+    { readOnly: false, status: 'accepted' as const, word: '检查中' },
+  ])('shows the status word without inline actions with %o', async ({ readOnly, status, word }) => {
+    const current: LaboratoryRequest = { ...request('current', '合成检验', ''), status }
+    delete current.report
+    const api = recoveryApi(current)
+    renderRecovery(api, { readOnly })
+    expect(screen.getByText(word)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /：合成检验$/ })).toBeNull()
+    expect(api.posts).toHaveLength(0)
+  })
 
   it('switches selected reports, filters abnormal indicators, and opens historical reports when targeted', async () => {
     const first = request('first', '合成第一项', '第一份结论')
@@ -578,11 +606,215 @@ describe('outpatient single-track laboratory workspace', () => {
     )
     expect(screen.getByText('第一份结论')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '添加检验' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /确认已阅/ })).toBeNull()
     unmount()
 
     const en = props({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
     render(<LaboratoryPage {...en} />)
-    expect(screen.getByText('No laboratory item selected')).toBeTruthy()
+    expect(screen.getByText('No pending laboratory orders')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Add laboratory item' })).toBeTruthy()
+  })
+
+  it('keeps cancelled records in management when a request search or progress filter has no matches', async () => {
+    const cancelled: LaboratoryRequest = { ...request('cancelled', '已取消合成项目', ''), status: 'cancelled' }
+    delete cancelled.report
+    render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [cancelled] } } })} />)
+    const user = userEvent.setup()
+    const list = within(screen.getByRole('region', { name: '申请列表' }))
+    expect(list.getByRole('button', { name: /已取消合成项目/ })).toBeTruthy()
+    await user.click(list.getByRole('button', { name: '进行中' }))
+    expect(list.getByText('没有匹配的申请')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    await user.click(list.getByRole('button', { name: '查看全部申请' }))
+    await user.type(list.getByRole('textbox', { name: '搜索申请' }), '没有这个项目')
+    expect(list.getByText('没有匹配的申请')).toBeTruthy()
+    await user.click(list.getByRole('button', { name: '查看全部申请' }))
+    expect(list.getByRole('button', { name: /已取消合成项目/ })).toBeTruthy()
+    expect(list.getByRole('textbox', { name: '搜索申请' }).getAttribute('value')).toBe('')
+  })
+
+  it('shows acknowledged query results without a separate single-report write button and can return to all requests', async () => {
+    const current = request('first', '合成第一项', '当前结论')
+    current.previousReports = [report('历史结论', 'historical-report')]
+    const page = props({ detail: { ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [current] } } })
+    const { rerender } = render(<LaboratoryPage {...page} />)
+    const user = userEvent.setup()
+    const list = within(screen.getByRole('region', { name: '申请列表' }))
+    await user.click(list.getByRole('button', { name: '待阅' }))
+    expect(screen.queryByRole('button', { name: '确认已阅 合成第一项' })).toBeNull()
+    const acknowledged: LaboratoryRequest = { ...current, status: 'acknowledged', report: {
+      ...current.report!, acknowledgement: { id: 'synthetic-acknowledgement', acknowledgedBy: 'synthetic-doctor',
+        acknowledgedAt: '2026-10-10T10:30:00+08:00' } } }
+    rerender(<LaboratoryPage {...page} detail={{ ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [acknowledged] } }} />)
+    expect(screen.getByText('共 1 份申请 · 0 份待阅')).toBeTruthy()
+    expect(list.getByText('没有匹配的申请')).toBeTruthy()
+    expect(screen.getByText('当前结论')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '确认已阅 合成第一项' })).toBeNull()
+    await user.click(list.getByRole('button', { name: '查看全部申请' }))
+    expect(list.getByRole('button', { name: /合成第一项/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+  it('pages the composer catalog, retries a failed page and resets to page one for an unmatched search', async () => {
+    const page = props()
+    const firstSearch = { ...page.referenceSearch, data: { items: [service], page: 1, pageSize: 1, total: 2 } }
+    const { rerender } = render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
+    await user.click(dialog.getByRole('button', { name: '下一页' }))
+    expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
+    rerender(<LaboratoryPage {...page} referenceSearch={{ ...firstSearch, error: new Error('synthetic catalog failure'), isError: true }} />)
+    expect(dialog.getByRole('alert').textContent).toContain('无法加载本院检验目录')
+    expect(dialog.queryByRole('table')).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '重试' }))
+    expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
+    const secondSearch = { ...firstSearch, data: { items: [{ ...service, id: 'second-service', nameZh: '合成第二页项目' }],
+      page: 2, pageSize: 1, total: 2 } }
+    rerender(<LaboratoryPage {...page} referenceSearch={secondSearch} />)
+    expect(dialog.getByRole('button', { name: '选择 合成第二页项目 SYN-1' })).toBeTruthy()
+    expect(dialog.queryByRole('alert')).toBeNull()
+    expect(dialog.getByRole('button', { name: '下一页' }).hasAttribute('disabled')).toBe(true)
+    await user.type(dialog.getByRole('textbox', { name: '搜索检验目录' }), '没有这个项目')
+    await waitFor(() => expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('没有这个项目', 1))
+    rerender(<LaboratoryPage {...page} referenceSearch={{ ...firstSearch,
+      data: { items: [], page: 1, pageSize: 1, total: 0 } }} />)
+    expect(dialog.getByText('没有匹配记录')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '上一页' }).hasAttribute('disabled')).toBe(true)
+    expect(dialog.queryByRole('table')).toBeNull()
+  })
+  it('presents the unselected order form with only its entry actions and no explanatory lines', () => {
+    render(<LaboratoryPage {...props()} />)
+    const form = within(screen.getByRole('region', { name: '检验申请' }))
+    expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
+    expect(screen.queryByText('尚未选择检验项目')).toBeNull()
+    expect(screen.queryByText(/同类待开项目最多 8 项/)).toBeNull()
+    expect(form.queryByText('修改等待自动保存')).toBeNull()
+  })
+  it('adds a laboratory item to the shared pending list without overwriting the server draft', async () => {
+    const page = props()
+    function Page() {
+      const [itemId, setItemId] = useState('')
+      const [indication, setIndication] = useState('')
+      return <LaboratoryPage {...page} indicationCode={indication} laboratoryItemId={itemId}
+        onIndicationChange={setIndication} onLaboratoryItemChange={setItemId} />
+    }
+    render(<Page />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' }))
+    // 单一适应证在选中后自动取首个允许值，确认按钮随后可用。
+    expect(dialog.getByText('临床评估')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
+    const row = pending.getByText('合成检验项目').closest('[data-changeset-row-mode="adopted"]')
+    expect(row).not.toBeNull()
+    expect(row?.textContent).toContain('临床评估')
+    expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+  })
+  it('discards in-dialog input when closing without confirm and offers a fresh add next time', async () => {
+    const page = props()
+    render(<LaboratoryPage {...page} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' }))
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(page.onLaboratoryItemChange).not.toHaveBeenCalled()
+    expect(page.onIndicationChange).not.toHaveBeenCalled()
+    // 未确认关闭即弃置：再次打开时没有已选行，也没有已展开的表单。
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const reopened = within(screen.getByRole('dialog'))
+    expect(reopened.getByRole('button', { name: '选择 合成检验项目 SYN-1' }).getAttribute('aria-pressed')).toBe('false')
+    expect(reopened.queryByRole('combobox', { name: '检验适应证' })).toBeNull()
+    await userEvent.setup().click(reopened.getByRole('button', { name: '关闭' }))
+  })
+  it('edits an imported manual row in the shared pending list', async () => {
+    const labGroup = createMockChangesetGroup({
+      groupKind: 'investigation-batch',
+      investigationKind: 'laboratory',
+      payload: {
+        items: [{
+          rowId: 'lab-synthetic-laboratory-service',
+          catalogItemId: service.id,
+          indicationCode: 'clinical-evaluation',
+        }],
+      },
+    })
+    const router = createMockChangesetRouter({ initialBySubject: { [detail.caseId]: [labGroup] } })
+    const page = props({ laboratoryItemId: service.id, indicationCode: 'clinical-evaluation' })
+    render(<LaboratoryPage {...page} />, { initialChangeset: router.getChangeset(detail.caseId) })
+    const user = userEvent.setup()
+    const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
+    expect(await pending.findByText('合成检验项目')).toBeTruthy()
+    expect(pending.getByText(/临床评估/)).toBeTruthy()
+    await user.click(pending.getByRole('button', { name: '移除 合成检验项目' }))
+    await waitFor(() => expect(pending.queryByText('合成检验项目')).toBeNull())
+    expect(page.onLaboratoryItemChange).not.toHaveBeenCalled()
+    expect(page.onIndicationChange).not.toHaveBeenCalled()
+  })
+  it('opens the catalog and order form in one dialog and selects by the candidate name', async () => {
+    const page = props()
+    const firstSearch = { ...page.referenceSearch, data: { items: [service], page: 1, pageSize: 20, total: 1 } }
+    const { rerender } = render(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
+    expect(document.querySelector('[data-agent-catalog="laboratory"]')).toBeNull()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialogElement = screen.getByRole('dialog')
+    expect(dialogElement.getAttribute('data-agent-catalog')).toBe('laboratory')
+    rerender(<LaboratoryPage {...page} referenceSearch={firstSearch} />)
+    const dialog = within(dialogElement)
+    const candidate = dialog.getByRole('button', { name: '选择 合成检验项目 SYN-1' })
+    await user.click(within(candidate).getByText('合成检验项目'))
+    expect(candidate.getAttribute('aria-pressed')).toBe('true')
+    expect(dialog.getByText('临床评估')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '加入检验' })).toBeTruthy()
+  })
+  it('groups the request list count beside the heading and inlines the status badge with the item name', () => {
+    render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [request('first', '合成第一项', '第一份结论')] } } })} />)
+    const list = within(screen.getByRole('region', { name: '申请列表' }))
+    const heading = list.getByText('已开具')
+    const count = list.getByText('共 1 份申请 · 1 份待阅')
+    expect(count.className).toContain('text-xs')
+    expect(heading.parentElement).toBe(count.parentElement)
+    const item = list.getByRole('button', { name: /合成第一项/ })
+    expect(item.className).toContain('items-center')
+    expect(item.className).not.toContain('flex-col')
+  })
+  it('gives the request search empty state a reassuring description and a compact reset action', async () => {
+    const cancelled: LaboratoryRequest = { ...request('cancelled', '已取消合成项目', ''), status: 'cancelled' }
+    delete cancelled.report
+    render(<LaboratoryPage {...props({ detail: { ...detail, laboratoryRequests: {
+      draftVersion: 0, reportingSupported: true, requests: [cancelled] } } })} />)
+    const user = userEvent.setup()
+    const list = within(screen.getByRole('region', { name: '申请列表' }))
+    await user.click(list.getByRole('button', { name: '进行中' }))
+    expect(list.getByText('没有匹配的申请')).toBeTruthy()
+    expect(list.getByText('搜索为空不会删除申请记录。')).toBeTruthy()
+    const reset = list.getByRole('button', { name: '查看全部申请' })
+    expect(reset.className).toContain('h-7')
+    await user.click(reset)
+    expect(list.getByRole('button', { name: /已取消合成项目/ })).toBeTruthy()
+  })
+})
+
+describe('检验页签右列布局', () => {
+  it('keeps a single recommendation panel in the pending column by default', () => {
+    render(<LaboratoryPage {...props()} />)
+    const pending = document.querySelector('[data-order-pending]')
+    expect(pending).not.toBeNull()
+    // A11：右辅助列默认只保留一个推荐/待处理面板，不堆叠其它区块。
+    const panels = within(pending as HTMLElement).getAllByRole('region')
+    expect(panels).toHaveLength(1)
+    expect(panels[0]?.getAttribute('aria-label')).toBe('待签批检验项目')
+    expect(screen.getAllByRole('region', { name: '待签批检验项目' })).toHaveLength(1)
   })
 })

@@ -266,8 +266,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     expect(charge.chargeItemId).toBe(request?.billing?.chargeItemId)
     await cashier.locator(`[data-agent-selection="${charge.chargeItemId}"]`).click()
     expect(await submitPayment(cashier)).toMatchObject({ outcome: 'success', amountFen: 1500 })
-    await expect(doctor.getByRole('heading', { name: '低密度脂蛋白胆固醇测定 · 检验报告' })).toBeVisible()
-    await expect(doctor.getByRole('table').getByText('5.2', { exact: true })).toBeVisible()
+    await expect(doctor.getByRole('region', { name: '待阅报告 1 份', exact: true })).toBeVisible()
     const after = await readCase()
     const result = after.laboratoryRequests!.requests.find(r => r.id === labId)!
     expect(result.status, result.generationError?.code).toBe('reported')
@@ -276,9 +275,10 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     expect(report.results).toMatchObject([{ value: 5.2, interpretation: 'high' }])
     expect(after.sameVisitReportViews).toEqual([])
     await expect(doctor.getByRole('button', { name: '确认已阅', exact: true })).toHaveCount(0)
-    await doctor.getByRole('button', { name: '查看报告', exact: true }).click()
+    await doctor.getByRole('button', { name: /^(连续阅读报告|查看报告)/ }).click()
     const reader = doctor.getByRole('dialog', { name: '本次报告全文' })
     await reader.getByRole('button', { name: '打开报告：低密度脂蛋白胆固醇测定' }).click()
+    await expect(reader.getByRole('table').getByText('5.2', { exact: true })).toBeVisible()
     await expect(reader.getByText('已整理 1 份报告')).toBeVisible()
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
@@ -291,7 +291,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
           results: report.results.map(({ code }) => ({ code, value: 6.3 })) } },
     })
     expect(corrected.status(), await corrected.text()).toBe(200)
-    await doctor.getByRole('button', { name: '查看报告', exact: true }).click()
+    await doctor.getByRole('button', { name: /^(连续阅读报告|查看报告)/ }).click()
     await expect(reader.getByText('未查看', { exact: true })).toBeVisible()
     await reader.getByRole('button', { name: '打开报告：低密度脂蛋白胆固醇测定' }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('6.3')
@@ -409,13 +409,13 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
     await field.blur()
     await openWorkspaceTab(doctor, '检验检查')
   }
-  await doctor.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+  await doctor.getByRole('button', { name: /^连续阅读报告/ }).click()
   const reader = doctor.getByRole('dialog', { name: '本次报告全文' })
-  for (const [name, text] of [['常规十二导联心电图', '心室率'], ['低密度脂蛋白胆固醇测定', '5.2']] as const) {
+  for (const [name, text] of [['低密度脂蛋白胆固醇测定', '5.2'], ['常规十二导联心电图', '心室率']] as const) {
     await reader.getByRole('button', { name: '打开报告：' + name }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText(text)
     await expect(reader.getByRole('checkbox')).toHaveCount(0)
-    if (text === '心室率') await expect(reader.getByText('已整理 2 份报告')).toHaveCount(0)
+    if (text === '5.2') await expect(reader.getByText('已整理 2 份报告')).toHaveCount(0)
   }
   await expect(reader.getByText('已整理 2 份报告')).toBeVisible()
   await reader.getByRole('button', { name: '核对病历' }).click()

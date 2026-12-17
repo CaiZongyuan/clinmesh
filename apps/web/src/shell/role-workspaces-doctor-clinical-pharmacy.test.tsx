@@ -1230,7 +1230,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         expect.objectContaining({ ...submittedDraftItem }),
       ])
     }, { timeout: 3_000 })
-    await user.click(screen.getByRole('button', { name: '清空待签批处方' }))
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
+    const deleteDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
+    expect(draftDeletionRequests).toBe(0)
+    expect(within(deleteDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
+    await user.click(within(deleteDialog).getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: '确认删除处方草稿' })).toBeNull())
     await waitFor(() => expect(draftDeletionRequests).toBe(1))
     // 弹窗合同：重开弹窗即重置为「本院药房」及初始检索，切换至「国家参考目录」后再次选择 12 粒包装。
     await user.click(screen.getByRole('button', { name: '添加药品' }))
@@ -3103,13 +3108,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(within(labPending).getByRole('button', { name: '清空待签批' }))
     await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())
 
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
-    await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 待执行/ }))
-    await user.click(screen.getByRole('button', { name: '取消：血常规' }))
-    const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
-    expect(within(laboratoryCancellationDialog).getByText('血常规')).toBeTruthy()
+    expect(await screen.findByText('暂无待签批检验项目')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '取消申请：lab-cbc' }))
+    const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
+    expect(within(laboratoryCancellationDialog).getByText('lab-cbc')).toBeTruthy()
     await user.click(within(laboratoryCancellationDialog).getByRole('button', { name: '确认取消申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请结果' }).textContent).toContain('lab-cbc：办理成功'))
     expect(laboratoryCancellationRequest).toEqual({
       expectedVersions: {
         'ServiceRequest/service-request-cancellation-1': '1',
@@ -3119,7 +3123,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(await screen.findByRole('button', { name: '清空待签批处方' }))
+    await user.click(await screen.findByRole('button', { name: '删除草稿' }))
+    const prescriptionDraftDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
+    expect(within(prescriptionDraftDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
+    await user.click(within(prescriptionDraftDialog).getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: '确认删除处方草稿' })).toBeNull())
     await waitFor(() => expect(prescriptionDraftDeletionRequest).toBeDefined())
 
     // 弹窗合同：清空待签批处方后从「添加药品」弹窗重选替代药品并走底部签批栏统一签批。

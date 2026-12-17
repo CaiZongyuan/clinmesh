@@ -42,6 +42,8 @@ test('排雷清单：逐项进待签批检验项目并标来源与目的，已�
   const renalTitle = before.packs.packs.find(pack => pack.packId === renal.packId)!.titleZh
 
   await openWorkspaceTab(page, '检验检查')
+  // 病例已有待阅报告，首屏先列报告，开单区需展开。
+  await page.getByRole('button', { name: /^继续开单/ }).click()
   await page.getByRole('tab', { name: '检验', exact: true }).click()
   const panel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const troponin = panel.getByRole('group', { name: byId('serial-hs-ctni').labelZh })

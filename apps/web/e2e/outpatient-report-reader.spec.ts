@@ -2,16 +2,18 @@ import { test, expect } from './fixtures.ts'
 import { startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { makeNextOutpatientStudyUnavailable, prepareOutpatientReportReader, runOutpatientReportReaderJourney, verifyOutpatientReportDiscard } from './outpatient-report-reader.journey.ts'
 
-test('门诊医生从真实三份签发报告进入同一连续阅读窗口，未打开报告不能选择已阅', async ({ page, webRoot }) => {
+test('门诊医生从真实三份签发报告进入同一连续阅读窗口，从第一份开始，未打开报告不能选择已阅', async ({ page, webRoot }) => {
   const app = await startInvestigationBillingServer(webRoot, true, { includeCbc: true })
   try {
     await prepareOutpatientReportReader(page, app)
-    await page.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+    await page.getByRole('button', { name: /^连续阅读报告/ }).click()
     const dialog = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
     await expect(dialog).toBeVisible()
     const choices = dialog.getByRole('checkbox', { name: /^选择已阅：/ })
     await expect(choices).toHaveCount(3)
-    for (const choice of await choices.all()) await expect(choice).toBeDisabled()
+    // 从排序后的第一份开始阅读，其余未打开的报告不能选择已阅。
+    await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toBeVisible()
+    await expect.poll(async () => (await Promise.all((await choices.all()).map(choice => choice.isEnabled()))).filter(Boolean).length).toBe(1)
   } finally { await app.close() }
 })
 
@@ -41,7 +43,7 @@ test('门诊连续阅读可重读暂不可用的影像，成功显示前不能�
     const subject = await prepareOutpatientReportReader(page, app, { mixed: true })
     const report = subject.reports.find(item => item.kind === 'imaging')!
     await makeNextOutpatientStudyUnavailable(page)
-    await page.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+    await page.getByRole('button', { name: /^连续阅读报告/ }).click()
     const dialog = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
     await dialog.getByRole('button', { name: `打开报告：${report.name}`, exact: true }).click()
     const choice = dialog.getByRole('checkbox', { name: `选择已阅：${report.name}`, exact: true })
