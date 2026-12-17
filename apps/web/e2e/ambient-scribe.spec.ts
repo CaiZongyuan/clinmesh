@@ -84,7 +84,14 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await panelButton('医生发言').click()
     await panel.getByRole('checkbox', { name: '标记为医生口述查体', exact: true }).check()
     await panel.getByRole('textbox', { name: '输入面对面原话', exact: true }).fill('听诊双肺呼吸音清。')
+    const recorded = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/his/v1/voice/ambient-scribe/manual-segment')
     await panelButton('记录').click()
+    expect((await recorded).status()).toBe(200)
+    await page.reload()
+    await openWorkspaceTab(page, '病历记录')
+    await openFaceToFaceScribe(page)
+    await expect(panelButton('撤回拒绝')).toBeEnabled()
     await expect(panel.getByText('听诊双肺呼吸音清。', { exact: true })).toBeVisible()
     expect(voice.starts).toBe(1)
 
