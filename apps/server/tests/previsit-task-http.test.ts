@@ -449,7 +449,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(input.jsonSchema).toMatchObject({ properties: {
     guides: { maxItems: 3, items: { maxLength: 16 } },
     departmentMismatch: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
-    changes: { maxItems: 64 },
+    changes: { maxItems: 64, description: expect.stringContaining('既往发作与明确的当下状态各占一项') },
   } })
   const properties = input.jsonSchema.properties as { changes: { items: { anyOf: unknown[] } } }
   const variants = properties.changes.items.anyOf
@@ -459,15 +459,30 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       concept: expect.objectContaining({ enum: [concept] }), conceptName: expect.objectContaining({ type: 'null' }),
       q: expect.objectContaining({ required: Object.keys(schema.shape) }),
       factId: expect.objectContaining({ description: expect.stringContaining('新增必须为 null') }),
+      quote: expect.objectContaining({ description: expect.stringContaining('多个分句共同支持时复制整段 text') }),
+    }) }))
+  }
+  const currentState = '仅当原话明确指向说话当下才记录 .now'
+  expect(input.systemPrompt).toContain(currentState)
+  for (const key of Object.keys(visitFactVocabulary.shape).filter(key => key.endsWith('.now'))) {
+    expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
+      concept: expect.objectContaining({ enum: [key], description: expect.stringContaining(currentState) }),
     }) }))
   }
   expect(variants.at(-1)).toMatchObject({ properties: {
     conceptName: { pattern: expect.any(String) },
-    q: { properties: { relief: { description: expect.stringContaining('rest') } } },
+    q: { properties: {
+      current: { description: expect.stringContaining('已戒除时填 false，行为史 status 仍为 present') },
+      relief: { description: expect.stringContaining('rest') },
+      trigger: { description: expect.stringContaining('日常出行或生活用力统一用 exertion') },
+      character: { description: expect.stringContaining('既往发作也必须保留已描述的性质') },
+    } },
   } })
   expect(input.validate?.(result)).toBe(true)
   expect(input.validate?.({ ...result, departmentMismatch: '' })).toBe(false)
   expect(input.validate?.({ ...result, intents: null })).toBe(false)
+  expect(input.systemPrompt).toContain('当前的否认不能抹去过去发作的性质或诱因')
+  expect(input.systemPrompt).toContain('已戒除仍记 present，另填 current=false')
   expect(input.systemPrompt).toContain('approx=true')
   expect(input.systemPrompt).toContain('仅明确此刻已无不适才记 .now absent')
   expect(input.systemPrompt).toContain('部分缓解仍有不适记 present')
@@ -480,7 +495,34 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(turns[0]).not.toHaveProperty('departmentMismatch')
 })
 
-it('严格请求被拒后工具结果按同一合同核验，部分缓解仍保留此刻状态，开药意图不增写用药事实', async context => {
+it('续开指定类别的用药以患者原话为出处，停用更正保留原出处', async context => {
+  const quote = '来续开甲类药'
+  const correction = '其实我上个月就停了'
+  const medication = { subject: 'self', concept: 'med.category-a', conceptName: '甲类药', time: null }
+  const stoppedAgo = { min: 1, max: 1, unit: 'month' }
+  let factId: string | undefined
+  const { answer, request, calls } = await controlledPage(context, () => ({
+    ...controlled, intents: ['intent.refill'], reply: '用药情况已记下。还有什么要补充？',
+    gap: 'med.category-a.adherence', guides: [],
+    changes: [factId
+      ? { ...medication, factId, status: 'absent', q: { stoppedAgo }, quote: correction }
+      : { ...medication, factId: null, status: 'present', q: {}, quote }],
+  }))
+  await answer(quote)
+  const prompt = calls[0]!.systemPrompt
+  expect(prompt).toContain('同时记 intent.refill 和该类 med 的 present')
+  expect(prompt).toContain('从未用过、已经停用或首次开具时不记在用')
+  expect(prompt).toContain('仅有处方记录或笼统开药')
+  const { visitFacts } = await request()
+  expect(visitFacts.facts).toMatchObject([{ ...medication, status: 'present', sources: [{ turn: 1, quote }] }])
+  factId = visitFacts.facts[0].factId
+  await answer(correction)
+  expect((await request()).visitFacts.facts).toMatchObject([{
+    factId, status: 'absent', q: { stoppedAgo }, sources: [{ turn: 1, quote }, { turn: 2, quote: correction }],
+  }])
+})
+
+it('严格请求被拒后工具结果按同一合同核验，部分缓解仍保留此刻状态，笼统开药意图不增写用药事实', async context => {
   const quote = '今天胸闷，现在好一些了，还闷，想开药'
   const result = {
     ...controlled, departmentMismatch: null, intents: ['intent.refill', 'intent.new-symptom'],
@@ -514,7 +556,7 @@ it('严格请求被拒后工具结果按同一合同核验，部分缓解仍保�
 
 it('同一任务重启后沿用已确认事实，按原编号更正主体并可追溯两轮原话', async context => {
   const quote = '昨天开始头晕'
-  const correction = '是我父亲'
+  const correction = '说错了，不是我，是我父亲'
   const change = { subject: 'self', concept: 'symptom.dizziness', status: 'present', time: null, q: {}, quote }
   let factId: string | undefined
   const { answer, calls, sessionId, request, restart } = await controlledPage(context, () => factId
@@ -530,6 +572,8 @@ it('同一任务重启后沿用已确认事实，按原编号更正主体并可�
   expect(await request()).toEqual(first)
   await answer(correction)
   const second = await request()
+  expect(calls.at(-1)!.systemPrompt).toContain('不把旧主体、旧限定另记为 absent')
+  expect(second.visitFacts.facts).toHaveLength(1)
   expect(second.visitFacts).toMatchObject({ version: 2, facts: [{
     factId, subject: 'father', sources: [{ quote, turn: 1 }, { quote: correction, turn: 2 }],
     revisions: [{ previousVersion: 1, version: 2, source: { quote: correction, turn: 2 } }],
