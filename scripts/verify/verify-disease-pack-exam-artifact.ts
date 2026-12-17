@@ -13,6 +13,53 @@ import { serializeDiseasePackSigningPayload } from '../../packages/core/src/dise
 import { OFFLINE_RUNTIME_ASSET_PATHS } from '../../apps/server/src/runtime-asset-paths.ts'
 import { diseasePackManifestSchema } from '../../packages/contracts/src/disease-pack.ts'
 
+export const ALLOWED_ISOLATED_DEPENDENCY_SRC_PREFIXES = [
+  'google-auth-library/build/src/',
+  'gaxios/build/cjs/src/',
+  'gcp-metadata/build/src/',
+  'google-logging-utils/build/src/',
+  'ecdsa-sig-formatter/src/',
+] as const
+
+export function buildForbiddenExamReadPreload(
+  isolatedDir: string,
+  errorCode: 'FORBIDDEN_EXAM_READ' | 'FORBIDDEN_INSTALL_READ',
+): string {
+  const allowedNodeModulesRoot = realpathSync(join(isolatedDir, 'node_modules'))
+  const allowedPrefixes = ALLOWED_ISOLATED_DEPENDENCY_SRC_PREFIXES.map(prefix =>
+    `${join(allowedNodeModulesRoot, ...prefix.split('/').filter(Boolean)).replaceAll('\\', '/')}/`,
+  )
+  return `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const allowedPrefixes = ${JSON.stringify(allowedPrefixes)};
+const normalizeTarget = (input) => {
+  if (typeof input === 'number') return null;
+  let raw;
+  if (input instanceof URL) raw = fileURLToPath(input);
+  else if (Buffer.isBuffer(input)) raw = input.toString('utf8');
+  else raw = String(input);
+  if (raw.startsWith('file://')) raw = fileURLToPath(raw);
+  let resolved = resolvePath(raw);
+  try { resolved = fs.realpathSync(resolved); } catch {}
+  return resolved.replaceAll('\\\\', '/');
+};
+const isAllowedDependencySrc = (normalized) => allowedPrefixes.some(prefix => normalized.startsWith(prefix));
+const read = fs.readFileSync;
+fs.readFileSync = function(path, ...args) {
+  const normalized = normalizeTarget(path);
+  if (normalized !== null) {
+    const forbiddenSpecial = /(?:\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(normalized);
+    const forbiddenSrc = /\\/src\\//.test(normalized) && !isAllowedDependencySrc(normalized);
+    if (forbiddenSpecial || forbiddenSrc) throw new Error(${JSON.stringify(`${errorCode}:`)} + normalized);
+  }
+  return read.call(this, path, ...args);
+};
+syncBuiltinESMExports();
+`
+}
+
 export function verifyBuiltDiseasePackExam(rootDir: string): void {
   const dist = resolve(rootDir, 'apps/server/dist')
   if (!existsSync(join(dist, 'disease-pack-exam.js'))) throw new Error('缺少生产制品考卷入口 disease-pack-exam.js')
@@ -75,7 +122,7 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
       writeFileSync(join(fixture, 'checksums.json'), JSON.stringify({ files: Object.entries(sections).map(([path, content]) => ({ path, sha256: sha(content) })) }))
     }
     const preload = join(isolated, 'forbid-source.mjs')
-    writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read = fs.readFileSync; fs.readFileSync = function(path, ...args) { const target = String(path); if ((/\\/src\\//.test(target) && !/\\/node_modules\\//.test(target)) || /(?:\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(target)) throw new Error('FORBIDDEN_EXAM_READ:' + target); return read.call(this,path,...args); }; syncBuiltinESMExports();`)
+    writeFileSync(preload, buildForbiddenExamReadPreload(isolated, 'FORBIDDEN_EXAM_READ'))
     const runProcess = (expectedExit: number) => {
       publishFixture()
       const processResult = spawnSync(process.execPath, ['--import', preload, join(targetDist, 'disease-pack-exam.js'), fixture, '2026-12-10T08:00:00Z'], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
@@ -163,7 +210,7 @@ await checkReload(sandbox,'admin@demo.clinmesh.local');
 console.info('production sandbox/live dev-reload denied before file reads and hidden from discovery; receipts=0');
 }finally{await sandbox.close()}`)
     const installPreload = join(isolated, 'forbid-install-source.mjs')
-    writeFileSync(installPreload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read=fs.readFileSync; fs.readFileSync=function(path,...args){const name=String(path);if(!name.includes('/node_modules/') && /(?:\\/src\\/|\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(name))throw new Error('FORBIDDEN_INSTALL_READ:'+name);return read.call(this,path,...args)};syncBuiltinESMExports();`)
+    writeFileSync(installPreload, buildForbiddenExamReadPreload(isolated, 'FORBIDDEN_INSTALL_READ'))
     try {
       cpSync(resolve(rootDir, 'apps/server/reference-drizzle'), join(isolated, 'reference-drizzle'), { recursive: true })
       for (const path of OFFLINE_RUNTIME_ASSET_PATHS) {
