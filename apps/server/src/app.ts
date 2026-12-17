@@ -1,10 +1,8 @@
-import { extname } from 'node:path'
 import type { HealthResponse } from '@clinmesh/contracts/health'
-import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import { mountPatientAssets } from './http/patient-shell-routes.ts'
+import { apiErrorBody, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
+import { mountPatientAssets, mountWebAssets } from './http/patient-shell-routes.ts'
 import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
@@ -28,10 +26,6 @@ const commandReceiptQuerySchema = z.object({
 }).strict()
 
 const requestCorrelationIds = new WeakMap<Request, string>()
-
-function isServicePath(path: string): boolean {
-  return /^\/(?:api|fhir|p)(?:\/|$)/.test(path)
-}
 
 function disabledModuleResponse(context: Context, moduleId: string) {
   return context.json(
@@ -131,27 +125,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   mountPatientAssets(app, options.patientRoot)
-
-  if (options.webRoot !== undefined) {
-    app.use('/assets/*', async (context, next) => {
-      await next()
-      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
-        context.header('Access-Control-Allow-Origin', '*')
-      }
-    })
-    app.use('/widget-runtime/*', async (context, next) => {
-      await next()
-      if (context.req.method === 'GET' || context.req.method === 'HEAD') {
-        applyWidgetRuntimeSecurityHeaders(context)
-      }
-    })
-    app.use('*', serveStatic({ root: options.webRoot, precompressed: true }))
-    const serveEntryPoint = serveStatic({ root: options.webRoot, path: 'index.html' })
-    app.get('*', async (context, next) => {
-      if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
-      return (await serveEntryPoint(context, next)) ?? context.notFound()
-    })
-  }
+  mountWebAssets(app, options.webRoot)
 
   return app
 }

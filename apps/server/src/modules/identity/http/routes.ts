@@ -2,8 +2,8 @@ import {
   createAgentCapabilityGrantInputSchema,
   createAgentClientInputSchema,
 } from '@clinmesh/contracts/agent'
-import { exchangeEntrySchema } from '@clinmesh/contracts/patient-channel'
-import { issueEntryRequestSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { exchangeEntrySchema, type PatientChannelScope } from '@clinmesh/contracts/patient-channel'
+import { issueEntryRequestSchema, type IssueEntryResponse } from '@clinmesh/contracts/patient-channel-issue'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
 import { setCookie } from 'hono/cookie'
@@ -14,6 +14,7 @@ import {
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type ActorContext,
 } from '../../../kernel/index.ts'
 import {
   apiErrorBody,
@@ -48,9 +49,17 @@ function safeRemoteAddress(context: Context): string {
   }
 }
 
+export interface PatientChannelEntryIssuedEvent {
+  readonly actor: ActorContext
+  readonly input: PatientChannelScope
+  readonly result: IssueEntryResponse
+  readonly headers: Headers
+}
+
 export function createIdentityRouter(deps: {
   readonly identity: IdentityPort
   readonly channel?: PatientChannelPort
+  readonly onPatientChannelEntryIssued?: (event: PatientChannelEntryIssuedEvent) => void
 }): Hono {
   const { identity } = deps
   const router = new Hono()
@@ -67,7 +76,20 @@ export function createIdentityRouter(deps: {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await identity.resolveActorContext(context.req.raw.headers, 'identity.patient-channel.entry.issue')
       const { input } = issueEntryRequestSchema.parse(await context.req.json())
-      return context.json(channel().issue(actor, input, requestIdempotencyKey(context)))
+      const result = channel().issue(actor, input, requestIdempotencyKey(context))
+      if (deps.onPatientChannelEntryIssued !== undefined) {
+        try {
+          deps.onPatientChannelEntryIssued({
+            actor,
+            input,
+            result,
+            headers: context.req.raw.headers,
+          })
+        } catch {
+          // Non-critical binding hooks must never block QR entry issuance.
+        }
+      }
+      return context.json(result)
     } catch (error) {
       return identityErrorResponse(context, error)
     }

@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from 'node:http'
 import type {
   SambertVoiceId,
+  SyncActiveVoiceProviderResponse,
   VoiceCaptureMode,
   VoiceConfigResponse,
   VoiceSynthesizeRequest,
@@ -58,6 +59,25 @@ export interface VoicePort {
     signal?: AbortSignal | undefined
   }): Promise<ParaformerSession>
   attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
+  syncWorkspaceVoiceOverrides?(
+    workspaceId: string,
+    overrides?: VoiceCredentialOverrides,
+    options?: { restore?: boolean },
+  ): SyncActiveVoiceProviderResponse
+  bindPrevisitVoiceOverrides?(
+    workspaceId: string,
+    sessionId: string,
+    expiresAtIso: string,
+    overrides?: VoiceCredentialOverrides,
+    virtualNow?: string,
+  ): boolean
+  clearPrevisitVoiceSession?(sessionId: string): void
+  resolvePrevisitVoiceOverrides?(
+    workspaceId: string,
+    sessionId?: string,
+  ): VoiceCredentialOverrides | undefined
+  isPrevisitVoiceAvailable?(workspaceId: string, sessionId?: string): boolean
+  close?(): void
 }
 
 export const VOICE_PORT = createPortToken<VoicePort>('voice.port', {

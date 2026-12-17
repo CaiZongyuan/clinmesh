@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { crc32, deflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentCapabilityGrantSchema, agentClientSchema } from '@clinmesh/contracts/agent'
+import {
+  LLM_RUNTIME_HEADERS,
+  syncActiveLlmProviderResponseSchema,
+} from '@clinmesh/contracts/agent-sessions'
+import Database from 'better-sqlite3'
 import {
   apiErrorSchema,
   createPatientResponseSchema,
@@ -19,7 +26,7 @@ import {
 } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { backupDatabase, expectedSchemaVersion, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import {
@@ -33,6 +40,8 @@ import {
   createTriagedCase,
   signIn,
 } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { readVisionReply } from '../src/infrastructure/ai/previsit-vision-result.ts'
+import { parsePrevisitRecognition } from '../src/modules/outpatient/domain/previsit-ai.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
@@ -53,7 +62,12 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     patientRoot?: string
     patientPublicOrigin?: string
     trustedOrigins?: string[]
+    ai?: Parameters<typeof createClinMeshRuntime>[0]['ai']
+    previsitVision?: Parameters<typeof createClinMeshRuntime>[0]['previsitVision']
     chatCompletionsProvider?: JsonChatCompletionsProvider
+    previsitWorkbenchOnly?: boolean
+    llmAllowPrivateHosts?: string[]
+    localProviders?: Parameters<typeof createClinMeshRuntime>[0]['localProviders']
   } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-previsit-qr-'))
     tempDirs.push(dir)
@@ -72,7 +86,12 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       trustedOrigins: options.trustedOrigins ?? ['http://localhost'],
       ...(options.patientPublicOrigin !== undefined ? { patientPublicOrigin: options.patientPublicOrigin } : {}),
       ...(options.patientRoot !== undefined ? { patientRoot: options.patientRoot } : {}),
+      ...(options.previsitVision === undefined ? {} : { previsitVision: options.previsitVision }),
+      ...(options.ai === undefined ? {} : { ai: options.ai }),
       ...(options.chatCompletionsProvider !== undefined ? { chatCompletionsProvider: options.chatCompletionsProvider } : {}),
+      previsitWorkbenchOnly: options.previsitWorkbenchOnly === true,
+      ...(options.llmAllowPrivateHosts !== undefined ? { llmAllowPrivateHosts: options.llmAllowPrivateHosts } : {}),
+      ...(options.localProviders !== undefined ? { localProviders: options.localProviders } : {}),
     })
     runtimes.push(runtime)
     return { databasePath, dir, password, runtime }
@@ -82,10 +101,14 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
     cookie: string,
     registrationId: string,
+    extraHeaders: Record<string, string> = {},
   ) {
     return runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
       method: 'POST',
-      headers: commandHeaders(cookie),
+      headers: {
+        ...commandHeaders(cookie),
+        ...extraHeaders,
+      },
       body: JSON.stringify({
         input: {
           scopeKind: 'previsit',
@@ -1091,7 +1114,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       }),
     })
 
-    // 1. 血压偏高患者（无局部痛）-> 每轮克制仅下发 1 个 choice_cards，绝不下发 body_atlas 或疼痛滑块
+    // 1. 血压偏高患者（无局部痛）-> 每轮克制仅下发 1 个单选轻量 choice_cards（<=4 项），绝不下发 body_atlas 或疼痛滑块
     const bpRes = await postTurn({
       selectedComplaints: ['bp_high'],
       latestUserMessage: '体检发现血压 156/98，不痛不晕',
@@ -1100,32 +1123,36 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const bpTurn = previsitAssistResponseSchema.parse(await bpRes.json())
     expect(bpTurn.action).toBe('ask')
     expect(bpTurn.widgets?.map(w => w.kind)).toEqual(['choice_cards'])
+    expect(bpTurn.widgets?.[0]?.kind === 'choice_cards' && !bpTurn.widgets[0].multi && bpTurn.widgets[0].layout === 'capsules').toBe(true)
+    expect(bpTurn.widgets?.[0]?.kind === 'choice_cards' && bpTurn.widgets[0].options.length).toBeLessThanOrEqual(4)
     expect(bpTurn.widgets?.some(w => w.kind === 'body_atlas' || w.kind === 'scale_slider')).toBe(false)
 
-    // 2. 胸痛患者（未说具体部位）-> 每轮克制仅下发 1 个正面 body_atlas
+    // 2. 胸痛患者（未说具体部位）-> 首轮恢复正面人体定位图（body_atlas），方便点选胸口与肩臂放射部位
     const chestRes = await postTurn({
       selectedComplaints: ['chest_pain'],
       latestUserMessage: '爬楼胸口发紧 2 周',
     })
     const chestTurn = previsitAssistResponseSchema.parse(await chestRes.json())
     expect(chestTurn.widgets?.map(w => w.kind)).toEqual(['body_atlas'])
+    expect(chestTurn.widgets?.[0]?.id).toBe('chest_atlas')
     expect(chestTurn.widgets?.[0]?.kind === 'body_atlas' && chestTurn.widgets[0].defaultView).toBe('front')
 
-    // 3. 已明确说“右上腹”+拉肚子 -> 跳过重复腹部图，直接下发 1 个大便色卡 swatch_select；笼统“肚子痛”才弹腹部图
+    // 3. 已明确说“右上腹”+拉肚子 -> 跳过位置定位，下发轻量大便性状单选 choice_cards；笼统“肚子痛”问腹部位置选项
     const giRes = await postTurn({
       selectedComplaints: [],
       latestUserMessage: '拉肚子两天，右上腹隐隐作痛',
     })
     const giTurn = previsitAssistResponseSchema.parse(await giRes.json())
-    expect(giTurn.widgets?.map(w => w.kind)).toEqual(['swatch_select'])
+    expect(giTurn.widgets?.map(w => w.kind)).toEqual(['choice_cards'])
+    expect(giTurn.widgets?.[0]?.id).toBe('stool_char')
 
     const vagueAbdRes = await postTurn({
       selectedComplaints: [],
       latestUserMessage: '肚子痛了一上午',
     })
     const vagueAbdTurn = previsitAssistResponseSchema.parse(await vagueAbdRes.json())
-    expect(vagueAbdTurn.widgets?.map(w => w.kind)).toEqual(['body_atlas'])
-    expect(vagueAbdTurn.widgets?.[0]?.kind === 'body_atlas' && vagueAbdTurn.widgets[0].defaultView).toBe('abdomen')
+    expect(vagueAbdTurn.widgets?.map(w => w.kind)).toEqual(['choice_cards'])
+    expect(vagueAbdTurn.widgets?.[0]?.id).toBe('abdomen_loc')
 
     // 4. LLM 自主下发单个痰液色卡 OR 纯自然对话追问（widgets=[] 不再强塞降级表单）
     llmMode = 'ok-sputum'
@@ -1160,10 +1187,17 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(unsafeTurn.source).toBe('rules')
     expect(unsafeTurn.assistantMessage).not.toContain('阿司匹林')
 
-    // 6. 达到 5 轮控时上限 -> 服务端强制收尾 complete，绝不无限对话
+    // 6. 第 5 轮允许继续追问补齐病历；达到 8 轮控时上限 -> 服务端强制收尾 complete，绝不无限对话
+    llmMode = 'pure-chat'
+    const midContinueRes = await postTurn({
+      turnNumber: 5,
+      latestUserMessage: '平时很少活动',
+    })
+    expect(previsitAssistResponseSchema.parse(await midContinueRes.json()).action).toBe('ask')
+
     llmMode = 'ok-sputum'
     const ceilingRes = await postTurn({
-      turnNumber: 5,
+      turnNumber: 8,
       latestUserMessage: '都说完了',
     })
     const ceilingTurn = previsitAssistResponseSchema.parse(await ceilingRes.json())
@@ -1210,6 +1244,80 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(ruleAsk.assistantMessage).toContain('高血压')
     expect(ruleAsk.assistantMessage).not.toContain('顺手记入诊前补充说明')
     expect(ruleAsk.factPatch?.capturedNote).toBeUndefined()
+  })
+
+  it('采集包只提供上下文，模型可自由追问、选卡和收尾，失败时保留原规则', async () => {
+    const origin = 'http://192.168.1.93:51888'
+    const payloads: unknown[] = []
+    const schemas: unknown[] = []
+    const { runtime, password } = await createPrevisitRuntime({
+      patientPublicOrigin: origin,
+      chatCompletionsProvider: {
+        completeJson: async input => {
+          payloads.push(input.userPayload)
+          schemas.push(input.jsonSchema)
+          if (payloads.length === 4) throw new Error('provider unavailable')
+          const reply = {
+            action: payloads.length === 3 ? 'complete' : 'ask',
+            assistantMessage: ['方便说说是单侧还是双侧吗？', '声音通常在什么时候最明显？', '已记录，请核对后提交。'][payloads.length - 1],
+            clinicalFocus: '当前主诉', keepCurrentWidgets: false,
+            positiveFindings: [], deniedFindings: [], capturedNote: '', inferredDuration: '',
+            widgets: payloads.length === 2 ? [{
+              id: 'when', kind: 'choice_cards', title: '声音最明显的时候', hint: '', defaultView: '', scaleType: '',
+              min: 0, max: 0, step: 1, unit: '', defaultValue: 0, multi: false, layout: 'capsules',
+              denyLabel: '', deniedSummary: '', durationOptions: [], timingOptions: [],
+              options: ['安静时', '运动后'].map((title, i) => ({ title, id: 'time_' + i, desc: '', swatch: '', familyHistory: false })),
+            }] : [],
+          }
+          return { content: JSON.stringify(reply), model: 'synthetic' }
+        },
+      },
+    })
+    const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const visit = await createRegisteredCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(await (await issueEntry(runtime, registrar, visit.registration.registrationId)).json())
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, origin)
+    const headers = {
+      origin, cookie: extractPatientCookie(exchanged), 'content-type': 'application/json',
+      'x-patient-page': exchanged.headers.get('x-patient-page')!,
+    }
+    const turn = async (turnNumber: number, latestUserMessage: string) => {
+      const response = await runtime.app.request('/api/patient-channel/previsit/assist', {
+        method: 'POST', headers,
+        body: JSON.stringify({
+          mode: 'turn', respondent: 'self', turnNumber, selectedComplaints: ['ear_hearing'],
+          freeNote: '耳鸣', latestUserMessage, askedWidgetKinds: turnNumber === 3 ? ['choice_cards'] : [],
+        }),
+      })
+      expect(response.status).toBe(200)
+      return previsitAssistResponseSchema.parse(await response.json())
+    }
+    const first = await turn(1, '耳鸣')
+    expect(schemas[0]).toMatchObject({ properties: { action: { enum: ['ask'] } } })
+    expect(first).toMatchObject({ source: 'llm', assistantMessage: '方便说说是单侧还是双侧吗？', widgets: [] })
+    expect(payloads[0]).toMatchObject({
+      missingRecordFields: expect.arrayContaining([
+        expect.stringContaining('专病补问：'),
+      ]),
+      patientBackground: {
+        matchedDiseasePacks: [
+          { packId: 'hearing-loss-tinnitus', requiredQuestions: expect.arrayContaining([expect.objectContaining({ code: 'ear_sleep' })]) },
+        ],
+      },
+    })
+    expect(JSON.stringify((payloads[0] as { missingRecordFields?: string[] })?.missingRecordFields ?? [])).not.toContain('hearing-loss-tinnitus')
+    expect(JSON.stringify(first)).not.toContain('hearing-loss-tinnitus')
+    const second = await turn(2, '只有左侧')
+    expect(schemas[1]).toMatchObject({ properties: { action: { enum: ['ask', 'complete'] } } })
+    expect(second).toMatchObject({
+      source: 'llm', action: 'ask',
+      widgets: [{ kind: 'choice_cards', title: '声音最明显的时候', options: [{ title: '安静时' }, { title: '运动后' }] }],
+    })
+    expect(await turn(3, '安静时')).toMatchObject({ source: 'llm', action: 'complete', widgets: [] })
+    expect(await turn(1, '耳鸣')).toMatchObject({
+      source: 'rules',
+      widgets: [{ kind: 'choice_cards', id: 'ear_side', multi: false, layout: 'capsules' }],
+    })
   })
 
   it('实时候诊排队进度（完全按分诊分级与到达顺序，不因预问诊插队）与专病包+既往史联动（手机零泄露、医生端展示协同专病包）', async () => {
@@ -1264,7 +1372,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(viewB.queue?.priorityElevated).toBe(false)
     expect(viewB.queue?.queueNumber).toMatch(/^\d{3} 号$/)
 
-    // 患者 B 走胸痛第 2 轮 -> 服务端接入冠心病专病包（coronary-cad），自动把阿司匹林/出血史/家族史带入卡片
+    // 患者 B 走胸痛第 2 轮 -> 服务端接入冠心病专病包（coronary-cad），自动把阿司匹林/家族史带入轻量选项
     const turn2Res = await runtime.app.request('/api/patient-channel/previsit/assist', {
       method: 'POST',
       headers: {
@@ -1278,13 +1386,15 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         respondent: 'self',
         selectedComplaints: ['chest_pain'],
         selectedBodyParts: ['chest_center'],
-        turnNumber: 2,
+        duration: '1 周以上',
+        timing: '活动/走路后加重',
+        turnNumber: 3,
         transcript: [{ role: 'user', text: '爬楼胸口发紧，多年高血脂' }],
-        askedWidgetKinds: ['body_atlas', 'timeline_pills'],
+        askedWidgetKinds: ['choice_cards'],
         agentFindings: [],
         allergyStatus: 'unanswered',
         chronicStatus: 'unanswered',
-        latestUserMessage: '部位：胸骨后 / 心前区；持续 1 周以上',
+        latestUserMessage: '快走 / 爬楼诱发',
       }),
     })
     expect(turn2Res.status).toBe(200)
@@ -1357,6 +1467,160 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(doctorSummary.sessions[0]?.summary).toContain('协同专病包')
     expect(doctorContent && typeof doctorContent === 'object' && 'matchedDiseasePacks' in doctorContent).toBe(true)
   })
+
+  it('拒绝截断回复，仅校验完整正文，不返回推理内容', () => {
+    const parse = vi.fn((raw: string) => parsePrevisitRecognition(raw, 'lab-report'))
+    const text = '{"items":[{"name":"血红蛋白","value":"137 g/L"}]}'
+    expect(readVisionReply({ stopReason: 'length', content: [{ type: 'text', text }] }, parse))
+      .toEqual({ status: 'unavailable', reason: 'length' })
+    expect(parse).not.toHaveBeenCalled()
+    expect(readVisionReply({
+      stopReason: 'stop', content: [{ type: 'thinking', thinking: 'internal' }, { type: 'text', text }],
+    }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
+    expect(parse).toHaveBeenCalledWith(text)
+  })
+
+  it('化验单可提取完整数字和常用单位，跳过不可靠行，拒绝隐私和用药指令', () => {
+    const parse = (items: unknown[]) => parsePrevisitRecognition(JSON.stringify({ items }), 'lab-report')?.text
+    const lab = { name: '白细胞', value: '4.4', unit: '×10⁹/L' }
+    expect(parse([lab, { name: '血红蛋白', value: '143g/L' }, { name: '淋巴细胞', value: '看不清' }, lab]))
+      .toBe('报告摘录：白细胞 4.4 ×10⁹/L；血红蛋白 143g/L')
+    expect(parse([{ name: '中性粒细胞', value: '3.24 × 10^9/L' }, { name: '压积', value: '0.136% ↓' }]))
+      .toBe('报告摘录：中性粒细胞 3.24 × 10^9/L；压积 0.136% ↓')
+    expect(parse([lab, { name: '姓名', value: '测试' }])).toBeUndefined()
+    expect(parse([lab, { name: '建议服用阿司匹林', value: '10 mg' }])).toBeUndefined()
+    expect(parse([lab, { name: '其他', value: '13800000000' }])).toBeUndefined()
+    expect(parse([{ name: '其他', value: '未显示' }])).toBeUndefined()
+    expect(parse([{ ...lab, unit: '3.5-9.5' }])).toBeUndefined()
+    expect(parse([{ name: '白细胞', value: '4.4 3.5-9.5' }])).toBeUndefined()
+    expect(parsePrevisitRecognition('```json\n{"items":[{"name":"血糖","value":"5.4 mmol/L"}]}\n```', 'lab-report')?.text)
+      .toBe('报告摘录：血糖 5.4 mmol/L')
+  })
+
+  it('识别结果限于药品名称规格和报告数值，拒绝身份信息、用法和治疗意见', () => {
+    const extract = (name: string, value: string) => parsePrevisitRecognition(
+      JSON.stringify({ items: [{ name, value }] }), 'medication-box',
+    )?.text
+    expect(extract('合成口服液', '10 mL×6支')).toBe('药盒摘录：合成口服液 10 mL×6支')
+    expect(extract('合成片', '睡前吃两片')).toBeUndefined()
+    expect(extract('合成片', '一次2片一日3次')).toBeUndefined()
+    expect(extract('出生日期', '2000年1月1日')).toBeUndefined()
+    expect(extract('饭后服用', '1片')).toBeUndefined()
+  })
+
+  it('无需逐图登记即可发送新报告或药盒，拒绝未同意、损坏、其他类别和 PDF', async () => {
+    function uint(n: number) {
+      const value = Buffer.alloc(4)
+      value.writeUInt32BE(n)
+      return value
+    }
+    function chunk(kind: string, content: Buffer) {
+      const body = Buffer.concat([Buffer.from(kind), content])
+      return Buffer.concat([uint(content.length), body, uint(crc32(body))])
+    }
+    // Generate a blank synthetic PNG in memory with a marker that must not reach the provider.
+    const bytes = new Uint8Array(Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', Buffer.concat([uint(1), uint(1), Buffer.from([8, 0, 0, 0, 0])])),
+      chunk('tEXt', Buffer.from('Label\0private-marker')),
+      chunk('IDAT', deflateSync(Buffer.from([0, 255]))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]))
+    const { runtime, password } = await createPrevisitRuntime({
+      ai: {
+        apiKey: 'offline', baseUrl: 'https://vision.invalid/v1', briefModel: 'brief-only', investigationModel: 'shared-investigation',
+        timeoutMs: 15_000, maxResponseBytes: 131072,
+        previsitVision: { enabled: true },
+      },
+    })
+    const cookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const triaged = await createTriagedCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(await (await issueEntry(runtime, cookie, triaged.registration.registrationId)).json())
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!)
+    const headers = { cookie: extractPatientCookie(exchanged), origin: 'http://localhost', 'x-patient-page': exchanged.headers.get('x-patient-page')! }
+    const path = '/api/patient-channel/previsit/attachments'
+    async function upload(kind: string, data = bytes) {
+      const form = new FormData()
+      form.append('kind', kind)
+      form.append('file', new File([data], 'private-label.png'))
+      const res = await runtime.app.request(path, { method: 'POST', headers, body: form })
+      return previsitIntakeViewSchema.parse(await res.json()).attachments.at(-1)!.attachmentId
+    }
+    const medication = await upload('medication-box')
+    const damaged = await upload('lab-report', bytes.slice(0, 12))
+    const other = await upload('other')
+    const pdf = await upload('lab-report', new TextEncoder().encode('%PDF-1.4'))
+    const approved = await upload('lab-report')
+    const preview = (id: string) => runtime.app.request(`${path}/${id}`, { headers })
+    const recognize = (attachmentId: string, extra = {}) => runtime.app.request(`${path}/recognize`, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ attachmentId, consent: true, expectedRevision: 5, ...extra }),
+    })
+    let deleteDuringRequest = false
+    let answer = '{"items":[{"name":"左耳听阈","value":"45 dB HL"}]}'
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      if (deleteDuringRequest) {
+        await runtime.app.request(`${path}/${approved}`, { method: 'DELETE', headers })
+      }
+      const chunk = { id: 'mock', model: 'mock-vision', choices: [
+        { index: 0, delta: { role: 'assistant', content: answer }, finish_reason: 'stop' },
+      ], usage: answer === 'not JSON' ? { prompt_tokens: 8 } : { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 } }
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    })
+    try {
+      for (const id of [other, pdf]) {
+        expect((await preview(id)).headers.has('x-previsit-vision')).toBe(false)
+        expect((await recognize(id)).status).toBe(400)
+      }
+      expect((await preview(medication)).headers.get('x-previsit-vision')).toBe('allowed')
+      expect(await (await recognize(damaged)).json()).toEqual({ status: 'unavailable' })
+      expect((await recognize(randomUUID())).status).toBe(404)
+      expect((await recognize(approved, { consent: false })).status).toBe(400)
+      expect((await recognize(approved, { classification: 'synthetic' })).status).toBe(400)
+      expect((await recognize(approved, { expectedRevision: 0 })).status).toBe(409)
+      expect((await preview(approved)).headers.get('x-previsit-vision')).toBe('allowed')
+      expect(transport).not.toHaveBeenCalled()
+      const response = await recognize(approved)
+      expect(await response.json()).toMatchObject({ status: 'recognized', text: '报告摘录：左耳听阈 45 dB HL' })
+      expect(transport).toHaveBeenCalledTimes(1)
+      const body = String(transport.mock.calls[0]?.[1]?.body)
+      expect(body).toMatch(/"max_(?:completion_)?tokens":2048/u)
+      expect(body).toContain('data:image/png;base64,')
+      expect(JSON.parse(body).model).toBe('shared-investigation')
+      const encoded = /data:image\/png;base64,([a-zA-Z0-9+/=]+)/u.exec(body)?.[1]
+      expect(Buffer.from(encoded!, 'base64').includes('private-marker')).toBe(false)
+      expect(body).not.toContain('private-label')
+      expect(body).not.toContain(approved)
+      answer = '{"items":[{"name":"合成片","value":"10 mg"}]}'
+      expect(await (await recognize(medication)).json()).toEqual({ status: 'recognized', text: '药盒摘录：合成片 10 mg' })
+      for (const unsafe of ['{"items":[{"name":"建议服用阿司匹林","value":"10 mg"}]}', '{"items":[{"name":"手机","value":"13800000000"}]}', 'not JSON']) {
+        answer = unsafe
+        expect(await (await recognize(approved)).json()).toEqual({ status: 'unavailable' })
+      }
+      const attempts = runtime.database.driver.prepare("SELECT record_json FROM model_usage_attempt WHERE feature = 'previsit_intake_assist'").all()
+      expect(attempts).toHaveLength(5)
+      expect(JSON.stringify(attempts)).toContain('completionTokens')
+      const partial = runtime.database.driver.prepare(
+        "SELECT json_extract(record_json, '$.usage.outputTokens') AS output FROM model_usage_attempt WHERE json_extract(record_json, '$.usage.raw.promptTokens') = 8 AND json_extract(record_json, '$.usage.totalTokens') IS NULL",
+      ).all()
+      expect(partial).toEqual([{ output: null }])
+      expect(JSON.stringify(attempts)).not.toMatch(/base64|iVBOR|private-label|左耳听阈/)
+      const view = previsitIntakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', { headers })).json())
+      expect(view.revision).toBe(5)
+      expect(JSON.stringify(view)).not.toContain('左耳听阈')
+      deleteDuringRequest = true
+      answer = '{"items":[{"name":"左耳听阈","value":"45 dB HL"}]}'
+      const stale = await recognize(approved)
+      expect(stale.status).toBe(409)
+      expect(await stale.text()).not.toContain('左耳听阈')
+      const events = runtime.database.driver.prepare(
+        "SELECT outcome FROM audit_log WHERE operation = 'outpatient.previsit.attachment.recognize' ORDER BY sequence",
+      ).all()
+      expect(events).toEqual(['failed', 'success', 'success', 'failed', 'failed', 'failed', 'failed'].map(outcome => ({ outcome })))
+    } finally {
+      transport.mockRestore()
+    }
+  }, 30_000)
 
   it('预问诊附件上传、魔数校验防伪造、患者删除与接诊后医生端鉴权预览（零像素入 SQLite）', async () => {
     const patientOrigin = 'http://192.168.1.94:51888'
@@ -1437,6 +1701,13 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       headers: { cookie: patientCookie, 'x-patient-page': pageId },
     })
     expect(patientGetRes.status).toBe(200)
+    expect(patientGetRes.headers.has('x-previsit-vision')).toBe(false)
+    const disabledVision = await runtime.app.request('/api/patient-channel/previsit/attachments/recognize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: patientCookie, origin: patientOrigin, 'x-patient-page': pageId },
+      body: JSON.stringify({ attachmentId: pngAttachment.attachmentId, expectedRevision: 2, consent: true }),
+    })
+    expect(disabledVision.status).toBe(400)
     expect(patientGetRes.headers.get('content-type')).toBe('image/png')
     expect(patientGetRes.headers.get('x-content-type-options')).toBe('nosniff')
     expect(patientGetRes.headers.get('content-security-policy')).toContain('sandbox')
@@ -1526,4 +1797,505 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(doctorFileRes.headers.get('x-content-type-options')).toBe('nosniff')
     expect(new Uint8Array(await doctorFileRes.arrayBuffer())).toEqual(validPng)
   })
+
+  it('统一 ClinMesh 模型入口：QR BYOK 绑定、/api/agents/providers/active 实时切换、Mock 规则降级与安全护栏', async () => {
+    const patientOrigin = 'http://patient.local'
+    const secretApiKey = 'sk-previsit-unified-secret-999'
+    const upstreamCalls: Array<{ readonly authHeader?: string; readonly model: string }> = []
+    const validPrevisitTurnJson = JSON.stringify({
+      action: 'ask',
+      assistantMessage: '收到您胸口发闷的情况，请问活动或爬楼时症状会更明显吗？直接回复我就行。',
+      clinicalFocus: '自然对话追问',
+      keepCurrentWidgets: false,
+      capturedNote: '偶发胸口发闷两天',
+      positiveFindings: ['偶发胸口发闷'],
+      deniedFindings: [],
+      inferredDuration: '2 天',
+      widgets: [],
+    })
+
+    const fakeUpstream = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+      req.on('end', () => {
+        if ((req.url ?? '').includes('/chat/completions')) {
+          const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown }
+          const requestedModel = typeof parsedBody.model === 'string' ? parsedBody.model : 'unknown'
+          upstreamCalls.push({
+            ...(typeof req.headers.authorization === 'string' ? { authHeader: req.headers.authorization } : {}),
+            model: requestedModel,
+          })
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl_previsit_1',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: requestedModel,
+            choices: [{ index: 0, delta: { role: 'assistant', content: validPrevisitTurnJson }, finish_reason: null }],
+          })}\n\n`)
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl_previsit_1',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: requestedModel,
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 24, completion_tokens: 18, total_tokens: 42 },
+          })}\n\n`)
+          res.write('data: [DONE]\n\n')
+          res.end()
+          return
+        }
+        res.writeHead(404)
+        res.end('Not Found')
+      })
+    })
+    await new Promise<void>(resolve => fakeUpstream.listen(0, '127.0.0.1', resolve))
+    const addr = fakeUpstream.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    const upstreamBaseUrl = `http://127.0.0.1:${port}/v1`
+
+    try {
+      const { databasePath, password, runtime } = await createPrevisitRuntime({
+        patientPublicOrigin: patientOrigin,
+        llmAllowPrivateHosts: ['127.0.0.1'],
+        localProviders: { enabled: false },
+      })
+      const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+      const triaged = await createTriagedCase(runtime, password)
+
+      // 1. 签发预问诊二维码时携带 ClinMesh BYOK 请求头 -> 仅绑定到服务端内存，响应与数据库零密钥泄漏
+      const issueRes = await issueEntry(runtime, regCookie, triaged.registration.registrationId, {
+        [LLM_RUNTIME_HEADERS.mode]: 'live',
+        [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+        [LLM_RUNTIME_HEADERS.baseUrl]: upstreamBaseUrl,
+        [LLM_RUNTIME_HEADERS.modelId]: 'unified-byok-a',
+        [LLM_RUNTIME_HEADERS.apiKey]: secretApiKey,
+      })
+      expect(issueRes.status).toBe(200)
+      const issueBodyText = await issueRes.text()
+      expect(issueBodyText).not.toContain(secretApiKey)
+      const issued = issueEntryResponseSchema.parse(JSON.parse(issueBodyText))
+
+      const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+      expect(exchanged.status).toBe(200)
+      const patientCookie = extractPatientCookie(exchanged)
+      const pageId = exchanged.headers.get('x-patient-page')!
+
+      const postAssistTurn = (body: Record<string, unknown>) => runtime.app.request('/api/patient-channel/previsit/assist', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: patientCookie,
+          origin: patientOrigin,
+          'x-patient-page': pageId,
+        },
+        body: JSON.stringify({
+          mode: 'turn',
+          respondent: 'self',
+          turnNumber: 1,
+          transcript: [],
+          askedWidgetKinds: [],
+          agentFindings: [],
+          allergyStatus: 'unanswered',
+          chronicStatus: 'unanswered',
+          ...body,
+        }),
+      })
+
+      const turn1Res = await postAssistTurn({
+        selectedComplaints: ['chest_pain'],
+        latestUserMessage: '这两天胸口偶尔发闷',
+      })
+      expect(turn1Res.status).toBe(200)
+      const turn1Text = await turn1Res.text()
+      expect(turn1Text).not.toContain(secretApiKey)
+      const turn1 = previsitAssistResponseSchema.parse(JSON.parse(turn1Text))
+      expect(turn1.source).toBe('llm')
+      expect(turn1.action).toBe('ask')
+      expect(upstreamCalls).toEqual([
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
+      ])
+
+      const sqlite = new Database(databasePath, { readonly: true })
+      try {
+        const previsitRows = sqlite.prepare('SELECT content_json, summary, clinical_draft_json FROM previsit_intake_session').all()
+        const auditRows = sqlite.prepare('SELECT * FROM audit_log').all()
+        const usageRows = sqlite.prepare('SELECT * FROM model_usage_attempt').all()
+        expect(JSON.stringify(previsitRows)).not.toContain(secretApiKey)
+        expect(JSON.stringify(auditRows)).not.toContain(secretApiKey)
+        expect(JSON.stringify(usageRows)).not.toContain(secretApiKey)
+      } finally {
+        sqlite.close()
+      }
+
+      // 2. 通过 /api/agents/providers/active 切换工作台模型 -> 已签发的预问诊会话立即生效（无需重扫二维码）
+      const switchLiveRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: upstreamBaseUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'unified-byok-b',
+          [LLM_RUNTIME_HEADERS.apiKey]: secretApiKey,
+        },
+        body: JSON.stringify({}),
+      })
+      expect(switchLiveRes.status).toBe(200)
+      expect(switchLiveRes.headers.get('cache-control')).toBe('no-store')
+      expect(syncActiveLlmProviderResponseSchema.parse(await switchLiveRes.json())).toEqual({
+        synced: true,
+        mode: 'live',
+        provider: 'openai-compatible',
+        modelId: 'unified-byok-b',
+      })
+
+      const turn2Res = await postAssistTurn({
+        turnNumber: 2,
+        selectedComplaints: ['chest_pain'],
+        latestUserMessage: '爬楼的时候更明显一些',
+      })
+      expect(turn2Res.status).toBe(200)
+      const turn2 = previsitAssistResponseSchema.parse(await turn2Res.json())
+      expect(turn2.source).toBe('llm')
+      expect(upstreamCalls).toEqual([
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
+        { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-b' },
+      ])
+
+      // 3. 切换至 Mock 模式 -> 预问诊不请求上游，干净降级至规则引擎 (source: 'rules')
+      const switchMockRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+          [LLM_RUNTIME_HEADERS.provider]: 'mock',
+          [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+        },
+        body: JSON.stringify({}),
+      })
+      expect(switchMockRes.status).toBe(200)
+      expect(syncActiveLlmProviderResponseSchema.parse(await switchMockRes.json())).toEqual({
+        synced: true,
+        mode: 'mock',
+        provider: 'mock',
+        modelId: 'mock-clinmesh-v1',
+      })
+
+      const mockTurnRes = await postAssistTurn({
+        turnNumber: 3,
+        selectedComplaints: ['chest_pain'],
+        latestUserMessage: '休息一会儿能缓解',
+      })
+      expect(mockTurnRes.status).toBe(200)
+      const mockTurn = previsitAssistResponseSchema.parse(await mockTurnRes.json())
+      expect(mockTurn.source).toBe('rules')
+      expect(upstreamCalls).toHaveLength(2)
+
+      // 4. 清空工作台配置 -> 覆盖旧二维码会话绑定，继续安全走规则引擎
+      const clearRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: commandHeaders(regCookie),
+        body: JSON.stringify({}),
+      })
+      expect(clearRes.status).toBe(200)
+      expect(syncActiveLlmProviderResponseSchema.parse(await clearRes.json())).toEqual({
+        synced: true,
+        mode: 'unconfigured',
+        provider: null,
+        modelId: null,
+      })
+
+      const unconfiguredTurnRes = await postAssistTurn({
+        turnNumber: 3,
+        selectedComplaints: ['chest_pain'],
+        latestUserMessage: '还是偶尔发闷',
+      })
+      expect(unconfiguredTurnRes.status).toBe(200)
+      const unconfiguredTurn = previsitAssistResponseSchema.parse(await unconfiguredTurnRes.json())
+      expect(unconfiguredTurn.source).toBe('rules')
+      expect(upstreamCalls).toHaveLength(2)
+
+      // 5. 安全护栏：localProviders 关闭时拒绝 local (403)；SSRF 内网地址拒绝 (400)
+      const localForbiddenRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'local',
+          [LLM_RUNTIME_HEADERS.localProvider]: 'claude:local',
+        },
+        body: JSON.stringify({}),
+      })
+      expect(localForbiddenRes.status).toBe(403)
+      expect(apiErrorSchema.parse(await localForbiddenRes.json()).error.code).toBe('AGENT_SESSION_FORBIDDEN')
+
+      const ssrfBlockedRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: 'http://169.254.169.254/v1',
+          [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-test-ssrf-12345678',
+        },
+        body: JSON.stringify({}),
+      })
+      expect(ssrfBlockedRes.status).toBe(400)
+      expect(apiErrorSchema.parse(await ssrfBlockedRes.json()).error.code).toBe('LLM_SSRF_BLOCKED')
+    } finally {
+      await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
+    }
+  })
+
+  it('预问诊对话和图片识别随同一模型切换，Mock 下均不外发', async () => {
+    const uint = (value: number) => Buffer.from([value >>> 24 & 255, value >>> 16 & 255, value >>> 8 & 255, value & 255])
+    const chunk = (kind: string, content: Buffer) => {
+      const body = Buffer.concat([Buffer.from(kind), content])
+      return Buffer.concat([uint(content.length), body, uint(crc32(body))])
+    }
+    const bytes = new Uint8Array(Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', Buffer.concat([uint(1), uint(1), Buffer.from([8, 0, 0, 0, 0])])),
+      chunk('tEXt', Buffer.from('Label\0private-marker')),
+      chunk('IDAT', deflateSync(Buffer.from([0, 255]))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]))
+    const secretApiKey = 'sk-previsit-vision-secret-777'
+    const upstreamRequests: Array<{ readonly authHeader?: string; readonly model: string; readonly rawBody: string }> = []
+    const answer = '{"items":[{"name":"白细胞","value":"6.2 ×10^9/L"}]}'
+
+    const dialogue = JSON.stringify({
+      action: 'ask', assistantMessage: '请问活动或爬楼时症状会更明显吗？', clinicalFocus: '自然对话追问',
+      keepCurrentWidgets: false, capturedNote: '', positiveFindings: [], deniedFindings: [], inferredDuration: '', widgets: [],
+    })
+    const fakeUpstream = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', item => chunks.push(Buffer.isBuffer(item) ? item : Buffer.from(item)))
+      req.on('end', () => {
+        if ((req.url ?? '').includes('/chat/completions')) {
+          const rawBody = Buffer.concat(chunks).toString('utf8')
+          const parsedBody = JSON.parse(rawBody) as { model?: unknown }
+          const requestedModel = typeof parsedBody.model === 'string' ? parsedBody.model : 'unknown'
+          upstreamRequests.push({
+            ...(typeof req.headers.authorization === 'string' ? { authHeader: req.headers.authorization } : {}),
+            model: requestedModel,
+            rawBody,
+          })
+          if (requestedModel === 'unavailable-id') {
+            res.writeHead(400, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ error: { code: '1211', message: 'private-upstream-error' } }))
+            return
+          }
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl_vision_1',
+            model: requestedModel,
+            choices: [{ index: 0, delta: { role: 'assistant', content: rawBody.includes('data:image/') ? answer : dialogue }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 16, completion_tokens: 12, total_tokens: 28 },
+          })}\n\n`)
+          res.write('data: [DONE]\n\n')
+          res.end()
+          return
+        }
+        res.writeHead(404)
+        res.end('Not Found')
+      })
+    })
+    await new Promise<void>(resolve => fakeUpstream.listen(0, '127.0.0.1', resolve))
+    const addr = fakeUpstream.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    const upstreamBaseUrl = `http://127.0.0.1:${port}/v1`
+
+    try {
+      const initial = await createPrevisitRuntime({
+        llmAllowPrivateHosts: ['127.0.0.1'],
+        localProviders: { enabled: false },
+        previsitVision: { enabled: true },
+        previsitWorkbenchOnly: true,
+        ai: { apiKey: 'synthetic', baseUrl: upstreamBaseUrl, briefModel: 'must-not-run', investigationModel: 'must-not-run', timeoutMs: 500, maxResponseBytes: 65536 },
+      })
+      const { databasePath, password } = initial
+      let runtime = initial.runtime
+      async function restart() {
+        runtimes.pop()
+        await runtime.close()
+        runtime = await createTestClinMeshRuntime({
+          authBaseUrl: 'http://localhost',
+          authSecret: 'test-auth-secret-with-at-least-32-characters',
+          cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+          databasePath, demoPassword: password, migrationMode: 'apply',
+          skipPreviewDemoBootstrap: true, skipStartupExamVerification: true,
+          trustedOrigins: ['http://localhost'], llmAllowPrivateHosts: ['127.0.0.1'],
+          localProviders: { enabled: false }, previsitVision: { enabled: true },
+        })
+        runtimes.push(runtime)
+      }
+      const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+      const triaged = await createTriagedCase(runtime, password)
+
+      const issueRes = await issueEntry(runtime, regCookie, triaged.registration.registrationId)
+      const actor = await runtime.app.request('/api/auth/context', { headers: { cookie: regCookie } })
+      const { user } = await actor.json() as { user: { id: string } }
+      async function restoreProvider(modelId: string, userId = user.id) {
+        return runtime.app.request('/api/agents/providers/active', {
+          method: 'POST',
+          headers: {
+            ...commandHeaders(regCookie),
+            'x-clinmesh-restore-workspace': 'workspace-demo',
+            'x-clinmesh-restore-user': userId,
+            [LLM_RUNTIME_HEADERS.mode]: 'live',
+            [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+            [LLM_RUNTIME_HEADERS.baseUrl]: upstreamBaseUrl,
+            [LLM_RUNTIME_HEADERS.modelId]: modelId,
+            [LLM_RUNTIME_HEADERS.apiKey]: secretApiKey,
+          },
+          body: JSON.stringify({}),
+        })
+      }
+      expect(issueRes.status).toBe(200)
+      const issued = issueEntryResponseSchema.parse(await issueRes.json())
+      const exchanged = await exchangeEntry(runtime, issued.entryToken!)
+      const headers = {
+        cookie: extractPatientCookie(exchanged),
+        origin: 'http://localhost',
+        'x-patient-page': exchanged.headers.get('x-patient-page')!,
+      }
+      const path = '/api/patient-channel/previsit/attachments'
+      const upload = async (kind: string) => {
+        const form = new FormData()
+        form.append('kind', kind)
+        form.append('file', new File([bytes], 'private-label.png'))
+        const res = await runtime.app.request(path, { method: 'POST', headers, body: form })
+        return previsitIntakeViewSchema.parse(await res.json()).attachments.at(-1)!.attachmentId
+      }
+
+      const ask = async () => {
+        const res = await runtime.app.request('/api/patient-channel/previsit/assist', {
+          method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'turn', respondent: 'self', turnNumber: 1, transcript: [], askedWidgetKinds: [], agentFindings: [],
+            allergyStatus: 'unanswered', chronicStatus: 'unanswered', selectedComplaints: ['chest_pain'],
+            latestUserMessage: '这两天胸口偶尔发闷',
+          }),
+        })
+        return previsitAssistResponseSchema.parse(await res.json()).source
+      }
+      const unapprovedId = await upload('other')
+      const approvedId = await upload('lab-report')
+      const preview = (id: string) => runtime.app.request(`${path}/${id}`, { headers })
+      const recognize = (attachmentId: string) => runtime.app.request(`${path}/recognize`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ attachmentId, consent: true, expectedRevision: 2 }),
+      })
+
+      // 1. 仅限报告和药盒图片
+      expect((await preview(unapprovedId)).headers.has('x-previsit-vision')).toBe(false)
+      expect((await recognize(unapprovedId)).status).toBe(400)
+      expect((await preview(approvedId)).headers.get('x-previsit-vision')).toBe('allowed')
+
+      // 重启后既有患者会话未绑定模型，工作台恢复配置后可继续使用。
+      expect(await (await recognize(approvedId)).json()).toEqual({ status: 'unavailable', reason: 'no-model' })
+      expect(upstreamRequests).toHaveLength(0)
+      expect(await ask()).toBe('rules')
+      expect(upstreamRequests).toHaveLength(0)
+      expect((await restoreProvider('wrong-account', 'other')).status).toBe(403)
+      expect((await restoreProvider('unified-vision-a')).status).toBe(200)
+
+      // 2. 新图片经 ClinMesh BYOK 通路识别，重编码清除私密块且记录用量
+      const rec1Res = await recognize(approvedId)
+      expect(rec1Res.status).toBe(200)
+      expect(await rec1Res.json()).toMatchObject({ status: 'recognized', text: '报告摘录：白细胞 6.2 ×10^9/L' })
+      expect(upstreamRequests).toHaveLength(1)
+      expect(upstreamRequests[0]?.authHeader).toBe(`Bearer ${secretApiKey}`)
+      expect(upstreamRequests[0]?.model).toBe('unified-vision-a')
+      expect(upstreamRequests[0]?.rawBody).toMatch(/"max_(?:completion_)?tokens":2048/u)
+      expect(upstreamRequests[0]?.rawBody).toContain('data:image/png;base64,')
+      const encoded1 = /data:image\/png;base64,([a-zA-Z0-9+/=]+)/u.exec(upstreamRequests[0]!.rawBody)?.[1]
+      expect(Buffer.from(encoded1!, 'base64').includes('private-marker')).toBe(false)
+      expect(upstreamRequests[0]?.rawBody).not.toContain('private-label')
+      expect(upstreamRequests[0]?.rawBody).not.toContain(approvedId)
+
+      expect(await ask()).toBe('llm')
+      expect(upstreamRequests[1]?.model).toBe('unified-vision-a')
+      expect(upstreamRequests[1]?.rawBody).not.toContain('data:image/')
+
+      // 3. /api/agents/providers/active 热切换模型后，已上传附件直接走新模型
+      const switchRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: upstreamBaseUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'unified-vision-b',
+          [LLM_RUNTIME_HEADERS.apiKey]: secretApiKey,
+        },
+        body: JSON.stringify({}),
+      })
+      expect(switchRes.status).toBe(200)
+
+      // The patient must be able to continue without any workbench traffic after a restart.
+      await restart()
+      const rec2Res = await recognize(approvedId)
+      expect(rec2Res.status).toBe(200)
+      await restoreProvider('stale-tab')
+      expect(await rec2Res.json()).toMatchObject({ status: 'recognized', text: '报告摘录：白细胞 6.2 ×10^9/L' })
+      expect(await ask()).toBe('llm')
+      expect(upstreamRequests.map(req => req.model)).toEqual([
+        'unified-vision-a', 'unified-vision-a', 'unified-vision-b', 'unified-vision-b',
+      ])
+
+      const missingModel = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: upstreamBaseUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'unavailable-id',
+          [LLM_RUNTIME_HEADERS.apiKey]: secretApiKey,
+        },
+        body: JSON.stringify({}),
+      })
+      expect(missingModel.status).toBe(200)
+      expect(await (await recognize(approvedId)).json()).toEqual({ status: 'unavailable', reason: 'model-not-found' })
+      expect(upstreamRequests).toHaveLength(5)
+
+      // 4. Mock 模式下图片识别返回 unavailable，不向外部发请求
+      const mockSwitchRes = await runtime.app.request('/api/agents/providers/active', {
+        method: 'POST',
+        headers: {
+          ...commandHeaders(regCookie),
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+          [LLM_RUNTIME_HEADERS.provider]: 'mock',
+          [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+        },
+        body: JSON.stringify({}),
+      })
+      expect(mockSwitchRes.status).toBe(200)
+      await restart()
+      const mockRecRes = await recognize(approvedId)
+      expect(mockRecRes.status).toBe(200)
+      expect(await mockRecRes.json()).toEqual({ status: 'unavailable', reason: 'no-model' })
+      expect(await ask()).toBe('rules')
+      expect(upstreamRequests).toHaveLength(5)
+
+      // 5. 密钥与图片/原文不落库
+      const sqlite = new Database(databasePath, { readonly: true })
+      try {
+        const usageRows = sqlite.prepare("SELECT record_json FROM model_usage_attempt WHERE feature = 'previsit_intake_assist'").all()
+        const auditRows = sqlite.prepare("SELECT * FROM audit_log WHERE operation = 'outpatient.previsit.attachment.recognize'").all()
+        expect(usageRows).toHaveLength(5)
+        expect(JSON.stringify(usageRows)).not.toContain(secretApiKey)
+        expect(JSON.stringify(usageRows)).not.toMatch(/base64|iVBOR|private-label|白细胞/)
+        expect(JSON.stringify(auditRows)).not.toContain(secretApiKey)
+      } finally {
+        sqlite.close()
+      }
+    } finally {
+      await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
+    }
+  }, 30_000)
 })

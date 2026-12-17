@@ -81,6 +81,9 @@ import type {
   PrevisitAttachmentRef,
   PrevisitIntakeSubmitInput,
   PrevisitIntakeView,
+  PrevisitRecognitionInput,
+  PrevisitRecognitionResult,
+  PrevisitRecognized,
 } from '@clinmesh/contracts/patient-channel'
 import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
 import type {
@@ -937,6 +940,7 @@ export interface PrevisitClinicalContextPort {
 
 export interface PrevisitAiPort {
   completeJson(input: {
+    readonly sessionId?: string
     readonly jsonSchema: Record<string, unknown>
     readonly schemaName: 'previsit_intake_assist'
     readonly systemPrompt: string
@@ -944,10 +948,23 @@ export interface PrevisitAiPort {
     readonly signal?: AbortSignal
     readonly validate: (value: unknown) => boolean
     readonly usageContext: ModelUsageContext
-  }): Promise<{ readonly content: string; readonly model: string }>
+  }): Promise<{ readonly content: string; readonly model: string } | undefined>
+}
+
+export interface PrevisitVisionPort {
+  allows(attachment: PrevisitAttachmentBinary): boolean
+  recognize(input: {
+    readonly sessionId?: string
+    readonly attachment: PrevisitAttachmentBinary
+    readonly usageContext: ModelUsageContext
+    readonly assertCurrent: () => void
+    readonly signal: AbortSignal
+    readonly parse: (raw: string) => PrevisitRecognized | undefined
+  }): Promise<PrevisitRecognitionResult>
 }
 
 export interface PrevisitAttachmentBinary {
+  readonly visionAllowed?: boolean
   readonly ref: PrevisitAttachmentRef
   readonly mimeType: PrevisitAttachmentMimeType
   readonly bytes: Uint8Array
@@ -982,6 +999,12 @@ export interface OutpatientPrevisitChannelPort {
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
   assist(session: PatientChannelSession, input: PrevisitAssistInput): Promise<PrevisitAssistResponse>
+  recognizeAttachment(
+    session: PatientChannelSession,
+    input: PrevisitRecognitionInput,
+    reauthenticate: () => PatientChannelSession,
+    signal: AbortSignal,
+  ): Promise<PrevisitRecognitionResult>
   uploadAttachment(session: PatientChannelSession, input: PrevisitAttachmentUploadInput): PrevisitIntakeView
   readAttachment(session: PatientChannelSession, attachmentId: string): PrevisitAttachmentBinary
   deleteAttachment(session: PatientChannelSession, attachmentId: string): PrevisitIntakeView

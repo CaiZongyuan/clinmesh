@@ -23,7 +23,9 @@ import {
 import { useState } from 'react'
 import { useSpeechPlayback } from './use-speech-playback.ts'
 import { useVoiceConfig } from './use-voice-config.ts'
+import { syncActiveVoiceProviderBestEffort } from './voice-api.ts'
 import {
+  readVoiceSettings,
   updateVoiceSettings,
   useVoiceSettings,
   type PreferredVoiceSetting,
@@ -44,6 +46,7 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
   const settings = useVoiceSettings()
   const { config } = useVoiceConfig()
   const [showToken, setShowToken] = useState(false)
+  const [voiceSavedNotice, setVoiceSavedNotice] = useState(false)
   const speech = useSpeechPlayback({
     ttsProvider: config.ttsProvider,
     locale,
@@ -125,8 +128,12 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
                 className="flex-1"
                 data-agent-secret=""
                 id="voice-bailian-token-input"
+                onBlur={() => {
+                  void syncActiveVoiceProviderBestEffort(readVoiceSettings())
+                }}
                 onChange={(event) => {
                   const nextValue = event.currentTarget.value
+                  setVoiceSavedNotice(false)
                   updateVoiceSettings(current => ({ ...current, apiKey: nextValue }))
                 }}
                 placeholder={config.serverTokenConfigured
@@ -151,8 +158,8 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
             </div>
             <FieldDescription>
               {zh
-                ? '默认对接阿里云百炼免费额度：Paraformer 实时识别（paraformer-realtime-v2）+ Sambert 语音合成。密钥仅存于本机浏览器，请求时临时透传，绝不写入数据库或日志。'
-                : 'Uses Bailian Paraformer realtime v2 (STT) + Sambert (TTS). Browser keys stay local and are forwarded transiently per request without persistence.'}
+                ? '默认对接阿里云百炼免费额度：Paraformer 实时识别（paraformer-realtime-v2）+ Sambert 语音合成。密钥保存于本机浏览器并在服务端以独立加密文件绑定当前工作区，供工作台与诊前预问诊复用（不写入业务数据库或日志，亦不会暴露给患者端）。'
+                : 'Uses Bailian Paraformer realtime v2 (STT) + Sambert (TTS). Browser keys stay local and bind via a dedicated encrypted file on the server for clinician voice and previsit dictation without touching SQLite logs or the patient page.'}
             </FieldDescription>
           </Field>
 
@@ -165,8 +172,12 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
               autoComplete="off"
               autoCorrect="off"
               id="voice-bailian-workspace-input"
+              onBlur={() => {
+                void syncActiveVoiceProviderBestEffort(readVoiceSettings())
+              }}
               onChange={(event) => {
                 const nextValue = event.currentTarget.value
+                setVoiceSavedNotice(false)
                 updateVoiceSettings(current => ({ ...current, workspace: nextValue }))
               }}
               placeholder={zh ? '默认主空间可留空' : 'Leave empty for default workspace'}
@@ -219,6 +230,18 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            data-testid="voice-save-sync-btn"
+            onClick={() => {
+              setVoiceSavedNotice(true)
+              void syncActiveVoiceProviderBestEffort(readVoiceSettings())
+            }}
+            size="sm"
+            type="button"
+            variant="default"
+          >
+            {zh ? '保存语音配置' : 'Save voice settings'}
+          </Button>
+          <Button
             data-testid="voice-test-tts-btn"
             onClick={() => {
               void speech.toggleSpeak('voice-settings-sample', sampleText, {
@@ -242,6 +265,13 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
               ? `当前引擎：识别 ${config.sttProvider} · 合成 ${config.ttsProvider}`
               : `Active engines: STT ${config.sttProvider} · TTS ${config.ttsProvider}`}
           </span>
+          {voiceSavedNotice ? (
+            <span className="text-xs text-muted-foreground" role="status">
+              {zh
+                ? '已保存并同步至当前工作台与诊前预问诊（本地加密保存，服务重启不丢失，密钥不入库且不暴露给患者端）。'
+                : 'Saved and synced to workbench and previsit dictation (stored in local encrypted bindings across server restarts; never logged or exposed to patients).'}
+            </span>
+          ) : null}
         </div>
 
         {speech.error !== null ? (

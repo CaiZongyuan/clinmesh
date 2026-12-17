@@ -9,6 +9,10 @@
 - **四个互不混写的数据边界**：不可变来源档案（`Case Source` / `Synthetic Patient Profile Revision`，独立只读外部病历命名空间）、私有 `Case Truth`、本院运行事实（operational SQLite 的 FHIR R5 与领域表）、以及资产目录／可选湖仓与只读参考指南库彼此物理或逻辑隔离，禁止双向同步或跨边界回填。
 - **隐藏真值硬隔离**：`Case Truth`、未揭示的 `Hidden Fact` 与影像／病理素材绑定信息仅在仿真解析器及受控管理员核对入口可读，绝不进入普通 HIS 读模型、FHIR Search、`Clinical Read View`、`Clinician Assistant` 上下文、`clinmesh` CLI 输出或可选 `@clinmesh/agent-mirage` 只读 VFS（由 Mirage `SessionProfile` `hide` 策略与字段剥离双重阻断）。
 
+### 预问诊图片识别
+
+预问诊图片识别默认关闭。管理员启用前须确认模型服务获准处理合成或已脱敏的报告、药盒图片。无需登记图片摘要。患者在发送前确认资料为合成或已脱敏，并同意将标记为「AI 识别」的图片交给视觉模型。系统按附件类型、文件格式、当前会话、版本和发送确认校验，重新编码以移除元数据，不能自动识别或遮挡图内的个人信息。未脱敏资料、处方、患处照片、放射影像、病理切片、PDF 和其他附件不在此例外范围。源文件、图片、模型原文不进入 Git、日志、SQLite 或持久会话。数据导入仍需分类、来源和脱敏证明。见[部署配置](guides/deployment.md#预问诊图片识别)。
+
 ## 数据层与资产全景
 
 | 数据类别 | 权威介质与生命周期 | 更新与校验入口 | 详细 Owner |

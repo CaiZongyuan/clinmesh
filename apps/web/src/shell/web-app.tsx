@@ -56,6 +56,9 @@ import {
   signIn,
   signOut,
 } from './api-client.ts'
+import { bindModelSettingsScope } from './llm-settings-storage.ts'
+import { restoreWorkspaceModel } from '../features/assistant/index.ts'
+import { bindVoiceSettingsScope, restoreWorkspaceVoice } from '../features/voice/index.ts'
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { ComponentCatalog } from '../features/settings/index.ts'
@@ -135,6 +138,26 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     queryKey: sessionQueryKey,
     retry: false,
   })
+  const workspaceId = session.data?.actor.workspaceId
+  const userId = session.data?.user.id
+  useEffect(() => {
+    if (!workspaceId || !userId || session.isError) return
+    const release = bindModelSettingsScope(userId, workspaceId)
+    const releaseVoice = bindVoiceSettingsScope(userId, workspaceId)
+    const restore = () => {
+      void restoreWorkspaceModel(userId, workspaceId)
+      void restoreWorkspaceVoice(userId, workspaceId)
+    }
+    restore()
+    window.addEventListener('focus', restore)
+    window.addEventListener('online', restore)
+    return () => {
+      release()
+      releaseVoice()
+      window.removeEventListener('focus', restore)
+      window.removeEventListener('online', restore)
+    }
+  }, [userId, workspaceId, session.isError])
   const roleChange = useMutation({
     mutationFn: selectRole,
     onError: () => {

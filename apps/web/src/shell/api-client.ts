@@ -1052,12 +1052,22 @@ export function getRegistrationQueue(signal?: AbortSignal, page = 1) {
   return apiGet(`/api/his/v1/registrations?${search.toString()}`, registrationQueueSchema, signal)
 }
 
-export function issuePatientChannelEntry(input: IssueEntryInput, idempotencyKey: string) {
+export function issuePatientChannelEntry(
+  input: IssueEntryInput,
+  idempotencyKey: string,
+  extraHeaders?: Record<string, string>,
+) {
   return apiMutation(
     '/api/his/v1/identity/patient-channel/entries',
     issueEntryResponseSchema,
     { input },
-    { idempotencyKey },
+    {
+      idempotencyKey,
+      extraHeaders: {
+        ...buildLlmRequestHeaders('assistant'),
+        ...extraHeaders,
+      },
+    },
   )
 }
 

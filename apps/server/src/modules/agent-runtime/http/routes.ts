@@ -13,6 +13,7 @@ import {
   sendAgentMessageRequestSchema,
   sideChatRequestSchema,
   submitAgentUiBridgeResultRequestSchema,
+  syncActiveLlmProviderResponseSchema,
   testLlmProviderRequestSchema,
   triggerAmbientConsultationRequestSchema,
   updateAgentDevReflectionSettingsRequestSchema,
@@ -351,6 +352,40 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       return context.json(result)
     } catch (error) {
       return agentRuntimeErrorResponse(context, error, 'The provider connection test payload is invalid')
+    }
+  })
+
+  router.post('/api/agents/providers/active', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const { actor, user } = await identity.resolveSessionContext(context.req.raw.headers)
+      if (context.req.header('x-clinmesh-restore-workspace') !== undefined
+        && context.req.header('x-clinmesh-restore-user') !== user.id) {
+        throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '登录身份已变更，无法恢复模型配置', 403)
+      }
+      let result: unknown
+      try {
+        result = agentSessions.providers.syncWorkspaceActiveConfig(actor.workspaceId, context.req.raw.headers)
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined
+        const message = error instanceof Error ? error.message : 'Failed to sync active provider configuration'
+        if (code === 'AGENT_SESSION_FORBIDDEN') {
+          throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', message, 403)
+        }
+        if (code === 'LLM_SSRF_BLOCKED') {
+          throw new AgentSessionError('LLM_SSRF_BLOCKED', message, 400)
+        }
+        if (code === 'INVALID_INPUT') {
+          return invalidInputResponse(context, message)
+        }
+        throw error
+      }
+      return context.json(syncActiveLlmProviderResponseSchema.parse(result))
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error)
     }
   })
 

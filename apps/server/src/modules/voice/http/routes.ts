@@ -1,11 +1,13 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
+  syncActiveVoiceProviderResponseSchema,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
 import { Hono, type Context } from 'hono'
+import { parse as parseCookies } from 'hono/utils/cookie'
 import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
@@ -13,12 +15,13 @@ import {
   invalidInputResponse,
 } from '../../../http/http-helpers.ts'
 import { extractVoiceCredentialOverrides } from '../../../infrastructure/voice/bailian-voice-config.ts'
-import { IdentityError, type IdentityPort } from '../../identity/index.ts'
+import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/index.ts'
 import {
   VoiceRateLimiter,
   VoiceServiceError,
   type ParaformerSession,
   type SttConnectionLease,
+  type VoiceCredentialOverrides,
   type VoicePort,
 } from '../ports.ts'
 
@@ -43,7 +46,19 @@ function voiceErrorResponse(
   throw error
 }
 
+const previsitVoicePath = '/api/patient-channel/previsit/voice'
+
+function requirePrevisit(channel: PatientChannelPort, headers: Headers, page: string, write = false) {
+  const cookie = parseCookies(headers.get('cookie') ?? '', 'cm_patient').cm_patient ?? ''
+  const session = channel.authenticate(cookie, page, write ? 'write' : undefined)
+  if (session.scopeKind !== 'previsit') {
+    throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+  }
+  return session
+}
+
 export interface VoiceRouterDeps {
+  readonly patientChannel?: PatientChannelPort | undefined
   readonly identity: IdentityPort
   readonly voice: VoicePort
 }
@@ -53,12 +68,53 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
   const { identity, voice } = deps
   const limiter = voice.limiter ?? new VoiceRateLimiter()
 
+  const patientChannel = deps.patientChannel
+  if (patientChannel) {
+    router.get(previsitVoicePath, context => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const session = requirePrevisit(patientChannel, context.req.raw.headers, context.req.header('x-patient-page') ?? '')
+        const available = voice.isPrevisitVoiceAvailable
+          ? voice.isPrevisitVoiceAvailable(session.workspaceId, session.sessionId)
+          : voice.getConfig().serverTokenConfigured
+        return context.json({ available })
+      } catch (error) {
+        return voiceErrorResponse(context, error)
+      }
+    })
+  }
+
   router.get('/api/voice/config', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
       await identity.resolveSessionContext(context.req.raw.headers)
       const overrides = extractVoiceCredentialOverrides(context.req.raw.headers)
       return context.json(voice.getConfig(overrides))
+    } catch (error) {
+      return voiceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/voice/active', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const session = await identity.resolveSessionContext(context.req.raw.headers)
+      const overrides = extractVoiceCredentialOverrides(context.req.raw.headers)
+      const restore = context.req.header('x-clinmesh-voice-restore') === '1'
+      if (restore && (
+        context.req.header('x-clinmesh-restore-workspace') !== session.actor.workspaceId
+        || context.req.header('x-clinmesh-restore-user') !== session.user.id
+      )) {
+        throw new VoiceServiceError('VOICE_FORBIDDEN', '登录身份或工作区已变更，无法恢复语音配置', 403)
+      }
+      const serverConfigured = voice.getConfig().serverTokenConfigured
+      const result = voice.syncWorkspaceVoiceOverrides?.(session.actor.workspaceId, overrides, { restore }) ?? {
+        synced: false,
+        bailianConfigured: serverConfigured,
+        source: serverConfigured ? 'server-env' : 'unconfigured',
+      }
+      return context.json(syncActiveVoiceProviderResponseSchema.parse(result))
     } catch (error) {
       return voiceErrorResponse(context, error)
     }
@@ -82,6 +138,18 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
       }
       try {
         const result = await voice.synthesize(body, overrides, context.req.raw.signal)
+        if ((overrides.apiKey?.trim().length ?? 0) > 0) {
+          const rawWorkspace = overrides.workspace?.trim()
+          const boundedOverrides: VoiceCredentialOverrides = {
+            apiKey: overrides.apiKey!.trim(),
+            ...(rawWorkspace && rawWorkspace.length <= 128 ? { workspace: rawWorkspace } : {}),
+          }
+          try {
+            voice.syncWorkspaceVoiceOverrides?.(session.actor.workspaceId, boundedOverrides)
+          } catch {
+            // Best-effort workspace warmup after successful synthesis.
+          }
+        }
         const wavBuffer = new ArrayBuffer(result.wav.byteLength)
         new Uint8Array(wavBuffer).set(result.wav)
         return new Response(wavBuffer, {
@@ -189,17 +257,34 @@ function sendJson(ws: WebSocket, message: VoiceSttServerMessage): void {
   }
 }
 
+function formatPrevisitVoiceError(code: string): string {
+  switch (code) {
+    case 'VOICE_UPSTREAM_AUTH_FAILED':
+      return '院内语音服务鉴权失败，请检查工作台百炼 API Key 后重试，或直接输入文字。'
+    case 'VOICE_UPSTREAM_TIMEOUT':
+      return '连接院内语音服务超时，请稍后重试或直接输入文字。'
+    case 'VOICE_PROVIDER_UNCONFIGURED':
+      return '院内语音服务尚未配置，请在工作台保存百炼 API Key 后重试，或直接输入文字。'
+    default:
+      return '语音识别服务暂不可用，请稍后重试或直接输入文字。'
+  }
+}
+
 function handleVoiceSttConnection(
   ws: WebSocket,
   voice: VoicePort,
   lease: SttConnectionLease,
   idleTimeoutMs: number,
+  verifyPrevisit?: () => void,
+  resolvePrevisitOverrides?: () => VoiceCredentialOverrides | undefined,
 ): void {
   let activeSession: ParaformerSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
   let generation = 0
   let closed = false
+  let patientStarted = false
+  let nextSessionCheck = 0
   let pendingBinaryBytes = 0
   const pendingBinary: Uint8Array[] = []
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined
@@ -295,8 +380,24 @@ function handleVoiceSttConnection(
   ws.on('close', cleanup)
   ws.on('error', cleanup)
 
+  const hasAccess = () => {
+    if (!verifyPrevisit) return true
+    try {
+      verifyPrevisit()
+      return true
+    } catch {
+      closeWithError('PATIENT_CHANNEL_ENTRY_INVALID', '预问诊已结束', 1008, 'previsit-ended')
+      return false
+    }
+  }
+
   ws.on('message', (data, isBinary) => {
     if (closed) return
+
+    if (verifyPrevisit && (!isBinary || Date.now() >= nextSessionCheck)) {
+      if (!hasAccess()) return
+      nextSessionCheck = Date.now() + 1000
+    }
 
     if (isBinary) {
       const chunk = rawDataToUint8Array(data)
@@ -345,6 +446,13 @@ function handleVoiceSttConnection(
     resetIdleTimer()
     const message = parsed.data
     if (message.type === 'start') {
+      if (verifyPrevisit) {
+        if (patientStarted || message.mode !== 'hold' || message.apiKey || message.workspace) {
+          closeWithError('INVALID_MESSAGE', '预问诊仅支持单次听写', 1008, 'invalid-previsit-mode')
+          return
+        }
+        patientStarted = true
+      }
       teardownSession('cancel')
       const currentGen = generation
       const controller = new AbortController()
@@ -352,10 +460,12 @@ function handleVoiceSttConnection(
       openingPromise = voice.openSttSession({
         mode: message.mode,
         languageHints: message.languageHints,
-        overrides: {
-          ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
-          ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
-        },
+        overrides: verifyPrevisit
+          ? resolvePrevisitOverrides?.()
+          : {
+              ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
+              ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
+            },
         signal: controller.signal,
         callbacks: {
           onReady: () => {
@@ -367,7 +477,7 @@ function handleVoiceSttConnection(
             sendJson(ws, { type: 'interim', text })
           },
           onFinal: (text) => {
-            if (closed || currentGen !== generation) return
+            if (closed || currentGen !== generation || !hasAccess()) return
             sendJson(ws, { type: 'final', text })
           },
           onEmpty: () => {
@@ -376,7 +486,7 @@ function handleVoiceSttConnection(
           },
           onError: (code, errorMessage) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'error', code, message: errorMessage })
+            sendJson(ws, { type: 'error', code, message: verifyPrevisit ? formatPrevisitVoiceError(code) : errorMessage })
           },
         },
       }).then((session) => {
@@ -394,7 +504,7 @@ function handleVoiceSttConnection(
         clearPendingBinary()
         const code = error instanceof VoiceServiceError ? error.code : 'VOICE_UPSTREAM_FAILED'
         const errorMessage = error instanceof Error ? error.message : 'Failed to start voice recognition'
-        sendJson(ws, { type: 'error', code, message: errorMessage })
+        sendJson(ws, { type: 'error', code, message: verifyPrevisit ? formatPrevisitVoiceError(code) : errorMessage })
       }).finally(() => {
         if (openingAbort === controller) {
           openingAbort = null
@@ -447,6 +557,7 @@ export function attachVoiceSttWebSocket(
   options: {
     identity: IdentityPort
     voice: VoicePort
+    patientChannel?: PatientChannelPort | undefined
     limiter?: VoiceRateLimiter | undefined
   },
 ): WebSocketServer {
@@ -454,6 +565,17 @@ export function attachVoiceSttWebSocket(
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
+    handleProtocols: (protocols, req) => {
+      try {
+        const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+        if (pathname === previsitVoicePath) {
+          return protocols.has('cm-previsit-v1') ? 'cm-previsit-v1' : false
+        }
+      } catch {
+        return false
+      }
+      return protocols.values().next().value ?? false
+    },
   })
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -463,7 +585,8 @@ export function attachVoiceSttWebSocket(
     } catch {
       return
     }
-    if (pathname !== '/api/voice/stt') return
+    const previsit = pathname === previsitVoicePath
+    if (!previsit && pathname !== '/api/voice/stt') return
 
     // Guard the raw upgrade socket against unhandled ECONNRESET while async auth resolves.
     const onPreUpgradeError = () => {
@@ -478,10 +601,39 @@ export function attachVoiceSttWebSocket(
     const headers = incomingMessageToHeaders(request)
     void (async () => {
       let actorId: string
+      let verifyPrevisit: (() => void) | undefined
+      let resolvePrevisitOverrides: (() => VoiceCredentialOverrides | undefined) | undefined
       try {
-        options.identity.assertTrustedMutation(headers)
-        const session = await options.identity.resolveSessionContext(headers)
-        actorId = session.actor.actorId
+        if (previsit) {
+          options.identity.assertTrustedMutation(new Headers({ origin: headers.get('origin') ?? '' }))
+          const channel = options.patientChannel
+          // Browsers cannot supply X-Patient-Page on an upgrade. Echo only the fixed first protocol.
+          const protocols = (headers.get('sec-websocket-protocol') ?? '').split(',').map(s => s.trim())
+          const binding = z.tuple([z.literal('cm-previsit-v1'), z.uuid()]).safeParse(protocols)
+          if (!channel || !binding.success || request.url !== previsitVoicePath) {
+            rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+            return
+          }
+          const page = binding.data[1]
+          const session = requirePrevisit(channel, headers, page, true)
+          const available = options.voice.isPrevisitVoiceAvailable
+            ? options.voice.isPrevisitVoiceAvailable(session.workspaceId, session.sessionId)
+            : options.voice.getConfig().serverTokenConfigured
+          if (!available) {
+            rejectUpgrade(socket, 403, 'Previsit voice unavailable')
+            return
+          }
+          actorId = 'previsit:' + session.sessionId
+          verifyPrevisit = () => { requirePrevisit(channel, headers, page) }
+          resolvePrevisitOverrides = () => options.voice.resolvePrevisitVoiceOverrides?.(
+            session.workspaceId,
+            session.sessionId,
+          )
+        } else {
+          options.identity.assertTrustedMutation(headers)
+          const session = await options.identity.resolveSessionContext(headers)
+          actorId = session.actor.actorId
+        }
       } catch (error) {
         if (error instanceof IdentityError) {
           rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message, { code: error.code })
@@ -514,7 +666,14 @@ export function attachVoiceSttWebSocket(
 
       try {
         wss.handleUpgrade(request, socket, head, (ws) => {
-          handleVoiceSttConnection(ws, options.voice, lease, limiter.config.sttIdleTimeoutMs)
+          handleVoiceSttConnection(
+            ws,
+            options.voice,
+            lease,
+            limiter.config.sttIdleTimeoutMs,
+            verifyPrevisit,
+            resolvePrevisitOverrides,
+          )
         })
       } catch {
         releaseSlot()

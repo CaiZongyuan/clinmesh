@@ -1,7 +1,7 @@
 import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from 'node:dns'
 import { isIP } from 'node:net'
 import type { FetchFunction } from '@earendil-works/pi-ai'
-import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici'
+import { Agent, EnvHttpProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici'
 
 export class ByokSsrfError extends Error {
   readonly code = 'LLM_SSRF_BLOCKED'
@@ -390,6 +390,7 @@ export interface ByokSsrfGuard {
 }
 
 export function createByokSsrfGuard(options: {
+  proxyHosts?: readonly string[] | undefined
   allowPrivateHosts?: readonly string[] | undefined
 } = {}): ByokSsrfGuard {
   const rules = compileAllowlist(options.allowPrivateHosts ?? [])
@@ -486,6 +487,34 @@ export function createByokSsrfGuard(options: {
     return created
   }
 
+  // CONNECT resolves the destination at the proxy. Only explicitly trusted HTTPS
+  // names may use that path. Validate every local DNS answer before each hop too.
+  const proxyHosts = new Set((options.proxyHosts ?? []).map(host => host.trim().toLowerCase()).filter(Boolean))
+  let proxy: EnvHttpProxyAgent | undefined
+  const dispatcherFor = async (url: URL, port: number, signal?: AbortSignal | null) => {
+    const host = stripIpv6Brackets(url.hostname)
+    if (url.protocol !== 'https:' || port !== 443 || !proxyHosts.has(host) || isIP(host)
+      || hostnameMatchesRules(host, port, rules) || !(process.env.https_proxy || process.env.HTTPS_PROXY)) {
+      return getAgentForPort(port)
+    }
+    const lookup = makeGuardedLookup(port)
+    signal?.throwIfAborted()
+    await new Promise<void>((done, reject) => {
+      const abort = () => reject(signal?.reason)
+      signal?.addEventListener('abort', abort, { once: true })
+      lookup(host, { all: true }, (error, addresses) => {
+        signal?.removeEventListener('abort', abort)
+        if (error) return reject(error)
+        if (!Array.isArray(addresses) || addresses.some(entry => isPrivateOrNonPublicIp(entry.address))) {
+          return reject(new ByokSsrfError('模型代理仅支持公开地址'))
+        }
+        done()
+      })
+    })
+    proxy ??= new EnvHttpProxyAgent({ connect: { lookup: lookup as AgentConnectLookup } })
+    return proxy
+  }
+
   const safeFetch: FetchFunction = (async (
     input: string | URL | Request,
     init?: RequestInit,
@@ -495,6 +524,7 @@ export function createByokSsrfGuard(options: {
     let headers = new Headers(init?.headers)
     let body = init?.body
     const signal = init?.signal
+    const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow')
 
     if (input instanceof Request) {
       currentUrl = assertSafeUrl(input.url)
@@ -525,10 +555,17 @@ export function createByokSsrfGuard(options: {
             ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
             ...(signal === undefined || signal === null ? {} : { signal }),
             redirect: 'manual',
-            dispatcher: getAgentForPort(targetPort),
+            dispatcher: await dispatcherFor(currentUrl, targetPort, signal),
           })
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response as unknown as Response
+      }
+      if (redirectMode === 'manual') {
+        return response as unknown as Response
+      }
+      if (redirectMode === 'error') {
+        await response.body?.cancel().catch(() => undefined)
+        throw new ByokSsrfError('BYOK 请求不允许重定向，已拦截。')
       }
 
       const location = response.headers.get('location')
@@ -568,6 +605,7 @@ export function createByokSsrfGuard(options: {
     close: async () => {
       const agents = [...agentsByPort.values()]
       agentsByPort.clear()
+      await proxy?.close().catch(() => undefined)
       await Promise.all(agents.map(agent => agent.close().catch(() => undefined)))
     },
   }

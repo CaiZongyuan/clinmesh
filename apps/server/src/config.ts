@@ -8,6 +8,7 @@ import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/v
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
+import { previsitVisionConfigSchema, type PrevisitVisionConfig } from './infrastructure/ai/previsit-vision.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
 import {
   DEFAULT_VOICE_RATE_LIMIT_CONFIG,
@@ -34,6 +35,8 @@ const httpUrlSchema = z.url().refine((value) => {
 }, 'URL must use HTTP or HTTPS')
 
 const serverEnvironmentSchema = z.object({
+  CLINMESH_PREVISIT_WORKBENCH_ONLY: z.enum(['true', 'false']).optional(),
+  CLINMESH_PREVISIT_VISION_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
   CLINMESH_AI_API_KEY: z.string().min(1).optional(),
@@ -69,6 +72,9 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LLM_PROXY_HOSTS: z.string().trim().transform(value =>
+    value.toLowerCase().split(',').map(host => host.trim()).filter(Boolean),
+  ).pipe(z.array(z.hostname())).optional(),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
@@ -178,7 +184,10 @@ const serverEnvironmentSchema = z.object({
 export interface ServerConfig {
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
+  previsitWorkbenchOnly?: boolean
+  previsitVision?: PrevisitVisionConfig
   ai?: {
+    previsitVision?: PrevisitVisionConfig
     apiKey: string
     baseUrl: string
     consultationModel?: string | undefined
@@ -207,6 +216,7 @@ export interface ServerConfig {
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
+  llmProxyHosts?: string[]
   llmAllowPrivateHosts: string[]
   port: number
   referenceDatabasePath?: string
@@ -283,6 +293,7 @@ export function readServerEnvironment(
     'CLINMESH_DATABASE_PATH',
     'CLINMESH_DRG_RULES_DIRECTORY',
     'CLINMESH_DRG_RULES_REVIEW_PATH',
+    'CLINMESH_PREVISIT_VISION_PATH',
     'CLINMESH_MODEL_CONTROL_PATH',
     'CLINMESH_MODEL_PRICING_PATH',
     'CLINMESH_GUIDELINE_DATABASE_PATH',
@@ -344,6 +355,12 @@ export function readServerConfig(
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
   const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice)
 
+  const previsitVision = parsed.CLINMESH_PREVISIT_VISION_PATH === undefined
+    ? undefined
+    : previsitVisionConfigSchema.parse(JSON.parse(
+        readFileSync(resolve(startDirectory, parsed.CLINMESH_PREVISIT_VISION_PATH), 'utf8'),
+      ))
+
   return {
     ...(parsed.CLINMESH_MODEL_PRICING_PATH === undefined ? {} : {
       modelPricing: modelPricingConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_PRICING_PATH), 'utf8'))),
@@ -351,10 +368,13 @@ export function readServerConfig(
     ...(parsed.CLINMESH_MODEL_CONTROL_PATH === undefined ? {} : {
       modelUsageControl: modelUsagePolicyConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_CONTROL_PATH), 'utf8'))),
     }),
+    ...(parsed.CLINMESH_PREVISIT_WORKBENCH_ONLY === 'true' ? { previsitWorkbenchOnly: true } : {}),
+    ...(previsitVision === undefined ? {} : { previsitVision }),
     ...(parsed.CLINMESH_AI_BASE_URL === undefined
       ? {}
       : {
           ai: {
+            ...(previsitVision === undefined ? {} : { previsitVision }),
             apiKey: parsed.CLINMESH_AI_API_KEY!,
             baseUrl: parsed.CLINMESH_AI_BASE_URL,
             consultationModel: parsed.CLINMESH_AI_CONSULTATION_MODEL,
@@ -388,6 +408,7 @@ export function readServerConfig(
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
+    ...(parsed.CLINMESH_LLM_PROXY_HOSTS === undefined ? {} : { llmProxyHosts: parsed.CLINMESH_LLM_PROXY_HOSTS }),
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined

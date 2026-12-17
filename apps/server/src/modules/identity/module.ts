@@ -2,12 +2,13 @@ import {
   getTablesByOwner,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
-import { createIdentityRouter } from './http/routes.ts'
+import { createIdentityRouter, type PatientChannelEntryIssuedEvent } from './http/routes.ts'
 import { IDENTITY_PORT, PATIENT_CHANNEL_PORT, type IdentityPort, type PatientChannelPort } from './ports.ts'
 
 export interface CreateIdentityModuleOptions {
   readonly identity: IdentityPort
   readonly channel?: PatientChannelPort
+  readonly onPatientChannelEntryIssued?: (event: PatientChannelEntryIssuedEvent) => void
 }
 
 const IDENTITY_MODULE_METADATA = {
@@ -31,6 +32,9 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
       context.mountRoutes('/', createIdentityRouter({
         identity: options.identity,
         ...(options.channel === undefined ? {} : { channel: options.channel }),
+        ...(options.onPatientChannelEntryIssued === undefined
+          ? {}
+          : { onPatientChannelEntryIssued: options.onPatientChannelEntryIssued }),
       }))
       return {
         healthCheck: () => ({

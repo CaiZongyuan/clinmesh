@@ -9,6 +9,7 @@ export {
 } from './use-unified-voice-button.ts'
 export { useVoiceCapture, type UseVoiceCaptureResult } from './use-voice-capture.ts'
 export { useVoiceConfig } from './use-voice-config.ts'
+export { restoreWorkspaceVoice, syncActiveVoiceProvider, syncActiveVoiceProviderBestEffort } from './voice-api.ts'
 export { VoiceSettingsCard } from './voice-settings-card.tsx'
 export { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
-export { useVoiceSettings } from './voice-settings-storage.ts'
+export { bindVoiceSettingsScope, buildVoiceRequestHeaders, readVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'

@@ -73,6 +73,7 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
       providers: {
         serverDefaultStatus: { configured: false },
         localProvidersEnabled: false,
+        syncWorkspaceActiveConfig: () => undefined,
         getCatalog: () => ({ providers: [] }),
         testConnection: async () => ({ ok: true }),
       },

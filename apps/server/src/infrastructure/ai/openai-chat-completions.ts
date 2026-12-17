@@ -93,7 +93,7 @@ const openAIUsageSchema = z.object({
   completion_tokens_details: z.object({ reasoning_tokens: usageCount.optional() }).optional(),
   prompt_cache_hit_tokens: usageCount.optional(),
 })
-function openAIOutcome(response: Response, value: unknown): ModelUsageOutcome {
+export function openAIOutcome(response: Response, value: unknown): ModelUsageOutcome {
   const metadata = z.object({ model: z.unknown().optional(), id: z.unknown().optional(), usage: z.unknown().optional() }).safeParse(value)
   const usage = openAIUsageSchema.safeParse(metadata.success ? metadata.data.usage : undefined)
   const actualModel = modelUsageOutcomeSchema.shape.actualModel.safeParse(metadata.success ? metadata.data.model : undefined)
@@ -159,7 +159,7 @@ export interface JsonChatCompletionsProvider {
   completeJson(input: JsonChatCompletionInput): Promise<JsonChatCompletionResult>
 }
 
-async function readBoundedResponse(response: Response, maximumBytes: number): Promise<string> {
+export async function readBoundedResponse(response: Response, maximumBytes: number): Promise<string> {
   const declaredLength = response.headers.get('content-length')
   if (declaredLength !== null && Number(declaredLength) > maximumBytes) {
     throw new ChatCompletionsError(

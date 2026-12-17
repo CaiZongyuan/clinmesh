@@ -53,10 +53,38 @@ export function readVoiceSettings(): StoredVoiceSettings {
   }
 }
 
+let activeVoiceScope: string | undefined
+
+export function bindVoiceSettingsScope(userId: string, workspaceId: string): () => void {
+  const scope = JSON.stringify([userId, workspaceId])
+  activeVoiceScope = scope
+  return () => {
+    if (activeVoiceScope === scope) activeVoiceScope = undefined
+  }
+}
+
+export function readRestorableVoiceSettings(
+  userId: string,
+  workspaceId: string,
+): StoredVoiceSettings | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const raw = window.localStorage.getItem(VOICE_SETTINGS_STORAGE_KEY)
+    if (!raw) return undefined
+    const stored = storedVoiceSettingsSchema.extend({ ownerScope: z.string() }).safeParse(JSON.parse(raw))
+    if (stored.success && stored.data.ownerScope === JSON.stringify([userId, workspaceId])) {
+      return stored.data
+    }
+  } catch {
+    // Legacy or unscoped voice settings require an explicit sync from the settings page.
+  }
+  return undefined
+}
+
 export function writeVoiceSettings(next: StoredVoiceSettings): void {
   if (typeof window === 'undefined') return
   try {
-    const serialized = JSON.stringify(next)
+    const serialized = JSON.stringify({ ...next, ...(activeVoiceScope === undefined ? {} : { ownerScope: activeVoiceScope }) })
     window.localStorage.setItem(VOICE_SETTINGS_STORAGE_KEY, serialized)
     cachedRaw = serialized
     cachedSnapshot = next

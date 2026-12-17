@@ -12,12 +12,12 @@ export const PREVISIT_ATTACHMENT_KIND_META: Readonly<
   'lab-report': {
     shortLabel: '报告',
     title: '外院报告 / 化验单 / PDF',
-    desc: '拍照或上传 PDF，免手打检验数字',
+    desc: '仅上传脱敏报告，PDF 供医生查看',
   },
   'medication-box': {
     shortLabel: '药盒',
-    title: '药盒 / 处方照片',
-    desc: '拍正在吃的药盒，免手输药名',
+    title: '药盒照片',
+    desc: '仅上传药盒照片，请遮挡个人信息',
   },
   'symptom-photo': {
     shortLabel: '患处',
@@ -26,8 +26,8 @@ export const PREVISIT_ATTACHMENT_KIND_META: Readonly<
   },
   other: {
     shortLabel: '资料',
-    title: '其他补充资料',
-    desc: '图片或 PDF 文档',
+    title: '处方 / 其他资料',
+    desc: '仅供医生查看，不参与 AI 识别',
   },
 }
 
@@ -52,6 +52,26 @@ function isSupportedAttachmentFile(file: File): boolean {
   return /\.(?:jpe?g|png|webp|pdf)$/i.test(file.name)
 }
 
+// Avoid lossy JPEG conversion for small PNGs containing only image data.
+// Metadata, unknown chunks and trailing bytes all require the canvas pass.
+async function isPlainPng(file: File): Promise<boolean> {
+  if (file.type !== 'image/png' || file.size > PREVISIT_MAX_ATTACHMENT_BYTES) return false
+  const data = new DataView(await file.arrayBuffer())
+  if (data.byteLength < 45 || data.getUint32(0) !== 0x89504e47 || data.getUint32(4) !== 0x0d0a1a0a) return false
+  if (data.getUint32(8) !== 13 || data.getUint32(12) !== 0x49484452) return false // IHDR
+  let offset = 33
+  let hasPixels = false
+  while (offset + 12 <= data.byteLength) {
+    const length = data.getUint32(offset)
+    const type = data.getUint32(offset + 4)
+    offset += length + 12
+    if (type === 0x49454e44) return length === 0 && offset === data.byteLength && hasPixels // IEND
+    if (type === 0x49444154) hasPixels = true // IDAT
+    else if (type !== 0x504c5445) return false // PLTE
+  }
+  return false
+}
+
 async function compressAndStripImageExif(file: File): Promise<File> {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return file
@@ -69,6 +89,7 @@ async function compressAndStripImageExif(file: File): Promise<File> {
     if (naturalW <= 0 || naturalH <= 0) return file
 
     const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(naturalW, naturalH))
+    if (scale === 1 && await isPlainPng(file)) return file
     const width = Math.max(1, Math.round(naturalW * scale))
     const height = Math.max(1, Math.round(naturalH * scale))
     const canvas = document.createElement('canvas')

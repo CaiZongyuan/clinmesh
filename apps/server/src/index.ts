@@ -26,6 +26,8 @@ const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
 const runtime = await createClinMeshRuntime({
   ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
   ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
+  previsitWorkbenchOnly: config.previsitWorkbenchOnly === true,
+  ...(config.previsitVision === undefined ? {} : { previsitVision: config.previsitVision }),
   ...(config.ai === undefined ? {} : { ai: config.ai }),
   ...(config.referenceReleaseId === undefined
     ? {}
@@ -57,6 +59,7 @@ const runtime = await createClinMeshRuntime({
   pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
   localProviders: { enabled: config.localCliProvidersEnabled },
   llmAllowPrivateHosts: config.llmAllowPrivateHosts,
+  ...(config.llmProxyHosts === undefined ? {} : { llmProxyHosts: config.llmProxyHosts }),
   migrationMode: 'verify',
   ...(config.hospitalPackId === undefined ? {} : { hospitalPackId: config.hospitalPackId }),
   previewMode: config.previewMode,

@@ -17,6 +17,10 @@ coverage/
 dist/
 out/
 .data/
+*.previsit-models.enc
+*.previsit-models.enc.*
+*.previsit-voice.enc
+*.previsit-voice.enc.*
 *.tsbuildinfo
 .env
 .env.*

@@ -14,6 +14,40 @@ import {
 import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
 
 describe('Node.js server configuration', () => {
+  it('预问诊视觉识别默认关闭，显式开启后无需登记图片', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-vision-'))
+    try {
+      const base = {
+        CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters',
+        CLINMESH_CURSOR_SECRET: 'synthetic-cursor-secret-at-least-32-characters',
+        CLINMESH_DATABASE_PATH: join(directory, 'synthetic.sqlite'), CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+        CLINMESH_AI_API_KEY: 'test', CLINMESH_AI_BASE_URL: 'https://vision.invalid/v1',
+        CLINMESH_AI_BRIEF_MODEL: 'brief', CLINMESH_AI_INVESTIGATION_MODEL: 'investigation',
+      }
+      expect(readServerConfig(base).ai?.previsitVision).toBeUndefined()
+      const configured = { ...base, CLINMESH_PREVISIT_VISION_PATH: 'vision.json' }
+      for (const enabled of [true, false]) {
+        await writeFile(join(directory, 'vision.json'), JSON.stringify({ enabled, model: 'mock' }))
+        expect(readServerConfig(configured, directory).ai?.previsitVision).toEqual({ enabled })
+      }
+      await writeFile(join(directory, 'vision.json'), JSON.stringify({ enabled: 'false' }))
+      expect(() => readServerConfig(configured, directory)).toThrow()
+      // 工作台模型无需另配服务端 AI 或逐图许可。
+      const standalone = {
+        CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters',
+        CLINMESH_CURSOR_SECRET: 'synthetic-cursor-secret-at-least-32-characters',
+        CLINMESH_DATABASE_PATH: join(directory, 'synthetic.sqlite'),
+        CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+        CLINMESH_PREVISIT_VISION_PATH: 'vision-standalone.json',
+      }
+      await writeFile(join(directory, 'vision-standalone.json'), JSON.stringify({ enabled: true }))
+      expect(readServerConfig(standalone, directory).previsitVision).toEqual({ enabled: true })
+      expect(readServerConfig(standalone, directory).ai).toBeUndefined()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('requires an explicit review file alongside a DRG rules package and leaves offline downloads disabled', () => {
     const environment = {
       CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters',
@@ -121,6 +155,7 @@ describe('Node.js server configuration', () => {
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
+      previewMode: false,
       referenceVerifyMode: 'metadata',
       trustedOrigins: ['http://127.0.0.1:51868', 'http://127.0.0.1:51888'],
       voiceLimits: DEFAULT_VOICE_RATE_LIMIT_CONFIG,

@@ -18,6 +18,8 @@ import {
   type PrevisitMatchedDiseasePack,
   type PrevisitQueueBadge,
   type PrevisitQueueStatus,
+  type PrevisitRecognitionInput,
+  type PrevisitRecognitionResult,
 } from '@clinmesh/contracts/patient-channel'
 import { resolvePrevisitComplaintLabels, resolvePrevisitDepartmentBlueprint } from '@clinmesh/contracts/previsit-visual-catalog'
 import { previsitSummarySchema, type PrevisitSummary } from '@clinmesh/contracts/previsit-summary'
@@ -37,6 +39,7 @@ import type {
   PrevisitAttachmentUploadInput,
   PrevisitClinicalContextPort,
   PrevisitClinicalContextSnapshot,
+  PrevisitVisionPort,
 } from '../ports.ts'
 import {
   IdentityError,
@@ -45,6 +48,7 @@ import {
 } from '../../identity/ports.ts'
 import {
   PREVISIT_AGENT_TURN_JSON_SCHEMA,
+  PREVISIT_OPENING_TURN_JSON_SCHEMA,
   PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
   PREVISIT_INTERJECT_TURN_JSON_SCHEMA,
   PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT,
@@ -62,6 +66,7 @@ import {
   PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA,
   PREVISIT_LLM_INTERJECT_JSON_SCHEMA,
   buildDesensitizedAssistPayload,
+  parsePrevisitRecognition,
   buildRuleAssistResponse,
   buildSafeLlmFollowUpsResponse,
   buildSafeLlmInterjectResponse,
@@ -103,7 +108,7 @@ export interface PrevisitServiceOptions {
 
 const DEFAULT_ATTACHMENT_LABEL_ZH: Readonly<Record<PrevisitAttachmentKind, string>> = {
   'lab-report': '外院检查/化验报告',
-  'medication-box': '药盒/处方照片',
+  'medication-box': '药盒照片',
   'symptom-photo': '患处照片',
   other: '补充资料',
 }
@@ -163,8 +168,10 @@ export class PrevisitService {
   readonly #aiTimeoutMs: number
   readonly #turnAiTimeoutMs: number
   #ai: PrevisitAiPort | undefined
+  #vision: PrevisitVisionPort | undefined
   #clinicalContext: PrevisitClinicalContextPort | undefined
   #attachmentStore: PrevisitAttachmentStorePort | undefined
+  #onSessionClosed: ((sessionId: string) => void) | undefined
 
   constructor(options: PrevisitServiceOptions) {
     this.#unit = new SqliteUnitOfWork({ database: options.database })
@@ -180,6 +187,10 @@ export class PrevisitService {
     this.#turnAiTimeoutMs = options.aiTimeoutMs ?? 30_000
   }
 
+  attachVision(vision: PrevisitVisionPort): void {
+    this.#vision = vision
+  }
+
   attachAi(ai: PrevisitAiPort | undefined): void {
     this.#ai = ai
   }
@@ -190,6 +201,10 @@ export class PrevisitService {
 
   attachAttachmentStore(store: PrevisitAttachmentStorePort | undefined): void {
     this.#attachmentStore = store
+  }
+
+  attachSessionCleanup(onClose: ((sessionId: string) => void) | undefined): void {
+    this.#onSessionClosed = onClose
   }
 
   #assertOpenRegistration(session: PatientChannelSession) {
@@ -376,12 +391,8 @@ export class PrevisitService {
           titleZh: pack.titleZh,
           matchSource: pack.matchSource,
         }))
-        if (serverPacks.length > 0) {
-          contentToStore = {
-            ...input.content,
-            matchedDiseasePacks: serverPacks.slice(0, 6),
-          }
-        }
+        // Match metadata is server-owned. Never trust a patient-supplied pack id.
+        contentToStore = { ...input.content, matchedDiseasePacks: serverPacks.slice(0, 6) }
       }
       const artifacts = buildPrevisitArtifacts(input.respondent, contentToStore, context)
       const status = input.action === 'save' ? 'active' : 'submitted'
@@ -445,15 +456,8 @@ export class PrevisitService {
     const clinicalContext = isTurn
       ? this.#resolveClinicalContext(session, visit, complaintTextForContext)
       : undefined
-    const existingRow = isTurn ? this.#repository.findBySessionId(session, session.sessionId) : undefined
-    const uploadedAttachments = existingRow === undefined
-      ? []
-      : parsePrevisitAttachmentsJson(existingRow.attachments_json).map(item => ({
-          kind: item.kind,
-          label: item.label,
-        }))
     const ruleBaseline: PrevisitAssistResponse = isTurn
-      ? buildSmartRuleAgentTurn(context, input, clinicalContext, uploadedAttachments)
+      ? buildSmartRuleAgentTurn(context, input, clinicalContext)
       : buildRuleAssistResponse(context, input)
     let result: PrevisitAssistResponse = ruleBaseline
 
@@ -465,10 +469,11 @@ export class PrevisitService {
         const isFollowUps = input.mode === 'followups'
         const isTurnInterjection = isTurn && input.isInterjection === true
         const completion = await this.#ai.completeJson({
+          sessionId: session.sessionId,
           jsonSchema: isTurnInterjection
             ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
             : isTurn
-              ? PREVISIT_AGENT_TURN_JSON_SCHEMA
+              ? (input.turnNumber === 1 ? PREVISIT_OPENING_TURN_JSON_SCHEMA : PREVISIT_AGENT_TURN_JSON_SCHEMA)
               : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
           schemaName: 'previsit_intake_assist',
           systemPrompt: isTurnInterjection
@@ -479,7 +484,7 @@ export class PrevisitService {
           userPayload: isTurnInterjection
             ? buildDesensitizedInterjectTurnPayload(context, input)
             : isTurn
-              ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext, uploadedAttachments)
+              ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext)
               : buildDesensitizedAssistPayload(context, input),
           signal: controller.signal,
           validate: value => (
@@ -501,15 +506,17 @@ export class PrevisitService {
             sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
           },
         })
-        const safeLlm = isTurnInterjection
-          ? buildSafeLlmInterjectTurnResponse(completion.content)
-          : isTurn
-            ? buildSafeLlmAgentTurnResponse(completion.content, context, input, ruleBaseline)
-            : (isFollowUps
-                ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
-                : buildSafeLlmInterjectResponse(completion.content, ruleBaseline))
-        if (safeLlm !== undefined) {
-          result = safeLlm
+        if (completion !== undefined) {
+          const safeLlm = isTurnInterjection
+            ? buildSafeLlmInterjectTurnResponse(completion.content)
+            : isTurn
+              ? buildSafeLlmAgentTurnResponse(completion.content, context, input, ruleBaseline)
+              : (isFollowUps
+                  ? buildSafeLlmFollowUpsResponse(completion.content, ruleBaseline)
+                  : buildSafeLlmInterjectResponse(completion.content, ruleBaseline))
+          if (safeLlm !== undefined) {
+            result = safeLlm
+          }
         }
       } catch (error) {
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
@@ -561,12 +568,23 @@ export class PrevisitService {
   bindForCase(context: RepositoryContext, caseId: string, now: string): number {
     const found = this.#cases.findRegistrationIdForCase(context, caseId)
     if (found === undefined) return 0
-    return this.#repository.bindByRegistration(context, {
+    const changes = this.#repository.bindByRegistration(context, {
       registrationId: found.registrationId,
       patientId: found.patientId,
       caseId,
       now,
     })
+    if (changes > 0 && this.#onSessionClosed !== undefined) {
+      try {
+        const boundRows = this.#repository.listBoundByCaseId(context, caseId, found.patientId)
+        for (const row of boundRows) {
+          this.#onSessionClosed(row.session_id)
+        }
+      } catch {
+        // Best-effort RAM cleanup must never block clinical bind.
+      }
+    }
+    return changes
   }
 
   queueBadgesByRegistrationIds(
@@ -731,7 +749,64 @@ export class PrevisitService {
     if (bytes === undefined) {
       throw new PrevisitAttachmentError('NOT_FOUND', '附件文件已失效或不存在')
     }
-    return { ref, mimeType: ref.mimeType, bytes }
+    const attachment = { ref, mimeType: ref.mimeType, bytes }
+    const visionAllowed = row.status === 'active' && this.#vision?.allows(attachment) === true
+    return { ...attachment, visionAllowed }
+  }
+
+  async recognizeAttachment(
+    session: PatientChannelSession,
+    input: PrevisitRecognitionInput,
+    reauthenticate: () => PatientChannelSession,
+    signal: AbortSignal,
+  ): Promise<PrevisitRecognitionResult> {
+    const vision = this.#vision
+    if (!vision || input.consent !== true) {
+      throw new PrevisitAttachmentError('INVALID_INPUT', '未启用图片识别或未确认发送')
+    }
+    const assertCurrent = () => {
+      const current = reauthenticate()
+      const row = this.#repository.findBySessionId(current, current.sessionId)
+      if (current.sessionId !== session.sessionId || row?.status !== 'active' || row.revision !== input.expectedRevision) {
+        throw new PrevisitConflictError('资料已变化，请关闭预览后重新打开')
+      }
+      return this.#assertOpenRegistration(current)
+    }
+    const visit = assertCurrent()
+    const attachment = this.readAttachment(session, input.attachmentId)
+    if (!attachment.visionAllowed) {
+      throw new PrevisitAttachmentError('INVALID_INPUT', '当前附件不支持识别，可供接诊医生查看')
+    }
+    let result: PrevisitRecognitionResult
+    try {
+      result = await vision.recognize({
+        sessionId: session.sessionId,
+        attachment, assertCurrent, signal: AbortSignal.any([signal, AbortSignal.timeout(this.#turnAiTimeoutMs)]),
+        parse: raw => parsePrevisitRecognition(raw, attachment.ref.kind),
+        usageContext: {
+          workspaceId: session.workspaceId, epoch: session.epoch, taskId: `previsit-vision:${randomUUID()}`,
+          caseId: visit.caseId, stage: 'previsit-vision', trigger: 'manual',
+          sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
+        },
+      })
+    } catch {
+      // Provider errors can contain the image or provider response. Never forward or log either.
+      result = { status: 'unavailable', reason: 'provider' }
+    }
+    let delivered = false
+    try {
+      assertCurrent()
+      if (signal.aborted) return { status: 'unavailable' }
+      delivered = result.status === 'recognized'
+      return result
+    } finally {
+      this.#commands?.recordAuditEvent(
+        createPatientChannelAuditActor(session), 'outpatient.previsit.attachment.recognize',
+        { sessionId: session.sessionId, attachmentId: input.attachmentId, kind: attachment.ref.kind },
+        delivered ? 'success' : 'failed',
+        { action: 'R', entityReference: `PrevisitIntakeSession/${session.sessionId}`, entityRole: 'previsit-intake' },
+      )
+    }
   }
 
   deleteAttachment(session: PatientChannelSession, attachmentId: string): PrevisitIntakeView {

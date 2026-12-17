@@ -17,9 +17,14 @@ import { ConsultationPage } from '../outpatient/consultation-page.tsx'
 import { AssistantDictationBanner } from './assistant-voice-dictate-button.tsx'
 import { downsampleToPcm16 } from './audio-capture-engine.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
-import { splitIntoSpeechChunks } from './voice-api.ts'
+import { restoreWorkspaceVoice, splitIntoSpeechChunks } from './voice-api.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
-import { DEFAULT_VOICE_SETTINGS, readVoiceSettings, writeVoiceSettings } from './voice-settings-storage.ts'
+import {
+  DEFAULT_VOICE_SETTINGS,
+  bindVoiceSettingsScope,
+  readVoiceSettings,
+  writeVoiceSettings,
+} from './voice-settings-storage.ts'
 
 class MockSpeechRecognition {
   static latest: MockSpeechRecognition | null = null
@@ -376,7 +381,35 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     expect(screen.getByTestId('assistant-voice-open-settings-link')).toBeTruthy()
   })
 
-  it('marks BYOK BAILIAN_TOKEN input with data-agent-secret, previews speech, and persists local voice settings', () => {
+  it('marks BYOK BAILIAN_TOKEN input with data-agent-secret, previews speech, and persists local voice settings', async () => {
+    const syncCalls: Array<{ apiKey: string | null; workspace: string | null }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/voice/config')) {
+        return new Response(JSON.stringify({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          bailianConfigured: false,
+          serverTokenConfigured: false,
+          defaultVoice: 'sambert-zhida-v1',
+          sampleRate: 16_000,
+          voices: [],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/api/voice/active') && init?.method === 'POST') {
+        const reqHeaders = new Headers(init.headers)
+        const apiKey = reqHeaders.get('x-clinmesh-voice-api-key')
+        const workspace = reqHeaders.get('x-clinmesh-voice-workspace')
+        syncCalls.push({ apiKey, workspace })
+        return new Response(JSON.stringify({
+          synced: true,
+          bailianConfigured: Boolean(apiKey),
+          source: apiKey ? 'workspace-byok' : 'unconfigured',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found' } }), { status: 404 })
+    }))
+
     renderWithQuery(<VoiceSettingsCard locale="zh-CN" />)
     const tokenInput = screen.getByLabelText(/阿里云百炼 API Key/i)
     expect(tokenInput.hasAttribute('data-agent-secret')).toBe(true)
@@ -385,9 +418,63 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     fireEvent.click(screen.getByTestId('voice-test-tts-btn'))
     expect(spokenUtterances.length).toBeGreaterThanOrEqual(1)
 
-    // Persists browser-local BYOK token cleanly
+    // Persists browser-local BYOK token cleanly and syncs on blur & save click
     fireEvent.change(tokenInput, { target: { value: 'sk-local-voice-test' } })
     expect(readVoiceSettings().apiKey).toBe('sk-local-voice-test')
+    fireEvent.blur(tokenInput)
+    await waitFor(() => {
+      expect(syncCalls).toContainEqual({ apiKey: 'sk-local-voice-test', workspace: null })
+    })
+
+    const countBeforeSave = syncCalls.length
+    fireEvent.click(screen.getByTestId('voice-save-sync-btn'))
+    expect(screen.getByText('已保存并同步至当前工作台与诊前预问诊（本地加密保存，服务重启不丢失，密钥不入库且不暴露给患者端）。')).toBeTruthy()
+    await waitFor(() => {
+      expect(syncCalls.length).toBeGreaterThan(countBeforeSave)
+    })
+  })
+
+  it('auto-restores saved voice BYOK settings to /api/voice/active only for matching bound ownerScope', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/voice/active') && init?.method === 'POST') {
+        const apiKey = new Headers(init.headers).get('x-clinmesh-voice-api-key')
+        return new Response(JSON.stringify({
+          synced: true,
+          bailianConfigured: Boolean(apiKey),
+          source: apiKey ? 'workspace-byok' : 'unconfigured',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    // Legacy unscoped settings must not auto-restore
+    writeVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, apiKey: 'sk-unscoped-legacy-key', workspace: 'ws-legacy' })
+    await restoreWorkspaceVoice('user-1', 'ws-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const release = bindVoiceSettingsScope('user-1', 'ws-1')
+    writeVoiceSettings(DEFAULT_VOICE_SETTINGS)
+    await restoreWorkspaceVoice('user-1', 'ws-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    writeVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, apiKey: 'sk-restored-voice-key', workspace: 'ws-restored' })
+    // Different user or workspace must not inherit stored BYOK key
+    await restoreWorkspaceVoice('user-2', 'ws-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await restoreWorkspaceVoice('user-1', 'ws-1')
+    release()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [calledUrl, calledInit] = fetchMock.mock.calls[0]!
+    expect(String(calledUrl)).toBe('/api/voice/active')
+    const headers = new Headers(calledInit?.headers)
+    expect(headers.get('x-clinmesh-voice-api-key')).toBe('sk-restored-voice-key')
+    expect(headers.get('x-clinmesh-voice-workspace')).toBe('ws-restored')
+    expect(headers.get('x-clinmesh-voice-restore')).toBe('1')
+    expect(headers.get('x-clinmesh-restore-user')).toBe('user-1')
+    expect(headers.get('x-clinmesh-restore-workspace')).toBe('ws-1')
   })
 
   it('gracefully stops continuous dictation via recognition.stop() and preserves pending or trailing speech', () => {
