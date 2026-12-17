@@ -1,11 +1,11 @@
 import { mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test } from './fixtures.ts'
+import { buildPatientH5Bundle } from './outpatient-longitudinal-journey.journey.ts'
 
 const SCREENSHOT_DIR = process.env.CLINMESH_PARITY_SCREENSHOT_DIR
-const PATIENT_DIST_DIR = resolve(import.meta.dirname, '../../patient-h5/dist')
 
 async function captureParityScreenshot(page: Page, filename: string) {
   if (!SCREENSHOT_DIR) return
@@ -60,11 +60,13 @@ function attachRuntimeErrorGuards(page: Page) {
 }
 
 test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 + 1440px/1280px 医生与管理员工作台）', () => {
-  test('1) 390px 手机端 React 19 + OpenUI 人体图预问诊零 CSP 报错、2) 管理员降噪首页 + 重置零重名 + 卡片角色切换、3) 医生端可收起右栏 + 外院资料 + 四视图诊疗回顾 + 面诊 + A4 预览 + 双病例独立', async ({ browser, webRoot }) => {
+  test('1) 390px 手机端 React 19 + OpenUI 人体图预问诊零 CSP 报错、2) 管理员降噪首页 + 重置零重名 + 卡片角色切换、3) 医生端可收起右栏 + 外院资料 + 四视图诊疗回顾 + 面诊 + A4 预览 + 双病例独立', async ({ browser, webRoot }, testInfo) => {
     test.setTimeout(180_000)
 
+    // 患者端产物在本用例内构建，不依赖运行环境里是否已有 apps/patient-h5/dist
+    const patientRoot = await buildPatientH5Bundle(testInfo.outputPath('parity-h5'))
     const server = await startBrowserServer(webRoot, {
-      patientRoot: PATIENT_DIST_DIR,
+      patientRoot,
       extraEnabledModules: ['clinical-proposal'],
     })
 
