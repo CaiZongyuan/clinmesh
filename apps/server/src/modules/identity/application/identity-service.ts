@@ -383,7 +383,6 @@ export class IdentityService implements IdentityPort {
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
   readonly #passwordHasher: BetterAuthPasswordHasher | undefined
   readonly #repository: IdentityRepository
-  readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
   readonly #defaultDelegatedSessionVerifier: DelegatedSessionVerifierPort
   readonly #workspaces: WorkspaceRepository
@@ -412,7 +411,6 @@ export class IdentityService implements IdentityPort {
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
     this.#now = options.now ?? (() => new Date())
-    this.#trustedOrigin = options.trustedOrigins[0] ?? new URL(options.authBaseUrl).origin
     this.#trustedOrigins = new Set(options.trustedOrigins)
     this.auth = createBetterAuth(database, {
       authBaseUrl: options.authBaseUrl,
@@ -1280,23 +1278,20 @@ export class IdentityService implements IdentityPort {
         }
         if (accountsToSignUp.length > 0) {
           // Run sign-ups concurrently so Node's libuv threadpool parallelizes independent salted scrypt hashes.
+          // Use Better Auth's server-side API instead of HTTP `auth.handler` so NODE_ENV=production HTTP rate
+          // limiting on `/sign-up/email` does not reject internal sandbox seeding after the 3rd demo account.
           await Promise.all(accountsToSignUp.map(async (account) => {
-            const response = await this.auth.handler(new Request(
-              new URL('/api/auth/sign-up/email', this.#trustedOrigin),
-              {
-                body: JSON.stringify({
+            try {
+              await this.auth.api.signUpEmail({
+                body: {
                   email: account.email,
                   name: account.name,
                   password: input.password,
-                }),
-                headers: {
-                  'content-type': 'application/json',
-                  origin: this.#trustedOrigin,
                 },
-                method: 'POST',
-              },
-            ))
-            if (!response.ok) throw new Error(`Synthetic account seed failed for ${account.roleCode}`)
+              })
+            } catch (error) {
+              throw new Error(`Synthetic account seed failed for ${account.roleCode}`, { cause: error })
+            }
           }))
           for (const account of accountsToSignUp) {
             const userId = this.#repository.findUserIdByEmail(account.email)

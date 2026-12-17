@@ -698,16 +698,22 @@ export function createAgentRuntimeModule(
             enabledModules: linkContext.bootedModules,
             worldMode: linkContext.worldMode,
           })
-          const resolvedOutpatient = linkContext.optionalPort(OUTPATIENT_PORT)
-          outpatientPortRef = resolvedOutpatient
-          attachableOutpatient.attach(resolvedOutpatient)
-          if (resolvedOutpatient?.onClinicalEvent) {
-            ambientUnsubscribers.push(resolvedOutpatient.onClinicalEvent(event => {
+          attachableOutpatient.attach(linkContext.optionalPort(OUTPATIENT_PORT))
+          const liveOutpatient = linkContext.isModuleEnabled('outpatient')
+            ? linkContext.ports.tryResolve(OUTPATIENT_PORT)
+            : undefined
+          outpatientPortRef = liveOutpatient
+          if (liveOutpatient?.onClinicalEvent) {
+            ambientUnsubscribers.push(liveOutpatient.onClinicalEvent(event => {
               ambientTrigger.schedule(event.context, event.caseId, event.kind)
             }))
           }
-          clinicalProposalPortRef = linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT)
-          cdsPortRef = linkContext.ports.tryResolve(CDS_PORT)
+          clinicalProposalPortRef = linkContext.isModuleEnabled('clinical-proposal')
+            ? linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT)
+            : undefined
+          cdsPortRef = linkContext.isModuleEnabled('cds')
+            ? linkContext.ports.tryResolve(CDS_PORT)
+            : undefined
           if (linkContext.isModuleEnabled('clinical-evidence')) {
             const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
             clinicalEvidencePortRef = ce
@@ -721,9 +727,10 @@ export function createAgentRuntimeModule(
               }
             }
           }
-          if (unitOfWork.inTransactionHooks && linkContext.bootedModules.includes('diagnostics')) {
+          const inTransactionHooks = linkContext.kernel.inTransactionHooks
+          if (inTransactionHooks !== undefined && linkContext.isModuleEnabled('diagnostics')) {
             ambientUnsubscribers.push(
-              unitOfWork.inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
+              inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
                 subscriberModuleId: 'agent-runtime',
                 handler: (payload) => {
                   queueMicrotask(() => {

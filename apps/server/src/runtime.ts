@@ -1618,7 +1618,7 @@ async function bootClinMeshRuntime(
       ...(bootAssemblyStore === undefined ? {} : { assemblyStore: bootAssemblyStore }),
       profile: bootProfileForHost,
       enabledModules: desiredEnabledModules,
-      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite',
+      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite' || (serverMode && preBootProfile !== undefined),
       ...(externalPorts.length === 0 ? {} : { externalPorts }),
       ...(sliceAssembly?.externalOutboxHandlers === undefined
         ? {}
