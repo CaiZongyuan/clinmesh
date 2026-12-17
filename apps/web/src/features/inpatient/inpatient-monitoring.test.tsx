@@ -12,6 +12,7 @@ import { calculateInpatientMews } from '@clinmesh/core/inpatient-monitoring'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
 import { InpatientMonitoring } from './inpatient-monitoring.tsx'
 import { useMonitoringTrackPrefsStore } from './inpatient-monitoring-track-registry.ts'
 import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
@@ -930,5 +931,216 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     expect(screen.queryByTestId('monitoring-track-fluid-io')).toBeNull()
     expect(screen.queryByTestId('monitoring-track-poct-glucose')).toBeNull()
     expect(screen.queryByTestId('monitoring-track-key-labs')).toBeNull()
+  })
+
+  it('左侧住院患者队列支持 5 种排序维度、正倒序翻转与 localStorage 持久化 (#1032)', async () => {
+    const user = userEvent.setup()
+    const makeAdmission = (id: string, name: string, bedId: string | undefined, admittedAt: string, status: 'admitted' | 'registered' = 'admitted') =>
+      inpatientAdmissionSchema.parse({
+        admissionRoute: 'direct',
+        ...(status === 'admitted' ? { admittedAt } : {}),
+        ...(bedId ? { bedId } : {}),
+        chargesFen: 1000,
+        depositFen: 10000,
+        financialStatus: 'open',
+        id,
+        inpatientNumber: `ZY-${id}`,
+        organizationId: 'org-1',
+        outstandingFen: 0,
+        patientId: `pat-${id}`,
+        patientName: name,
+        recordStatus: 'open',
+        registeredAt: admittedAt,
+        status,
+        versionId: '1',
+        wardId: 'ward-general',
+      })
+
+    const admissions = [
+      makeAdmission('adm-10', '林建国', 'bed-10', '2026-08-21T09:00:00+08:00'),
+      makeAdmission('adm-1', '周秀兰', 'bed-1', '2026-08-23T09:00:00+08:00'),
+      makeAdmission('adm-2', '赵德明', 'bed-2', '2026-08-22T09:00:00+08:00'),
+      makeAdmission('adm-new', '新入院', undefined, '2026-08-24T08:00:00+08:00', 'registered'),
+    ]
+
+    const highMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 114, respirationBpm: 24, systolicMmHg: 162, temperatureC: 37.4 })
+    const midMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 51, respirationBpm: 17, systolicMmHg: 132, temperatureC: 36.6 })
+    const lowMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 68, respirationBpm: 16, systolicMmHg: 122, temperatureC: 36.5 })
+
+    const wardMonitoring = inpatientWardMonitoringOverviewSchema.parse({
+      beds: [
+        {
+          admissionId: 'adm-10',
+          admissionStatus: 'admitted',
+          admittedAt: '2026-08-21T09:00:00+08:00',
+          bedId: 'bed-10',
+          bedName: '10床',
+          currentNursingLevel: 'level-2',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: false,
+          inpatientNumber: 'ZY-adm-10',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: lowMews,
+          latestVital: null,
+          occupied: true,
+          patientBirthDate: '1964-01-01',
+          patientGender: 'male',
+          patientId: 'pat-adm-10',
+          patientName: '林建国',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: '冠心病',
+          recentVitals: [],
+          riskTier: 'low',
+          roomId: 'room-2',
+          stayDay: 4,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 0,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+        {
+          admissionId: 'adm-1',
+          admissionStatus: 'admitted',
+          admittedAt: '2026-08-23T09:00:00+08:00',
+          bedId: 'bed-1',
+          bedName: '1床',
+          currentNursingLevel: 'level-1',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: true,
+          inpatientNumber: 'ZY-adm-1',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: midMews,
+          latestVital: null,
+          occupied: true,
+          patientBirthDate: '1966-01-01',
+          patientGender: 'female',
+          patientId: 'pat-adm-1',
+          patientName: '周秀兰',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 1,
+          primaryDiagnosisDisplay: '不稳定型心绞痛',
+          recentVitals: [],
+          riskTier: 'watch',
+          roomId: 'room-1',
+          stayDay: 2,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+        {
+          admissionId: 'adm-2',
+          admissionStatus: 'admitted',
+          admittedAt: '2026-08-22T09:00:00+08:00',
+          bedId: 'bed-2',
+          bedName: '2床',
+          currentNursingLevel: 'special',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: false,
+          inpatientNumber: 'ZY-adm-2',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: highMews,
+          latestVital: null,
+          occupied: true,
+          patientBirthDate: '1958-01-01',
+          patientGender: 'male',
+          patientId: 'pat-adm-2',
+          patientName: '赵德明',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: '急性冠脉综合征',
+          recentVitals: [],
+          riskTier: 'high',
+          roomId: 'room-1',
+          stayDay: 3,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+      ],
+      generatedAt: nowIso,
+      summary: {
+        emptyBeds: 0,
+        escalationCount: 2,
+        highRiskCount: 1,
+        occupiedBeds: 3,
+        pendingDecisionCount: 2,
+        totalBeds: 3,
+        watchCount: 1,
+      },
+      wards: [{ id: 'ward-general', name: '心内一病区', organizationId: 'org-1' }],
+    })
+
+    const readOrder = () =>
+      [...document.querySelectorAll('[data-inpatient-queue-items] > li')].map(el => el.getAttribute('data-admission-id'))
+
+    const { unmount } = render(
+      <InpatientDoctorPatientList
+        admissions={admissions}
+        catalog={undefined}
+        locale="zh-CN"
+        onSelect={() => undefined}
+        viewedId=""
+        virtualTime={nowIso}
+        wardMonitoring={wardMonitoring}
+      />,
+    )
+
+    // 1. Default: risk priority (high -> watch -> low, unassigned at bottom)
+    expect(readOrder()).toEqual(['adm-2', 'adm-1', 'adm-10', 'adm-new'])
+
+    // 2. Switch to "按床号" -> natural numeric order 1床 -> 2床 -> 10床, unassigned stays at bottom
+    await user.click(screen.getByTestId('inpatient-queue-sort-select'))
+    await user.click(await screen.findByRole('option', { name: '按床号' }))
+    expect(readOrder()).toEqual(['adm-1', 'adm-2', 'adm-10', 'adm-new'])
+
+    // Toggle direction -> descending bed order 10床 -> 2床 -> 1床, unassigned STILL at bottom
+    await user.click(screen.getByTestId('inpatient-queue-sort-dir'))
+    expect(readOrder()).toEqual(['adm-10', 'adm-2', 'adm-1', 'adm-new'])
+
+    // 3. Switch to "待办优先" -> 周秀兰 (PCI+escalation+surgery = 9) > 赵德明 (escalation = 3) > 林建国 (0)
+    await user.click(screen.getByTestId('inpatient-queue-sort-select'))
+    await user.click(await screen.findByRole('option', { name: '待办优先' }))
+    expect(readOrder()).toEqual(['adm-1', 'adm-2', 'adm-10', 'adm-new'])
+
+    // 4. Switch to "护理级别" -> special (赵德明) -> level-1 (周秀兰) -> level-2 (林建国) -> unassigned
+    await user.click(screen.getByTestId('inpatient-queue-sort-select'))
+    await user.click(await screen.findByRole('option', { name: '护理级别' }))
+    expect(readOrder()).toEqual(['adm-2', 'adm-1', 'adm-10', 'adm-new'])
+
+    // 5. Switch to "入院时间" -> newest first (08-24 -> 08-23 -> 08-22 -> 08-21)
+    await user.click(screen.getByTestId('inpatient-queue-sort-select'))
+    await user.click(await screen.findByRole('option', { name: '入院时间' }))
+    expect(readOrder()).toEqual(['adm-new', 'adm-1', 'adm-2', 'adm-10'])
+
+    // 6. Remount restores persisted sort state from localStorage
+    unmount()
+    render(
+      <InpatientDoctorPatientList
+        admissions={admissions}
+        catalog={undefined}
+        locale="zh-CN"
+        onSelect={() => undefined}
+        viewedId=""
+        virtualTime={nowIso}
+        wardMonitoring={wardMonitoring}
+      />,
+    )
+    expect(screen.getByTestId('inpatient-queue-sort-select').getAttribute('data-sort-key')).toBe('admitted')
+    expect(readOrder()).toEqual(['adm-new', 'adm-1', 'adm-2', 'adm-10'])
   })
 })
