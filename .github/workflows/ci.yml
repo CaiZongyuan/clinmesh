@@ -76,6 +76,18 @@ jobs:
         with:
           stage: boot-matrix
 
+  acceptance-cases:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/ci-setup
+      - name: 校验冻结用例哈希（SYS-04）与确定性用例覆盖（SYS-06）
+        run: pnpm verify:acceptance-cases
+
   unit-server:
     name: unit-server ${{ matrix.shard }}
     needs: plan
@@ -219,7 +231,7 @@ jobs:
 
   verify:
     if: always()
-    needs: [plan, checks, boot-matrix, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]
+    needs: [plan, checks, boot-matrix, acceptance-cases, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}

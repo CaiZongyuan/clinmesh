@@ -294,6 +294,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
       'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' } }
@@ -302,6 +303,9 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     }, script)).code).toBe(0)
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify({ ...results, 'boot-matrix': { result: 'skipped' } }),
+    }, script)).code).not.toBe(0)
+    expect((await run(fixture.directory, ['verify'], {
+      ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify({ ...results, 'acceptance-cases': { result: 'skipped' } }),
     }, script)).code).not.toBe(0)
     expect(existsSync(join(fixture.directory, 'node_modules'))).toBe(false)
   })
@@ -568,6 +572,7 @@ describe('CI result aggregation through the CLI', () => {
   const passing = {
     plan: { result: 'success' }, checks: { result: 'success' },
     'boot-matrix': { result: 'success' },
+    'acceptance-cases': { result: 'success' },
     'unit-server': { result: 'success' }, unit: { result: 'skipped' },
     browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
