@@ -1,15 +1,17 @@
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Presentation } from '@clinmesh/contracts/patient-channel'
-import { Conversation } from '../src/conversation.tsx'
+import { Previsit } from '../src/previsit.tsx'
 
 afterEach(cleanup)
 
 function display(presentation: Presentation) {
   const send = vi.fn()
-  const screen = render(<Conversation reply={{}} send={send} busy={false} upload={() => {}} view={{
-    status: 'active', revision: 5, rounds: 4, card: { id: 'conversation', item: 'conversation', version: 5,
-      question: '您再看看', kind: 'text', options: [], groups: [], presentation },
+  const screen = render(<Previsit page="test" send={send} view={{
+    revision: 5, opening: {reply:'您好', guides:[],card:null},
+    messages:[{text:'我想说',sessionId:crypto.randomUUID(),turn:1,at:new Date().toISOString()}],
+    turns:[{mode:'model',reply:'您再看看',guides:[],closure:null,needsOnsite:false,presentation}],
+    visitFacts:{version:0,facts:[],clues:[]},
   }} />)
   return { send, card: within(screen.getByRole('group', { name: '助手卡片' })) }
 }
@@ -24,7 +26,7 @@ it('正面示意可多选和取消，发送一句普通文字', () => {
   for (const name of ['左肩', '右肩', '左胳膊', '右肩']) fireEvent.click(card.getByRole('button', { name }))
   expect(card.getByText('左肩、左胳膊')).toBeTruthy()
   fireEvent.click(submit)
-  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'answer', cardId: 'conversation', revision: 5, version: 5, value: '左肩、左胳膊' })
+  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'message', text: '左肩、左胳膊' })
 })
 
 it('病程只提供核对与更正两句回答，时间不重复显示', () => {
@@ -33,7 +35,7 @@ it('病程只提供核对与更正两句回答，时间不重复显示', () => {
   expect(card.getByText('头晕')).toBeTruthy()
   expect(card.getAllByRole('button').map(item => item.textContent)).toEqual(['对的', '有要改的'])
   fireEvent.click(card.getByText('有要改的'))
-  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'answer', cardId: 'conversation', revision: 5, version: 5, value: '有要改的' })
+  expect(send).toHaveBeenCalledExactlyOnceWith({ action: 'message', text: '有要改的' })
 })
 
 const date = '2026-11-10'

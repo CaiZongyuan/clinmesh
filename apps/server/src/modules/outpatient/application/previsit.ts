@@ -72,6 +72,24 @@ export class IntakeService implements PrevisitIntakePort {
     return { row, visit }
   }
 
+  // 既有门诊病历和专病依据使用已绑定的逐轮索引。只投影任务已接受的原话和助手字段。
+  recordPatientTurn: Parameters<PrevisitTaskPort['bindPatientTurn']>[0] = (session, view, text, reply, now) => {
+    const { visit, row } = this.load(session)
+    const revision = row?.revision ?? 1
+    const card = row?.pending_card_json ?? textCard(view.opening?.reply ?? openingReply(), revision)
+    const answer = intakeInputSchema.safeParse({ action:'answer', revision, cardId:card.id, version:card.version, value:text })
+    if (!answer.success || answer.data.action !== 'answer' || revision > 60) return
+    if (!row) {
+      this.repository.create(session, { ...visit, packs:['conversation'], roleplayMode:this.role(session) ? 'human-roleplay' : null,
+        respondent:reply.speakingFor && reply.speakingFor !== 'self' ? 'family' : 'self', card, now, unresolved:[] })
+    }
+    const turns = row?.turns_json ?? []
+    turns.push({card, answer:answer.data, answerId:session.sessionId+'-'+revision, extracted:[], at:now,
+      ...(reply.chiefComplaint && {chiefComplaint:reply.chiefComplaint})})
+    if (!this.repository.save(session,{turns,revision,now,pending:textCard(reply.reply,revision+1,reply.mode==='model'),
+      unresolved:[],summary:reply.summary ?? reply.chiefComplaint ?? ''})) throw new IntakeConflict()
+  }
+
   bindForCase(actor: ActorContext, caseId: string, now: string) {
     // 医生抢先接诊时立即优雅中止该病例正在进行的后台 AI 模拟预问诊轮次
     this.activeSimulations.get(caseId)?.abort()

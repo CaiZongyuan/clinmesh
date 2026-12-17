@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
+import { matchesOriginal } from '../application/doctor-documents.ts'
 import { patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
 import { documentOriginSchema, supplementTargetSchema } from '@clinmesh/contracts/external-documents'
 import { maxPatientDocumentBytes, type patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
@@ -61,6 +62,28 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const submitted = store.list(session, session.scopeId).some(row => row.media_type === 'application/json')
     const materialTitle = submitted ? undefined : materials.read(session)?.title
     return context.json(patientDocumentsSchema.parse({ materialTitle, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+  })
+  router.post('/api/patient-channel/documents/:id/withdraw', context => {
+    const {cookie,session}=resolve(context)
+    const documentId=z.uuid().parse(context.req.param('id'))
+    const reference='DocumentReference/'+documentId
+    const receipt=channel.withDocumentUpload(cookie,session.sessionId,(actor,current)=>
+      unit.commands.execute({
+        context:actor,operation:'clinical.document.upload',input:{action:'withdraw',sessionId:current.sessionId,documentId},
+        expectedVersions:{[reference]:'1'},idempotencyKey:current.sessionId+':withdraw:'+documentId,
+        dataSchema:z.strictObject({documentId:z.uuid(),version:z.literal(2)}),
+        authorize:()=>{if(!store.ownsUpload(current.sessionId,documentId))denied()},
+      },()=>{
+        const row=store.list(current,current.scopeId).find(item=>item.document_id===documentId)
+        const fhir=unit.fhir.forModule('clinical-evidence')
+        const resource=fhir.tryRead(actor,'DocumentReference',documentId)
+        if(!row || row.media_type==='application/json' || row.verified_by || row.supplement_owner || row.supplements
+          || !resource || !matchesOriginal(row,resource,current.patientId,1))throw new CommandConflictError('Document unavailable')
+        store.archive(current,row)
+        fhir.update(actor,{...resource,status:'superseded'},'1')
+        return {data:{documentId,version:2 as const},effects:[{kind:'updated',reference,versionId:'2'}]}
+      }).data)
+    return context.json(receipt)
   })
   router.post('/api/patient-channel/documents/material', context => {
     const { cookie, session } = resolve(context)

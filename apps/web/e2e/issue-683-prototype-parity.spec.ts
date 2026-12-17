@@ -112,8 +112,8 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await expect(adminPage).toHaveURL(/\/p\/previsit/)
       await expect(adminPage.locator('iframe')).toHaveCount(0)
 
-      await expect(adminPage.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
-      await adminPage.getByRole('button', { name: '本人填写', exact: true }).click()
+      await expect(adminPage.getByRole('button', { name: '本人', exact: true })).toBeVisible()
+      await expect(adminPage.getByLabel('回复')).toBeEnabled()
 
       // 确认真实心内科挂号/候诊提示与无横向溢出
       await expect(adminPage.getByText(/心血管内科/).first()).toBeVisible()
@@ -129,18 +129,18 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await expect(adminPage.getByText('现在没有不舒服', { exact: true })).toBeVisible()
 
       // 诊前交付随身外院冠脉报告（角色卡快捷交付）并返回对话
-      await adminPage.getByRole('button', { name: '资料', exact: true }).click()
+      await adminPage.getByRole('button', { name: '添加资料', exact: true }).click()
       const carriedBtn = adminPage.getByRole('button', { name: /提交随身报告/ })
       await expect(carriedBtn).toBeVisible()
       await carriedBtn.click()
       await expect(adminPage.getByText(/已上传|等待医生核对/).first()).toBeVisible()
-      await adminPage.getByRole('button', { name: '返回诊前对话' }).click()
+      await adminPage.getByRole('button', { name: '关闭' }).click()
 
       // 走完并确认提交给医生
-      await adminPage.getByRole('button', { name: '先结束' }).click()
-      await expect(adminPage.getByRole('button', { name: '确认交给医生' })).toBeVisible()
-      await adminPage.getByRole('button', { name: '确认交给医生' }).click()
-      await expect(adminPage.getByText('已收到', { exact: true })).toBeVisible()
+      await adminPage.getByText('查看', {exact:true}).click()
+      await expect(adminPage.getByRole('button', { name: '交给医生' })).toBeVisible()
+      await adminPage.getByRole('button', { name: '交给医生' }).click()
+      await expect(adminPage.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
       await adminGuards.assertClean()
 
       // ── Step C: 恢复 1440×900 桌面端，卡片角色切换器切回门诊医生站并完成核心交互 ──

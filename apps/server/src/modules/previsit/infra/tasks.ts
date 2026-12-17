@@ -11,7 +11,7 @@ import type { ClinicalEvidencePort, DiseasePackDeclarationReadPort, VisitFactsPo
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
-const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true, turns: true }).extend({
+const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: true, registration: true, turns: true }).extend({
   collections: z.array(z.string()).optional(),
   records: z.array(previsitRecordSchema).max(256).optional(),
   organization: previsitOrganizationSchema.optional(), intake: previsitIntakeSchema.optional(),
@@ -42,6 +42,21 @@ export class PrevisitTasks implements PrevisitTaskPort {
     private declarations: DiseasePackDeclarationReadPort, private facts: VisitFactsPort,
     private runtime: () => KernelModelExecutionPort | undefined) {}
 
+  patientTurn?: Parameters<PrevisitTaskPort['bindPatientTurn']>[0]
+  bindPatientTurn: PrevisitTaskPort['bindPatientTurn'] = record => { this.patientTurn = record }
+  private waitingRoom?: Parameters<PrevisitTaskPort['bindWaitingRoom']>[0]
+  bindWaitingRoom: PrevisitTaskPort['bindWaitingRoom'] = read => { this.waitingRoom = read }
+
+  open(session: PatientChannelSession, revision: number, suggestion?: Suggestion) {
+    this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
+      if (content.opening || content.messages.length) throw new CommandConflictError('已开场')
+      content.opening = {
+        reply: suggestion?.output?.reply ?? openingReply(content.intake?.respondent),
+        guides: suggestion?.output?.guides ?? [], card: suggestion?.presentation ?? null,
+      }
+    }, revision)
+  }
+
   create: PrevisitTaskPort['create'] = (actor, input) => {
     const { workspaceId, epoch } = actor
     const { visitId, patientId, visitDate, registration } = input
@@ -66,20 +81,25 @@ export class PrevisitTasks implements PrevisitTaskPort {
       source.kind === 'patient' && task.content.messages.some(item => item.sessionId === source.sessionId &&
         item.turn === source.turn && item.text.includes(source.quote))
     const last = task.content.turns.at(-1)
+    const display = this.waitingRoom?.(session)
+    const speakingFor = task.content.turns.findLast(turn => turn.speakingFor)?.speakingFor
     return previsitTaskViewSchema.parse({
+      ...(speakingFor && { speakingFor }),
       ...(last && { latestTurn: {
         reply: last.reply, guides: last.guides, nextTarget: last.gap, intents: last.intents, questions: last.questions,
         urgentInPerson: last.needsOnsite, wrapUp: last.closure !== null, wrapUpReason: last.closure,
         modelUnavailable: last.mode === 'raw',
         card: last.presentation ?? null,
       } }),
-      opening: { reply: openingReply(task.content.intake?.respondent), guides: [], card: null },
+      ...(task.content.opening && { opened: true }),
+      waiting: display?.waiting,
+      opening: task.content.opening ?? { reply: openingReply(task.content.intake?.respondent), guides: [], card: null },
       visitFacts: {
         version: snapshot.version,
         facts: snapshot.facts.filter(item => item.sources.every(visible) && item.revisions.every(revision => visible(revision.source))),
         clues: snapshot.clues.filter(item => visible(item.source)),
       },
-      revision: task.revision, turns: task.content.turns, messages: task.content.messages, registration: task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
+      revision: task.revision, turns: task.content.turns, messages: task.content.messages, registration: display?.registration ?? task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
     })
   }
 
@@ -116,12 +136,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
       return current.result
     }
     const { records = [], collections = [], intake } = task.content
+    context ??= this.waitingRoom?.(session)
     const registration = context?.registration ?? view.registration
     const revisit = context?.revisit ?? intake?.visit === 'return'
     const { layers, terms } = knowledge(this.declarations, session, { ...context, registration, revisit }, collections)
     const trusted = intake && intakeContext(intake)
     const result = suggest(this.runtime(), session, view, text, intake?.respondent ?? respondent, {
-      ...trusted, registration, layers, visitDate: task.visitDate,
+      ...trusted, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
       records: [...records, ...this.evidence.submittedMaterials?.(session) ?? []],
       forbiddenTerms: [...terms, ...trusted?.forbiddenTerms ?? [], ...context?.forbiddenTerms ?? []],
     })
@@ -133,7 +154,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     }
   }
 
-  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion, revision?: number) {
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion, revision?: number, sourceKind?: 'guide') {
     const { sessionId, scopeId: visitId, patientId } = session
     const scope = { visitId, patientId }
     let result = rawTurn()
@@ -141,7 +162,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (!text) return
       const { messages, turns } = content
       const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
-      messages.push({ text, at, sessionId, turn })
+      messages.push({ text, at, sessionId, turn, ...(sourceKind && { source: sourceKind }) })
       const reject = (reason: string) => this.unit.commands.auditRead(actor, 'previsit.reject.' + reason, { sessionId, turn }, 'failed')
       for (const reason of new Set(suggestion?.rejected)) reject(reason)
       const output = suggestion?.output
@@ -149,13 +170,14 @@ export class PrevisitTasks implements PrevisitTaskPort {
         const { changes, clues, collections, ...reply } = output
         content.collections = collections ?? []
         const { questions, departmentMismatch } = reply
+        const subject = reply.speakingFor ?? turns.findLast(turn => turn.speakingFor)?.speakingFor
         const current = this.facts.read(actor, scope)!
         const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
         const updated = new Set<string>()
         const batch = changes.flatMap(({ quote, ...fact }) => {
           const old = current.facts.find(item => item.factId === fact.factId)
           const value = visitFactWriteSchema.shape.changes.element.safeParse({
-            ...fact, sources: [...(old?.sources ?? []), source(quote)],
+            ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
           })
           if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
             reject('change')
@@ -177,6 +199,10 @@ export class PrevisitTasks implements PrevisitTaskPort {
           ...content.organization, questions: [...new Set([...(content.organization?.questions ?? []), ...(questions ?? [])])].slice(0, 64),
           ...(departmentMismatch && { departmentMismatch }),
         }
+        if (reply.speakingFor === 'self') delete content.organization.proxy
+        else if (reply.speakingFor) content.organization.proxy = ({
+          mother: '母亲', father: '父亲', brother: '兄弟', sister: '姐妹', spouse: '配偶', child: '子女', relative: '其他亲属',
+        })[reply.speakingFor]
       }
       if (content.organization?.priority) {
         delete result.presentation

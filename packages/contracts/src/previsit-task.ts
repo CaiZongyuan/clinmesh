@@ -6,11 +6,13 @@ import { visitFactsSchema } from './visit-facts.ts'
 
 const timestamp = z.iso.datetime({ offset: true })
 const revision = z.int().nonnegative()
+const source = z.literal('guide').optional()
 const message = z.strictObject({
-  sessionId: z.uuid(), turn: z.int().positive(), text: z.string().min(1), at: timestamp,
+  source, sessionId: z.uuid(), turn: z.int().positive(), text: z.string().min(1), at: timestamp,
 })
 export const previsitTaskInputSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('message'), revision, text: z.string().trim().min(1).max(4096) }),
+  z.strictObject({ action: z.literal('open'), revision }),
+  z.strictObject({ action: z.literal('message'), revision, source, respondent: z.enum(['self', 'family']).optional(), text: z.string().trim().min(1).max(4096) }),
   z.strictObject({ action: z.literal('submit'), revision }),
 ])
 export const previsitReceiptSchema = z.strictObject({
@@ -18,8 +20,15 @@ export const previsitReceiptSchema = z.strictObject({
 }).refine(value => value.reviewed === (value.method === 'patient'))
 
 export const previsitTaskViewSchema = z.strictObject({
+  waiting: z.strictObject({
+    aheadCount: z.int().nonnegative().optional(), ticketNumber: z.string().optional(),
+    phase: z.enum(['waiting','called','received']), doctor: z.string().optional(),
+    voiceAllowed: z.boolean(),
+  }).optional(),
+  opened: z.literal(true).optional(),
+  speakingFor: previsitTurnSchema.shape.speakingFor,
   opening: z.strictObject({
-    reply: z.string().min(1).max(240), guides: z.tuple([]), card: z.null(),
+    reply: z.string().min(1).max(240), guides: previsitTurnSchema.shape.guides, card: z.nullable(presentationSchema),
   }).optional(),
   latestTurn: previsitTurnSchema.pick({ reply: true, guides: true, intents: true, questions: true }).extend({
     nextTarget: previsitTurnSchema.shape.gap,

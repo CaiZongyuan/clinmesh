@@ -83,7 +83,7 @@ const responsibleCaseRowSchema = z.object({
 export class OutpatientCaseRepository {
   readonly #database: ClinMeshDatabase
 
-  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
+  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }, includeReceived = false) {
     const row = z.object({
       patientId: z.string(),
       departmentId: z.string(),
@@ -106,9 +106,10 @@ export class OutpatientCaseRepository {
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
       FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
         AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
-      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged')
-        AND c.status IN ('awaiting-triage','awaiting-doctor')
-    `).get(target.workspaceId, target.epoch, target.scopeId))
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND (
+        (r.status IN ('registered','triaged') AND c.status IN ('awaiting-triage','awaiting-doctor'))
+        OR (? = 1 AND r.status='in-progress' AND c.status NOT IN ('completed','cancelled')))
+    `).get(target.workspaceId, target.epoch, target.scopeId, Number(includeReceived)))
     return row && { ...row, revisit: row.prior === 1 }
   }
 

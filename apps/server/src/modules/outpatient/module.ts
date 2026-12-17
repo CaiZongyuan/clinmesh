@@ -319,10 +319,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         if (typeof org?.name === 'string' && org.name.trim().length > 0) return org.name.trim()
         return 'ClinMesh 医院'
       }
-      const intake = facts && new IntakeService(
-        context.unitOfWork,
-        cases,
-        (scope, visit) => {
+      const displayContext: ConstructorParameters<typeof IntakeService>[2] = (scope, visit) => {
           const dept = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.departmentId, 'department')
           const department = dept?.name_zh ?? '门诊'
           const slot = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.slot, 'visit-type')
@@ -368,7 +365,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               statusLabel,
             },
           }
-        },
+        }
+      const intake = facts && new IntakeService(
+        context.unitOfWork, cases, displayContext,
         () => modelExecution,
         roleCard,
         () => previsitClinicalContext,
@@ -1264,6 +1263,25 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       return {
         link(linkContext) {
+          if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn)
+          previsitTasks()?.bindWaitingRoom(session => {
+            const visit = cases.previsitRegistration(session, true)
+            if (!visit || visit.patientId !== session.patientId) return
+            const display = displayContext(session, visit)
+            const role = cases.findCaseResponsibility(session, visit.caseId)?.practitioner_role_id
+            const practitioner = role && fhir.tryRead(session, 'PractitionerRole', role)?.practitioner
+            const doctor = practitioner && typeof practitioner === 'object' && 'display' in practitioner
+              && typeof practitioner.display === 'string' ? practitioner.display : undefined
+            const received = !['awaiting-doctor', 'awaiting-triage'].includes(visit.caseStatus)
+            return {
+              registration: display.registration, departmentCode: display.departmentCode, clinicCode: display.clinicCode,
+              revisit: visit.revisit, waiting: {
+                doctor, voiceAllowed: display.voiceAllowed, phase: received ? 'received' : 'waiting',
+                ticketNumber: display.queue?.ticketNumber,
+                aheadCount: visit.arrivedAt && visit.caseStatus === 'awaiting-doctor' ? display.queue?.aheadCount : undefined,
+              },
+            }
+          })
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
           unregisterAccessContributor?.()
           unregisterAccessContributor = accessJudgment?.registerTaskContributor(

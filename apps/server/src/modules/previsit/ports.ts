@@ -3,7 +3,7 @@ import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitRecord, PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
 import type { PatientChannelSession } from '../identity/ports.ts'
-import type { PrevisitHandoff, PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
+import type { PrevisitTaskView, PrevisitHandoff, PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 
 export interface TaskScope {
@@ -12,6 +12,8 @@ export interface TaskScope {
 }
 
 export interface PrevisitTaskPort {
+  bindPatientTurn(record: (session: PatientChannelSession, view: PrevisitTaskView, text: string, reply: PrevisitTurn, now: string) => void): void
+  bindWaitingRoom(read: (session: PatientChannelSession) => (TurnContext & Pick<PrevisitTaskView, 'waiting'>) | undefined): void
   create(actor: ActorContext, input: TaskScope & {
     records?: readonly PrevisitRecord[]
     visitDate: string

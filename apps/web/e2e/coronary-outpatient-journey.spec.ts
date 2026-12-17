@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
@@ -42,20 +43,20 @@ async function consult(page: Page, name: string) {
 }
 
 async function submitPrevisit(phone: Page, correctTime = false) {
-  await phone.getByText('本人填写', { exact: true }).click()
+  await expect(phone.getByText('本人', { exact:true })).toBeVisible()
   await phone.getByLabel('回复').fill(complaint)
-  await phone.getByRole('button', { name: '拍照' }).click()
+  await phone.getByRole('button', { name: '添加资料' }).click()
   await phone.getByLabel('拍照').setInputFiles({
     name: 'synthetic.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
   })
-  await phone.getByRole('button', { name: '上传资料', exact: true }).click()
-  await expect(phone.getByText('已上传，等待医生核对。')).toBeVisible()
+  await expect(phone.getByText('待医生核对')).toBeVisible()
   if (!correctTime) {
+    await phone.getByRole('button', { name: '添加资料' }).click()
     await phone.getByRole('button', { name: /提交随身报告/ }).click()
-    await expect(phone.getByText('随身报告已提交，等待医生核对。')).toBeVisible()
+    await expect(phone.getByRole('dialog').getByText('待医生核对')).toHaveCount(2)
+    await phone.getByRole('button', { name: '关闭' }).click()
   }
-  await phone.getByRole('button', { name: '返回诊前对话' }).click()
   await expect(phone.getByLabel('回复')).toHaveValue(complaint)
   await phone.getByRole('button', { name: '发送', exact: true }).click()
   await expect(phone.getByText('还想告诉医生什么？')).toBeVisible()
@@ -65,19 +66,24 @@ async function submitPrevisit(phone: Page, correctTime = false) {
     await expect(phone.getByText(text, { exact: true })).toBeVisible()
   }
   await expect(phone.locator('[data-cm-openui-node="ScaleSlider"]')).toHaveCount(0)
-  await phone.getByRole('button', { name: '先结束' }).click()
-  const summary = phone.getByRole('article')
-  await expect(summary.locator('.digest')).toContainText('现在没有不舒服')
-  await expect(summary.locator('.digest')).not.toContainText('劳力性胸闷')
+  await expect(phone.getByLabel('回复')).toBeEnabled()
+  await phone.getByText('查看', {exact:true}).click()
+  const summary = phone.getByRole('dialog')
+  await expect(summary).toContainText('现在没有不舒服')
+  await expect(summary).not.toContainText('劳力性胸闷')
   if (correctTime) {
-    await phone.getByRole('button', { name: '修改内容' }).click()
-    await phone.getByLabel('更正内容').fill('两周')
-    await phone.getByRole('button', { name: '保存更正' }).click()
-    await expect(summary.locator('.digest')).toContainText('两周')
-    await expect(summary.locator('.digest')).toContainText('胆固醇')
+    await phone.getByRole('button', {name:'关闭'}).click()
+    await phone.getByLabel('回复').fill('两周')
+    await phone.getByRole('button', { name: '发送', exact:true }).click()
+    await expect(phone.getByLabel('回复')).toBeEnabled()
+    await phone.getByText('查看',{exact:true}).click()
+    await expect(summary).toContainText('两周')
+    await summary.getByText('两周',{exact:false}).click()
+    await expect(summary).toContainText('胆固醇')
+    await phone.getByRole('button', {name:'关闭'}).click()
   }
-  await phone.getByRole('button', { name: '确认交给医生' }).click()
-  await expect(phone.getByText('已收到', { exact: true })).toBeVisible()
+  await phone.getByRole('button', { name: '交给医生' }).click()
+  await expect(phone.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
 }
 
 async function signFirstAssessment(doctor: Page, coronary = false) {
@@ -140,9 +146,12 @@ function clinicServer(webRoot: string, patientRoot?: string) {
         if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ answers: ['symptomExperience', 'medicationMemory'] }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
+          const payload = z.object({ text:z.string(), messages:z.array(z.unknown()) }).parse(input.userPayload)
           const turn = coronaryTurn(input)
           return { model: input.model, content: JSON.stringify({
             ...JSON.parse(turn.content),
+            ...(!payload.text && { reply: '您好，请讲这次来门诊的原因。', changes: [] }),
+            ...(payload.messages.length === 1 && { changes: [{ subject:'self', status:'absent', concept:'symptom.chest-discomfort.now', time:null, q:{}, quote:payload.text }] }),
             summary: '患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。',
           }) }
         }

@@ -306,7 +306,7 @@ export async function step1PrevisitIntake(
     const scripts = observeStaffScripts(server.origin)
     patientPage.on('request', scripts.observe)
     await patientPage.goto(previsitUrl)
-    await patientPage.getByRole('button', { name: '本人填写', exact: true }).click()
+    await expect(patientPage.getByRole('button', { name: '本人', exact: true })).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(1)
     expect(new URL(patientPage.url()).hash).toBe('')
     await assertTokenNotPersisted(patientPage, previsitToken)
@@ -315,16 +315,16 @@ export async function step1PrevisitIntake(
 
     await patientPage.getByLabel('回复').fill('发热伴咳嗽两天，以前住过院')
     await patientPage.getByRole('button', { name: '发送', exact: true }).click()
-    await expect(patientPage.locator('p.bubble.mine', { hasText: '发热伴咳嗽两天，以前住过院' })).toBeVisible()
+    await expect(patientPage.locator('.bubble.mine', { hasText: '发热伴咳嗽两天，以前住过院' })).toBeVisible()
     // 预问诊不再出固定选项卡（#1045）：本旅程未配置模型，走通用补充问法，患者用自己的话继续回答。
     await expect(patientPage.getByText('还有什么想补充给医生的？')).toBeVisible()
     await expect(patientPage.locator('[data-cm-openui-node="ChoiceCards"]')).toHaveCount(0)
     await patientPage.getByLabel('回复').fill('记不清')
     await patientPage.getByRole('button', { name: '发送', exact: true }).click()
-    await expect(patientPage.locator('p.bubble.mine', { hasText: '记不清' })).toBeVisible()
-    await patientPage.getByRole('button', { name: '先结束', exact: true }).click()
-    await patientPage.getByRole('button', { name: '确认交给医生', exact: true }).click()
-    await expect(patientPage.getByText('已收到', { exact: true })).toBeVisible()
+    await expect(patientPage.locator('.bubble.mine', { hasText: '记不清' })).toBeVisible()
+    await patientPage.getByText('查看', { exact: true }).click()
+    await patientPage.getByRole('button', { name: '交给医生', exact: true }).click()
+    await expect(patientPage.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
     await expect(patientPage.locator('form')).toHaveCount(0)
 
     // 分诊护士经真实 HTTP 记录生命体征，将患者推进至门诊医生待诊队列

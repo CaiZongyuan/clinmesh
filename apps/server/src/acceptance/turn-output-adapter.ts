@@ -96,7 +96,7 @@ export function adaptPrevisitTurnOutput(view: PrevisitTaskView, turn: number): N
   if (turn === 0) {
     if (!view.opening) throw new Error('预问诊任务缺少开场')
     return {
-      turn, replyText: view.opening.reply, replyGuides: view.opening.guides, card: view.opening.card,
+      turn, replyText: view.opening.reply, replyGuides: view.opening.guides, card: view.opening.card && { type: view.opening.card.type, refs: view.opening.card.recordIds },
       nextTarget: null, intents: [], patientQuestions: [], urgentInPerson: false,
       wrapUp: false, wrapUpReason: null, modelUnavailable: false, raw: view,
     }
