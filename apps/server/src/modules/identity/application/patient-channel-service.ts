@@ -146,7 +146,7 @@ export class PatientChannelService implements PatientChannelPort {
       if (!this.#repository.consume(session, usage)) limited()
     }
     const verified = !!session.verifiedAt && (scopeKind !== 'previsit' || subject.revisit === true)
-    return { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt, verified }
+    return { workspaceId, epoch, patientId, scopeKind, scopeId, sessionId, expiresAt, verified, ...(scopeKind === 'previsit' && subject.revisit && { revisit: true }) }
   }
 
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>) {

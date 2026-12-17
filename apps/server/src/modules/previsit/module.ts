@@ -85,9 +85,15 @@ export const previsitModule: ModuleDefinition = {
         else signal.addEventListener('abort', finish, { once: true })
       })
       if (signal.aborted) return c.body(null, 204)
-      const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
-      if(current.sessionId !== session.sessionId) throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
-      return c.json(tasks.view(current))
+      try {
+        const current = channel.authenticate(getCookie(c, 'cm_patient') ?? '')
+        if (current.sessionId !== session.sessionId) throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+        return c.json(tasks.view(current))
+      } catch (error) {
+        // 订阅期间就诊结束，正常关闭本次等待，不再返回患者快照。
+        if (error instanceof IdentityError && error.code === 'PATIENT_CHANNEL_ENTRY_INVALID') return c.body(null, 204)
+        throw error
+      }
     })
     if (context.preset === 'previsit-only') {
       channel.registerResolver('previsit', (target, issuer) => {

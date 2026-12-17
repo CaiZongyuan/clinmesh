@@ -27,15 +27,18 @@ afterEach(() => {
 it('补件切换、取消都清空已选文件，选择后持续显示目标与版本', () => {
   mount()
   const targets = document.querySelectorAll('article button')
-  act(() => { fireEvent.click(targets[0]!); choose() })
+  act(() => { fireEvent.click(targets[0]!) })
+  act(choose)
   act(() => { fireEvent.click(targets[0]!) })
   expect(picker().files?.length).toBe(1)
   act(() => { fireEvent.click(targets[1]!) })
   expect(picker().files?.length).toBe(0)
   act(choose)
   expect(document.querySelector('form')?.textContent).toContain('资料 2 · 第 1 版')
+  const selected = picker()
   act(() => { fireEvent.click(document.querySelector<HTMLButtonElement>('button[type=button]')!) })
-  expect(picker().files?.length).toBe(0)
+  expect(selected.files?.length).toBe(0)
+  expect(document.querySelector('input[type=file]')).toBeNull()
 })
 
 it('补件目标在列表重排后仍与选中条目一致，版本变化后禁止提交', () => {
@@ -80,6 +83,7 @@ it('交替上传和切换补件目标后按文件与目标回放未确认意图'
 
 it('手机拍照与原文件共用上传确认，切换补件不会带入上一张照片', () => {
   mount()
+  act(() => { fireEvent.click(document.querySelectorAll<HTMLButtonElement>('article button')[1]!) })
   const capture = document.querySelector<HTMLInputElement>('input[capture=environment]')!
   act(() => {
     Object.defineProperty(capture, 'files', { value: [new File(['synthetic'], 'camera.jpg', { type: 'image/jpeg' })] })

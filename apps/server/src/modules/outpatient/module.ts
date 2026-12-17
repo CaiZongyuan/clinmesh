@@ -382,6 +382,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       patientChannel?.registerResolver('previsit', (target, issuer) => {
         const visit = issuer ? cases.previsitRegistration(target) : cases.activePrevisitSessionRegistration(target)
         if (!visit) return undefined
+        // 独立问诊完诊后，挂号和病例可能仍在等待结算。
+        if ('encounterId' in visit) {
+          const encounter = fhir.tryRead(target, 'Encounter', visit.encounterId)
+          if (!encounter || encounter.status === 'completed' || encounter.status === 'cancelled') return undefined
+        }
         const canIssue = issuer?.roleCode === 'registrar'
           || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
             && issuer.organizationId === visit.departmentId)

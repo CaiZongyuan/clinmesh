@@ -116,8 +116,8 @@ export class OutpatientCaseRepository {
   /** 既有已兑换诊前会话在当次就诊未完诊、未退号期间仍可按原权限补传替换外院原件（预问诊问答仍由 previsitRegistration 在接诊后关闭）。 */
   activePrevisitSessionRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
     const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
-      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
-      SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
+      caseId: z.string(), encounterId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.case_id AS caseId, r.encounter_id AS encounterId, r.visit_type_id AS slot, r.patient_id AS patientId,
         c.department_id AS departmentId, r.visit_date AS visitDate,
         EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior

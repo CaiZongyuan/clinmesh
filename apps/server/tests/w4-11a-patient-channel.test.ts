@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { CLINICAL_EVIDENCE_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -159,6 +160,31 @@ async function documentSetup(limited = false) {
   return { ...state, headers, upload, image }
 }
 
+it('识别只按受控摘要返回本次授权外院资料，重放稳定，撤下后停止引用', async () => {
+  const { runtime, headers, upload, image, channel } = await documentSetup()
+  const evidence = runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT)
+  const session = channel.authenticate(headers.cookie.split('=')[1]!)
+  const recognized = { name: '门诊检验报告', source: '合成检验中心', date: '2026-08-20' }
+  const key = { 'idempotency-key': crypto.randomUUID() }
+  const selfReported = { 'x-document-institution': encodeURIComponent('自填机构'), 'x-document-date': '2026-08-22' }
+  const ordinary = documentReceiptSchema.parse(await (await upload(selfReported)).json())
+  expect(ordinary.recognition).toBeUndefined()
+  expect(evidence.submittedMaterials?.(session)).toEqual([])
+  evidence.attachDocumentRecognition?.(new Map([[createHash('sha256').update(image).digest('hex'), recognized]]))
+  const receipt = documentReceiptSchema.parse(await (await upload(key)).json())
+  expect(receipt.recognition).toEqual(recognized)
+  evidence.attachDocumentRecognition?.(new Map())
+  expect(await (await upload(key)).json()).toEqual(receipt)
+  expect(evidence.submittedMaterials?.(session)).toEqual([
+    { ...recognized, type: 'document', origin: 'external', id: receipt.documentId },
+  ])
+  expect(evidence.submittedMaterials?.({ ...session, scopeId: 'other' })).toEqual([])
+  expect(evidence.submittedMaterials?.({ ...session, patientId: 'other' })).toEqual([])
+  const removed = await runtime.app.request(`${prefix}/documents/${receipt.documentId}/withdraw`, { method: 'POST', headers })
+  expect(removed.status).toBe(200)
+  expect(evidence.submittedMaterials?.(session)).toEqual([])
+})
+
 it('诊前上传绑定已兑换页面，同一意图仅登记一次且未核对不返回既往', async () => {
   const { upload, headers, runtime } = await documentSetup()
   const key = { 'idempotency-key': crypto.randomUUID() }
@@ -172,7 +198,7 @@ it('诊前上传绑定已兑换页面，同一意图仅登记一次且未核对�
   const different = jpeg.encode({ data: Buffer.alloc(16, 150), width: 2, height: 2 }).data
   await rejected(await upload(key, different), 409, 'DOCUMENT_CONFLICT')
   const status = await runtime.app.request(`${prefix}/documents`, { headers })
-  expect(await status.json()).toMatchObject({ verified: false, documents: [] })
+  expect(await status.json()).toMatchObject({ canVerify: false, verified: false, documents: [] })
   await rejected(await runtime.app.request(`${prefix}/documents`, { headers: { ...headers, origin: 'https://other.invalid' } }), 403)
   await rejected(await runtime.app.request(`${prefix}/verify`, { method: 'POST', headers: { ...headers,
     'content-type': 'application/json', 'x-patient-page': crypto.randomUUID() }, body: JSON.stringify({ birthDate: '1990-05-10' }) }), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')

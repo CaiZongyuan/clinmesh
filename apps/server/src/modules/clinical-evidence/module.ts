@@ -732,6 +732,7 @@ export function createClinicalEvidenceModule(
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
         if (materials) {
+          selfAssembledService.attachDocumentRecognition = materials.attachRecognition
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
           selfAssembledService.submittedMaterials = materials.submitted
