@@ -56,6 +56,7 @@
     "./clinical-scores": "./src/clinical-scores.ts",
     "./clinical-quality": "./src/clinical-quality.ts",
     "./clinical-reported-fact": "./src/clinical-reported-fact.ts",
+    "./visit-facts": "./src/visit-facts.ts",
     "./clinical-fact-ledger": "./src/clinical-fact-ledger.ts",
     "./external-reports": "./src/external-reports.ts",
     "./local-source-ingestion": "./src/local-source-ingestion.ts",

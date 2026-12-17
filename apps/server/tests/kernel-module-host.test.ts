@@ -228,6 +228,7 @@ describe('table-ownership manifest', () => {
       'local_ingestion_record',
       'patient_document',
       'patient_pack_binding',
+      'visit_fact_snapshot',
     ])
 
     expect(getTablesByOwner('cds')).toEqual([
