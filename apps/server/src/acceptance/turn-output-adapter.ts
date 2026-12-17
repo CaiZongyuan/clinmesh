@@ -1,3 +1,4 @@
+import type { FallbackReason } from '../modules/previsit/ports.ts'
 import type { PrevisitHandoff, PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import type { VisitFact, VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type { CardType, CaseSetup, VisiblePrescription, VisibleResult } from './schema.ts'
@@ -39,6 +40,7 @@ export interface NormalizedPrevisitTurnOutput {
   readonly wrapUp: boolean
   readonly wrapUpReason?: string | null | undefined
   readonly modelUnavailable: boolean
+  readonly fallbackReason?: FallbackReason | undefined
   readonly raw: unknown
 }
 

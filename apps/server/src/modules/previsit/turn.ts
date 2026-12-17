@@ -1,3 +1,4 @@
+import { failureReason, schemaFailure, transient, type FallbackReason } from './fallback.ts'
 import type { RegistrationKnowledge } from './knowledge.ts'
 import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
@@ -9,7 +10,7 @@ import { z } from 'zod'
 import { visitFactConceptNames, visitFactVocabulary, visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { previsitTurnSchema, previsitGuideSchema, previsitReferenceSchema, type PrevisitReference } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
-import type { KernelModelExecutionPort } from '../../kernel/index.ts'
+import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort } from '../../kernel/index.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 
 export function openingReply(respondent: 'self' | 'family' = 'self') {
@@ -24,9 +25,9 @@ export function rawTurn(): PrevisitTurn {
 }
 
 const change = z.strictObject({
+  quote: z.string().trim().min(1).max(4000),
   ...visitFactWriteSchema.shape.changes.element.shape,
   subject: visitFactWriteSchema.shape.changes.element.shape.subject.optional(),
-  quote: z.string().trim().min(1).max(4000),
 }).omit({ sources: true })
 const modelSchema = previsitTurnSchema.omit({ presentation: true, mode: true, changes: true }).extend({
   collections: z.array(z.string().max(128)).max(64).optional(),
@@ -34,7 +35,10 @@ const modelSchema = previsitTurnSchema.omit({ presentation: true, mode: true, ch
   clues: z.array(z.strictObject({ title: z.string().min(1).max(240), quote: z.string().min(1).max(4000) })).max(64).optional(),
 })
 const qualifierCodes = {
-  trigger: '诱因编码。日常出行或生活用力统一用 exertion，无论强度。明确体育运动后才用 exercise，情绪用 emotion。',
+  onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
+  episodeDuration: '一次发作持续多久。患者说经过多久才缓解、多久就好，均把该时长写在此处，无论语序。相邻数字连读给出上下限和 approx=true。',
+  frequency: '每个时间单位发作次数。保留上下限和约数标记，用 per 表示时间单位。',
+  trigger: '诱因编码。日常出行或生活用力统一用 exertion，无论强度。仅有活动诱因不推断活动耐量下降。明确体育运动后才用 exercise，情绪用 emotion。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
   character: '性质编码。既往发作也必须保留已描述的性质。发紧或闷用 tightness，压迫感用 pressure，疼痛用 pain。',
   context: '情境编码。坐位用 sitting。',
@@ -43,21 +47,26 @@ const qualifierCodes = {
   source: '信息来源编码。体检用 checkup。',
   current: '目前是否仍有该行为。已戒除时填 false，行为史 status 仍为 present。',
   adherence: '服用情况编码。按时用 regular，不规律用 irregular。',
-  example: '活动情境编码。爬楼用 stairs。',
+  example: '仅在已明确活动能力受限时填写具体活动。仅诱发其他不适不写本项。爬楼用 stairs。',
 } satisfies Partial<Record<keyof typeof change.shape.q.shape, string>>
 
 // 严格输出要求每个属性必填。仅将原合同可省略的字段编码为可空，解码时仍保留 time、gap 等有业务含义的 null。
 // 共享写入合同中的跨字段 refine 不会自动投影。每个词表概念仅暴露它允许的限定。
 const currentState = '仅当原话明确指向说话当下才记录 .now。一般症状陈述、近期发作或描述发作时的情况都不代表此刻仍在发作。'
+const quoteIndex = z.int().nonnegative().max(64)
+const factIndex = z.int().nonnegative()
+const references = { quote: quoteIndex, factId: factIndex.nullable() }
 const knownChanges = Object.entries(visitFactVocabulary.shape).map(([concept, q]) =>
   change.extend({
+    ...references,
     concept: concept.endsWith('.now') ? z.enum([concept]).describe(currentState) : z.enum([concept]),
     conceptName: z.null(), q,
   }))
-const customChange = change.extend({ conceptName: change.shape.conceptName.unwrap() })
+const customChange = change.extend({ ...references, conceptName: change.shape.conceptName.unwrap() })
 const wireSchema = z.strictObject({
   changes: z.array(z.union([...knownChanges, customChange])).max(64).describe('逐项提交新增和更正。既往发作与明确的当下状态各占一项，不能只提交其中一项。再基于这些事实组织摘要与回复。'),
   ...modelSchema.omit({ changes: true }).shape,
+  collections: modelSchema.shape.collections.unwrap(),
 })
 const jsonSchema = z.toJSONSchema(wireSchema, {
   override({ jsonSchema: node, zodSchema }) {
@@ -73,11 +82,13 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
       }
     }
     node.required = Object.keys(node.properties)
+    const approx = node.properties.approx
+    if (typeof approx === 'object') approx.description = '每个数值独立判断是否估计。约数即使上下限相等也填 true，明确精确值才填 false。'
     if ('factId' in node.properties) {
       const { factId, conceptName, quote } = node.properties
-      if (typeof factId === 'object') factId.description = '新增必须为 null，不生成编号。仅修订时从 visitFacts.facts 复制原编号。'
+      if (typeof factId === 'object') factId.description = '新增必须为 null。修订时填 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
       if (typeof conceptName === 'object') conceptName.description = '已有词表键一律为 null，仅自建键填中文名。'
-      if (typeof quote === 'object') quote.description = '从本轮 text 原样复制连续原话，完整保留措辞、数字和标点。多个分句共同支持时复制整段 text，不重写句末标点。'
+      if (typeof quote === 'object') quote.description = '本轮 quotes 的数组下标，从 0 开始。选择支持整项事实的原文。多个分句共同支持时选 0（整段 text）。'
     }
     if (zodSchema === change.shape.q || Object.values(visitFactVocabulary.shape).some(q => q === zodSchema)) {
       for (const [key, description] of Object.entries(qualifierCodes)) {
@@ -123,6 +134,7 @@ export interface TurnContext extends RegistrationKnowledge, Partial<Pick<Previsi
 export interface Suggestion {
   presentation?: Presentation
   rejected: string[]
+  fallbackReason?: FallbackReason
 
   revision: number
   expectedVersion: number
@@ -137,18 +149,19 @@ const framework = [
   'text 为空表示开场。根据初诊、复诊、近期本人可见记录自然开场，开放问题不提供引导，不写事实。',
   '1. 先判断现在是否有严重不适需要马上现场处理 needsOnsite。区分过去和现在。需要时停止提问，请患者马上告诉身边工作人员或去分诊台，不能声称已通知，仍记录事实。',
   '2. 理解本轮所有诉求、担忧和事实。intents 每轮都要列全本次就诊仍有效的意图，含前轮尚未撤回的诉求。自述新近不适或日常能力下降，即使说不清具体症状，也应记 intent.new-symptom；可与续方、复查、咨询并存。questions 摘录本轮患者想问医生的原话。问题不作阳性事实。症状和挂号科室不符写 departmentMismatch，继续按实际不适交流。',
-  '3. 核对已有事实和矛盾。changes 仅含新增和修订，quote 必须逐字摘自当前 text。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。每个更正或补充沿用原 factId，写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
+  '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。每个更正或补充在 changes 的 factId 填对应 visitFacts.facts 数组下标（从 0 开始），写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
-  '每项 quote 用 text 中能支持整项的连续原文，含主体、否定、时间及相关上下文，可用整句，不改字或拼接。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
-  '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。生活能力变化本身可作为事实。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
+  'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
+  '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。明确限定范围也有否定含义。患者明确不适仅限原部位，另记 symptom.radiation absent，出处用本轮限定范围的原话。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
+  '先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，均写 min/max/unit，frequency 写 min/max/per。确定数上下限相等，口语概数、相邻数字连读或估计范围保留上下限并标 approx=true。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
+  '按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。',
   '5. reply 简短通俗，先回应担忧、说明记下或改了什么，再问一个问题。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
   '按需呈现 card，默认 null，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。只有说不清部位时才考虑 location，recordIds 为空，已说清则跳过。',
   '6. 关键问题已清楚 clear、继续收益低 low-yield、不愿继续 declined、即将叫号 calling 时用 closure 收束，不再提问，gap 为 null。否则 closure 为 null。',
   JSON.stringify(vocabulary),
-  '提交前逐分句检查 changes。更正中被否定的是旧说法，只修订原 factId，不把旧主体、旧限定另记为 absent，回复和摘要也只陈述更正后的内容。对独立表达的肯定或否认逐项记录。',
+  '提交前逐分句检查 changes。更正中被否定的是旧说法，只修订原事实，不把旧主体、旧限定另记为 absent，回复和摘要也只陈述更正后的内容。对独立表达的肯定或否认逐项记录。',
   currentState,
   '两者均有依据时，发作史与此刻状态分两项记录。先写发作本身和全部限定，再写 .now。仅明确此刻已无不适才记 .now absent，部分缓解仍有不适记 present，未明确当前状态不得推断。语序不影响记录。不能只在回复、summary 或 time 里提及。仅限患者说出的范围，不从沉默推断。',
 ].join('\n')
@@ -159,13 +172,22 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const rejected: string[] = []
   const result = { rejected, revision: view.revision, expectedVersion: view.visitFacts.version }
   const provider = runtime?.rawChatCompletions
-  if (!runtime?.executePrevisitTurn || !provider?.supportsUsageAccounting) return result
+  if (!runtime?.executePrevisitTurn || !provider?.supportsUsageAccounting) {
+    return { ...result, fallbackReason: { category: 'unconfigured' } }
+  }
   const { workspaceId, epoch, scopeId, patientId } = session
   const taskKey = hash([workspaceId, epoch, scopeId, patientId])
   const requestId = hash([taskKey, result, session.sessionId, text])
   const systemPrompt = [framework, ...(context.layers ?? [])].join('\n')
   const registration = context.registration ?? view.registration
+  // 只分隔原话，不在服务端推断任何事实。下标不跨轮复用。
+  const quotes = [text]
+  for (const { segment } of new Intl.Segmenter('zh', { granularity: 'sentence' }).segment(text)) {
+    if (segment.trim() && segment !== text) quotes.push(segment)
+    if (quotes.length === 65) break
+  }
   const userPayload = {
+    quotes,
     records: context.records ?? [],
     respondent, speakingFor: view.speakingFor, visit: context.visit, visible: context.visible,
     registration: registration && { ...registration, doctor: context.doctor },
@@ -173,19 +195,42 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
     last: view.latestTurn,
   }
-  const timeout = runtime.createGenerationSignal?.() ?? AbortSignal.timeout(60_000)
+  const budget = 2 * (runtime.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS)
+  const timeout = runtime.createGenerationSignal?.(budget) ?? AbortSignal.timeout(budget)
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout
+  // 持久会话会把提供方异常转为工具中断，调用边界先提取安全类别。
+  let failure: FallbackReason | undefined
+  const complete = () => provider.completeJson({
+    model: 'gpt-5.6-luna', reasoningEffort: 'medium', maxAttempts: 1, schemaName: 'previsit_intake',
+    signal, systemPrompt, userPayload, jsonSchema,
+    validate: value => {
+      const parsed = envelope.safeParse(value)
+      failure = parsed.success ? undefined : schemaFailure(parsed.error)
+      return parsed.success
+    },
+    usageContext: { workspaceId, epoch, actorId: 'actor-previsit-intake-system', taskId: requestId,
+      stage: 'previsit', trigger: 'automatic', sources: [{ kind: 'turn', id: requestId, relationship: 'trigger' }] },
+  })
+  const invoke = async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return (await complete()).content
+      } catch (error) {
+        const reason = failure ?? failureReason(error, signal)
+        if (attempt === 1 && !signal.aborted && transient(reason) && runtime.automaticRetries?.(workspaceId)) {
+          console.info('[previsit] 瞬时错误，原参数重试一次 ' + JSON.stringify(reason))
+          continue
+        }
+        failure = reason
+        throw new Error('预问诊模型未返回有效结果')
+      }
+    }
+  }
   try {
     const content = await runtime.executePrevisitTurn({
-      taskKey, requestId, instructions: systemPrompt, payload: JSON.stringify(userPayload), signal,
-      invoke: async () => (await provider.completeJson({
-        model: 'gpt-5.6-luna', reasoningEffort: 'medium', maxAttempts: 1, schemaName: 'previsit_intake',
-        signal, systemPrompt, userPayload, jsonSchema,
-        validate: value => envelope.safeParse(value).success,
-        usageContext: { workspaceId, epoch, actorId: 'actor-previsit-intake-system', taskId: requestId,
-          stage: 'previsit', trigger: 'automatic', sources: [{ kind: 'turn', id: requestId, relationship: 'trigger' }] },
-      })).content,
+      taskKey, requestId, instructions: systemPrompt, payload: JSON.stringify(userPayload), signal, invoke,
     })
+    if (!content.trim()) return { ...result, rejected: ['unavailable'], fallbackReason: { category: 'empty' } }
     const raw = envelope.parse(JSON.parse(content))
     const terms = context.forbiddenTerms ?? []
     const reject = (reason: string) => { rejected.push(reason); return false }
@@ -201,8 +246,23 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     const card = ref.success && presentation ? ref.data : null
     if (raw.card && !card) reject('reference')
     const changes = raw.changes.slice(0, 64).flatMap(entry => {
+      // 严格请求按编号引用。兼容已有工具逐字返回的引文，两条路径都必须通过同一出处校验。
+      if (entry && typeof entry === 'object' && 'quote' in entry) {
+        const index = quoteIndex.safeParse(entry.quote)
+        if (index.success) entry = { ...entry, quote: quotes[index.data] }
+      }
+      if (entry && typeof entry === 'object' && 'factId' in entry && typeof entry.factId === 'number') {
+        const index = factIndex.safeParse(entry.factId)
+        const fact = index.success && view.visitFacts.facts[index.data]
+        if (!fact) {
+          reject('change')
+          return []
+        }
+        entry = { ...entry, factId: fact.factId }
+      }
       const parsed = decodedChange.safeParse(entry)
       if (parsed.success && text.includes(parsed.data.quote)) return [parsed.data]
+      console.info('[previsit] 候选未采纳 ' + (parsed.success ? 'quote' : 'change-schema'))
       reject('source')
       return []
     })
@@ -228,9 +288,12 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       gap: raw.gap && unsafe(raw.gap, terms) ? null : raw.gap,
     })
     return { ...result, output, ...(presentation && { presentation }) }
-  } catch {
+  } catch (error) {
     rejected.push('unavailable')
-    return result
+    const fallbackReason = failure ?? (signal.aborted ? failureReason(error, signal)
+      : error instanceof z.ZodError ? schemaFailure(error)
+      : error instanceof SyntaxError ? { category: 'invalid-json' as const } : { category: 'agent' as const })
+    return { ...result, fallbackReason }
   }
 }
 

@@ -1,3 +1,5 @@
+import type { FallbackReason } from './fallback.ts'
+export type { FallbackReason } from './fallback.ts'
 import type { PrevisitIntake } from './intake.ts'
 import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
@@ -28,6 +30,7 @@ export interface PrevisitTaskPort {
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void
   submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; patientFailed?: boolean }): void
   receive(actor: ActorContext, scope: TaskScope, now: string): PrevisitHandoff | undefined
+  fallbackReasons(actor: ActorContext, scope: TaskScope): ReadonlyMap<number, FallbackReason>
   simulationTurns(actor: ActorContext, scope: TaskScope): PrevisitTurn[]
   handoff(actor: ActorContext, scope: TaskScope): PrevisitHandoff | undefined
 }

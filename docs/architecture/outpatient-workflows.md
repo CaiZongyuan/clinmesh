@@ -10,7 +10,7 @@
 
 挂号回执可签发 `/p/previsit` 一次性入口。`GET /api/patient-channel/previsit` 返回身份步骤、当前对话或收讫状态。全院沙盒可另附本次患者角色卡。`POST` 接受选择身份、文字回答、更正或提交。核对前可继续补充，问答关闭后仍按原有权限补传资料。
 
-`GET /api/patient-channel/previsit/task` 返回开场、患者原话、每轮回复和任务可见的事实版本。模型判断下一问、意图、事实修订、需现场处理和收束。服务端核对出处、权限和输出边界。需现场处理时以普通文字提示患者马上求助，交接记录优先原话。模型不可用时仅留原话。会话隔离和恢复见[预问诊会话与事实批次](../decisions/implemented/architecture/2026-12-18-previsit-agent.md)。
+`GET /api/patient-channel/previsit/task` 返回开场、患者原话、每轮回复和任务可见的事实版本。模型判断下一问、意图、事实修订、需现场处理和收束。服务端核对出处、权限和输出边界。需现场处理时以普通文字提示患者马上求助，交接记录优先原话。模型不可用时仅留原话，任务内部按轮记录降级类别，患者通道与交接包不返回这些诊断。会话隔离和恢复见[预问诊会话与事实批次](../decisions/implemented/architecture/2026-12-18-previsit-agent.md)。
 
 首次接诊在同一事务绑定本次挂号已答内容，缺少会话也可接诊。`outpatient.previsit.read` 按门诊医生岗位和当前病例照护权限返回冻结交接包、填写人和逐轮原话。患者自述在采信前不进入评分和红线。授权与回执见[患者通道认证](security-and-reliability.md#患者通道认证)。
 

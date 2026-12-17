@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { fallbackReasonSchema } from '../fallback.ts'
 import { previsitRecordSchema } from '@clinmesh/contracts/patient-channel'
 import { knowledge } from '../knowledge.ts'
 import { previsitIntakeSchema, type PrevisitIntake } from '../intake.ts'
@@ -13,6 +15,7 @@ import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
 const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: true, registration: true, turns: true }).extend({
   simulation: previsitSimulationSchema.optional(),
+  fallbacks: z.array(z.strictObject({ turn: z.int().positive(), reason: fallbackReasonSchema })).optional(),
   collections: z.array(z.string()).optional(),
   records: z.array(previsitRecordSchema).max(256).optional(),
   organization: previsitOrganizationSchema.optional(), intake: previsitIntakeSchema.optional(),
@@ -186,9 +189,14 @@ export class PrevisitTasks implements PrevisitTaskPort {
             ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
           })
           if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
+            console.info('[previsit] 候选未采纳 ' + (value.success ? 'fact-id' : 'write-schema'))
             reject('change')
             return []
           }
+          // 模型可能复述旧事实。没有实际修订时，不能把本轮无关的原话追加为新出处。
+          if (old && old.subject === value.data.subject && old.concept === value.data.concept
+            && old.conceptName === value.data.conceptName && old.status === value.data.status
+            && old.time === value.data.time && isDeepStrictEqual(old.q, value.data.q)) return []
           if (fact.factId) updated.add(fact.factId)
           return [value.data]
         })
@@ -216,6 +224,12 @@ export class PrevisitTasks implements PrevisitTaskPort {
           reply: '请马上告诉身边的工作人员，或去分诊台求助。' }
       } else if (result.closure) {
         result = { ...result, gap: null, guides: [] }
+      }
+      if (result.mode === 'raw') {
+        const reason = suggestion?.fallbackReason ?? { category: 'unconfigured' as const }
+        content.fallbacks ??= []
+        content.fallbacks.push({ turn: turns.length + 1, reason })
+        console.warn('[previsit] 原话降级 ' + JSON.stringify({ turn: turns.length + 1, ...reason }))
       }
       turns.push(result)
       content.simulation?.push({
@@ -270,6 +284,12 @@ export class PrevisitTasks implements PrevisitTaskPort {
       WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND revision=? AND receipt IS NULL`)
       .run(JSON.stringify(receipt), JSON.stringify(task.content), actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, revision ?? task.revision)
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
+  }
+
+  fallbackReasons(actor: ActorContext, scope: TaskScope) {
+    const task = this.find({ ...actor, scopeId: scope.visitId })
+    if (!task?.receipt || task.patientId !== scope.patientId) throw new CommandConflictError('预问诊未交出')
+    return new Map(task.content.fallbacks?.map(({ turn, reason }) => [turn, reason]))
   }
 
   simulationTurns(actor: ActorContext, scope: TaskScope) {

@@ -1,5 +1,5 @@
 import jpeg from 'jpeg-js'
-import { OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
+import { ChatCompletionsError, OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
 import { CLINICAL_EVIDENCE_PORT, VISIT_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
@@ -419,6 +419,63 @@ async function controlledPage(context: TestContext, generate: ((payload: unknown
   }
 }
 
+it('连接中断仅补一次，外部取消不补发，重启后原话与成功结果各一轮', async context => {
+  let count = 0
+  const { answer, calls, request, restart } = await controlledPage(context, () => {
+    count++
+    if (count === 1) throw new ChatCompletionsError('AI_REQUEST_FAILED', '连接中断', {
+      cause: new TypeError('请求失败', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) }),
+    })
+    if (count === 3) throw new ChatCompletionsError('AI_TIMEOUT', '主动取消', { cancelled: true })
+    return controlled
+  })
+  await answer('头晕')
+  await answer('刚开始')
+  expect(calls).toHaveLength(3)
+  expect(calls[1]?.usageContext).toEqual(calls[0]?.usageContext)
+  await restart()
+  expect(await request()).toMatchObject({
+    turns: [{ mode: 'model' }, { mode: 'raw' }], messages: [{ text: '头晕' }, { text: '刚开始' }],
+  })
+})
+
+it('重复提交未改变的事实不增加版本与出处，实际补充仍按原编号修订', async context => {
+  const { answer, request } = await controlledPage(context, payload => {
+    const view = payload as { visitFacts: { facts: { factId: string }[] }; text: string }
+    return {
+      ...controlled, changes: [{
+        concept: 'symptom.dizziness', subject: 'self', status: 'present', time: null,
+        q: view.text === '晨起明显' ? { timing: 'morning' } : {}, quote: 0,
+        factId: view.visitFacts.facts.length ? 0 : null,
+      }, { concept: 'symptom.syncope', subject: 'self', status: 'present', time: null, q: {}, quote: 0, factId: 9 }],
+    }
+  })
+  await answer('头晕')
+  const { visitFacts } = await request()
+  await answer('我想一想')
+  expect((await request()).visitFacts).toEqual(visitFacts)
+  await answer('晨起明显')
+  expect((await request()).visitFacts).toMatchObject({
+    version: 2, facts: [{ factId: visitFacts.facts[0].factId, sources: [{ turn: 1 }, { turn: 3 }] }],
+  })
+})
+
+it('引文编号限于本轮连续原话，超出本轮、伪造原文和非整数都拒绝', async context => {
+  const text = '我胸闷头晕。昨天开始的。'
+  const { answer, calls, request } = await controlledPage(context, () => ({
+    ...controlled,
+    changes: [0, 1, 3, -1, 0.5, '改写原文'].map((quote, index) => ({
+      concept: index === 1 ? 'symptom.chest-discomfort' : 'symptom.dizziness',
+      subject: 'self', status: 'present', time: null, q: {}, quote,
+    })),
+  }))
+  await answer(text)
+  expect(calls[0]!.userPayload).toMatchObject({ quotes: [text, '我胸闷头晕。', '昨天开始的。'] })
+  expect((await request()).turns[0].changes).toMatchObject([
+    { sources: [{ quote: text }] }, { sources: [{ quote: '我胸闷头晕。' }] },
+  ])
+})
+
 function checkStrictSchema(node: unknown) {
   if (!node || typeof node !== 'object') return
   if ('properties' in node && node.properties && typeof node.properties === 'object') {
@@ -446,6 +503,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   const input = calls[0]!
   expect(input).toMatchObject({ schemaName: 'previsit_intake', maxAttempts: 1 })
   checkStrictSchema(input.jsonSchema)
+  expect(input.jsonSchema).toMatchObject({ properties: { collections: { type: 'array' } } })
   expect(Object.keys(input.jsonSchema.properties as object)[0]).toBe('changes')
   expect(input.jsonSchema).toMatchObject({ properties: {
     guides: { maxItems: 3, items: { maxLength: 16 } },
@@ -460,7 +518,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       concept: expect.objectContaining({ enum: [concept] }), conceptName: expect.objectContaining({ type: 'null' }),
       q: expect.objectContaining({ required: Object.keys(schema.shape) }),
       factId: expect.objectContaining({ description: expect.stringContaining('新增必须为 null') }),
-      quote: expect.objectContaining({ description: expect.stringContaining('多个分句共同支持时复制整段 text') }),
+      quote: expect.objectContaining({ type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') }),
     }) }))
   }
   const currentState = '仅当原话明确指向说话当下才记录 .now'
@@ -484,7 +542,8 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(input.validate?.({ ...result, intents: null })).toBe(false)
   expect(input.systemPrompt).toContain('当前的否认不能抹去过去发作的性质或诱因')
   expect(input.systemPrompt).toContain('已戒除仍记 present，另填 current=false')
-  expect(input.systemPrompt).toContain('approx=true')
+  expect(input.systemPrompt).toContain('估计的单值、相邻数字连读或估计范围都标 approx=true')
+  expect(JSON.stringify(input.jsonSchema)).toContain('约数即使上下限相等也填 true')
   expect(input.systemPrompt).toContain('仅明确此刻已无不适才记 .now absent')
   expect(input.systemPrompt).toContain('部分缓解仍有不适记 present')
   expect(input.systemPrompt).toContain('含前轮尚未撤回的诉求')

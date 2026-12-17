@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
-import { afterEach, describe, expect, it, type TestContext } from 'vitest'
+import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import { parseAcceptanceArgs } from '../src/acceptance-runner-cli.ts'
 import { runAcceptanceSuite } from '../src/acceptance/runner.ts'
 import { drivePrevisitCaseOverHttp, readAcceptanceModelOptions } from '../src/acceptance/driver.ts'
@@ -65,7 +65,7 @@ const payloadSchema = z.looseObject({
   text: z.string(), visitFacts: z.object({ facts: z.array(z.object({ factId: z.uuid() })) }),
 })
 type Payload = z.infer<typeof payloadSchema>
-type Reply = Record<string, unknown> | ((input: Payload) => Record<string, unknown>)
+type Reply = 'timeout' | number | null | Record<string, unknown> | ((input: Payload) => Record<string, unknown>)
 
 async function stub(context: TestContext, ...replies: Reply[]) {
   const calls: { path: string | undefined; model: string; reasoning: string; schema: string; payload: Record<string, unknown> }[] = []
@@ -82,7 +82,10 @@ async function stub(context: TestContext, ...replies: Reply[]) {
       calls.push({ path: req.url, model: request.model, reasoning: request.reasoning_effort,
         schema: request.response_format.json_schema.name, payload })
       const reply = replies.shift()
-      if (!reply) return res.writeHead(503).end()
+      if (reply === 'timeout') return
+      if (typeof reply === 'number') return res.writeHead(reply).end('敏感响应文本')
+      if (reply === undefined) return res.writeHead(503).end()
+      if (reply === null) return res.writeHead(200).end(JSON.stringify({ choices: [{ message: { content: null } }] }))
       const content = JSON.stringify(patient ? reply : {
         reply: '已记下，还有什么想补充的？', gap: null, guides: [], card: null, intents: [],
         changes: [], needsOnsite: false, closure: null, ...(typeof reply === 'function' ? reply(payloadSchema.parse(payload)) : reply),
@@ -157,14 +160,88 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
   }, 60_000)
 
   it('E2E-01 助手降级后不再请求患者模型，不重试且保留开场', async context => {
-    const { options, calls } = await stub(context)
+    const { options, calls } = await stub(context, 403)
     const { report } = await runAcceptanceSuite({ ...options, group: 'E2E' })
     expect(report).toMatchObject({ stoppedOnFailure: true, failedCaseId: 'E2E-01', failedAttempt: 1, runsPerCase: 3 })
     expect(calls.map(call => call.schema)).toEqual(['previsit_intake'])
+    expect(report.cases[0]!.attempts[0]!.diagnostics.turns[0]!.fallbackReason).toEqual({ category: 'http', httpStatus: 403 })
+    expect(JSON.stringify(report)).not.toContain('敏感响应文本')
     expect(report.cases.find(item => item.caseId === 'E2E-01')?.attempts.at(0)?.diagnostics.handoff).toMatchObject({
       messages: [{ text: expect.stringContaining('三个星期') }],
       simulation: [{ source: 'preset', status: 'degraded' }],
     })
+  })
+
+  it('结构化校验失败只记录合同位置，交出后从任务读回，报告和告警不含模型原值', async context => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    context.onTestFinished(() => { warning.mockRestore() })
+    const { options, calls } = await stub(context, { intents: ['敏感模型原值'] })
+    const { report, jsonPath, markdownPath } = await runAcceptanceSuite({ ...options, caseIds: ['PV-05'] })
+    expect(calls).toHaveLength(1)
+    expect(report.failedAttempt).toBe(1)
+    const turn = report.cases[0]!.attempts[0]!.diagnostics.turns[1]!
+    const fallbackReason = { category: 'schema', field: 'intents', index: 0, issue: 'invalid_value' }
+    expect(turn).toMatchObject({ modelUnavailable: true, fallbackReason })
+    expect(JSON.stringify(turn.raw)).not.toContain('fallbackReason')
+    expect(warning.mock.calls.filter(([line]) => String(line).startsWith('[previsit]'))).toEqual([
+      ['[previsit] 原话降级 ' + JSON.stringify({ turn: 1, ...fallbackReason })],
+    ])
+    for (const file of [jsonPath, markdownPath]) {
+      const reportText = readFileSync(file, 'utf8')
+      expect(reportText).toContain('fallbackReason')
+      expect(reportText).toContain('invalid_value')
+      expect(reportText + JSON.stringify(warning.mock.calls)).not.toMatch(/敏感模型原值|synthetic-test-only|127\.0\.0\.1/)
+    }
+  })
+
+  it('PV-05 首轮服务超时保留原话，诊断和告警标明超时', async context => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    context.onTestFinished(() => { warning.mockRestore() })
+    const { options, calls } = await stub(context, 'timeout', 'timeout')
+    const environment = { ...options.startup.environment, CLINMESH_AI_TIMEOUT_MS: '500' }
+    const { report } = await runAcceptanceSuite({
+      ...options, startup: { ...options.startup, environment }, caseIds: ['PV-05'],
+    })
+    expect(report.failedAttempt).toBe(1)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(report.cases[0]!.attempts[0]!.diagnostics.turns[1]).toMatchObject({
+      modelUnavailable: true, fallbackReason: { category: 'timeout' },
+    })
+    expect(warning).toHaveBeenCalledWith('[previsit] 原话降级 {"turn":1,"category":"timeout"}')
+  })
+
+  it('瞬时 503 后同参再请求一次，单次验收只提交一轮事实', async context => {
+    const { options, calls } = await stub(context, 503, denials)
+    const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-03'], runsPerCase: 1 })
+    expect(report.passedCases).toBe(1)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    const attempts = report.cases[0]!.attempts
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]!.diagnostics.handoff?.messages).toHaveLength(1)
+    expect(attempts[0]!.diagnostics.visitFacts.version).toBe(1)
+  })
+
+  it('部署禁用自动重试时瞬时 503 也只请求一次', async context => {
+    const { options, calls } = await stub(context, 503, denials)
+    const observation = await drivePrevisitCaseOverHttp({
+      testCase: getCase('PV-03'), attempt: 1, passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      modelOptions: {
+        ...readAcceptanceModelOptions(options.startup)!,
+        modelUsageControl: { enabled: true, requests: null, automaticRetries: false },
+      },
+    })
+    expect(calls).toHaveLength(1)
+    expect(observation.turns[1]!.fallbackReason).toEqual({ category: 'http', httpStatus: 503 })
+  })
+
+  it('空响应单独归类，不发起格式修复或第二次验收', async context => {
+    const { options, calls } = await stub(context, null)
+    const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-05'] })
+    expect(report.failedAttempt).toBe(1)
+    expect(calls).toHaveLength(1)
+    expect(report.cases[0]!.attempts[0]!.diagnostics.turns[1]!.fallbackReason).toEqual({ category: 'empty' })
   })
 
   it('解析定向运行参数，阻止无效选项意外触发实模全组运行', () => {
@@ -323,7 +400,7 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
   }, 60_000)
 
   it('已配置的服务意外不可用时保留首轮诊断，不调用后续轮次', async context => {
-    const { options, calls } = await stub(context)
+    const { options, calls } = await stub(context, 403)
     const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-10'] })
     expect(calls).toHaveLength(1)
     expect(report).toMatchObject({ stoppedOnFailure: true, failedCaseId: 'PV-10', failedAttempt: 1 })
@@ -342,6 +419,9 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     })
     expect(calls).toHaveLength(0)
     expect(observation.turns.slice(1).map(turn => turn.modelUnavailable)).toEqual([true, true])
+    expect(observation.turns.slice(1).map(turn => turn.fallbackReason)).toEqual([
+      { category: 'unconfigured' }, { category: 'unconfigured' },
+    ])
     expect(observation.handoff?.organized).toBe(false)
     expect(observation.handoff?.messages.map(m => m.text)).toEqual(item.turns!.map(t => t.say))
     expect(observation.visitFacts.facts).toEqual([])

@@ -30,6 +30,7 @@ export type ChatCompletionsErrorCode =
 
 export class ChatCompletionsError extends Error {
   readonly code: ChatCompletionsErrorCode
+  readonly cancelled: boolean
   readonly httpStatus: number | undefined
   readonly validationIssues: Array<{ code: string; path: string }> | undefined
 
@@ -37,6 +38,7 @@ export class ChatCompletionsError extends Error {
     code: ChatCompletionsErrorCode,
     message: string,
     options?: ErrorOptions & {
+      cancelled?: boolean
       httpStatus?: number
       validationIssues?: Array<{ code: string; path: string }>
     },
@@ -44,6 +46,7 @@ export class ChatCompletionsError extends Error {
     super(message, options)
     this.name = 'ChatCompletionsError'
     this.code = code
+    this.cancelled = options?.cancelled === true
     this.httpStatus = options?.httpStatus
     this.validationIssues = options?.validationIssues
   }
@@ -280,7 +283,10 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           : () => this.#assertEndpointAllowed!(this.#endpoint),
       )
       if (attempts >= (input.maxAttempts ?? 3)) {
-        throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted')
+        throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted', {
+          validationIssues: [{ code: validationError instanceof SyntaxError ? 'invalid_json'
+            : validationError ? 'invalid_schema' : 'empty_result', path: '' }],
+        })
       }
       attempts += 1
       const body = JSON.stringify(payload)
@@ -290,7 +296,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           'The AI request exceeds the configured size limit',
         )
       }
-      if (signal.aborted) throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request was cancelled or timed out')
+      if (signal.aborted) throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request was cancelled or timed out', { cancelled: !!input.signal?.aborted })
       const attemptId = beginChatCompletionUsage(input, { provider: this.#endpoint.hostname, model: input.model,
         outputLimit: null, kind: attempts === 1 ? input.usageKind ?? 'initial' : 'format-repair',
         // The response byte guard cannot bound provider output or hidden reasoning tokens.
@@ -351,7 +357,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         if (error instanceof ChatCompletionsError) throw error
         if (signal.aborted) {
           throw new ChatCompletionsError('AI_TIMEOUT', 'The AI provider request timed out', {
-            cause: error,
+            cause: error, cancelled: !!input.signal?.aborted,
           })
         }
         throw new ChatCompletionsError('AI_REQUEST_FAILED', 'The AI provider request failed', {
