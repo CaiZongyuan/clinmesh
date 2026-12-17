@@ -69,7 +69,7 @@ async function setup(context: TestContext, message: string, correction?: string,
   }
 }
 
-it('PV-10 接诊后可从绑定的代述原话新增并读回就诊事实', async context => {
+it('接诊后可从绑定的代述原话新增并读回就诊事实', async context => {
   const { source, read, write } = await setup(context, '我替我爸问，他这几天头晕')
   const fact = { subject: 'father', concept: 'symptom.dizziness', status: 'present', q: {}, time: '这几天', sources: [source] }
   const response = await write({ expectedVersion: 0, changes: [fact] })
@@ -79,7 +79,7 @@ it('PV-10 接诊后可从绑定的代述原话新增并读回就诊事实', asyn
   })
 })
 
-it('PV-10 G3 更正主体仅保留母亲，修订指向第二轮，旧版本仍能回查父亲', async context => {
+it('G3 更正主体仅保留母亲，修订指向第二轮，旧版本仍能回查父亲', async context => {
   const correction = '说错了，头晕的是我妈，不是我爸'
   const { source, read, write } = await setup(context, '我替我爸问，他这几天头晕', correction)
   const first = { subject: 'father', concept: 'symptom.dizziness', status: 'present', q: {}, time: null, sources: [source] }
@@ -100,7 +100,7 @@ it('PV-10 G3 更正主体仅保留母亲，修订指向第二轮，旧版本仍�
   expect((await read('?version=abc')).status).toBe(400)
 })
 
-it('G1 G4 PV-01 PV-04 PV-15 PV-28 PV-30 冻结词表全部概念和限定按四态原样读回', async context => {
+it('G1 G4 冻结词表全部概念和限定按四态原样读回', async context => {
   const { source, write, read } = await setup(context, '我来补充我的症状、既往病史、生活习惯和用药情况')
   const onset = { min: 2, max: 3, unit: 'week', approx: true }
   const episodeDuration = { min: 1, max: 2, unit: 'minute' }
@@ -141,7 +141,7 @@ it('G1 G4 PV-01 PV-04 PV-15 PV-28 PV-30 冻结词表全部概念和限定按四�
   })
 })
 
-it('PV-31 G2 资料线索仅标未上传，伪造原话或轮次使整批写入失败', async context => {
+it('G2 资料线索仅标未上传，伪造原话或轮次使整批写入失败', async context => {
   const { source, read, write } = await setup(context, '上个月体检说胆固醇高，我带了体检报告。')
   const fact = { subject: 'self', concept: 'history.dyslipidemia', status: 'present', q: { source: 'checkup' },
     time: '上个月', sources: [{ ...source, quote: '体检说胆固醇高' }] }
@@ -194,4 +194,23 @@ it('G2 非接诊角色、伪造会话与不合法限定被拒，同一命令重�
   expect(await (await write(input, headers)).json()).toEqual(await response.json())
   expect(await (await read()).json()).toMatchObject({ version: 1, facts: [change] })
   for (const version of ['', ' ', '0x1', '1e0']) expect((await read('?version=' + encodeURIComponent(version))).status).toBe(400)
+})
+
+it('心悸和药物过敏史携中文名及通用限定写入读回，缺名或键非法时整批拒绝', async context => {
+  const { source, write, read } = await setup(context, '我最近爬楼会心悸，以前用青霉素过敏，起了皮疹')
+  const fact = { subject: 'self', status: 'present', time: null, sources: [source] }
+  const symptom = { ...fact, concept: 'symptom.palpitations', q: { trigger: '爬楼' } }
+  const allergy = { ...fact, concept: 'allergy.drug.penicillin', conceptName: '青霉素过敏', q: { character: '皮疹' } }
+  for (const bad of [symptom, { ...symptom, concept: 'symptom.Palpitations', conceptName: '心悸' }]) {
+    const response = await write({ expectedVersion: 0, changes: [allergy, bad] })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+  }
+  expect(await (await read()).json()).toEqual({ version: 0, facts: [], clues: [] })
+  const changes = [{ ...symptom, conceptName: '心悸' }, allergy]
+  const response = await write({ expectedVersion: 0, changes })
+  expect(response.status, await response.text()).toBe(200)
+  expect(await (await read('?version=1')).json()).toEqual({
+    version: 1, clues: [], facts: changes.map(item => ({ ...item, factId: expect.any(String), version: 1, revisions: [] })),
+  })
 })

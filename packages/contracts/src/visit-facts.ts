@@ -53,14 +53,54 @@ export const visitFactVocabulary = z.strictObject({
   'med.antacid': qualifiers.pick({ adherence: true }),
 })
 
+type VocabularyKey = keyof typeof visitFactVocabulary.shape
+export const visitFactConceptNames = {
+  'symptom.chest-discomfort': '胸部不适',
+  'symptom.chest-discomfort.now': '此刻胸部不适',
+  'symptom.chest-discomfort.at-rest': '静息时发作',
+  'symptom.chest-discomfort.nocturnal': '夜间发作',
+  'symptom.radiation': '其他部位同时不适',
+  'symptom.diaphoresis': '出汗',
+  'symptom.dyspnea': '气促',
+  'symptom.syncope': '晕厥',
+  'symptom.dizziness': '头晕',
+  'symptom.abdominal-pain': '腹痛',
+  'symptom.acid-reflux': '反酸',
+  'symptom.sleep-disturbance': '睡眠差',
+  'symptom.exercise-intolerance': '活动耐量下降',
+  'history.hypertension': '高血压',
+  'history.diabetes': '糖尿病',
+  'history.dyslipidemia': '血脂异常',
+  'history.myocardial-infarction': '心肌梗死',
+  'history.coronary-disease': '冠心病',
+  'behavior.smoking': '吸烟',
+  'med.antihypertensive': '降压药',
+  'med.lipid-lowering': '降脂药',
+  'med.antacid': '胃药 / 抑酸药',
+} as const satisfies Record<VocabularyKey, string>
+
+function inVocabulary(concept: string): concept is VocabularyKey {
+  return Object.hasOwn(visitFactVocabulary.shape, concept)
+}
+
+export const visitFactConceptSchema = z.string().max(128)
+  .regex(/^(symptom|history|behavior|med|allergy|procedure)(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/)
+const conceptName = z.string().max(40).regex(/\p{Script=Han}/u)
+  .refine(value => value === value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value))
+
 const fact = z.strictObject({
   subject: z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative']),
-  concept: visitFactVocabulary.keyof(),
+  concept: visitFactConceptSchema,
+  conceptName: conceptName.optional(),
   status: z.enum(['present', 'absent', 'unknown', 'not-asked']),
   q: qualifiers,
   time: text.nullable(),
   sources: z.array(visitFactSourceSchema).min(1).max(64),
-}).refine(({ concept, q }) => visitFactVocabulary.shape[concept].safeParse(q).success, { path: ['q'] })
+}).refine(({ concept, conceptName }) => inVocabulary(concept) ? conceptName === undefined : conceptName !== undefined, {
+  path: ['conceptName'], message: '词表外概念必须提供中文名称，词表内概念统一使用词表名称',
+}).refine(({ concept, q }) => !inVocabulary(concept) || visitFactVocabulary.shape[concept].safeParse(q).success, {
+  path: ['q'], message: '限定与词表概念不符',
+})
 const clues = z.array(z.strictObject({
   title: text, status: z.literal('not-uploaded'), source: patientSource,
 })).max(64)
@@ -81,6 +121,10 @@ export type VisitFacts = z.infer<typeof visitFactsSchema>
 export type VisitFactWrite = z.infer<typeof visitFactWriteSchema>
 
 export type VisitFact = VisitFacts['facts'][number]
+
+export function visitFactDisplayName({ concept, conceptName }: Pick<VisitFact, 'concept' | 'conceptName'>): string {
+  return inVocabulary(concept) ? visitFactConceptNames[concept] : conceptName ?? concept
+}
 
 // 主体与概念都可以更正，只有 factId 在修订前后稳定。
 export function latestVisitFacts(history: readonly VisitFact[]): VisitFact[] {
