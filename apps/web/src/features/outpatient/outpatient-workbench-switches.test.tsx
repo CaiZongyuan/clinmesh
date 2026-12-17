@@ -345,6 +345,28 @@ describe('门诊工作台演示预设局部降噪与顶部主诉同源读取', (
     expect(document.querySelector('[data-legacy-draft-migration-banner="true"]')).toBeNull()
   })
 
+  it('mid-rx 处方页签按未处理建议计数，不计入医生已写的诊断', () => {
+    using width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1440)
+    void width
+    const now = '2026-12-16T09:00:00+08:00'
+    const changeset = makeChangeset({
+      groupKind: 'medication-conclusion', groupId: 'medication',
+      agentDrafts: [{
+        draftId: 'decision', fieldPath: 'medicationConclusion.decision', kind: 'fill', value: 'no-medication',
+        turnId: 'turn-1', proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: now,
+        sourceReferences: [], rationale: '合成指南', stale: false, staleReason: null, staleDetectedAt: null,
+        precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] },
+      }],
+    })
+    changeset.groups.push(...makeChangeset({
+      groupKind: 'diagnosis-set', groupId: 'diagnosis',
+      payload: { items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary' }] },
+    }).groups)
+    renderWithQuery(<CaseDetailHarness initialChangeset={changeset} />)
+    expect(within(screen.getByRole('tab', { name: messages.prescription })).getByText('助手 1')).toBeTruthy()
+    expect(within(screen.getByRole('tab', { name: messages.diagnosis })).queryByText(/助手/)).toBeNull()
+  })
+
   it('顶部主诉与编辑器同源读取：先显示未采纳 fill 并标待核对，医生编辑或清空后立即同步顶部横幅', async () => {
     const user = userEvent.setup()
     const fillChangeset = makeChangeset({

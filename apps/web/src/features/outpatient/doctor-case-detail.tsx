@@ -648,6 +648,20 @@ export function CaseDetail({
     previousReports.current = reportVersion
     if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
   }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
+  const suggestionCounts = { diagnosis: 0, laboratory: 0, prescription: 0 }
+  if (!clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id) {
+    for (const group of changeset.groups) {
+      if (group.status !== 'draft') continue
+      const count = countSafeUnadoptedDraftsInGroup(group)
+      if (group.groupKind === 'diagnosis-set') suggestionCounts.diagnosis += count
+      if (group.groupKind === 'investigation-batch' && !(pathologyDisabled && group.investigationKind === 'pathology')) {
+        suggestionCounts.laboratory += count
+      }
+      if (group.groupKind === 'medication-conclusion' || group.groupKind === 'prescription-sheet') {
+        suggestionCounts.prescription += count
+      }
+    }
+  }
   const openNoteGroup = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
     ? findOpenDraftGroup(changeset, 'clinical-note')
     : undefined
@@ -890,14 +904,13 @@ export function CaseDetail({
           }}
           items={[
             { value: 'record', label: messages.medicalRecord },
-            { value: 'diagnosis', label: messages.diagnosis },
-            { value: 'laboratory', label: messages.laboratoryAndExamination },
-            { value: 'prescription', label: messages.prescription },
+            { value: 'diagnosis', label: messages.diagnosis, assistant: suggestionCounts.diagnosis },
+            { value: 'laboratory', label: messages.laboratoryAndExamination, assistant: suggestionCounts.laboratory },
+            { value: 'prescription', label: messages.prescription, assistant: suggestionCounts.prescription },
           ].map(item => {
             const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] ?? 0
             return {
-              value: item.value,
-              label: item.label,
+              ...item,
               ...(item.value === activeSection && { status: 'current' as const }),
               ...(tabCount > 0 ? { count: tabCount } : {}),
 
