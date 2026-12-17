@@ -539,6 +539,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(input.jsonSchema).toMatchObject({ properties: { collections: { type: 'array' } } })
   expect(Object.keys(input.jsonSchema.properties as object)[0]).toBe('changes')
   expect(input.jsonSchema).toMatchObject({ properties: {
+    gap: { description: expect.stringContaining('仅开场、现场求助或收束时可空') },
     guides: { maxItems: 3, items: { maxLength: 16 } },
     departmentMismatch: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
     changes: { maxItems: 64, description: expect.stringContaining('既往发作与明确的当下状态各占一项') },
