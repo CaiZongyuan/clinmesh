@@ -1914,8 +1914,7 @@ export class OutpatientConsultationService {
         ],
       })
     }
-    const prescription = input.medicationConclusion?.prescription
-    if (prescription !== undefined) {
+    for (const prescription of input.medicationConclusion?.prescriptionHistory ?? []) {
       events.push({
         kind: 'prescription-issued',
         occurredAt: prescription.authoredAt,
@@ -1931,14 +1930,21 @@ export class OutpatientConsultationService {
         })
       }
     }
-    const noMedication = input.medicationConclusion?.noMedication
-    if (noMedication !== undefined) {
+    for (const noMedication of input.medicationConclusion?.noMedicationHistory ?? []) {
       events.push({
         kind: 'no-medication-confirmed',
         occurredAt: noMedication.authoredAt,
         reference: `NoMedicationConclusion/${noMedication.id}`,
         relatedReferences: [],
       })
+      if (noMedication.withdrawal !== undefined) {
+        events.push({
+          kind: 'no-medication-withdrawn',
+          occurredAt: noMedication.withdrawal.withdrawnAt,
+          reference: `NoMedicationConclusionWithdrawal/${noMedication.withdrawal.id}`,
+          relatedReferences: [`NoMedicationConclusion/${noMedication.id}`],
+        })
+      }
     }
     events.push({
       kind: 'encounter-completed',

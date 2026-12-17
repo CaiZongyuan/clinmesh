@@ -331,6 +331,8 @@ import {
   confirmDiagnosisResponseSchema,
   confirmNoMedicationRequestSchema,
   confirmNoMedicationResponseSchema,
+  withdrawNoMedicationRequestSchema,
+  withdrawNoMedicationResponseSchema,
   correctLaboratoryReportRequestSchema,
   correctLaboratoryReportResponseSchema,
   createPatientResponseSchema,
@@ -608,6 +610,11 @@ const issuePrescriptionOperationInputSchema = issuePrescriptionRequestSchema.sha
 }).strict()
 
 const confirmNoMedicationOperationInputSchema = confirmNoMedicationRequestSchema.shape.input.extend({
+  encounterId: z.string().min(1),
+  encounterVersion: z.string().regex(/^\d+$/),
+}).strict()
+
+const withdrawNoMedicationOperationInputSchema = withdrawNoMedicationRequestSchema.shape.input.extend({
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
 }).strict()
@@ -1015,6 +1022,10 @@ const bodyEncoders = {
   },
   'encounter.medication-conclusion.confirm-none': (rawInput: unknown) => {
     const { encounterId, encounterVersion, ...input } = confirmNoMedicationOperationInputSchema.parse(rawInput)
+    return commandBody({ [`Encounter/${encounterId}`]: encounterVersion }, input)
+  },
+  'encounter.medication-conclusion.withdraw-none': (rawInput: unknown) => {
+    const { encounterId, encounterVersion, ...input } = withdrawNoMedicationOperationInputSchema.parse(rawInput)
     return commandBody({ [`Encounter/${encounterId}`]: encounterVersion }, input)
   },
   'prescription.withdraw': (rawInput: unknown) => {
@@ -2402,6 +2413,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'encounter.medication-conclusion.confirm-none',
     input: confirmNoMedicationOperationInputSchema,
     output: confirmNoMedicationResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication',
+    },
+    id: 'encounter.medication-conclusion.withdraw-none',
+    input: withdrawNoMedicationOperationInputSchema,
+    output: withdrawNoMedicationResponseSchema,
   },
   {
     http: {

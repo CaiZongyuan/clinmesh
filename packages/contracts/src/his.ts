@@ -892,12 +892,22 @@ export const issuePrescriptionResponseSchema = commandResponseSchema(z.object({
   prescription: issuedPrescriptionSchema,
 }).strict())
 
+export const noMedicationConclusionWithdrawalSchema = z.object({
+  conclusionId: z.string().min(1),
+  id: z.string().min(1),
+  version: z.number().int().positive(),
+  withdrawnAt: z.iso.datetime({ offset: true }),
+  withdrawnByActorId: z.string().min(1),
+  withdrawnByPractitionerRoleId: z.string().min(1),
+}).strict()
+
 export const noMedicationConclusionSchema = z.object({
   authoredAt: z.iso.datetime({ offset: true }),
   authoredByActorId: z.string().min(1),
   authoredByPractitionerRoleId: z.string().min(1),
   id: z.string().min(1),
   version: z.number().int().positive(),
+  withdrawal: noMedicationConclusionWithdrawalSchema.optional(),
 }).strict()
 
 export const confirmNoMedicationRequestSchema = z.object({
@@ -927,6 +937,21 @@ export const returnPrescriptionResponseSchema = commandResponseSchema(z.object({
   status: z.literal('returned'),
 }).strict())
 
+export const withdrawNoMedicationRequestSchema = z.object({
+  expectedVersions: fhirExpectedVersionsSchema,
+  input: z.object({
+    conclusionId: z.string().min(1),
+    expectedConclusionVersion: z.number().int().positive(),
+  }).strict(),
+}).strict()
+
+export const withdrawNoMedicationResponseSchema = commandResponseSchema(z.object({
+  conclusionId: z.string().min(1),
+  conclusionVersion: z.number().int().positive(),
+  status: z.literal('withdrawn'),
+  withdrawal: noMedicationConclusionWithdrawalSchema,
+}).strict())
+
 export const withdrawPrescriptionRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
@@ -949,7 +974,9 @@ export const medicationConclusionStateSchema = z.object({
   draft: prescriptionDraftContentSchema.optional(),
   draftVersion: z.number().int().positive(),
   noMedication: noMedicationConclusionSchema.optional(),
+  noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
   prescription: issuedPrescriptionSchema.optional(),
+  prescriptionHistory: z.array(issuedPrescriptionSchema).optional(),
 }).strict()
 
 export const registrationCatalogSchema = z.object({
@@ -2349,6 +2376,7 @@ export const doctorCompletedCaseTimelineKindSchema = z.enum([
   'prescription-issued',
   'prescription-withdrawn',
   'no-medication-confirmed',
+  'no-medication-withdrawn',
   'encounter-completed',
 ])
 
@@ -2387,7 +2415,9 @@ export const doctorCompletedCaseDetailSchema = z.object({
   pathologyRequests: z.array(pathologyRequestSchema).default([]),
   medicationConclusion: z.object({
     noMedication: noMedicationConclusionSchema.optional(),
+    noMedicationHistory: z.array(noMedicationConclusionSchema).optional(),
     prescription: completedCasePrescriptionSchema.optional(),
+    prescriptionHistory: z.array(completedCasePrescriptionSchema).optional(),
   }).strict().optional(),
   patient: patientSummarySchema,
   timeline: z.array(doctorCompletedCaseTimelineEventSchema),

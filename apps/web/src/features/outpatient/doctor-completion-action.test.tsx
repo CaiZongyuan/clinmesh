@@ -29,7 +29,7 @@ it('七项完诊清单在中央核对时呈现并可定位缺项，呈现不提�
     { code: 'follow-up-complete', status: 'complete', statusText: '已记录', target: 'clinical-document' },
   ] }} />)
   const checklist = screen.getByRole('region', { name: '完诊清单' })
-  for (const name of ['主诊断确认', '门诊病历签署', '必需报告查阅', '用药结论记录', '待提交草稿处理', '处置方案', '随访安排']) expect(within(checklist).getByText(name)).toBeTruthy()
+  for (const name of ['主诊断', '门诊病历', '用药结论', '报告', '待提交草稿处理', '处置方案', '随访安排']) expect(within(checklist).getByText(name)).toBeTruthy()
   expect(within(checklist).getByRole('button', { name: '前往诊断完成主诊断确认' })).toBeTruthy()
   expect(onSubmit).not.toHaveBeenCalled()
 })

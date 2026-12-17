@@ -4,6 +4,7 @@ import {
   issuePrescriptionRequestSchema,
   returnPrescriptionRequestSchema,
   savePrescriptionDraftRequestSchema,
+  withdrawNoMedicationRequestSchema,
   withdrawPrescriptionRequestSchema,
 } from '@clinmesh/contracts/his'
 import {
@@ -202,6 +203,22 @@ export function createPharmacyRouter(deps: PharmacyRouterDeps): Hono {
         context: await actor(context),
         encounterId: context.req.param('encounterId'),
         expectedDraftVersion: body.input.expectedDraftVersion,
+        expectedVersions: body.expectedVersions,
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return pharmacyErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = withdrawNoMedicationRequestSchema.parse(await context.req.json())
+      return context.json(pharmacy.withdrawNoMedication({
+        context: await actor(context),
+        encounterId: context.req.param('encounterId'),
+        ...body.input,
         expectedVersions: body.expectedVersions,
         idempotencyKey: requestIdempotencyKey(context),
       }))

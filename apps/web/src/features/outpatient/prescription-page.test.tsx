@@ -663,7 +663,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     await user.click(pending.getByRole('button', { name: '移除 合成对乙酰氨基酚' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups).toHaveLength(0))
     expect(mounted.recorder.current?.edits.at(-1)).toEqual([
-      { groupKind: 'prescription-sheet', action: 'discard-group' },
+      { groupKind: 'prescription-sheet', groupId: 'grp-rx-1', action: 'discard-group' },
     ])
     expect(mounted.props.actions.deleteDraft.onSubmit).not.toHaveBeenCalled()
     expect(screen.getByText(/暂无待签批处方药品/)).toBeTruthy()

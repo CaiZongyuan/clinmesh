@@ -24,14 +24,13 @@ import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useQuery, type UseQueryResult } from '@tanstack/react-query'
+import type { useQuery, UseQueryResult } from '@tanstack/react-query'
 import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import { useExternalDocuments } from './use-external-documents.ts'
 import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
-  apiGet,
   getClinicalCatalog,
   previewClinicalSign
 } from '../../shell/api-client.ts'
@@ -327,17 +326,7 @@ export function CaseDetail({
       }
     }
   }, [detail.caseId, setMountedReviewCaseId])
-  const externalDocsQuery = useQuery({
-    queryKey: ['external-documents', recommendationScope, detail.caseId],
-    gcTime: 0,
-    retry: false,
-    enabled: !visitNotStarted,
-    queryFn: ({ signal }) => apiGet(
-      `/api/his/v1/doctor/cases/${encodeURIComponent(detail.caseId)}/external-documents`,
-      externalDocumentsSchema,
-      signal,
-    ),
-  })
+  const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted)
   const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。

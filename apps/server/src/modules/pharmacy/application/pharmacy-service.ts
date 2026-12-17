@@ -262,6 +262,10 @@ export class PharmacyService implements PharmacyPort {
     return this.#outpatientPrescriptions.confirmNoMedication(input)
   }
 
+  withdrawNoMedication(input: Parameters<PharmacyPort['withdrawNoMedication']>[0]) {
+    return this.#outpatientPrescriptions.withdrawNoMedication(input)
+  }
+
   withdrawPrescription(input: Parameters<PharmacyPort['withdrawPrescription']>[0]) {
     return this.#outpatientPrescriptions.withdrawPrescription(input)
   }

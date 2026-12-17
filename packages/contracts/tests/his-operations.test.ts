@@ -523,6 +523,7 @@ describe('HIS operation catalog', () => {
       ['encounter.prescription.draft.delete', 'draft', 'write'],
       ['encounter.prescription.issue', 'command', 'high-risk-write'],
       ['encounter.medication-conclusion.confirm-none', 'command', 'high-risk-write'],
+      ['encounter.medication-conclusion.withdraw-none', 'command', 'high-risk-write'],
       ['prescription.withdraw', 'command', 'high-risk-write'],
     ]
     expect(expected.map(([id]) => {
@@ -867,6 +868,7 @@ describe('HIS operation catalog', () => {
       'encounter.laboratory-request.draft.set': 'laboratory-request.save-draft',
       'encounter.laboratory-request.issue': 'laboratory-request.issue',
       'encounter.medication-conclusion.confirm-none': 'encounter.confirm-no-medication',
+      'encounter.medication-conclusion.withdraw-none': 'encounter.withdraw-no-medication',
       'encounter.pathology-request.draft.delete': 'pathology-request.delete-draft',
       'encounter.pathology-request.draft.set': 'pathology-request.save-draft',
       'encounter.pathology-request.issue': 'pathology-request.issue',
@@ -919,7 +921,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 132,
+      'clinmesh-doctor': 133,
       'clinmesh-fhir': 5,
       'clinmesh-followup': 7,
       'clinmesh-inpatient': 130,

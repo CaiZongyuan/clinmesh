@@ -58,6 +58,32 @@ test('shows family and allergy history from signed originals and revisions in th
   await expect(revised.getByText('过敏药物待进一步核实。', { exact: true })).toBeVisible()
   await expect(revised.getByText(originalContent.familyHistory, { exact: true })).toHaveCount(0)
   await expect(revised.getByText(originalContent.allergyHistory, { exact: true })).toHaveCount(0)
+  for (const [width, height] of [[1440, 900], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height })
+    await expect(region.getByRole('navigation', { name: '病例目录' })).toBeVisible()
+    expect(await region.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await region.getByRole('navigation', { name: '病例目录' }).getByRole('button', { name: '病历', exact: true }).click()
+    await expect(revised).toBeInViewport()
+  }
+  const paper = revised.getByRole('article')
+  const scale = revised.getByRole('combobox', { name: '病历缩放比例' })
+  for (const percent of [70, 80, 90, 100, 110, 125, 150]) {
+    await scale.click()
+    await page.getByRole('option', { name: percent + '%', exact: true }).click()
+    await expect.poll(() => paper.evaluate(node => Number(getComputedStyle(node).zoom))).toBe(percent / 100)
+  }
+  await page.emulateMedia({ media: 'print' })
+  await page.evaluate(() => {
+    window.print = () => { document.documentElement.dataset.printed = document.body.innerText }
+  })
+  await revised.getByRole('button', { name: '打印病历', exact: true }).click()
+  const printed = await page.evaluate(() => document.documentElement.dataset.printed)
+  expect(printed).toContain(originalContent.chiefComplaint)
+  expect(printed).toContain('过敏药物待进一步核实。')
+  for (const excluded of [originalContent.allergyHistory, '病例目录', '打印病历', '完诊列表', '150%', '核实病史并清空未确认的家族史。']) {
+    expect(printed).not.toContain(excluded)
+  }
+  await page.emulateMedia({ media: 'screen' })
   await page.getByRole('button', { name: '检索病例', exact: true }).click()
   await expect(header.getByText(detail.patient.name, { exact: true })).toHaveCount(0)
   await expect(flow.getByText(/已完成/)).toHaveCount(0)
