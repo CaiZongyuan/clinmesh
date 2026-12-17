@@ -494,12 +494,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const diagnostics = this.#optional.diagnostics
     if (!diagnostics) return
     if (!diagnostics.pendingSameVisitReview(context, caseId)) return
-    const labs = diagnostics.laboratoryState(context, caseId)?.requests ?? []
-    const ecgs = diagnostics.examinationState(context, caseId).requests.filter(r => r.service.examCode === 'ecg-12-lead')
-    const sources = objectiveReportSources(labs, ecgs)
+    const requests = [
+      ...diagnostics.examinationState(context, caseId).requests,
+      ...(diagnostics.laboratoryState(context, caseId)?.requests ?? []),
+      ...diagnostics.imagingState(context, caseId).requests,
+      ...diagnostics.pathologyState(context, caseId).requests,
+    ]
+    const sources = objectiveReportSources(requests)
     if (!sources.length) return
 
-    return { sources, historical: objectiveReportSources(labs, ecgs, true) }
+    return { sources, historical: objectiveReportSources(requests, true) }
   }
 
   #reportSummaryStale(context: ActorContext, caseId: string, group: ClinicalChangesetGroupRow): boolean {

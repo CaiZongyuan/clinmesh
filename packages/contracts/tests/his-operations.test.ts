@@ -558,7 +558,6 @@ describe('HIS operation catalog', () => {
       ['encounter.imaging-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['imaging-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['imaging-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -592,7 +591,6 @@ describe('HIS operation catalog', () => {
       ['encounter.pathology-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-request.retry', 'command', 'write', ['outpatient-doctor']],
-      ['pathology-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['pathology-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -633,7 +631,6 @@ describe('HIS operation catalog', () => {
       ['encounter.laboratory-request.issue', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.cancel', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-request.retry-generation', 'command', 'write', ['outpatient-doctor']],
-      ['laboratory-report.acknowledge', 'command', 'high-risk-write', ['outpatient-doctor']],
       ['laboratory-report.correct', 'command', 'high-risk-write', ['administrator']],
     ]
     expect(expected.map(([id]) => {
@@ -922,7 +919,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 136,
+      'clinmesh-doctor': 132,
       'clinmesh-fhir': 5,
       'clinmesh-followup': 7,
       'clinmesh-inpatient': 130,
@@ -1089,10 +1086,6 @@ describe('HIS operation catalog', () => {
       'registration.create',
       'doctor.case.bedside-questionnaire.record',
       'encounter.risk-assessment.record',
-      'laboratory-report.acknowledge',
-      'examination-report.acknowledge',
-      'imaging-report.acknowledge',
-      'pathology-report.acknowledge',
       'inpatient.investigation.acknowledge',
       'inpatient.vital-signs.record',
       'inpatient.risk-assessment.record',
@@ -1261,7 +1254,7 @@ describe('HIS operation catalog', () => {
   })
 })
 
-it('keeps functional examinations narrow and encodes versioned report acknowledgement', () => {
+it('功能检查开单与修订保留版本校验，门诊无逐份复核命令', () => {
   const draft = getHisOperation('encounter.examination-request.draft.set')
   const input = { encounterId: 'encounter-1', encounterVersion: '3', expectedDraftVersion: 0,
     serviceId: 'examination-ecg-12-lead', indication: '活动后心悸' }
@@ -1269,12 +1262,7 @@ it('keeps functional examinations narrow and encodes versioned report acknowledg
     input: { expectedDraftVersion: 0, serviceId: 'examination-ecg-12-lead', indication: '活动后心悸' } })
   expect(draft.input.safeParse({ ...input, findings: '窦性心律' }).success).toBe(false)
   expect(draft.input.safeParse({ ...input, assetId: 'asset-1' }).success).toBe(false)
-  const acknowledge = getHisOperation('examination-report.acknowledge')
-  expect(acknowledge.http.encodeBody?.({ requestId: 'request-1', expectedRequestVersion: 4,
-    diagnosticReportId: 'report-1', diagnosticReportVersion: '2' })).toEqual({
-    expectedVersions: { 'DiagnosticReport/report-1': '2' }, input: { expectedRequestVersion: 4 } })
-  expect(acknowledge.roles).toEqual(['outpatient-doctor'])
-  expect(acknowledge.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  expect(listHisOperations().filter(op => op.id.endsWith('-report.acknowledge'))).toEqual([])
   const correct = getHisOperation('examination-report.correct')
   expect(correct).toMatchObject({
     cliPath: ['examination-report', 'correct'],

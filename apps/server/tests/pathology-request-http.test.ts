@@ -1,7 +1,7 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  acknowledgePathologyReportResponseSchema,
   apiErrorSchema,
   billingCaseSchema,
   casePathologyServiceCatalogSchema,
@@ -190,17 +190,6 @@ describe('Pathology consultation request HTTP contract', () => {
 
   type Reported = Awaited<ReturnType<typeof reportedRequest>>
 
-  function reportVersions(request: Reported) {
-    return {
-      expectedVersions: {
-        [`DiagnosticReport/${request.report!.diagnosticReportId}`]: request.report!.diagnosticReportVersion,
-        [`ServiceRequest/${request.serviceRequestId}`]: request.serviceRequestVersion,
-        [`Task/${request.taskId}`]: request.taskVersion,
-      },
-      input: { expectedRequestVersion: request.version },
-    }
-  }
-
   const reportPath = (request: Reported, action: string, kind = 'pathology') => (
     `/api/his/v1/${kind}-requests/${request.id}/reports/${request.report!.diagnosticReportId}/actions/${action}`
   )
@@ -325,11 +314,6 @@ describe('Pathology consultation request HTTP contract', () => {
     expect(reported.consultation?.turns.filter(turn => turn.kind === 'report-card')).toEqual([])
     expect(await completionItem(runtime, doctor, encounterId, 'required-reports-acknowledged')).toMatchObject({ status: 'incomplete' })
 
-    // 检验与放射的操作作用于病理申请时返回稳定冲突。
-    for (const kind of ['laboratory', 'imaging']) {
-      expect((await runtime.app.request(reportPath(first!, 'acknowledge', kind), mutation(doctor, reportVersions(first!)))).status, kind)
-        .toBe(409)
-    }
 
     // 阅片：本院检查描述为一张切片的分层瓦片，瓦片只面向责任医生。
     const study = await runtime.app.request(`/api/his/v1/imaging-studies/${first!.report!.studyId}`, { headers: { cookie: doctor } })
@@ -350,18 +334,13 @@ describe('Pathology consultation request HTTP contract', () => {
     expect(tile.headers.get('cache-control')).toBe('private, no-store')
     expect(jpeg.decode(new Uint8Array(await tile.arrayBuffer()), { useTArray: true }).width).toBe(16)
 
-    const acknowledge = await runtime.app.request(reportPath(first!, 'acknowledge'), mutation(doctor, reportVersions(first!)))
-    expect(acknowledge.status).toBe(200)
-    expect(acknowledgePathologyReportResponseSchema.parse(await acknowledge.json()).data)
-      .toMatchObject({ requestId: request.id, status: 'acknowledged' })
-    // 另一次会诊的报告尚未确认，完诊仍被阻止。
+    await openReport(runtime, doctor, encounterId, first!.report!)
     expect(await completionItem(runtime, doctor, encounterId, 'required-reports-acknowledged')).toMatchObject({ status: 'incomplete' })
-    expect((await runtime.app.request(reportPath(other!, 'acknowledge'), mutation(doctor, reportVersions(other!)))).status).toBe(200)
+    await openReport(runtime, doctor, encounterId, other!.report!)
     expect(await completionItem(runtime, doctor, encounterId, 'required-reports-acknowledged')).toMatchObject({ status: 'complete' })
-    expect((await caseDetail(runtime, doctor, outpatientCaseId)).pathologyRequests!.requests[0]).toMatchObject({
-      report: { acknowledgement: { acknowledgedAt: first!.report!.issuedAt } },
-      status: 'acknowledged',
-    })
+    const viewed = await caseDetail(runtime, doctor, outpatientCaseId)
+    expect(viewed.pathologyRequests!.requests.find(item => item.id === request.id)?.report?.acknowledgement).toBeUndefined()
+    expect(viewed.sameVisitReportViews).toHaveLength(2)
 
     // FHIR：Specimen、SM ImagingStudy、DiagnosticReport 与 Provenance 相互关联，不含素材或来源标识。
     const read = async (reference: string) => {
@@ -470,7 +449,7 @@ describe('Pathology consultation request HTTP contract', () => {
   it('ends a consultation without a compatible slide as generation-failed and recovers by retry or cancel', async () => {
     // HER2 阳性的病例与已发布切片矛盾：会诊可以开立，但不会得到伪造的报告。
     const visit = await consultation({ her2: receptorPositive, name: '受体矛盾' })
-    const { administrator, doctor, install, outpatientCaseId, pathologyAssetDirectory, pathologyCatalogDirectory, runtime, syntheticCaseId } = visit
+    const { administrator, doctor, encounterId, install, outpatientCaseId, pathologyAssetDirectory, pathologyCatalogDirectory, runtime, syntheticCaseId } = visit
 
     const request = await order(visit)
     expect(await dispatchAll(runtime)).toEqual([
@@ -520,7 +499,10 @@ describe('Pathology consultation request HTTP contract', () => {
 
     // 切片文件丢失：报告保留，但不开放新的确认；修复后可以确认。
     await rm(join(pathologyAssetDirectory, 'installed', 'synthetic-slide-her2'), { recursive: true })
-    const blocked = await runtime.app.request(reportPath(recovered, 'acknowledge'), mutation(doctor, reportVersions(recovered)))
+    await openReport(runtime, doctor, encounterId, recovered.report!)
+    const blocked = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/complete`, mutation(doctor, {
+      expectedVersions: { [`Encounter/${encounterId}`]: (await caseDetail(runtime, doctor, outpatientCaseId)).encounter.versionId }, input: {},
+    }))
     expect(blocked.status).toBe(409)
     expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
     const unavailable = await runtime.app.request(
@@ -533,8 +515,7 @@ describe('Pathology consultation request HTTP contract', () => {
       assetIds: ['synthetic-slide-her2'],
       catalogDirectory: pathologyCatalogDirectory,
     })).toEqual({ assets: [{ assetId: 'synthetic-slide-her2', status: 'repaired' }] })
-    expect((await runtime.app.request(reportPath(recovered, 'acknowledge'), mutation(doctor, reportVersions(recovered)))).status)
-      .toBe(200)
+    await resolveReportDraft(runtime, doctor, outpatientCaseId, 'sign')
 
     // 另一条未取得结果的会诊可以取消。
     const another = await order(visit, 2)
@@ -643,8 +624,8 @@ describe('Pathology consultation request HTTP contract', () => {
     const visit = await consultation({ name: '乳腺随访' })
     const { administrator, doctor, encounterId, install, outpatientCaseId, runtime } = visit
     const reported = await reportedRequest(visit)
-    expect((await runtime.app.request(reportPath(reported, 'acknowledge'), mutation(doctor, reportVersions(reported)))).status)
-      .toBe(200)
+    await openReport(runtime, doctor, encounterId, reported.report!)
+    await resolveReportDraft(runtime, doctor, outpatientCaseId, 'sign')
     const acknowledged = (await caseDetail(runtime, doctor, outpatientCaseId)).pathologyRequests!.requests[0]!
     const correctionBody = (reportRevision: number, cookie = administrator) => mutation(cookie, {
       expectedVersions: {
@@ -697,8 +678,7 @@ describe('Pathology consultation request HTTP contract', () => {
     expect(await completionItem(runtime, doctor, encounterId, 'required-reports-acknowledged')).toMatchObject({ status: 'incomplete' })
     // 旧报告不能再被更正；确认当前报告后门禁解除。
     expect((await correction(1)).status).toBe(409)
-    expect((await runtime.app.request(reportPath(current, 'acknowledge'), mutation(doctor, reportVersions(current)))).status)
-      .toBe(200)
+    await openReport(runtime, doctor, encounterId, current.report!)
     expect(await completionItem(runtime, doctor, encounterId, 'required-reports-acknowledged')).toMatchObject({ status: 'complete' })
   })
 
@@ -805,8 +785,8 @@ describe('Pathology consultation request HTTP contract', () => {
     )).status).toBe(200)
     await dispatchAll(runtime)
     const reported = await reportedRequest(visit, 4)
-    expect((await runtime.app.request(reportPath(reported, 'acknowledge'), mutation(doctor, reportVersions(reported)))).status)
-      .toBe(200)
+    await openReport(runtime, doctor, encounterId, reported.report!)
+    await resolveReportDraft(runtime, doctor, outpatientCaseId, 'discard')
 
     // 修订病历、确认无需用药后完成就诊。
     const current = { [`Encounter/${encounterId}`]: encounterVersion }

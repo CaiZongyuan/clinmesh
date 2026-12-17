@@ -39,10 +39,10 @@ async function post(page: Page, app: App, path: string, input: unknown) {
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^(连续阅读报告|查看报告)/ }).click()
+  await page.getByRole('button', { name: inpatient ? /^连续阅读住院报告$/ : /^阅读：/ }).first().click()
   if (!inpatient) {
-    // 门诊现使用 SameVisitReader：打开报告全文即记录同次查看，正式复核并入临床签署（三态重做归 T17）。
-    const dialog = page.getByRole('dialog', { name: '本次报告全文', exact: true })
+    // 门诊现使用统一阅读器：打开报告全文即记录同次查看，正式复核并入临床签署。
+    const dialog = page.getByRole('dialog', { name: '本次报告', exact: true })
     await expect(dialog).toBeVisible()
     for (const name of names) {
       const reportButton = dialog.getByRole('button', { name: `打开报告：${name}`, exact: true })
@@ -50,7 +50,7 @@ async function acknowledgeReports(page: Page, inpatient = false) {
       await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
         name.includes('心电') ? '心室率' : 'LVEF',
       )
-      await expect(reportButton).toContainText('已查看 · 未复核')
+      await expect(reportButton).toContainText('已查看待复核')
     }
     await dialog.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
     await expect(dialog).toBeHidden()

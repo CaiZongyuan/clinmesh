@@ -4,6 +4,7 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { openReport } from './fixtures/visit-reports.ts'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import {
   apiErrorSchema,
@@ -1231,25 +1232,26 @@ describe('Consultation free dialogue HTTP contract', () => {
       expect(payload).not.toContain(report!.diagnosticReportId)
       expect(dialogueInputs.at(-1)?.userPayload).toMatchObject({ heldReports: [] })
     }
-    async function updateReport(action: 'correct' | 'acknowledge') {
+    async function correctReport() {
       const current = (await read()).laboratoryRequests!.requests.find(item => item.id === request.id)!
       const record = current.report!
-      const auth = action === 'correct' ? await signIn(runtime, 'admin@demo.clinmesh.local') : cookie
-      const response = await runtime.app.request(`/api/his/v1/laboratory-requests/${request.id}/reports/${record.diagnosticReportId}/actions/${action}`, {
+      const auth = await signIn(runtime, 'admin@demo.clinmesh.local')
+      const response = await runtime.app.request(`/api/his/v1/laboratory-requests/${request.id}/reports/${record.diagnosticReportId}/actions/correct`, {
         method: 'POST', headers: { ...headers(), cookie: auth }, body: JSON.stringify({
           expectedVersions: { [`DiagnosticReport/${record.diagnosticReportId}`]: record.diagnosticReportVersion },
-          input: { expectedRequestVersion: current.version, ...(action === 'correct' && {
+          input: {
+            expectedRequestVersion: current.version,
             conclusion: correction, reason: '合成标本复测后更正白细胞计数',
             results: record.results.map(({ code, value }) => ({ code, value: code === '6690-2' ? 9.4 : value })),
-          }) },
+          },
         }),
       })
       expect(response.status, await response.clone().text()).toBe(200)
     }
-    await updateReport('acknowledge')
+    await openReport(runtime, cookie, started.encounterId, report!, origin)
     await ask('抽血后有什么不舒服吗？', false)
     await ask(disclosure, true)
-    await updateReport('correct')
+    await correctReport()
     await ask('您还记得我刚才说过什么吗？', true)
 
   })

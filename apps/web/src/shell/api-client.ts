@@ -20,14 +20,11 @@ import {
   type OrderSetTemplateId,
 } from '@clinmesh/contracts/order-set-templates'
 import {
-  acknowledgeExaminationReportResponseSchema,
   caseExaminationServiceCatalogSchema,
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
   issueExaminationRequestResponseSchema,
   type ExaminationRequest,
-  type ExaminationReport,
-  acknowledgeImagingReportResponseSchema,
   caseImagingServiceCatalogSchema,
   correctImagingReportResponseSchema,
   imagingRequestActionResponseSchema,
@@ -35,7 +32,6 @@ import {
   issueImagingRequestResponseSchema,
   type ImagingReport,
   type ImagingRequest,
-  acknowledgePathologyReportResponseSchema,
   casePathologyServiceCatalogSchema,
   correctPathologyReportResponseSchema,
   issuePathologyRequestResponseSchema,
@@ -43,7 +39,6 @@ import {
   pathologyRequestDraftResponseSchema,
   type PathologyReport,
   type PathologyRequest,
-  acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
   consultationQuestionResponseSchema,
   caseLaboratoryCatalogSearchSchema,
@@ -373,18 +368,6 @@ export function retryExaminationRequest(request: ExaminationRequest, idempotency
   )
 }
 
-export function acknowledgeExaminationReport(request: ExaminationRequest, report: ExaminationReport, idempotencyKey: string) {
-  return apiMutation(
-    `/api/his/v1/examination-requests/${encodeURIComponent(request.id)}/reports/${encodeURIComponent(report.diagnosticReportId)}/actions/acknowledge`,
-    acknowledgeExaminationReportResponseSchema,
-    {
-      expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
-      input: { expectedRequestVersion: request.version },
-    },
-    { idempotencyKey },
-  )
-}
-
 export function getCaseImagingServices(caseId: string, signal?: AbortSignal) {
   return apiGet(
     `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/imaging-services`,
@@ -473,18 +456,6 @@ export function retryImagingRequest(request: ImagingRequest, idempotencyKey: str
     imagingRequestActionResponseSchema,
     {
       expectedVersions: { [`Task/${request.taskId}`]: request.taskVersion },
-      input: { expectedRequestVersion: request.version },
-    },
-    { idempotencyKey },
-  )
-}
-
-export function acknowledgeImagingReport(request: ImagingRequest, report: ImagingReport, idempotencyKey: string) {
-  return apiMutation(
-    `/api/his/v1/imaging-requests/${encodeURIComponent(request.id)}/reports/${encodeURIComponent(report.diagnosticReportId)}/actions/acknowledge`,
-    acknowledgeImagingReportResponseSchema,
-    {
-      expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
       input: { expectedRequestVersion: request.version },
     },
     { idempotencyKey },
@@ -596,18 +567,6 @@ export function retryPathologyRequest(request: PathologyRequest, idempotencyKey:
     pathologyRequestActionResponseSchema,
     {
       expectedVersions: { [`Task/${request.taskId}`]: request.taskVersion },
-      input: { expectedRequestVersion: request.version },
-    },
-    { idempotencyKey },
-  )
-}
-
-export function acknowledgePathologyReport(request: PathologyRequest, report: PathologyReport, idempotencyKey: string) {
-  return apiMutation(
-    `/api/his/v1/pathology-requests/${encodeURIComponent(request.id)}/reports/${encodeURIComponent(report.diagnosticReportId)}/actions/acknowledge`,
-    acknowledgePathologyReportResponseSchema,
-    {
-      expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
       input: { expectedRequestVersion: request.version },
     },
     { idempotencyKey },
@@ -1336,25 +1295,6 @@ export function retryLaboratoryResultGeneration(input: {
     laboratoryRequestActionResponseSchema,
     {
       expectedVersions: { [`Task/${input.taskId}`]: input.taskVersion },
-      input: { expectedRequestVersion: input.requestVersion },
-    },
-    { idempotencyKey },
-  )
-}
-
-export function acknowledgeLaboratoryReport(input: {
-  diagnosticReportId: string
-  diagnosticReportVersion: string
-  requestId: string
-  requestVersion: number
-}, idempotencyKey: string) {
-  return apiMutation(
-    `/api/his/v1/laboratory-requests/${encodeURIComponent(input.requestId)}/reports/${encodeURIComponent(input.diagnosticReportId)}/actions/acknowledge`,
-    acknowledgeLaboratoryReportResponseSchema,
-    {
-      expectedVersions: {
-        [`DiagnosticReport/${input.diagnosticReportId}`]: input.diagnosticReportVersion,
-      },
       input: { expectedRequestVersion: input.requestVersion },
     },
     { idempotencyKey },

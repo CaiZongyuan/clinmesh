@@ -312,7 +312,7 @@ permissions:
     uiControlledElements:
       - btnIssueLabRequest
       - btnCancelLabRequest
-      - btnAckLabReport
+      - btnReviewAtCompletion
   - id: PERM-CHANNEL-UPLOAD
     name: 诊前渠道代办上传
     code: clinical.document.upload

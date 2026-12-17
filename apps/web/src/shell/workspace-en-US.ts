@@ -873,7 +873,6 @@ const enUS = {
   paymentAmbiguousResult: 'Payment result unknown',
   paymentUnavailable: 'Payment unavailable',
   laboratoryReport: 'Laboratory report',
-  acknowledgeLaboratoryReport: 'Acknowledge report',
   laboratoryReportAcknowledged: 'Acknowledged',
   laboratoryReportConclusion: 'Conclusion',
   laboratoryReportCurrentVersion: 'Version {version} (current)',

@@ -139,8 +139,8 @@ export function evaluateEncounterCompletionGate(
       code: 'required-reports-acknowledged',
       status: input.requiredReportsAcknowledged ? 'complete' : 'incomplete',
       statusText: input.requiredReportsAcknowledged
-        ? input.handoffCount ? `已出报告已阅，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部确认已阅'
-        : '待确认必要报告已阅',
+        ? input.handoffCount ? `已出报告已查看，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部查看'
+        : '待查看必要报告',
       target: input.firstUnacknowledgedReportKind ?? 'laboratory',
     },
     {

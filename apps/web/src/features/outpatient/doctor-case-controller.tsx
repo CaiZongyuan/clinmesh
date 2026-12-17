@@ -409,6 +409,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     canCorrectReports,
   } = model
   const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const [reading, setReading] = useState<{ caseId: string; reportId: string }>()
+  const openReport = (reportId: string) => {
+    if (activeCaseId) setReading({ caseId: activeCaseId, reportId })
+  }
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -529,6 +533,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
+          onRead={reportId => { setCompletionReview(undefined); openReport(reportId) }}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} /></>
         : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
@@ -677,7 +682,8 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               demoPresetNoiseReduction={demoPresetNoiseReduction}
               previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
-              investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
+              investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
+                reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
               patientActions={!canWrite || demoPresetNoiseReduction ? undefined : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}

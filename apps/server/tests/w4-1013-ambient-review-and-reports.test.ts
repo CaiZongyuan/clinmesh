@@ -121,15 +121,19 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         } as never,
       },
     )
+    const draftInputs: unknown[] = []
     const created = await createImagingRuntime([bundleZero, bundleLab], {
       persona: true,
-      ambientDraft: () => ({
-        summaryZh: '检验回报后待核对',
-        proposals: ['assessment', 'disposition', 'followUp'].map(field => ({
-          field, value: '结合血常规评估并复查', rationale: '核对检验指标',
-          sourceKind: 'report', sourceQuote: '白细胞',
-        })),
-      }),
+      ambientDraft: payload => {
+        draftInputs.push(payload)
+        return {
+          summaryZh: '检验回报后待核对',
+          proposals: ['assessment', 'disposition', 'followUp'].map(field => ({
+            field, value: '结合血常规评估并复查', rationale: '核对检验指标',
+            sourceKind: 'report', sourceQuote: '白细胞',
+          })),
+        }
+      },
     })
     cleanups.push(async () => {
       await created.runtime.close()
@@ -228,6 +232,14 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
       `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${labVisit.outpatientCaseId}`,
       { headers: { cookie: labVisit.doctor } },
     )).json()).changeset!.groups.find(group => group.groupKind === 'clinical-note')!
+    expect(draftInputs).toContainEqual(expect.objectContaining({
+      triggerKind: 'report-published',
+      reports: [{
+        kind: 'laboratory', title: expect.any(String), summary: expect.stringContaining('白细胞'),
+        reportId: report.diagnosticReportId, version: report.diagnosticReportVersion, viewed: false,
+      }],
+    }))
+    expect(staged.reportSummary).toBeUndefined()
     expect(staged.agentDrafts).toEqual(expect.arrayContaining(['assessment', 'disposition', 'followUp'].map(field =>
       expect.objectContaining({ fieldPath: 'clinicalNote.' + field, sourceReferences: [{
         reference: 'DiagnosticReport/' + report.diagnosticReportId, versionId: report.diagnosticReportVersion,
@@ -253,6 +265,9 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     ).changeset!
     const noteGroup = changeset.groups.find(group => group.groupKind === 'clinical-note')!
     expect(noteGroup.reportSummary?.status).toBe('applied')
+    expect(noteGroup.reportSummary?.sources).toMatchObject([{
+      reportId: report.diagnosticReportId, version: String(report.revisionNumber),
+    }])
 
     // 前版已有医生结论，报告起草不会越过医生直接写回。
     const kept = dismissClinicalChangesetResponseSchema.parse(await (await runtime.app.request(

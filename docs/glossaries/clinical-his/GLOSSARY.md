@@ -115,7 +115,7 @@ _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 _Avoid_: Report Acknowledgement, page open, auto-read
 
 **Report Acknowledgement**:
-当前有权执业医生对一份确切版本已签发诊断报告完成正式临床复核的业务事实，权限来自病例或住院记录写权限或另行授予的报告复核授权。它独立于 **Report View**，可随首次依赖报告的正式签署或完诊核对一并确认；每份报告版本仅保留一条复核事实，报告修订升版后新版本须重新查看与复核。详细裁决见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
+当前有权执业医生对一份确切版本已签发诊断报告完成正式临床复核的业务事实，权限来自病例或住院记录写权限或另行授予的报告复核授权。它独立于 **Report View**，门诊由医生在签批或完诊时一并确认当前已查看的版本；每份报告版本仅保留一条复核事实，报告修订升版后新版本须重新查看与复核。详细裁决见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
 _Avoid_: Report View, report status, report approval, passive read receipt
 
 **External Document Verification**:

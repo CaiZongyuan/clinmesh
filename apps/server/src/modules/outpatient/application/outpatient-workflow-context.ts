@@ -167,13 +167,15 @@ export class OutpatientWorkflowContext {
     }
 
     this.reportClosure = {
-      evaluate: (context, caseId) => {
+      evaluate: (context, caseId, signing = false) => {
         const extension = this.#reportClosureExtension?.evaluate(context, caseId)
         const sameVisit = this.requiresSameVisitReview(context, caseId)
         if (this.#hasDiagnostics) {
           const statuses = this.#diagnostics.openRequestStatuses(context, caseId)
+          const canReview = signing && statuses.includes('reported')
+            && this.#diagnostics.pendingSameVisitReview(context, caseId) !== undefined
           const allBuiltInClosed = (!sameVisit || statuses.length > 0)
-            && statuses.every(status => status === 'acknowledged')
+            && statuses.every(status => status === 'acknowledged' || (canReview && status === 'reported'))
           const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
           const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
           if (extension?.hasUnclosedClosureTask === true) {
@@ -184,7 +186,7 @@ export class OutpatientWorkflowContext {
               source: extension.source ?? 'closure-task-extension',
             }
           }
-          if (!sameVisit && !allBuiltInClosed && !statuses.includes('reported') && extension?.inFlightClosureSatisfied === true) {
+          if (!sameVisit && !allBuiltInClosed && (canReview || !statuses.includes('reported')) && extension?.inFlightClosureSatisfied === true) {
             return {
               allClosed: true,
               handoffCount: extension.handoffCount,

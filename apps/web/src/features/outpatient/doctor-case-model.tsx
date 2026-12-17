@@ -15,7 +15,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
-  acknowledgeLaboratoryReport,
   cancelLaboratoryRequest,
   cancelStructuredClinicalDocumentSign,
   completeEncounter,
@@ -211,6 +210,8 @@ export function useDoctorCaseModel({
       || query.state.data?.examinationRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.imagingRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.pathologyRequests?.requests.some(isAwaitingResult) === true
+      // 在诊期间报告可能由医技岗位更正，查看回执只对原版本有效。
+      || (query.state.data?.encounter.status === 'in-progress' && !!query.state.data.sameVisitReportViews?.length)
       || query.state.data?.consultation?.awaitingHuman === true
       || query.state.data?.consultation?.replyAttempt?.status === 'executing'
       || query.state.data?.consultation?.replyAttempt?.status === 'blocked')
@@ -245,6 +246,9 @@ export function useDoctorCaseModel({
       ...encounterCompletionScopeKey,
       detail.data?.encounter.id ?? '',
       detail.data?.encounter.versionId ?? '',
+      ...Object.values(caseInvestigationRequests(detail.data)).flatMap(requests =>
+        requests.map(request => [request.id, request.version, request.report?.diagnosticReportId, request.report?.diagnosticReportVersion])),
+      detail.data?.sameVisitReportViews,
     ],
   })
   useEffect(() => {
@@ -706,18 +710,6 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
   })
-  const acknowledgeReport = useMutation({
-    mutationFn: ({ request }: { caseId: string; request: LaboratoryRequest }) => {
-      if (request.report === undefined) throw new Error(messages.consultationUnavailable)
-      return acknowledgeLaboratoryReport({
-        diagnosticReportId: request.report.diagnosticReportId,
-        diagnosticReportVersion: request.report.diagnosticReportVersion,
-        requestId: request.id,
-        requestVersion: request.version,
-      }, newIdempotencyKey())
-    },
-    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
-  })
   const correctReport = useMutation({
     mutationFn: ({ input, request }: {
       caseId: string
@@ -1128,7 +1120,6 @@ export function useDoctorCaseModel({
     issueRequest,
     deleteRequestDraft,
     cancelRequest,
-    acknowledgeReport,
     correctReport,
     confirmVisitKind,
     saveDocumentDraft,

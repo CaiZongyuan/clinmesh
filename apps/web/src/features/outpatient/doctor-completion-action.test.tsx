@@ -33,3 +33,22 @@ it('七项完诊清单在中央核对时呈现并可定位缺项，呈现不提�
   expect(within(checklist).getByRole('button', { name: '前往诊断完成主诊断确认' })).toBeTruthy()
   expect(onSubmit).not.toHaveBeenCalled()
 })
+
+it('DR-08 完诊列出未复核版本，主按钮定位未查看报告，已复核报告不重复列入', () => {
+  const onRead = vi.fn()
+  render(<DoctorCompletionActionBar action={{ error: null, onSubmit: vi.fn(), pending: false }} basisCurrent
+    locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onBack={vi.fn()} onNavigate={vi.fn()} onRead={onRead}
+    preview={{ canComplete: false, encounterId: 'enc', encounterVersion: '1', items: [
+      { code: 'required-reports-acknowledged', status: 'incomplete', statusText: '待查看必要报告', target: 'laboratory' },
+    ], reports: [
+      { name: '合成检验', reportId: 'lab', version: '1', revision: 2, status: '待查看' },
+      { name: '合成影像', reportId: 'img', version: '1', revision: 1, status: '已查看待复核' },
+      { name: '合成检查', reportId: 'exam', version: '1', revision: 1, status: '已复核' },
+    ] }} />)
+  expect(screen.getByText('本次签署一并复核')).toBeTruthy()
+  expect(screen.getByText('第 2 版')).toBeTruthy()
+  expect(screen.getByText('已查看待复核')).toBeTruthy()
+  expect(screen.queryByText('合成检查')).toBeNull()
+  screen.getByRole('button', { name: '还差：查看合成检验' }).click()
+  expect(onRead).toHaveBeenCalledWith('lab')
+})

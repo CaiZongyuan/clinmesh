@@ -460,7 +460,7 @@ interface WorkflowCompatFacade {
   readonly completeEncounter: OutpatientService['completeEncounter']
   readonly saveLaboratoryRequestDraft: DiagnosticsService['saveLaboratoryRequestDraft']
   readonly issueLaboratoryRequest: DiagnosticsService['issueLaboratoryRequest']
-  readonly acknowledgeLaboratoryReport: DiagnosticsService['acknowledgeLaboratoryReport']
+  readonly viewReport: DiagnosticsService['viewReport']
   readonly acceptLaboratoryRequest: DiagnosticsService['acceptLaboratoryRequest']
   readonly startLaboratoryRequest: DiagnosticsService['startLaboratoryRequest']
   readonly reportLaboratoryRequest: DiagnosticsService['reportLaboratoryRequest']
@@ -599,7 +599,7 @@ function buildWorkflowCompatFacade(input: {
     completeEncounter: req => outpatient.completeEncounter(req),
     saveLaboratoryRequestDraft: req => diagnostics.saveLaboratoryRequestDraft(req),
     issueLaboratoryRequest: req => diagnostics.issueLaboratoryRequest(req),
-    acknowledgeLaboratoryReport: req => diagnostics.acknowledgeLaboratoryReport(req),
+    viewReport: (...args) => diagnostics.viewReport(...args),
     acceptLaboratoryRequest: req => diagnostics.acceptLaboratoryRequest(req),
     startLaboratoryRequest: req => diagnostics.startLaboratoryRequest(req),
     reportLaboratoryRequest: req => diagnostics.reportLaboratoryRequest(req),

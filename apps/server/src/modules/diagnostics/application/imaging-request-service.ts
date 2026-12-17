@@ -1,7 +1,6 @@
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeImagingReportResponseSchema,
   caseImagingServiceCatalogSchema,
   correctImagingReportResponseSchema,
   imagingReportSchema,
@@ -927,72 +926,6 @@ export class ImagingRequestService {
         now: this.#host.virtualTime(input.context),
       },
     )
-  }
-
-  acknowledge(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-    /** 本次检查的影像当前是否可读；只约束新的确认，已有确认按原回执返回。 */
-    studyAvailable: boolean
-  }) {
-    return this.#commands.execute({
-      authorize: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
-        if (request !== undefined) {
-          this.#requests.assertCanAcknowledge(
-            imagingRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        }
-      },
-      beforeReplay: () => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#requiredRequest(input.context, input.requestId)
-        this.#requests.assertCanReplayAcknowledgement(
-          imagingRequestPolicy,
-          input.context,
-          request,
-          input.diagnosticReportId,
-        )
-      },
-      context: input.context,
-      dataSchema: acknowledgeImagingReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
-      },
-      operation: 'imaging-report.acknowledge',
-    }, (transaction) => {
-      const acknowledgement = this.applyAcknowledgement(transaction, input)
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */

@@ -1,3 +1,4 @@
+import { viewReport } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -635,17 +636,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
     )).json())
     const reportedLab = detailWithReport.laboratoryRequests!.requests.find(item => item.id === issuedLab.id)!
 
-    const otherAck = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${reportedLab.report!.diagnosticReportId}/actions/acknowledge`,
-      {
-        body: JSON.stringify({
-          expectedVersions: { [`DiagnosticReport/${reportedLab.report!.diagnosticReportId}`]: '999' },
-          input: { expectedRequestVersion: reportedLab.version },
-        }),
-        headers: commandHeaders(otherDoctorCookie),
-        method: 'POST',
-      },
-    )
+    const otherAck = await viewReport(runtime, otherDoctorCookie, detailWithReport.encounter.id, reportedLab.report!)
     expect(otherAck.status).toBe(403)
     expect(apiErrorSchema.parse(await otherAck.json())).toMatchObject({
       error: { code: 'ROLE_NOT_ALLOWED' },

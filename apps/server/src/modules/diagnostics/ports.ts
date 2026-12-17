@@ -2,10 +2,6 @@ import type { LaboratoryReport, ImagingReport, PathologyReport, ExaminationRepor
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type {
-  acknowledgeExaminationReportResponseSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   ApiConflict,
   caseExaminationServiceCatalogSchema,
   caseImagingServiceCatalogSchema,
@@ -547,6 +543,7 @@ export type DiagnosticsUncommittedInvestigationDraft =
 export interface DiagnosticsPort {
   attachReportClock?(clock: SimulationReportClock | undefined): void
   timeAdvances?(context: ActorContext, caseId: string): ReturnType<SimulationReportClock['history']>
+  visitReports(context: ActorContext, caseId: string): NonNullable<import('@clinmesh/contracts/his').EncounterCompletionPreview['reports']>
   pendingSameVisitReview(context: ActorContext, caseId: string): import('@clinmesh/contracts/clinical-proposal').PendingReportReview[] | undefined
   prepareSameVisitReview(context: ActorContext, caseId: string, reports: import('@clinmesh/contracts/clinical-proposal').PendingReportReview[]):
     Promise<(key: string) => readonly CommandEffect[]>
@@ -705,14 +702,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof laboratoryRequestActionResponseSchema.shape.data>>
-  acknowledgeLaboratoryReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<z.infer<typeof acknowledgeLaboratoryReportResponseSchema.shape.data>>
   correctLaboratoryReport(input: {
     conclusion: string
     context: ActorContext
@@ -778,14 +767,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof examinationRequestActionResponseSchema.shape.data>>
-  acknowledgeExaminationReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<z.infer<typeof acknowledgeExaminationReportResponseSchema.shape.data>>
   correctExaminationReport(input: {
     conclusion: string
     context: ActorContext
@@ -887,14 +868,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof imagingRequestActionResponseSchema.shape.data>>
-  acknowledgeImagingReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): Promise<CommandResponse<z.infer<typeof acknowledgeImagingReportResponseSchema.shape.data>>>
   correctImagingReport(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -1017,14 +990,6 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof pathologyRequestActionResponseSchema.shape.data>>
-  acknowledgePathologyReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): Promise<CommandResponse<z.infer<typeof acknowledgePathologyReportResponseSchema.shape.data>>>
   correctPathologyReport(input: {
     context: ActorContext
     diagnosticReportId: string

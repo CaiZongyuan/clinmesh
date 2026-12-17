@@ -646,14 +646,14 @@ describe('outpatient single-track laboratory workspace', () => {
     const { rerender } = render(<LaboratoryPage {...page} />)
     const user = userEvent.setup()
     const list = within(screen.getByRole('region', { name: '申请列表' }))
-    await user.click(list.getByRole('button', { name: '待阅' }))
+    await user.click(list.getByRole('button', { name: '待查看' }))
     expect(screen.queryByRole('button', { name: '确认已阅 合成第一项' })).toBeNull()
     const acknowledged: LaboratoryRequest = { ...current, status: 'acknowledged', report: {
       ...current.report!, acknowledgement: { id: 'synthetic-acknowledgement', acknowledgedBy: 'synthetic-doctor',
         acknowledgedAt: '2026-10-10T10:30:00+08:00' } } }
     rerender(<LaboratoryPage {...page} detail={{ ...detail, laboratoryRequests: {
       draftVersion: 0, reportingSupported: true, requests: [acknowledged] } }} />)
-    expect(screen.getByText('共 1 份申请 · 0 份待阅')).toBeTruthy()
+    expect(screen.getByText('共 1 份申请 · 0 份待查看')).toBeTruthy()
     expect(list.getByText('没有匹配的申请')).toBeTruthy()
     expect(screen.getByText('当前结论')).toBeTruthy()
     expect(screen.getByRole('button', { name: '添加检验' })).toBeTruthy()
@@ -786,7 +786,7 @@ describe('outpatient single-track laboratory workspace', () => {
       draftVersion: 0, reportingSupported: true, requests: [request('first', '合成第一项', '第一份结论')] } } })} />)
     const list = within(screen.getByRole('region', { name: '申请列表' }))
     const heading = list.getByText('已开具')
-    const count = list.getByText('共 1 份申请 · 1 份待阅')
+    const count = list.getByText('共 1 份申请 · 1 份待查看')
     expect(count.className).toContain('text-xs')
     expect(heading.parentElement).toBe(count.parentElement)
     const item = list.getByRole('button', { name: /合成第一项/ })

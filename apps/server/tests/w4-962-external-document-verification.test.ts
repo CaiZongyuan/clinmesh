@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -122,23 +123,8 @@ describe('#962 外院资料诊前交付、2步核验采信、3项独立审计事
     const runtime = await bootRuntime()
     const { doctorCookie, request, started } = await createIndependentReportedLaboratoryRequest(runtime, PASSWORD)
 
-    // 院内 Report Acknowledgement
-    const ackRes = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
-      {
-        method: 'POST',
-        headers: commandHeaders(doctorCookie),
-        body: JSON.stringify({
-          expectedVersions: {
-            [`DiagnosticReport/${request.report.diagnosticReportId}`]: request.report.diagnosticReportVersion,
-            [`ServiceRequest/${request.serviceRequestId}`]: request.serviceRequestVersion,
-            [`Task/${request.taskId}`]: request.taskVersion,
-          },
-          input: { expectedRequestVersion: request.version },
-        }),
-      },
-    )
-    expect(ackRes.status).toBe(200)
+    await openReport(runtime, doctorCookie, started.encounterId, request.report)
+    await resolveReportDraft(runtime, doctorCookie, started.caseId, 'sign')
 
     // 即使院内报告已回报并完成签收，外院资料列表仍为空且 patient_document 零行
     const listRes = await runtime.app.request(`/api/his/v1/doctor/cases/${started.caseId}/external-documents`, {

@@ -1,5 +1,5 @@
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
-import { investigationStatusLabels } from '../diagnostics/index.ts'
+import { investigationProgress } from '../diagnostics/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -36,7 +36,6 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   ExaminationReportText,
-  OutpatientReportAcknowledgement,
   outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
@@ -229,7 +228,7 @@ export function ExaminationPage({
 
   const requests = state?.requests ?? []
   const selected = requests.find(item => item.id === selectedRequestId) ?? requests[0]
-  const label = (request: ExaminationRequest) => investigationStatusLabels[request.status][zh ? 0 : 1]
+  const label = (request: ExaminationRequest) => investigationProgress(request, actionContext, locale).statusLabel
 
   const service = serviceById.get(serviceId)
 
@@ -381,8 +380,7 @@ export function ExaminationPage({
         requests={requests.map(request => ({
           id: request.id,
           title: request.service.name,
-          statusLabel: label(request),
-          unread: request.status === 'reported',
+          ...investigationProgress(request, actionContext, locale),
           inProgress: ['issued', 'accepted', 'in-progress'].includes(request.status),
         }))}
         selectedRequestId={selected?.id}
@@ -402,8 +400,9 @@ export function ExaminationPage({
                 </AlertDescription>
               </Alert>
             ) : null}
-            {selected.report ? <ExaminationReportText locale={locale} report={selected.report} /> : null}
-            {actionContext === undefined || selected.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'examination', request: selected, title: selected.service.name }} locale={locale} readOnly={propReadOnly} ready />}
+            {selected.report ? <ExaminationReportText outpatient locale={locale} report={selected.report} /> : null}
+            {actionContext?.onRead && selected.report && <Button size="sm" variant="outline"
+              onClick={() => actionContext.onRead?.(selected.report!.diagnosticReportId)}>{locale === 'zh-CN' ? '阅读' : 'Read'}</Button>}
             {selected.previousReports.length === 0 ? null : (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-muted-foreground">
@@ -411,7 +410,7 @@ export function ExaminationPage({
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 border-t pt-2">
                   {selected.previousReports.map(previous => (
-                    <ExaminationReportText key={previous.diagnosticReportId} report={previous} locale={locale} />
+                    <ExaminationReportText outpatient key={previous.diagnosticReportId} report={previous} locale={locale} />
                   ))}
                 </div>
               </details>

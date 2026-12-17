@@ -102,7 +102,7 @@ function formatSourceRefLabel(ref: string, zh: boolean): string {
   if (ref.startsWith('AmbientScribeSegment/')) return zh ? '面对面听写原话' : 'Face-to-face scribe'
   if (ref.startsWith('DocumentReference/')) return zh ? '外院核验原件' : 'Verified outside record'
   if (ref.startsWith('ClinicalReportedFact/')) return zh ? '已采信临床事实' : 'Adopted clinical fact'
-  if (ref.startsWith('DiagnosticReport/')) return zh ? '本院已阅检查报告' : 'Reviewed hospital report'
+  if (ref.startsWith('DiagnosticReport/')) return zh ? '本院检查报告' : 'Hospital report'
   if (ref.startsWith('Encounter/')) return zh ? '本次门诊就诊记录' : 'Current encounter record'
   if (ref.startsWith('Previsit')) return zh ? '诊前预问诊记录' : 'Pre-visit intake'
   return zh ? '本次就诊关联依据' : 'Linked visit evidence'
