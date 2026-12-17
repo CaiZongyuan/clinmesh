@@ -19,6 +19,8 @@ const resultTool = (name: string, description: string) => defineTool({
     control: { terminate: true },
   }),
 })
+const draft = resultTool('submit_ambient_draft', '提交带逐字段出处的门诊病历待确认建议')
+export const ambientExtension = defineExtension({ name: 'clinmesh-ambient', tools: [draft] })
 const submit = resultTool('submit_previsit_turn', '提交当前任务的患者原话事实、更正和本轮回复')
 const answer = resultTool('answer_as_patient', '只返回本人的口语回答与是否说完，不修改就诊事实')
 export const patientPrevisitExtension = defineExtension({ name: 'clinmesh-previsit-patient', tools: [answer] })
@@ -26,33 +28,38 @@ export const previsitExtension = defineExtension({ name: 'clinmesh-previsit', to
 
 type Execute = NonNullable<KernelModelExecutionPort['executePrevisitTurn']>
 
-export async function runPrevisitTurn(harness: Harness, providers: ClinMeshProviderRegistry,
-  providerId: (conversation: Conversation) => Promise<string>, input: Parameters<Execute>[0]) {
+export type AmbientTurn = Omit<Parameters<Execute>[0], 'agent' | 'taskKey'> & { agent: 'ambient'; model: string }
+
+export async function runStructuredTurn(harness: Harness, providers: ClinMeshProviderRegistry,
+  providerId: (conversation: Conversation) => Promise<string>, input: Parameters<Execute>[0] | AmbientTurn) {
   const { requestId, signal } = input
   const patient = input.agent === 'patient'
-  const taskKey = patient ? 'patient:' + input.taskKey : input.taskKey
-  const tool = patient ? answer : submit
-  const agent = { extensions: [patient ? patientPrevisitExtension : previsitExtension], tools: [tool] }
+  const ambient = input.agent === 'ambient'
+  const taskKey = ambient ? undefined : patient ? 'patient:' + input.taskKey : input.taskKey
+  const tool = ambient ? draft : patient ? answer : submit
+  const agent = { extensions: [ambient ? ambientExtension : patient ? patientPrevisitExtension : previsitExtension], tools: [tool] }
   const ctx = BACKGROUND_CONTEXT
-  const current = (await harness.snapshot(index, ctx))?.tasks[taskKey]
+  const current = taskKey && (await harness.snapshot(index, ctx))?.tasks[taskKey]
   const conversation = current ? await harness.conversation(current, ctx) : await harness.createConversation({
     ownership: { kind: 'ownerless' },
     agent,
     init: async (tx, id) => {
-      const doc = await tx.doc(index)
-      if (doc.tasks[taskKey]) throw new Error('该预问诊任务已有会话')
-      doc.tasks[taskKey] = id
+      if (taskKey) {
+        const doc = await tx.doc(index)
+        if (doc.tasks[taskKey]) throw new Error('该预问诊任务已有会话')
+        doc.tasks[taskKey] = id
+      }
       await tx.doc(ProviderDoc, id)
     },
   }, ctx)
-  if (!conversation) throw new Error('预问诊会话不可恢复')
+  if (!conversation) throw new Error('结构化任务会话不可恢复')
   const providerSessionId = await providerId(conversation)
   let pending: Promise<string> | undefined
-  const config = providers.resolveTurnConfig('patient', {
+  const config = providers.resolveTurnConfig(ambient ? 'assistant' : 'patient', ambient ? { [LLM_RUNTIME_HEADERS.modelId]: input.model } : {
     [LLM_RUNTIME_HEADERS.modelId]: 'gpt-5.6-luna',
     [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
   }, { injectedInvocation: () => pending ??= input.invoke() })
-  if (!config?.isInjected) throw new Error('预问诊模型未绑定')
+  if (!config?.isInjected) throw new Error('结构化任务模型未绑定')
   const token = providers.bindTurn(providerSessionId, { ...config, injectedTool: { name: tool.name, id: requestId } })
   const abort = () => { void conversation.abort(ctx).catch(() => undefined) }
   try {
@@ -67,7 +74,7 @@ export async function runPrevisitTurn(harness: Harness, providers: ClinMeshProvi
     providers.selectBindingForSubmissions(providerSessionId, [submission.id])
     signal.addEventListener('abort', abort, { once: true })
     const settled = await submission.wait(withAbortSignal(signal, ctx))
-    if (settled.status !== 'done') throw new Error('预问诊工具执行中断')
+    if (settled.status !== 'done') throw new Error('结构化任务工具执行中断')
     const page = await conversation.entries({ order: 'descending' }, 4, undefined, ctx)
     for (const entry of page.items) {
       const message = entry.model?.[0]
@@ -76,7 +83,7 @@ export async function runPrevisitTurn(harness: Harness, providers: ClinMeshProvi
         if (part) return part.text
       }
     }
-    throw new Error('缺少本轮预问诊结果')
+    throw new Error('缺少本轮结构化结果')
   } finally {
     signal.removeEventListener('abort', abort)
     providers.releaseTurn(providerSessionId, token)

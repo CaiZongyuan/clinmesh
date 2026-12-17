@@ -354,6 +354,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #optional: OptionalDependencies = {}
   #testHooks: ClinicalProposalTestHooks | undefined
+  #draftSourceVersion: import('../ports.ts').ReadDraftSourceVersion | undefined
+
+  attachDraftSourceReader(reader: import('../ports.ts').ReadDraftSourceVersion | undefined) {
+    this.#draftSourceVersion = reader
+  }
+
   #ambientSource: AmbientSourcePort | undefined
 
   attachAmbientSource(port: AmbientSourcePort | undefined) {
@@ -1159,7 +1165,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const directives = this.#repository.listDirectiveReceiptsByChangeset(context, row.changeset_id)
       const now = this.#currentTime(context)
       const view = this.#buildChangesetView(context, row, groups, directives, (drafts) => (
-        this.#evaluateDraftsStale(context, drafts, now).drafts
+        this.#evaluateDraftsStale(context, subject, drafts, now).drafts
       ))
       if (!this.#canRestorePreview(context, subject, view)) view.lastPreview = null
       const response = readClinicalChangesetResponseSchema.parse({
@@ -1856,7 +1862,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             if (!targetMatches || matches.length !== 1) {
               throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
             }
-            const draft = this.#evaluateDraftsStale(input.context, matches, now).drafts[0]!
+            const draft = this.#evaluateDraftsStale(input.context, subject, matches, now).drafts[0]!
             const confirmed = op.confirmStale === true
             this.#assertStaleConfirmation(draft, confirmed)
             adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale && confirmed))
@@ -2041,7 +2047,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           })
 
         // 实时核查所引用资料的最新版本，确保版本漂移的草稿被标为过期
-        const evaluated = this.#evaluateDraftsStale(input.context, rawDrafts, now)
+        const evaluated = this.#evaluateDraftsStale(input.context, subject, rawDrafts, now)
         const drafts = evaluated.drafts
         const matchedIndices: number[] = []
 
@@ -2870,6 +2876,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   #evaluateDraftsStale(
     context: ActorContext,
+    subject: ResolvedSubject,
     drafts: readonly ChangesetAgentDraftEntry[],
     now: string,
   ): { readonly drafts: ChangesetAgentDraftEntry[]; readonly changed: boolean } {
@@ -2879,6 +2886,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       for (const ref of entry.sourceReferences) {
         const parsedRef = parseResourceReference(ref.reference)
         if (parsedRef === undefined) continue
+        if (subject.subjectKind === 'outpatient'
+          && (parsedRef.resourceType === 'VisitFact' || parsedRef.resourceType === 'AmbientScribeSegment')) {
+          if (this.#draftSourceVersion?.(context, subject.subjectId, ref.reference) === ref.versionId) continue
+          changed = true
+          return { ...entry, stale: true, staleReason: `referenced-resource-updated:${ref.reference}`, staleDetectedAt: now }
+        }
         const resource = this.#tryReadFhirResource(context, parsedRef.resourceType, parsedRef.id)
         const currentVersion = typeof resource?.meta === 'object' && resource.meta !== null
           ? (resource.meta as { readonly versionId?: unknown }).versionId

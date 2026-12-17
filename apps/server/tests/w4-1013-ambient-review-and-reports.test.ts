@@ -62,7 +62,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     }
   })
 
-  it('普通门诊存在已回报检验报告时，统一开放 viewReport 并在首次病历签署合并完成 Report Acknowledgement，且零检查普通门诊完诊不受影响', async () => {
+  it('DR-06 普通门诊存在已回报检验报告时，统一开放 viewReport 并在首次病历签署合并完成 Report Acknowledgement，且零检查普通门诊完诊不受影响', async () => {
     const bundleZero = breastCaseBundle({
       name: '合成普通门诊零检查患者',
       procedures: [lumpectomy],
@@ -121,7 +121,16 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         } as never,
       },
     )
-    const created = await createImagingRuntime([bundleZero, bundleLab], { persona: true })
+    const created = await createImagingRuntime([bundleZero, bundleLab], {
+      persona: true,
+      ambientDraft: () => ({
+        summaryZh: '检验回报后待核对',
+        proposals: ['assessment', 'disposition', 'followUp'].map(field => ({
+          field, value: '结合血常规评估并复查', rationale: '核对检验指标',
+          sourceKind: 'report', sourceQuote: '白细胞',
+        })),
+      }),
+    })
     cleanups.push(async () => {
       await created.runtime.close()
       await rm(created.directory, { recursive: true, force: true })
@@ -208,7 +217,22 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         headers: { cookie: labVisit.doctor },
       })).json(),
     )
-    const report = reportedDetail.laboratoryRequests!.requests[0]!.report!
+    const report = reportedDetail.laboratoryRequests!.requests.find(item => item.id === issued.id)!.report!
+    const latestReview = async () => encounterReviewResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${labVisit.outpatientCaseId}/encounter-review`,
+      { headers: { cookie: labVisit.doctor } },
+    )).json())
+    await expect.poll(async () => (await latestReview()).agentWorkLog.find(run =>
+      run.triggerKind === 'report-published')?.status).toBe('needs-review')
+    const staged = readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${labVisit.outpatientCaseId}`,
+      { headers: { cookie: labVisit.doctor } },
+    )).json()).changeset!.groups.find(group => group.groupKind === 'clinical-note')!
+    expect(staged.agentDrafts).toEqual(expect.arrayContaining(['assessment', 'disposition', 'followUp'].map(field =>
+      expect.objectContaining({ fieldPath: 'clinicalNote.' + field, sourceReferences: [{
+        reference: 'DiagnosticReport/' + report.diagnosticReportId, versionId: report.diagnosticReportVersion,
+      }] }))))
+
     expect(report.acknowledgement).toBeUndefined()
 
     // Doctor opens report -> records Report View on GENERAL outpatient visit (previously 403!)
@@ -269,7 +293,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     expect(afterSign.laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
   }, 60_000)
 
-  it('L4 Ambient Trigger 以委托 agent 主体写入 clinical-proposal（零覆写手改、拦截编造查体、单飞取消、暂停与重试），四视图诊疗回顾融合问诊与面对面双人记录', async () => {
+  it('DR-05 L4 Ambient Trigger 以委托 agent 主体写入 clinical-proposal（零覆写手改、拦截编造查体、单飞取消、暂停与重试），四视图诊疗回顾融合问诊与面对面双人记录', async () => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1013-ambient-'))
     let ambientCalls = 0
     let failNextAmbient = false
@@ -316,6 +340,13 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
                     value: '父亲 54 岁有冠心病史。',
                     rationale: '整合患者口述早发冠心病家族史',
                     sourceQuote: '我父亲五十四岁做过心脏支架。',
+                    sourceKind: 'consultation',
+                  },
+                  {
+                    field: 'pastHistory',
+                    value: '未经证实的既往史',
+                    rationale: '编造原话不得写入草稿',
+                    sourceQuote: '从没有讲过的既往史',
                     sourceKind: 'consultation',
                   },
                   {
@@ -382,12 +413,12 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
       },
     }))
     expect(prep.status, await prep.clone().text()).toBe(200)
-    authoredCasePackPrepareResponseSchema.parse(await prep.json())
+    const prepared = authoredCasePackPrepareResponseSchema.parse(await prep.json())
 
     const waiting = doctorQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie: doctor } })).json(),
     )
-    const visit = waiting.items[0]!
+    const visit = waiting.items.find(item => item.caseId === prepared.data.handoff?.outpatientCaseId)!
 
     // Pause automatic trigger first so we can verify pause/resume + doctor manual edit protection deterministically
     const pauseRes = await runtime.app.request(
@@ -480,6 +511,10 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     expect(draftPaths).toContain('clinicalNote.presentIllness')
     expect(draftPaths).toContain('clinicalNote.familyHistory')
     expect(draftPaths).not.toContain('clinicalNote.physicalExamination')
+    expect(draftPaths).not.toContain('clinicalNote.pastHistory')
+    const speech = ambientView.segments.find(segment => segment.speaker === 'patient')!
+    expect(noteGroup.agentDrafts.find(d => d.fieldPath === 'clinicalNote.familyHistory')?.sourceReferences)
+      .toEqual([{ reference: `AmbientScribeSegment/${speech.sessionId}.${speech.seq}`, versionId: '1' }])
 
     // Verify unified 4-view Encounter Review endpoint (all 4 views + zero Case Truth leakage)
     const reviewRes = await runtime.app.request(
@@ -488,6 +523,11 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(reviewRes.status, await reviewRes.clone().text()).toBe(200)
     const review = encounterReviewResponseSchema.parse(await reviewRes.json())
+    expect(review.agentWorkLog).toContainEqual(expect.objectContaining({
+      triggerKind: 'ambient-scribe', inputFactVersion: 0, status: 'needs-review',
+      toolCalls: expect.arrayContaining([expect.objectContaining({ name: 'submit_ambient_draft', status: 'done' })]),
+      output: expect.objectContaining({ summaryZh: '根据最新问诊与面对面记录整理现病史与家族史待核对建议' }),
+    }))
     expect(ambientView.segments.map(segment => segment.recordedAt)).toEqual([scenario.virtualTime, scenario.virtualTime])
     expect(review.timeline.some(item => item.category === 'ambient-scribe' && item.body.includes('心脏支架'))).toBe(true)
     expect(review.recordChanges.some(item => item.field === 'familyHistory' && item.status === 'pending-review' && item.draftId)).toBe(true)
@@ -591,7 +631,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
                       field: 'presentIllness',
                       value: '快步走后胸口发紧3周，每次约3-5分钟。',
                       rationale: '整合首轮问诊信息',
-                      sourceQuote: '快步走后胸口发紧大概三周。',
+                      sourceQuote: '快步走后胸口发紧大概三周',
                       sourceKind: 'consultation',
                     },
                     {
@@ -614,7 +654,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
                     field: 'presentIllness',
                     value: '快步走或上坡时胸骨后发紧3周，休息3-5分钟缓解，无放射痛及大汗。',
                     rationale: '增量整合患者补充的阴性症状',
-                    sourceQuote: '没有放射到肩膀，也没有出冷汗。',
+                    sourceQuote: '没有放射到肩膀，也没有出冷汗',
                     sourceKind: 'consultation',
                   },
                   {
