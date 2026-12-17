@@ -64,7 +64,7 @@ test('云与浏览器出口关闭时，职工问诊、助手和设置经真实�
   await expect(page.getByRole('region', { name: '当前患者', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '展开问诊记录', exact: true }).click()
   const consultation = page.locator('[data-consultation-pip]')
-  const hold = consultation.getByTestId('voice-hold-btn')
+  const hold = consultation.getByTestId('voice-continuous-btn')
   await hold.hover(); await page.mouse.down()
   await expect(consultation.getByTestId('voice-live-status')).toContainText('未定稿尾句')
   await page.waitForTimeout(700)

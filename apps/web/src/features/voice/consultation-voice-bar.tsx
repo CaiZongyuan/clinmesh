@@ -15,17 +15,17 @@ import {
   MicIcon,
   MicOffIcon,
   PauseCircleIcon,
-  RadioIcon,
   SquareIcon,
   Volume2Icon,
   VolumeXIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { useVoiceCapture } from './use-voice-capture.ts'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { UseVoiceCaptureResult } from './use-voice-capture.ts'
 import { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
 import { updateVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'
 
-const SLIDE_CANCEL_THRESHOLD_PX = 48
+import { useUnifiedVoiceButton } from './use-unified-voice-button.ts'
+
 const DEFAULT_MIC_VALUE = '__default__'
 
 const INTERACTIVE_SHORTCUT_BLOCKER_SELECTOR = [
@@ -74,56 +74,34 @@ function hasActiveModalOverlay(): boolean {
 }
 
 export interface ConsultationVoiceBarProps {
-  caseId: string
+  capture: UseVoiceCaptureResult
   compact?: boolean | undefined
   locale: 'zh-CN' | 'en-US'
   sttProvider: VoiceSttProvider
   ttsProvider: VoiceTtsProvider
   disabled: boolean
-  policyDisabled?: boolean | undefined
-  browserFallbackAllowed?: boolean | undefined
   isSpeaking: boolean
   speechError: string | null
-  onFinalTranscript: (text: string) => void
-  onSpeechStart: () => void
   onInterruptSpeech: () => void
 }
 
 export function ConsultationVoiceBar({
-  caseId,
+  capture,
   compact = false,
   locale,
   sttProvider,
   ttsProvider,
   disabled,
-  policyDisabled = false,
-  browserFallbackAllowed,
   isSpeaking,
   speechError,
-  onFinalTranscript,
-  onSpeechStart,
   onInterruptSpeech,
 }: ConsultationVoiceBarProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const settings = useVoiceSettings()
-  const [slideCancelling, setSlideCancelling] = useState(false)
-  const pointerHoldRef = useRef<{ pointerId: number; startY: number } | null>(null)
+  const { handlers, slideCancelling } = useUnifiedVoiceButton(capture, disabled || capture.isPaused || sttProvider === 'unavailable', zh)
   const spaceHeldRef = useRef(false)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const [focusedToolbarIndex, setFocusedToolbarIndex] = useState(0)
-
-  const capture = useVoiceCapture({
-    sttProvider,
-    locale,
-    destination: 'consultation',
-    resetKey: caseId,
-    deviceId: settings.selectedDeviceId,
-    disabled,
-    policyDisabled,
-    browserFallbackAllowed,
-    onFinal: onFinalTranscript,
-    onSpeechStart,
-  })
 
   // Latest-ref helpers for global Space (hold-to-talk) and M (privacy pause) shortcuts.
   const captureRef = useRef(capture)
@@ -144,7 +122,7 @@ export function ConsultationVoiceBar({
         return
       }
 
-      if (event.code === 'Space' && !event.repeat && !spaceHeldRef.current) {
+      if (event.code === 'Space' && !event.repeat && !spaceHeldRef.current && captureRef.current.status === 'idle') {
         event.preventDefault()
         spaceHeldRef.current = true
         void captureRef.current.beginHold()
@@ -169,6 +147,7 @@ export function ConsultationVoiceBar({
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onWindowBlur)
     return () => {
+      onWindowBlur()
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onWindowBlur)
@@ -196,49 +175,6 @@ export function ConsultationVoiceBar({
     event.preventDefault()
     setFocusedToolbarIndex(nextIndex)
     items[nextIndex]?.focus()
-  }
-
-  const handleHoldPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (disabled || event.button !== 0) return
-    event.preventDefault()
-    pointerHoldRef.current = { pointerId: event.pointerId, startY: event.clientY }
-    setSlideCancelling(false)
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId)
-    } catch { /* ignore in JSDOM */ }
-    void capture.beginHold()
-  }
-
-  const handleHoldPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const active = pointerHoldRef.current
-    if (active === null || active.pointerId !== event.pointerId) return
-    const deltaUp = active.startY - event.clientY
-    setSlideCancelling(deltaUp >= SLIDE_CANCEL_THRESHOLD_PX)
-  }
-
-  const handleHoldPointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const active = pointerHoldRef.current
-    if (active === null || active.pointerId !== event.pointerId) return
-    const deltaUp = active.startY - event.clientY
-    pointerHoldRef.current = null
-    setSlideCancelling(false)
-    try {
-      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
-    } catch { /* ignore */ }
-    if (deltaUp >= SLIDE_CANCEL_THRESHOLD_PX) {
-      capture.cancelHold(zh ? '上滑已取消本次语音发送。' : 'Slid up — voice utterance cancelled.')
-    } else {
-      capture.commitHold()
-    }
-  }
-
-  const handleHoldPointerCancel = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (pointerHoldRef.current?.pointerId !== event.pointerId) return
-    pointerHoldRef.current = null
-    setSlideCancelling(false)
-    capture.cancelHold()
   }
 
   const continuousActive = capture.activeMode === 'continuous' && capture.isListening
@@ -300,67 +236,21 @@ export function ConsultationVoiceBar({
           role="group"
         >
           <Button
-            aria-label={zh ? '持续收音' : 'Hands-free voice capture'}
-            aria-pressed={continuousActive}
-            className={compact ? 'h-7 shrink-0 gap-1 px-2 text-xs' : 'min-h-8 gap-1.5'}
+            {...handlers}
+            aria-label={zh ? '持续收音或按住说话' : 'Dictate or hold to talk'}
+            className={compact ? 'h-7 shrink-0 touch-none select-none gap-1 px-2 text-xs' : 'min-h-8 touch-none select-none gap-1.5'}
             data-testid="voice-continuous-btn"
-            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
-            onClick={() => {
-              if (continuousActive) capture.stop()
-              else void capture.startContinuous()
-            }}
             onFocus={() => setFocusedToolbarIndex(0)}
             size="xs"
             tabIndex={rovingTabIndex(0)}
             type="button"
-            variant={continuousActive ? 'default' : 'outline'}
-          >
-            <RadioIcon
-              aria-hidden="true"
-              className={continuousActive ? 'size-3.5 animate-pulse motion-reduce:animate-none' : 'size-3.5'}
-            />
-            <span>{continuousActive && capture.status === 'committing' ? (zh ? '结束识别' : 'Finish')
-              : continuousActive ? (zh ? '收音中…' : 'Listening…') : (zh ? '持续收音' : 'Hands-free')}</span>
-          </Button>
-
-          <Button
-            aria-label={zh ? '按住说话' : 'Push to talk'}
-            aria-pressed={holdingActive}
-            className={compact ? 'h-7 shrink-0 touch-pan-x select-none gap-1 px-2 text-xs' : 'min-h-8 touch-pan-x select-none gap-1.5'}
-            data-testid="voice-hold-btn"
-            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
-            onFocus={() => setFocusedToolbarIndex(1)}
-            onKeyDown={(event) => {
-              if ((event.key === ' ' || event.key === 'Enter') && !event.repeat && !holdingActive) {
-                event.preventDefault()
-                void capture.beginHold()
-              }
-            }}
-            onKeyUp={(event) => {
-              if ((event.key === ' ' || event.key === 'Enter') && holdingActive) {
-                event.preventDefault()
-                capture.commitHold()
-              }
-            }}
-            onPointerCancel={handleHoldPointerCancel}
-            onPointerDown={handleHoldPointerDown}
-            onPointerMove={handleHoldPointerMove}
-            onPointerUp={handleHoldPointerUp}
-            size="xs"
-            tabIndex={rovingTabIndex(1)}
-            type="button"
-            variant={slideCancelling ? 'destructive' : holdingActive ? 'default' : 'outline'}
+            variant={slideCancelling ? 'destructive' : capture.isListening ? 'default' : 'outline'}
           >
             <MicIcon aria-hidden="true" className="size-3.5" />
-            <span>
-              {slideCancelling
-                ? (zh ? '松开取消' : 'Release to cancel')
-                : holdingActive
-                  ? (compact ? (zh ? '松开发送' : 'Release') : (zh ? '松开发送（上滑取消）' : 'Release to send'))
-                  : capture.status === 'committing'
-                    ? (compact ? (zh ? '整理中…' : 'Saving…') : (zh ? '识别整理中…' : 'Finalizing…'))
-                    : (zh ? '按住说话' : 'Hold to talk')}
-            </span>
+            <span>{slideCancelling ? (zh ? '松开取消' : 'Release to cancel')
+              : capture.status === 'committing' ? (zh ? '整理中…' : 'Saving…')
+                : holdingActive ? (zh ? '松开发送' : 'Release to send')
+                  : continuousActive ? (zh ? '收音中…' : 'Listening…') : (zh ? '语音' : 'Voice')}</span>
           </Button>
 
           <Button
@@ -369,9 +259,9 @@ export function ConsultationVoiceBar({
             className={compact ? 'h-7 shrink-0 gap-1 px-1.5 text-xs' : 'min-h-8 gap-1'}
             data-testid="voice-pause-btn"
             onClick={capture.togglePause}
-            onFocus={() => setFocusedToolbarIndex(2)}
+            onFocus={() => setFocusedToolbarIndex(1)}
             size="xs"
-            tabIndex={rovingTabIndex(2)}
+            tabIndex={rovingTabIndex(1)}
             title={zh ? '暂停收音并立即关闭麦克风 (M)' : 'Pause and release microphone (M)'}
             type="button"
             variant={capture.isPaused ? 'secondary' : 'ghost'}
@@ -402,9 +292,9 @@ export function ConsultationVoiceBar({
               updateVoiceSettings(current => ({ ...current, autoSpeakPatient: next }))
               if (!next) onInterruptSpeech()
             }}
-            onFocus={() => setFocusedToolbarIndex(3)}
+            onFocus={() => setFocusedToolbarIndex(2)}
             size="xs"
-            tabIndex={rovingTabIndex(3)}
+            tabIndex={rovingTabIndex(2)}
             title={settings.autoSpeakPatient
               ? (zh ? '患者出声：已开启自动朗读（点击静音）' : 'Auto-speak on (click to mute)')
               : (zh ? '已静音：点击开启患者回复自动朗读' : 'Muted (click to enable auto-speak)')}
@@ -425,9 +315,9 @@ export function ConsultationVoiceBar({
               className={compact ? 'h-7 shrink-0 gap-1 px-1.5 text-xs' : 'min-h-8 gap-1'}
               data-testid="voice-interrupt-btn"
               onClick={onInterruptSpeech}
-              onFocus={() => setFocusedToolbarIndex(4)}
+              onFocus={() => setFocusedToolbarIndex(3)}
               size="xs"
-              tabIndex={rovingTabIndex(4)}
+              tabIndex={rovingTabIndex(3)}
               title={zh ? '打断患者朗读' : 'Stop patient speech'}
               type="button"
               variant="outline"

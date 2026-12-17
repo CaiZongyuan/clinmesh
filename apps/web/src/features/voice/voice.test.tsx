@@ -578,11 +578,11 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
       />,
     )
 
-    const holdBtn = screen.getByTestId('voice-hold-btn')
+    const holdBtn = screen.getByTestId('voice-continuous-btn')
 
-    // 1. Short tap (< 600ms) is discarded without calling onAsk
+    // 1. Short hold (280–599ms) is discarded without calling onAsk
     fireEvent.pointerDown(holdBtn, { button: 0, pointerId: 1, clientY: 200 })
-    act(() => { vi.advanceTimersByTime(250) })
+    act(() => { vi.advanceTimersByTime(599) })
     fireEvent.pointerUp(holdBtn, { button: 0, pointerId: 1, clientY: 200 })
     expect(onAsk).not.toHaveBeenCalled()
     expect(screen.getByTestId('voice-live-status').textContent).toContain('说话时间过短')
@@ -994,13 +994,11 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
             zh
           />
           <ConsultationVoiceBar
-            caseId="case-spa-link"
+            capture={useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', resetKey: 'case-spa-link', onFinal: vi.fn() })}
             disabled={false}
             isSpeaking={false}
             locale="zh-CN"
-            onFinalTranscript={vi.fn()}
             onInterruptSpeech={vi.fn()}
-            onSpeechStart={vi.fn()}
             speechError={null}
             sttProvider="web-speech"
             ttsProvider="web-speech"
