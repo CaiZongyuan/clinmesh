@@ -77,13 +77,12 @@ import {
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import type { LaboratoryPageActions } from './laboratory-page.tsx'
 import type { PathologyPageActions } from './pathology-page.tsx'
-import { InvestigationOverview, investigationStage } from './investigation-overview.tsx'
+import { investigationStage } from '../../shell/outpatient-report-records.ts'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
 import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
 import { useEncounterReviewStore } from './encounter-review-store.ts'
-import { EncounterReviewWindow } from './encounter-review-window.tsx'
 import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
@@ -96,13 +95,17 @@ const PrescriptionPage = lazyWorkspace(loadPrescription)
 const loadLaboratory = () => import('./laboratory-page.tsx').then(mod => ({ default: mod.LaboratoryPage }))
 const loadExamination = () => import('./examination-page.tsx').then(mod => ({ default: mod.ExaminationPage }))
 const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
+const loadInvestigationOverview = () => import('./investigation-overview.tsx').then(mod => ({ default: mod.InvestigationOverview }))
 const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
+const loadEncounterReviewWindow = () => import('./encounter-review-window.tsx').then(mod => ({ default: mod.EncounterReviewWindow }))
 const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
 const ImagingPage = lazyWorkspace(loadImaging)
 const LaboratoryPage = lazyWorkspace(loadLaboratory)
 const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
+const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
 const OutpatientReportReader = lazyWorkspace(loadReportReader)
+const EncounterReviewWindow = lazyWorkspace(loadEncounterReviewWindow)
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -305,6 +308,16 @@ export function CaseDetail({
   const reviewFocusRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
   const railControls = useAssistantRailControls()
   const openEncounterReview = useEncounterReviewStore(state => state.openReview)
+  const setMountedReviewCaseId = useEncounterReviewStore(state => state.setMountedCaseId)
+  const encounterReviewOpen = useEncounterReviewStore(state => state.open && state.caseId === detail.caseId)
+  useEffect(() => {
+    setMountedReviewCaseId(detail.caseId)
+    return () => {
+      if (useEncounterReviewStore.getState().mountedCaseId === detail.caseId) {
+        setMountedReviewCaseId(null)
+      }
+    }
+  }, [detail.caseId, setMountedReviewCaseId])
   const externalDocsQuery = useQuery({
     queryKey: ['external-documents', recommendationScope, detail.caseId],
     gcTime: 0,
@@ -1173,12 +1186,15 @@ export function CaseDetail({
             readOnly={clinicalReadOnly}
           />
         )}
-        <EncounterReviewWindow
-          caseId={detail.caseId}
-          patientName={detail.patient.name}
-          locale={locale}
-          readOnly={clinicalReadOnly}
-        />
+        {encounterReviewOpen ? (
+          <EncounterReviewWindow
+            caseId={detail.caseId}
+            hostManaged
+            locale={locale}
+            patientName={detail.patient.name}
+            readOnly={clinicalReadOnly}
+          />
+        ) : null}
       </div>
     </DoctorCaseLayout>
   )

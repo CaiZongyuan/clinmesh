@@ -1002,6 +1002,30 @@ function SettingsNavigationSidebar({
   )
 }
 
+const NARROW_RIGHT_RAIL_MEDIA_QUERY = '(max-width: 1023px)'
+
+function useIsNarrowRightRailViewport(): boolean {
+  const [narrow, setNarrow] = useState<boolean>(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY).matches
+      : false
+  ))
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mediaQuery = window.matchMedia(NARROW_RIGHT_RAIL_MEDIA_QUERY)
+    const update = () => setNarrow(mediaQuery.matches)
+    update()
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', update)
+      return () => mediaQuery.removeEventListener('change', update)
+    }
+    return undefined
+  }, [])
+
+  return narrow
+}
+
 const ClinicianAssistantSidebar = lazyWorkspace(loadClinicianAssistantSidebar, 'parent')
 
 export function WorkspaceShell({
@@ -1031,6 +1055,7 @@ export function WorkspaceShell({
   const lastNonSettingsPath = useSpaceNavigationStore(s => s.lastNonSettingsPath)
   const recordVisit = useSpaceNavigationStore(s => s.recordVisit)
   const [assistantOpen, setAssistantOpen] = useState<boolean | undefined>(undefined)
+  const isNarrowRightRailViewport = useIsNarrowRightRailViewport()
   const [adviceSlot, setAdviceSlot] = useState<HTMLElement | null>(null)
   const [hasAdviceContent, setHasAdviceContent] = useState(false)
   const [chatSelected, setChatSelected] = useState(false)
@@ -1095,7 +1120,7 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
-  const railVisible = doctorStation ? assistantOpen !== false : assistantOpen === true
+  const railVisible = assistantOpen ?? (doctorStation && !isNarrowRightRailViewport)
   const showAdvicePane = doctorStation && railVisible && !chatSelected
   const showChatPane = clinicalMode && agentRuntimeEnabled && railVisible && (!doctorStation || chatSelected)
   const railVisuallyOpen = railVisible && (!showAdvicePane || hasAdviceContent)

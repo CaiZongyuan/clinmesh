@@ -4,8 +4,9 @@ import { Button } from '@clinmesh/ui/components/button'
 import { useId } from 'react'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { OutpatientInvestigationActions, reportRecords, type OutpatientInvestigationActionContext, type ReportRecord } from '../diagnostics/index.ts'
-import { reportRecordId } from './outpatient-report-reader.tsx'
+import { reportRecordId, reportRecords, type ReportRecord } from '../../shell/outpatient-report-records.ts'
+export { investigationStage } from '../../shell/outpatient-report-records.ts'
+import { OutpatientInvestigationActions, type OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 
 const kinds = ['laboratory', 'imaging', 'pathology', 'examination'] as const
 const categoryLabels = { laboratory: ['检验', 'Laboratory'], imaging: ['放射检查', 'Radiology'], pathology: ['病理会诊', 'Pathology'], examination: ['功能检查', 'Functional examination'] } as const
@@ -22,12 +23,6 @@ function labSeverity(record: ReportRecord): Severity | undefined {
 }
 const issuedAt = (record: ReportRecord) => Date.parse(record.request.report?.issuedAt ?? '')
 const byPriority = (a: ReportRecord, b: ReportRecord) => (labSeverity(a)?.rank ?? 3) - (labSeverity(b)?.rank ?? 3) || issuedAt(a) - issuedAt(b)
-
-/** 首屏阶段：有待阅报告先读报告，全部已阅看已阅清单，没有报告时开单。 */
-export function investigationStage(detail: DoctorCaseDetail): 'review' | 'done' | 'order' {
-  const statuses = reportRecords(detail, 'zh-CN').map(record => record.request.status)
-  return statuses.includes('reported') ? 'review' : statuses.includes('acknowledged') ? 'done' : 'order'
-}
 
 export function InvestigationOverview({ context, detail, locale, onRead, readOnly }: {
   context: OutpatientInvestigationActionContext

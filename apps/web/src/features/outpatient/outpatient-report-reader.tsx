@@ -21,6 +21,8 @@ import {
 } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import { reportRecordId } from '../../shell/outpatient-report-records.ts'
+export { reportRecordId } from '../../shell/outpatient-report-records.ts'
 import { ReportText as ImagingReportText } from '../diagnostics/index.ts'
 import { LaboratoryReportVersion } from './laboratory-page.tsx'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
@@ -163,7 +165,6 @@ const messageCopy = {
   unsent: ['当前就诊只读，本项尚未发送；输入已保留。', 'This encounter is read-only. This item was not sent and the input was kept.'],
 } as const
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
-export function reportRecordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
 function ReportReaderSession({ children, context, detail, locale, readOnly, summary, onReview }: ReaderProps) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
