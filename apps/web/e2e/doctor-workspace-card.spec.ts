@@ -589,9 +589,10 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const pillBox = (await pill.boundingBox())!
   const actionEndBox = (await actionBar.locator('.clinmesh-card-action-end').boundingBox())!
   const finishBox = (await actionBar.locator('[data-completion-trigger]').boundingBox())!
-  // 胶囊与右侧按钮组严格同行、居中排布，且右侧按钮组不被挤压换行
+  // 胶囊与右侧按钮组严格同行、居中排布，且右侧按钮组不被挤压换行（1280px 下桌面统一右栏默认开启）
   expect(Math.abs((pillBox.y + pillBox.height / 2) - (finishBox.y + finishBox.height / 2))).toBeLessThanOrEqual(8)
-  expect(pillBox.x - actionBarBox.x).toBeGreaterThan(80)
+  expect(pillBox.x - actionBarBox.x).toBeGreaterThan(24)
+  expect(Math.abs((pillBox.x + pillBox.width / 2) - (actionBarBox.x + actionBarBox.width / 2))).toBeLessThanOrEqual(actionEndBox.width / 2 + 24)
   expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(actionEndBox.x)
   expect(actionEndBox.height).toBeLessThanOrEqual(44)
 
@@ -638,37 +639,19 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   const voiceButtons = voiceToolbar.getByRole('button')
   const voiceButtonYs = await voiceButtons.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().top)))
   expect(Math.max(...voiceButtonYs) - Math.min(...voiceButtonYs)).toBeLessThanOrEqual(4)
-  const subbarBox = (await pip.locator('[data-consultation-pip-subbar]').boundingBox())!
-  expect(subbarBox.height).toBeLessThanOrEqual(34)
   const scrollerBox = (await pip.locator('[data-agent-consultation]').boundingBox())!
   expect(scrollerBox.height).toBeGreaterThanOrEqual(110)
 
-  // 6. 贴边吸附（右下 -> 中下 -> 左下）
-  await pip.locator('[data-consultation-pip-snap-btn="right-bottom"]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-snap', 'right-bottom')
-  const rightBox = (await pip.boundingBox())!
-  await pip.locator('[data-consultation-pip-snap-btn="left-bottom"]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-snap', 'left-bottom')
-  const leftBox = (await pip.boundingBox())!
-  expect(rightBox.x).toBeGreaterThan(leftBox.x + 150)
-
-  // 7. 精简模式（仅缩小窗口尺寸，仍保留全部对话记录可滚动）与轻透模式
-  await pip.locator('[data-consultation-pip-compact-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'true')
-  const compactBox = (await pip.boundingBox())!
-  expect(compactBox.width).toBeLessThanOrEqual(360)
-  expect(compactBox.height).toBeLessThanOrEqual(352)
-  await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toHaveCount(1)
-  await expect(pip.getByText('走快了会闷，停下来休息两分钟能缓解。', { exact: true })).toBeVisible()
-  await pip.locator('[data-consultation-pip-compact-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-compact', 'false')
+  // 6. 放大/还原切换（0c89f4b7 精简悬浮窗后移除副栏与贴边/精简/轻透快捷钮，保留顶栏放大还原与收起）
+  await pip.locator('[data-consultation-pip-maximize]').click()
+  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'true')
+  const maximizedBox = (await pip.boundingBox())!
+  expect(maximizedBox.width).toBeGreaterThan(minPipBox.width + 100)
   await expect(pip.getByText('大概三天前开始，活动后更明显。', { exact: true })).toBeVisible()
+  await pip.locator('[data-consultation-pip-maximize]').click()
+  await expect(pip).toHaveAttribute('data-consultation-pip-maximized', 'false')
 
-  await pip.locator('[data-consultation-pip-peek-btn]').click()
-  await expect(pip).toHaveAttribute('data-consultation-pip-peek', 'true')
-
-  // 8. 吸附右下角时仍可并行编辑背后病历记录，且问诊未发送草稿在收起/再展开后保留
-  await pip.locator('[data-consultation-pip-snap-btn="right-bottom"]').click()
+  // 7. 悬浮窗展开时仍可并行编辑背后病历记录，且问诊未发送草稿在收起/再展开后保留
   const historyInput = page.getByLabel('现病史', { exact: true })
   await historyInput.fill('患者近3天活动后胸闷，停步休息约2分钟缓解。')
   await expect(historyInput).toHaveValue('患者近3天活动后胸闷，停步休息约2分钟缓解。')
@@ -682,16 +665,16 @@ test('门诊悬浮问诊：默认 C1 底部胶囊收起态、展开 C2 自由拖
   await expect(pip).toBeVisible()
   await expect(pip.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue('是否伴夜间阵发性呼吸困难？')
 
-  // 9. 窄视口（< 640px）自动自适应，不超出屏幕且无横向滚动条
+  // 8. 窄视口（< 640px）自动自适应，不超出屏幕且无横向滚动条
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(pip.locator('[data-consultation-pip-snap-btn="right-bottom"]')).toHaveCount(0)
+  await expect(pip.locator('[data-consultation-pip-resize]')).toHaveCount(0)
   const narrowBox = (await pip.boundingBox())!
   expect(narrowBox.x).toBeGreaterThanOrEqual(0)
   expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(391)
   const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(narrowOverflow).toBeLessThanOrEqual(1)
 
-  // 10. 在「设置 → 外观」修改悬浮问诊窗默认贴边位置与轻透不透明度，返回工作台验证持久化与实时生效
+  // 9. 在「设置 → 外观」修改悬浮问诊窗默认贴边位置与轻透不透明度，返回工作台验证持久化与实时生效
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.getByRole('button', { name: '设置中心', exact: true }).click()
   await expect(page.getByTestId('consultation-default-snap-toggle')).toBeVisible()

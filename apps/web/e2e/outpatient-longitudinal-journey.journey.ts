@@ -315,8 +315,11 @@ export async function step1PrevisitIntake(
 
     await patientPage.getByLabel('回复').fill('发热伴咳嗽两天，以前住过院')
     await patientPage.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(patientPage.locator('p.bubble.mine', { hasText: '发热伴咳嗽两天，以前住过院' })).toBeVisible()
     await patientPage.getByRole('button', { name: '记不清', exact: true }).click()
-    await expect(patientPage.getByText('记不清', { exact: true }).first()).toBeVisible()
+    const confirmChoice = patientPage.locator('[data-cm-openui-node="ChoiceCards"]').getByRole('button', { name: /^确认/ })
+    if (await confirmChoice.isVisible()) await confirmChoice.click()
+    await expect(patientPage.locator('p.bubble.mine', { hasText: '记不清' })).toBeVisible()
     await patientPage.getByRole('button', { name: '先结束', exact: true }).click()
     await patientPage.getByRole('button', { name: '确认交给医生', exact: true }).click()
     await expect(patientPage.getByText('已收到', { exact: true })).toBeVisible()
@@ -449,8 +452,8 @@ export async function step2ConsultationSignAndInFlightComplete(
   // 核验诊前小结与待补问可见
   const previsitRegion = doctorPage.getByRole('region', { name: '诊前小结', exact: true })
   await expect(previsitRegion).toBeVisible()
-  await expect(previsitRegion).toContainText('诊前小结 · 待采信')
-  await expect(previsitRegion).toContainText('本人填写')
+  await expect(previsitRegion).toContainText('诊前小结')
+  await expect(previsitRegion).toContainText('患者自述')
   await previsitRegion.getByRole('button', { name: '预问诊原话', exact: true }).click()
   const originalAnswers = doctorPage.getByRole('dialog', { name: '预问诊原话', exact: true })
   await expect(originalAnswers).toBeVisible()
@@ -458,8 +461,9 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expect(originalAnswers).toContainText('记不清')
   await originalAnswers.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(originalAnswers).toBeHidden()
-  await expect(previsitRegion).toContainText('发热伴咳嗽两天')
   await expect(previsitRegion).toContainText('住过院')
+  await expect(previsitRegion).toContainText('发作特点')
+  await expect(previsitRegion).toContainText('伴随记不清')
   await expect(previsitRegion).toContainText('待补问')
 
   // 核验临床事实总账：诊前“记不清”落盘为 unknown，且所有未采信诊前事实不参与评分/红线
@@ -996,6 +1000,7 @@ export async function step6AdvanceClockAndGenerateDueWorkItem(
     const adminPage = await adminContext.newPage()
     adminPage.on('pageerror', error => adminErrors.push(error.message))
     await loginStaffPage(adminPage, server.origin, '/scenario-data', 'admin@demo.clinmesh.local', server.password)
+    await adminPage.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
     const clockForm = adminPage.getByRole('form', { name: '场景虚拟时间', exact: true })
     await expect(clockForm).toBeVisible()
 

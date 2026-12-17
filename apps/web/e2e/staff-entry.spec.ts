@@ -116,6 +116,7 @@ test('挂号生产块首次请求失败后可在原页面重试', async ({ page,
 test('sandbox 管理员切回场景后迟到的挂号块不挂载旧岗位', async ({ page, browserApp }) => {
   await login(page, browserApp, 'admin')
   await page.goto(`${browserApp.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const scenario = page.getByRole('form', { name: '场景虚拟时间' })
   await expect(scenario).toBeVisible()
   let release!: () => void

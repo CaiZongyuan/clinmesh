@@ -198,6 +198,7 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
 
   // 1. Admin prepares PCI catalog & 5-case Authored Case Pack on `/scenario-data`
   await login(page, origin, password, 'admin', '/scenario-data')
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const prepRegion = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await expect(prepRegion).toBeVisible()
   await prepRegion.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
