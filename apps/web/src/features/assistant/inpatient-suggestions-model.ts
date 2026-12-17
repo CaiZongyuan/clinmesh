@@ -19,6 +19,7 @@ export interface InpatientSuggestionCard {
   readonly category: 'rounding' | 'decision' | 'safety' | 'discharge' | 'ward'
   readonly evidence: string
   readonly id: string
+  readonly priorityLabel?: string | undefined
   readonly rationale: string
   readonly sbarDraft?: string | undefined
   readonly severity: 'critical' | 'warning' | 'info' | 'success'
@@ -306,33 +307,147 @@ export function deriveInpatientSuggestions(input: {
     return cards
   }
 
-  // Ward-level board mode (no individual patient opened yet)
+  // Ward-level board mode (no individual patient opened yet):
+  // Unify all occupied beds in deterministic clinical priority order:
+  // High-risk (P1) -> Pending decision / escalation / bradycardia watch (P2) -> Stable discharge-ready (P3)
   if (wardOverview) {
-    const occupied = wardOverview.beds.filter(b => b.occupied && b.admissionId !== null)
-    for (const bed of occupied) {
-      const mews = bed.latestMews?.total ?? 0
-      const urgent = bed.riskTier === 'high' || mews >= 4 || bed.hasStandbyPciDecision || bed.unacknowledgedEscalationCount > 0
-      if (!urgent) continue
-      const idWard = `ward-bed:${bed.admissionId}`
-      const targetStage: InpatientStage = bed.hasStandbyPciDecision && bed.riskTier !== 'high' ? 'surgery' : 'monitoring'
+    const occupied = wardOverview.beds.filter(
+      (bed): bed is InpatientWardMonitoringOverview['beds'][number] & { admissionId: string } =>
+        bed.occupied && bed.admissionId !== null,
+    )
+
+    const ranked = occupied
+      .map((bed) => {
+        const mews = bed.latestMews?.total ?? 0
+        const hasOliguria = bed.todayFluidBalance?.oliguriaAlert === true
+        const hasOverload = bed.todayFluidBalance?.balanceAlert === 'positive-overload'
+        const lowSpo2 = (bed.latestVital?.oxygenSaturationPct ?? 100) < 94
+        const brady = (bed.latestVital?.pulseBpm ?? 70) < 55
+
+        let score = 0
+        if (bed.riskTier === 'high' || mews >= 4) score += 100
+        if (bed.hasStandbyPciDecision) score += 60
+        if (hasOliguria || hasOverload) score += 40
+        if (bed.unacknowledgedEscalationCount > 0) score += 35
+        if (lowSpo2) score += 30
+        if (bed.riskTier === 'medium' || bed.riskTier === 'watch') score += 25
+        if (brady) score += 20
+
+        const isCritical = bed.riskTier === 'high' || mews >= 4 || hasOliguria || lowSpo2
+        const isWarning = !isCritical && (
+          bed.hasStandbyPciDecision
+          || bed.unacknowledgedEscalationCount > 0
+          || brady
+          || bed.riskTier === 'medium'
+          || bed.riskTier === 'watch'
+        )
+        const severity: InpatientSuggestionCard['severity'] = isCritical
+          ? 'critical'
+          : isWarning
+            ? 'warning'
+            : 'success'
+
+        const targetStage: InpatientStage = bed.hasStandbyPciDecision && !isCritical
+          ? 'surgery'
+          : severity === 'success'
+            ? 'discharge'
+            : 'monitoring'
+
+        const category: InpatientSuggestionCard['category'] = isCritical
+          ? 'safety'
+          : bed.hasStandbyPciDecision
+            ? 'decision'
+            : severity === 'success'
+              ? 'discharge'
+              : 'ward'
+
+        const reasons: string[] = []
+        if (mews >= 4) reasons.push(t(`MEWS ${mews} 分高危`, `MEWS ${mews} high risk`))
+        if (hasOliguria && bed.todayFluidBalance) {
+          reasons.push(t(`24h 少尿 ${bed.todayFluidBalance.urineMl} mL`, `Oliguria ${bed.todayFluidBalance.urineMl} mL`))
+        }
+        if (hasOverload && bed.todayFluidBalance) {
+          reasons.push(t(`净入超负荷 +${bed.todayFluidBalance.netBalanceMl} mL`, `Fluid overload +${bed.todayFluidBalance.netBalanceMl} mL`))
+        }
+        if (lowSpo2 && bed.latestVital) {
+          reasons.push(`SpO₂ ${bed.latestVital.oxygenSaturationPct}%`)
+        }
+        if (bed.hasStandbyPciDecision) {
+          reasons.push(t('造影后待同台 PCI 决策', 'Ad-hoc PCI decision pending'))
+        }
+        if (brady && bed.latestVital) {
+          reasons.push(t(`窦缓 HR ${bed.latestVital.pulseBpm}（慎用 β 阻滞剂）`, `Bradycardia HR ${bed.latestVital.pulseBpm} (hold β-blocker)`))
+        }
+        if (bed.unacknowledgedEscalationCount > 0) {
+          reasons.push(t(`${bed.unacknowledgedEscalationCount} 条护理上报待查房回应`, `${bed.unacknowledgedEscalationCount} unacknowledged escalation(s)`))
+        }
+        const rationale = reasons.length > 0
+          ? reasons.join(' · ')
+          : bed.watchFlags.map(f => (zh ? f.labelZh : f.labelEn)).join(' · ')
+            || t('体征平稳无预警，可评估二级预防带药及出院准备。', 'Stable vitals with no alerts; evaluate secondary prevention and discharge readiness.')
+
+        const actionHeadline = isCritical
+          ? t('需优先床旁查房', 'Priority bedside round')
+          : bed.hasStandbyPciDecision
+            ? t('待同台 PCI 决策', 'Ad-hoc PCI decision')
+            : isWarning
+              ? t('待医生查房回应', 'Physician review needed')
+              : t('可评估出院准备', 'Evaluate discharge readiness')
+
+        const evidenceParts = [
+          `MEWS ${mews}`,
+          `HR ${bed.latestVital?.pulseBpm ?? '—'}`,
+          `SpO₂ ${bed.latestVital?.oxygenSaturationPct ?? '—'}%`,
+        ]
+        if (bed.todayFluidBalance) {
+          const sign = bed.todayFluidBalance.netBalanceMl >= 0 ? '+' : ''
+          evidenceParts.push(
+            t(
+              `24h 净平衡 ${sign}${bed.todayFluidBalance.netBalanceMl} mL`,
+              `24h net ${sign}${bed.todayFluidBalance.netBalanceMl} mL`,
+            ),
+          )
+        }
+
+        const askPrompt = severity === 'success'
+          ? t(
+              `患者 ${bed.bedName} ${bed.patientName ?? ''}（${bed.primaryDiagnosisDisplay ?? '在院患者'}）目前体征平稳（${evidenceParts.join('，')}），请核查是否满足出院条件并列出二级预防带药与出院宣教要点。`,
+              `Patient ${bed.bedName} ${bed.patientName ?? ''} (${evidenceParts.join(', ')}) is stable. Audit discharge readiness and secondary prevention plan.`,
+            )
+          : t(
+              `请针对 ${bed.bedName} ${bed.patientName ?? ''}（${bed.primaryDiagnosisDisplay ?? '在院患者'}；${evidenceParts.join('，')}）生成结构化查房研判：1）当前首要风险归因；2）今日必须核查的用药与容量/安全红线；3）可直接用于查房记录的 SBAR 摘要与下一步动作建议。`,
+              `Generate a structured rounding assessment for ${bed.bedName} ${bed.patientName ?? ''} (${evidenceParts.join(', ')}): 1) top risk drivers; 2) medication/fluid safety redlines; 3) SBAR round note & next actions.`,
+            )
+
+        return {
+          actionHeadline,
+          askPrompt,
+          bed,
+          category,
+          evidence: evidenceParts.join(' · '),
+          rationale,
+          score,
+          severity,
+          targetStage,
+        }
+      })
+      .sort((a, b) => b.score - a.score || a.bed.bedName.localeCompare(b.bed.bedName, 'zh-CN'))
+
+    for (let idx = 0; idx < ranked.length; idx += 1) {
+      const item = ranked[idx]!
+      const idWard = `ward-bed:${item.bed.admissionId}`
       cards.push({
         id: idWard,
-        category: 'ward',
-        severity: bed.riskTier === 'high' || mews >= 4 ? 'critical' : 'warning',
-        title: `${bed.bedName} ${bed.patientName ?? ''} · ${bed.hasStandbyPciDecision ? t('待同台 PCI 决策', 'Ad-hoc PCI decision') : t('需优先床旁查房', 'Priority bedside round')}`,
-        rationale: bed.watchFlags.map(f => (zh ? f.labelZh : f.labelEn)).join(' · ')
-          || (bed.primaryDiagnosisDisplay ?? t('存在待处理住院事项', 'Pending inpatient action')),
-        evidence: t(
-          `MEWS ${mews} · HR ${bed.latestVital?.pulseBpm ?? '—'} · SpO₂ ${bed.latestVital?.oxygenSaturationPct ?? '—'}%`,
-          `MEWS ${mews} · HR ${bed.latestVital?.pulseBpm ?? '—'} · SpO₂ ${bed.latestVital?.oxygenSaturationPct ?? '—'}%`,
-        ),
+        priorityLabel: `P${idx + 1}`,
+        category: item.category,
+        severity: item.severity,
+        title: `${item.bed.bedName} ${item.bed.patientName ?? ''} · ${item.actionHeadline}`,
+        rationale: item.rationale,
+        evidence: item.evidence,
         actionKind: 'select-admission',
-        admissionId: bed.admissionId,
-        stage: targetStage,
-        askPrompt: t(
-          `请为 ${bed.bedName} ${bed.patientName ?? ''} 生成今日查房重点研判与风险清单。`,
-          `Generate a focused rounding summary for ${bed.bedName} ${bed.patientName ?? ''}.`,
-        ),
+        admissionId: item.bed.admissionId,
+        stage: item.targetStage,
+        askPrompt: item.askPrompt,
         status: dismissedMap[idWard] ? 'dismissed' : 'pending',
       })
     }

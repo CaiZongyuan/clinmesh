@@ -21,7 +21,7 @@ import {
   ShieldAlertIcon,
   StethoscopeIcon,
 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import type { z } from 'zod'
 import { inpatientCareDay } from '../../shell/inpatient-scope.ts'
 import { patientAge } from '../../shell/workspace-format.ts'
@@ -41,7 +41,6 @@ interface InpatientWardBoardProps {
   locale: WorkspaceLocale
   onRefresh: () => void
   onSelectAdmission: (admissionId: string, stage?: InpatientStage) => void
-  radarSlot?: ReactNode
   virtualTime: string | undefined
   wardMonitoring: InpatientWardMonitoringOverview | undefined
 }
@@ -197,7 +196,6 @@ export function InpatientWardBoard({
   locale,
   onRefresh,
   onSelectAdmission,
-  radarSlot,
   virtualTime,
   wardMonitoring,
 }: InpatientWardBoardProps): React.JSX.Element {
@@ -442,9 +440,6 @@ export function InpatientWardBoard({
           </CardContent>
         </Card>
       </div>
-
-      {/* Optional Ward AI Rounding Radar Slot (Slice 4) */}
-      {radarSlot}
 
       {/* Bed Telemetry Grid */}
       {filteredBeds.length === 0 ? (

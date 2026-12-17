@@ -2,6 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { calculateInpatientMews } from '@clinmesh/core/inpatient-monitoring'
+import type { InpatientWardMonitoringOverview } from '@clinmesh/contracts/inpatient-monitoring'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
 import type { InpatientCopilotSnapshot } from './inpatient-copilot-data.ts'
@@ -296,5 +297,231 @@ describe('InpatientSuggestionsPane (#1034)', () => {
     // Optional explicit handoff to AI chat works only when user explicitly clicks it
     await user.click(screen.getByTestId('inpatient-ai-brief-open-chat'))
     expect(onOpenChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('病区模式统一按 P1 高危 → P2 待决策 → P3 平稳待出院排序并纳入全部在床患者', async () => {
+    const user = userEvent.setup()
+    const onAskAi = vi.fn()
+    const onGenerateBrief = vi.fn()
+    const lowMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 68, respirationBpm: 16, systolicMmHg: 122, temperatureC: 36.5 })
+    const bradyMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 51, respirationBpm: 17, systolicMmHg: 132, temperatureC: 36.6 })
+    const highMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 114, respirationBpm: 24, systolicMmHg: 146, temperatureC: 37.1 })
+
+    const wardOverview: InpatientWardMonitoringOverview = {
+      beds: [
+        // Intentionally out of priority order (1床 warning, 2床 high-risk, 3床 stable)
+        {
+          admissionId: 'adm-1',
+          admissionStatus: 'admitted',
+          admittedAt: nowIso,
+          bedId: 'bed-1',
+          bedName: '1床',
+          currentNursingLevel: 'level-1',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: true,
+          inpatientNumber: 'ZY-001',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: bradyMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
+            businessDay: '2026-08-25',
+            consciousness: 'alert',
+            mews: bradyMews,
+            observationId: 'obs-1',
+            observationVersion: '1',
+            oxygenSaturationPct: 98,
+            oxygenSupport: 'room-air',
+            provenanceId: 'prov-1',
+            pulseBpm: 51,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 17,
+            revision: 1,
+            temperatureC: 36.6,
+          },
+          occupied: true,
+          patientBirthDate: '1967-04-12',
+          patientGender: 'female',
+          patientId: 'pat-1',
+          patientName: '周秀兰',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 1,
+          primaryDiagnosisDisplay: '冠状动脉粥样硬化性心脏病',
+          recentVitals: [],
+          riskTier: 'watch',
+          roomId: 'room-1',
+          stayDay: 2,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-1',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+        {
+          admissionId: 'adm-2',
+          admissionStatus: 'admitted',
+          admittedAt: nowIso,
+          bedId: 'bed-2',
+          bedName: '2床',
+          currentNursingLevel: 'special',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: false,
+          inpatientNumber: 'ZY-002',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: highMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 86, systolicMmHg: 146 },
+            businessDay: '2026-08-25',
+            consciousness: 'alert',
+            mews: highMews,
+            observationId: 'obs-2',
+            observationVersion: '1',
+            oxygenSaturationPct: 91,
+            oxygenSupport: 'nasal-cannula',
+            provenanceId: 'prov-2',
+            pulseBpm: 114,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 24,
+            revision: 1,
+            temperatureC: 37.1,
+          },
+          occupied: true,
+          patientBirthDate: '1958-01-10',
+          patientGender: 'male',
+          patientId: 'pat-2',
+          patientName: '赵德明',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: '冠状动脉粥样硬化性心脏病',
+          recentVitals: [],
+          riskTier: 'high',
+          roomId: 'room-1',
+          stayDay: 2,
+          todayFluidBalance: {
+            balanceAlert: 'positive-overload',
+            businessDay: '2026-08-25',
+            drainageMl: 0,
+            entryCount: 3,
+            ivInfusionMl: 1100,
+            netBalanceMl: 1570,
+            oliguriaAlert: true,
+            oralMl: 850,
+            totalIntakeMl: 1950,
+            totalOutputMl: 380,
+            urineMl: 380,
+          },
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-1',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+        {
+          admissionId: 'adm-3',
+          admissionStatus: 'admitted',
+          admittedAt: nowIso,
+          bedId: 'bed-3',
+          bedName: '3床',
+          currentNursingLevel: 'level-2',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: false,
+          inpatientNumber: 'ZY-003',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: lowMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 74, systolicMmHg: 122 },
+            businessDay: '2026-08-25',
+            consciousness: 'alert',
+            mews: lowMews,
+            observationId: 'obs-3',
+            observationVersion: '1',
+            oxygenSaturationPct: 99,
+            oxygenSupport: 'room-air',
+            provenanceId: 'prov-3',
+            pulseBpm: 68,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 16,
+            revision: 1,
+            temperatureC: 36.5,
+          },
+          occupied: true,
+          patientBirthDate: '1964-06-02',
+          patientGender: 'male',
+          patientId: 'pat-3',
+          patientName: '林建国',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: '冠状动脉粥样硬化性心脏病',
+          recentVitals: [],
+          riskTier: 'low',
+          roomId: 'room-2',
+          stayDay: 2,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 0,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-1',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+      ],
+      generatedAt: nowIso,
+      summary: {
+        emptyBeds: 1,
+        escalationCount: 2,
+        highRiskCount: 1,
+        occupiedBeds: 3,
+        pendingDecisionCount: 2,
+        totalBeds: 4,
+        watchCount: 1,
+      },
+      wards: [{ id: 'ward-1', name: '心内一病区', organizationId: 'org-1' }],
+    }
+
+    render(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        brief={null}
+        onAskAi={onAskAi}
+        onGenerateBrief={onGenerateBrief}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={null}
+        wardOverview={wardOverview}
+        zh={true}
+      />,
+    )
+
+    const priorityBadges = screen.getAllByTestId('inpatient-suggestion-priority')
+    expect(priorityBadges.map(el => el.textContent?.trim())).toEqual(['P1', 'P2', 'P3'])
+
+    const listText = screen.getByTestId('inpatient-suggestions-list').textContent ?? ''
+    const idxZhao = listText.indexOf('2床 赵德明')
+    const idxZhou = listText.indexOf('1床 周秀兰')
+    const idxLin = listText.indexOf('3床 林建国')
+    expect(idxZhao).toBeGreaterThan(-1)
+    expect(idxZhou).toBeGreaterThan(idxZhao)
+    expect(idxLin).toBeGreaterThan(idxZhou)
+
+    // Single ward brief trigger in top ward banner triggers in-place ward brief without jumping to chat
+    await user.click(screen.getByTestId('inpatient-generate-brief-btn'))
+    expect(onGenerateBrief).toHaveBeenCalledTimes(1)
+    expect(onGenerateBrief.mock.calls[0]?.[1]).toBe('ward')
+    expect(onAskAi).not.toHaveBeenCalled()
+
+    // Clicking P3 stable bed navigates directly to discharge evaluation stage
+    await user.click(screen.getByRole('button', { name: /前往出院评估/ }))
+    const action = useInpatientCopilotBridgeStore.getState().pendingActionRequest
+    expect(action?.kind).toBe('select-admission')
+    expect(action?.admissionId).toBe('adm-3')
+    expect(action?.stage).toBe('discharge')
   })
 })

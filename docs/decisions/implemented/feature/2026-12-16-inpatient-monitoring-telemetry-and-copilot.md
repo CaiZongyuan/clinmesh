@@ -25,7 +25,7 @@ Status: implemented
    - 新增 `inpatient-monitoring-specialty.tsx` 聚合关键检验参考区间微标尺、心电图/心超/冠脉造影结构化结论与 6 项确定性临床风险评分；于 SBAR 交班流提供一键 `查房已阅并回应` 调用真实 `inpatient.daily-care.record`（`entryKind: 'doctor-round'`）。
 4. **AI 全病区巡检雷达与住院右侧双页签副驾驶（`#1034`）**：
    - 新增纯客户端视图与一次性动作桥接 `apps/web/src/shell/inpatient-copilot-bridge.ts`（仅存客户端选中床位、写锁态、已采纳/忽略 UI 标记与一次性唤起/动作指令，按工作区/Epoch/岗位签名自动重置，**绝不在 Zustand 中镜像服务端 payload**），并由 `apps/web/src/features/assistant/inpatient-copilot-data.ts` 经 `useCachedQueryData` 直接订阅 TanStack Query 缓存派生实时床旁快照（覆盖 `ckd-epi-2021-egfr` 评分与本院检验目录血钾/肌酐编码），严格保持 `features/inpatient` 与 `features/assistant` 零直接导入。
-   - 新增 `inpatient-ward-ai-radar.tsx` 嵌入病区全景板顶部，按 MEWS/少尿/低氧/围术期/上报确定性排定今日查房优先级；在监测异常体征、24h 出入量异常与异常检验微标尺挂载行内 `✦ AI 归因 / 解读` 按钮，点击后自动展开右侧抽屉并待接诊上下文绑定一致后再发送带客观数据的精准提问。
+   - 病区主区（`inpatient-ward-board.tsx`）仅保留 KPI 概览与床位全景卡片，避免与右侧建议栏信息重合；全病区查房优先级队列（纳入全部在床患者，按 `P1 高危 → P2 待决策/上报 → P3 平稳待出院` 确定性排序）与原位流式「AI 全病区查房巡检简报」统一收拢至右侧「智能建议」页签。同时在监测异常体征、24h 出入量异常与异常检验微标尺保留行内 `✦ AI 归因 / 解读` 按钮，点击后自动展开右侧抽屉并待接诊上下文绑定一致后再发送带客观数据的精准提问。
    - 扩展 `ClinicianAssistantSidebar` 为住院医生开放「智能建议 | AI 助手」双页签，新增 `inpatient-suggestions-model.ts` 与 `inpatient-suggestions-pane.tsx`，顶部原位承接 `ClinicianApprovalCard`（严守 `data-agent-confirm` 高危审批门禁），中部确定性展示窦缓 β 阻滞剂拦截、低氧、少尿超负荷、CKD 3b+ 与高钾红线，并提供一键采纳查房 SBAR 回应建议（调用真实 `inpatient.daily-care.record` 并在服务端成功提交后才标记已采纳并实时对账为「已写入查房 ✓」）。
 5. **跨天/多周趋势无截断、复用共享日期选择器闭环与声明式可插拔轨道引擎（`#1061`）**：
    - 在 `@clinmesh/ui/components/date-picker`（基于 `@ui-sdk/react/date-picker`）补齐 Portal 容器支持并新增共享 `DateRangePickerField`（原生 `mode="range"` + `DatePickerPreset` + `DatePickerClear`），同步在组件工作坊补齐可视示例。
@@ -44,5 +44,5 @@ Status: implemented
 
 - **正向收益**：住院医生首次获得“病区全景雷达 → 单床多轨可视化与三测单 → 检验/专科/评分聚合 → 右侧双页签安全红线与一键查房闭环”的完整临床工作流；同时为 Agent 暴露了标准只读病区监护能力 `inpatient.ward-monitoring.read`。
 - **维护约束**：
-  - 凡修改 `inpatientMonitoringBundleSchema` 或 `inpatientWardMonitoringOverviewSchema` 字段时，需同步检查 `inpatient-ward-board.tsx`、`inpatient-ward-ai-radar.tsx`、`inpatient-copilot-bridge.ts` 与 `agent-his-tools.ts` 压缩器。
+  - 凡修改 `inpatientMonitoringBundleSchema` 或 `inpatientWardMonitoringOverviewSchema` 字段时，需同步检查 `inpatient-ward-board.tsx`、`inpatient-suggestions-model.ts`、`inpatient-copilot-bridge.ts` 与 `agent-his-tools.ts` 压缩器。
   - 凡调整 `ClinicianAssistantSidebar` 双页签逻辑时，须保持门诊自动伴随建议开关与暂停条仅对 `outpatient-doctor` 生效，避免误在 `inpatient-doctor` 渲染门诊专用提示栏。

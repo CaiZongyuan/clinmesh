@@ -128,15 +128,9 @@ export function InpatientSuggestionsPane({
         ),
       }
     }
-    const wardLines = (wardOverview?.beds ?? [])
-      .filter(b => b.occupied && b.admissionId !== null)
-      .map((bed) => {
-        const mews = bed.latestMews ? `MEWS ${bed.latestMews.total}` : 'MEWS -'
-        const hr = bed.latestVital ? `HR ${bed.latestVital.pulseBpm}` : ''
-        const spo2 = bed.latestVital ? `SpO2 ${bed.latestVital.oxygenSaturationPct}%` : ''
-        const flags = bed.watchFlags.map(f => (zh ? f.labelZh : f.labelEn)).join('、')
-        return `- ${bed.bedName} ${bed.patientName ?? ''}（${bed.primaryDiagnosisDisplay ?? '待诊断'}）：${mews} ${hr} ${spo2}${flags ? `；关注：${flags}` : ''}${bed.hasStandbyPciDecision ? (zh ? '；待同台 PCI 决策' : '; pending Ad-hoc PCI') : ''}`
-      })
+    const wardLines = cards.map(
+      card => `- ${card.priorityLabel ? `${card.priorityLabel} ` : ''}${card.title}（${card.evidence}）：${card.rationale}`,
+    )
     return {
       kind: 'ward',
       prompt: t(
@@ -204,17 +198,33 @@ export function InpatientSuggestionsPane({
             </p>
           </div>
         ) : (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2 font-semibold text-foreground">
-              <span>{t('全病区实时查房雷达', 'Ward live rounding radar')}</span>
-              {wardOverview ? (
-                <Badge className="text-[10px] tabular-nums" variant="info">
-                  {t(`在床 ${wardOverview.summary.occupiedBeds} 床`, `${wardOverview.summary.occupiedBeds} occupied`)}
-                </Badge>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-foreground">
+              <div className="flex items-center gap-1.5">
+                <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-info" />
+                <span>{t('全病区实时查房雷达', 'Ward live rounding radar')}</span>
+                {wardOverview ? (
+                  <Badge className="text-[10px] tabular-nums" variant="info">
+                    {t(`在床 ${wardOverview.summary.occupiedBeds} 床`, `${wardOverview.summary.occupiedBeds} occupied`)}
+                  </Badge>
+                ) : null}
+              </div>
+              {!brief ? (
+                <Button
+                  className="h-6 gap-1 border-info/40 bg-card px-2 text-[11px] font-medium text-info hover:bg-info/10"
+                  data-testid="inpatient-generate-brief-btn"
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                  onClick={triggerInPlaceBrief}
+                >
+                  <SparklesIcon aria-hidden="true" className="size-3" />
+                  <span>{t('生成巡检简报', 'Ward brief')}</span>
+                </Button>
               ) : null}
             </div>
             <p className="text-[11px] text-muted-foreground">
-              {t('选择任一床位即可联动床旁安全红线与查房建议，或直接从下方高优事项进入。', 'Select any bed for bedside safety redlines and SBAR suggestions, or jump from priority alerts below.')}
+              {t('按高危预警 → 待决策/上报 → 平稳待出院自动排序今日查房优先级，可在当前区域原位归纳巡检简报。', 'Ranks beds by high risk, pending decisions/escalations, and discharge readiness with in-place AI brief synthesis.')}
             </p>
           </div>
         )}
@@ -379,7 +389,9 @@ export function InpatientSuggestionsPane({
       <section className="space-y-2" data-testid="inpatient-suggestions-list">
         <div className="flex items-center justify-between">
           <h3 className="text-[11px] font-semibold uppercase text-muted-foreground">
-            {t('智能查房与路径建议', 'Rounding & Pathway Suggestions')}
+            {snapshot
+              ? t('智能查房与路径建议', 'Rounding & Pathway Suggestions')
+              : t('全病区查房优先级队列', 'Ward Rounding Priority Queue')}
           </h3>
           <span className="text-[11px] tabular-nums text-muted-foreground">
             {t(`${activeCards.filter(c => c.status === 'pending').length} 项待处理`, `${activeCards.filter(c => c.status === 'pending').length} pending`)}
@@ -410,7 +422,28 @@ export function InpatientSuggestionsPane({
                 data-suggestion-status={card.status}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="font-semibold leading-snug text-foreground">{card.title}</span>
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    {card.priorityLabel ? (
+                      <Badge
+                        className={cn(
+                          'mt-0.5 shrink-0 px-1.5 text-[10px] tabular-nums',
+                          card.severity === 'critical'
+                            ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                            : card.severity === 'warning'
+                              ? 'border-warning/50 bg-warning/15 text-warning'
+                              : card.severity === 'success'
+                                ? 'border-success/40 bg-success/10 text-success'
+                                : 'border-info/40 bg-info/10 text-info',
+                        )}
+                        data-testid="inpatient-suggestion-priority"
+                        variant="outline"
+                      >
+                        {card.severity === 'critical' ? <ShieldAlertIcon aria-hidden="true" className="mr-0.5 size-2.5" /> : null}
+                        {card.priorityLabel}
+                      </Badge>
+                    ) : null}
+                    <span className="font-semibold leading-snug text-foreground">{card.title}</span>
+                  </div>
                   {isReconciled ? (
                     <Badge className="shrink-0 gap-1 text-[10px]" variant="success">
                       <CheckIcon aria-hidden="true" className="size-2.5" />
@@ -551,31 +584,31 @@ export function InpatientSuggestionsPane({
         ) : null}
       </section>
 
-      {/* 5. Footer In-Place AI Brief Trigger (stays inside Smart Suggestions) */}
-      <div className="mt-4 border-t border-border pt-3">
-        <Button
-          className="w-full gap-1.5 border-info/40 bg-info/10 text-xs text-info hover:bg-info/15"
-          data-testid="inpatient-generate-brief-btn"
-          disabled={brief?.isRunning === true}
-          size="sm"
-          type="button"
-          variant="outline"
-          onClick={triggerInPlaceBrief}
-        >
-          {brief?.isRunning ? (
-            <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
-          ) : (
-            <SparklesIcon aria-hidden="true" className="size-3.5" />
-          )}
-          <span>
-            {brief?.isRunning
-              ? t('正在生成并归纳简报…', 'Synthesizing brief…')
-              : snapshot
-                ? t('让 AI 生成完整查房研判', 'Generate bedside rounding brief')
-                : t('让 AI 生成全病区查房巡检简报', 'Generate ward rounding brief')}
-          </span>
-        </Button>
-      </div>
+      {/* 5. Footer In-Place AI Brief Trigger (bedside mode; ward mode places its single trigger in the top radar banner) */}
+      {snapshot ? (
+        <div className="mt-4 border-t border-border pt-3">
+          <Button
+            className="w-full gap-1.5 border-info/40 bg-info/10 text-xs text-info hover:bg-info/15"
+            data-testid="inpatient-generate-brief-btn"
+            disabled={brief?.isRunning === true}
+            size="sm"
+            type="button"
+            variant="outline"
+            onClick={triggerInPlaceBrief}
+          >
+            {brief?.isRunning ? (
+              <LoaderCircleIcon aria-hidden="true" className="size-3.5 animate-spin" />
+            ) : (
+              <SparklesIcon aria-hidden="true" className="size-3.5" />
+            )}
+            <span>
+              {brief?.isRunning
+                ? t('正在生成并归纳简报…', 'Synthesizing brief…')
+                : t('让 AI 生成完整查房研判', 'Generate bedside rounding brief')}
+            </span>
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }

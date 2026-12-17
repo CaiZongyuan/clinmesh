@@ -4,7 +4,6 @@ import { InpatientPatientHeader, InpatientQueueGroup } from '../../shell/inpatie
 import { InpatientPatientWorkspace, inpatientStatus } from './inpatient-patient-workspace.tsx'
 import { InpatientNurseBench } from './inpatient-nurse-bench.tsx'
 import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
-import { InpatientWardAiRadar } from './inpatient-ward-ai-radar.tsx'
 import { InpatientWardBoard } from './inpatient-ward-board.tsx'
 import { InpatientInsuranceReview } from '../billing-drg/index.ts'
 import type { InpatientStage } from '@clinmesh/contracts/agent'
@@ -382,7 +381,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
           <div><div className="text-xs text-muted-foreground">{zh ? '登记时间' : 'Registered at'}</div><div className="font-semibold tabular-nums">{formatShanghaiMinute(selected.registeredAt).slice(5)}</div></div>
         </section>
       </> : registrationForm}
-    </div> : isDoctor ? <InpatientWardBoard admissions={items} catalog={catalog.data} isPending={admissions.isPending || wardMonitoring.isPending} locale={locale} radarSlot={<InpatientWardAiRadar locale={locale} onSelectAdmission={(id, stage) => { setSelectedId(id); setRequestedStage(stage) }} wardMonitoring={wardMonitoring.data} />} virtualTime={scenario.data?.virtualTime} wardMonitoring={wardMonitoring.data} onRefresh={() => void refresh()} onSelectAdmission={(id, stage) => { setSelectedId(id); setRequestedStage(stage) }} /> : <WorkspaceCard title={zh ? '从队列选择患者' : 'Select an inpatient'}><p>{zh ? '选择当前患者后，先显示本岗位有待办的环节。' : 'Selecting a patient opens the first stage with work for your role.'}</p></WorkspaceCard>}
+    </div> : isDoctor ? <InpatientWardBoard admissions={items} catalog={catalog.data} isPending={admissions.isPending || wardMonitoring.isPending} locale={locale} virtualTime={scenario.data?.virtualTime} wardMonitoring={wardMonitoring.data} onRefresh={() => void refresh()} onSelectAdmission={(id, stage) => { setSelectedId(id); setRequestedStage(stage) }} /> : <WorkspaceCard title={zh ? '从队列选择患者' : 'Select an inpatient'}><p>{zh ? '选择当前患者后，先显示本岗位有待办的环节。' : 'Selecting a patient opens the first stage with work for your role.'}</p></WorkspaceCard>}
     {nurse && allowTransfers ? <WorkspaceCard title={zh ? '待接收转科' : 'Incoming transfers'}><InpatientIncomingTransfers session={session} locale={locale} write={write} /></WorkspaceCard> : null}
   </WorkspaceCardLayout></section></WorkspaceSubmittingProvider>
 }
