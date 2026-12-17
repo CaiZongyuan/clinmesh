@@ -86,7 +86,9 @@ const quoteIndex = z.int().nonnegative().max(64)
 const factIndex = z.int().nonnegative()
 const references = { quote: quoteIndex, factId: factIndex.nullable() }
 const vocabularyByKey = new Map(Object.entries(visitFactVocabulary.shape))
-const eventHeader = change.pick({ concept: true, conceptName: true, subject: true })
+const eventHeader = change.pick({ concept: true, conceptName: true }).extend({
+  subject: change.shape.subject.describe('事实最终归属人。更正归属时只提交正确主体的一项，沿用原事实下标和状态，禁止为误写的主体另记否认。'),
+})
 const observation = change.pick({ status: true, time: true, q: true }).extend(references)
 
 function eventPeriods(q: z.ZodType, nowQ = q) {
@@ -124,11 +126,11 @@ function expandEvent(entry: unknown): unknown[] {
 }
 
 const wireSchema = z.strictObject({
-  changes: z.array(z.union([...knownEvents, customEvent])).max(64).describe('按主体和事件提交。既往发作与明确的当下状态各占一项，分别在同一事件的 history 和 now 中选择状态与引文或填 null。再基于这些事实组织摘要与回复。'),
-  ...modelSchema.omit({ changes: true }).shape,
-  gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一事实目标。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
+  changes: z.array(z.union([...knownEvents, customEvent])).max(64).describe('先处理更正，再提交独立新信息。更换主体由一个事件完成。患者主动补充的信息即使与上轮问题无关也要记录。核对有无排他描述，明确局限一处也表达了对其他部位的否认。既往发作与明确的当下状态各占一项，分别在同一事件的 history 和 now 中选择状态与引文或填 null。再基于这些事实组织摘要与回复。'),
+  ...modelSchema.omit({ changes: true, gap: true, reply: true }).shape,
+  gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一新目标。避开 messages 已问过的目标，包括同义或上下级键。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
   card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
-  reply: modelSchema.shape.reply.describe('一句回应、一个问题，使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
+  reply: modelSchema.shape.reply.describe('围绕 gap 只问一个新问题。不要复述已知内容，也不要把之前的问题再问一遍。使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
   clues: modelSchema.shape.clues.unwrap().describe('患者提到持有的资料。title 仅摘取原话中的资料名称，不附加时间、持有人、来源或携带状态。quote 保留完整语境。'),
   collections: modelSchema.shape.collections.unwrap(),
 })
@@ -154,7 +156,7 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
     if (typeof approx === 'object') approx.description = '每个数值独立判断是否估计。约数即使上下限相等也填 true，明确精确值才填 false。'
     if ('factId' in node.properties || 'conceptName' in node.properties) {
       const { factId, conceptName, quote } = node.properties
-      if (typeof factId === 'object') factId.description = '新增必须为 null。修订时填 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
+      if (typeof factId === 'object') factId.description = '新增必须为 null。只要在更正既有陈述（包括改为另一人的经历）就必须填原事实的 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
       if (typeof conceptName === 'object') conceptName.description = '已有词表键一律为 null，仅自建键填中文名。'
       if (typeof quote === 'object') quote.description = '本轮 quotes 的数组下标，从 0 开始。选择支持整项事实的原文。多个分句共同支持时选 0（整段 text）。'
     }
@@ -253,7 +255,11 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const { workspaceId, epoch, scopeId, patientId } = session
   const taskKey = hash([workspaceId, epoch, scopeId, patientId])
   const requestId = hash([taskKey, result, session.sessionId, text])
-  const systemPrompt = [framework, ...(context.layers ?? [])].join('\n')
+  const followUp = view.messages.length ? [
+    '续轮先按患者本轮实际表达理解，允许答非所问。逐一核对更正、范围限定和独立补充，再作下一问。更正主体时改原事实的 subject，沿用其 index，不拆成一否一肯。明确排他范围时要记录其否认的内容。',
+    '检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
+  ] : []
+  const systemPrompt = [framework, ...(context.layers ?? []), ...followUp].join('\n')
   const registration = context.registration ?? view.registration
   // 只分隔原话，不在服务端推断任何事实。下标不跨轮复用。
   const quotes = [text]
