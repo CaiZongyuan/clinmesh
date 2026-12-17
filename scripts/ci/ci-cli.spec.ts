@@ -133,7 +133,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     }))
     expect(JSON.parse(outputs.selection!)).toEqual(plan)
     expect(outputs).toMatchObject({
-      checks: 'true', boot_matrix: 'false', unit_server: 'false', unit: 'false', browser: 'false', e2e: 'false',
+      checks: 'true', boot_matrix: 'true', unit_server: 'false', unit: 'false', browser: 'false', e2e: 'false',
       unit_server_shards: '["1/1"]', unit_shards: '["1/1"]', browser_shards: '["1/1"]', e2e_shards: '["1/1"]',
     })
   })
@@ -293,13 +293,16 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
-      'boot-matrix': { result: 'skipped' },
+      'boot-matrix': { result: 'success' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' } }
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify(results),
     }, script)).code).toBe(0)
+    expect((await run(fixture.directory, ['verify'], {
+      ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify({ ...results, 'boot-matrix': { result: 'skipped' } }),
+    }, script)).code).not.toBe(0)
     expect(existsSync(join(fixture.directory, 'node_modules'))).toBe(false)
   })
 })
@@ -598,7 +601,7 @@ describe('CI result aggregation through the CLI', () => {
 
 describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
   const sourceChange = { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }
-  const groups = [['checks'], ['boot-matrix'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/7']] as const
+  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/7']] as const
 
   function reusable(commits: Array<Record<string, string>>, baseline: Record<string, string> = {}) {
     const fixture = withPnpm(pullRequest(commits, {
@@ -657,7 +660,6 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     const before = await keys(reusable([{ 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }]))
     const afterPureServer = await keys(reusable([{ 'apps/server/src/runtime.ts': 'export const runtime = 3\n' }]))
     expect(afterPureServer.browser).toBe(before.browser)
-    expect(afterPureServer['boot-matrix']).not.toBe(before['boot-matrix'])
     expect(afterPureServer['unit-server']).not.toBe(before['unit-server'])
     expect(afterPureServer.e2e).not.toBe(before.e2e)
 
@@ -673,9 +675,9 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     expect(after.checks).not.toBe(before.checks)
     expect(after.unit).not.toBe(before.unit)
     expect({
-      'boot-matrix': after['boot-matrix'], 'unit-server': after['unit-server'], browser: after.browser, e2e: after.e2e,
+      'unit-server': after['unit-server'], browser: after.browser, e2e: after.e2e,
     }).toEqual({
-      'boot-matrix': before['boot-matrix'], 'unit-server': before['unit-server'], browser: before.browser, e2e: before.e2e,
+      'unit-server': before['unit-server'], browser: before.browser, e2e: before.e2e,
     })
   })
 
@@ -687,9 +689,9 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     }]))
     expect(after.checks).not.toBe(before.checks)
     expect({
-      'boot-matrix': after['boot-matrix'], 'unit-server': after['unit-server'], unit: after.unit, browser: after.browser, e2e: after.e2e,
+      'unit-server': after['unit-server'], unit: after.unit, browser: after.browser, e2e: after.e2e,
     }).toEqual({
-      'boot-matrix': before['boot-matrix'], 'unit-server': before['unit-server'], unit: before.unit, browser: before.browser, e2e: before.e2e,
+      'unit-server': before['unit-server'], unit: before.unit, browser: before.browser, e2e: before.e2e,
     })
   })
 
@@ -697,7 +699,6 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     const before = await keys(reusable([sourceChange]))
     const after = await keys(reusable([sourceChange, { 'docs/guide.md': '# 指南\n\n普通说明 `bg-rose-500`。\n' }]))
     for (const stage of ['checks', 'unit', 'browser', 'e2e']) expect(after[stage]).not.toBe(before[stage])
-    expect(after['boot-matrix']).toBe(before['boot-matrix'])
     expect(after['unit-server']).toBe(before['unit-server'])
   })
 
@@ -708,9 +709,9 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     expect(after.e2e).not.toBe(before.e2e)
     expect(after.checks).not.toBe(before.checks)
     expect({
-      'boot-matrix': after['boot-matrix'], 'unit-server': after['unit-server'], unit: after.unit, browser: after.browser,
+      'unit-server': after['unit-server'], unit: after.unit, browser: after.browser,
     }).toEqual({
-      'boot-matrix': before['boot-matrix'], 'unit-server': before['unit-server'], unit: before.unit, browser: before.browser,
+      'unit-server': before['unit-server'], unit: before.unit, browser: before.browser,
     })
   })
 
@@ -720,8 +721,8 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     const after = await keys(reusable([sourceChange, { [serverTest]: `${body}\n` }]))
     expect(after['unit-server']).not.toBe(before['unit-server'])
     expect(after.checks).not.toBe(before.checks)
-    expect({ 'boot-matrix': after['boot-matrix'], unit: after.unit, browser: after.browser, e2e: after.e2e })
-      .toEqual({ 'boot-matrix': before['boot-matrix'], unit: before.unit, browser: before.browser, e2e: before.e2e })
+    expect({ unit: after.unit, browser: after.browser, e2e: after.e2e })
+      .toEqual({ unit: before.unit, browser: before.browser, e2e: before.e2e })
   })
 
   it.each([
@@ -770,7 +771,7 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     }
     const first = await pinned(fixture.base)
     const second = await pinned(fixture.head)
-    for (const stage of ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e']) expect(second[stage]).not.toBe(first[stage])
+    for (const stage of ['checks', 'unit-server', 'unit', 'browser', 'e2e']) expect(second[stage]).not.toBe(first[stage])
   })
 
   it('keeps a unit-server record when a selected-test PR adds an exclusive end-to-end edit, and invalidates it when the server test changes', async () => {
@@ -845,5 +846,47 @@ describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
     const push = { ...fixture.env, GITHUB_EVENT_NAME: 'push' }
     expect((await run(fixture.directory, ['run', 'checks'], await plannedEnv(fixture, push))).code).toBe(0)
     expect(existsSync(join(fixture.records, 'record.json'))).toBe(false)
+  })
+
+  it('always runs boot-matrix for docs-only PRs and never reuses or saves a success record even on identical candidate fingerprints', async () => {
+    const docsFixture = reusable([{ 'docs/guide.md': '# 指南\n\n纯文档变更。\n' }])
+    const docsEnv = { ...await plannedEnv(docsFixture), GITHUB_OUTPUT: join(docsFixture.records, '..', 'docs-boot.txt') }
+    expect(JSON.parse(docsEnv.CI_PLAN)).toMatchObject({ mode: 'docs' })
+    expect(await key(docsFixture, 'boot-matrix', undefined, docsFixture.env, docsEnv)).toBe('')
+
+    const docsRun = await run(docsFixture.directory, ['run', 'boot-matrix'], docsEnv)
+    expect(docsRun.code, docsRun.stderr).toBe(0)
+    expect(docsFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
+    expect(output(docsEnv.GITHUB_OUTPUT, 'saved')).toBeUndefined()
+    expect(existsSync(join(docsFixture.records, 'record.json'))).toBe(false)
+
+    // Even when a PR has identical candidate content and another stage hits a cached success record,
+    // boot-matrix still executes pnpm test:boot-matrix and ignores any pre-existing record.json.
+    const prFixture = reusable([sourceChange])
+    const prEnv = { ...await plannedEnv(prFixture), GITHUB_OUTPUT: join(prFixture.records, '..', 'pr-boot.txt') }
+    expect(await key(prFixture, 'boot-matrix', undefined, prFixture.env, prEnv)).toBe('')
+    expect(await key(prFixture, 'unit-server', '1/4', prFixture.env, prEnv)).toMatch(/^ci-success-v2-pr1-/)
+
+    mkdirSync(prFixture.records, { recursive: true })
+    writeFileSync(join(prFixture.records, 'record.json'), JSON.stringify({
+      version: 2,
+      fingerprint: 'a'.repeat(64),
+      stage: 'boot-matrix',
+      shard: '1/1',
+      run: 'https://github.example/synthetic/clinmesh/actions/runs/99/attempts/1',
+    }))
+
+    const firstBoot = await run(prFixture.directory, ['run', 'boot-matrix'], prEnv)
+    expect(firstBoot.code, firstBoot.stderr).toBe(0)
+    expect(firstBoot.stdout).toContain('启动矩阵每次合入必跑，不复用成功记录')
+    expect(prFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
+    expect(output(prEnv.GITHUB_OUTPUT, 'saved')).toBeUndefined()
+
+    rmSync(prEnv.CI_TEST_COMMAND_LOG)
+    const secondBoot = await run(prFixture.directory, ['run', 'boot-matrix'], { ...prEnv, GITHUB_RUN_ID: '102' })
+    expect(secondBoot.code, secondBoot.stderr).toBe(0)
+    expect(secondBoot.stdout).toContain('执行（启动矩阵每次合入必跑，不复用成功记录）')
+    expect(secondBoot.stdout).not.toContain('复用，来源')
+    expect(prFixture.calls().map(call => call.args)).toEqual([['test:boot-matrix']])
   })
 })

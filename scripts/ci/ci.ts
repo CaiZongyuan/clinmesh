@@ -84,11 +84,6 @@ function matchesDocsPortalTriggerPath(path: string): boolean {
 const stages = ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'] as const
 export type CiStage = typeof stages[number]
 
-const BOOT_MATRIX_TEST_FILES = new Set<string>([
-  'apps/server/tests/sys-01-sys-05-preset-boot-matrix.test.ts',
-  'apps/server/tests/kernel-hook-disabled-publisher-assembly.test.ts',
-])
-
 const testPackages = [
   ['apps/server', '@clinmesh/server', /^(src|tests)\/.*\.(test|spec)\.ts$/],
   ['apps/web', '@clinmesh/web', /^src\/.*\.(test|spec)\.tsx?$/],
@@ -242,7 +237,7 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
 }
 
 export function requiredStages(plan: CiPlan): CiStage[] {
-  if (plan.mode === 'docs') return ['checks']
+  if (plan.mode === 'docs') return ['checks', 'boot-matrix']
   if (plan.mode === 'tests') return stages
     .filter(stage => stage === 'checks' || stage === 'boot-matrix' || plan.tests.some(path => testStage(path) === stage))
   if (plan.mode === 'frontend') return ['checks', 'boot-matrix', 'unit', 'browser', 'e2e']
@@ -562,7 +557,6 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
   })
   if (stage === 'checks') return { tree: entries.map(({ meta, path }) => `${meta}\t${path}`), candidates: [] }
   const others = entries.map(({ path }) => path).filter(path => {
-    if (stage === 'boot-matrix' && BOOT_MATRIX_TEST_FILES.has(path)) return false
     const owner = testStage(path)
     return owner !== undefined && owner !== stage
   })
@@ -574,16 +568,17 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
       if (isPureBackendSource(path)) excluded.add(path)
     }
   }
-  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式（纯服务端单测与启动矩阵不编译 CSS）。
+  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式（纯服务端单测不编译 CSS）。
   const tree = entries.filter(({ path }) => !isDocumentation(path)).map(({ meta, path }) =>
     excluded.has(path) ? `${meta.split(' ')[0]}\t${path}` : `${meta}\t${path}`)
-  if (stage === 'unit-server' || stage === 'boot-matrix') return { tree, candidates: [] }
+  if (stage === 'unit-server') return { tree, candidates: [] }
   const documents = entries.map(({ path }) => path).filter(isDocumentation)
   return { tree, candidates: tailwindCandidates([...documents, ...excluded]) }
 }
 
 function successIdentity(plan: CiPlan, stage: CiStage, shard: string,
   environment: NodeJS.ProcessEnv = process.env): SuccessIdentity | { reason: string } {
+  if (stage === 'boot-matrix') return { reason: '启动矩阵每次合入必跑，不复用成功记录' }
   if (environment.GITHUB_EVENT_NAME !== 'pull_request') return { reason: '主线 push 不复用成功记录' }
   const runner = runnerIdentity.map(name => environment[name])
   if (runner.some(value => !value)) return { reason: '运行环境无法识别' }

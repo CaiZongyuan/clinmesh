@@ -74,14 +74,15 @@ function parseDocsWorkflowPullRequestPaths(workflowContent: string): string[] {
 }
 
 describe('CI checks selected for a pull request', () => {
-  it('checks ordinary documentation without starting business tests', () => {
+  it('checks ordinary documentation with doc checks and required boot-matrix without starting business tests', () => {
     const plan = createCiPlan('pull_request', [
       { status: 'M', path: 'docs/TESTING.md' },
       { status: 'A', path: 'docs/decisions/proposed/process/synthetic-ci-example.md' },
     ])
 
     expect(plan.mode).toBe('docs')
-    expect(requiredStages(plan)).toEqual(['checks'])
+    expect(requiredStages(plan)).toEqual(['checks', 'boot-matrix'])
+    expect(ciCommands(plan, 'boot-matrix')).toEqual([['test:boot-matrix']])
   })
 
   it.each(['A', 'M', 'D'])('checks engineering skill configuration in full for status %s', status => {
@@ -613,6 +614,9 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(setupYml).toContain('path: .turbo/cache')
 
     const stageYml = readFileSync('.github/actions/ci-stage/action.yml', 'utf8')
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix'")
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix' && steps.fingerprint.outputs.key != ''")
+    expect(stageYml).toContain("if: inputs.stage != 'boot-matrix' && steps.run.outputs.saved == 'true'")
     expect(stageYml).toContain('uses: ./.github/actions/playwright-cache')
     expect(stageYml).toMatch(/inputs.stage == 'checks'[\s\S]*run: node scripts\/ci\/ci.ts install-playwright[\s\S]*run: node scripts\/ci\/ci.ts run/)
     const cacheYml = readFileSync('.github/actions/playwright-cache/action.yml', 'utf8')
@@ -1010,8 +1014,11 @@ describe('the final verify result', () => {
     })).toThrow('release-artifacts')
     const docs = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docs, {
-      ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+      ...complete, 'boot-matrix': { result: 'success' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
     })).not.toThrow()
+    expect(() => verifyResults(docs, {
+      ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+    })).toThrow('boot-matrix')
   })
 
   it('fails if an expected test stage was skipped', () => {
@@ -1047,11 +1054,17 @@ describe('the final verify result', () => {
   it('allows only the explicitly unneeded groups to be skipped', () => {
     const docsPlan = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docsPlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
+    expect(() => verifyResults(docsPlan, {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+      'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    })).toThrow('boot-matrix')
     expect(() => verifyResults(docsPlan, { plan: { result: 'success' }, checks: { result: 'success' } })).toThrow()
 
     const miragePlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/agent-mirage/src/vfs.ts' }])

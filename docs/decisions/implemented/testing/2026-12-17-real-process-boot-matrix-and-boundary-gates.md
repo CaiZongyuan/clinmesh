@@ -15,7 +15,7 @@ Status: implemented
    - [runtime.ts](../../../../apps/server/src/runtime.ts) 在 `serverMode && preBootProfile !== undefined` 时向 `ModuleHost.boot` 启用 `allowDomainSubset`，使真实服务入口严格遵守持久化 `runtime-assembly.json` 禁用 `agent-runtime` 等领域模块的配置，不强制回补。
 2. **新增独立进程启动矩阵与必跑 CI 作业 `boot-matrix`**：
    - 新增 [sys-01-sys-05-preset-boot-matrix.test.ts](../../../../apps/server/tests/sys-01-sys-05-preset-boot-matrix.test.ts)，以真实服务入口 [index.ts](../../../../apps/server/src/index.ts) 启动独立 Node 进程（独立临时目录、隔离临时 SQLite、系统分配回环端口、零模型环境变量），覆盖 `full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03` × 带助手／不带助手 10 组合读取 `/api/his/v1/operations`（`SYS-01`）与无模型启动全部五套装配（`SYS-05`）。
-   - 在 [ci.ts](../../../../scripts/ci/ci.ts) 与 [.github/workflows/ci.yml](../../../../.github/workflows/ci.yml) 新增并行阶段 `boot-matrix`（运行 `pnpm test:boot-matrix`），纳入所有非纯文档计划（`full`、`frontend`、`backend-packages`、`tests`）及 `verify` 汇总。
+   - 在 [ci.ts](../../../../scripts/ci/ci.ts)、[.github/actions/ci-stage/action.yml](../../../../.github/actions/ci-stage/action.yml) 与 [.github/workflows/ci.yml](../../../../.github/workflows/ci.yml) 新增并行阶段 `boot-matrix`（运行 `pnpm test:boot-matrix`），纳入所有计划（含 `docs`、`tests`、`frontend`、`backend-packages`、`full`）及 `verify` 汇总，并显式禁止该阶段复用或保存同一 PR 的 `ci-success` 成功记录，确保每次合入都实际执行真实进程启动矩阵。
 3. **恢复静态门禁并补齐禁用发布者装配测试**：
    - 在 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 与 [verify-package-boundaries.spec.ts](../../../../scripts/verify/verify-package-boundaries.spec.ts) 完整恢复基于 `TABLE_OWNERSHIP_MANIFEST` / `TABLE_PREFIX_OWNERSHIP` 的跨模块 SQL 归属与 `subModule` 隔离检查，以及 `verifyInTransactionHookBoundaries` 静态检查入口与全套单测。
    - 新增 [kernel-hook-disabled-publisher-assembly.test.ts](../../../../apps/server/tests/kernel-hook-disabled-publisher-assembly.test.ts)，动态枚举所有声明 `subscribesHooks` 的模块并在禁用可选发布者的最小合法切片中执行真实 `register -> link -> start -> close`，同时以无守卫假模块反向负例验证 `InTransactionHookError(HOOK_NOT_DECLARED_FOR_PUBLISH)` 拦截有效。
@@ -24,10 +24,10 @@ Status: implemented
 
 ## Alternatives considered
 
-- **将启动矩阵串行塞入 `checks` 作业**：会拉长 `checks` 关键路径耗时，且把构建/静态检查与真实进程启动强耦合；拆为并行 `boot-matrix` 作业既满足所有非纯文档 PR 必跑，又保留独立 PR 指纹缓存与清晰的检查项可见性。
+- **将启动矩阵串行塞入 `checks` 作业**：会拉长 `checks` 关键路径耗时，且把构建/静态检查与真实进程启动强耦合；拆为并行 `boot-matrix` 作业并在全部计划（含纯文档）无缓存必跑，既保证每次合入都产生真实的进程启动证据，又提供清晰的检查项可见性。
 - **仅靠静态检查保证同事务钩子安全**：静态分析可校验声明、方向与同层无环，但无法证明订阅者在部分模块关闭的切片下不会无条件注册钩子，必须以禁用发布者装配测试与反向负例互补。
 
 ## Consequences
 
-- 每次非纯文档代码改动都会在 CI 并行运行 `boot-matrix` 作业，真实进程启动退化、模型缺省阻断或禁用发布者钩子崩溃均在合入前被阻断。
+- 每次合入（所有计划含纯文档，且不复用历史成功记录）都会在 CI 并行实跑 `boot-matrix` 作业，真实进程启动退化、模型缺省阻断或禁用发布者钩子崩溃均在合入前被阻断。
 - `verify:boundaries` 重新在全仓强制执行跨模块 SQL 归属（含 `subModule` 与 `Case Truth`）与同事务钩子声明、方向及同层无环约束。
