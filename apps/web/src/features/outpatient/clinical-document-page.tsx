@@ -622,14 +622,15 @@ function ClinicalDocumentPageContent({
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
   const reportReview = (field: keyof ClinicalDocumentContent, label: string) => {
-    if (!reportSummary) return ambient.fieldSource(field, label)
+    const source = showSources ? ambient.fieldSource(field, label) : null
+    if (!reportSummary) return source
     const zh = locale === 'zh-CN'
     const value = mergedDocument[field] ?? ''
     const update = (next: string) => handleFieldChange(field, next)
     if (field === 'auxiliaryExamination') {
       return <ReportFieldReview summary={reportSummary} zh={zh} value={value} onChange={update} />
     }
-    if (field !== 'assessment' && field !== 'disposition') return ambient.fieldSource(field, label)
+    if (field !== 'assessment' && field !== 'disposition') return source
     if (reportSummary.status !== 'stale' && reportSummary.reviewFields?.includes(field)) {
       return <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/5 p-2 text-sm" role="alert">
         <span>{zh ? `报告已修订，请核对原${label}` : `Review ${label} against the revised report`}</span>
@@ -637,7 +638,7 @@ function ClinicalDocumentPageContent({
           onClick={() => update(value)}>{zh ? `已核对，保留${label}` : 'Keep after review'}</Button>
       </div>
     }
-    return ambient.fieldSource(field, label)
+    return source
   }
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">

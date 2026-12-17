@@ -363,7 +363,9 @@ describe('门诊工作台演示预设局部降噪与顶部主诉同源读取', (
       payload: { items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary' }] },
     }).groups)
     renderWithQuery(<CaseDetailHarness initialChangeset={changeset} />)
-    expect(within(screen.getByRole('tab', { name: messages.prescription })).getByText('助手 1')).toBeTruthy()
+    const tab = screen.getByRole('tab', { name: messages.prescription })
+    expect(within(tab).getByText('助手 1')).toBeTruthy()
+    expect(within(tab).queryByText('1')).toBeNull()
     expect(within(screen.getByRole('tab', { name: messages.diagnosis })).queryByText(/助手/)).toBeNull()
   })
 

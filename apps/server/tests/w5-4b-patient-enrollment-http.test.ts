@@ -1202,6 +1202,9 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
       const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
       expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)
       expect(target.prepare('INSERT INTO care_plan_revision SELECT * FROM fixture.care_plan_revision').run().changes).toBe(2)
+      // 0177 之前的库没有运行记录和文书来源列，升级后再装入这两份合成快照。
+      target.exec('INSERT INTO ambient_trigger_run SELECT * FROM fixture.ambient_trigger_run')
+      target.exec('INSERT OR REPLACE INTO signed_clinical_document SELECT * FROM fixture.signed_clinical_document')
       expect(target.prepare('INSERT INTO previsit_task SELECT * FROM fixture.previsit_task').run().changes).toBe(1)
     })()
     target.exec('DETACH DATABASE fixture')

@@ -642,8 +642,9 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
 
   }, 60_000)
 
-  it('字段来源元数据区分未改 AI / 改过 AI / 医生手写，清空最后一项不回填旧来源，锁定字段不绕过手改保护，且签署后不按提交组顺序错配', async () => {
+  it('DR-07 签署后读取回顾不触发模型，字段来源元数据区分未改 AI / 改过 AI / 医生手写，清空最后一项不回填旧来源，锁定字段不绕过手改保护，且签署后不按提交组顺序错配', async () => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1013-provenance-'))
+    let modelCalls = 0
     let ambientRound = 0
     let wall = Date.parse('2026-08-24T01:00:00Z')
     const runtime = await createTestClinMeshRuntime({
@@ -652,6 +653,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          modelCalls += 1
           if (input.schemaName === 'background_draft') {
             ambientRound += 1
             if (ambientRound === 1) {
@@ -960,9 +962,16 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     }))
     expect(signRes.status, await signRes.clone().text()).toBe(200)
 
+    const callsBeforeReview = modelCalls
     const review = encounterReviewResponseSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
     )
+    expect(modelCalls).toBe(callsBeforeReview)
+    expect(review.recordChanges.filter(item => item.groupId === readyNote.groupId && item.id.startsWith('signed:')))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ field: 'familyHistory', actorLabel: '医生签署 · 第 1 版 · 基于助手建议修改' }),
+        expect.objectContaining({ field: 'assessment', actorLabel: '医生签署 · 第 1 版 · 医生手写' }),
+      ]))
     const signedHpi = review.recordChanges.find(item => item.field === 'presentIllness' && item.id.startsWith('signed:'))
     expect(signedHpi).toMatchObject({
       status: 'adopted',

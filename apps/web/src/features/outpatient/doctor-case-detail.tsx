@@ -908,12 +908,11 @@ export function CaseDetail({
             { value: 'laboratory', label: messages.laboratoryAndExamination, assistant: suggestionCounts.laboratory },
             { value: 'prescription', label: messages.prescription, assistant: suggestionCounts.prescription },
           ].map(item => {
-            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] ?? 0
+            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] - (item.assistant ?? 0)
             return {
               ...item,
               ...(item.value === activeSection && { status: 'current' as const }),
               ...(tabCount > 0 ? { count: tabCount } : {}),
-
             }
           })}>
 

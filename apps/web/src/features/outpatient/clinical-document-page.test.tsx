@@ -823,6 +823,8 @@ it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病�
 
   // 重复的「病历变化」按钮已移除，但字段直达「回看依据」与「暂停整理/恢复整理」保留可用
   expect(screen.queryByRole('button', { name: '病历变化' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '回看依据 · 家族史（待核对）' })).toBeNull()
+  await user.click(screen.getByRole('switch', { name: '来源' }))
   const fieldJump = await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })
   await user.click(fieldJump)
   expect(useEncounterReviewStore.getState()).toMatchObject({

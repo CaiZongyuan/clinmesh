@@ -10,6 +10,22 @@ export function noteDraftMode(resolution: ScalarFieldDraftResolution, value: str
   return resolution.mode === 'fill' ? 'fill' : classifyClinicalNoteDraft(value, resolution.suggestionText)
 }
 
+// 仅比较文本共同前后缀。差异标记不参与病历值或医学事实的判定。
+function ConflictUnderline({ original, proposed }: { original: string; proposed: string }) {
+  const text = Array.from(original)
+  const suggestion = Array.from(proposed)
+  const common = Math.min(text.length, suggestion.length)
+  let start = 0
+  let end = 0
+  while (start < common && text[start] === suggestion[start]) start++
+  while (end < common - start && text.at(-1 - end) === suggestion.at(-1 - end)) end++
+  return <div aria-hidden="true" data-agent-hidden=""
+    className="pointer-events-none absolute inset-0 overflow-hidden border border-transparent px-1 text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-transparent group-focus-within/original:hidden">
+    {text.slice(0, start).join('')}<mark className="border-b-2 border-warning/60 bg-transparent text-transparent">{text.slice(start, text.length - end).join('')}</mark>
+    {text.slice(text.length - end).join('')}
+  </div>
+}
+
 export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWrapper>) {
   const [open, setOpen] = useState(false)
   const { resolution, currentDoctorValue, fieldPath, disabled, pending, locale, children } = props
@@ -27,10 +43,13 @@ export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWr
     <div className={cn('group/block min-w-0 rounded-sm hover:bg-muted/40', draft && 'border-s-[3px] border-info/70 ps-2', conflict && 'border-s-[3px] border-warning/80 ps-2')}>
     <div className="flex items-start gap-2">
       <div className="min-w-0 flex-1">
+        <div className="group/original relative">
         {append ? <Textarea className="min-h-6 field-sizing-content resize-none border-transparent bg-transparent px-0 py-0 text-sm leading-6 shadow-none"
           aria-label={zh ? '助手补句' : 'Suggested addition'} disabled={disabled || pending}
           value={append.suggestionText.slice(currentDoctorValue.length)}
           onChange={event => props.onAppendSuggestion(append.draft, currentDoctorValue + event.currentTarget.value)} /> : children}
+          {conflict && <ConflictUnderline original={currentDoctorValue} proposed={conflict.suggestionText} />}
+        </div>
         {conflict && <div data-testid={`draft-suggestion-strip-${fieldPath}`} className="text-[13px] break-words text-muted-foreground">
           {zh ? '助手整理为 ' : 'Assistant proposes '}
           <strong className="rounded-sm bg-warning/15 px-1 font-medium text-foreground">{conflict.suggestionText}</strong>
@@ -53,7 +72,7 @@ export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWr
           onClick={() => props.onDismissDraft(conflict.draft.draftId)}>{zh ? '保留' : 'Keep'}</Button>
       </div>}
     </div>
-    {open && draft && <div data-agent-hidden="" className="rounded-md bg-muted px-2 py-1 text-xs break-words">
+    {open && draft && <div data-agent-hidden="" role="dialog" aria-label={zh ? '来源' : 'Source'} className="mt-1 rounded-md border bg-popover px-3 py-2 text-xs break-words text-popover-foreground shadow-sm">
       {draft.rationale || draft.turnId}
       {draft.sourceReferences.map(source => <p key={source.reference}>{source.reference} · v{source.versionId}</p>)}
     </div>}

@@ -145,6 +145,7 @@ function createStubCdsPort(): CdsPort {
     medicationClasses: unsupported,
     inpatientSafetyDose: unsupported,
     enforceClinicalQuality: unsupported,
+    readAdviceHistory: unsupported,
     readOutpatientClinicalPrompts: unsupported,
     dismissOutpatientClinicalPrompt: unsupported,
     readInpatientClinicalPrompts: unsupported,
