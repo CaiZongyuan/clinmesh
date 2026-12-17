@@ -13,6 +13,7 @@ import {
   mountStaticWebAssets,
   mountPatientAssets,
 } from './http/app-runtime-handlers.ts'
+import { createDemoProfileGuardMiddleware } from './http/demo-profile-guard.ts'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
 import { createWorkspaceEventsHandler } from './http/workspace-events-handler.ts'
@@ -64,6 +65,7 @@ export function createApp(options: CreateAppOptions = {}) {
   })
 
   if (options.moduleHost !== undefined) {
+    app.use('*', createDemoProfileGuardMiddleware(options.moduleHost.demoProfile))
     options.moduleHost.mountRoutes(app)
   } else {
     if (options.identity !== undefined) {
@@ -124,7 +126,12 @@ export function createApp(options: CreateAppOptions = {}) {
     )
   }
 
-  mountPatientAssets(app, options.patientRoot, options.moduleHost?.worldMode === 'sandbox')
+  mountPatientAssets(
+    app,
+    options.patientRoot,
+    options.moduleHost?.worldMode === 'sandbox',
+    options.moduleHost?.demoProfile,
+  )
   if (options.webRoot !== undefined) {
     mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }

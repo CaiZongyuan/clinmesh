@@ -587,4 +587,44 @@ describe('Node.js server configuration', () => {
       CLINMESH_METRICS_PORT: '51868',
     }, '/clinmesh-config-test-isolated').metrics.enabled).toBe(false)
   })
+
+  it('resolves CLINMESH_DEMO_PROFILE and defaults local sandbox dev startup to m1-outpatient while rejecting live-world m1-outpatient', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-demo-profile-config-'))
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      // Local sandbox dev startup defaults to m1-outpatient when neither env nor runtime-assembly.json sets demoProfile.
+      const devDefault = readServerStartupConfig({}, workspace)
+      expect(devDefault.config.demoProfile).toBe('m1-outpatient')
+
+      // Explicit env CLINMESH_DEMO_PROFILE=full-hospital switches back to full hospital capabilities.
+      const devFull = readServerStartupConfig({ CLINMESH_DEMO_PROFILE: 'full-hospital' }, workspace)
+      expect(devFull.config.demoProfile).toBe('full-hospital')
+
+      // runtime-assembly.json demoProfile is respected when env is unset, and overridden by env when set.
+      await mkdir(join(workspace, '.data'), { recursive: true })
+      await writeFile(
+        join(workspace, '.data/runtime-assembly.json'),
+        JSON.stringify(createDefaultRuntimeAssemblyProfile({ worldMode: 'sandbox', demoProfile: 'full-hospital' })),
+      )
+      expect(readServerStartupConfig({}, workspace).config.demoProfile).toBe('full-hospital')
+      expect(readServerStartupConfig({ CLINMESH_DEMO_PROFILE: 'm1-outpatient' }, workspace).config.demoProfile).toBe('m1-outpatient')
+
+      // Rejects m1-outpatient outside sandbox × full-hospital (e.g. live world).
+      const liveAssemblyPath = join(workspace, '.data/live-assembly.json')
+      await writeFile(
+        liveAssemblyPath,
+        JSON.stringify(createDefaultRuntimeAssemblyProfile({ worldMode: 'live' })),
+      )
+      expect(() => readServerConfig({
+        CLINMESH_AUTH_SECRET: '0123456789abcdef0123456789abcdef',
+        CLINMESH_CURSOR_SECRET: 'fedcba9876543210fedcba9876543210',
+        CLINMESH_CREDENTIAL_MASTER_KEY: 'a'.repeat(32),
+        CLINMESH_DATABASE_PATH: join(workspace, '.data/live.sqlite'),
+        CLINMESH_RUNTIME_ASSEMBLY_PATH: liveAssemblyPath,
+        CLINMESH_DEMO_PROFILE: 'm1-outpatient',
+      }, workspace)).toThrow(/m1-outpatient/)
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
 })

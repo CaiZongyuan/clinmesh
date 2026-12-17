@@ -402,7 +402,7 @@ function UserMenu({
   for (const role of session.availableRoles) {
     if (
       role.id !== session.actor.practitionerRoleId
-      && !isRoleEnabled(role.code, session.enabledModules, runtimeDisabled)
+      && !isRoleEnabled(role.code, session.enabledModules, runtimeDisabled, session.demoProfile)
     ) {
       continue
     }
@@ -518,7 +518,7 @@ function UserMenu({
               {messages.staffAccounts}
             </DropdownMenuItem>
           ) : (
-            getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled).map(route => {
+            getAllowedWorkspaceRoutesForRole(session.actor.roleCode, session.enabledModules, runtimeDisabled, session.demoProfile).map(route => {
               const Icon = route.icon
               return (
                 <DropdownMenuItem key={route.key} render={<Link to={route.path} />}>

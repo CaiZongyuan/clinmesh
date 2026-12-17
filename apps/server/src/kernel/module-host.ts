@@ -67,10 +67,12 @@ import {
   WorldModeBootError,
   createDefaultRuntimeAssemblyProfile,
   parseRuntimeAssemblyProfile,
+  resolveDemoProfile,
   runtimeAssemblyProfileV2Schema,
   type BootRollbackRecord,
   type CapabilityBindings,
   type CapabilityScope,
+  type DemoProfileId,
   type DeploymentPolicyKey,
   type PaymentGatePolicy,
   type RuntimeAssemblyProfile,
@@ -155,6 +157,7 @@ export interface ModuleRegistrationContext {
   readonly worldMode: ModuleWorld
   readonly capabilityScope?: CapabilityScope
   readonly preset?: AssemblyPresetId
+  readonly demoProfile?: DemoProfileId
   readonly paymentGatePolicy?: PaymentGatePolicy
   readonly capabilityBindings?: CapabilityBindings
   readonly kernel: ModuleKernelServices
@@ -177,6 +180,7 @@ export interface ModuleLinkContext {
   readonly worldMode: ModuleWorld
   readonly capabilityScope?: CapabilityScope
   readonly preset?: AssemblyPresetId
+  readonly demoProfile?: DemoProfileId
   readonly paymentGatePolicy?: PaymentGatePolicy
   readonly capabilityBindings?: CapabilityBindings
   readonly bootedModules: readonly ClinMeshModuleId[]
@@ -202,6 +206,7 @@ export interface ModuleLinkContext {
 export interface ModuleStartContext {
   readonly moduleId: ClinMeshModuleId
   readonly worldMode: ModuleWorld
+  readonly demoProfile?: DemoProfileId
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
@@ -1497,6 +1502,7 @@ export class ModuleHost {
   readonly ports: PortRegistry
   readonly outbox: OutboxHandlerRegistry
   readonly worldMode: ModuleWorld
+  readonly demoProfile: DemoProfileId
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly disabledRouteGuards: readonly DisabledModuleRouteGuard[]
   readonly safeMode: boolean
@@ -1526,6 +1532,7 @@ export class ModuleHost {
     this.ports = params.attempt.ports
     this.outbox = params.attempt.outbox
     this.worldMode = params.worldMode
+    this.demoProfile = resolveDemoProfile(params.activeProfile.demoProfile)
     this.bootedModules = Object.freeze(params.attempt.sorted.map(mod => mod.id))
     this.disabledRouteGuards = Object.freeze([...params.disabledRouteGuards])
     this.safeMode = params.safeMode
@@ -1737,6 +1744,7 @@ export class ModuleHost {
           worldMode,
           capabilityScope: baseProfile.capabilityScope,
           ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
+          demoProfile: resolveDemoProfile(baseProfile.demoProfile),
           paymentGatePolicy: baseProfile.paymentGatePolicy,
           capabilityBindings: frozenCapabilityBindings,
           kernel,
@@ -1845,6 +1853,7 @@ export class ModuleHost {
           worldMode,
           capabilityScope: baseProfile.capabilityScope,
           ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
+          demoProfile: resolveDemoProfile(baseProfile.demoProfile),
           paymentGatePolicy: baseProfile.paymentGatePolicy,
           capabilityBindings: frozenCapabilityBindings,
           bootedModules: sortedIds,
@@ -1943,6 +1952,7 @@ export class ModuleHost {
         const startContext: ModuleStartContext = Object.freeze({
           moduleId: definition.id,
           worldMode,
+          demoProfile: resolveDemoProfile(baseProfile.demoProfile),
           bootedModules: sortedIds,
           kernel,
           ports,
@@ -2153,6 +2163,7 @@ export class ModuleHost {
         worldMode,
         capabilityScope: baseProfile.capabilityScope,
         ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
+        ...(baseProfile.demoProfile === undefined ? {} : { demoProfile: baseProfile.demoProfile }),
         enabledModules: bootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
@@ -2188,6 +2199,7 @@ export class ModuleHost {
         worldMode,
         capabilityScope: baseProfile.capabilityScope,
         ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
+        ...(baseProfile.demoProfile === undefined ? {} : { demoProfile: baseProfile.demoProfile }),
         enabledModules: fallbackBootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,

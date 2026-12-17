@@ -27,13 +27,17 @@ import { z } from 'zod'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  DemoProfileCapabilityError,
   DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  assertDemoProfileCapabilityAllowed,
+  type DemoProfileId,
 } from '../../../kernel/index.ts'
 import {
   apiErrorBody,
+  demoProfileCapabilityErrorResponse,
   deploymentPolicyErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
@@ -166,6 +170,9 @@ function identityErrorResponse(context: Context, error: unknown) {
   if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
+  if (error instanceof DemoProfileCapabilityError) {
+    return demoProfileCapabilityErrorResponse(context, error)
+  }
   if (error instanceof DeploymentPolicyError) {
     return deploymentPolicyErrorResponse(context, error)
   }
@@ -189,6 +196,7 @@ function identityErrorResponse(context: Context, error: unknown) {
 export function createIdentityRouter(deps: {
   readonly identity: IdentityPort
   readonly careTeam?: CareTeamServicePort
+  readonly demoProfile?: DemoProfileId
   readonly dutyRoster?: DutyRosterServicePort
   readonly channel?: PatientChannelService
 }): Hono {
@@ -203,6 +211,9 @@ export function createIdentityRouter(deps: {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await identity.resolveActorContext(context.req.raw.headers, 'identity.patient-channel.entry.issue')
       const { input } = issueEntryRequestSchema.parse(await context.req.json())
+      if (input.scopeKind === 'followup' || input.scopeKind === 'result') {
+        assertDemoProfileCapabilityAllowed(deps.demoProfile, 'patient-followup-and-results', `patient-channel:${input.scopeKind}`)
+      }
       context.header('Cache-Control', 'no-store')
       return context.json(channel().issue(actor, input, requestIdempotencyKey(context)))
     } catch (error) { return identityErrorResponse(context, error) }

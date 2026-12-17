@@ -1,5 +1,5 @@
 import { PatientChannelService } from './application/patient-channel-service.ts'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import type { ContractModuleId, DemoProfileId } from '@clinmesh/contracts/runtime-assembly'
 import {
   FHIR_ACCESS_PREDICATE_PORT,
   PATIENT_ENCOUNTER_FEED_PORT,
@@ -95,6 +95,13 @@ function registerDutyRoster(context: ModuleRegistrationContext): DutyRosterServi
 function syncBootedModules(identity: IdentityPort, bootedModules: readonly ContractModuleId[]): void {
   if (identity instanceof IdentityService || Object.hasOwn(identity, 'setBootedModules')) {
     identity.setBootedModules?.(bootedModules)
+  }
+}
+
+function syncDemoProfile(identity: IdentityPort, demoProfile: DemoProfileId | undefined): void {
+  if (demoProfile === undefined) return
+  if (identity instanceof IdentityService || Object.hasOwn(identity, 'setDemoProfile')) {
+    identity.setDemoProfile?.(demoProfile)
   }
 }
 
@@ -200,6 +207,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
       if (channel) context.ports.register(PATIENT_CHANNEL_PORT, channel, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({
         ...(channel && { channel }),
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
         identity,
         ...(dutyRoster === undefined ? {} : { dutyRoster }),
         ...(careTeam === undefined ? {} : { careTeam }),
@@ -210,6 +218,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
       return {
         link(linkContext) {
           syncBootedModules(identity, linkContext.bootedModules)
+          syncDemoProfile(identity, linkContext.demoProfile)
           if (accessJudgment !== undefined && !linkContext.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
             linkContext.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, {
               providerModuleId: 'identity',
@@ -298,6 +307,7 @@ export const identityModule: ModuleDefinition = {
     }
     const dutyRoster = registerDutyRoster(context)
     context.mountRoutes('/', createIdentityRouter({
+      ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
       identity,
       ...(dutyRoster === undefined ? {} : { dutyRoster }),
       ...(careTeam === undefined ? {} : { careTeam }),
@@ -308,6 +318,7 @@ export const identityModule: ModuleDefinition = {
     return {
       link(linkContext) {
         syncBootedModules(identity, linkContext.bootedModules)
+        syncDemoProfile(identity, linkContext.demoProfile)
         if (accessJudgment !== undefined && !linkContext.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
           linkContext.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, {
             providerModuleId: 'identity',

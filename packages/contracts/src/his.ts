@@ -1,7 +1,7 @@
 import { medicationPackageInsertSchema, medicationRouteSchema, medicationSafetyRuleSchema } from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
-import { contractModuleIdSchema, worldModeSchema } from './module-ids.ts'
+import { contractModuleIdSchema, demoProfileIdSchema, worldModeSchema } from './module-ids.ts'
 import { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export type { CatalogInsuranceCoverage, OutpatientInvestigationBilling, OutpatientInvestigationPrice } from './investigation-billing.ts'
@@ -207,6 +207,7 @@ export const sessionContextSchema = z.object({
     practitionerId: z.string().min(1),
     practitionerName: z.string().min(1),
   })),
+  demoProfile: demoProfileIdSchema.optional(),
   enabledModules: z.array(contractModuleIdSchema).optional(),
   user: z.object({
     email: z.email(),
