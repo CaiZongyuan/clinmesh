@@ -50,11 +50,12 @@ async function submitPrevisit(phone: Page, correctTime = false) {
     name: 'synthetic.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
   })
-  await expect(phone.getByText('待医生核对')).toBeVisible()
+  await expect(phone.getByRole('button', { name: 'synthetic.png · 1 页 待医生核对', exact: true })).toBeVisible()
   if (!correctTime) {
     await phone.getByRole('button', { name: '添加资料' }).click()
     await phone.getByRole('button', { name: /提交随身报告/ }).click()
-    await expect(phone.getByRole('dialog').getByText('待医生核对')).toHaveCount(2)
+    const cards = phone.getByRole('dialog', { name: '补充资料' }).locator('.doc')
+    await expect(cards).toHaveText([/synthetic\.png · 1 页\s*待医生核对$/, /冠脉 CTA 文字报告\s*待医生核对$/])
     await phone.getByRole('button', { name: '关闭' }).click()
   }
   await expect(phone.getByLabel('回复')).toHaveValue(complaint)
@@ -68,19 +69,21 @@ async function submitPrevisit(phone: Page, correctTime = false) {
   await expect(phone.locator('[data-cm-openui-node="ScaleSlider"]')).toHaveCount(0)
   await expect(phone.getByLabel('回复')).toBeEnabled()
   await phone.getByText('查看', {exact:true}).click()
-  const summary = phone.getByRole('dialog')
-  await expect(summary).toContainText('现在没有不舒服')
+  const summary = phone.getByRole('dialog', { name: '整理的情况' })
+  const detail = phone.getByRole('dialog', { name: '核对这一条' })
   await expect(summary).not.toContainText('劳力性胸闷')
+  await summary.getByRole('button', { name: '本人 · 否认 · 此刻胸部不适', exact: true }).click()
+  await expect(detail.locator('blockquote mark')).toHaveText('现在没有不舒服')
+  await detail.getByRole('button', { name: '关闭' }).click()
   if (correctTime) {
     await phone.getByRole('button', {name:'关闭'}).click()
     await phone.getByLabel('回复').fill('两周')
     await phone.getByRole('button', { name: '发送', exact:true }).click()
     await expect(phone.getByLabel('回复')).toBeEnabled()
     await phone.getByText('查看',{exact:true}).click()
-    await expect(summary).toContainText('两周')
-    await summary.getByText('两周',{exact:false}).click()
-    await expect(summary).toContainText('胆固醇')
-    await phone.getByRole('button', {name:'关闭'}).click()
+    await summary.getByRole('button', { name: /本人 · 存在 · 胸部不适.*两周.*已改/ }).click()
+    await expect(detail.locator('blockquote mark')).toHaveText([complaint, '两周'])
+    await detail.getByRole('button', { name: '关闭' }).click()
   }
   await phone.getByRole('button', { name: '交给医生' }).click()
   await expect(phone.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()

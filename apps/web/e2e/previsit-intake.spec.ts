@@ -123,7 +123,9 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
         await click('发送')
         await expect(page.getByLabel('回复')).toBeEnabled()
         await page.getByText('查看', { exact: true }).click()
-        await expect(page.getByRole('dialog').getByText('是四周，之前记错了', { exact: true })).toBeVisible()
+        const raw = page.getByRole('dialog', { name: '您提供的内容' })
+        await expect(raw.getByText(narrative, { exact: true })).toBeVisible()
+        await expect(raw.getByText('是四周，之前记错了', { exact: true })).toBeVisible()
         await click('交给医生')
       }
       await expect(page.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
