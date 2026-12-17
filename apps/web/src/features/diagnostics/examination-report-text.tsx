@@ -14,9 +14,11 @@ const formatReportDateTime = (value: string, locale: WorkspaceLocale) => {
 export function ExaminationReportText({
   report,
   locale,
+  outpatient = false,
 }: {
   report: z.infer<typeof examinationReportSchema>
   locale: WorkspaceLocale
+  outpatient?: boolean
 }) {
   const zh = locale === 'zh-CN'
   const mark = (interpretation: z.infer<typeof examinationReportSchema>['results'][number]['interpretation']) =>
@@ -30,7 +32,7 @@ export function ExaminationReportText({
           {formatReportDateTime(report.issuedAt, locale)}
           {report.acknowledgement === undefined
             ? ''
-            : ` · ${zh ? '已阅 ' : 'Acknowledged '}${formatReportDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
+            : ` · ${zh ? (outpatient ? '已复核 ' : '已阅 ') : 'Acknowledged '}${formatReportDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
         </span>
       </div>
       <table className="w-full text-left">

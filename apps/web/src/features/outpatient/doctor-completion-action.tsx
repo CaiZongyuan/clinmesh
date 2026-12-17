@@ -6,7 +6,7 @@ import { reportStatusLabel } from '../../shell/outpatient-report-records.ts'
 import { ClinicalQualityBanner } from '../cds/index.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { WorkspaceLocale, WorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { EncounterCompletionChecklist, encounterCompletionItemLabel, encounterCompletionTargetSectionLabel } from './completion-checklist.tsx'
+import { EncounterCompletionChecklist, encounterCompletionTargetSectionLabel } from './completion-checklist.tsx'
 import type { EncounterCompletionAction } from './doctor-case-support.tsx'
 
 export function DoctorCompletionActionBar({ action, basisCurrent, locale, messages, onBack, onNavigate, onRead, preview }: {
@@ -25,6 +25,7 @@ export function DoctorCompletionActionBar({ action, basisCurrent, locale, messag
   const unread = reports.find(item => item.status === '待查看')
   const first = incomplete[0]
   const canComplete = basisCurrent && preview.canComplete
+  const blocked = !canComplete && !first && !unread
   const read = (id: string) => onRead ? onRead(id) : onNavigate('laboratory')
   const signLabel = zh ? '签署并完诊' : 'Sign and complete visit'
   return <Dialog open pending={action.pending} onOpenChange={open => { if (!open) onBack() }}>
@@ -51,9 +52,12 @@ export function DoctorCompletionActionBar({ action, basisCurrent, locale, messag
         <footer className="flex flex-wrap items-center gap-2 border-t pt-3">
           <span className="mr-auto text-xs text-muted-foreground">
             {!basisCurrent ? (zh ? '完诊条件已变化，请重新核对。' : 'Review the changed conditions.')
-              : zh ? '完诊后病例转为只读' : messages.confirmEncounterCompletionDescription}
+              : blocked ? (zh ? '暂不能完诊，请重新核对当前病例。' : 'This encounter cannot be completed yet. Review the current case.')
+              : zh ? (preview.reports?.length ? '完诊后病例转为只读' : '本次门诊结束后，病例转为只读。') : messages.confirmEncounterCompletionDescription}
           </span>
-          <Button disabled={action.pending} onClick={onBack} size="sm" type="button" variant="outline">{zh ? '返回' : 'Back'}</Button>
+          <Button disabled={action.pending} onClick={onBack} size="sm" type="button" variant="outline">
+            {blocked ? (zh ? '返回核对' : 'Review again') : (zh ? '返回' : 'Back')}
+          </Button>
           {unread ? <Button className="border-dashed" variant="outline" size="sm" onClick={() => read(unread.reportId)}>
             {zh ? `还差：查看${unread.name}` : `Read ${unread.name}`}
           </Button> : canComplete ? (
@@ -61,7 +65,7 @@ export function DoctorCompletionActionBar({ action, basisCurrent, locale, messag
               <FileSignatureIcon aria-hidden="true" data-icon="inline-start" />{action.pending ? messages.completingEncounter : signLabel}
             </Button>
           ) : first && <Button onClick={() => onNavigate(first.target)} size="sm" type="button" variant="outline">
-            {zh ? `还差：${encounterCompletionItemLabel(first.code, locale)}` : `Go to ${encounterCompletionTargetSectionLabel(first.target, messages)}`}
+            {zh ? `前往${encounterCompletionTargetSectionLabel(first.target, messages)}` : `Go to ${encounterCompletionTargetSectionLabel(first.target, messages)}`}
           </Button>}
         </footer>
       </section>

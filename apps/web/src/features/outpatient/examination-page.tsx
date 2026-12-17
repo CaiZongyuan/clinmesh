@@ -400,7 +400,7 @@ export function ExaminationPage({
                 </AlertDescription>
               </Alert>
             ) : null}
-            {selected.report ? <ExaminationReportText locale={locale} report={selected.report} /> : null}
+            {selected.report ? <ExaminationReportText outpatient locale={locale} report={selected.report} /> : null}
             {actionContext?.onRead && selected.report && <Button size="sm" variant="outline"
               onClick={() => actionContext.onRead?.(selected.report!.diagnosticReportId)}>{locale === 'zh-CN' ? '阅读' : 'Read'}</Button>}
             {selected.previousReports.length === 0 ? null : (
@@ -410,7 +410,7 @@ export function ExaminationPage({
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 border-t pt-2">
                   {selected.previousReports.map(previous => (
-                    <ExaminationReportText key={previous.diagnosticReportId} report={previous} locale={locale} />
+                    <ExaminationReportText outpatient key={previous.diagnosticReportId} report={previous} locale={locale} />
                   ))}
                 </div>
               </details>

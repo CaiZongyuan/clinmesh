@@ -68,7 +68,7 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   const actions = page.getByRole('region', { name: '完诊操作', exact: true })
   await expect(actions).toContainText('主诊断确认')
   await expect(actions).toContainText('门诊病历签署')
-  await actions.getByRole('button', { name: '还差：主诊断确认', exact: true }).click()
+  await actions.getByRole('button', { name: '前往诊断', exact: true }).click()
   await expect(page.getByRole('tab', { name: '诊断', exact: true })).toHaveAttribute('aria-selected', 'true')
   expect(submissions).toBe(0)
 

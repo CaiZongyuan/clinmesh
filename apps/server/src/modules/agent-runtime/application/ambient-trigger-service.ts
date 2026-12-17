@@ -1161,7 +1161,7 @@ export class AmbientTriggerService {
         return {
           sourceKind: 'report-summary',
           status: 'auto-applied',
-          actorLabel: '已阅报告摘要',
+          actorLabel: '报告摘要',
         }
       }
       return {
@@ -1224,7 +1224,7 @@ export class AmbientTriggerService {
           field: 'auxiliaryExamination',
           fieldLabel: fieldLabel('auxiliaryExamination'),
           at: noteGroup.updatedAt,
-          actorLabel: '系统 · 已阅报告客观摘要',
+          actorLabel: '系统 · 报告客观摘要',
           sourceKind: 'report-summary',
           status: noteGroup.reportSummary.status === 'applied' ? 'auto-applied' : 'pending-review',
           currentValue: currentFields.auxiliaryExamination ?? '',
