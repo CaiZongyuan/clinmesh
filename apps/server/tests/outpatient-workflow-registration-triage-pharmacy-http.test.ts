@@ -113,11 +113,33 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     })
     expect(catalogResponse.status).toBe(200)
     expect(registrationCatalogSchema.parse(await catalogResponse.json())).toMatchObject({
-      departments: [{ id: 'department-general-medicine' }],
-      locations: [{ id: 'location-outpatient' }],
+      departments: [
+        { id: 'department-cardiology' },
+        { id: 'department-general-medicine' },
+      ],
+      locations: [
+        { id: 'location-outpatient' },
+        { id: 'location-outpatient-cardiology-302' },
+      ],
       visitTypes: [{ id: 'visit-general', priceFen: 2000 }],
       virtualDate: '2026-08-24',
     })
+
+    // 即使 302 诊室的 last_updated 晚于通用门诊诊疗区，挂号目录诊室顺序也保持按 id 确定性排序
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const cardioLocation = runtime.fhir.read(scope, 'Location', 'location-outpatient-cardiology-302')
+    runtime.database.driver.prepare(`
+      UPDATE fhir_resource
+      SET last_updated = '2099-01-01T00:00:00.000Z'
+      WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Location' AND resource_id = ?
+    `).run(scope.workspaceId, scope.epoch, cardioLocation.id)
+    const reorderedCatalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })
+    expect(reorderedCatalogResponse.status).toBe(200)
+    expect(
+      registrationCatalogSchema.parse(await reorderedCatalogResponse.json()).locations.map(item => item.id),
+    ).toEqual(['location-outpatient', 'location-outpatient-cardiology-302'])
 
     const candidatePatientResponse = await runtime.app.request(
       '/api/his/v1/patients?query=MZ20260826001&pageSize=20',

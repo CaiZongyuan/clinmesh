@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AGENT_RUNTIME_PORT } from '../src/modules/agent-runtime/index.ts'
 import { ServerCredentialStore, createDefaultDeploymentPolicy } from '../src/kernel/index.ts'
 import { setModelControl } from './fixtures/model-control.ts'
 import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
@@ -109,6 +110,39 @@ async function createRuntimeWithProvider(
 
 const origin = 'http://localhost'
 
+function extractChatRequestMeta(init?: RequestInit): { schemaName: string; triggerKind?: string | undefined } {
+  if (typeof init?.body !== 'string') return { schemaName: 'unknown' }
+  const body = JSON.parse(init.body) as {
+    messages?: Array<{ content?: string }>
+    response_format?: { json_schema?: { name?: string } }
+    tools?: Array<{ function?: { name?: string } }>
+  }
+  const schemaName = body.response_format?.json_schema?.name ?? body.tools?.[0]?.function?.name ?? 'unknown'
+  if (schemaName !== 'background_draft') return { schemaName }
+  try {
+    const payload = JSON.parse(body.messages?.[1]?.content ?? '{}') as { triggerKind?: string }
+    return { schemaName, triggerKind: payload.triggerKind }
+  } catch {
+    return { schemaName }
+  }
+}
+
+function ambientDraftResponse() {
+  return Response.json({
+    choices: [{ message: { content: JSON.stringify({ summaryZh: '后台整理已核对', proposals: [] }) } }],
+  })
+}
+
+async function waitForAmbientIdle(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  caseId: string,
+) {
+  await runtime.moduleHost.ports
+    .tryResolve(AGENT_RUNTIME_PORT)
+    ?.ambientTrigger
+    ?.waitForIdle({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, caseId)
+}
+
 async function disableByokModelKeys(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>, cookie: string) {
   const response = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
     method: 'PUT',
@@ -125,7 +159,17 @@ describe('Consultation free dialogue HTTP contract', () => {
     const privateBaseUrl = 'https://127.0.0.1/v1'
     const publicOverride = 'https://unused-consultation.example/v1'
     const outputs = [persona, { reply: '站起来最晕。' }]
-    const upstream = vi.fn(async () => Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }))
+    const dialogueCalls: string[] = []
+    const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
+    const upstream = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
+      const meta = extractChatRequestMeta(init)
+      if (meta.schemaName === 'background_draft') {
+        ambientCalls.push(meta)
+        return ambientDraftResponse()
+      }
+      dialogueCalls.push(meta.schemaName)
+      return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
+    })
     const provider = new OpenAIChatCompletionsClient({
       apiKey: 'synthetic-server-key', baseUrl: configuredBaseUrl, fetch: upstream,
     })
@@ -170,7 +214,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const allowed = await send(publicOverride)
     expect(allowed.status).toBe(200)
     expect(sendConsultationMessageResponseSchema.parse(await allowed.json()).data.patientTurn.messageText).toBe('站起来最晕。')
-    expect(upstream).toHaveBeenCalledTimes(2)
+    await waitForAmbientIdle(runtime, started.outpatientCaseId)
+    expect(dialogueCalls).toEqual(['patient_persona', 'patient_dialogue_reply'])
+    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
+    expect(upstream).toHaveBeenCalledTimes(3)
     expect(upstream).toHaveBeenLastCalledWith(new URL(`${configuredBaseUrl}/chat/completions`), expect.any(Object))
     expect(outsideProvider).not.toHaveBeenCalled()
   })
@@ -242,9 +289,18 @@ describe('Consultation free dialogue HTTP contract', () => {
 
   it('retires a reply whose case is unavailable and continues other valid waiting questions', async () => {
     let sent = 0
+    const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
     const outputs = [persona, persona, { reply: '站起来更晕。' }]
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
-      fetch: async () => { sent++; return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }) } })
+      fetch: async (_url, init) => {
+        const meta = extractChatRequestMeta(init)
+        if (meta.schemaName === 'background_draft') {
+          ambientCalls.push(meta)
+          return ambientDraftResponse()
+        }
+        sent++
+        return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
+      } })
     const differentPatients = new class extends StubSyntheaProvider {
       count = 0
       override async generate() {
@@ -275,8 +331,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     await runtime.dispatchPending()
     const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${cases[1]!.outpatientCaseId}`, { headers: { cookie } })).json())
+    await waitForAmbientIdle(runtime, cases[1]!.outpatientCaseId)
     expect(detail.consultation?.turns.at(-1)?.messageText).toBe('站起来更晕。')
     expect(sent).toBe(3)
+    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
   })
 
   it('never automatically resends an interrupted reply after restart or a policy change', async () => {
@@ -339,9 +397,18 @@ describe('Consultation free dialogue HTTP contract', () => {
 
   it('keeps a control-blocked question and resumes its original reply attempt after restart', async () => {
     let sent = 0
+    const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
     const outputs = [persona, { reply: '站起来更晕。' }]
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
-      fetch: async () => { sent++; return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }) } })
+      fetch: async (_url, init) => {
+        const meta = extractChatRequestMeta(init)
+        if (meta.schemaName === 'background_draft') {
+          ambientCalls.push(meta)
+          return ambientDraftResponse()
+        }
+        sent++
+        return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
+      } })
     const runtime = await createRuntimeWithProvider(provider)
     const started = await startConsultationCase(runtime)
     const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
@@ -366,17 +433,28 @@ describe('Consultation free dialogue HTTP contract', () => {
     await restarted.dispatchPending()
     const completed = await read(restarted)
     expect(completed.consultation?.replyAttempt).toEqual({ ...blocked.consultation!.replyAttempt, status: 'succeeded', errorCode: undefined })
+    await waitForAmbientIdle(restarted, started.outpatientCaseId)
     expect(completed.consultation?.turns.at(-1)?.messageText).toBe('站起来更晕。')
     expect(sent).toBe(2)
+    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
     expect((await restarted.app.request(path, request)).status).toBe(200)
     expect((await read(restarted)).consultation?.turns).toEqual(completed.consultation?.turns)
   })
 
   it.each(['initial', 'resume'])('allows only an explicit new reply when saving its %s control waiter fails', async phase => {
     let sent = 0
+    const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
     const outputs = [persona, { reply: '站起来更晕。' }]
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
-      fetch: async () => { sent++; return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }) } })
+      fetch: async (_url, init) => {
+        const meta = extractChatRequestMeta(init)
+        if (meta.schemaName === 'background_draft') {
+          ambientCalls.push(meta)
+          return ambientDraftResponse()
+        }
+        sent++
+        return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
+      } })
     const runtime = await createRuntimeWithProvider(provider)
     const started = await startConsultationCase(runtime)
     const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
@@ -408,15 +486,26 @@ describe('Consultation free dialogue HTTP contract', () => {
       body: JSON.stringify({ expectedVersions: {}, input: { expectedConsultationVersion: 3 } }) })
     expect(retried.status).toBe(200)
     expect(retryConsultationReplyResponseSchema.parse(await retried.json()).data.patientTurn.messageText).toBe('站起来更晕。')
+    await waitForAmbientIdle(runtime, started.outpatientCaseId)
     expect((await read()).consultation?.turns.map(turn => turn.messageText)).toEqual([persona.openingStatement, '什么时候晕？', '站起来更晕。'])
     expect(sent).toBe(2)
+    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
   })
 
   it('retires an orphaned control-blocked reply after restart and permits a new explicit reply', async () => {
     let sent = 0
+    const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
     const outputs = [persona, { reply: '重新补答成功。' }]
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
-      fetch: async () => { sent++; return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }) } })
+      fetch: async (_url, init) => {
+        const meta = extractChatRequestMeta(init)
+        if (meta.schemaName === 'background_draft') {
+          ambientCalls.push(meta)
+          return ambientDraftResponse()
+        }
+        sent++
+        return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
+      } })
     const runtime = await createRuntimeWithProvider(provider)
     const started = await startConsultationCase(runtime)
     const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
@@ -444,8 +533,10 @@ describe('Consultation free dialogue HTTP contract', () => {
       body: JSON.stringify({ expectedVersions: {}, input: { expectedConsultationVersion: 3 } }) })
     expect(retried.status).toBe(200)
     expect(retryConsultationReplyResponseSchema.parse(await retried.json()).data.patientTurn.messageText).toBe('重新补答成功。')
+    await waitForAmbientIdle(restarted, started.outpatientCaseId)
     expect((await read()).consultation?.turns.map(turn => turn.messageText)).toEqual([persona.openingStatement, '什么时候晕？', '重新补答成功。'])
     expect(sent).toBe(2)
+    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
   })
 
   it('joins overlapping ask retransmissions and retry intentions to one patient answer', async () => {

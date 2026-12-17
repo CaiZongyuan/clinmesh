@@ -88,8 +88,12 @@ async function startCase(w: Awaited<ReturnType<typeof open>>, chiefComplaint = '
   const patient = createPatientResponseSchema.parse(await w.post(registrar, '/api/his/v1/patients', { birthDate: '1964-06-15', gender: 'male', identifier: `SYN-866-${randomUUID()}`, name: '合成入组患者' })).data.patient
   const session = await w.login(registrar)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: session.cookie } })).json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment).toBeDefined()
+  expect(generalLocation).toBeDefined()
   const registered = registrationResponseSchema.parse(await w.post(registrar, '/api/his/v1/registrations/actions/register', {
-    departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, patientId: patient.id,
+    departmentId: generalDepartment!.id, locationId: generalLocation!.id, patientId: patient.id,
     visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id,
   }, { [`Patient/${patient.id}`]: patient.versionId })).data
   const triaged = triageResponseSchema.parse(await w.post('triage@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
@@ -338,8 +342,12 @@ it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原�
   world.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
   const registrar = await world.login('registrar@demo.clinmesh.local')
   const catalog = registrationCatalogSchema.parse(await (await world.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrar.cookie } })).json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment).toBeDefined()
+  expect(generalLocation).toBeDefined()
   const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId, departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId, departmentId: generalDepartment!.id, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { [`Patient/${patientId}`]: '1' })).data
   expect(read(caseId)).toEqual(first)
   expect(read(second.caseId).enrollments).toEqual(first.enrollments)
@@ -615,8 +623,10 @@ it('旧病例转换失败保留来源，修复后按科室与医生独立锁版�
   runtime.fhir.create(doctor.actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${doctor.actor.organizationId}` } })
   driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-868','合成第二科室','Synthetic')`).run(workspaceId, epoch, departmentId)
   driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalLocation).toBeDefined()
   const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId, departmentId, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId, departmentId, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { [`Patient/${patientId}`]: '1' })).data
   const time = '2026-01-01T00:00:00.000Z'
   const packId = 'coronary-cad'
@@ -1470,7 +1480,7 @@ it('真实主体科室停用阻止新确认而保留入组；模型提案／未�
   expect(confirmPatientPackBindingResponseSchema.parse(await accepted.clone().json()).data.binding.evidence[0]).toMatchObject({ basis: body.evidence })
   const admin = await w.login('admin@demo.clinmesh.local')
   const catalog = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
-  const departmentCode = catalog.getEpochBoundPack(admin.actor.workspaceId, admin.actor.epoch)!.organization.departments[0]!.code
+  const departmentCode = catalog.getEpochBoundPack(admin.actor.workspaceId, admin.actor.epoch)!.organization.departments.find(item => item.id === 'department-general-medicine')!.code
   const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/disable', { method: 'POST', headers: { cookie: admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': admin.actor.practitionerRoleId! }, body: JSON.stringify({ scope: { kind: 'department', departmentCode }, expectedRevision: 0 }) })
   expect(response.status).toBe(200)
   expect((await w.confirm(subject.patientId, confirmation(subject.caseId, 1))).status).toBe(404)
@@ -1564,12 +1574,14 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: (await w.login('registrar@demo.clinmesh.local')).cookie } })).json())
   const departmentId = 'department-other-866'
-  expect(departmentId).not.toBe(catalog.departments[0]!.id)
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  expect(generalLocation).toBeDefined()
+  expect(catalog.departments.some(item => item.id === departmentId)).toBe(false)
   w.runtime.fhir.create(w.doctor.actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${w.doctor.actor.organizationId}` } })
   w.runtime.database.driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-866','合成第二科室','Synthetic')`).run(w.doctor.actor.workspaceId, w.doctor.actor.epoch, departmentId)
   w.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(subject.caseId)
   const second = directIntakeResponseSchema.parse(await w.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
-    patientId: subject.patientId, departmentId, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+    patientId: subject.patientId, departmentId, locationId: generalLocation!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
   }, { ['Patient/' + subject.patientId]: '1' })).data
   expect(second.patientId).toBe(subject.patientId)
   expect(second.caseId).not.toBe(subject.caseId)
@@ -1597,7 +1609,7 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
 it('患者责任所属科室的明确停用不能被全院启用绕过，科室来自责任记录', async () => {
   const w = await open()
   const subject = await startCase(w)
-  const department = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(w.doctor.actor.workspaceId, w.doctor.actor.epoch)!.organization.departments[0]!
+  const department = w.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(w.doctor.actor.workspaceId, w.doctor.actor.epoch)!.organization.departments.find(item => item.id === 'department-general-medicine')!
   const careTeam = w.runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
   w.runtime.commands.runInTransaction(() => careTeam.recordBackupDoctorTakeover(w.doctor.actor, { subjectKind: 'patient', subjectId: subject.patientId, patientId: subject.patientId, organizationId: department.id, practitionerRoleId: w.doctor.actor.practitionerRoleId! }))
   const admin = await w.login('admin@demo.clinmesh.local')

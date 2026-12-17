@@ -258,10 +258,14 @@ export async function presetSmokeTypicalDraft(runtime: PresetSmokeRuntime, admin
   const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', { headers: registrar.headers })
   assert.equal(catalogResponse.status, 200, await catalogResponse.clone().text())
   const catalog = registrationCatalogSchema.parse(await catalogResponse.json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  assert.ok(generalDepartment, 'Expected department-general-medicine in registration catalog')
+  assert.ok(generalLocation, 'Expected location-outpatient in registration catalog')
   const started = simulation.startOutpatientVisit({
     caseId: source.caseId, context: registrarContext, idempotencyKey: randomUUID(),
     request: { activeBriefRevision: source.activeBriefRevision!, expectedCaseRevision: source.revision,
-      departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id,
+      departmentId: generalDepartment.id, locationId: generalLocation.id,
       visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id },
   }).data
   const nurse = await presetSmokeLogin(runtime, 'triage@demo.clinmesh.local')
