@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { previsitOrganizationSchema, previsitTaskInputSchema, previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { apiErrorBody, invalidInputResponse, requestIdempotencyKey } from '../../http/http-helpers.ts'
-import { CommandConflictError, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
+import { CommandConflictError, KERNEL_MODEL_EXECUTION_PORT, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
 import { InvalidVisitFactSource, VISIT_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { PREVISIT_TASK_PORT } from './ports.ts'
@@ -38,7 +38,7 @@ export const previsitModule: ModuleDefinition = {
     const unit = context.unitOfWork
     if (!unit) throw new Error('预问诊需要工作单元')
     const visitFacts = context.ports.resolve(VISIT_FACTS_PORT)
-    const tasks = new PrevisitTasks(unit, visitFacts)
+    const tasks = new PrevisitTasks(unit, visitFacts, () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
     context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
@@ -78,17 +78,24 @@ export const previsitModule: ModuleDefinition = {
       const input = parsed.data
       const cookie = getCookie(c, 'cm_patient') ?? ''
       const page = c.req.header('x-patient-page') ?? ''
-      return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, session) => {
-        const { patientId, sessionId, scopeId: visitId } = session
+      const session = channel.authenticate(cookie)
+      if (session.scopeKind !== 'previsit' || session.sessionId !== page) {
+        throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
+      }
+      const suggestion = input.action === 'message' && tasks.view(session).revision === input.revision
+        ? await tasks.suggest(session, input.text, 'self')
+        : undefined
+      return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, currentSession) => {
+        const { patientId, sessionId, scopeId: visitId } = currentSession
         const receipt = unit.commands.execute({
           context: raw, operation: 'outpatient.previsit.answer', sourceModule: 'previsit',
           idempotencyKey: `previsit-task-${sessionId}-${input.revision}`,
           input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
         }, () => {
           const now = new Date(unit.businessClock.now(raw)).toISOString()
-          if (input.action === 'message') tasks.record(session, now, input.text, input.revision)
+          if (input.action === 'message') tasks.record(raw, currentSession, now, input.text, suggestion, input.revision)
           else tasks.submit(raw, { visitId, patientId }, now, input.revision)
-          return { data: tasks.view(session), effects: [
+          return { data: tasks.view(currentSession), effects: [
             { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
           ] }
         })

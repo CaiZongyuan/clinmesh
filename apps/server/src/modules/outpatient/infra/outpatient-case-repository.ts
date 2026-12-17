@@ -2,12 +2,6 @@ import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext, SqlPredicate } from '../../../kernel/index.ts'
 import { caseEncounterRowSchema, triageRecordContentSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
 
-const hasRisk = `EXISTS(SELECT 1 FROM previsit_intake_session intake
-  WHERE intake.workspace_id=outpatient_case.workspace_id AND intake.epoch=outpatient_case.epoch
-  AND intake.visit_kind='registration' AND intake.visit_id=outpatient_case.registration_id
-  AND intake.patient_id=outpatient_case.patient_id AND intake.status='submitted' AND json_array_length(intake.flags_json)>0)`
-const priority = `${hasRisk} DESC`
-
 const activeOutpatientCaseRowSchema = z.object({
   case_id: z.string().min(1),
   doctor_task_id: z.string().min(1).nullable(),
@@ -88,11 +82,6 @@ const responsibleCaseRowSchema = z.object({
  */
 export class OutpatientCaseRepository {
   readonly #database: ClinMeshDatabase
-
-  hasPendingPrevisitRisk(actor: RepositoryContext, caseId: string) {
-    return !!this.#database.driver.prepare(`SELECT 1 FROM outpatient_case WHERE workspace_id=? AND epoch=? AND case_id=?
-      AND status IN ('awaiting-doctor','awaiting-triage') AND ${hasRisk}`).get(actor.workspaceId, actor.epoch, caseId)
-  }
 
   previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
     const row = z.object({
@@ -871,7 +860,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
-        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(context.workspaceId, context.epoch, ...filterParams, pageSize, (page - 1) * pageSize),
     )
@@ -952,7 +941,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         ${whereSql}
-        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
     )

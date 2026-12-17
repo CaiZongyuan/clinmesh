@@ -1,3 +1,4 @@
+import { previsitTurnSchema } from './previsit-turn.ts'
 import { z } from 'zod'
 import { previsitRegistrationContextSchema } from './patient-channel.ts'
 import { visitFactsSchema } from './visit-facts.ts'
@@ -16,7 +17,16 @@ export const previsitReceiptSchema = z.strictObject({
 }).refine(value => value.reviewed === (value.method === 'patient'))
 
 export const previsitTaskViewSchema = z.strictObject({
-  revision, registration: z.optional(previsitRegistrationContextSchema),
+  opening: z.strictObject({
+    reply: z.string().min(1).max(240), guides: z.tuple([]), card: z.null(),
+  }).optional(),
+  latestTurn: previsitTurnSchema.pick({ reply: true, guides: true, intents: true, questions: true }).extend({
+    nextTarget: previsitTurnSchema.shape.gap,
+    urgentInPerson: z.boolean(), wrapUp: z.boolean(), wrapUpReason: previsitTurnSchema.shape.closure,
+    modelUnavailable: z.boolean(),
+    card: z.strictObject({ type: z.string(), recordIds: z.array(z.string()) }).nullable(),
+  }).optional(),
+  revision, turns: z.array(previsitTurnSchema).default([]), visitFacts: visitFactsSchema.default({ version: 0, facts: [], clues: [] }), registration: z.optional(previsitRegistrationContextSchema),
   messages: z.array(message), receipt: previsitReceiptSchema.optional(),
 })
 
@@ -31,7 +41,8 @@ export const previsitOrganizationSchema = z.strictObject({
 export type PrevisitOrganization = z.infer<typeof previsitOrganizationSchema>
 
 export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
-  visitFacts: visitFactsSchema, messages: z.array(message),
+  intents: previsitTurnSchema.shape.intents.optional(),
+  organized: z.boolean().optional(), visitFacts: visitFactsSchema, messages: z.array(message),
   unasked: z.array(z.uuid()),
   questions: previsitOrganizationSchema.shape.questions,
   departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,

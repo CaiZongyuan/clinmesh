@@ -285,8 +285,8 @@ export const cardSchema = z.strictObject({
   openuiLibraryVersion: z.optional(label),
 }).check(z.refine(card => (card.kind === 'number') === !!card.unit && (card.kind === 'history') === !!card.groups.length
   && card.id === card.item && card.question.trim().length > 0 && card.question.trim().length <= 240
-  && [card, ...card.groups].every(item => item.options.at(-2)?.id === 'unsure' && item.options.at(-1)?.id === 'unchecked'
-    && new Set(item.options.map(choice => choice.id)).size === item.options.length)))
+  && ((card.kind === 'text' && !card.options.length) || [card, ...card.groups].every(item => item.options.at(-2)?.id === 'unsure' && item.options.at(-1)?.id === 'unchecked'
+    && new Set(item.options.map(choice => choice.id)).size === item.options.length))))
 export type Card = z.infer<typeof cardSchema>
 export const respondentSchema = z.enum(['self', 'family'])
 const selections = z.array(key).check(z.minLength(1), z.maxLength(16), z.refine(values => new Set(values).size === values.length))

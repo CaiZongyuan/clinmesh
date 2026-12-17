@@ -88,6 +88,7 @@
     "./care-plan": "./src/care-plan.ts",
     "./care-work-item": "./src/care-work-item.ts",
     "./previsit-task": "./src/previsit-task.ts",
+    "./previsit-turn": "./src/previsit-turn.ts",
     "./previsit-summary": "./src/previsit-summary.ts",
     "./patient-channel": "./src/patient-channel.ts",
     "./external-documents": "./src/external-documents.ts",

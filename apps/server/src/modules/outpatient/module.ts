@@ -1,7 +1,6 @@
 import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
-import { intakeFacts } from './domain/previsit-facts.ts'
 import { IntakeService, rowSchema } from './application/previsit.ts'
 import { previsitRoutes } from './http/previsit.ts'
 import { roleplayRoutes } from './http/roleplay.ts'
@@ -58,7 +57,6 @@ import {
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
-  DUTY_ROSTER_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   PATIENT_CHANNEL_PORT,
@@ -324,9 +322,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const intake = facts && new IntakeService(
         context.unitOfWork,
         cases,
-        facts,
-        context.ports.tryResolve(DUTY_ROSTER_PORT),
-        (scope, departmentId) => hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId),
         (scope, visit) => {
           const department = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.departmentId, 'department')?.name_zh ?? '门诊'
           const slotLabel = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.slot, 'visit-type')?.name_zh
@@ -678,7 +673,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         replyAttempts,
       })
 
-      if (intake) outpatient.previsitItems = intake.items
       if (intake && patientChannel && context.worldMode === 'sandbox' && context.capabilityScope === 'full-hospital') {
         const evidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
         outpatient.simulatePrevisit = (actor, { registrationId, runId }) => {
@@ -801,21 +795,24 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readBoundChestComplaint: (actor, caseId) => {
             const visit = cases.findCaseInScenarioRun(actor, caseId)
             if (!visit || ['completed', 'cancelled', 'awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return
+            const handoff = previsitTasks()?.handoff(actor, { visitId: visit.registration_id, patientId: visit.patient_id })
+            const symptom = handoff?.visitFacts.facts.find(fact =>
+              fact.subject === 'self' && fact.status === 'present' && fact.concept === 'symptom.chest-discomfort')
+            if (!symptom || handoff?.priority) return
             const sessions = cases.boundPrevisit(actor, caseId, visit.patient_id)
             if (sessions.length !== 1) return
             const intake = rowSchema.parse(sessions[0])
-            if (!intake.packs_json.includes('conversation') || intake.flags_json.length) return
-            const { exertional } = intakeFacts(intake.turns_json)
-            if (!exertional) return
-            const { answerId, turn, version } = exertional.symptom
-            const quote = intake.turns_json[turn - 1]?.extracted.find(item => item.presence === 'present')?.quote
-            if (!quote) return
-            const chestFacts = exertional.facts.flatMap(fact => (
-              fact.item === 'site' ? [] : [{ ...fact, item: fact.item }]
-            ))
+            const facts = symptom.sources.flatMap(source => {
+              if (source.kind !== 'patient' || source.sessionId !== intake.session_id) return []
+              const turn = intake.turns_json[source.turn - 1]
+              return turn ? [{ item: 'complaint' as const, quote: source.quote, turn: source.turn,
+                version: turn.card.version, answerId: turn.answerId }] : []
+            })
+            const first = facts.at(0)
+            if (!first) return
             return {
               sessionId: intake.session_id, respondent: intake.respondent,
-              complaint: { answerId, turn, version, quote, facts: chestFacts },
+              complaint: { answerId: first.answerId, turn: first.turn, version: first.version, quote: first.quote, facts },
               interview: consultations.listConsultationTurns(actor, caseId)
                 .filter(row => row.kind === 'text' && row.source !== 'persona-opening')
                 .slice(-40).map(row => ({

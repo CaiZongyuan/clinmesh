@@ -172,14 +172,16 @@ export function hasRenderableHandoff(handoff: PrevisitHandoff | undefined): hand
 
 export function isDegradedHandoff(handoff: PrevisitHandoff): boolean {
   if (handoff.degraded === true) return true
-  return (
-    handoff.messages.length > 0
-    && handoff.visitFacts.facts.length === 0
-    && handoff.questions.length === 0
-    && handoff.priority === undefined
-    && handoff.summary === undefined
-    && handoff.departmentMismatch === undefined
+  const hasStructuredContent = (
+    handoff.visitFacts.facts.length > 0
+    || handoff.questions.length > 0
+    || handoff.priority !== undefined
+    || handoff.summary !== undefined
+    || handoff.departmentMismatch !== undefined
   )
+  if (hasStructuredContent) return false
+  if (handoff.organized === true) return false
+  return handoff.organized === false || handoff.messages.length > 0
 }
 
 export interface GroupedHandoffFacts {

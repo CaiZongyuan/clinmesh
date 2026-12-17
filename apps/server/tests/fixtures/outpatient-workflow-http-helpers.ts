@@ -30,6 +30,7 @@ import {
   paymentResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  registrationCatalogSchema,
   registrationResponseSchema,
   revisitDraftResponseSchema,
   triageResponseSchema,
@@ -1023,6 +1024,11 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
     method: 'POST',
   })
   const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
+  const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', {
+    headers: { cookie: registrarCookie },
+  })
+  expect(catalogResponse.status).toBe(200)
+  const { virtualDate } = registrationCatalogSchema.parse(await catalogResponse.json())
   const registrationResponse = await runtime.app.request('/api/his/v1/registrations/actions/register', {
     body: JSON.stringify({
       expectedVersions: { [`Patient/${patient.id}`]: patient.versionId },
@@ -1030,7 +1036,7 @@ export async function createRegisteredCase(runtime: TestRuntime, password: strin
         departmentId: 'department-general-medicine',
         locationId: 'location-outpatient',
         patientId: patient.id,
-        visitDate: '2026-08-24',
+        visitDate: virtualDate,
         visitTypeId: 'visit-general',
       },
     }),

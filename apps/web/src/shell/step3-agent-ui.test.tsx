@@ -868,6 +868,8 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     // Quote reply -> composer quote chip
     await user.click(screen.getByTestId('assistant-quote-reply'))
     expect(screen.getByTestId('assistant-quote-chip')).toBeTruthy()
+    // 引用后下一帧才聚焦输入框，过早打开历史弹层会因焦点移出而关闭。
+    await waitFor(() => expect(document.activeElement).toBe(composer))
 
     expect(screen.queryByTestId('assistant-side-reply')).toBeNull()
     expect(screen.queryByTestId('assistant-preferences-trigger')).toBeNull()
