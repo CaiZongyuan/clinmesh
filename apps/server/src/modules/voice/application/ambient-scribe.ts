@@ -197,7 +197,7 @@ export class AmbientScribeService {
       const now = this.work.businessClock.tryNow(actor) ?? conflict()
       const at = new Date(now).toISOString()
       const existing = this.repository.latest(actor, caseId)
-      const session: AmbientSession = existing && existing.status !== 'ended' && existing.status !== 'declined'
+      const session: AmbientSession = existing && existing.status !== 'ended'
         ? existing
         : {
             sessionId: randomUUID(),
