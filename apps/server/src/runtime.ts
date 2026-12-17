@@ -82,6 +82,7 @@ import {
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
+  resolveDemoProfile,
   resolveDeploymentPolicy,
   type ActorContext,
   type AgentActionProposalFaultHooks,
@@ -96,6 +97,7 @@ import {
   type ClinMeshModuleId,
   type ClinMeshTelemetryOptions,
   type DelegatedSessionVerifierPort,
+  type DemoProfileId,
   type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
@@ -335,6 +337,8 @@ export interface CreateClinMeshRuntimeOptions {
   guidelineLocalEvaluation?: boolean
   /** 仅 sandbox 演示账号使用；真实世界（live）禁止配置。 */
   demoPassword?: string | undefined
+  /** 仅 sandbox × full-hospital 可选配置维度：'full-hospital'（默认全院）或 'm1-outpatient'（首期演示配置）。 */
+  demoProfile?: DemoProfileId | undefined
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   inboundReliability?: {
@@ -400,6 +404,7 @@ export interface ClinMeshSliceRuntime {
   readonly businessClock: BusinessClock
   readonly commands: CommandExecutor
   readonly database: ClinMeshDatabase
+  readonly demoProfile: DemoProfileId
   readonly dispatcher: OutboxDispatcher
   readonly dispatchPending: () => Promise<void>
   readonly fhir: FhirRepository
@@ -485,6 +490,7 @@ export interface ClinMeshFullRuntime {
   readonly commands: CommandExecutor
   readonly dataGovernance: DataGovernanceService
   readonly database: ClinMeshDatabase
+  readonly demoProfile: DemoProfileId
   readonly diagnostics: DiagnosticsService
   readonly diseasePacks: ClinicalEvidenceService['diseasePacks']
   readonly dispatchLaboratoryServicePublicationJobs: () => Promise<void>
@@ -726,6 +732,16 @@ async function bootClinMeshRuntime(
   const activeCapabilityScope: CapabilityScope = sliceMode
     ? (sliceAssembly?.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
     : (preBootProfile?.capabilityScope ?? presetDefinition?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
+  const configuredDemoProfile: DemoProfileId | undefined = options.demoProfile ?? preBootProfile?.demoProfile
+  const effectiveDemoProfile: DemoProfileId = resolveDemoProfile(configuredDemoProfile)
+  if (
+    effectiveDemoProfile === 'm1-outpatient'
+    && (configuredWorldMode !== 'sandbox' || activeCapabilityScope !== 'full-hospital')
+  ) {
+    throw new RangeError(
+      `DEMO_PROFILE_REQUIRES_SANDBOX_FULL_HOSPITAL: demoProfile "m1-outpatient" requires worldMode "sandbox" and capabilityScope "full-hospital" (got worldMode="${configuredWorldMode}", capabilityScope="${activeCapabilityScope}")`,
+    )
+  }
 
   if (configuredWorldMode === 'live' && activeCapabilityScope === 'full-hospital') {
     throw new WorldModeBootError(
@@ -1207,6 +1223,7 @@ async function bootClinMeshRuntime(
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
+          ...(configuredDemoProfile === undefined ? {} : { demoProfile: configuredDemoProfile }),
           enabledModules: desiredEnabledModules,
           ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
         }
@@ -1215,6 +1232,7 @@ async function bootClinMeshRuntime(
             worldMode: configuredWorldMode,
             capabilityScope: activeCapabilityScope,
             ...(activePreset === undefined ? {} : { preset: activePreset }),
+            ...(configuredDemoProfile === undefined ? {} : { demoProfile: configuredDemoProfile }),
             enabledModules: desiredEnabledModules,
             ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
             ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
@@ -2132,6 +2150,7 @@ async function bootClinMeshRuntime(
         close,
         commands,
         database,
+        demoProfile: moduleHost.demoProfile,
         dispatcher,
         dispatchPending,
         fhir,
@@ -2220,6 +2239,7 @@ async function bootClinMeshRuntime(
       commands,
       dataGovernance: resolvedDataGovernance,
       database,
+      demoProfile: moduleHost.demoProfile,
       diagnostics,
       diseasePacks: clinicalEvidence.diseasePacks,
       dispatchLaboratoryServicePublicationJobs,

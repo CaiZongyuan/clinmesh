@@ -12,8 +12,11 @@ import {
   RuntimeAssemblyStore,
   WorldModeBootError,
   DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
+  demoProfileIdSchema,
   isServerDevelopmentMode,
+  type DemoProfileId,
   type ModuleWorld,
+  type RuntimeAssemblyProfile,
   type TelemetryLogLevel,
 } from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
@@ -92,6 +95,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
   CLINMESH_GUIDELINE_LOCAL_EVALUATION: guidelineLocalEvaluationSchema,
   CLINMESH_DEMO_PASSWORD: z.string().optional(),
+  CLINMESH_DEMO_PROFILE: demoProfileIdSchema.optional(),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
   CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS: boundedPositiveIntEnv(30, 1, 3_650),
@@ -330,6 +334,7 @@ export interface ServerConfig {
   guidelineDeploymentPolicy: GuidelineDeploymentPolicy
   guidelineLocalEvaluation: boolean
   demoPassword?: string
+  demoProfile?: DemoProfileId
   runtimeAssemblyPath?: string
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
@@ -450,18 +455,39 @@ export function readServerEnvironment(
   return fromFile
 }
 
+function readConfiguredAssemblyProfile(
+  parsed: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
+  startDirectory: string,
+): RuntimeAssemblyProfile | undefined {
+  const assemblyPath = parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH !== undefined
+    ? resolve(startDirectory, parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH)
+    : join(dirname(resolve(startDirectory, parsed.CLINMESH_DATABASE_PATH)), 'runtime-assembly.json')
+  if (!existsSync(assemblyPath)) return undefined
+  return new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
+}
+
 function resolveConfiguredWorldMode(
   parsed: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
   startDirectory: string,
   explicitWorldMode: ModuleWorld | undefined,
 ): ModuleWorld {
   if (explicitWorldMode !== undefined) return explicitWorldMode
-  const assemblyPath = parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH !== undefined
-    ? resolve(startDirectory, parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH)
-    : join(dirname(resolve(startDirectory, parsed.CLINMESH_DATABASE_PATH)), 'runtime-assembly.json')
-  if (!existsSync(assemblyPath)) return 'sandbox'
-  const profile = new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
-  return profile?.worldMode ?? 'sandbox'
+  return readConfiguredAssemblyProfile(parsed, startDirectory)?.worldMode ?? 'sandbox'
+}
+
+function resolveLocalDevDefaultDemoProfile(
+  environment: NodeJS.ProcessEnv,
+  startupData: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
+  startDirectory: string,
+): DemoProfileId | undefined {
+  if (environment.CLINMESH_DEMO_PROFILE !== undefined) return undefined
+  const profile = readConfiguredAssemblyProfile(startupData, startDirectory)
+  const worldMode = profile?.worldMode ?? 'sandbox'
+  const capabilityScope = profile?.capabilityScope ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
+  if (worldMode !== 'sandbox' || capabilityScope !== 'full-hospital' || profile?.demoProfile !== undefined) {
+    return undefined
+  }
+  return 'm1-outpatient'
 }
 
 export function readServerStartupConfig(
@@ -481,6 +507,7 @@ export function readServerStartupConfig(
   if (!startup.success || !isLocalDevelopmentListener(startup.data.CLINMESH_HOST)) {
     return { config: readServerConfig(environment, startDirectory), environment }
   }
+  const defaultDevDemoProfile = resolveLocalDevDefaultDemoProfile(environment, startup.data, startDirectory)
   const required = [
     'CLINMESH_AUTH_SECRET', 'CLINMESH_CURSOR_SECRET', 'CLINMESH_CREDENTIAL_MASTER_KEY',
     'CLINMESH_DATABASE_PATH', 'CLINMESH_DEMO_PASSWORD',
@@ -490,7 +517,11 @@ export function readServerStartupConfig(
   const missing = required.filter(key => environment[key] === undefined
     && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !existsSync(legacyKey)))
   if (missing.length === 0 || resolveConfiguredWorldMode(startup.data, startDirectory, undefined) !== 'sandbox') {
-    return { config: readServerConfig(environment, startDirectory), environment }
+    const config = readServerConfig(environment, startDirectory)
+    return {
+      config: defaultDevDemoProfile === undefined ? config : { ...config, demoProfile: defaultDevDemoProfile },
+      environment,
+    }
   }
 
   const path = join(workspaceRoot, '.data/development.env')
@@ -499,8 +530,9 @@ export function readServerStartupConfig(
   for (const key of missing) {
     effectiveEnvironment[key] = key === 'CLINMESH_DATABASE_PATH' ? defaultDatabasePath : persisted[key]
   }
+  const config = readServerConfig(effectiveEnvironment, startDirectory)
   return {
-    config: readServerConfig(effectiveEnvironment, startDirectory),
+    config: defaultDevDemoProfile === undefined ? config : { ...config, demoProfile: defaultDevDemoProfile },
     environment: effectiveEnvironment,
     ...(missing.includes('CLINMESH_DEMO_PASSWORD') ? { demoPasswordFile: path } : {}),
   }
@@ -512,7 +544,20 @@ export function readServerConfig(
   options: { readonly worldMode?: ModuleWorld } = {},
 ): ServerConfig {
   const parsed = serverEnvironmentSchema.parse(environment)
-  const worldMode = resolveConfiguredWorldMode(parsed, startDirectory, options.worldMode)
+  const configuredProfile = options.worldMode === undefined
+    ? readConfiguredAssemblyProfile(parsed, startDirectory)
+    : undefined
+  const worldMode = options.worldMode ?? configuredProfile?.worldMode ?? 'sandbox'
+  const capabilityScope = configuredProfile?.capabilityScope ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
+  const resolvedDemoProfile = parsed.CLINMESH_DEMO_PROFILE ?? configuredProfile?.demoProfile
+  if (
+    resolvedDemoProfile === 'm1-outpatient'
+    && (worldMode !== 'sandbox' || capabilityScope !== 'full-hospital')
+  ) {
+    throw new RangeError(
+      `DEMO_PROFILE_REQUIRES_SANDBOX_FULL_HOSPITAL: CLINMESH_DEMO_PROFILE="m1-outpatient" requires worldMode "sandbox" and capabilityScope "full-hospital" (got worldMode="${worldMode}", capabilityScope="${capabilityScope}")`,
+    )
+  }
   let demoPassword: string | undefined
   if (worldMode === 'live') {
     if (
@@ -661,6 +706,7 @@ export function readServerConfig(
     guidelineDeploymentPolicy: parsed.CLINMESH_GUIDELINE_DEPLOYMENT_POLICY,
     guidelineLocalEvaluation: parsed.CLINMESH_GUIDELINE_LOCAL_EVALUATION,
     ...(demoPassword === undefined ? {} : { demoPassword }),
+    ...(resolvedDemoProfile === undefined ? {} : { demoProfile: resolvedDemoProfile }),
     ...(parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH === undefined ? {} : {
       runtimeAssemblyPath: parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH,
     }),

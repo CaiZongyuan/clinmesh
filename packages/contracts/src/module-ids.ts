@@ -46,6 +46,54 @@ export const ASSEMBLY_PRESET_IDS = ['full-hospital', 'specialist-lite', 'p-01', 
 export const assemblyPresetIdSchema = z.enum(ASSEMBLY_PRESET_IDS)
 export type AssemblyPresetId = z.infer<typeof assemblyPresetIdSchema>
 
+export const DEMO_PROFILE_IDS = ['full-hospital', 'm1-outpatient'] as const
+export const demoProfileIdSchema = z.enum(DEMO_PROFILE_IDS)
+export type DemoProfileId = z.infer<typeof demoProfileIdSchema>
+
+export const DEMO_PROFILE_ERROR_CODE = 'DEMO_PROFILE_CAPABILITY_DISABLED' as const
+
+export const DEMO_PROFILE_CAPABILITY_KEYS = [
+  'care-plan',
+  'followup-work-items',
+  'followup-nurse',
+  'patient-followup-and-results',
+  'longitudinal-enrollment-and-multi-pack',
+  'pathology-consultation',
+  'inpatient',
+] as const
+export const demoProfileCapabilityKeySchema = z.enum(DEMO_PROFILE_CAPABILITY_KEYS)
+export type DemoProfileCapabilityKey = z.infer<typeof demoProfileCapabilityKeySchema>
+
+export const DEMO_PROFILE_CAPABILITY_LABELS_ZH: Readonly<Record<DemoProfileCapabilityKey, string>> = Object.freeze({
+  'care-plan': '照护计划',
+  'followup-work-items': '随访工作项与运营台',
+  'followup-nurse': '随访护士岗',
+  'patient-followup-and-results': '患者随访与结果页',
+  'longitudinal-enrollment-and-multi-pack': '长期入组与多包操作',
+  'pathology-consultation': '病理会诊',
+  inpatient: '住院岗位',
+})
+
+export const DEMO_PROFILE_DISABLED_CAPABILITIES: Readonly<Record<DemoProfileId, readonly DemoProfileCapabilityKey[]>> = Object.freeze({
+  'full-hospital': Object.freeze([]),
+  'm1-outpatient': Object.freeze([...DEMO_PROFILE_CAPABILITY_KEYS]),
+})
+
+export function resolveDemoProfile(profile: DemoProfileId | undefined): DemoProfileId {
+  return profile ?? 'full-hospital'
+}
+
+export function isDemoProfileCapabilityDisabled(
+  profile: DemoProfileId | undefined,
+  capability: DemoProfileCapabilityKey,
+): boolean {
+  return DEMO_PROFILE_DISABLED_CAPABILITIES[resolveDemoProfile(profile)].includes(capability)
+}
+
+export function isDemoProfileNoiseReductionEnabled(profile: DemoProfileId | undefined): boolean {
+  return resolveDemoProfile(profile) === 'm1-outpatient'
+}
+
 export interface AssemblyPresetDefinition {
   readonly id: AssemblyPresetId
   readonly labelZh: string

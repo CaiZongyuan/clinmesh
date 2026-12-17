@@ -774,6 +774,7 @@ export function createClinicalEvidenceModule(
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
         clinicalEvidence,
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
         diseasePackTrustStore: options.diseasePackTrustStore,
         packInstall,
         patientPackBindings,
@@ -904,6 +905,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,
       clinicalEvidence,
+      ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
     }))
 
     return {

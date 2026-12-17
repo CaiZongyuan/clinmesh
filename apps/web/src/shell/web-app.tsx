@@ -182,6 +182,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const roleCode = session.data?.actor.roleCode
   const worldMode = session.data?.worldMode
   const enabledModules = session.data?.enabledModules
+  const demoProfile = session.data?.demoProfile
 
   useEffect(() => {
     if (worldMode !== 'sandbox') return
@@ -204,13 +205,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     const roleSection = roleSections[roleCode]
     if (
       activeSection === roleSection
-      || isWorkspaceSectionAllowedForRole(roleCode, activeSection, enabledModules, runtimeDisabled)
+      || isWorkspaceSectionAllowedForRole(roleCode, activeSection, enabledModules, runtimeDisabled, demoProfile)
     ) {
       return
     }
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, enabledModules, navigate, roleCode, runtimeDisabled, worldMode])
+  }, [activeSection, demoProfile, enabledModules, navigate, roleCode, runtimeDisabled, worldMode])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale
@@ -267,10 +268,19 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           activeSection,
           session.data.enabledModules,
           runtimeDisabled,
+          session.data.demoProfile,
         )
         ? activeSection
         : roleSection
-  const sectionEnabled = isAppSectionEnabled(effectiveSection, session.data.enabledModules, runtimeDisabled)
+  const sectionEnabled = isAppSectionEnabled(
+    effectiveSection,
+    session.data.enabledModules,
+    runtimeDisabled,
+    session.data.demoProfile,
+  )
+  const sectionDisabledByDemoProfile = !sectionEnabled
+    && session.data.demoProfile === 'm1-outpatient'
+    && (effectiveSection === 'careOperations' || effectiveSection === 'inpatient')
   const zh = preferences.locale === 'zh-CN'
 
   return (
@@ -308,20 +318,30 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
           <section className="mx-auto flex w-full max-w-lg flex-col justify-center gap-3 p-6">
             <Card>
               <CardHeader>
-                <CardTitle>{zh ? '所属模块当前未启用' : 'Module disabled'}</CardTitle>
+                <CardTitle>
+                  {sectionDisabledByDemoProfile
+                    ? (zh ? '该能力在首期演示配置中已关闭' : 'Disabled in M1 demo profile')
+                    : (zh ? '所属模块当前未启用' : 'Module disabled')}
+                </CardTitle>
                 <CardDescription>
-                  {zh
-                    ? '该工作空间或设置页所属模块在当前运行配置中未启用，可在「设置 → 模块与数据包」启用并重启生效。'
-                    : 'The module backing this workspace or settings section is disabled in the active runtime profile.'}
+                  {sectionDisabledByDemoProfile
+                    ? (zh
+                        ? '当前运行在首期演示配置下，此工作台已关闭；如需使用完整医院能力，请切换至完整医院配置后重启服务。'
+                        : 'This workspace is disabled in the M1 outpatient demo profile. Switch to the full-hospital profile to enable it.')
+                    : (zh
+                        ? '该工作空间或设置页所属模块在当前运行配置中未启用，可在「设置 → 模块与数据包」启用并重启生效。'
+                        : 'The module backing this workspace or settings section is disabled in the active runtime profile.')}
                 </CardDescription>
               </CardHeader>
               <CardFooter className="gap-2">
                 <Button onClick={() => handleJump(clinicalHomePath)} size="sm" type="button" variant="outline">
                   {zh ? '返回临床工作台' : 'Back to clinical workbench'}
                 </Button>
-                <Button onClick={() => handleJump('/settings/modules')} size="sm" type="button">
-                  {zh ? '前往模块设置' : 'Open module settings'}
-                </Button>
+                {sectionDisabledByDemoProfile ? null : (
+                  <Button onClick={() => handleJump('/settings/modules')} size="sm" type="button">
+                    {zh ? '前往模块设置' : 'Open module settings'}
+                  </Button>
+                )}
               </CardFooter>
             </Card>
           </section>

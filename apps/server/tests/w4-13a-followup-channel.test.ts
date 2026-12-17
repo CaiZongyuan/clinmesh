@@ -528,12 +528,15 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     expect(badPageRes.status).toBe(403)
     expect(await badPageRes.json()).toMatchObject({ error: { code: 'PATIENT_CHANNEL_SCOPE_DENIED' } })
 
-    // 3. 未同意前：GET 返回 AI 身份明示与 pending 状态（不展开问答卡），直接 POST /reply 被拦截 409 CARE_PLAN_CONSENT_REQUIRED
+    // 3. 未同意前：GET 返回院后随访说明（如实标明规则收集与人工复核）与 pending 状态（不展开问答卡），直接 POST /reply 被拦截 409 CARE_PLAN_CONSENT_REQUIRED
     const beforeConsentRes = await runtime.app.request('/api/patient-channel/followup', { headers: sessionT7.headers })
     expect(beforeConsentRes.status, await beforeConsentRes.clone().text()).toBe(200)
     const beforeConsent = patientFollowupSchema.parse(await beforeConsentRes.json())
     expect(beforeConsent.consentStatus).toBe('pending')
-    expect(beforeConsent.aiDisclosure.assistantName).toContain('AI')
+    expect(beforeConsent.aiDisclosure.assistantName).toBe('ClinMesh 院后随访登记')
+    expect(beforeConsent.aiDisclosure.assistantName).not.toContain('AI')
+    expect(beforeConsent.aiDisclosure.summary).toContain('规则')
+    expect(beforeConsent.aiDisclosure.summary).toContain('人工复核')
     expect(beforeConsent.card).toBeNull()
     expect(beforeConsent.canSubmitReply).toBe(false)
 

@@ -123,6 +123,7 @@ export function createClinicalProposalModule(
       context.mountRoutes('/', createClinicalProposalRouter({
         identity,
         clinicalProposal: service,
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
       }))
 
       let linkedOutpatient: OutpatientPort | undefined

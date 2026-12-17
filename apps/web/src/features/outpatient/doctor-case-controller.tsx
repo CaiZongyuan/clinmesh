@@ -16,6 +16,10 @@ import { apiMutation, getDoctorQueue, getDoctorCompletedCases } from '../../shel
 import {
   type DoctorQueueView
 } from '@clinmesh/contracts/his'
+import {
+  isDemoProfileCapabilityDisabled,
+  isDemoProfileNoiseReductionEnabled,
+} from '@clinmesh/contracts/runtime-assembly'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
@@ -99,8 +103,11 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
   const actor = props.session.actor
   const outpatient = useModuleEnabled('outpatient', props.session)
   const longitudinal = useModuleEnabled('longitudinal-care', props.session)
+  const carePlanDisabled = isDemoProfileCapabilityDisabled(props.session.demoProfile, 'care-plan')
+  const demoPresetNoiseReduction = props.demoPresetNoiseReduction
+    ?? isDemoProfileNoiseReductionEnabled(props.session.demoProfile)
   if (!outpatient && longitudinal) return <section className="p-4">
-    <CarePlanActions session={props.session} locale={props.locale} />
+    {carePlanDisabled ? null : <CarePlanActions session={props.session} locale={props.locale} />}
     <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
     <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
   </section>
@@ -110,6 +117,7 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
       key={JSON.stringify([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId])}
       launchCaseId={launchCaseId}
       {...props}
+      demoPresetNoiseReduction={demoPresetNoiseReduction}
     />
   )
 }
@@ -623,9 +631,9 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
               patientActions={!canWrite || demoPresetNoiseReduction ? undefined : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
                 requests={[...detail.data.laboratoryRequests?.requests ?? [], ...detail.data.examinationRequests?.requests ?? [],
                   ...detail.data.imagingRequests?.requests ?? [], ...detail.data.pathologyRequests?.requests ?? []]} />
-                <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />
-                <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
-                  patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} /></>}
+                {isDemoProfileCapabilityDisabled(session.demoProfile, 'care-plan') ? null : <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />}
+                {isDemoProfileCapabilityDisabled(session.demoProfile, 'inpatient') ? null : <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
+                  patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}</>}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}
               recommendationScope={pageScope}

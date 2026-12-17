@@ -267,6 +267,7 @@ export async function createTestClinMeshRuntime(
 
   const runtime = await createClinMeshRuntime({
     ...runtimeOptions,
+    demoProfile: runtimeOptions.demoProfile ?? 'full-hospital',
     createBaselineRuntime: runtimeOptions.createBaselineRuntime ?? createTestClinMeshRuntime,
     databaseSynchronous,
     passwordHasher,

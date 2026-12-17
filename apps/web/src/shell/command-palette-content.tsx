@@ -28,6 +28,7 @@ import {
   StethoscopeIcon,
   SunIcon,
 } from 'lucide-react'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import { useState } from 'react'
 import { useAppearance } from './appearance-context.tsx'
 import {
@@ -56,11 +57,14 @@ export default function CommandPaletteContent({
   const recentVisits = useSpaceNavigationStore(s => s.recentVisits)
   const enabledModules = useActiveEnabledModules(session)
   const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const demoProfile = session?.demoProfile
+  const inpatientDisabled = isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')
   const careOperationsShortcutEnabled = session?.actor?.roleCode === 'outpatient-doctor'
     && isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
+    && !isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')
   const visibleRecentVisits = recentVisits
     .slice(1)
-    .filter(visit => isPathEnabled(visit.path, enabledModules, runtimeDisabled))
+    .filter(visit => isPathEnabled(visit.path, enabledModules, runtimeDisabled, demoProfile))
     .slice(0, 3)
   const visibleSettingsEntries = SETTINGS_SEARCH_INDEX.filter(entry =>
     (entry.requiredPlugin === undefined || pluginRegistry.isEnabled(entry.requiredPlugin))
@@ -171,7 +175,9 @@ export default function CommandPaletteContent({
             <CommandGroup>
               <CommandGroupLabel>{zh ? '顶层应用空间' : 'App Spaces'}</CommandGroupLabel>
               <CommandItem
-                keywords={['clinical', 'his', 'outpatient', 'inpatient', '工作台', '门诊', '住院']}
+                keywords={inpatientDisabled
+                  ? ['clinical', 'his', 'outpatient', '工作台', '门诊']
+                  : ['clinical', 'his', 'outpatient', 'inpatient', '工作台', '门诊', '住院']}
                 label={zh ? '前往临床工作台' : 'Go to Clinical Workbench'}
                 onSelect={() => { onNavigate(clinicalHomePath); closePalette() }}
                 value="space:clinical"
