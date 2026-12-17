@@ -608,7 +608,9 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(ciYml).toContain('cancel-in-progress: ${{ github.event_name == \'pull_request\' }}')
     expect(ciYml).toContain('boot_matrix: ${{ steps.plan.outputs.boot_matrix }}')
     expect(ciYml).toContain('boot-matrix:')
-    expect(ciYml).toContain('needs: [plan, checks, boot-matrix, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]')
+    expect(ciYml).toContain('acceptance-cases:')
+    expect(ciYml).toContain('pnpm verify:acceptance-cases')
+    expect(ciYml).toContain('needs: [plan, checks, boot-matrix, acceptance-cases, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]')
     expect(ciYml).toContain('unit-server:')
     expect(ciYml).toContain('needs.plan.outputs.e2e_shards')
     const e2eJob = ciYml.split('\n  e2e:\n')[1]?.split(/\n  \S/)[0]
@@ -1005,7 +1007,8 @@ describe('the final verify result', () => {
     expect(smoke).toContain('export pnpm_config_verify_deps_before_run=error')
     expect(workflow).toMatch(/if: failure\(\)[\s\S]+?actions\/upload-artifact@v4[\s\S]+?path: .*offline-smoke\/server\.log/)
     const complete = {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' }, 'unit-server': { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' }, 'unit-server': { result: 'success' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     }
     expect(() => verifyResults(createCiPlan('push'), {
@@ -1014,6 +1017,9 @@ describe('the final verify result', () => {
     expect(() => verifyResults(createCiPlan('push'), {
       ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
     })).toThrow('boot-matrix')
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'acceptance-cases': { result: 'skipped' }, 'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
+    })).toThrow('acceptance-cases')
     expect(() => verifyResults(createCiPlan('push'), {
       ...complete, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'success' },
     })).toThrow('offline-smoke')
@@ -1027,24 +1033,30 @@ describe('the final verify result', () => {
     expect(() => verifyResults(docs, {
       ...complete, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
     })).toThrow('boot-matrix')
+    expect(() => verifyResults(docs, {
+      ...complete, 'acceptance-cases': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
+    })).toThrow('acceptance-cases')
   })
 
   it('fails if an expected test stage was skipped', () => {
     expect(() => verifyResults(createCiPlan('push'), {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result: 'skipped' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
     expect(() => verifyResults(createCiPlan('push'), {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'skipped' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
     const frontendPlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(() => verifyResults(frontendPlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'skipped' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow('boot-matrix')
@@ -1053,6 +1065,7 @@ describe('the final verify result', () => {
   it.each(['failure', 'cancelled', 'neutral', 'unknown'])('rejects an expected stage with result %s', result => {
     expect(() => verifyResults(createCiPlan('push'), {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'success' }, 'release-artifacts': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result }, browser: { result: 'success' }, e2e: { result: 'success' },
@@ -1063,12 +1076,14 @@ describe('the final verify result', () => {
     const docsPlan = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docsPlan, {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
     expect(() => verifyResults(docsPlan, {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
@@ -1078,18 +1093,21 @@ describe('the final verify result', () => {
     const miragePlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/agent-mirage/src/vfs.ts' }])
     expect(() => verifyResults(miragePlan, {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
     expect(() => verifyResults(miragePlan, {
       plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'success' },
+      'acceptance-cases': { result: 'success' },
       'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow()
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' }, 'offline-smoke': { result: 'skipped' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'boot-matrix': { result: 'skipped' },
+      'acceptance-cases': { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow('boot-matrix')

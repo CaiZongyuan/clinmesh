@@ -1,0 +1,23 @@
+{
+  "schema": "clinmesh.acceptance-cases-pending/v1",
+  "note": "尚未交付确定性测试的冻结用例清单（仅允许随执行票交付删减，禁止新增；已有测试的编号留在清单内会使 SYS-06 失败）。",
+  "pending": [
+    { "id": "PF-03", "tickets": ["T19"] },
+    { "id": "PF-04", "tickets": ["T19", "T12"] },
+    { "id": "PF-05", "tickets": ["T12"] },
+    { "id": "PF-06", "tickets": ["T12"] },
+    { "id": "PF-07", "tickets": ["T12"] },
+    { "id": "PF-10", "tickets": ["T09", "T14"] },
+    { "id": "PF-11", "tickets": ["T12"] },
+    { "id": "PF-13", "tickets": ["T10"] },
+    { "id": "PF-14", "tickets": ["T12", "T14"] },
+    { "id": "DR-05", "tickets": ["T15"] },
+    { "id": "DR-06", "tickets": ["T15"] },
+    { "id": "DR-07", "tickets": ["T15", "T22"] },
+    { "id": "DR-08", "tickets": ["T17"] },
+    { "id": "DR-09", "tickets": ["T18"] },
+    { "id": "DR-10", "tickets": ["T18"] },
+    { "id": "DR-12", "tickets": ["T15", "T16"] },
+    { "id": "DR-14", "tickets": ["T14"] }
+  ]
+}
