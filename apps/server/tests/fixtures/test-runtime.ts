@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
@@ -119,6 +119,12 @@ const ensureMigratedTemplatePath = createWorkerTemplateCache(
     return targetPath
   },
 )
+
+/** 只复制已迁移的空库，保留真实运行时的账号初始化与权限校验。 */
+export async function createMigratedTestDatabase(databasePath: string): Promise<string> {
+  copyFileSync(await ensureMigratedTemplatePath(), databasePath, constants.COPYFILE_EXCL)
+  return databasePath
+}
 
 const ensureCatalogTemplatePath = createWorkerTemplateCache(
   'clinmesh-catalog-template-',
