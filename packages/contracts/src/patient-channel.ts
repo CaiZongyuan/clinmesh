@@ -278,7 +278,34 @@ export type PrevisitQueueStatus = z.infer<typeof previsitQueueStatusSchema>
 
 const openuiProgramText = z.string().check(z.minLength(1), z.maxLength(65_536))
 
+const cardLabel = z.string().check(z.trim(), z.minLength(1), z.maxLength(240))
+const id = z.string().check(z.trim(), z.minLength(1), z.maxLength(128))
+const metric = z.strictObject({
+  type: z.literal('metric'), id, name: cardLabel, value: cardLabel, unit: cardLabel,
+  date: z.iso.date(), ref: cardLabel, source: cardLabel, interpretation: z.optional(cardLabel),
+})
+const prescription = z.strictObject({
+  type: z.literal('prescription'), id, name: cardLabel, alias: cardLabel, dose: cardLabel, dept: cardLabel, date: z.iso.date(),
+})
+const document = z.strictObject({
+  type: z.literal('document'), id, name: cardLabel, origin: z.enum(['hospital', 'external']), date: z.iso.date(), source: cardLabel,
+})
+export const previsitRecordSchema = z.discriminatedUnion('type', [metric, prescription, document])
+export type PrevisitRecord = z.infer<typeof previsitRecordSchema>
+const timelineItem = z.strictObject({ id: z.uuid(), time: z.nullable(z.string().check(z.maxLength(4000))), quote: z.string().check(z.minLength(1), z.maxLength(4000)) })
+const recordIds = z.array(id).check(z.minLength(1), z.maxLength(64))
+export const presentationSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('metric'), recordIds, items: z.array(metric).check(z.length(1)) }),
+  z.strictObject({ type: z.literal('document'), recordIds, items: z.array(document) }),
+  z.strictObject({ type: z.literal('prescription'), recordIds, items: z.array(prescription) }),
+  z.strictObject({ type: z.literal('timeline'), recordIds, items: z.array(timelineItem) }),
+  z.strictObject({ type: z.literal('location'), recordIds: z.tuple([]) }),
+]).check(z.refine(card => card.type === 'location' || (card.items.length === card.recordIds.length &&
+  card.items.every((item, index) => item.id === card.recordIds[index]))))
+export type Presentation = z.infer<typeof presentationSchema>
+
 export const cardSchema = z.strictObject({
+  presentation: z.optional(presentationSchema),
   control: z.catch(z.optional(intakeControlSchema), undefined), id: key, version, item: key, question: text, modelSelected: z.optional(z.boolean()), allowText: z.optional(z.boolean()), kind: z.enum(['text', 'number', 'time', 'single', 'multiple', 'history']),
   options: z.array(option).check(z.maxLength(16)), groups: z.array(group).check(z.maxLength(7)), unit: z.optional(text),
   openuiProgram: z.optional(openuiProgramText),
@@ -320,7 +347,7 @@ export const intakeViewSchema = z.discriminatedUnion('status', [
     sandbox: z.optional(z.boolean()),
     phrases: z.optional(z.array(z.strictObject({ item: reviewItemSchema, quote: text })).check(z.maxLength(12))),
     digest: z.optional(z.string().check(z.maxLength(8192))),
-    history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text })).check(z.maxLength(64))) }),
+    history: z.optional(z.array(z.strictObject({ item: key, question: text, answer: text, presentation: z.optional(presentationSchema) })).check(z.maxLength(64))) }),
   z.strictObject({ status: z.literal('submitted'), urgent: z.boolean(), sandbox: z.optional(z.boolean()) }),
 ])
 export type IntakeView = z.infer<typeof intakeViewSchema>

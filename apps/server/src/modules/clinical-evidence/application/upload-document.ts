@@ -50,7 +50,25 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
       target: null, valid: true, origin: { institution: original.institution, date: original.date },
     }, authenticate)
   }
-  return { read, submit, attach: (provider: typeof reader) => { reader = provider } }
+  function submitted(session: PatientChannelSession) {
+    if (session.scopeKind !== 'previsit') return []
+    const rows = store.list(session, session.scopeId)
+    return rows.flatMap(row => {
+      if (row.media_type !== 'application/json' || rows.some(other => other.supplements === row.document_id)) return []
+      try {
+        const bytes = store.original(row)
+        if (!bytes) return []
+        const original = originalMaterialSchema.parse(JSON.parse(bytes.toString('utf8')))
+        if (original.patientId !== session.patientId) return []
+        return [{ type: 'document' as const, id: row.document_id, origin: 'external' as const,
+          name: original.title, date: original.date, source: original.institution }]
+      } catch {
+        // 原件已清理、损坏或无法解析时，不向对话开放引用。
+        return []
+      }
+    })
+  }
+  return { read, submit, submitted, attach: (provider: typeof reader) => { reader = provider } }
 }
 
 function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,

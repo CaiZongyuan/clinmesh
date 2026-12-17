@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { expect, it, type TestContext } from 'vitest'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
-import { getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
+import { AuditQuery, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
 import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -276,7 +276,7 @@ async function controlledPage(context: TestContext, generate: (payload: unknown)
     return view
   }
   return {
-    answer, calls, sessionId, request, visit, visitRequest: (url: string, init: RequestInit) => runtime.app.request(url, init),
+    answer, calls, sessionId, request, visit, runtime, page, visitRequest: (url: string, init: RequestInit) => runtime.app.request(url, init),
     restart: async () => { await runtime.close(); runtime = await open() },
   }
 }
@@ -411,4 +411,147 @@ it('同轮并发重放只提交一次受控输出，不能让竞争请求以降�
   expect(first).toMatchObject({ guidance: 'model', rounds: 1, revision: 2 })
   expect(await request()).toMatchObject({ messages: [{ text: body.value }], turns: [{ mode: 'model', reply: controlled.reply }] })
   expect(calls).toHaveLength(1)
+})
+
+const metric = { type: 'metric', id: 'lab-7', name: '空腹血糖', value: '5.20', unit: 'mmol/L',
+  ref: '3.90–6.10', date: '2026-08-03', source: '合成医院检验科' } as const
+
+async function cardPage(context: TestContext, generate: (payload: unknown) => object) {
+  const preset = 'previsit-only'
+  const calls: string[] = []
+  const runtime = await createClinMeshRuntime({
+    ...options(context), assembly: { preset, enabledModules: getPresetDefaultEnabledModuleIds({ preset }) },
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        calls.push(input.systemPrompt)
+        return { model: input.model, content: JSON.stringify({ ...controlled, ...generate(input.userPayload) }) }
+      },
+    },
+  })
+  context.onTestFinished(() => runtime.close())
+  const login = await runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST', headers, body: JSON.stringify({ email: 'registrar@demo.clinmesh.local', password }),
+  })
+  const registrar = login.headers.get('set-cookie')!.split(';').shift()!
+  await rememberCookiePractitionerRole(runtime, registrar)
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: registrar }))
+  const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
+  const visitDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(runtime.businessClock.now(actor)))
+  async function create(id: string, more: import("@clinmesh/contracts/patient-channel").PrevisitRecord[] = [], department = '心血管内科', slotLabel = '普通门诊') {
+    const scope = { visitId: randomUUID(), patientId: randomUUID() }
+    runtime.fhir.create(actor, { resourceType: 'Patient', id: scope.patientId, active: true, name: [{ text: '合成患者' }] })
+    tasks.create(actor, { ...scope, visitDate, registration: { hospital: '合成医院', department, slotLabel, visitDate }, records: [{ ...metric, id }, ...more] })
+    const { request } = await openPage(runtime.app, registrar, scope.visitId)
+    let revision = 0
+    return async (text: string) => {
+      const response = await request({ action: 'message', revision: revision++, text })
+      expect(response.status, await response.clone().text()).toBe(200)
+      return response.json()
+    }
+  }
+  return { create, calls, audits: () => new AuditQuery(runtime.database).list(actor) }
+}
+
+it('PF-13 只填入本任务获授权的指标，拒绝其他患者和不存在的记录并逐轮审计，保留回复', async context => {
+  const ids = ['other-result', 'missing', metric.id]
+  const payloads: unknown[] = []
+  const { create, audits } = await cardPage(context, payload => {
+    payloads.push(payload)
+    return { card: { kind: 'metric', recordIds: [ids.shift()] } }
+  })
+  await create('other-result')
+  const answer = await create(metric.id)
+  for (const text of ['帮我看看', '还有呢']) {
+    const view = await answer(text)
+    expect(view.latestTurn).toMatchObject({ card: null, reply: controlled.reply, modelUnavailable: false })
+    expect(view.turns.at(-1)).not.toHaveProperty('presentation')
+  }
+  expect(audits().filter(item => item.operation === 'previsit.reject.reference')).toMatchObject([
+    { outcome: 'failed' }, { outcome: 'failed' },
+  ])
+  const view = await answer('我的血糖是 99 吗')
+  expect(view.latestTurn.card).toEqual({ type: 'metric', recordIds: ['lab-7'], items: [metric] })
+  expect(JSON.stringify(payloads)).not.toContain('other-result')
+  expect(payloads.at(-1)).toMatchObject({ records: [metric] })
+})
+
+it('处方与资料取自授权记录，拒绝混入错误类型或夹带数值的引用', async context => {
+  const rx = { type: 'prescription', id: 'p1', name: '合成药甲', alias: '降压药', dose: '1 mg 每日一次', dept: '全科', date: metric.date } as const
+  const other = { ...rx, id: 'p2', name: '合成药乙', alias: '降脂药' }
+  const report = { type: 'document', id: 'd1', name: '体检报告', date: metric.date, source: '社区医院', origin: 'external' } as const
+  const local = { ...report, id: 'd2', source: '本院', origin: 'hospital' } as const
+  const cards = [
+    { kind: 'prescription', recordIds: ['p2', 'p1'] },
+    { kind: 'document', recordIds: ['d1', 'd2'] },
+    { kind: 'prescription', recordIds: ['p1', 'd2'] },
+    { kind: 'metric', recordIds: [metric.id], value: '666' },
+  ]
+  const { create } = await cardPage(context, () => ({ card: cards.shift() }))
+  const answer = await create(metric.id, [rx, other, report, local])
+  expect((await answer('上次开的是什么药')).latestTurn.card).toEqual({ type: 'prescription', recordIds: ['p2', 'p1'], items: [other, rx] })
+  expect((await answer('有报告吗')).latestTurn.card).toEqual({ type: 'document', recordIds: ['d1', 'd2'], items: [report, local] })
+  for (const text of ['再看看药', '查指标']) {
+    expect((await answer(text)).latestTurn).toMatchObject({ card: null, reply: controlled.reply, modelUnavailable: false })
+  }
+})
+
+it('全院对话由助手选择位置示意，点选文字与打字同路径，时间线只用已核实原话', async context => {
+  const quote = '前天左肩疼'
+  let factId = ''
+  const { answer, request } = await controlledPage(context, () => factId
+    ? { ...controlled, card: { kind: 'timeline', recordIds: [factId] } }
+    : { ...controlled, card: { kind: 'location', recordIds: [] },
+      changes: [{ subject: 'self', concept: 'symptom.shoulder', conceptName: '肩痛', status: 'present', time: '前天', q: {}, quote }] })
+  expect(await answer(quote)).toMatchObject({ card: { presentation: { type: 'location', recordIds: [] } } })
+  factId = (await request()).visitFacts.facts.find((item: { concept: string }) => item.concept === 'symptom.shoulder').factId
+  const timeline = { type: 'timeline', recordIds: [factId], items: [{ id: factId, time: '前天', quote }] }
+  expect(await answer('左肩')).toMatchObject({ card: { presentation: timeline } })
+  expect((await request()).messages.at(-1).text).toBe('左肩')
+})
+
+it('挂号科室与号别装配三层知识，普通号按模型识别的线索补入采集项，患者看不到包名', async context => {
+  const { create, calls } = await cardPage(context, () => ({ collections: ['R07'] }))
+  const cardiology = await create('a')
+  await cardiology('这两天走路难受')
+  await cardiology('我再想想')
+  const specialty = await create('b', [], '心血管内科', '冠心病专病门诊')
+  expect(JSON.stringify(await specialty('第一次来'))).not.toContain('coronary-cad')
+  const ent = await create('c', [], '耳鼻喉科')
+  await ent('耳朵响')
+  expect(calls).toHaveLength(4)
+  expect(calls.at(0)).toContain('爬楼')
+  expect(calls.at(0)).not.toContain('prior-bleeding-history')
+  for (const prompt of calls.slice(1, 3)) {
+    expect(prompt).toContain('prior-bleeding-history')
+    expect(prompt).not.toContain('coronary-cad')
+    expect(prompt).not.toContain('近两周内您是否')
+  }
+  expect(calls.at(-1)).not.toContain('爬楼')
+  expect(calls.at(-1)).not.toContain('prior-bleeding-history')
+})
+
+it('全院患者通道仅将本次已提交的结构化资料与医院明确授权的处方送入对话', async context => {
+  const payloads: unknown[] = []
+  let id = 'unsubmitted'
+  const { answer, runtime, visit, page } = await controlledPage(context, payload => {
+    payloads.push(payload)
+    return { ...controlled, card: { kind: 'document', recordIds: [id] } }
+  })
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.registrarCookie }))
+  const material = { title: '外院复查报告', institution: '合成医院', date: metric.date, finding: '仅原件可见', page: 1 }
+  runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(() => material)
+  await answer('带了报告')
+  expect(JSON.stringify(payloads)).not.toContain(material.title)
+  const upload = await runtime.app.request('/api/patient-channel/documents/material', { method: 'POST', headers: page })
+  expect(upload.status).toBe(200)
+  id = (await upload.json()).documentId
+  const doc = { type: 'document', id, origin: 'external', source: material.institution, date: material.date, name: material.title }
+  expect(await answer('上传好了')).toMatchObject({ card: { presentation: { type: 'document', items: [doc] } } })
+  expect(JSON.stringify(payloads)).not.toContain(material.finding)
+  const rx = { type: 'prescription', id: 'rx-2', name: '合成药乙', alias: '降脂药', dose: '1 mg 每日一次', dept: '全科', date: metric.date } as const
+  runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT).authorizeRecords(actor,
+    { visitId: visit.registration.registrationId, patientId: visit.patient.id }, [rx])
+  await answer('上次开的药')
+  expect(payloads.at(-1)).toMatchObject({ records: expect.arrayContaining([rx, doc]) })
 })

@@ -938,6 +938,7 @@ export type PatientMaterialReader = (input: {workspaceId: string; epoch: string;
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
+  submittedMaterials?(session: import('../identity/ports.ts').PatientChannelSession): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
   onExternalDocumentChanged?(listener: ExternalDocumentEvidenceChangeListener): () => void
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined

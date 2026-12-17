@@ -1,13 +1,15 @@
+import { previsitRecordSchema } from '@clinmesh/contracts/patient-channel'
+import { knowledge } from '../knowledge.ts'
 import { openingReply, rawTurn, suggest, type Suggestion } from '../turn.ts'
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { z } from 'zod'
 import { previsitOrganizationSchema, previsitHandoffSchema, previsitReceiptSchema, previsitTaskViewSchema, type PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
-import type { VisitFactsPort } from '../../clinical-evidence/ports.ts'
+import type { ClinicalEvidencePort, DiseasePackDeclarationReadPort, VisitFactsPort } from '../../clinical-evidence/ports.ts'
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
-const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true, turns: true }).extend({ organization: previsitOrganizationSchema.optional() })
+const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true, turns: true }).extend({ collections: z.array(z.string()).optional(), revisit: z.boolean().optional(), records: z.array(previsitRecordSchema).max(256).optional(), organization: previsitOrganizationSchema.optional() })
 const receiptSchema = previsitReceiptSchema.safeExtend({ factsVersion: z.int().nonnegative() })
 const taskSchema = z.object({
   revision: z.int().nonnegative(), patientId: z.string().min(1), visitDate: z.iso.date(),
@@ -16,12 +18,14 @@ const taskSchema = z.object({
 })
 
 export class PrevisitTasks implements PrevisitTaskPort {
-  constructor(private unit: UnitOfWork, private facts: VisitFactsPort, private runtime: () => KernelModelExecutionPort | undefined) {}
+  constructor(private unit: UnitOfWork, private evidence: ClinicalEvidencePort,
+    private declarations: DiseasePackDeclarationReadPort, private facts: VisitFactsPort,
+    private runtime: () => KernelModelExecutionPort | undefined) {}
 
   create: PrevisitTaskPort['create'] = (actor, input) => {
     const { workspaceId, epoch } = actor
     const { visitId, patientId, visitDate, registration } = input
-    const content = contentSchema.parse({ registration, messages: [] })
+    const content = contentSchema.parse({ registration, revisit: input.revisit, records: input.records, messages: [] })
     if (registration && registration.visitDate !== visitDate) throw new CommandConflictError('挂号日期不符')
     this.unit.database.driver.prepare(`INSERT INTO previsit_task
       (workspace_id,epoch,visit_id,patient_id,visit_date,content) VALUES (?,?,?,?,?,?)`)
@@ -48,7 +52,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
         reply: last.reply, guides: last.guides, nextTarget: last.gap, intents: last.intents, questions: last.questions,
         urgentInPerson: last.needsOnsite, wrapUp: last.closure !== null, wrapUpReason: last.closure,
         modelUnavailable: last.mode === 'raw',
-        card: last.card ? { type: last.card.kind, recordIds: last.card.recordIds } : null,
+        card: last.presentation ?? null,
       } }),
       opening: { reply: openingReply(), guides: [], card: null },
       visitFacts: {
@@ -75,6 +79,10 @@ export class PrevisitTasks implements PrevisitTaskPort {
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
   }
 
+  authorizeRecords: PrevisitTaskPort['authorizeRecords'] = (actor, scope, records) => {
+    this.update(actor, scope, content => { content.records = [...records] })
+  }
+
   private readonly pending = new Map<string, { text: string; result: Promise<Suggestion> }>()
 
   suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
@@ -86,7 +94,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
       return current.result
     }
-    const result = suggest(this.runtime(), session, view, text, respondent, context)
+    const { records = [], collections = [], revisit } = this.find(session)!.content
+    const registration = context?.registration ?? view.registration
+    const { layers, terms } = knowledge(this.declarations, session, { ...context, registration, revisit: context?.revisit ?? revisit ?? false }, collections)
+    const result = suggest(this.runtime(), session, view, text, respondent, {
+      registration, layers, records: [...records, ...this.evidence.submittedMaterials?.(session) ?? []],
+      forbiddenTerms: [...terms, ...context?.forbiddenTerms ?? []],
+    })
     this.pending.set(key, { text, result })
     try {
       return await result
@@ -108,7 +122,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
       for (const reason of new Set(suggestion?.rejected)) reject(reason)
       const output = suggestion?.output
       if (output && suggestion) {
-        const { changes, clues, ...reply } = output
+        const { changes, clues, collections, ...reply } = output
+        content.collections = collections ?? []
         const { questions, departmentMismatch } = reply
         const current = this.facts.read(actor, scope)!
         const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
@@ -132,7 +147,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
           ...(acceptedClues?.length && { clues: [...current.clues, ...acceptedClues.map(({ title, quote }) =>
             ({ title, status: 'not-uploaded' as const, source: source(quote) }))] }),
         }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
-        result = { ...reply, mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
+        result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
         content.organization = {
           ...(output.needsOnsite && { priority: { sessionId, turn } }),
           ...content.organization, questions: [...new Set([...(content.organization?.questions ?? []), ...(questions ?? [])])].slice(0, 64),
@@ -140,6 +155,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
         }
       }
       if (content.organization?.priority) {
+        delete result.presentation
         result = { ...result, needsOnsite: true, gap: null, card: null, guides: [], closure: null,
           reply: '请马上告诉身边的工作人员，或去分诊台求助。' }
       } else if (result.closure) {

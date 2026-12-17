@@ -113,9 +113,6 @@ export const CLINMESH_OPENUI_PATIENT_LAYOUT_COMPONENTS = [
 
 export const CLINMESH_OPENUI_PATIENT_INTAKE_COMPONENTS = [
   'BodyAtlas',
-  'ChoiceCards',
-  'TimelinePills',
-  'ScaleSlider',
   'ConfirmCard',
 ] as const
 
@@ -616,45 +613,6 @@ export const CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS: Readonly<Record<ClinMeshOpe
   AskAssistantButton: 'Guided follow-up button that prefills the assistant input for clinician review (never auto-submits writes). Args: (label, prompt, variant?)',
 }
 
-export const openUiPatientChoiceOptionSchema = z.object({
-  id: z.string().min(1).max(64),
-  label: z.string().min(1).max(120),
-  description: z.string().max(240).optional(),
-  tone: openUiToneSchema.optional(),
-})
-export type OpenUiPatientChoiceOption = z.infer<typeof openUiPatientChoiceOptionSchema>
-
-export const openUiPatientBodyRegionIdSchema = z.enum([
-  'head',
-  'neck-jaw',
-  'chest-center',
-  'chest-left',
-  'chest-right',
-  'left-arm-shoulder',
-  'right-arm-shoulder',
-  'epigastric',
-  'abdomen',
-  'pelvis-groin',
-  'lower-limbs',
-  'abd-ruq',
-  'abd-epigastric',
-  'abd-luq',
-  'abd-right-flank',
-  'abd-umbilical',
-  'abd-left-flank',
-  'abd-rlq',
-  'abd-suprapubic',
-  'abd-llq',
-  'back-neck',
-  'back-interscapular',
-  'back-left-scapula',
-  'back-right-scapula',
-  'back-lumbar',
-  'back-sacral',
-  'unclear-or-other',
-])
-export type OpenUiPatientBodyRegionId = z.infer<typeof openUiPatientBodyRegionIdSchema>
-
 export const CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS: Readonly<Record<ClinMeshOpenUiPatientComponentName, string>> = {
   Col: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Col,
   Row: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Row,
@@ -669,43 +627,13 @@ export const CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS: Readonly<Record<Cli
   List: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.List,
   KeyValue: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.KeyValue,
   Progress: CLINMESH_OPENUI_COMPONENT_DESCRIPTIONS.Progress,
-  BodyAtlas: 'Interactive pure-JSX human body silhouette for selecting discomfort and radiation sites. Args: (prompt, allowMultiple?, selectedRegions?, submitLabel?, mode?, noRadiationLabel?)',
-  ChoiceCards: 'Controlled single or multi-select clinical intake choice cards. Args: (prompt, options, multiple?, submitLabel?)',
-  TimelinePills: 'Controlled onset/duration quick-selection pills. Args: (prompt, options, submitLabel?)',
-  ScaleSlider: 'Controlled 0-10 symptom severity or duration slider with explicit confirmation. Args: (prompt, min, max, unit?, lowLabel?, highLabel?, submitLabel?)',
+  BodyAtlas: 'Front view body diagram. Args: (prompt)',
   ConfirmCard: 'Patient previsit summary review and confirmation card. Args: (title, summary, confirmLabel?, editLabel?)',
 }
 
 export function createClinMeshOpenUiPatientLeafSchemas() {
   return {
-    BodyAtlas: z.object({
-      prompt: z.string(),
-      allowMultiple: z.boolean().optional(),
-      selectedRegions: z.array(openUiPatientBodyRegionIdSchema).optional(),
-      submitLabel: z.string().optional(),
-      mode: z.enum(['primary', 'radiation']).optional(),
-      noRadiationLabel: z.string().optional(),
-    }),
-    ChoiceCards: z.object({
-      prompt: z.string(),
-      options: z.array(openUiPatientChoiceOptionSchema).min(1).max(16),
-      multiple: z.boolean().optional(),
-      submitLabel: z.string().optional(),
-    }),
-    TimelinePills: z.object({
-      prompt: z.string(),
-      options: z.array(openUiPatientChoiceOptionSchema).min(1).max(16),
-      submitLabel: z.string().optional(),
-    }),
-    ScaleSlider: z.object({
-      prompt: z.string(),
-      min: z.number(),
-      max: z.number(),
-      unit: z.string().optional(),
-      lowLabel: z.string().optional(),
-      highLabel: z.string().optional(),
-      submitLabel: z.string().optional(),
-    }),
+    BodyAtlas: z.object({ prompt: z.string() }),
     ConfirmCard: z.object({
       title: z.string(),
       summary: z.string(),

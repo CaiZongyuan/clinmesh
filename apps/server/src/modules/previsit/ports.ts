@@ -1,6 +1,6 @@
 import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
-import type { PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
+import type { PrevisitRecord, PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PrevisitHandoff, PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
@@ -12,9 +12,13 @@ export interface TaskScope {
 
 export interface PrevisitTaskPort {
   create(actor: ActorContext, input: TaskScope & {
+    revisit?: boolean
+    records?: readonly PrevisitRecord[]
     visitDate: string
     registration?: PrevisitRegistrationContext | undefined
   }): void
+  /** 仅医院端可提供当前任务有权展示的记录快照。 */
+  authorizeRecords(actor: ActorContext, scope: TaskScope, records: readonly PrevisitRecord[]): void
   suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
   record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion): PrevisitTurn
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void

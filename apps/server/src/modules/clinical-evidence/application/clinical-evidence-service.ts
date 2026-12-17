@@ -74,6 +74,7 @@ export interface ClinicalEvidenceServiceOptions {
  */
 export class ClinicalEvidenceService implements ClinicalEvidencePort {
   attachPatientMaterialReader?: NonNullable<ClinicalEvidencePort['attachPatientMaterialReader']>
+  submittedMaterials?: NonNullable<ClinicalEvidencePort['submittedMaterials']>
   submitMaterial?: NonNullable<ClinicalEvidencePort['submitMaterial']>
   onExternalDocumentChanged?: NonNullable<ClinicalEvidencePort['onExternalDocumentChanged']>
   readonly factLedger: ClinicalFactLedgerService

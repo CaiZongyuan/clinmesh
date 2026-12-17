@@ -10,7 +10,7 @@ import { Previsit, previsitRequest, type PendingTurn, type ReplyDraft } from './
 import { createCell, renderTree, unmountTree, useCell } from './store.ts'
 import { Upload, type UploadDraft } from './upload.tsx'
 
-function buildPendingTurn(input: IntakeInput | undefined, current: IntakeView | undefined): PendingTurn | undefined {
+function buildPendingTurn(input: IntakeInput | undefined): PendingTurn | undefined {
   if (!input) return undefined
   if (input.action === 'start') return { action: 'start' }
   if (input.action === 'submit') {
@@ -23,14 +23,6 @@ function buildPendingTurn(input: IntakeInput | undefined, current: IntakeView | 
   if (input.action === 'answer') {
     const value = input.value
     if (typeof value === 'string') return { action: 'answer', text: value }
-    if (typeof value === 'number') {
-      const control = current?.status === 'active' ? current.card.control : undefined
-      const unit = control && 'unit' in control
-        ? control.unit
-        : (current?.status === 'active' ? current.card.unit : undefined) ?? '分'
-      return { action: 'answer', text: `${value}${unit}` }
-    }
-    if (Array.isArray(value)) return { action: 'answer', text: value.join('、') }
     return { action: 'answer' }
   }
   return undefined
@@ -123,7 +115,7 @@ export function createPrevisitController(main: HTMLElement) {
     const previousReply: ReplyDraft = { ...reply }
     const hasActiveIntake = intake.value?.status === 'active'
     if (input) {
-      pendingTurn.value = buildPendingTurn(input, intake.value)
+      pendingTurn.value = buildPendingTurn(input)
       if (input.action === 'answer') reply.text = ''
       if (input.action === 'correct') reply.correction = ''
     } else {

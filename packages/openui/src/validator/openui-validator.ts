@@ -148,14 +148,11 @@ function buildClinMeshServerOpenUiLibrary(
         defineComponent({ name: 'KeyValue', props: leafSchemas.KeyValue, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.KeyValue, component: noop }),
         defineComponent({ name: 'Progress', props: leafSchemas.Progress, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.Progress, component: noop }),
         defineComponent({ name: 'BodyAtlas', props: patientLeafSchemas.BodyAtlas, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.BodyAtlas, component: noop }),
-        defineComponent({ name: 'ChoiceCards', props: patientLeafSchemas.ChoiceCards, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ChoiceCards, component: noop }),
-        defineComponent({ name: 'TimelinePills', props: patientLeafSchemas.TimelinePills, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.TimelinePills, component: noop }),
-        defineComponent({ name: 'ScaleSlider', props: patientLeafSchemas.ScaleSlider, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ScaleSlider, component: noop }),
         defineComponent({ name: 'ConfirmCard', props: patientLeafSchemas.ConfirmCard, description: CLINMESH_OPENUI_PATIENT_COMPONENT_DESCRIPTIONS.ConfirmCard, component: noop }),
       ],
       componentGroups: [
         { name: 'Patient Layout & Typography', components: ['Col', 'Row', 'Grid', 'Card', 'Title', 'Text', 'Caption', 'Badge', 'Divider', 'Callout', 'List', 'KeyValue', 'Progress'] },
-        { name: 'Patient Previsit Intake Controls', components: ['BodyAtlas', 'ChoiceCards', 'TimelinePills', 'ScaleSlider', 'ConfirmCard'] },
+        { name: 'Patient Previsit Intake Controls', components: ['BodyAtlas', 'ConfirmCard'] },
       ],
     })
   }

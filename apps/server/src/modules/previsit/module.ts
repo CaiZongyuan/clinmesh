@@ -4,7 +4,7 @@ import { getCookie } from 'hono/cookie'
 import { previsitTaskInputSchema, previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { apiErrorBody, invalidInputResponse } from '../../http/http-helpers.ts'
 import { CommandConflictError, getTablesByOwner, type ModuleDefinition } from '../../kernel/index.ts'
-import { VISIT_FACTS_PORT } from '../clinical-evidence/ports.ts'
+import { CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, VISIT_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import { IDENTITY_PORT, IdentityError, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
 import { PREVISIT_TASK_PORT } from './ports.ts'
 import { PrevisitTasks } from './infra/tasks.ts'
@@ -17,11 +17,13 @@ export const previsitModule: ModuleDefinition = {
   requires: ['identity', 'clinical-evidence'],
   ownedTables: getTablesByOwner('previsit'),
   providesPorts: [PREVISIT_TASK_PORT],
-  consumesPorts: [VISIT_FACTS_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT],
+  consumesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, VISIT_FACTS_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT],
   register(context) {
     const unit = context.unitOfWork
     if (!unit) throw new Error('预问诊需要工作单元')
-    const tasks = new PrevisitTasks(unit, context.ports.resolve(VISIT_FACTS_PORT), () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
+    const tasks = new PrevisitTasks(unit, context.ports.resolve(CLINICAL_EVIDENCE_PORT),
+      context.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT), context.ports.resolve(VISIT_FACTS_PORT),
+      () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
     context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
