@@ -18,6 +18,7 @@ jobs:
     outputs:
       selection: ${{ steps.plan.outputs.selection }}
       checks: ${{ steps.plan.outputs.checks }}
+      boot_matrix: ${{ steps.plan.outputs.boot_matrix }}
       unit_server: ${{ steps.plan.outputs.unit_server }}
       unit: ${{ steps.plan.outputs.unit }}
       browser: ${{ steps.plan.outputs.browser }}
@@ -56,6 +57,23 @@ jobs:
       - uses: ./.github/actions/ci-stage
         with:
           stage: checks
+
+  boot-matrix:
+    needs: plan
+    if: needs.plan.outputs.boot_matrix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/ci-stage
+        with:
+          stage: boot-matrix
 
   unit-server:
     name: unit-server ${{ matrix.shard }}
@@ -181,7 +199,7 @@ jobs:
 
   verify:
     if: always()
-    needs: [plan, checks, unit-server, unit, browser, e2e, offline-smoke]
+    needs: [plan, checks, boot-matrix, unit-server, unit, browser, e2e, offline-smoke]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
