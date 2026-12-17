@@ -268,7 +268,7 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
-        if (blockNextTurn) {
+        if (blockNextTurn && input.schemaName === 'previsit_patient') {
           slowTurnStarted?.()
           await new Promise<void>((resolve, reject) => {
             releaseSlowTurn = resolve
@@ -277,35 +277,11 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
         }
         if (input.schemaName === 'previsit_intake') {
           assistantCalls += 1
-          if (assistantCalls === 1) {
-            return {
-              model: input.model,
-              content: JSON.stringify({
-                observations: [],
-                next: 'severity',
-                question: '请问发作时最难受大概有几分（0 分没感觉，10 分最严重）？现在还有不舒服吗？',
-                hints: [],
-              }),
-            }
-          }
-          if (assistantCalls === 2) {
-            return {
-              model: input.model,
-              content: JSON.stringify({
-                observations: [],
-                next: 'medication',
-                question: '明白了。请问您最近在吃什么长期用药，或者有药物过敏吗？',
-                hints: ['记不清药名'],
-              }),
-            }
-          }
           return {
             model: input.model,
             content: JSON.stringify({
-              observations: [],
-              next: 'review',
-              question: '好的，已经为您整理清楚，还有什么想补充的吗？',
-              hints: [],
+              reply: '请补充相关情况。', intents: [], changes: [], guides: [], card: null, needsOnsite: false,
+              gap: assistantCalls < 3 ? 'history' : null, closure: assistantCalls === 3 ? 'clear' : null,
             }),
           }
         }

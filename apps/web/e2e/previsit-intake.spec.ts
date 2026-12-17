@@ -85,7 +85,10 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
       } else if (width === 390) {
         await page.getByLabel('回复').fill('持续胸痛')
         await click('发送')
-        await expect(page.getByRole('alert')).toContainText('立即联系现场医护')
+        await expect(page.getByText('还有什么想补充给医生的？')).toBeVisible()
+        await expect(page.getByRole('alert')).toHaveCount(0)
+        await click('先结束')
+        await click('确认交给医生')
       } else {
         const narrative = '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'
         await page.getByLabel('回复').fill(narrative)
@@ -94,11 +97,13 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
         await click('返回诊前对话')
         await expect(page.getByLabel('回复')).toHaveValue(narrative)
         await click('发送')
-        await click('现在没有不舒服')
-        const scaleCard = page.locator('[data-cm-openui-node="ScaleSlider"]')
-        await expect(scaleCard).toBeVisible()
-        await scaleCard.getByRole('button', { name: '5', exact: true }).click()
-        await scaleCard.getByRole('button', { name: '确认 5分', exact: true }).click()
+        await expect(page.getByText('还有什么想补充给医生的？')).toBeVisible()
+        await expect(page.locator('[data-cm-openui-node="ScaleSlider"]')).toHaveCount(0)
+        for (const text of ['现在没有不舒服', '5分']) {
+          await page.getByLabel('回复').fill(text)
+          await click('发送')
+          await expect(page.getByText(text, { exact: true })).toBeVisible()
+        }
         await expect(page.getByText('5分', { exact: true })).toBeVisible()
         await click('先结束')
         await expect(page.getByLabel('回复')).toBeVisible()

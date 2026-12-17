@@ -1,11 +1,13 @@
+import { openingReply, rawTurn, suggest, type Suggestion } from '../turn.ts'
+import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { z } from 'zod'
 import { previsitOrganizationSchema, previsitHandoffSchema, previsitReceiptSchema, previsitTaskViewSchema, type PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
-import { CommandConflictError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
+import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
 import type { VisitFactsPort } from '../../clinical-evidence/ports.ts'
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
-const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true }).extend({ organization: previsitOrganizationSchema.optional() })
+const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true, turns: true }).extend({ organization: previsitOrganizationSchema.optional() })
 const receiptSchema = previsitReceiptSchema.safeExtend({ factsVersion: z.int().nonnegative() })
 const taskSchema = z.object({
   revision: z.int().nonnegative(), patientId: z.string().min(1), visitDate: z.iso.date(),
@@ -14,7 +16,7 @@ const taskSchema = z.object({
 })
 
 export class PrevisitTasks implements PrevisitTaskPort {
-  constructor(private unit: UnitOfWork, private facts: VisitFactsPort) {}
+  constructor(private unit: UnitOfWork, private facts: VisitFactsPort, private runtime: () => KernelModelExecutionPort | undefined) {}
 
   create: PrevisitTaskPort['create'] = (actor, input) => {
     const { workspaceId, epoch } = actor
@@ -36,8 +38,25 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const task = this.find(session)
     if (!task || task.patientId !== session.patientId) throw new CommandConflictError('预问诊任务不存在')
     const { factsVersion, ...receipt } = task.receipt ?? {}
+    const snapshot = this.facts.read(session, { patientId: session.patientId, visitId: session.scopeId }, factsVersion)!
+    const visible = (source: { kind: string; sessionId?: string; turn?: number; quote: string }) =>
+      source.kind === 'patient' && task.content.messages.some(item => item.sessionId === source.sessionId &&
+        item.turn === source.turn && item.text.includes(source.quote))
+    const last = task.content.turns.at(-1)
     return previsitTaskViewSchema.parse({
-      revision: task.revision, messages: task.content.messages, registration: task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
+      ...(last && { latestTurn: {
+        reply: last.reply, guides: last.guides, nextTarget: last.gap, intents: last.intents, questions: last.questions,
+        urgentInPerson: last.needsOnsite, wrapUp: last.closure !== null, wrapUpReason: last.closure,
+        modelUnavailable: last.mode === 'raw',
+        card: last.card ? { type: last.card.kind, recordIds: last.card.recordIds } : null,
+      } }),
+      opening: { reply: openingReply(), guides: [], card: null },
+      visitFacts: {
+        version: snapshot.version,
+        facts: snapshot.facts.filter(item => item.sources.every(visible) && item.revisions.every(revision => visible(revision.source))),
+        clues: snapshot.clues.filter(item => visible(item.source)),
+      },
+      revision: task.revision, turns: task.content.turns, messages: task.content.messages, registration: task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
     })
   }
 
@@ -56,13 +75,79 @@ export class PrevisitTasks implements PrevisitTaskPort {
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
   }
 
-  record(session: PatientChannelSession, at: string, text?: string, revision?: number) {
+  private readonly pending = new Map<string, { text: string; result: Promise<Suggestion> }>()
+
+  suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
+    const view = this.view(session)
+    if (view.receipt) throw new CommandConflictError('预问诊任务已关闭')
+    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, view.revision])
+    const current = this.pending.get(key)
+    if (current) {
+      if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
+      return current.result
+    }
+    const result = suggest(this.runtime(), session, view, text, respondent, context)
+    this.pending.set(key, { text, result })
+    try {
+      return await result
+    } finally {
+      this.pending.delete(key)
+    }
+  }
+
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion, revision?: number) {
     const { sessionId, scopeId: visitId, patientId } = session
-    this.update(session, { visitId, patientId }, ({ messages }) => {
+    const scope = { visitId, patientId }
+    let result = rawTurn()
+    this.update(session, scope, content => {
       if (!text) return
+      const { messages, turns } = content
       const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
       messages.push({ text, at, sessionId, turn })
-    }, revision)
+      const reject = (reason: string) => this.unit.commands.auditRead(actor, 'previsit.reject.' + reason, { sessionId, turn }, 'failed')
+      for (const reason of new Set(suggestion?.rejected)) reject(reason)
+      const output = suggestion?.output
+      if (output && suggestion) {
+        const { changes, clues, ...reply } = output
+        const { questions, departmentMismatch } = reply
+        const current = this.facts.read(actor, scope)!
+        const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
+        const updated = new Set<string>()
+        const batch = changes.flatMap(({ quote, ...fact }) => {
+          const old = current.facts.find(item => item.factId === fact.factId)
+          const value = visitFactWriteSchema.shape.changes.element.safeParse({
+            ...fact, sources: [...(old?.sources ?? []), source(quote)],
+          })
+          if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
+            reject('change')
+            return []
+          }
+          if (fact.factId) updated.add(fact.factId)
+          return [value.data]
+        })
+        const acceptedClues = clues?.slice(0, 64 - current.clues.length)
+        if (acceptedClues?.length !== clues?.length) reject('limit')
+        const snapshot = batch.length || acceptedClues?.length ? this.facts.writeInCurrentTransaction(actor, scope, {
+          expectedVersion: suggestion.expectedVersion, changes: batch,
+          ...(acceptedClues?.length && { clues: [...current.clues, ...acceptedClues.map(({ title, quote }) =>
+            ({ title, status: 'not-uploaded' as const, source: source(quote) }))] }),
+        }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
+        result = { ...reply, mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
+        content.organization = {
+          ...(output.needsOnsite && { priority: { sessionId, turn } }),
+          ...content.organization, questions: [...new Set([...(content.organization?.questions ?? []), ...(questions ?? [])])].slice(0, 64),
+          ...(departmentMismatch && { departmentMismatch }),
+        }
+      }
+      if (content.organization?.priority) {
+        result = { ...result, needsOnsite: true, gap: null, card: null, guides: [], closure: null,
+          reply: '请马上告诉身边的工作人员，或去分诊台求助。' }
+      } else if (result.closure) {
+        result = { ...result, gap: null, guides: [] }
+      }
+      turns.push(result)
+    }, revision ?? suggestion?.revision)
+    return result
   }
 
   organize: PrevisitTaskPort['organize'] = (actor, scope, input) => {
@@ -106,7 +191,10 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
-      ...receipt, messages, visitFacts,
+      ...receipt, messages, visitFacts, organized: task.content.turns.some(turn => turn.mode === 'model'),
+      ...(task.content.turns.some(turn => turn.intents.length) && {
+        intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
+      }),
       unasked: visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId),
       questions: organization?.questions ?? [],
       ...(organization?.departmentMismatch && { departmentMismatch: organization.departmentMismatch }),

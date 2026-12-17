@@ -60,7 +60,7 @@ function attachRuntimeErrorGuards(page: Page) {
 }
 
 test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 + 1440px/1280px 医生与管理员工作台）', () => {
-  test('1) 390px 手机端 React 19 + OpenUI 人体图预问诊零 CSP 报错、2) 管理员降噪首页 + 重置零重名 + 卡片角色切换、3) 医生端可收起右栏 + 外院资料 + 四视图诊疗回顾 + 面诊 + A4 预览 + 双病例独立', async ({ browser, webRoot }, testInfo) => {
+  test('1) 390px 手机端 React 19 文字预问诊零 CSP 报错、2) 管理员降噪首页 + 重置零重名 + 卡片角色切换、3) 医生端可收起右栏 + 外院资料 + 四视图诊疗回顾 + 面诊 + A4 预览 + 双病例独立', async ({ browser, webRoot }, testInfo) => {
     test.setTimeout(180_000)
 
     // 患者端产物在本用例内构建，不依赖运行环境里是否已有 apps/patient-h5/dist
@@ -102,7 +102,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await captureParityScreenshot(adminPage, 'parity-role-switcher-1440px.png')
       await adminPage.keyboard.press('Escape')
 
-      // ── Step B: 390px 患者端亲自体验预问诊（React 19 + @clinmesh/ui + OpenUI 纯 JSX SVG BodyAtlas） ──
+      // ── Step B: 390px 患者端亲自体验预问诊（React 19 + @clinmesh/ui） ──
       await entry.getByRole('button', { name: /病例一/ }).click()
       await expect(entry.getByRole('button', { name: /亲自体验预问诊/ })).toHaveAttribute('aria-pressed', 'true')
 
@@ -119,12 +119,14 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await expect(adminPage.getByText(/心血管内科/).first()).toBeVisible()
       expect(await adminPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
-      // 填写主诉并进入多轮预问诊（检查持久输入框 & OpenUI 交互）
+      // 填写主诉并进入多轮预问诊（检查持久输入框与原话）
       await adminPage.getByLabel('回复').fill('最近三周快走和爬两层楼时胸骨后发紧，休息五分钟能缓解。')
       await adminPage.getByRole('button', { name: '发送', exact: true }).click()
-      await expect(adminPage.getByRole('button', { name: '现在没有不舒服' })).toBeVisible()
+      await expect(adminPage.getByText('还有什么想补充给医生的？')).toBeVisible()
       await captureParityScreenshot(adminPage, 'parity-patient-390px.png')
-      await adminPage.getByRole('button', { name: '现在没有不舒服' }).click()
+      await adminPage.getByLabel('回复').fill('现在没有不舒服')
+      await adminPage.getByRole('button', { name: '发送', exact: true }).click()
+      await expect(adminPage.getByText('现在没有不舒服', { exact: true })).toBeVisible()
 
       // 诊前交付随身外院冠脉报告（角色卡快捷交付）并返回对话
       await adminPage.getByRole('button', { name: '资料', exact: true }).click()

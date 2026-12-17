@@ -211,7 +211,7 @@ export interface VisitFactScope {
 type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
 
 export interface VisitFactsPort {
-  read(actor: ActorContext, scope: VisitFactScope, version?: number): VisitFacts | undefined
+  read(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, version?: number): VisitFacts | undefined
   writeInCurrentTransaction(actor: ActorContext, scope: VisitFactScope, input: VisitFactWrite,
     resolveSource: (source: SourceLocator<VisitFactSource>) => string | undefined): VisitFacts
 }
@@ -421,7 +421,6 @@ export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectR
 export interface PrevisitPackQuestionHint {
   readonly itemId: string
   readonly promptZh: string
-  readonly category: 'symptom' | 'risk' | 'medication' | 'red-flag' | 'history'
   readonly priority: 'high' | 'normal'
 }
 

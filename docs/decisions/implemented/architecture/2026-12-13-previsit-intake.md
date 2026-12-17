@@ -4,17 +4,17 @@ Status: implemented
 
 ## Problem
 
-患者在接诊前可能中途离开，也可能在医生接诊时提交。红旗需要及时送达，接诊不能等待问答结束。患者的陈述还需要在临床采信前保留出处和不确定性。
+患者在接诊前可能中途离开，也可能在医生接诊时提交。接诊不能等待问答结束，已经确认的原话必须可追溯。
 
 ## Decision
 
-[门诊采集服务](../../../../apps/server/src/modules/outpatient/application/previsit.ts)在患者通道的同步事务中分别审计原答和登记。按会话及版本处理重放，每轮保存题卡与原答，按概念登记本院自报事实。接诊事务关闭待答卡并绑定当前挂号。跨日提醒记录接收岗位，再经本人事项查询复核当下排班。详见[门诊合同](../../../architecture/outpatient-workflows.md#诊前补充病史)。
+[门诊采集服务](../../../../apps/server/src/modules/outpatient/application/previsit.ts)在同步事务中分别用患者和系统身份登记原话及整理结果。
 
-[诊前线索](../../../../apps/server/src/modules/outpatient/domain/previsit-facts.ts)从绑定会话的逐轮原答重建。局部更正保留原题、轮次与新说法。患者核对、医生摘要和接诊提示共享当前仍有依据的线索，各自选择合适的表述。
+[预问诊会话](2026-12-18-previsit-agent.md)在同一任务内记录事实和更正，交出后按版本读取。
 
-在全院沙盒，选例授权的 AI 参与随挂号在事务内取得临时合成身份。先提交绑定角色卡的开场原话及本例资料。事务提交后，[模拟患者](../../../../apps/server/src/modules/outpatient/application/previsit-patient.ts)通过无工具的模型调用回答一次补充问题，只能选择一到两段完整的患者自知原话。重新核对挂号和会话后按原有采集流程登记。接诊抢先、模型缺失或回答无效时只保留并标注合成开场，未知项目保持未问。患者端的角色卡仅展示患者自知信息，与助手上下文隔离。医生告知通过实际对话进入患者上下文，报告签发、已阅及更正均不自动告知。
+全院沙盒自动预问诊的开场取自授权角色卡，后续患者回复只使用患者可见信息。接诊终止后台模拟。
 
-时长、程度与起病时间使用[患者通道合同](../../../../packages/contracts/src/patient-channel.ts)的控件范围和单位。模型只能选择当前缺失项的已注册描述，患者始终可使用文字。核对区更正复用相同控件，修改保留原答。
+[患者通道](../../../../packages/contracts/src/patient-channel.ts)按页面校验会话，写入时复核版本。
 
 ## Alternatives considered
 
@@ -22,4 +22,4 @@ Status: implemented
 
 ## Consequences
 
-重签后旧凭据失效，已登记的陈述仍按原会话追溯。分诊和值班岗位看到提醒不取得额外病例权限。[合成集成测试](../../../../apps/server/tests/previsit-intake.test.ts)覆盖版本竞争、红旗、采信前隔离、回滚和恢复。
+重签后旧凭据失效，已登记的陈述仍按原会话追溯。

@@ -1,3 +1,4 @@
+import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -244,6 +245,13 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
   it('模型未配置或故障时诚实降级为结构化证据汇总，严禁输出硬编码冠心病模板或 nice.org.uk 外链', async context => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-llm-advice-offline-'))
     const runtime = await createTestClinMeshRuntime({
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
+          throw new Error('诊疗建议不可用')
+        },
+      },
       authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
       cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
       demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
@@ -283,6 +291,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
           if (input.schemaName !== 'doctor_recommendations') {
             throw new Error(`Unexpected schema in advice test: ${input.schemaName}`)
           }
@@ -444,6 +453,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
           payloads.push(input.userPayload)
           const payload = input.userPayload as {
             verifiedEvidence?: Array<{ external?: boolean; value?: string }>

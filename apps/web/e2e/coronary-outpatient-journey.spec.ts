@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
-import { intakeControls } from '@clinmesh/contracts/patient-channel'
+import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
 import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
 import { startHandoff } from '../../../scripts/dev/journey-handoff.ts'
 import type { Page } from '@playwright/test'
@@ -58,18 +58,19 @@ async function submitPrevisit(phone: Page, correctTime = false) {
   await phone.getByRole('button', { name: '返回诊前对话' }).click()
   await expect(phone.getByLabel('回复')).toHaveValue(complaint)
   await phone.getByRole('button', { name: '发送', exact: true }).click()
-  await phone.getByRole('button', { name: '现在没有不舒服' }).click()
-  await expect(phone.getByText('发作时有多严重，您觉得有几分？')).toBeVisible()
-  const scaleCard = phone.locator('[data-cm-openui-node="ScaleSlider"]')
-  await expect(scaleCard).toBeVisible()
-  await scaleCard.getByRole('button', { name: '5', exact: true }).click()
-  await scaleCard.getByRole('button', { name: '确认 5分', exact: true }).click()
+  await expect(phone.getByText('还想告诉医生什么？')).toBeVisible()
+  for (const text of ['现在没有不舒服', '5分']) {
+    await phone.getByLabel('回复').fill(text)
+    await phone.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(phone.getByText(text, { exact: true })).toBeVisible()
+  }
+  await expect(phone.locator('[data-cm-openui-node="ScaleSlider"]')).toHaveCount(0)
   await phone.getByRole('button', { name: '先结束' }).click()
   const summary = phone.getByRole('article')
   await expect(summary.locator('.digest')).toContainText('现在没有不舒服')
   await expect(summary.locator('.digest')).not.toContainText('劳力性胸闷')
   if (correctTime) {
-    await summary.locator('.digest').getByRole('button', { name: '三个星期' }).click()
+    await phone.getByRole('button', { name: '修改内容' }).click()
     await phone.getByLabel('更正内容').fill('两周')
     await phone.getByRole('button', { name: '保存更正' }).click()
     await expect(summary.locator('.digest')).toContainText('两周')
@@ -139,14 +140,11 @@ function clinicServer(webRoot: string, patientRoot?: string) {
         if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ answers: ['symptomExperience', 'medicationMemory'] }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
-          const plan = {
-            observations: [{ item: 'now', quote: '现在没有不舒服', presence: 'absent' }],
-            next: 'severity', control: intakeControls.severity, question: '发作时有多严重，您觉得有几分？', hints: [],
-          }
-          return { content: JSON.stringify(input.validate?.(plan) ? plan : {
-            observations: [{ item: 'severity', quote: '5分', presence: 'present' }],
-            next: 'medication', question: '您最近有服用什么药吗？', hints: ['记不清药名'],
-          }), model: input.model }
+          const turn = coronaryTurn(input)
+          return { model: input.model, content: JSON.stringify({
+            ...JSON.parse(turn.content),
+            summary: '患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。',
+          }) }
         }
         return { content: JSON.stringify({ additions: [] }), model: input.model }
       },

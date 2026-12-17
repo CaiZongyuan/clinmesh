@@ -1,3 +1,4 @@
+import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { issueExaminationRequestResponseSchema, examinationRequestDraftResponseSchema, doctorCaseDetailSchema as clockDetailSchema } from '@clinmesh/contracts/his'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
@@ -25,11 +26,12 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
   const calls: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
     ...(mode === 'manual' && { autoDispatchIntervalMs: 100 }),
-    ...((mode === 'model' || mode === 'invalid') && {
-      consultationModel: 'controlled-intake',
+    ...((mode === 'model' || mode === 'invalid') && { consultationModel: 'controlled-intake' }),
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          if (input.schemaName === 'previsit_intake') return coronaryTurn(input, changeSubject)
+          if (mode !== 'model' && mode !== 'invalid') throw new Error('仅预问诊可用')
           if (input.schemaName === 'doctor_recommendations') {
             return {
               model: input.model,
@@ -49,7 +51,6 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
           return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { answers: ['symptomExperience', 'medicationMemory'] }) }
         },
       },
-    }),
     authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
     cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
@@ -126,7 +127,7 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     ? { action: 'correct', revision: 4, correction: '不是我，是我爸' }
     : { action: 'correct', revision: 4, target: 'onset', correction: '是两周' })
   if (changeSubject) {
-    expect.soft(updated).toMatchObject({ digest: expect.not.stringMatching(/上楼|胸闷|三个月|休息/), phrases: [] })
+    expect.soft(updated).toMatchObject({ digest: [complaint, '现在没有不舒服', '5', '不是我，是我爸'].join('\n'), phrases: [] })
   } else expect(updated).toMatchObject({ digest: expect.stringContaining('两周') })
   expect(await reply({ action: 'submit', revision: 5, correction: '青霉素过敏' })).toMatchObject({ status: 'submitted' })
   const first = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/start-first-visit', doctor, {
@@ -202,10 +203,8 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
       expect(bundle.chestPainAssessment).toMatchObject({
         encounterId: visit.encounterId, packId: 'coronary-cad', packVersion: '2026-12-11.r1',
         complaint: { quote: complaint, turn: 1, facts: expect.arrayContaining([
-          expect.objectContaining({ item: 'complaint', quote: '胸口发紧', turn: 1 }),
-          expect.objectContaining({ item: 'trigger', quote: '上坡或者走快了', turn: 1 }),
-          expect.objectContaining({ item: 'relief', quote: '停下来两三分钟就好了', turn: 1 }),
-          expect.objectContaining({ item: 'onset', quote: '两周', turn: 4 }),
+          expect.objectContaining({ item: 'complaint', quote: complaint, turn: 1 }),
+          expect.objectContaining({ item: 'complaint', quote: '是两周', turn: 4 }),
         ]) },
       })
     } else {
@@ -263,7 +262,8 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
   })
   expect(consult.status).toBe(200)
   const prompts = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/clinical-prompts?timing=encounter-open', doctor)
-  expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走')
+  if (mode === 'offline') expect(prompts.chestPainAssessment).toBeUndefined()
+  else expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走')
   const intake = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)
   expect(calls).toHaveLength(mode === 'offline' ? 0 : 1)
   if (mode === 'model') {
@@ -272,7 +272,7 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     expect(intake.sessions[0].sources[1].quote).toContain('阿托伐他汀')
     expect(intake.sessions[0].summary).not.toContain('不可用')
   } else expect(intake).toMatchObject({
-    sessions: [{ roleplayMode: 'simulated-agent', rounds: 1, summary: expect.stringContaining('AI 预问诊不可用，仅展示合成人设开场原话') }],
+    sessions: [{ roleplayMode: 'simulated-agent', rounds: 1, sources: [{ quote: expect.stringContaining('快步走') }] }],
   })
   expect((await post('/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/reset', admin, {})).status).toBe(200)
   expect((await catalog()).visitTypes.map(item => item.id)).toContain('visit-specialist-cad')

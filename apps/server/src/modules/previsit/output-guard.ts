@@ -2,7 +2,7 @@ import {
   extractPackForbiddenDiseaseNameTerms,
   findPreVisitDiseaseNameLeak,
 } from '@clinmesh/contracts/disease-pack'
-import type { PrevisitClinicalContextSnapshot } from '../ports.ts'
+import type { PrevisitClinicalContextSnapshot } from '../clinical-evidence/ports.ts'
 
 /**
  * 临床安全红线：禁止预问诊助手输出诊断结论/猜测、查体推断、临床评分或用药治疗指令。
@@ -82,4 +82,10 @@ export function findPrevisitPhiOrPackLeak(
 ): string | undefined {
   if (!text.trim() || forbiddenTerms.length === 0) return undefined
   return findPreVisitDiseaseNameLeak(text, forbiddenTerms)
+}
+
+const forbidden = /专病包|院内既往|冠状动脉粥样硬化|冠心病|糖尿病|阿司匹林|氯吡格雷|替格瑞洛|他汀|硝酸甘油|单硝酸异山梨酯|美托洛尔|倍他乐克|比索洛尔|地尔硫|曲美他嗪|依折麦布|(?:诊断为|考虑是|得了|患有|怀疑是|可能是|确实是|就是).{0,15}(?:病|炎|症|梗|癌|感染)|(?:建议|可以|应该|需要|先|请).{0,6}(?:服用|吃药|吃点|停用|改用|加药|用药)|已.{0,4}(?:通知|联系|告知).{0,6}(?:护士|工作人员|医生|分诊台)/
+export function unsafe(value: string, terms: readonly string[]) {
+  const text = value.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '')
+  return forbidden.test(text) || containsForbiddenClinicalDirective(text) || !!findPrevisitPhiOrPackLeak(text, terms)
 }

@@ -147,6 +147,7 @@ export interface ResolvedTurnConfig {
   usage?: ModelUsageTurnBinding
   /** Optional patient-agent JSON completion invocation when using legacy injected test providers. */
   injectedInvocation?: () => Promise<string>
+  injectedTool?: { name: string; id: string }
 }
 
 export interface EphemeralTurnBinding {
@@ -2156,6 +2157,20 @@ export class ClinMeshProviderRegistry {
           const text = await invocation()
           if (settled) return
           settled = true
+          const tool = binding?.config.injectedTool
+          if (tool) {
+            const call = { type: 'toolCall' as const, name: tool.name, id: tool.id, arguments: { result: text } }
+            const message: AssistantMessage = {
+              role: 'assistant', content: [call], api: model.api, provider: model.provider, model: model.id,
+              usage: ZERO_USAGE, stopReason: 'toolUse', timestamp: Date.now(),
+            }
+            stream.push({ type: 'start', partial: { ...message, content: [] } })
+            stream.push({ type: 'toolcall_start', contentIndex: 0, partial: message })
+            stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: call, partial: message })
+            stream.push({ type: 'done', reason: 'toolUse', message })
+            stream.end(message)
+            return
+          }
           const partial: AssistantMessage = {
             role: 'assistant',
             content: [{ type: 'text', text }],

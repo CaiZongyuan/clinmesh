@@ -1,3 +1,4 @@
+import { KERNEL_MODEL_EXECUTION_PORT } from '../../kernel/index.ts'
 import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { previsitTaskInputSchema, previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
@@ -20,7 +21,7 @@ export const previsitModule: ModuleDefinition = {
   register(context) {
     const unit = context.unitOfWork
     if (!unit) throw new Error('预问诊需要工作单元')
-    const tasks = new PrevisitTasks(unit, context.ports.resolve(VISIT_FACTS_PORT))
+    const tasks = new PrevisitTasks(unit, context.ports.resolve(VISIT_FACTS_PORT), () => context.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT))
     context.ports.register(PREVISIT_TASK_PORT, tasks, { providerModuleId: 'previsit' })
     const identity = context.ports.resolve(IDENTITY_PORT)
     const channel = context.ports.resolve(PATIENT_CHANNEL_PORT)
@@ -57,6 +58,9 @@ export const previsitModule: ModuleDefinition = {
         const input = parsed.data
         const cookie = getCookie(c, 'cm_patient') ?? ''
         const page = c.req.header('x-patient-page') ?? ''
+        const session = channel.authenticate(cookie)
+        if (session.scopeKind !== "previsit" || session.sessionId !== page) throw new IdentityError("PATIENT_CHANNEL_SCOPE_DENIED", "无权处理该事项")
+        const suggestion = input.action === "message" && tasks.view(session).revision === input.revision ? await tasks.suggest(session, input.text, "self") : undefined
         return c.json(channel.withPrevisitAnswer(cookie, page, (raw, _recorder, session) => {
           const { patientId, sessionId, scopeId: visitId } = session
           const receipt = unit.commands.execute({
@@ -65,7 +69,7 @@ export const previsitModule: ModuleDefinition = {
             input: { sessionId, input }, expectedVersions: {}, dataSchema: previsitTaskViewSchema,
           }, () => {
             const now = new Date(unit.businessClock.now(raw)).toISOString()
-            if (input.action === 'message') tasks.record(session, now, input.text, input.revision)
+            if (input.action === 'message') tasks.record(raw, session, now, input.text, suggestion, input.revision)
             else tasks.submit(raw, { visitId, patientId }, now, input.revision)
             return { data: tasks.view(session), effects: [
               { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
