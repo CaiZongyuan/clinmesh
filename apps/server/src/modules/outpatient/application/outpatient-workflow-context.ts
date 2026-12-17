@@ -1,3 +1,4 @@
+import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { createHmac } from 'node:crypto'
 import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
@@ -53,6 +54,7 @@ export interface OutpatientWorkflowContextOptions {
   readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly billing: BillingPort
+  readonly previsitTasks?: () => PrevisitTaskPort | undefined
   readonly bindPrevisit?: ((context: ActorContext, caseId: string, now: string) => void) | undefined
   readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
@@ -80,6 +82,7 @@ export class OutpatientWorkflowContext {
   #accessJudgment: AccessJudgmentPort | undefined
   #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
   #billing: BillingPort
+  readonly previsitTasks: () => PrevisitTaskPort | undefined
   readonly #bindPrevisit: ((context: ActorContext, caseId: string, now: string) => void) | undefined
   #careTeamWrite: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
@@ -112,6 +115,7 @@ export class OutpatientWorkflowContext {
     this.#accessJudgment = options.accessJudgment
     this.#agentActionProposalLifecycle = options.agentActionProposalLifecycle
     this.#billing = options.billing
+    this.previsitTasks = options.previsitTasks ?? (() => undefined)
     this.#bindPrevisit = options.bindPrevisit
     this.#careTeamWrite = options.careTeamWrite
     this.catalog = options.catalog
@@ -223,6 +227,11 @@ export class OutpatientWorkflowContext {
   }
 
   bindPrevisit(context: ActorContext, caseId: string, now: string): void {
+    const tasks = this.previsitTasks()
+    if (tasks) {
+      const visit = this.cases.findCaseInScenarioRun(context, caseId)
+      if (visit) tasks.receive(context, { visitId: visit.registration_id, patientId: visit.patient_id }, now)
+    }
     if (this.#bindPrevisit !== undefined) {
       this.#bindPrevisit(context, caseId, now)
       return

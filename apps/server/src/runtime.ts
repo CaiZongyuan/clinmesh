@@ -1,3 +1,4 @@
+import { previsitModule } from './modules/previsit/index.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1560,6 +1561,7 @@ async function bootClinMeshRuntime(
           workspaceRepo,
         }),
         createPharmacyModule(),
+        previsitModule,
         createOutpatientModule({
           tokenSecret: options.cursorSecret,
           ...clockOptions,

@@ -1,0 +1,41 @@
+import { z } from 'zod'
+import { previsitRegistrationContextSchema } from './patient-channel.ts'
+import { visitFactsSchema } from './visit-facts.ts'
+
+const timestamp = z.iso.datetime({ offset: true })
+const revision = z.int().nonnegative()
+const message = z.strictObject({
+  sessionId: z.uuid(), turn: z.int().positive(), text: z.string().min(1), at: timestamp,
+})
+export const previsitTaskInputSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('message'), revision, text: z.string().trim().min(1).max(4096) }),
+  z.strictObject({ action: z.literal('submit'), revision }),
+])
+export const previsitReceiptSchema = z.strictObject({
+  method: z.enum(['patient', 'reception']), reviewed: z.boolean(), handedAt: timestamp, version: z.literal(1),
+}).refine(value => value.reviewed === (value.method === 'patient'))
+
+export const previsitTaskViewSchema = z.strictObject({
+  revision, registration: z.optional(previsitRegistrationContextSchema),
+  messages: z.array(message), receipt: previsitReceiptSchema.optional(),
+})
+
+export const previsitOrganizationSchema = z.strictObject({
+  questions: z.array(z.string().trim().min(1).max(4000)).max(64),
+  departmentMismatch: z.string().trim().min(1).max(400).optional(),
+  priority: z.strictObject({ sessionId: z.uuid(), turn: z.int().positive() }).optional(),
+})
+export type PrevisitOrganization = z.infer<typeof previsitOrganizationSchema>
+
+export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
+  visitFacts: visitFactsSchema, messages: z.array(message),
+  unasked: z.array(z.uuid()),
+  questions: previsitOrganizationSchema.shape.questions,
+  departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,
+  priority: z.strictObject({ at: timestamp, quote: z.string().min(1) }).optional(),
+}).refine(({ visitFacts, unasked }) => {
+  const ids = visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId)
+  return ids.length === unasked.length && ids.every((id, index) => id === unasked[index])
+}).refine(({ messages, priority }) => !priority || messages.some(item => item.text === priority.quote && item.at === priority.at))
+export type PrevisitHandoff = z.infer<typeof previsitHandoffSchema>
+export type PrevisitTaskView = z.infer<typeof previsitTaskViewSchema>

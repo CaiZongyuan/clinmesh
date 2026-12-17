@@ -311,7 +311,8 @@ export class OutpatientService implements OutpatientPort {
       }
     })
     this.context.commands.auditRead(context, 'outpatient.previsit.read', { caseId }, 'success')
-    return previsitSummarySchema.parse({ sessions })
+    const handoff = this.context.previsitTasks()?.handoff(context, { visitId: visit.registration_id, patientId: visit.patient_id })
+    return previsitSummarySchema.parse({ sessions, ...(handoff && { handoff }) })
   }
 
   doctorCaseDetail(context: ActorContext, caseId: string) {

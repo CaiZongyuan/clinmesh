@@ -33,7 +33,7 @@ it('0180 保留问诊轮次和回复尝试，新建、升级和恢复三路径�
     INSERT INTO consultation_reply_intent VALUES ('w','e','doctor','ask','key','attempt');
       `)
     }
-    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_previsit-task.sql'])
     for (const database of [legacy, fresh]) {
       provisionWorkspaceSystemActors(database, { workspaceId: 'w' })
       expect(database.driver.prepare('SELECT mode, version FROM consultation').get()).toEqual({ mode: 'simulated-agent', version: 7 })

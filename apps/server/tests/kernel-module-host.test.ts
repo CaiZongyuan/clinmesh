@@ -1,3 +1,4 @@
+import { previsitModule } from '../src/modules/previsit/index.ts'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1504,8 +1505,8 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 22 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(22)
+  it('declares all 23 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(23)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1517,6 +1518,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'billing',
       'drg-cn',
       'remote-distribution',
+      'previsit',
       'outpatient',
       'inpatient',
       'clinical-proposal',
@@ -1546,6 +1548,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'billing',
       'drg-cn',
       'remote-distribution',
+      'previsit',
       'outpatient',
       'inpatient',
     ])
@@ -1594,7 +1597,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }
 
     const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
-    expect(nonOptionalModules).toHaveLength(14)
+    expect(nonOptionalModules).toHaveLength(15)
     for (const entry of nonOptionalModules) {
       expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
     }
@@ -1640,6 +1643,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       billingModule,
       drgCnModule,
       remoteDistributionModule,
+      previsitModule,
       outpatientModule,
       inpatientModule,
       clinicalProposalModule,

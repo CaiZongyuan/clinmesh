@@ -352,7 +352,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
   }
 
   it('Preset 1 (full-hospital: sandbox × full-hospital) boots with zero regression across all 28 FHIR resources, capabilities, clock, and disabled plugin guards', async () => {
-    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
+    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03', 'previsit-only'])
 
     const dir = await makeTempDir('clinmesh-w2-18-preset-1-')
     const dbPath = join(dir, 'full-hospital.sqlite')

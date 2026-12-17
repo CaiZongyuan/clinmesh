@@ -56,7 +56,7 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     cleanups.push(harness.close)
     const { runtime } = harness
     const admin = await presetSmokeLogin(runtime, harness.adminEmail)
-    expect(runtime.bootedModules.includes('longitudinal-care')).toBe(preset !== 'p-01')
+    expect(runtime.bootedModules.includes('longitudinal-care')).toBe(preset !== 'p-01' && preset !== 'previsit-only')
     const enabled = runtime.bootedModules.some(id => ['outpatient', 'inpatient', 'longitudinal-care'].includes(id))
     expect(runtime.bootedModules.includes('clinical-proposal')).toBe(enabled)
     expect(runtime.tryResolvePort(CLINICAL_PROPOSAL_PORT) !== undefined).toBe(enabled)

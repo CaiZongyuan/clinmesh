@@ -44,6 +44,14 @@ _Avoid_: Registration, queue ticket, Encounter
 医院接受患者进入某次门诊或住院流程的业务事实，可来自预约、现场、加号或急诊入口。
 _Avoid_: Appointment, check-in
 
+**Previsit Task**:
+预问诊任务，围绕一次就诊收集患者或代述人的叙述、疑问与资料，可由挂号触发。
+_Avoid_: Registration, Appointment
+
+**Previsit Handoff**:
+预问诊交接包，保存患者交给医生时的原话、对应版本的就诊事实和待核对事项。接诊时自动交出的内容标明患者未核对。
+_Avoid_: 已签署病历
+
 **Encounter**:
 患者与医院发生的一次实际或计划中的诊疗互动。
 _Avoid_: Patient, Appointment, Episode

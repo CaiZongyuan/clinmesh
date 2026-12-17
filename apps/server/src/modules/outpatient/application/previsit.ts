@@ -1,3 +1,4 @@
+import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { intakeFacts } from '../domain/previsit-facts.ts'
 import { patientReply } from './previsit-patient.ts'
 import { chooseQuestion } from './previsit-question.ts'
@@ -69,7 +70,8 @@ export class IntakeService implements PrevisitIntakePort {
     ) => PrevisitDisplayContext,
     private readonly model: () => KernelModelExecutionPort | undefined,
     private readonly role: (session: PatientChannelSession) => PatientRoleCard | undefined,
-    private readonly clinicalContext?: () => PrevisitClinicalContextPort | undefined) {
+    private readonly clinicalContext?: () => PrevisitClinicalContextPort | undefined,
+    private readonly tasks?: () => PrevisitTaskPort | undefined) {
     this.repository = new IntakeRepository(unit.database)
   }
 
@@ -435,9 +437,13 @@ export class IntakeService implements PrevisitIntakePort {
         }
         const recipients = flags.length ? this.recipients(recorder, visit.departmentId, now) : []
         if (!this.repository.save(session, { turns, recipients, pending, unresolved, summary, flags, now, revision: input.revision })) throw new IntakeConflict()
+        const tasks = this.tasks?.()
+        if (turn) tasks?.record(session, now, typeof turn.answer.value === 'string' ? turn.answer.value : JSON.stringify(turn.answer.value))
+        if (input.action === 'submit') tasks?.submit(recorder, { visitId: session.scopeId, patientId }, now)
         return { data: this.read(session, false), effects: [{ kind: 'updated' as const, reference: `PrevisitIntake/${sessionId}`, versionId: String(input.revision + 1) }] }
       }
       if (row) throw new IntakeConflict()
+      this.tasks?.()?.record(session, now)
       const packs = [input.conversation ? 'conversation' : 'general']
       if (!input.conversation) {
         const patient = this.unit.fhir.forModule('outpatient').read(recorder, 'Patient', patientId)

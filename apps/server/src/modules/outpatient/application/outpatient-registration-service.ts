@@ -491,6 +491,7 @@ export class OutpatientRegistrationService {
         createdAt: now,
       })
       const packEffects = !isFirstVisit || intake.visitTypeId === undefined ? [] : this.#context.packSelection?.visitCreated(input.context, { kind: 'outpatient', id: caseId, patientId: patient.id }) ?? []
+      this.#context.previsitTasks()?.create(input.context, { visitId: registrationId, patientId: patient.id, visitDate })
       this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
         caseId,
         patientId: patient.id,
@@ -915,6 +916,7 @@ export class OutpatientRegistrationService {
       intakeSource: 'registrar',
       createdAt: now,
     })
+    this.#context.previsitTasks()?.create(context, { visitId: registrationId, patientId: patient.id, visitDate: registration.visitDate })
     this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
       caseId,
       patientId: patient.id,

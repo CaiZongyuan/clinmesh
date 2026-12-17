@@ -1,3 +1,4 @@
+import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
 import { intakeFacts } from './domain/previsit-facts.ts'
@@ -123,7 +124,7 @@ const OUTPATIENT_MODULE_METADATA = {
   tier: 'domain',
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'hospital-catalog', 'clinical-evidence'],
-  optionalConsumes: ['cds', 'diagnostics', 'pharmacy', 'billing', 'inpatient'],
+  optionalConsumes: ['previsit', 'cds', 'diagnostics', 'pharmacy', 'billing', 'inpatient'],
   ownedTables: OUTPATIENT_OWNED_TABLES,
   providesPorts: [
     OUTPATIENT_PORT,
@@ -288,6 +289,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       const cases = new OutpatientCaseRepository(database)
       const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      const previsitTasks = () => context.ports.tryResolve(PREVISIT_TASK_PORT)
       function roleCard(session: PatientChannelSession): PatientRoleCard | undefined {
         if (context.worldMode !== 'sandbox' || context.capabilityScope !== 'full-hospital') return
         const outpatientCaseId = session.scopeKind === 'previsit' ? cases.previsitRegistration(session)?.caseId
@@ -373,6 +375,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         () => modelExecution,
         roleCard,
         () => previsitClinicalContext,
+        previsitTasks,
       )
       if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
       patientChannel?.registerResolver('previsit', (target, issuer) => {
@@ -619,6 +622,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const workflowContext = new OutpatientWorkflowContext({
         agentActionProposalLifecycle: context.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
+        previsitTasks,
         bindPrevisit: intake ? (actor, caseId, now) => intake.bindForCase(actor, caseId, now) : undefined,
         careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         catalog: catalogPort,

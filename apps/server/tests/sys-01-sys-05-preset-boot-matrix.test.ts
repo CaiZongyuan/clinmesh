@@ -273,10 +273,18 @@ async function bootPresetInRealProcess(options: {
 }
 
 describe('SYS-01 & SYS-05: real-process assembly boot matrix', () => {
+  it('SYS-01 预问诊独立装配进入带助手和不带助手矩阵', () => {
+    expect(SYS01_COMBINATIONS.filter(item => item.preset === 'previsit-only').map(item => item.withAssistant)).toEqual([true, false])
+  })
+
   it.each(SYS01_COMBINATIONS)(
     'SYS-01 真实进程启动矩阵：$preset（$variantLabel）独立进程启动并读取操作目录',
     async ({ preset, withAssistant }) => {
       const result = await bootPresetInRealProcess({ preset, withAssistant })
+      if (preset === 'previsit-only') {
+        expect(result.bootedModules).toContain('previsit')
+        expect(result.bootedModules).not.toContain('outpatient')
+      }
       expect(result.operationCount).toBeGreaterThan(0)
       expect(result.bootedModules.includes('agent-runtime')).toBe(withAssistant)
     },
@@ -284,9 +292,9 @@ describe('SYS-01 & SYS-05: real-process assembly boot matrix', () => {
   )
 
   it(
-    'SYS-05 模型不可用时启动：不配置任何模型环境变量无阻启动全部五套装配并读取操作目录',
+    'SYS-05 模型不可用时启动：不配置任何模型环境变量无阻启动全部六套装配并读取操作目录',
     async () => {
-      // Run all 5 assemblies in bounded batches of 2 so CI runners stay within memory/CPU limits.
+      // Run all 6 assemblies in bounded batches of 2 so CI runners stay within memory/CPU limits.
       const results: RealProcessBootResult[] = []
       for (let index = 0; index < ASSEMBLY_PRESET_IDS.length; index += 2) {
         const batch = ASSEMBLY_PRESET_IDS.slice(index, index + 2)

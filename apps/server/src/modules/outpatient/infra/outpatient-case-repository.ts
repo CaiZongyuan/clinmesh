@@ -291,15 +291,16 @@ export class OutpatientCaseRepository {
   findCaseInScenarioRun(
     context: RepositoryContext & { scenarioRunId: string },
     caseId: string,
-  ): { case_id: string; encounter_id: string; patient_id: string; status: string } | undefined {
+  ): { registration_id: string; case_id: string; encounter_id: string; patient_id: string; status: string } | undefined {
     return z.object({
+      registration_id: z.string(),
       case_id: z.string(),
       encounter_id: z.string(),
       patient_id: z.string(),
       status: z.string(),
     }).optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id, encounter_id, patient_id, status
+        SELECT registration_id, case_id, encounter_id, patient_id, status
         FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND scenario_run_id = ?
       `).get(context.workspaceId, context.epoch, caseId, context.scenarioRunId),

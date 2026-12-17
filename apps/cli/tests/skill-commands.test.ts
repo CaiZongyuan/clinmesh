@@ -1653,6 +1653,8 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     skill: 'clinmesh-doctor',
   })
   expect(doctorSkill).toContain('outpatient.previsit.read')
+  expect(doctorSkill).toContain('handoff.visitFacts')
+  expect(getHisOperation('outpatient.previsit.read').summary).toContain('冻结交接包')
   expect(doctorSkill).toContain('WORKFLOW_CONFLICT')
 
   const doctorJson = JSON.parse(doctorSkill.slice(doctorSkill.indexOf('`risk-assessment.json`')).match(/```json\n([^]*?)\n```/)![1]!)

@@ -1292,7 +1292,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['doctor', 'case', 'previsit', 'get'], id: 'outpatient.previsit.read', mode: 'query',
     requirements: { expectedVersions: false, idempotency: 'none' }, risk: 'read', roles: ['outpatient-doctor'],
-    summary: '接诊后按照护权限读取诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
+    summary: '接诊后按照护权限读取冻结交接包、诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
   },
   {
     cliPath: ['doctor', 'case', 'clinical-scores', 'get'],

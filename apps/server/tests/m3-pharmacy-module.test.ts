@@ -658,6 +658,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'longitudinal-care',
       'outpatient',
       'pharmacy',
+      'previsit',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)
