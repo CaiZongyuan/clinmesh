@@ -1312,14 +1312,20 @@ export class AmbientTriggerService {
         const beforeVal = normalizeText(prevDoc?.content[docField])
         if (!afterVal && !beforeVal) continue
         if (afterVal === beforeVal) continue
+        const snapshot = currentDoc.originSnapshot
+        const origin = snapshot?.fieldOrigins['clinicalNote.' + field]
+        const meta = resolveOriginMeta(field, afterVal, snapshot?.fieldOrigins, undefined)
+        const signature = `医生签署 · 第 ${currentDoc.revisionNumber} 版`
         recordChanges.push({
           id: `signed:${currentDoc.compositionId}:${field}`,
           field,
           fieldLabel: fieldLabel(field),
           at: currentDoc.signedAt,
-          actorLabel: `医生签署 · 第 ${currentDoc.revisionNumber} 版`,
-          sourceKind: 'doctor-edit',
-          status: 'manual',
+          ...meta,
+          actorLabel: origin ? signature + ' · ' + meta.actorLabel : signature,
+          groupId: snapshot?.groupId,
+          draftId: origin?.draftId,
+          sourceReferences: origin?.sourceReferences?.map(ref => `${ref.reference}@v${ref.versionId}`),
           currentValue: afterVal,
           previousValue: beforeVal,
         })

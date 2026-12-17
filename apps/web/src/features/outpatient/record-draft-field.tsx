@@ -1,3 +1,4 @@
+import { classifyClinicalNoteDraft } from '@clinmesh/contracts/clinical-proposal'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -6,8 +7,7 @@ import { ClinicalFieldIssueList, InlineDraftFieldWrapper, type ScalarFieldDraftR
 
 export function noteDraftMode(resolution: ScalarFieldDraftResolution, value: string) {
   if (resolution.mode === 'none' || resolution.stale || resolution.draft.ambientSource) return undefined
-  if (resolution.mode === 'fill' || !value.trim() || value === resolution.suggestionText) return 'fill'
-  return resolution.suggestionText.startsWith(value) ? 'append' : 'conflict'
+  return resolution.mode === 'fill' ? 'fill' : classifyClinicalNoteDraft(value, resolution.suggestionText)
 }
 
 export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWrapper>) {

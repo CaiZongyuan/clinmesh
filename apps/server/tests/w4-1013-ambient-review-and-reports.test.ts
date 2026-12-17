@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  dismissClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   readClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -835,12 +836,20 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     expect(group2.payload.presentIllness).toBe('快步走后胸口发紧3周，每次约3-5分钟。')
     expect(group2.payload.familyHistory).toBe('父亲54岁曾患心梗，母亲有高血压病史。')
 
+    const kept = dismissClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/dismiss', post(doctor, {
+        input: { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: cs2.rev,
+          mode: 'entries', groupId: group2.groupId, draftIds: [hpiDraft2.draftId, famDraft2.draftId] },
+      }),
+    )).json())
+    expect(kept.data.dismissedDraftIds.sort()).toEqual([hpiDraft2.draftId, famDraft2.draftId].sort())
+
     // Fill remaining required fields and sign -> signed revision diff does NOT pair by committed group index
     expect((await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
       input: {
         subjectKind: 'outpatient',
         subjectId: visit.caseId,
-        expectedRev: cs2.rev,
+        expectedRev: kept.data.changeset.rev,
         edits: [{
           groupKind: 'clinical-note',
           operations: [
@@ -883,9 +892,10 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     const signedHpi = review.recordChanges.find(item => item.field === 'presentIllness' && item.id.startsWith('signed:'))
     expect(signedHpi).toMatchObject({
-      status: 'manual',
-      sourceKind: 'doctor-edit',
-      actorLabel: '医生签署 · 第 1 版',
+      status: 'adopted',
+      sourceKind: 'ambient-trigger',
+      groupId: readyNote.groupId,
+      actorLabel: '医生签署 · 第 1 版 · 采纳后台整理',
     })
 
     // Timeline timestamps must be monotonically non-decreasing numerically
