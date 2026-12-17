@@ -24,7 +24,6 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import type { z } from 'zod'
 import './inpatient-three-test-print.css'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
@@ -1388,7 +1387,6 @@ export function InpatientThreeTestSheet({
   const t = (cn: string, en: string) => (zh ? cn : en)
   const palette = useInpatientChartPalette()
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [printChartSrc, setPrintChartSrc] = useState<string | null>(null)
   const slots = ['02', '06', '10', '14', '18', '22'] as const
 
   const totalPages = Math.max(1, Math.ceil(businessDays.length / THREE_TEST_DAYS_PER_PAGE))
@@ -1508,40 +1506,51 @@ export function InpatientThreeTestSheet({
     [palette, slotColumns, zh],
   )
 
-  const capturePrintChart = (): string | null => {
-    const canvas = sheetCanvasRef.current
-    if (!canvas || canvas.width === 0 || canvas.height === 0) return null
-    try {
-      const url = canvas.toDataURL('image/png')
-      return url.startsWith('data:image/') ? url : null
-    } catch {
-      return null
-    }
-  }
-
-  useEffect(() => {
-    const onBeforePrint = () => {
-      const src = capturePrintChart()
-      if (src) setPrintChartSrc(src)
-    }
-    const onAfterPrint = () => setPrintChartSrc(null)
-    window.addEventListener('beforeprint', onBeforePrint)
-    window.addEventListener('afterprint', onAfterPrint)
-    return () => {
-      window.removeEventListener('beforeprint', onBeforePrint)
-      window.removeEventListener('afterprint', onAfterPrint)
-    }
-  }, [])
-
   const handlePrintSheet = () => {
-    const src = capturePrintChart()
-    if (src) {
-      flushSync(() => setPrintChartSrc(src))
-    }
     if (typeof window !== 'undefined' && typeof window.print === 'function') {
       window.print()
     }
   }
+
+  // Vector SVG geometry for instant, synchronous, 600-DPI A4 landscape print rendering (no async canvas PNG decode race)
+  const printSvg = useMemo(() => {
+    const W = 1040
+    const H = 216
+    const left = 54
+    const right = 986
+    const top = 24
+    const bottom = 190
+    const plotW = right - left
+    const plotH = bottom - top
+    const count = Math.max(1, slotColumns.length)
+    const xForIndex = (idx: number) => left + ((idx + 0.5) / count) * plotW
+    const yForTemp = (temp: number) => top + ((40 - clamp(temp, 35, 40)) / 5) * plotH
+    const yForPulse = (pulse: number) => top + ((160 - clamp(pulse, 40, 160)) / 120) * plotH
+
+    const tempPts = slotColumns.flatMap((col, idx) => (
+      col.reading ? [{ idx, val: col.reading.temperatureC, x: xForIndex(idx), y: yForTemp(col.reading.temperatureC) }] : []
+    ))
+    const pulsePts = slotColumns.flatMap((col, idx) => (
+      col.reading ? [{ idx, val: col.reading.pulseBpm, x: xForIndex(idx), y: yForPulse(col.reading.pulseBpm) }] : []
+    ))
+    return {
+      H,
+      W,
+      bottom,
+      left,
+      plotH,
+      plotW,
+      pulsePath: pulsePts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+      pulsePts,
+      right,
+      tempPath: tempPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+      tempPts,
+      top,
+      y37: yForTemp(37.0),
+      yForPulse,
+      yForTemp,
+    }
+  }, [slotColumns])
 
   const bpHalfDayCells = useMemo(
     () => days.flatMap((day) => {
@@ -1617,18 +1626,95 @@ export function InpatientThreeTestSheet({
         </div>
       </div>
 
-      <div
-        className="cm-three-test-chart-box relative h-[180px] w-full rounded-lg border border-border bg-card p-2"
-        data-has-print-img={printChartSrc ? 'true' : 'false'}
-      >
+      <div className="cm-three-test-chart-box relative h-[180px] w-full rounded-lg border border-border bg-card p-2">
         <canvas ref={sheetCanvasRef} className="cm-three-test-live-canvas" />
-        {printChartSrc ? (
-          <img
-            alt={t('住院体温脉搏曲线打印图', 'Printable temperature & pulse chart')}
-            className="cm-three-test-print-chart-img"
-            src={printChartSrc}
-          />
-        ) : null}
+        <svg
+          aria-label={t('住院体温脉搏曲线打印图', 'Printable temperature & pulse chart')}
+          className="cm-three-test-print-svg"
+          preserveAspectRatio="xMidYMid meet"
+          role="img"
+          viewBox={`0 0 ${printSvg.W} ${printSvg.H}`}
+        >
+          {/* Legend */}
+          <g>
+            <line className="cm-tt-line-temp" x1="360" x2="384" y1="11" y2="11" />
+            <circle className="cm-tt-dot-temp" cx="372" cy="11" r="3.2" />
+            <text className="cm-tt-label-temp" x="390" y="14.5">{t('体温 (°C)', 'Temp (°C)')}</text>
+            <line className="cm-tt-line-pulse" x1="472" x2="496" y1="11" y2="11" />
+            <circle className="cm-tt-dot-pulse" cx="484" cy="11" r="3.2" />
+            <text className="cm-tt-label-pulse" x="502" y="14.5">{t('脉搏 (bpm)', 'Pulse (bpm)')}</text>
+            <line className="cm-tt-guide-37" x1="590" x2="614" y1="11" y2="11" />
+            <text className="cm-tt-label-guide" x="620" y="14.5">{t('37.0°C 基准线', '37.0°C line')}</text>
+          </g>
+
+          {/* Horizontal gridlines & Left Temp axis (35–40°C) */}
+          {[35, 36, 37, 38, 39, 40].map((tempVal) => {
+            const y = printSvg.yForTemp(tempVal)
+            return (
+              <g key={`t-${tempVal}`}>
+                <line className="cm-tt-grid-h" x1={printSvg.left} x2={printSvg.right} y1={y} y2={y} />
+                <text className="cm-tt-label-temp" textAnchor="end" x={printSvg.left - 8} y={y + 3.5}>
+                  {tempVal}
+                </text>
+              </g>
+            )
+          })}
+          <text className="cm-tt-label-temp" textAnchor="middle" transform={`rotate(-90 16 ${(printSvg.top + printSvg.bottom) / 2})`} x="16" y={(printSvg.top + printSvg.bottom) / 2}>
+            T (°C)
+          </text>
+
+          {/* Right Pulse axis (40–160 bpm) */}
+          {[40, 60, 80, 100, 120, 140, 160].map((pulseVal) => {
+            const y = printSvg.yForPulse(pulseVal)
+            return (
+              <text key={`p-${pulseVal}`} className="cm-tt-label-pulse" textAnchor="start" x={printSvg.right + 8} y={y + 3.5}>
+                {pulseVal}
+              </text>
+            )
+          })}
+          <text className="cm-tt-label-pulse" textAnchor="middle" transform={`rotate(90 1026 ${(printSvg.top + printSvg.bottom) / 2})`} x="1026" y={(printSvg.top + printSvg.bottom) / 2}>
+            P (bpm)
+          </text>
+
+          {/* Vertical slot lines & day boundaries + X-axis day labels */}
+          {slotColumns.map((col, idx) => {
+            const x = printSvg.left + (idx / Math.max(1, slotColumns.length)) * printSvg.plotW
+            return (
+              <line
+                key={`v-${col.key}`}
+                className={idx % 6 === 0 && idx > 0 ? 'cm-tt-day-line' : 'cm-tt-grid-v'}
+                x1={x}
+                x2={x}
+                y1={printSvg.top}
+                y2={printSvg.bottom}
+              />
+            )
+          })}
+          {days.map((day, dIdx) => {
+            const cx = printSvg.left + ((dIdx + 0.5) / Math.max(1, days.length)) * printSvg.plotW
+            return (
+              <text key={`d-${day}`} className="cm-tt-label-muted" textAnchor="middle" x={cx} y={printSvg.bottom + 16}>
+                {day}
+              </text>
+            )
+          })}
+
+          {/* Plot border & 37.0°C dashed guide */}
+          <rect className="cm-tt-frame" height={printSvg.plotH} width={printSvg.plotW} x={printSvg.left} y={printSvg.top} />
+          <line className="cm-tt-guide-37" x1={printSvg.left} x2={printSvg.right} y1={printSvg.y37} y2={printSvg.y37} />
+
+          {/* Pulse curve & points */}
+          {printSvg.pulsePath ? <path className="cm-tt-line-pulse" d={printSvg.pulsePath} /> : null}
+          {printSvg.pulsePts.map(pt => (
+            <circle key={`pp-${pt.idx}`} className="cm-tt-dot-pulse" cx={pt.x} cy={pt.y} r="3.8" />
+          ))}
+
+          {/* Temp curve & points */}
+          {printSvg.tempPath ? <path className="cm-tt-line-temp" d={printSvg.tempPath} /> : null}
+          {printSvg.tempPts.map(pt => (
+            <circle key={`tp-${pt.idx}`} className="cm-tt-dot-temp" cx={pt.x} cy={pt.y} r="3.8" />
+          ))}
+        </svg>
       </div>
 
       <div className="cm-three-test-table-wrap overflow-x-auto rounded-lg border border-border">

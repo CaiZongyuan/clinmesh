@@ -11,7 +11,7 @@
   display: none;
 }
 
-.cm-three-test-print-chart-img {
+.cm-three-test-print-svg {
   display: none;
 }
 
@@ -108,16 +108,29 @@
     page-break-inside: avoid;
   }
 
-  [data-three-test-sheet="printable"] .cm-three-test-chart-box[data-has-print-img="true"] .cm-three-test-live-canvas {
+  [data-three-test-sheet="printable"] .cm-three-test-live-canvas {
     display: none !important;
   }
 
-  [data-three-test-sheet="printable"] .cm-three-test-chart-box[data-has-print-img="true"] .cm-three-test-print-chart-img {
+  [data-three-test-sheet="printable"] .cm-three-test-print-svg {
     display: block !important;
     width: 100% !important;
     height: 100% !important;
-    object-fit: contain !important;
   }
+
+  .cm-tt-grid-h { stroke: #e2e8f0; stroke-width: 0.8; }
+  .cm-tt-grid-v { stroke: #f1f5f9; stroke-width: 0.7; }
+  .cm-tt-day-line { stroke: #94a3b8; stroke-width: 1; }
+  .cm-tt-frame { fill: none; stroke: #64748b; stroke-width: 1; }
+  .cm-tt-guide-37 { stroke: #dc2626; stroke-width: 1; stroke-dasharray: 4 3; }
+  .cm-tt-line-temp { fill: none; stroke: #1d4ed8; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .cm-tt-dot-temp { fill: #ffffff; stroke: #1d4ed8; stroke-width: 2; }
+  .cm-tt-line-pulse { fill: none; stroke: #dc2626; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .cm-tt-dot-pulse { fill: #dc2626; stroke: #ffffff; stroke-width: 1.2; }
+  .cm-tt-label-temp { fill: #1d4ed8; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-pulse { fill: #dc2626; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-muted { fill: #475569; font-size: 10px; font-family: sans-serif; }
+  .cm-tt-label-guide { fill: #dc2626; font-size: 9.5px; font-weight: 600; font-family: sans-serif; }
 
   [data-three-test-sheet="printable"] .cm-three-test-table-wrap {
     overflow: visible !important;
