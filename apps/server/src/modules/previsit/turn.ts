@@ -34,20 +34,31 @@ const modelSchema = previsitTurnSchema.omit({ presentation: true, mode: true, ch
   changes: z.array(change).max(64),
   clues: z.array(z.strictObject({ title: z.string().min(1).max(240), quote: z.string().min(1).max(4000) })).max(64).optional(),
 })
-// 模型按语义选择中文枚举，编码过程不接触患者原话。
-const triggerCodes = {
-  日常活动或体力负荷: 'exertion',
-  明确的体育项目或锻炼: 'exercise',
-  情绪变化: 'emotion',
+// 只对模型主动提交的限定做枚举转码，其他取值保留开放分支。编码过程不接触患者原话。
+function codedQualifier(codes: Record<string, string>) {
+  const wire = z.union([z.enum(Object.keys(codes)), z.strictObject({ other: change.shape.q.shape.trigger.unwrap() })])
+  const schema = z.toJSONSchema(wire.nullable())
+  return {
+    schema: { anyOf: schema.anyOf! },
+    decode(value: unknown) {
+      const parsed = wire.safeParse(value)
+      if (!parsed.success) return value // 兼容原工具字符串，仍经共享限定校验。
+      return typeof parsed.data === 'string' ? codes[parsed.data] : parsed.data.other
+    },
+  }
 }
-const triggerLabel = z.enum(Object.keys(triggerCodes) as (keyof typeof triggerCodes)[])
-const wireTrigger = z.union([triggerLabel, z.strictObject({ other: change.shape.q.shape.trigger.unwrap() })])
-const triggerSchema = z.toJSONSchema(wireTrigger.nullable(), { unrepresentable: 'throw' })
-function decodeTrigger(value: unknown) {
-  const parsed = wireTrigger.safeParse(value)
-  if (!parsed.success) return value // 兼容原工具使用的字符串编码，仍经共享限定校验。
-  return typeof parsed.data === 'string' ? triggerCodes[parsed.data] : parsed.data.other
-}
+
+const codedFields = new Map<string, ReturnType<typeof codedQualifier>>(Object.entries({
+  trigger: codedQualifier({ 日常活动或体力负荷: 'exertion', 明确的体育项目或锻炼: 'exercise', 情绪变化: 'emotion' }),
+  relief: codedQualifier({ rest: 'rest' }),
+  character: codedQualifier({ pain: 'pain', pressure: 'pressure', tightness: 'tightness' }),
+  context: codedQualifier({ sitting: 'sitting' }),
+  timing: codedQualifier({ morning: 'morning' }),
+  location: codedQualifier({ 'left-shoulder': 'left-shoulder', 'right-lower-abdomen': 'right-lower-abdomen' }),
+  source: codedQualifier({ checkup: 'checkup' }),
+  adherence: codedQualifier({ regular: 'regular', irregular: 'irregular' }),
+  example: codedQualifier({ stairs: 'stairs' }),
+} satisfies Partial<Record<keyof typeof change.shape.q.shape, ReturnType<typeof codedQualifier>>>))
 
 const qualifierCodes = {
   onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
@@ -64,7 +75,7 @@ const qualifierCodes = {
   source: '信息来源编码。体检用 checkup。',
   current: '目前是否仍有该行为。已戒除时填 false，行为史 status 仍为 present。',
   adherence: '服用情况编码。按时用 regular，不规律用 irregular。',
-  example: '仅在已明确活动能力受限时填写具体活动。仅诱发其他不适不写本项。爬楼用 stairs。',
+  example: '仅在已明确活动能力受限时填写活动类别。仅诱发其他不适不写本项。上下楼梯用 stairs，具体楼层和次数留在引文。',
 } satisfies Partial<Record<keyof typeof change.shape.q.shape, string>>
 
 // 严格输出要求每个属性必填。仅将原合同可省略的字段编码为可空，解码时仍保留 time、gap 等有业务含义的 null。
@@ -115,7 +126,9 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
       if (typeof quote === 'object') quote.description = '本轮 quotes 的数组下标，从 0 开始。选择支持整项事实的原文。多个分句共同支持时选 0（整段 text）。'
     }
     if (zodSchema === change.shape.q || Object.values(visitFactVocabulary.shape).some(q => q === zodSchema)) {
-      if (node.properties.trigger) node.properties.trigger = { anyOf: triggerSchema.anyOf! }
+      for (const [key, field] of codedFields) {
+        if (node.properties[key]) node.properties[key] = { ...field.schema }
+      }
       for (const [key, description] of Object.entries(qualifierCodes)) {
         const field = node.properties[key]
         if (field && typeof field === 'object') field.description = description
@@ -134,7 +147,7 @@ const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'concept
     const q = omitNulls(value, Object.keys(change.shape.q.shape))
     if (!q || typeof q !== 'object' || Array.isArray(q)) return q
     return Object.fromEntries(Object.entries(q).map(([key, item]) => [
-      key, key === 'trigger' ? decodeTrigger(item) : omitNulls(item, item && typeof item === 'object' && 'numeric' in item ? ['text'] : ['approx']),
+      key, codedFields.get(key)?.decode(item) ?? omitNulls(item, item && typeof item === 'object' && 'numeric' in item ? ['text'] : ['approx']),
     ]))
   }, change.shape.q),
 }))
@@ -180,7 +193,7 @@ const framework = [
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。明确限定范围也有否定含义。患者明确不适仅限原部位，另记 symptom.radiation absent，出处用本轮限定范围的原话。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '每项事实独立核实。处方记录不能证明在用，先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
+  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
   '5. 先确定 gap 再写 reply，卡片不能替代问题。除开场、现场求助和收束外 gap 必填。reply 简短通俗，先回应担忧或更正，再问一个问题。核对卡片时直接提问，省去对上文的复述。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',

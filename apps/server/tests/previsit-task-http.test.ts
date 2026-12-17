@@ -493,6 +493,30 @@ it('各诱因枚举只按模型选择转码，保留其他诱因与原工具编�
   expect(view.visitFacts.facts.map(fact => fact.q.trigger)).toEqual(['exertion', 'exercise', 'emotion', 'cold', 'custom'])
 })
 
+it('活动示例按类别选编码，未覆盖的活动保留其他取值，出处仍是患者原话', async context => {
+  const { answer, request, calls } = await controlledPage(context, () => ({
+    ...controlled,
+    changes: ['stairs', { other: 'swimming' }].map(example => ({
+      concept: 'symptom.exercise-intolerance', subject: 'self', status: 'present', time: null, q: { example }, quote: 0,
+    })),
+  }))
+  const text = '现在上楼和游泳都比去年吃力。'
+  await answer(text)
+  const view = previsitTaskViewSchema.parse(await request())
+  expect(view.visitFacts.facts).toMatchObject([
+    { q: { example: 'stairs' }, sources: [{ quote: text }] },
+    { q: { example: 'swimming' }, sources: [{ quote: text }] },
+  ])
+  expect(calls[0]!.jsonSchema).toMatchObject({ properties: { changes: { items: { anyOf: expect.arrayContaining([
+    expect.objectContaining({ properties: expect.objectContaining({
+      concept: expect.objectContaining({ enum: ['symptom.exercise-intolerance'] }),
+      q: expect.objectContaining({ properties: { example: expect.objectContaining({
+        anyOf: [{ anyOf: [{ type: 'string', enum: ['stairs'] }, expect.objectContaining({ required: ['other'] })] }, { type: 'null' }],
+      }) } }),
+    }) }),
+  ]) } } } })
+})
+
 it('引文编号限于本轮连续原话，超出本轮、伪造原文和非整数都拒绝', async context => {
   const text = '我胸闷头晕。昨天开始的。'
   const { answer, calls, request } = await controlledPage(context, () => ({
