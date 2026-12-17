@@ -428,11 +428,12 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
     throw new Error('检查计划没有成功完成')
   }
   const requiredJobs = new Set<string>(requiredStages(plan))
+  requiredJobs.add('acceptance-cases')
   if (plan.mode === 'full') {
     requiredJobs.add('offline-smoke')
     requiredJobs.add('release-artifacts')
   }
-  for (const stage of [...stages, 'offline-smoke', 'release-artifacts']) {
+  for (const stage of [...stages, 'acceptance-cases', 'offline-smoke', 'release-artifacts']) {
     const job = results[stage]
     const allowed = requiredJobs.has(stage) ? ['success'] : ['success', 'skipped']
     if (!isObject(job) || typeof job.result !== 'string' || !allowed.includes(job.result)) {

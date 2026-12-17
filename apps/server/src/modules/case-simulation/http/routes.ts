@@ -4,6 +4,7 @@ import { prepareImagingCasesRequestSchema } from '@clinmesh/contracts/imaging'
 import { advanceVirtualTimeInputSchema } from '@clinmesh/contracts/inpatient'
 import {
   authoredCasePackPrepareRequestSchema,
+  goldenCasePackEndRequestSchema,
   goldenCasePackPrepareRequestSchema,
   coronarySelectionSchema,
   pciCaseSourcePrepareRequestSchema,
@@ -78,6 +79,7 @@ function caseSimulationErrorResponse(
       error instanceof WorkflowError ? error.conflict : undefined,
       error instanceof WorkflowError || error instanceof InpatientError ? error.reason : undefined,
       error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
+      error instanceof AuthoredCasePackError ? error.details : undefined,
     ), error.status)
   }
   if (
@@ -223,16 +225,38 @@ export function createCaseSimulationRouter(deps: CaseSimulationRouterDeps): Hono
     }
   })
 
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/active', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.activeGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.activeGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/sim/v1/synthetic-cases/golden-pack/archived', async (context) => {
+    try {
+      const actor = await resolveActor(context)
+      context.header('cache-control', 'private, no-store')
+      if (!caseSimulation.archivedGoldenCases) return invalidInputResponse(context)
+      return context.json(caseSimulation.archivedGoldenCases(actor))
+    } catch (error) {
+      return caseSimulationErrorResponse(context, error)
+    }
+  })
+
   router.post('/api/sim/v1/synthetic-cases/golden-pack/end', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveActor(context)
-      const { input } = z.object({ input: z.object({
-        expectedEpoch: z.string().min(1), selection: coronarySelectionSchema,
-      }).strict() }).strict().parse(await context.req.json())
+      const { input } = goldenCasePackEndRequestSchema.parse(await context.req.json())
       const key = z.string().min(8).max(128).parse(context.req.header('idempotency-key'))
       if (!caseSimulation.endGoldenCase) return invalidInputResponse(context)
-      return context.json(caseSimulation.endGoldenCase(actor, input.selection, input.expectedEpoch, key))
+      return context.json(caseSimulation.endGoldenCase(actor, input.selection, input.expectedEpoch, key, {
+        confirmPending: input.confirmPending,
+      }))
     } catch (error) {
       return caseSimulationErrorResponse(context, error)
     }

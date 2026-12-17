@@ -472,12 +472,21 @@ export interface OutpatientClinicalEventPayload {
   readonly encounterId: string
 }
 
+export interface OutpatientCasePendingSummary {
+  readonly signedDocumentCount: number
+  readonly hasPendingDocumentDraft: boolean
+  readonly hasPendingDiagnosisDraft: boolean
+  readonly hasPendingMedicationDraft: boolean
+  readonly hasPendingPrevisitRisk: boolean
+}
+
 export interface OutpatientPort {
   simulatePrevisit(actor: ActorContext, input: { registrationId: string; runId: string }): void | (() => Promise<void>)
   onClinicalEvent?(listener: (event: OutpatientClinicalEventPayload) => void): () => void
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
+  readCasePendingSummary?(context: ActorContext, caseId: string): OutpatientCasePendingSummary
   resolveOutpatientSubjectSummary?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

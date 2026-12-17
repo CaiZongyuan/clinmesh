@@ -120,6 +120,31 @@ export class OutpatientService implements OutpatientPort {
   }
 
 
+  readCasePendingSummary(context: ActorContext, caseId: string) {
+    const documents = this.clinicalDocuments.structuredClinicalDocuments(context, caseId)
+    const latestSigned = documents.at(-1)
+    const clinicalDocumentDraft = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    const hasPendingDocumentDraft = clinicalDocumentDraft !== undefined && (
+      latestSigned === undefined
+      || hasPendingClinicalDocumentRevisionDraft(
+        latestSigned.content,
+        clinicalDocumentDraftContentSchema.parse(JSON.parse(clinicalDocumentDraft.content_json)),
+      )
+    )
+    const diagnosisState = this.context.diagnoses.findDiagnosisState(context, caseId)
+    const hasPendingDiagnosisDraft = diagnosisState?.draft_json !== null
+      && diagnosisState?.draft_json !== undefined
+      && storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json)).entries.length > 0
+    const medicationConclusion = this.context.medicationConclusion.evaluate(context, caseId)
+    return {
+      signedDocumentCount: documents.length,
+      hasPendingDocumentDraft,
+      hasPendingDiagnosisDraft,
+      hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
+      hasPendingPrevisitRisk: this.context.cases.hasPendingPrevisitRisk(context, caseId),
+    }
+  }
+
   resolveOutpatientSubjectSummary(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

@@ -8,6 +8,37 @@ const pendingSchema = z.object({
 })
 export type Handoff = z.infer<typeof pendingSchema>
 
+const actorRunRowSchema = z.object({
+  caseId: z.string().min(1),
+  profileId: z.string().min(1),
+  runId: z.string().min(1),
+  participation: coronarySelectionSchema.shape.participation,
+  handoff: z.enum(['automatic', 'manual']),
+  previsitMode: z.enum(['human', 'ai']),
+  stage: coronaryHandoffSchema.shape.stage,
+  draftId: coronarySelectionSchema.shape.draftId,
+  version: coronarySelectionSchema.shape.version,
+  startedAt: z.string().min(1),
+  outpatientCaseId: z.string().min(1).nullable(),
+  registrationId: z.string().min(1).nullable(),
+  encounterId: z.string().min(1).nullable(),
+  selectionHash: z.string().min(1).nullable(),
+  visitDate: z.string().min(1).nullable(),
+})
+
+export interface ActorHandoffRunRow {
+  readonly caseId: string
+  readonly profileId: string
+  readonly selection: CoronarySelection
+  readonly stage: Handoff['stage']
+  readonly startedAt: string
+  readonly outpatientCaseId: string | null
+  readonly registrationId: string | null
+  readonly encounterId: string | null
+  readonly selectionHash: string | null
+  readonly visitDate: string | null
+}
+
 export class HandoffRepository {
   constructor(readonly db: ClinMeshDatabase) {}
 
@@ -43,23 +74,65 @@ export class HandoffRepository {
     return row === undefined ? undefined : coronaryHandoffSchema.parse(row)
   }
 
-  unfinished(actor: ActorContext) {
+  listByActor(actor: ActorContext, scope: 'active' | 'archived', draftId?: CoronarySelection['draftId']): ActorHandoffRunRow[] {
+    const stageClause = scope === 'active'
+      ? "h.stage NOT IN ('finished','ended')"
+      : "h.stage = 'ended'"
+    const draftClause = draftId ? "AND json_extract(p.authoring_json, '$.draftId') = ?" : ''
+    const params = draftId
+      ? [actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, draftId]
+      : [actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId]
     const rows = this.db.driver.prepare(`
-      SELECT h.case_id AS caseId, h.run_id AS runId, h.participation, h.mode AS handoff,
-             h.previsit_mode AS previsitMode, json_extract(p.authoring_json, '$.draftId') AS draftId,
-             json_extract(p.authoring_json, '$.packageVersion') AS version
-      FROM coronary_handoff h JOIN synthetic_case_instance c USING(workspace_id,case_id)
-      JOIN synthetic_patient_profile p ON p.workspace_id=c.workspace_id AND p.profile_id=c.profile_id
-      WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
-        AND h.stage NOT IN ('finished','ended') ORDER BY h.rowid DESC
-    `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId)
-    return rows.flatMap(row => {
-      const { caseId, ...choice } = z.object({
-        caseId: z.string(),
-      }).passthrough().parse(row)
-      const parsed = coronarySelectionSchema.safeParse(choice)
-      return parsed.success ? [{ caseId, selection: parsed.data }] : []
+      SELECT h.case_id AS caseId, c.profile_id AS profileId, h.run_id AS runId,
+             h.participation, h.mode AS handoff, h.previsit_mode AS previsitMode,
+             h.stage, json_extract(p.authoring_json, '$.draftId') AS draftId,
+             json_extract(p.authoring_json, '$.packageVersion') AS version,
+             COALESCE(m.created_at, c.created_at) AS startedAt,
+             m.outpatient_case_id AS outpatientCaseId,
+             m.registration_id AS registrationId,
+             m.encounter_id AS encounterId,
+             vd.selection_hash AS selectionHash,
+             vd.visit_date AS visitDate
+      FROM coronary_handoff h
+      JOIN synthetic_case_instance c USING(workspace_id, case_id)
+      JOIN synthetic_patient_profile p ON p.workspace_id = c.workspace_id AND p.profile_id = c.profile_id
+      LEFT JOIN synthetic_case_materialization m
+        ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
+      LEFT JOIN coronary_visit_date vd
+        ON vd.workspace_id = h.workspace_id AND vd.epoch = h.epoch AND vd.case_id = h.case_id
+      WHERE h.workspace_id = ? AND h.epoch = ? AND h.scenario_run_id = ? AND h.actor_id = ?
+        AND ${stageClause} ${draftClause}
+      ORDER BY h.rowid DESC
+    `).all(...params)
+    return rows.flatMap((raw) => {
+      const parsed = actorRunRowSchema.safeParse(raw)
+      if (!parsed.success) return []
+      const row = parsed.data
+      const selection: CoronarySelection = {
+        draftId: row.draftId,
+        version: row.version,
+        runId: row.runId,
+        handoff: row.handoff,
+        previsitMode: row.previsitMode,
+        participation: row.participation,
+      }
+      return [{
+        caseId: row.caseId,
+        profileId: row.profileId,
+        selection,
+        stage: row.stage,
+        startedAt: row.startedAt,
+        outpatientCaseId: row.outpatientCaseId,
+        registrationId: row.registrationId,
+        encounterId: row.encounterId,
+        selectionHash: row.selectionHash,
+        visitDate: row.visitDate,
+      }]
     })
+  }
+
+  unfinished(actor: ActorContext) {
+    return this.listByActor(actor, 'active').map(({ caseId, selection }) => ({ caseId, selection }))
   }
 
   ownsHumanRegistration(actor: ActorContext, registrationId: string): boolean {
@@ -86,20 +159,23 @@ export class HandoffRepository {
     return inserted.changes
   }
 
-  listSupersededCandidateCases(actor: ActorContext, keepCaseId: string) {
-    return z.array(z.object({ caseId: z.string(), outpatientCaseId: z.string().nullable() })).parse(
-      this.db.driver.prepare(`
-        SELECT h.case_id AS caseId, m.outpatient_case_id AS outpatientCaseId
+  archivedOutpatientCaseIds(
+    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'> & {
+      readonly actorId?: string | undefined
+      readonly roleCode?: string | undefined
+    },
+  ) {
+    if (actor.roleCode === 'outpatient-doctor' && actor.actorId) {
+      return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
+        SELECT m.outpatient_case_id AS caseId
         FROM coronary_handoff h
-        LEFT JOIN synthetic_case_materialization m
+        JOIN synthetic_case_materialization m
           ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
-        WHERE h.workspace_id=? AND h.epoch=? AND h.scenario_run_id=? AND h.actor_id=?
-          AND h.case_id!=? AND h.stage NOT IN ('ended','finished')
-      `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId, keepCaseId),
-    )
-  }
-
-  archivedOutpatientCaseIds(actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>) {
+        WHERE h.workspace_id = ? AND h.epoch = ? AND h.scenario_run_id = ?
+          AND m.outpatient_case_id IS NOT NULL
+          AND (h.stage = 'ended' OR (h.mode = 'automatic' AND h.actor_id <> ?))
+      `).all(actor.workspaceId, actor.epoch, actor.scenarioRunId, actor.actorId)).map(row => row.caseId)
+    }
     return z.array(z.object({ caseId: z.string() })).parse(this.db.driver.prepare(`
       SELECT outpatient_case_id AS caseId FROM coronary_handoff
       JOIN synthetic_case_materialization USING(workspace_id,epoch,case_id)
