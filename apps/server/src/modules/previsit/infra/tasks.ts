@@ -75,6 +75,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
       if (content.opening || content.messages.length) throw new CommandConflictError('已开场')
       content.opening = {
+        mode: !suggestion?.output ? 'degraded' : suggestion.rejected.includes('reply') ? 'fixed' : 'model',
         reply: suggestion?.output?.reply ?? openingReply(content.intake?.respondent),
         guides: suggestion?.output?.guides ?? [], card: suggestion?.presentation ?? null,
       }

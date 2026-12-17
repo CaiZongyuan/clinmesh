@@ -47,6 +47,7 @@ export interface AcceptanceRunReport {
     readonly frozenAt: string
   }
   readonly model: AcceptanceModelConfig
+  readonly purpose: 'debug' | 'acceptance'
   readonly runsPerCase: number
   readonly totalSelectedCases: number
   readonly executedCases: number
@@ -61,13 +62,15 @@ export function renderMarkdownReport(report: AcceptanceRunReport): string {
   const lines: string[] = []
   lines.push('# 冻结验收用例运行报告')
   lines.push('')
-  lines.push(`- 状态：${report.stoppedOnFailure ? `失败即停（停在 ${report.failedCaseId} 第 ${report.failedAttempt} 次）` : '全部通过'}`)
+  const debug = report.purpose === 'debug'
+  lines.push(debug ? '- 调试单跑，不计入正式验收' : '- 正式验收')
+  lines.push(`- 状态：${report.stoppedOnFailure ? `失败即停（停在 ${report.failedCaseId} 第 ${report.failedAttempt} 次）` : debug ? '调试完成' : '全部通过'}`)
   lines.push(`- 开始时间：${report.startedAt}`)
   lines.push(`- 结束时间：${report.finishedAt}（耗时 ${report.durationMs} ms）`)
   lines.push(`- 用例文件：\`${report.casesFile.path}\`（冻结日期 ${report.casesFile.frozenAt}，sha256 \`${report.casesFile.sha256}\`）`)
   lines.push(`- 模型配置：\`${report.model.modelId}\` / 思考档 \`${report.model.reasoningEffort}\` / 模式 \`${report.model.mode}\``)
-  lines.push(`- 稳定性要求：每条 ${report.runsPerCase} 次全过（G8）`)
-  lines.push(`- 执行统计：选中 ${report.totalSelectedCases} 条，已执行 ${report.executedCases} 条，通过 ${report.passedCases} 条`)
+  lines.push(`- 稳定性要求：每条 3 次全过（G8）`)
+  lines.push(`- 执行统计：选中 ${report.totalSelectedCases} 条，已执行 ${report.executedCases} 条，正式通过 ${report.passedCases} 条`)
   lines.push('')
   lines.push('## 逐条、逐次结果总览')
   lines.push('')
@@ -82,7 +85,7 @@ export function renderMarkdownReport(report: AcceptanceRunReport): string {
       if (!attempt) return '未执行'
       return attempt.passed ? `通过（${attempt.durationMs}ms）` : `失败（${attempt.diffs.length} 项差异）`
     })
-    const conclusion = item.stability.passed
+    const conclusion = debug ? '调试，不判定' : item.stability.passed
       ? '通过'
       : `失败（第 ${item.stability.failedAttempt ?? '-'} 次）`
     lines.push(

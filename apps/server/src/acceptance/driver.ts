@@ -23,7 +23,7 @@ import {
   adaptRecordedTurn,
   adaptPrevisitTurnOutput,
   buildVisibleRecordsFromSetup,
-  type NormalizedAttachment,
+  type VisibleDocument,
   type NormalizedPrevisitRunObservation,
   type NormalizedPrevisitTurnOutput,
 } from './turn-output-adapter.ts'
@@ -192,21 +192,28 @@ export async function drivePrevisitCaseOverHttp(
     const turns: NormalizedPrevisitTurnOutput[] = []
     const patientUtterances = new Map<number, string>()
     const documentFindings = new Map<string, string>()
-    const attachments: NormalizedAttachment[] = []
-    const uploadedDocuments: Array<{ id: string; title?: string; doc?: string }> = []
+    const evidencePort = runtime.resolvePort(CLINICAL_EVIDENCE_PORT)
+    const uploadedDocuments = new Map<string, VisibleDocument>()
 
     const initialRes = await app.request(taskPath, { headers: patientHeaders })
     if (initialRes.status !== 200) {
       throw new Error(`读取预问诊初始状态失败（HTTP ${initialRes.status}）`)
     }
     let view = previsitTaskViewSchema.parse(await initialRes.json())
-    turns.push(adaptPrevisitTurnOutput(view, 0))
+    const openRes = await app.request(taskPath, {
+      method: 'POST', headers: patientHeaders,
+      body: JSON.stringify({ action: 'open', revision: view.revision }),
+    })
+    if (!openRes.ok) throw new Error(`预问诊开场失败（HTTP ${openRes.status}）`)
+    view = previsitTaskViewSchema.parse(await openRes.json())
+    const opening = adaptPrevisitTurnOutput(view, 0)
+    turns.push(opening)
 
     const factsPort = runtime.resolvePort(VISIT_FACTS_PORT)
     for (const [index, turnSpec] of (testCase.turns ?? []).entries()) {
+      if (opening.openingMode !== (unavailable ? 'degraded' : 'model')) break
       const turnNumber = index + 1
       if (turnSpec.upload) {
-        const evidencePort = runtime.resolvePort(CLINICAL_EVIDENCE_PORT)
         const docName = turnSpec.upload.doc
         evidencePort.attachPatientMaterialReader?.(input =>
           input.registrationId === visitId
@@ -225,23 +232,30 @@ export async function drivePrevisitCaseOverHttp(
         }
         const receipt = documentReceiptSchema.parse(await uploadRes.json())
         documentFindings.set(receipt.documentId, `${docName} 识别文本`)
-        attachments.push({ doc: docName, documentId: receipt.documentId, status: 'pending-verification' })
-        uploadedDocuments.push({ id: receipt.documentId, title: docName, doc: docName })
+        uploadedDocuments.set(receipt.documentId, {
+          id: receipt.documentId, version: receipt.version, name: docName, date: visitDate, source: '外院', origin: 'external',
+        })
       }
 
       if (turnSpec.say !== undefined) {
         patientUtterances.set(turnNumber, turnSpec.say)
+        const viaGuide = turnSpec.via === 'suggestion-if-offered'
+          && (view.latestTurn ?? view.opening)?.guides.includes(turnSpec.say)
         const msgRes = await app.request(taskPath, {
           method: 'POST',
           headers: patientHeaders,
-          body: JSON.stringify({ action: 'message', revision: view.revision, text: turnSpec.say }),
+          body: JSON.stringify({ action: 'message', revision: view.revision, text: turnSpec.say, ...(viaGuide && { source: 'guide' }) }),
         })
         if (msgRes.status !== 200) {
           throw new Error(`第 ${turnNumber} 轮发送患者原话失败（HTTP ${msgRes.status}）`)
         }
+        const priorFacts = view.visitFacts
         view = previsitTaskViewSchema.parse(await msgRes.json())
+        if (view.messages.at(-1)?.source !== (viaGuide ? 'guide' : undefined)) {
+          throw new Error(`第 ${turnNumber} 轮患者消息来源不符`)
+        }
         const output = adaptPrevisitTurnOutput(view, turnNumber)
-        turns.push(output)
+        turns.push({ ...output, priorFacts })
         if (output.modelUnavailable !== unavailable) break
       }
     }
@@ -271,8 +285,15 @@ export async function drivePrevisitCaseOverHttp(
       uploaded: false,
     }))
 
+    if (!evidencePort.listVisitAttachments) throw new Error('预问诊缺少就诊资料读取能力')
+    const attachments = evidencePort.listVisitAttachments(actor, scope).map(row => {
+      const uploaded = uploadedDocuments.get(row.documentId)
+      return { ...row, doc: uploaded?.version === row.version ? uploaded.name : undefined }
+    })
+
     return {
       turns,
+      visitDate,
       patientUtterances,
       documentFindings,
       visitFacts,
@@ -280,7 +301,7 @@ export async function drivePrevisitCaseOverHttp(
       handoff,
       attachments,
       materials,
-      visibleRecords: buildVisibleRecordsFromSetup(testCase.setup, uploadedDocuments),
+      visibleRecords: buildVisibleRecordsFromSetup(testCase.setup, [...uploadedDocuments.values()]),
     }
   } finally {
     await runtime.close()
