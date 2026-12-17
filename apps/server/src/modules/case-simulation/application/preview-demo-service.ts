@@ -513,8 +513,17 @@ export class PreviewDemoService {
       wardNurse,
     })
 
-    // T3 (+27h，次日 12:00): 与入科安床拉开 22h、与造影操作拉开 4h，灌入 3 例梯度多班次体征、24h 出入量、床旁血糖与 SBAR 护理/查房记录
+    // T3 (+27h，次日 12:00): 与入科安床拉开 22h、与造影操作拉开 4h；为 2床 赵德明复查次日肾功/电解质并灌入 3 例梯度监护数据（含赵德明 7 天连续演变轨迹）
     advanceClockTo(shiftShanghaiIso(baseVirtualIso, 27))
+    await this.#seedInpatientFollowupLabs({
+      admissionId: zhaoAdmitted.admissionId,
+      doctor: cardioWard,
+      labPatterns: [
+        ['肌酐', '2160-0', '1700404A'],
+        ['钾', '2823-3', '1700704A'],
+      ],
+      wardNurse,
+    })
     this.#seedZhouXiulanMonitoring(cardioWard, wardNurse, zhouAdmitted.admissionId)
     this.#seedZhaoDemingMonitoring(cardioWard, wardNurse, zhaoAdmitted.admissionId)
     this.#seedLinJianguoMonitoring(cardioWard, wardNurse, linAdmitted.admissionId)
@@ -1151,6 +1160,94 @@ export class PreviewDemoService {
     }
   }
 
+  async #seedInpatientFollowupLabs(input: {
+    readonly admissionId: string
+    readonly doctor: ActorContext
+    readonly labPatterns: ReadonlyArray<readonly string[]>
+    readonly wardNurse: ActorContext
+  }): Promise<void> {
+    const catalog = await this.#deps.diagnostics.inpatientInvestigationCatalog(input.doctor)
+    const availableItems = catalog.items.filter(item => item.available && item.priceFen !== undefined && item.kind === 'laboratory')
+    const targetLabs = input.labPatterns
+      .map(patterns => availableItems.find(item => (
+        patterns.some(p => item.display.includes(p) || item.id.includes(p) || (item.assayKeys ?? []).some(k => k.includes(p)))
+      )))
+      .filter((item, idx, arr): item is NonNullable<typeof item> => (
+        item !== undefined && arr.findIndex(other => other?.id === item.id) === idx
+      ))
+
+    for (const item of targetLabs) {
+      try {
+        const detail = this.#deps.inpatient.detail(input.doctor, input.admissionId)
+        await this.#deps.diagnostics.issueInpatientInvestigation(
+          input.doctor,
+          {
+            admissionId: input.admissionId,
+            catalogVersion: item.version,
+            encounterVersion: detail.admission.versionId,
+            selection: {
+              catalogItemId: item.id,
+              indicationCode: item.indicationCodes[0] ?? 'clinical-evaluation',
+              kind: 'laboratory',
+            },
+          },
+          `preview-ip-followup-lab-${input.admissionId}-${item.id}-${randomUUID()}`,
+        )
+      } catch {
+        // 跳过不可开立目录项
+      }
+    }
+
+    const issuedSnapshot = this.#deps.diagnostics.readInpatientInvestigations(input.wardNurse, input.admissionId)
+    const sentSet = new Set(issuedSnapshot.sent.map(entry => entry.requestId))
+    const unsentLabs = issuedSnapshot.laboratoryRequests.filter(req => req.status === 'issued' && !sentSet.has(req.id))
+    for (const req of unsentLabs) {
+      try {
+        this.#deps.diagnostics.actionInpatientInvestigation(
+          input.wardNurse,
+          {
+            admissionId: input.admissionId,
+            expectedRequestVersion: req.version,
+            requestId: req.id,
+            serviceRequestVersion: req.serviceRequestVersion,
+            taskVersion: req.taskVersion,
+          },
+          `preview-ip-followup-send-${req.id}-${randomUUID()}`,
+          'send',
+        )
+      } catch {
+        // 跳过已送检申请
+      }
+    }
+
+    await this.#deps.dispatchPending()
+
+    const reportedSnapshot = this.#deps.diagnostics.readInpatientInvestigations(input.doctor, input.admissionId)
+    const unacked = reportedSnapshot.laboratoryRequests.filter(
+      req => req.status === 'reported' && req.report !== undefined && req.report.acknowledgement === undefined,
+    )
+    for (const req of unacked) {
+      if (req.report === undefined) continue
+      try {
+        await this.#deps.diagnostics.acknowledgeInpatientInvestigation(
+          input.doctor,
+          {
+            admissionId: input.admissionId,
+            diagnosticReportId: req.report.diagnosticReportId,
+            diagnosticReportVersion: req.report.diagnosticReportVersion,
+            expectedRequestVersion: req.version,
+            requestId: req.id,
+            serviceRequestVersion: req.serviceRequestVersion,
+            taskVersion: req.taskVersion,
+          },
+          `preview-ip-followup-ack-${req.id}-${randomUUID()}`,
+        )
+      } catch {
+        // 跳过已签收报告
+      }
+    }
+  }
+
   #fulfillDueInpatientExecutions(
     pharmacist: ActorContext,
     wardNurse: ActorContext,
@@ -1483,15 +1580,108 @@ export class PreviewDemoService {
     const nowVirtualIso = this.#deps.inpatient.virtualTime(doctor)
     const offsetShanghaiIso = (hoursDelta: number) => shiftShanghaiIso(nowVirtualIso, hoursDelta)
 
-    // 2床 赵德明（高危 MEWS 4）：心率 92→114、呼吸 19→24、SpO2 96%→91%（鼻导管吸氧），24h 正平衡 +1570 mL + 少尿 380 mL
+    // 2床 赵德明（7 天连续演变样本 → 高危 MEWS 4）：08-19 起心率 76→114、呼吸 16→24、SpO2 97%→91%、NRS 1→4、7 日出入量由 -50 mL 恶化至 +1570 mL（少尿 380 mL）
     const vitalSnapshots = [
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 80, systolicMmHg: 136 },
+        consciousness: 'alert' as const,
+        heightCm: 170,
+        measuredAt: offsetShanghaiIso(-146),
+        note: '入科初期平稳，偶有劳力性气短，已予低盐限液宣教',
+        oxygenSaturationPct: 97,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 76,
+        respirationBpm: 16,
+        temperatureC: 36.5,
+        weightKg: 72.2,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 82, systolicMmHg: 138 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-124),
+        note: '第 2 日晨测平稳，双下肢轻度凹陷性水肿',
+        oxygenSaturationPct: 97,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 79,
+        respirationBpm: 16,
+        temperatureC: 36.6,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 84, systolicMmHg: 140 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-114),
+        note: '晚间活动后轻微胸闷，休息 5 分钟可缓解',
+        oxygenSaturationPct: 96,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 82,
+        respirationBpm: 17,
+        temperatureC: 36.7,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 84, systolicMmHg: 142 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-100),
+        note: '第 3 日晨测，水钠负荷较前略增，继续记录出入量',
+        oxygenSaturationPct: 96,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 84,
+        respirationBpm: 17,
+        temperatureC: 36.7,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 86, systolicMmHg: 144 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-76),
+        note: '第 4 日晨测，双下肢水肿较前略加重，尿量呈下降趋势',
+        oxygenSaturationPct: 96,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 88,
+        respirationBpm: 18,
+        temperatureC: 36.8,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 86, systolicMmHg: 146 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-52),
+        note: '第 5 日晨测，活动耐量下降，开始严密记录 24h 出入量',
+        oxygenSaturationPct: 96,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 90,
+        respirationBpm: 18,
+        temperatureC: 36.8,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 88, systolicMmHg: 148 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-40),
+        note: '第 5 日晚间诉轻微胸闷气短，垫高床头后稍缓',
+        oxygenSaturationPct: 95,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 2,
+        pulseBpm: 95,
+        respirationBpm: 19,
+        temperatureC: 36.8,
+      },
       {
         actor: wardNurse,
         bloodPressure: { diastolicMmHg: 88, systolicMmHg: 148 },
         consciousness: 'alert' as const,
         heightCm: 170,
-        measuredAt: offsetShanghaiIso(-24),
-        note: '入院初测，活动后气短，双下肢轻度凹陷性水肿',
+        measuredAt: offsetShanghaiIso(-26),
+        note: '第 6 日晨测，体重升至 74.0 kg，活动后气短加重',
         oxygenSaturationPct: 96,
         oxygenSupport: 'room-air' as const,
         painNrs: 1,
@@ -1508,7 +1698,7 @@ export class PreviewDemoService {
         note: '晚间诉平卧憋气，抬高床头 30° 后稍缓',
         oxygenSaturationPct: 94,
         oxygenSupport: 'room-air' as const,
-        painNrs: 1,
+        painNrs: 2,
         pulseBpm: 98,
         respirationBpm: 20,
         temperatureC: 36.9,
@@ -1521,7 +1711,7 @@ export class PreviewDemoService {
         note: '夜间血氧降至 93%，已予鼻导管吸氧 3 L/min 并严密记录尿量',
         oxygenSaturationPct: 93,
         oxygenSupport: 'nasal-cannula' as const,
-        painNrs: 2,
+        painNrs: 3,
         pulseBpm: 106,
         respirationBpm: 22,
         temperatureC: 37.0,
@@ -1534,7 +1724,7 @@ export class PreviewDemoService {
         note: '晨间复测心率与呼吸进一步增快，双肺底湿啰音增多',
         oxygenSaturationPct: 92,
         oxygenSupport: 'nasal-cannula' as const,
-        painNrs: 2,
+        painNrs: 3,
         pulseBpm: 112,
         respirationBpm: 23,
         temperatureC: 37.1,
@@ -1548,7 +1738,7 @@ export class PreviewDemoService {
         note: 'MEWS 升至 4 分（HR 114、RR 24），SpO2 91%（鼻导管 3 L/min），已立即呼叫管床医生评估',
         oxygenSaturationPct: 91,
         oxygenSupport: 'nasal-cannula' as const,
-        painNrs: 2,
+        painNrs: 4,
         pulseBpm: 114,
         respirationBpm: 24,
         temperatureC: 37.1,
@@ -1584,9 +1774,31 @@ export class PreviewDemoService {
 
     const monitoringEncounterVersion = this.#deps.inpatient.detail(wardNurse, admissionId).admission.versionId
     const fluidSeeds = [
+      // D-6 (08-19): 净平衡 -50 mL
+      { category: 'oral' as const, direction: 'intake' as const, note: '第 1 日低盐饮水与进食', recordedAt: offsetShanghaiIso(-148), volumeMl: 1100 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '第 1 日维持输液', recordedAt: offsetShanghaiIso(-144), volumeMl: 500 },
+      { category: 'urine' as const, direction: 'output' as const, note: '第 1 日自主排尿通畅', recordedAt: offsetShanghaiIso(-140), volumeMl: 1650 },
+      // D-5 (08-20): 净平衡 +100 mL
+      { category: 'oral' as const, direction: 'intake' as const, note: '第 2 日经口饮水与饮食', recordedAt: offsetShanghaiIso(-124), volumeMl: 1150 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '第 2 日常规静脉给药', recordedAt: offsetShanghaiIso(-120), volumeMl: 500 },
+      { category: 'urine' as const, direction: 'output' as const, note: '第 2 日 24h 尿量尚可', recordedAt: offsetShanghaiIso(-116), volumeMl: 1550 },
+      // D-4 (08-21): 净平衡 +250 mL
+      { category: 'oral' as const, direction: 'intake' as const, note: '第 3 日经口入量', recordedAt: offsetShanghaiIso(-100), volumeMl: 1100 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '第 3 日静脉输液', recordedAt: offsetShanghaiIso(-96), volumeMl: 550 },
+      { category: 'urine' as const, direction: 'output' as const, note: '第 3 日尿量略减', recordedAt: offsetShanghaiIso(-92), volumeMl: 1400 },
+      // D-3 (08-22): 净平衡 +370 mL
+      { category: 'oral' as const, direction: 'intake' as const, note: '第 4 日经口入量', recordedAt: offsetShanghaiIso(-76), volumeMl: 1050 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '第 4 日静脉输液', recordedAt: offsetShanghaiIso(-72), volumeMl: 600 },
+      { category: 'urine' as const, direction: 'output' as const, note: '第 4 日尿量继续减少', recordedAt: offsetShanghaiIso(-68), volumeMl: 1280 },
+      // D-2 (08-23): 净平衡 +500 mL
+      { category: 'oral' as const, direction: 'intake' as const, note: '第 5 日经口入量', recordedAt: offsetShanghaiIso(-52), volumeMl: 1000 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '第 5 日静脉补液', recordedAt: offsetShanghaiIso(-48), volumeMl: 650 },
+      { category: 'urine' as const, direction: 'output' as const, note: '第 5 日尿量偏少，开始精准集尿', recordedAt: offsetShanghaiIso(-44), volumeMl: 1150 },
+      // D-1 (08-24): 净平衡 +600 mL
       { category: 'oral' as const, direction: 'intake' as const, note: '昨日经口饮水与进食', recordedAt: offsetShanghaiIso(-20), volumeMl: 900 },
       { category: 'iv-infusion' as const, direction: 'intake' as const, note: '昨日等渗盐水慢速静脉补液', recordedAt: offsetShanghaiIso(-18), volumeMl: 650 },
       { category: 'urine' as const, direction: 'output' as const, note: '昨日总尿量偏少', recordedAt: offsetShanghaiIso(-14), volumeMl: 950 },
+      // D0 (08-25): 净平衡 +1570 mL（少尿 380 mL）
       { category: 'iv-infusion' as const, direction: 'intake' as const, note: '今日静脉输液（含水化液）', recordedAt: offsetShanghaiIso(-6), volumeMl: 1100 },
       { category: 'oral' as const, direction: 'intake' as const, note: '今日经口饮水与流食', recordedAt: offsetShanghaiIso(-3), volumeMl: 850 },
       { category: 'urine' as const, direction: 'output' as const, note: '今日累计尿量明显减少，触发少尿提醒', recordedAt: offsetShanghaiIso(-0.5), volumeMl: 380 },
@@ -1609,6 +1821,12 @@ export class PreviewDemoService {
     }
 
     const glucoseSeeds = [
+      { note: '入科初期空腹末梢血糖平稳', recordedAt: offsetShanghaiIso(-149), slot: 'fasting' as const, valueMmolL: 6.4 },
+      { note: '第 2 日早餐后 2h 血糖达标', recordedAt: offsetShanghaiIso(-122.5), slot: 'post-breakfast' as const, valueMmolL: 8.8 },
+      { note: '第 3 日空腹末梢血糖平稳', recordedAt: offsetShanghaiIso(-101), slot: 'fasting' as const, valueMmolL: 6.8 },
+      { note: '第 4 日早餐后 2h 血糖略升', recordedAt: offsetShanghaiIso(-74.5), slot: 'post-breakfast' as const, valueMmolL: 9.4 },
+      { note: '第 5 日空腹末梢血糖轻度偏高', recordedAt: offsetShanghaiIso(-53), slot: 'fasting' as const, valueMmolL: 7.1 },
+      { note: '昨日早餐后 2h 血糖高于目标上限', recordedAt: offsetShanghaiIso(-26.5), slot: 'post-breakfast' as const, valueMmolL: 10.6 },
       { note: '空腹末梢血糖略高', recordedAt: offsetShanghaiIso(-5), slot: 'fasting' as const, valueMmolL: 7.4 },
       { note: '早餐后 2h 血糖升高，应激高血糖需复测', recordedAt: offsetShanghaiIso(-2.5), slot: 'post-breakfast' as const, valueMmolL: 11.8 },
       { note: '午餐前复测仍高于空腹目标区间', recordedAt: offsetShanghaiIso(-0.5), slot: 'pre-lunch' as const, valueMmolL: 8.6 },
@@ -1632,6 +1850,27 @@ export class PreviewDemoService {
     this.#deps.inpatient.recordDailyCare(
       wardNurse,
       {
+        activityLevel: 'bed-rest-with-bathroom',
+        admissionId,
+        bowelBladderSummary: '排尿 1550–1650 mL/日，色淡黄',
+        cathetersAndLines: ['右前臂外周静脉留置针', '床旁间断心电监测'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'daily-care',
+        escalateToDoctor: false,
+        nursingLevel: 'level-1',
+        recordedAt: offsetShanghaiIso(-120),
+        sbarSummary: 'S：赵德明，冠心病合并心功能不全及 CKD 3b 期住院观察第 2 日。B：基线体重 72.2 kg，生命体征平稳（MEWS 0）。A：双下肢轻度水肿，每日出入量基本平衡。R：继续低盐低脂限液饮食并每日晨测体重与 24h 出入量。',
+        skinStatus: 'intact',
+        sleepSummary: '夜间可平卧入睡约 6.5 小时',
+        symptomStatus: '静息无胸闷气短，轻度活动后稍感乏力',
+      },
+      `preview-inpatient-zhao-care-base-${randomUUID()}`,
+    )
+
+    this.#deps.inpatient.recordDailyCare(
+      wardNurse,
+      {
         activityLevel: 'strict-bed-rest',
         admissionId,
         bowelBladderSummary: '昨日排尿 950 mL，已置精准集尿袋计量',
@@ -1642,7 +1881,7 @@ export class PreviewDemoService {
         escalateToDoctor: false,
         nursingLevel: 'special',
         recordedAt: offsetShanghaiIso(-12),
-        sbarSummary: 'S：赵德明，冠心病合并 CKD 3b 期（Scr 175 μmol/L，eGFR 36.1）及心功能不全。B：入院体重 74 kg，轻度双下肢水肿。A：夜间平卧稍憋气，SpO2 降至 93%，已予鼻导管 3 L/min 吸氧并半卧位。R：严密监测出入量与呼吸频率变化。',
+        sbarSummary: 'S：赵德明，冠心病合并 CKD 3b 期（Scr 175 μmol/L，eGFR 36.1）及心功能不全。B：基线体重 72.2 kg 升至 74.0 kg，双下肢水肿加重。A：夜间平卧稍憋气，SpO2 降至 93%，已予鼻导管 3 L/min 吸氧并半卧位。R：严密监测出入量与呼吸频率变化。',
         skinStatus: 'pressure-risk',
         sleepSummary: '夜间需垫高枕头半卧位入睡约 4 小时',
         symptomStatus: '活动及平卧时气短加重，伴双下肢轻中度水肿',
@@ -1655,7 +1894,7 @@ export class PreviewDemoService {
       {
         activityLevel: 'strict-bed-rest',
         admissionId,
-        bowelBladderSummary: '今日累计尿量仅 380 mL（少尿），体重较昨日增加 1.2 kg',
+        bowelBladderSummary: '今日累计尿量仅 380 mL（少尿），体重较昨日增加 1.2 kg（较基线 +3.0 kg）',
         cathetersAndLines: ['右前臂外周静脉留置针（通畅）', '鼻导管吸氧 3 L/min', '床旁连续心电血氧血压监护'],
         dietStatus: 'low-salt-low-fat',
         encounterVersion: monitoringEncounterVersion,
@@ -1663,10 +1902,10 @@ export class PreviewDemoService {
         escalateToDoctor: true,
         nursingLevel: 'special',
         recordedAt: offsetShanghaiIso(-0.3),
-        sbarSummary: 'S：2床赵德明病情波动，MEWS 升至 4 分（HR 114 次/分、RR 24 次/分），SpO2 降至 91%（鼻导管 3 L/min）。B：冠心病合并心衰与 CKD 3b 期（基线 Scr 175 μmol/L、eGFR 36.1）。A：今日入量 1950 mL、尿量仅 380 mL，24h 净正平衡 +1570 mL，双肺底可闻及湿啰音，体重较入院增加 1.2 kg。R：请管床医生立即床旁评估，确认限制入量、强化利尿及复查血气/电解质/肾功方案。',
+        sbarSummary: 'S：2床赵德明病情波动，MEWS 升至 4 分（HR 114 次/分、RR 24 次/分），SpO2 降至 91%（鼻导管 3 L/min）。B：冠心病合并心衰与 CKD 3b 期（基线 Scr 175 μmol/L、eGFR 36.1），近 7 日体重由 72.2 kg 持续增至 75.2 kg。A：今日入量 1950 mL、尿量仅 380 mL，24h 净正平衡 +1570 mL，双肺底可闻及湿啰音。R：请管床医生立即床旁评估，确认限制入量、强化利尿及复查血气/电解质/肾功方案。',
         skinStatus: 'pressure-risk',
         sleepSummary: '晨起端坐位休息，未再入睡',
-        symptomStatus: '诉胸闷气短明显、轻微端坐呼吸，无剧烈胸痛或意识障碍',
+        symptomStatus: '诉胸闷气短明显、轻微端坐呼吸（NRS 4 分），无剧烈胸痛或意识障碍',
       },
       `preview-inpatient-zhao-care-1-${randomUUID()}`,
     )

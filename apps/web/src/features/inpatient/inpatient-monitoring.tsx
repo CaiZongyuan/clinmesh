@@ -18,6 +18,8 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClipboardCheckIcon,
   DropletsIcon,
   HeartPulseIcon,
@@ -31,6 +33,7 @@ import type { z } from 'zod'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import {
   InpatientFluidIoChart,
   InpatientGlucoseChart,
@@ -38,6 +41,11 @@ import {
   InpatientThreeTestSheet,
   type InpatientMarSwimlaneItem,
 } from './inpatient-monitoring-chart.tsx'
+import {
+  MONITORING_TRACK_REGISTRY,
+  resolveTrackVisible,
+  useMonitoringTrackPrefsStore,
+} from './inpatient-monitoring-track-registry.ts'
 import {
   RecordDailyCareDialog,
   RecordFluidIoDialog,
@@ -199,6 +207,45 @@ export function InpatientMonitoringHeaderAnchor({
   )
 }
 
+type MonitoringTimeWindow = '24h' | '3d' | '7d' | 'all'
+
+const DAY_MS = 24 * 3_600_000
+
+function shiftShanghaiDay(businessDay: string, deltaDays: number): string {
+  const baseMs = Date.parse(`${businessDay}T12:00:00+08:00`)
+  if (Number.isNaN(baseMs)) return businessDay
+  return new Date(baseMs + deltaDays * DAY_MS).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' })
+}
+
+function shanghaiDayStartMs(businessDay: string): number {
+  return Date.parse(`${businessDay}T00:00:00+08:00`)
+}
+
+function shanghaiDayEndMs(businessDay: string): number {
+  return Date.parse(`${businessDay}T23:59:59.999+08:00`)
+}
+
+function isoInBounds(iso: string, bounds: { readonly minTs?: number | undefined; readonly maxTs?: number | undefined }): boolean {
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return true
+  if (bounds.minTs !== undefined && ts < bounds.minTs) return false
+  if (bounds.maxTs !== undefined && ts > bounds.maxTs) return false
+  return true
+}
+
+function businessDayInBounds(businessDay: string, bounds: { readonly minTs?: number | undefined; readonly maxTs?: number | undefined }): boolean {
+  if (bounds.minTs === undefined && bounds.maxTs === undefined) return true
+  const start = shanghaiDayStartMs(businessDay)
+  const end = shanghaiDayEndMs(businessDay)
+  if (Number.isNaN(start) || Number.isNaN(end)) return true
+  if (bounds.minTs !== undefined && end < bounds.minTs) return false
+  if (bounds.maxTs !== undefined && start > bounds.maxTs) return false
+  return true
+}
+
+const FLUID_TRACK_DEF = MONITORING_TRACK_REGISTRY.find(def => def.id === 'fluid-io')!
+const GLUCOSE_TRACK_DEF = MONITORING_TRACK_REGISTRY.find(def => def.id === 'poct-glucose')!
+
 export function InpatientMonitoring({
   bundle,
   clinical,
@@ -211,6 +258,7 @@ export function InpatientMonitoring({
   onRetry,
   scope,
   session,
+  virtualTime,
   write,
 }: {
   bundle: InpatientMonitoringBundle | undefined
@@ -224,6 +272,7 @@ export function InpatientMonitoring({
   onRetry: () => void
   scope?: readonly unknown[] | undefined
   session: SessionContext
+  virtualTime?: string | undefined
   write: Write
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
@@ -231,7 +280,10 @@ export function InpatientMonitoring({
   const role = session.actor.roleCode
   const isDoctor = role === 'inpatient-doctor'
   const canWrite = (role === 'ward-nurse' || isDoctor) && bundle !== undefined && !bundle.readOnly
+  const trackOverrides = useMonitoringTrackPrefsStore(s => s.overrides)
 
+  const [timeWindow, setTimeWindow] = useState<MonitoringTimeWindow>('7d')
+  const [windowOffset, setWindowOffset] = useState(0)
   const [selectedDay, setSelectedDay] = useState<string>('all')
   const [vitalsView, setVitalsView] = useState<'chart' | 'three-test' | 'table'>('chart')
   const [vitalDialogOpen, setVitalDialogOpen] = useState(false)
@@ -289,32 +341,117 @@ export function InpatientMonitoring({
   }
 
   const { summary } = bundle
-  const filteredVitals = effectiveDay === 'all'
-    ? bundle.vitalSignsHistory
-    : bundle.vitalSignsHistory.filter(item => item.businessDay === effectiveDay)
-  const filteredFluids = effectiveDay === 'all'
-    ? bundle.fluidEntries
-    : bundle.fluidEntries.filter(item => item.businessDay === effectiveDay)
-  const filteredGlucose = effectiveDay === 'all'
-    ? bundle.glucoseReadings
-    : bundle.glucoseReadings.filter(item => item.businessDay === effectiveDay)
-  const filteredCare = (effectiveDay === 'all'
-    ? bundle.dailyCareEntries
-    : bundle.dailyCareEntries.filter(item => item.businessDay === effectiveDay)
+
+  const anchorInfo = (() => {
+    const timestamps = [
+      ...bundle.vitalSignsHistory.map(v => Date.parse(v.recordedAt)),
+      ...bundle.fluidEntries.map(f => Date.parse(f.recordedAt)),
+      ...bundle.glucoseReadings.map(g => Date.parse(g.recordedAt)),
+      ...bundle.dailyCareEntries.map(c => Date.parse(c.recordedAt)),
+      ...bundle.clinicalEvents.map(e => Date.parse(e.occurredAt)),
+    ].filter(ts => !Number.isNaN(ts))
+
+    const virtualTs = virtualTime ? Date.parse(virtualTime) : Number.NaN
+    const maxRecordTs = timestamps.length > 0 ? Math.max(...timestamps) : shanghaiDayEndMs(summary.todayBusinessDay)
+    const anchorTs = !Number.isNaN(virtualTs) ? Math.max(virtualTs, maxRecordTs) : maxRecordTs
+    const anchorDay = new Date(anchorTs).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' })
+    const earliestTs = timestamps.length > 0 ? Math.min(...timestamps) : null
+    return { anchorDay, anchorTs, earliestTs }
+  })()
+
+  const windowBounds = (() => {
+    if (effectiveDay !== 'all') {
+      return {
+        label: formatShortShanghaiDay(effectiveDay),
+        maxTs: shanghaiDayEndMs(effectiveDay),
+        minTs: shanghaiDayStartMs(effectiveDay),
+      }
+    }
+    if (timeWindow === 'all') {
+      const firstDay = bundle.businessDays[0]
+      const lastDay = bundle.businessDays.at(-1)
+      return {
+        label: firstDay && lastDay
+          ? (firstDay === lastDay ? formatShortShanghaiDay(firstDay) : `${formatShortShanghaiDay(firstDay)} ~ ${formatShortShanghaiDay(lastDay)}`)
+          : t('全部', 'All'),
+        maxTs: undefined as number | undefined,
+        minTs: undefined as number | undefined,
+      }
+    }
+    if (timeWindow === '24h') {
+      const maxTs = anchorInfo.anchorTs - windowOffset * DAY_MS
+      const minTs = maxTs - DAY_MS
+      const startText = formatShanghaiMinute(new Date(minTs).toISOString()).slice(5)
+      const endText = formatShanghaiMinute(new Date(maxTs).toISOString()).slice(5)
+      return { label: `${startText} ~ ${endText}`, maxTs, minTs }
+    }
+    const spanDays = timeWindow === '3d' ? 3 : 7
+    const endDay = shiftShanghaiDay(anchorInfo.anchorDay, -windowOffset * spanDays)
+    const startDay = shiftShanghaiDay(endDay, -(spanDays - 1))
+    return {
+      label: `${formatShortShanghaiDay(startDay)} ~ ${formatShortShanghaiDay(endDay)}`,
+      maxTs: shanghaiDayEndMs(endDay),
+      minTs: shanghaiDayStartMs(startDay),
+    }
+  })()
+
+  const canPrevWindow = effectiveDay === 'all'
+    && timeWindow !== 'all'
+    && anchorInfo.earliestTs !== null
+    && windowBounds.minTs !== undefined
+    && anchorInfo.earliestTs < windowBounds.minTs
+  const canNextWindow = effectiveDay === 'all' && timeWindow !== 'all' && windowOffset > 0
+
+  const filteredVitals = effectiveDay !== 'all'
+    ? bundle.vitalSignsHistory.filter(item => item.businessDay === effectiveDay)
+    : bundle.vitalSignsHistory.filter(item => isoInBounds(item.recordedAt, windowBounds))
+  const filteredFluids = effectiveDay !== 'all'
+    ? bundle.fluidEntries.filter(item => item.businessDay === effectiveDay)
+    : bundle.fluidEntries.filter(item => isoInBounds(item.recordedAt, windowBounds))
+  const filteredFluidBalances = effectiveDay !== 'all'
+    ? bundle.dailyFluidBalances.filter(item => item.businessDay === effectiveDay)
+    : bundle.dailyFluidBalances.filter(item => businessDayInBounds(item.businessDay, windowBounds))
+  const filteredGlucose = effectiveDay !== 'all'
+    ? bundle.glucoseReadings.filter(item => item.businessDay === effectiveDay)
+    : bundle.glucoseReadings.filter(item => isoInBounds(item.recordedAt, windowBounds))
+  const filteredCare = (effectiveDay !== 'all'
+    ? bundle.dailyCareEntries.filter(item => item.businessDay === effectiveDay)
+    : bundle.dailyCareEntries.filter(item => isoInBounds(item.recordedAt, windowBounds))
   ).slice().reverse()
+  const filteredEvents = effectiveDay !== 'all'
+    ? bundle.clinicalEvents.filter(ev => ev.businessDay === effectiveDay)
+    : bundle.clinicalEvents.filter(ev => isoInBounds(ev.occurredAt, windowBounds))
+  const filteredMarExecutions = effectiveDay !== 'all'
+    ? marExecutions.filter(m => new Date(m.occurredAt).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' }) === effectiveDay)
+    : marExecutions.filter(m => isoInBounds(m.occurredAt, windowBounds))
 
-  const activeFluidBalance = effectiveDay === 'all'
-    ? summary.todayFluidBalance
-    : bundle.dailyFluidBalances.find(item => item.businessDay === effectiveDay) ?? null
+  const fluidChartInMultiTrack = vitalsView === 'chart'
+    && filteredVitals.length > 0
+    && resolveTrackVisible(FLUID_TRACK_DEF, filteredFluidBalances.length > 0, trackOverrides)
+  const glucoseChartInMultiTrack = vitalsView === 'chart'
+    && filteredVitals.length > 0
+    && resolveTrackVisible(GLUCOSE_TRACK_DEF, filteredGlucose.length > 0, trackOverrides)
 
-  const glucoseGridDay = effectiveDay === 'all'
-    ? (summary.latestGlucose?.businessDay ?? summary.todayBusinessDay)
-    : effectiveDay
+  const activeFluidBalance = effectiveDay !== 'all'
+    ? bundle.dailyFluidBalances.find(item => item.businessDay === effectiveDay) ?? null
+    : filteredFluidBalances.at(-1) ?? summary.todayFluidBalance
+
+  const glucoseGridDay = effectiveDay !== 'all'
+    ? effectiveDay
+    : (filteredGlucose.at(-1)?.businessDay ?? summary.latestGlucose?.businessDay ?? summary.todayBusinessDay)
   const glucoseBySlot = new Map(
     bundle.glucoseReadings
       .filter(item => item.businessDay === glucoseGridDay)
       .map(item => [item.slot, item] as const),
   )
+
+  const daySelectItems = [
+    { label: t('按窗口全部', 'All in window'), value: 'all' },
+    ...[...bundle.businessDays].reverse().map(day => ({
+      label: `${formatShortShanghaiDay(day)}${day === summary.todayBusinessDay ? t(' 今日', ' Today') : ''}`,
+      value: day,
+    })),
+  ]
 
   const latestPuncture = summary.currentPunctureSite
   const punctureState = latestPuncture ? punctureSiteAlertState(latestPuncture) : null
@@ -345,29 +482,74 @@ export function InpatientMonitoring({
 
   return (
     <div className="@container/monitoring space-y-4">
-      {/* Top toolbar: Day switcher + Quick recording actions */}
+      {/* Top toolbar: Time window + Pager + Single-day focus + Quick recording actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">{t('住院日视图', 'Hospital day')}</span>
+          <span className="text-xs font-medium text-muted-foreground">{t('监测时段', 'Window')}</span>
           <ToggleGroup
-            aria-label={t('按住院自然日筛选监测记录', 'Filter monitoring by hospital day')}
+            aria-label={t('选择监测时间窗口', 'Select monitoring time window')}
             data-view-switch=""
             variant="outline"
             size="sm"
-            value={[effectiveDay]}
+            value={[timeWindow]}
             onValueChange={(vals) => {
               const first = vals[0]
-              if (first) setSelectedDay(first)
+              if (first === '24h' || first === '3d' || first === '7d' || first === 'all') {
+                setTimeWindow(first)
+                setWindowOffset(0)
+                setSelectedDay('all')
+              }
             }}
           >
-            <ToggleGroupItem value="all">{t('全部（趋势）', 'All (trend)')}</ToggleGroupItem>
-            {bundle.businessDays.map(day => (
-              <ToggleGroupItem key={day} value={day} className="tabular-nums">
-                {formatShortShanghaiDay(day)}
-                {day === summary.todayBusinessDay ? t(' 今日', ' Today') : ''}
-              </ToggleGroupItem>
-            ))}
+            <ToggleGroupItem value="24h">{t('近 24h', '24h')}</ToggleGroupItem>
+            <ToggleGroupItem value="3d">{t('近 3 天', '3d')}</ToggleGroupItem>
+            <ToggleGroupItem value="7d">{t('近 7 天', '7d')}</ToggleGroupItem>
+            <ToggleGroupItem value="all">{t('全部', 'All')}</ToggleGroupItem>
           </ToggleGroup>
+
+          {effectiveDay === 'all' && timeWindow !== 'all' ? (
+            <div className="flex items-center gap-1">
+              <Button
+                aria-label={t('上一段窗口', 'Previous window')}
+                className="h-7 px-1.5"
+                data-testid="monitoring-window-prev"
+                disabled={!canPrevWindow}
+                size="xs"
+                type="button"
+                variant="outline"
+                onClick={() => setWindowOffset(offset => offset + 1)}
+              >
+                <ChevronLeftIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+              <span className="px-1 font-mono text-[11px] tabular-nums text-muted-foreground" data-testid="monitoring-window-label">
+                {windowBounds.label}
+              </span>
+              <Button
+                aria-label={t('下一段窗口', 'Next window')}
+                className="h-7 px-1.5"
+                data-testid="monitoring-window-next"
+                disabled={!canNextWindow}
+                size="xs"
+                type="button"
+                variant="outline"
+                onClick={() => setWindowOffset(offset => Math.max(0, offset - 1))}
+              >
+                <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+          ) : null}
+
+          {bundle.businessDays.length > 0 ? (
+            <div className="w-[144px]">
+              <WorkspaceSelect
+                ariaLabel={t('按住院自然日聚焦监测记录', 'Focus monitoring by hospital day')}
+                id="monitoring-day-focus"
+                items={daySelectItems}
+                value={effectiveDay}
+                onValueChange={(value) => setSelectedDay(value ?? 'all')}
+              />
+            </div>
+          ) : null}
         </div>
 
         {canWrite ? (
@@ -663,13 +845,18 @@ export function InpatientMonitoring({
         <CardContent>
           {vitalsView === 'chart' ? (
             <InpatientMonitoringChart
-              events={effectiveDay === 'all' ? bundle.clinicalEvents : bundle.clinicalEvents.filter(ev => ev.businessDay === effectiveDay)}
+              dailyFluidBalances={filteredFluidBalances}
+              events={filteredEvents}
+              glucoseReadings={filteredGlucose}
+              investigations={investigations}
               locale={locale}
-              marExecutions={effectiveDay === 'all'
-                ? marExecutions
-                : marExecutions.filter(m => new Date(m.occurredAt).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' }) === effectiveDay)}
+              marExecutions={filteredMarExecutions}
               onAskAi={onAskAi}
               vitals={filteredVitals}
+              windowBounds={{
+                ...(windowBounds.maxTs === undefined ? {} : { maxTs: windowBounds.maxTs }),
+                ...(windowBounds.minTs === undefined ? {} : { minTs: windowBounds.minTs }),
+              }}
             />
           ) : vitalsView === 'three-test' ? (
             <InpatientThreeTestSheet
@@ -750,10 +937,16 @@ export function InpatientMonitoring({
             ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
-            <InpatientFluidIoChart balances={bundle.dailyFluidBalances} locale={locale} />
-            {bundle.dailyFluidBalances.length > 0 ? (
+            {fluidChartInMultiTrack ? (
+              <p className="rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                {t('24h 出入量与净平衡趋势曲线已同步至上方多轨监护区，可在「轨道显示」中随时开关。', '24h fluid trend is synced in the multi-track board above (toggleable via Tracks).')}
+              </p>
+            ) : (
+              <InpatientFluidIoChart balances={filteredFluidBalances} locale={locale} />
+            )}
+            {filteredFluidBalances.length > 0 ? (
               <div className="grid gap-2 sm:grid-cols-2">
-                {bundle.dailyFluidBalances.slice(-2).map(bal => (
+                {filteredFluidBalances.slice(-2).map(bal => (
                   <div key={bal.businessDay} className="rounded-md border bg-muted/20 p-2.5 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-medium tabular-nums">{formatShortShanghaiDay(bal.businessDay)}</span>
@@ -823,7 +1016,13 @@ export function InpatientMonitoring({
             ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
-            <InpatientGlucoseChart locale={locale} readings={filteredGlucose} />
+            {glucoseChartInMultiTrack ? (
+              <p className="rounded-md border border-dashed bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                {t('床旁血糖趋势曲线已同步至上方多轨监护区，下方保留 8 时段速览与测量流水。', 'POCT glucose curve is synced in the multi-track board above; 8-slot grid & logs below.')}
+              </p>
+            ) : (
+              <InpatientGlucoseChart locale={locale} readings={filteredGlucose} />
+            )}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {GLUCOSE_SLOTS.map((slot) => {
                 const reading = glucoseBySlot.get(slot)
@@ -1088,6 +1287,7 @@ export function InpatientMonitoring({
       {/* Quick Recording Dialogs */}
       <RecordVitalSignsDialog
         bundle={bundle}
+        defaultRecordedAt={virtualTime}
         locale={locale}
         onOpenChange={setVitalDialogOpen}
         open={vitalDialogOpen}
@@ -1095,6 +1295,7 @@ export function InpatientMonitoring({
       />
       <RecordFluidIoDialog
         bundle={bundle}
+        defaultRecordedAt={virtualTime}
         locale={locale}
         onOpenChange={setFluidDialogOpen}
         open={fluidDialogOpen}
@@ -1102,6 +1303,7 @@ export function InpatientMonitoring({
       />
       <RecordGlucoseDialog
         bundle={bundle}
+        defaultRecordedAt={virtualTime}
         locale={locale}
         onOpenChange={setGlucoseDialogOpen}
         open={glucoseDialogOpen}
@@ -1109,6 +1311,7 @@ export function InpatientMonitoring({
       />
       <RecordDailyCareDialog
         bundle={bundle}
+        defaultRecordedAt={virtualTime}
         isDoctor={isDoctor}
         locale={locale}
         onOpenChange={setCareDialogOpen}

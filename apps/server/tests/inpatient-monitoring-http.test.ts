@@ -148,6 +148,57 @@ describe('Issue #970: 住院每日照料与健康监测（MEWS / 24h出入量 / 
     expect(linBed?.latestMews?.total).toBe(0)
     expect(emptyBed).toMatchObject({ bedId: 'bed-general-4', occupied: false, riskTier: 'empty' })
 
+    // 校验 #1061：2床 赵德明预置 7 天连续演变轨迹（7 自然日、12 次体征、7 日出入量汇总与复查检验）且支持历史补录时间
+    const zhaoAdmission = admissions.items.find(item => item.patientName === '赵德明')!
+    const zhaoMonRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${zhaoAdmission.id}/monitoring`, {
+      headers: { cookie: linhaiCookie },
+    })
+    expect(zhaoMonRes.status).toBe(200)
+    const zhaoMon = inpatientMonitoringBundleSchema.parse(await zhaoMonRes.json())
+    expect(zhaoMon.businessDays.length).toBeGreaterThanOrEqual(7)
+    expect(zhaoMon.vitalSignsHistory.length).toBeGreaterThanOrEqual(12)
+    expect(zhaoMon.dailyFluidBalances.length).toBeGreaterThanOrEqual(7)
+    expect(zhaoMon.glucoseReadings.length).toBeGreaterThanOrEqual(7)
+    expect(zhaoMon.summary.latestMews?.total).toBe(4)
+
+    // 验证支持补录 48h 前的历史体征并按时间先后正确排序
+    const backdatedIso = new Date(Date.parse(zhaoMon.vitalSignsHistory.at(-1)!.recordedAt) - 48 * 3_600_000).toISOString()
+    const backdateRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${zhaoAdmission.id}/vital-signs`, {
+      body: JSON.stringify({
+        input: {
+          bloodPressure: { diastolicMmHg: 84, systolicMmHg: 142 },
+          consciousness: 'alert',
+          encounterVersion: zhaoMon.encounterVersion,
+          expectedRevision: zhaoMon.vitalSignsRevision,
+          measuredAt: backdatedIso,
+          note: '补录 48h 前查房复测体征',
+          oxygenSaturationPct: 95,
+          oxygenSupport: 'room-air',
+          painNrs: 2,
+          pulseBpm: 94,
+          respirationBpm: 19,
+          temperatureC: 36.8,
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: nurseCookie,
+        'idempotency-key': randomUUID(),
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })
+    expect(backdateRes.status).toBe(200)
+    const zhaoMonAfterBackdate = inpatientMonitoringBundleSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/inpatient/admissions/${zhaoAdmission.id}/monitoring`, {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    expect(zhaoMonAfterBackdate.vitalSignsHistory.length).toBe(zhaoMon.vitalSignsHistory.length + 1)
+    expect(zhaoMonAfterBackdate.vitalSignsHistory.some(v => v.note === '补录 48h 前查房复测体征')).toBe(true)
+    // 最新一条仍应为当日 12:00 的高危记录而非刚补录的 48h 前记录
+    expect(zhaoMonAfterBackdate.summary.latestMews?.total).toBe(4)
+
     // 验证助手宏精简函数对全病区监护汇总与单床监测数据的投影
     const compactedWard = compactHisOperationOutput('inpatient.ward-monitoring.read', wardOverview) as Record<string, unknown>
     expect(compactedWard.summary).toBeDefined()

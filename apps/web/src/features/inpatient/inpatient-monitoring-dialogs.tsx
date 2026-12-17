@@ -65,14 +65,51 @@ function parseFiniteNumber(raw: string): number | undefined {
   return Number.isFinite(num) ? num : undefined
 }
 
+function toShanghaiDatetimeLocal(iso: string | undefined): string {
+  if (!iso) return ''
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return ''
+  const shanghai = new Date(ms + 8 * 3_600_000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}`
+}
+
+function fromShanghaiDatetimeLocal(localVal: string): string | undefined {
+  const match = localVal.trim().match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/)
+  if (!match) return undefined
+  const iso = `${match[1]}T${match[2]}:00+08:00`
+  return Number.isNaN(Date.parse(iso)) ? undefined : iso
+}
+
+function inferShiftFromDatetimeLocal(localVal: string): InpatientShiftCode | undefined {
+  const match = localVal.trim().match(/T(\d{2}):\d{2}$/)
+  if (!match) return undefined
+  const hour = Number(match[1])
+  if (hour >= 8 && hour < 17) return 'day'
+  if (hour >= 17 && hour < 23) return 'evening'
+  return 'night'
+}
+
+function isRecordedAtWithinWindow(iso: string | undefined, referenceIso: string | undefined): boolean {
+  if (!iso) return true
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return false
+  if (!referenceIso) return true
+  const refMs = Date.parse(referenceIso)
+  if (Number.isNaN(refMs)) return true
+  return ts <= refMs + 60_000 && ts >= refMs - 30 * 24 * 60 * 60 * 1000
+}
+
 export function RecordVitalSignsDialog({
   bundle,
+  defaultRecordedAt,
   locale,
   onOpenChange,
   open,
   write,
 }: {
   bundle: InpatientMonitoringBundle
+  defaultRecordedAt?: string | undefined
   locale: WorkspaceLocale
   onOpenChange: (open: boolean) => void
   open: boolean
@@ -81,6 +118,9 @@ export function RecordVitalSignsDialog({
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const latest = bundle.summary.latestVital
+  const referenceIso = defaultRecordedAt ?? latest?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
+  const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
+  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
 
   const [temp, setTemp] = useState('')
   const [pulse, setPulse] = useState('')
@@ -93,6 +133,7 @@ export function RecordVitalSignsDialog({
   const [painNrs, setPainNrs] = useState('')
   const [weight, setWeight] = useState('')
   const [height, setHeight] = useState('')
+  const [measuredAtLocal, setMeasuredAtLocal] = useState('')
   const [shiftCode, setShiftCode] = useState<InpatientShiftCode>('day')
   const [note, setNote] = useState('')
 
@@ -109,9 +150,17 @@ export function RecordVitalSignsDialog({
     setPainNrs(latest?.painNrs !== undefined ? String(latest.painNrs) : '0')
     setWeight(latest?.weightKg !== undefined ? String(latest.weightKg) : '')
     setHeight(latest?.heightCm !== undefined ? String(latest.heightCm) : '')
-    setShiftCode(latest?.shiftCode ?? 'day')
+    setMeasuredAtLocal(defaultLocal)
+    setShiftCode(inferShiftFromDatetimeLocal(defaultLocal) ?? latest?.shiftCode ?? 'day')
     setNote('')
-  }, [open, latest])
+  }, [defaultLocal, latest, open])
+
+  const parsedMeasuredIso = measuredAtLocal && measuredAtLocal !== defaultLocal
+    ? fromShanghaiDatetimeLocal(measuredAtLocal)
+    : undefined
+  const timeValid = measuredAtLocal.length === 0
+    || (fromShanghaiDatetimeLocal(measuredAtLocal) !== undefined
+      && isRecordedAtWithinWindow(fromShanghaiDatetimeLocal(measuredAtLocal), defaultRecordedAt))
 
   const parsedTemp = parseFiniteNumber(temp)
   const parsedPulse = parseFiniteNumber(pulse)
@@ -150,6 +199,7 @@ export function RecordVitalSignsDialog({
     && (parsedPain === undefined || (Number.isInteger(parsedPain) && parsedPain >= 0 && parsedPain <= 10))
     && (parsedWeight === undefined || (parsedWeight >= 1 && parsedWeight <= 400))
     && (parsedHeight === undefined || (parsedHeight >= 30 && parsedHeight <= 260))
+    && timeValid
 
   const submit = () => {
     if (!valid || parsedTemp === undefined || parsedPulse === undefined || parsedResp === undefined || parsedSbp === undefined || parsedDbp === undefined || parsedSpo2 === undefined) return
@@ -163,6 +213,7 @@ export function RecordVitalSignsDialog({
           encounterVersion: bundle.encounterVersion,
           expectedRevision: bundle.vitalSignsRevision,
           ...(parsedHeight === undefined ? {} : { heightCm: parsedHeight }),
+          ...(parsedMeasuredIso === undefined ? {} : { measuredAt: parsedMeasuredIso }),
           ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
           oxygenSaturationPct: parsedSpo2,
           oxygenSupport,
@@ -254,6 +305,24 @@ export function RecordVitalSignsDialog({
                 <FieldLabel htmlFor="mon-pain">{t('疼痛 NRS (0–10)', 'Pain NRS (0–10)')}</FieldLabel>
                 <Input id="mon-pain" type="number" min={0} max={10} value={painNrs} onChange={e => setPainNrs(e.target.value)} />
               </Field>
+              <Field className="sm:col-span-2">
+                <FieldLabel htmlFor="mon-vital-time">
+                  {t('测量日期与时间（可补录 30 天内班次）', 'Measured date & time (backdatable 30d)')}
+                </FieldLabel>
+                <Input
+                  aria-invalid={!timeValid}
+                  id="mon-vital-time"
+                  max={maxLocal || undefined}
+                  type="datetime-local"
+                  value={measuredAtLocal}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setMeasuredAtLocal(nextVal)
+                    const inferred = inferShiftFromDatetimeLocal(nextVal)
+                    if (inferred) setShiftCode(inferred)
+                  }}
+                />
+              </Field>
               <Field>
                 <FieldLabel htmlFor="mon-shift">{t('所属班次', 'Shift')}</FieldLabel>
                 <WorkspaceSelect
@@ -299,12 +368,14 @@ export function RecordVitalSignsDialog({
 
 export function RecordFluidIoDialog({
   bundle,
+  defaultRecordedAt,
   locale,
   onOpenChange,
   open,
   write,
 }: {
   bundle: InpatientMonitoringBundle
+  defaultRecordedAt?: string | undefined
   locale: WorkspaceLocale
   onOpenChange: (open: boolean) => void
   open: boolean
@@ -312,9 +383,14 @@ export function RecordFluidIoDialog({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
+  const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
+  const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
+  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+
   const [direction, setDirection] = useState<InpatientFluidDirection>('intake')
   const [category, setCategory] = useState<InpatientFluidCategory>('oral')
   const [volume, setVolume] = useState('')
+  const [recordedAtLocal, setRecordedAtLocal] = useState('')
   const [shiftCode, setShiftCode] = useState<InpatientShiftCode>('day')
   const [note, setNote] = useState('')
 
@@ -323,9 +399,10 @@ export function RecordFluidIoDialog({
     setDirection('intake')
     setCategory('oral')
     setVolume('300')
-    setShiftCode('day')
+    setRecordedAtLocal(defaultLocal)
+    setShiftCode(inferShiftFromDatetimeLocal(defaultLocal) ?? 'day')
     setNote('')
-  }, [open])
+  }, [defaultLocal, open])
 
   const categories = direction === 'intake' ? INPATIENT_FLUID_INTAKE_CATEGORIES : INPATIENT_FLUID_OUTPUT_CATEGORIES
   const handleDirectionChange = (next: InpatientFluidDirection) => {
@@ -333,8 +410,15 @@ export function RecordFluidIoDialog({
     setCategory(next === 'intake' ? 'oral' : 'urine')
   }
 
+  const parsedRecordedIso = recordedAtLocal && recordedAtLocal !== defaultLocal
+    ? fromShanghaiDatetimeLocal(recordedAtLocal)
+    : undefined
+  const timeValid = recordedAtLocal.length === 0
+    || (fromShanghaiDatetimeLocal(recordedAtLocal) !== undefined
+      && isRecordedAtWithinWindow(fromShanghaiDatetimeLocal(recordedAtLocal), defaultRecordedAt))
+
   const parsedVolume = parseFiniteNumber(volume)
-  const valid = parsedVolume !== undefined && Number.isInteger(parsedVolume) && parsedVolume >= 1 && parsedVolume <= 20_000
+  const valid = parsedVolume !== undefined && Number.isInteger(parsedVolume) && parsedVolume >= 1 && parsedVolume <= 20_000 && timeValid
 
   const submit = () => {
     if (!valid || parsedVolume === undefined) return
@@ -347,6 +431,7 @@ export function RecordFluidIoDialog({
           direction,
           encounterVersion: bundle.encounterVersion,
           ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
+          ...(parsedRecordedIso === undefined ? {} : { recordedAt: parsedRecordedIso }),
           shiftCode,
           volumeMl: parsedVolume,
         },
@@ -395,6 +480,22 @@ export function RecordFluidIoDialog({
               <Input id="mon-fluid-vol" type="number" min={1} max={20000} value={volume} onChange={e => setVolume(e.target.value)} />
             </Field>
             <Field>
+              <FieldLabel htmlFor="mon-fluid-time">{t('记录日期与时间（可补录）', 'Recorded time (backdatable)')}</FieldLabel>
+              <Input
+                aria-invalid={!timeValid}
+                id="mon-fluid-time"
+                max={maxLocal || undefined}
+                type="datetime-local"
+                value={recordedAtLocal}
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  setRecordedAtLocal(nextVal)
+                  const inferred = inferShiftFromDatetimeLocal(nextVal)
+                  if (inferred) setShiftCode(inferred)
+                }}
+              />
+            </Field>
+            <Field>
               <FieldLabel htmlFor="mon-fluid-shift">{t('班次', 'Shift')}</FieldLabel>
               <WorkspaceSelect
                 id="mon-fluid-shift"
@@ -427,12 +528,14 @@ export function RecordFluidIoDialog({
 
 export function RecordGlucoseDialog({
   bundle,
+  defaultRecordedAt,
   locale,
   onOpenChange,
   open,
   write,
 }: {
   bundle: InpatientMonitoringBundle
+  defaultRecordedAt?: string | undefined
   locale: WorkspaceLocale
   onOpenChange: (open: boolean) => void
   open: boolean
@@ -440,19 +543,32 @@ export function RecordGlucoseDialog({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
+  const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
+  const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
+  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+
   const [slot, setSlot] = useState<InpatientGlucoseSlot>('fasting')
   const [value, setValue] = useState('')
+  const [recordedAtLocal, setRecordedAtLocal] = useState('')
   const [note, setNote] = useState('')
 
   useEffect(() => {
     if (!open) return
     setSlot('fasting')
     setValue('6.5')
+    setRecordedAtLocal(defaultLocal)
     setNote('')
-  }, [open])
+  }, [defaultLocal, open])
+
+  const parsedRecordedIso = recordedAtLocal && recordedAtLocal !== defaultLocal
+    ? fromShanghaiDatetimeLocal(recordedAtLocal)
+    : undefined
+  const timeValid = recordedAtLocal.length === 0
+    || (fromShanghaiDatetimeLocal(recordedAtLocal) !== undefined
+      && isRecordedAtWithinWindow(fromShanghaiDatetimeLocal(recordedAtLocal), defaultRecordedAt))
 
   const parsedVal = parseFiniteNumber(value)
-  const valid = parsedVal !== undefined && parsedVal >= 0.6 && parsedVal <= 40
+  const valid = parsedVal !== undefined && parsedVal >= 0.6 && parsedVal <= 40 && timeValid
   const previewFlag = valid && parsedVal !== undefined ? classifyInpatientGlucose(parsedVal, slot) : null
 
   const submit = () => {
@@ -464,6 +580,7 @@ export function RecordGlucoseDialog({
           admissionId: bundle.admissionId,
           encounterVersion: bundle.encounterVersion,
           ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
+          ...(parsedRecordedIso === undefined ? {} : { recordedAt: parsedRecordedIso }),
           slot,
           valueMmolL: parsedVal,
         },
@@ -506,6 +623,17 @@ export function RecordGlucoseDialog({
               <FieldLabel htmlFor="mon-glu-val">{t('血糖值 (mmol/L)', 'Value (mmol/L)')}</FieldLabel>
               <Input id="mon-glu-val" type="number" step="0.1" min={0.6} max={40} value={value} onChange={e => setValue(e.target.value)} />
             </Field>
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor="mon-glu-time">{t('测量日期与时间（可补录）', 'Measured time (backdatable)')}</FieldLabel>
+              <Input
+                aria-invalid={!timeValid}
+                id="mon-glu-time"
+                max={maxLocal || undefined}
+                type="datetime-local"
+                value={recordedAtLocal}
+                onChange={e => setRecordedAtLocal(e.target.value)}
+              />
+            </Field>
             {previewFlag ? (
               <div className="sm:col-span-2 flex items-center justify-between rounded-md border bg-muted/25 px-3 py-1.5 text-xs">
                 <span className="text-muted-foreground">{t('阈值判定预览', 'Threshold preview')}</span>
@@ -538,6 +666,7 @@ export function RecordGlucoseDialog({
 
 export function RecordDailyCareDialog({
   bundle,
+  defaultRecordedAt,
   isDoctor,
   locale,
   onOpenChange,
@@ -545,6 +674,7 @@ export function RecordDailyCareDialog({
   write,
 }: {
   bundle: InpatientMonitoringBundle
+  defaultRecordedAt?: string | undefined
   isDoctor: boolean
   locale: WorkspaceLocale
   onOpenChange: (open: boolean) => void
@@ -553,8 +683,12 @@ export function RecordDailyCareDialog({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
+  const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
+  const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
+  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
 
   const [entryKind, setEntryKind] = useState<InpatientCareEntryKind>(isDoctor ? 'doctor-round' : 'shift-handover')
+  const [recordedAtLocal, setRecordedAtLocal] = useState('')
   const [shiftCode, setShiftCode] = useState<InpatientShiftCode>('day')
   const [nursingLevel, setNursingLevel] = useState<InpatientNursingLevel>('level-1')
   const [dietStatus, setDietStatus] = useState<InpatientDietStatus>('low-salt-low-fat')
@@ -579,7 +713,8 @@ export function RecordDailyCareDialog({
     const summary = bundle.summary
     const latestCare = summary.latestCareEntry
     setEntryKind(isDoctor ? 'doctor-round' : 'shift-handover')
-    setShiftCode('day')
+    setRecordedAtLocal(defaultLocal)
+    setShiftCode(inferShiftFromDatetimeLocal(defaultLocal) ?? 'day')
     setNursingLevel(summary.currentNursingLevel ?? 'level-1')
     setDietStatus(summary.currentDietStatus ?? 'low-salt-low-fat')
     setActivityLevel(summary.currentActivityLevel ?? 'bed-rest-with-bathroom')
@@ -607,11 +742,18 @@ export function RecordDailyCareDialog({
     setSymptomStatus('')
     setSbarSummary('')
     setEscalateToDoctor(false)
-  }, [open, bundle.summary, isDoctor])
+  }, [bundle.summary, defaultLocal, isDoctor, open])
+
+  const parsedRecordedIso = recordedAtLocal && recordedAtLocal !== defaultLocal
+    ? fromShanghaiDatetimeLocal(recordedAtLocal)
+    : undefined
+  const timeValid = recordedAtLocal.length === 0
+    || (fromShanghaiDatetimeLocal(recordedAtLocal) !== undefined
+      && isRecordedAtWithinWindow(fromShanghaiDatetimeLocal(recordedAtLocal), defaultRecordedAt))
 
   const trimmedSbar = sbarSummary.trim()
   const punctureValid = !includePuncture || siteLabel.trim().length > 0
-  const valid = trimmedSbar.length > 0 && punctureValid
+  const valid = trimmedSbar.length > 0 && punctureValid && timeValid
 
   const submit = () => {
     if (!valid) return
@@ -649,6 +791,7 @@ export function RecordDailyCareDialog({
                 },
               }
             : {}),
+          ...(parsedRecordedIso === undefined ? {} : { recordedAt: parsedRecordedIso }),
           sbarSummary: trimmedSbar,
           shiftCode,
           skinStatus,
@@ -696,6 +839,22 @@ export function RecordDailyCareDialog({
                   value={shiftCode}
                   onValueChange={v => { if (v) setShiftCode(v) }}
                   items={(['day', 'evening', 'night'] as const).map(v => ({ label: shiftLabel(v, locale), value: v }))}
+                />
+              </Field>
+              <Field className="sm:col-span-2">
+                <FieldLabel htmlFor="mon-care-time">{t('记录日期与时间（可补录 30 天内班次）', 'Recorded date & time (backdatable 30d)')}</FieldLabel>
+                <Input
+                  aria-invalid={!timeValid}
+                  id="mon-care-time"
+                  max={maxLocal || undefined}
+                  type="datetime-local"
+                  value={recordedAtLocal}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setRecordedAtLocal(nextVal)
+                    const inferred = inferShiftFromDatetimeLocal(nextVal)
+                    if (inferred) setShiftCode(inferred)
+                  }}
                 />
               </Field>
               <Field>

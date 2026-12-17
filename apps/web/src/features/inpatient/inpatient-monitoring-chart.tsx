@@ -1,3 +1,4 @@
+import type { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type {
   InpatientDailyFluidBalance,
   InpatientGlucoseReading,
@@ -6,17 +7,31 @@ import type {
 } from '@clinmesh/contracts/inpatient-monitoring'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@clinmesh/ui/components/popover'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
+import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { Chart, registerables, type ChartConfiguration, type Plugin } from 'chart.js'
-import { ChevronDownIcon, ChevronUpIcon, PrinterIcon, SparklesIcon } from 'lucide-react'
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  PrinterIcon,
+  RotateCcwIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { z } from 'zod'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useInpatientChartPalette, type InpatientChartPalette } from './inpatient-chart-theme.ts'
 import {
   consciousnessLabel,
   formatShortShanghaiDay,
+  glucoseFlagClass,
   glucoseFlagLabel,
   glucoseSlotLabel,
   mewsBadgeClass,
@@ -24,24 +39,32 @@ import {
   oxygenSupportLabel,
   shiftLabel,
 } from './inpatient-monitoring-labels.ts'
+import {
+  MONITORING_TRACK_REGISTRY,
+  buildMonitoringTimelineLanes,
+  extractLongitudinalLabSeries,
+  resolveTrackVisible,
+  useMonitoringTrackPrefsStore,
+  type InpatientMarSwimlaneItem,
+  type LongitudinalLabSeries,
+  type MonitoringTrackDataContext,
+  type MonitoringTrackId,
+} from './inpatient-monitoring-track-registry.ts'
+
+export type { InpatientMarSwimlaneItem } from './inpatient-monitoring-track-registry.ts'
 
 Chart.register(...registerables)
 
-export interface InpatientMarSwimlaneItem {
-  readonly doseText: string
-  readonly id: string
-  readonly label: string
-  readonly occurredAt: string
-  readonly routeText?: string | undefined
-  readonly status: 'completed' | 'dispensed' | 'pending' | 'cancelled'
-}
-
 interface ChartProps {
+  dailyFluidBalances?: readonly InpatientDailyFluidBalance[] | undefined
   events: readonly InpatientMonitoringEventMarker[]
+  glucoseReadings?: readonly InpatientGlucoseReading[] | undefined
+  investigations?: z.infer<typeof inpatientInvestigationsSchema> | undefined
   locale: WorkspaceLocale
   marExecutions?: readonly InpatientMarSwimlaneItem[] | undefined
   onAskAi?: ((prompt: string) => void) | undefined
   vitals: readonly InpatientVitalSignsHistoryItem[]
+  windowBounds?: { readonly minTs?: number | undefined; readonly maxTs?: number | undefined } | undefined
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -90,8 +113,9 @@ function createClinicalGuidesPlugin(options: {
       for (const band of options.bands ?? []) {
         const scale = scales[band.yAxisId]
         if (!scale) continue
-        const yTop = scale.getPixelForValue(band.max)
-        const yBottom = scale.getPixelForValue(band.min)
+        const yTop = Math.max(chartArea.top, scale.getPixelForValue(band.max))
+        const yBottom = Math.min(chartArea.bottom, scale.getPixelForValue(band.min))
+        if (yBottom <= yTop) continue
         ctx.fillStyle = band.color
         ctx.fillRect(chartArea.left, yTop, chartArea.right - chartArea.left, yBottom - yTop)
       }
@@ -140,44 +164,6 @@ function useChartCanvas(
   }, deps)
 }
 
-interface PositionedSwimItem<T> {
-  readonly item: T
-  readonly lane: number
-  readonly pct: number
-}
-
-function assignStaggeredLanes<T extends { occurredAt: string }>(
-  items: readonly T[],
-  minTs: number,
-  maxTs: number,
-  minGapPct = 22,
-): { readonly items: readonly PositionedSwimItem<T>[]; readonly laneCount: number } {
-  if (items.length === 0) return { items: [], laneCount: 1 }
-  const span = Math.max(60_000, maxTs - minTs)
-  const sorted = [...items]
-    .map(item => ({
-      item,
-      pct: clamp(((Date.parse(item.occurredAt) - minTs) / span) * 86 + 7, 7, 93),
-    }))
-    .sort((a, b) => a.pct - b.pct)
-
-  const laneLastPct: number[] = []
-  const positioned: PositionedSwimItem<T>[] = []
-
-  for (const entry of sorted) {
-    let assignedLane = laneLastPct.findIndex(lastPct => entry.pct - lastPct >= minGapPct)
-    if (assignedLane === -1) {
-      assignedLane = laneLastPct.length
-      laneLastPct.push(entry.pct)
-    } else {
-      laneLastPct[assignedLane] = entry.pct
-    }
-    positioned.push({ item: entry.item, lane: assignedLane, pct: entry.pct })
-  }
-
-  return { items: positioned, laneCount: Math.max(1, laneLastPct.length) }
-}
-
 function mewsPointColor(level: InpatientVitalSignsHistoryItem['mews']['riskLevel'], palette: InpatientChartPalette): string {
   switch (level) {
     case 'high':
@@ -191,16 +177,485 @@ function mewsPointColor(level: InpatientVitalSignsHistoryItem['mews']['riskLevel
   }
 }
 
+/** Clinician switchboard popover for toggling core & specialty pluggable monitoring tracks. */
+export function MonitoringTracksPopover({
+  locale,
+  trackContext,
+}: {
+  locale: WorkspaceLocale
+  trackContext: MonitoringTrackDataContext
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const overrides = useMonitoringTrackPrefsStore(s => s.overrides)
+  const setTrackVisible = useMonitoringTrackPrefsStore(s => s.setTrackVisible)
+  const resetDefaults = useMonitoringTrackPrefsStore(s => s.resetDefaults)
+
+  const items = useMemo(
+    () => MONITORING_TRACK_REGISTRY.map((def) => {
+      const hasData = def.hasData(trackContext)
+      const visible = resolveTrackVisible(def, hasData, overrides)
+      return { def, hasData, visible }
+    }),
+    [overrides, trackContext],
+  )
+
+  const visibleCount = items.filter(item => item.visible).length
+  const coreItems = items.filter(item => item.def.group === 'core')
+  const extendedItems = items.filter(item => item.def.group === 'extended')
+  const hasCustomOverrides = Object.keys(overrides).length > 0
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            className="h-6 gap-1 px-2 text-[11px]"
+            data-testid="monitoring-tracks-toggle"
+            size="xs"
+            type="button"
+            variant="outline"
+          />
+        }
+      >
+        <SlidersHorizontalIcon aria-hidden="true" className="size-3" />
+        <span className="tabular-nums">
+          {t(`轨道显示 (${visibleCount}/${items.length})`, `Tracks (${visibleCount}/${items.length})`)}
+        </span>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 space-y-2.5 p-3">
+        <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+          <PopoverTitle className="text-xs font-semibold">
+            {t('监测轨道显隐配置', 'Monitoring track controls')}
+          </PopoverTitle>
+          <Button
+            className="h-6 gap-1 px-2 text-[11px]"
+            data-testid="monitoring-tracks-reset"
+            disabled={!hasCustomOverrides}
+            size="xs"
+            type="button"
+            variant="ghost"
+            onClick={resetDefaults}
+          >
+            <RotateCcwIcon aria-hidden="true" className="size-3" />
+            <span>{t('恢复默认', 'Reset')}</span>
+          </Button>
+        </div>
+
+        <div className="max-h-[min(70vh,520px)] space-y-3 overflow-y-auto pr-0.5">
+        <div className="space-y-2">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {t('基础监护轨', 'Core telemetry tracks')}
+          </p>
+          <div className="space-y-1.5">
+            {coreItems.map(({ def, hasData, visible }) => {
+              const title = zh ? def.titleZh : def.titleEn
+              return (
+                <label
+                  key={def.id}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-md border border-border/70 px-2 py-1.5 text-xs transition-colors hover:bg-muted/40',
+                    def.locked && 'cursor-default opacity-80',
+                  )}
+                  data-testid={`monitoring-track-item-${def.id}`}
+                >
+                  <Checkbox
+                    aria-label={title}
+                    checked={visible}
+                    className="mt-0.5"
+                    disabled={def.locked === true}
+                    onCheckedChange={(checked) => setTrackVisible(def.id, checked)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
+                      <Badge
+                        className={cn(
+                          'shrink-0 text-[10px]',
+                          def.locked
+                            ? 'border-info/40 bg-info/10 text-info'
+                            : hasData
+                              ? 'border-success/40 bg-success/10 text-success'
+                              : 'text-muted-foreground',
+                        )}
+                        variant="outline"
+                      >
+                        {def.locked ? t('常驻', 'Pinned') : hasData ? t('有数据', 'Data') : t('暂无数据', 'Empty')}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {zh ? def.descriptionZh : def.descriptionEn}
+                    </p>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2 border-t border-border pt-2">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {t('专科扩展轨 · 有数据自动呈现', 'Specialty pluggable tracks · auto-shown when present')}
+          </p>
+          <div className="space-y-1.5">
+            {extendedItems.map(({ def, hasData, visible }) => {
+              const title = zh ? def.titleZh : def.titleEn
+              const rec = zh ? def.recommendedForZh : def.recommendedForEn
+              return (
+                <label
+                  key={def.id}
+                  className="flex cursor-pointer items-start gap-2 rounded-md border border-border/70 px-2 py-1.5 text-xs transition-colors hover:bg-muted/40"
+                  data-testid={`monitoring-track-item-${def.id}`}
+                >
+                  <Checkbox
+                    aria-label={title}
+                    checked={visible}
+                    className="mt-0.5"
+                    onCheckedChange={(checked) => setTrackVisible(def.id, checked)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
+                      <Badge
+                        className={cn(
+                          'shrink-0 text-[10px]',
+                          hasData
+                            ? 'border-success/40 bg-success/10 text-success'
+                            : 'text-muted-foreground',
+                        )}
+                        variant="outline"
+                      >
+                        {hasData ? t('有数据', 'Data') : t('暂无数据', 'Empty')}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {rec ? `${rec} · ` : ''}{zh ? def.descriptionZh : def.descriptionEn}
+                    </p>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
+        </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Extension Track: Pain NRS (0–10) curve with moderate (≥4) and severe (≥7) clinical guides. */
+function InpatientPainNrsTrack({
+  locale,
+  onSelectRevision,
+  selectedRevision,
+  vitals,
+}: {
+  locale: WorkspaceLocale
+  onSelectRevision: (revision: number) => void
+  selectedRevision: number | null
+  vitals: readonly InpatientVitalSignsHistoryItem[]
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const palette = useInpatientChartPalette()
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+
+  const painPoints = useMemo(
+    () => vitals.filter((v): v is InpatientVitalSignsHistoryItem & { painNrs: number } => v.painNrs !== undefined),
+    [vitals],
+  )
+  const latest = painPoints.at(-1)
+
+  useChartCanvas(
+    canvasRef,
+    () => {
+      if (painPoints.length === 0) return null
+      return {
+        data: {
+          datasets: [
+            {
+              backgroundColor: palette.warningSoft,
+              borderColor: palette.warning,
+              borderWidth: 2,
+              data: painPoints.map(v => v.painNrs),
+              fill: true,
+              label: t('疼痛评分 (NRS)', 'Pain score (NRS)'),
+              pointBackgroundColor: painPoints.map(v => (
+                v.painNrs >= 7 ? palette.destructive : v.painNrs >= 4 ? palette.warning : palette.success
+              )),
+              pointBorderColor: painPoints.map(v => (
+                v.revision === selectedRevision ? palette.foreground : palette.card
+              )),
+              pointBorderWidth: painPoints.map(v => (v.revision === selectedRevision ? 2.5 : 1.5)),
+              pointRadius: painPoints.map(v => (v.revision === selectedRevision ? 6 : 4)),
+              tension: 0.25,
+            },
+          ],
+          labels: painPoints.map(v => formatShanghaiMinute(v.recordedAt).slice(5)),
+        },
+        options: {
+          animation: false,
+          interaction: { intersect: false, mode: 'index' },
+          maintainAspectRatio: false,
+          onClick: (_event, elements) => {
+            const first = elements[0]
+            if (first && painPoints[first.index]) onSelectRevision(painPoints[first.index]!.revision)
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const pt = painPoints[ctx.dataIndex]
+                  if (!pt) return ''
+                  const sev = pt.painNrs >= 7 ? t('重度疼痛', 'Severe') : pt.painNrs >= 4 ? t('中度疼痛', 'Moderate') : t('轻度/无痛', 'Mild/None')
+                  return `NRS ${pt.painNrs}/10 · ${sev}`
+                },
+              },
+            },
+          },
+          responsive: true,
+          scales: {
+            x: {
+              grid: { color: palette.grid },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 10 },
+            },
+            y: {
+              grid: { color: palette.grid },
+              max: 10,
+              min: 0,
+              ticks: { color: palette.mutedForeground, font: { size: 10 }, stepSize: 2 },
+            },
+          },
+        },
+        plugins: [
+          createClinicalGuidesPlugin({
+            lines: [
+              { color: palette.warning, dash: [3, 3], label: 'NRS 4', value: 4, yAxisId: 'y' },
+              { color: palette.destructive, dash: [4, 3], label: 'NRS 7', value: 7, yAxisId: 'y' },
+            ],
+            textColor: palette.warning,
+          }),
+        ],
+        type: 'line',
+      }
+    },
+    [painPoints, palette, selectedRevision, zh],
+  )
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-pain-nrs">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="font-semibold text-foreground">{t('扩展轨 · 疼痛评分趋势 (NRS 0–10)', 'Extended · Pain score trend (NRS)')}</span>
+        {latest ? (
+          <Badge
+            className={cn(
+              'text-[10px] tabular-nums',
+              latest.painNrs >= 7
+                ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                : latest.painNrs >= 4
+                  ? 'border-warning/50 bg-warning/15 text-warning'
+                  : 'border-success/40 bg-success/10 text-success',
+            )}
+            variant="outline"
+          >
+            {t(`最新 NRS ${latest.painNrs}/10`, `Latest NRS ${latest.painNrs}/10`)}
+          </Badge>
+        ) : null}
+      </div>
+      {painPoints.length === 0 ? (
+        <p className="py-6 text-center text-xs text-muted-foreground">
+          {t('当前时间窗口尚无疼痛 NRS 评估记录。', 'No pain NRS scores in this window.')}
+        </p>
+      ) : (
+        <div className="relative h-[138px] w-full">
+          <canvas ref={canvasRef} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Extension Track: Longitudinal Numeric Key Labs curve with analyte switcher and normal reference band. */
+function InpatientLabTrendTrack({
+  locale,
+  series,
+}: {
+  locale: WorkspaceLocale
+  series: readonly LongitudinalLabSeries[]
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const t = (cn: string, en: string) => (zh ? cn : en)
+  const palette = useInpatientChartPalette()
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string>('')
+
+  const visibleSeries = useMemo(() => series.slice(0, 6), [series])
+  const activeSeries = useMemo(
+    () => visibleSeries.find(s => s.key === selectedKey) ?? visibleSeries[0] ?? null,
+    [selectedKey, visibleSeries],
+  )
+
+  useChartCanvas(
+    canvasRef,
+    () => {
+      if (!activeSeries || activeSeries.points.length === 0) return null
+      const values = activeSeries.points.map(p => p.value)
+      const minVal = Math.min(...values, ...(activeSeries.refLow !== null ? [activeSeries.refLow] : []))
+      const maxVal = Math.max(...values, ...(activeSeries.refHigh !== null ? [activeSeries.refHigh] : []))
+      const pad = Math.max((maxVal - minVal) * 0.2, maxVal * 0.1, 1)
+
+      const bands: BandGuide[] = activeSeries.refLow !== null && activeSeries.refHigh !== null
+        ? [{ color: palette.successSoft, max: activeSeries.refHigh, min: activeSeries.refLow, yAxisId: 'y' }]
+        : []
+      const lines: LineGuide[] = []
+      if (activeSeries.refHigh !== null) {
+        lines.push({ color: palette.warning, dash: [3, 3], label: `${activeSeries.refHigh}`, value: activeSeries.refHigh, yAxisId: 'y' })
+      }
+      if (activeSeries.refLow !== null && activeSeries.refLow > 0) {
+        lines.push({ color: palette.info, dash: [3, 3], label: `${activeSeries.refLow}`, value: activeSeries.refLow, yAxisId: 'y' })
+      }
+
+      return {
+        data: {
+          datasets: [
+            {
+              borderColor: palette.primary,
+              borderWidth: 2,
+              data: values,
+              label: activeSeries.unit ? `${activeSeries.display} (${activeSeries.unit})` : activeSeries.display,
+              pointBackgroundColor: activeSeries.points.map(p => (
+                p.interpretation === 'normal' ? palette.success : palette.destructive
+              )),
+              pointBorderColor: palette.card,
+              pointBorderWidth: 1.5,
+              pointRadius: 5,
+              tension: 0.2,
+            },
+          ],
+          labels: activeSeries.points.map(p => formatShanghaiMinute(p.issuedAt).slice(5)),
+        },
+        options: {
+          animation: false,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  const pt = activeSeries.points[ctx.dataIndex]
+                  if (!pt) return ''
+                  const refSuffix = activeSeries.refText ? ` · ${t('参考', 'Ref')} ${activeSeries.refText}` : ''
+                  return `${pt.value}${activeSeries.unit ? ` ${activeSeries.unit}` : ''}${refSuffix}`
+                },
+              },
+            },
+          },
+          responsive: true,
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 15, maxTicksLimit: 8 },
+            },
+            y: {
+              grid: { color: palette.grid },
+              suggestedMax: Math.ceil((maxVal + pad) * 10) / 10,
+              suggestedMin: Math.max(0, Math.floor((minVal - pad) * 10) / 10),
+              ticks: { color: palette.mutedForeground, font: { size: 10 } },
+            },
+          },
+        },
+        plugins: bands.length > 0 || lines.length > 0
+          ? [createClinicalGuidesPlugin({ bands, lines, textColor: palette.warning })]
+          : [],
+        type: 'line',
+      }
+    },
+    [activeSeries, palette, zh],
+  )
+
+  const latestPoint = activeSeries?.points.at(-1)
+  const prevPoint = activeSeries && activeSeries.points.length >= 2 ? activeSeries.points.at(-2) : undefined
+  const delta = latestPoint && prevPoint ? Number((latestPoint.value - prevPoint.value).toFixed(2)) : null
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-key-labs">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-foreground">{t('扩展轨 · 关键检验纵向曲线', 'Extended · Longitudinal key labs')}</span>
+        {activeSeries && latestPoint ? (
+          <Badge
+            className={cn(
+              'text-[10px] tabular-nums',
+              latestPoint.interpretation !== 'normal'
+                ? 'border-warning/50 bg-warning/15 text-warning'
+                : 'border-success/40 bg-success/10 text-success',
+            )}
+            variant="outline"
+          >
+            {activeSeries.display} {latestPoint.value}{activeSeries.unit ? ` ${activeSeries.unit}` : ''}
+            {delta !== null && delta !== 0 ? ` (${delta > 0 ? `↑+${delta}` : `↓${delta}`})` : ''}
+          </Badge>
+        ) : null}
+      </div>
+
+      {visibleSeries.length === 0 || !activeSeries ? (
+        <p className="py-6 text-center text-xs text-muted-foreground">
+          {t('当前时间窗口暂无异常或多次复查数值检验。', 'No repeat or abnormal numeric labs in this window.')}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {visibleSeries.length > 1 ? (
+            <ToggleGroup
+              aria-label={t('选择纵向趋势检验指标', 'Select longitudinal lab analyte')}
+              className="flex flex-wrap gap-1"
+              data-view-switch=""
+              size="sm"
+              value={[activeSeries.key]}
+              variant="outline"
+              onValueChange={(vals) => {
+                const next = vals[0]
+                if (next) setSelectedKey(next)
+              }}
+            >
+              {visibleSeries.map(item => (
+                <ToggleGroupItem key={item.key} className="h-6 px-2 text-[11px]" value={item.key}>
+                  {item.display}
+                  {item.points.length >= 2 ? ` (${item.points.length})` : ''}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          ) : null}
+          <div className="relative h-[138px] w-full">
+            <canvas ref={canvasRef} />
+          </div>
+          {activeSeries.refText ? (
+            <p className="text-[11px] tabular-nums text-muted-foreground">
+              {t('参考区间：', 'Reference: ')}{activeSeries.refText}{activeSeries.unit ? ` ${activeSeries.unit}` : ''}
+              {' · '}
+              {t(`窗口内 ${activeSeries.points.length} 次结果`, `${activeSeries.points.length} results in window`)}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function InpatientMonitoringChart({
+  dailyFluidBalances = [],
   events,
+  glucoseReadings = [],
+  investigations,
   locale,
   marExecutions = [],
   onAskAi,
   vitals,
+  windowBounds,
 }: ChartProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const palette = useInpatientChartPalette()
+  const overrides = useMonitoringTrackPrefsStore(s => s.overrides)
   const [selectedRevision, setSelectedRevision] = useState<number | null>(null)
   const [breakdownOpen, setBreakdownOpen] = useState(true)
 
@@ -212,6 +667,43 @@ export function InpatientMonitoringChart({
     const latest = vitals.at(-1)?.revision ?? null
     setSelectedRevision(current => (vitals.some(v => v.revision === current) ? current : latest))
   }, [vitals])
+
+  const labSeries = useMemo(
+    () => extractLongitudinalLabSeries(investigations, windowBounds),
+    [investigations, windowBounds],
+  )
+
+  const timelineLanes = useMemo(
+    () => buildMonitoringTimelineLanes({ events, investigations, marExecutions, windowBounds, zh }),
+    [events, investigations, marExecutions, windowBounds, zh],
+  )
+
+  const trackContext = useMemo<MonitoringTrackDataContext>(() => ({
+    dailyFluidBalances,
+    events,
+    glucoseReadings,
+    labSeries,
+    marExecutions,
+    timelineLanesCount: timelineLanes.length,
+    vitals,
+  }), [dailyFluidBalances, events, glucoseReadings, labSeries, marExecutions, timelineLanes.length, vitals])
+
+  const trackVisibility = useMemo(() => {
+    const map: Record<MonitoringTrackId, boolean> = {
+      'fluid-io': false,
+      'key-labs': false,
+      'mews-trend': true,
+      'pain-nrs': false,
+      'poct-glucose': false,
+      'spo2-rr': true,
+      'timeline-events': true,
+      'vitals-core': true,
+    }
+    for (const def of MONITORING_TRACK_REGISTRY) {
+      map[def.id] = resolveTrackVisible(def, def.hasData(trackContext), overrides)
+    }
+    return map
+  }, [overrides, trackContext])
 
   const labels = useMemo(
     () => vitals.map(item => formatShanghaiMinute(item.recordedAt).slice(5)),
@@ -238,7 +730,7 @@ export function InpatientMonitoringChart({
           datasets: [
             {
               backgroundColor: palette.primarySoft,
-              barThickness: 14,
+              barThickness: vitals.length > 12 ? 9 : 14,
               borderColor: palette.primary,
               borderRadius: 3,
               borderSkipped: false,
@@ -256,10 +748,10 @@ export function InpatientMonitoringChart({
               data: vitals.map(v => v.pulseBpm),
               label: t('心率 HR (bpm)', 'HR (bpm)'),
               order: 1,
-              pointBackgroundColor: vitals.map((v, idx) => (idx === selectedIndex ? palette.card : palette.destructive)),
+              pointBackgroundColor: vitals.map((_, idx) => (idx === selectedIndex ? palette.card : palette.destructive)),
               pointBorderColor: palette.destructive,
               pointBorderWidth: vitals.map((_, idx) => (idx === selectedIndex ? 2.5 : 1.5)),
-              pointRadius: vitals.map((_, idx) => (idx === selectedIndex ? 6 : 4)),
+              pointRadius: vitals.map((_, idx) => (idx === selectedIndex ? 6 : 3.8)),
               tension: 0.25,
               type: 'line',
               yAxisID: 'yBpHr',
@@ -274,7 +766,7 @@ export function InpatientMonitoringChart({
               pointBackgroundColor: vitals.map((_, idx) => (idx === selectedIndex ? palette.card : palette.info)),
               pointBorderColor: palette.info,
               pointBorderWidth: vitals.map((_, idx) => (idx === selectedIndex ? 2.5 : 1.5)),
-              pointRadius: vitals.map((_, idx) => (idx === selectedIndex ? 6 : 4)),
+              pointRadius: vitals.map((_, idx) => (idx === selectedIndex ? 6 : 3.8)),
               tension: 0.25,
               type: 'line',
               yAxisID: 'yTemp',
@@ -317,7 +809,7 @@ export function InpatientMonitoringChart({
           scales: {
             x: {
               grid: { color: palette.grid },
-              ticks: { color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0 },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 10 },
             },
             yBpHr: {
               grid: { color: palette.grid },
@@ -356,7 +848,7 @@ export function InpatientMonitoringChart({
   useChartCanvas(
     spo2CanvasRef,
     () => {
-      if (vitals.length === 0) return null
+      if (vitals.length === 0 || !trackVisibility['spo2-rr']) return null
       return {
         data: {
           datasets: [
@@ -397,7 +889,7 @@ export function InpatientMonitoringChart({
           scales: {
             x: {
               grid: { color: palette.grid },
-              ticks: { color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0 },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 8 },
             },
             yRr: {
               grid: { drawOnChartArea: false },
@@ -424,14 +916,14 @@ export function InpatientMonitoringChart({
         type: 'line',
       }
     },
-    [labels, palette, vitals, zh],
+    [labels, palette, trackVisibility['spo2-rr'], vitals, zh],
   )
 
   // Track 3: MEWS Stepped Trend
   useChartCanvas(
     mewsCanvasRef,
     () => {
-      if (vitals.length === 0) return null
+      if (vitals.length === 0 || !trackVisibility['mews-trend']) return null
       return {
         data: {
           datasets: [
@@ -463,7 +955,7 @@ export function InpatientMonitoringChart({
           scales: {
             x: {
               grid: { color: palette.grid },
-              ticks: { color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0 },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 8 },
             },
             y: {
               grid: { color: palette.grid },
@@ -482,33 +974,18 @@ export function InpatientMonitoringChart({
         type: 'line',
       }
     },
-    [labels, palette, selectedIndex, vitals],
-  )
-
-  const timelineBounds = useMemo(() => {
-    const tsList = [
-      ...vitals.map(v => Date.parse(v.recordedAt)),
-      ...events.map(e => Date.parse(e.occurredAt)),
-      ...marExecutions.map(m => Date.parse(m.occurredAt)),
-    ].filter(ts => !Number.isNaN(ts))
-    if (tsList.length === 0) return { maxTs: Date.now(), minTs: Date.now() - 3_600_000 }
-    return { maxTs: Math.max(...tsList), minTs: Math.min(...tsList) }
-  }, [events, marExecutions, vitals])
-
-  const eventLanes = useMemo(
-    () => assignStaggeredLanes(events, timelineBounds.minTs, timelineBounds.maxTs, 24),
-    [events, timelineBounds.maxTs, timelineBounds.minTs],
-  )
-
-  const marLanes = useMemo(
-    () => assignStaggeredLanes(marExecutions, timelineBounds.minTs, timelineBounds.maxTs, 22),
-    [marExecutions, timelineBounds.maxTs, timelineBounds.minTs],
+    [labels, palette, selectedIndex, trackVisibility['mews-trend'], vitals],
   )
 
   if (vitals.length === 0 || activePoint === null) {
     return (
-      <div className="rounded-lg border border-dashed bg-muted/20 px-4 py-8 text-center text-sm text-muted-foreground">
-        {t('当前时段尚无生命体征记录，可点击上方「录体征」登记本次班次测量值。', 'No vital sign readings in this range yet.')}
+      <div className="space-y-2">
+        <div className="flex justify-end">
+          <MonitoringTracksPopover locale={locale} trackContext={trackContext} />
+        </div>
+        <div className="rounded-lg border border-dashed bg-muted/20 px-4 py-8 text-center text-sm text-muted-foreground">
+          {t('当前时间窗口尚无生命体征记录，可切换时间窗口或点击上方「录体征」登记测量值。', 'No vital sign readings in this time window yet.')}
+        </div>
       </div>
     )
   }
@@ -521,10 +998,18 @@ export function InpatientMonitoringChart({
     { key: 'avpu', label: t('意识', 'AVPU'), score: activePoint.mews.breakdown.consciousness, value: consciousnessLabel(activePoint.consciousness, locale) },
   ] as const
 
+  const showSpo2Track = trackVisibility['spo2-rr']
+  const showMewsTrack = trackVisibility['mews-trend']
+  const activeExtendedTrackIds = (['pain-nrs', 'fluid-io', 'poct-glucose', 'key-labs'] as const).filter(
+    id => trackVisibility[id],
+  )
+  const latestBalance = dailyFluidBalances.at(-1)
+  const latestGlucose = glucoseReadings.at(-1)
+
   return (
     <div className="space-y-3">
-      {/* Track 1: Main Temp + HR + BP Dual-Axis Chart */}
-      <div className="rounded-lg border border-border bg-card p-3">
+      {/* Track 1: Main Temp + HR + BP Dual-Axis Chart (Core Pinned) */}
+      <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-vitals-core">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-foreground">{t('轨道 1 · 体温 / 心率 / 血压区间', 'Track 1 · Temp / HR / BP range')}</span>
@@ -541,11 +1026,12 @@ export function InpatientMonitoringChart({
               {t('血压区间 SBP–DBP', 'BP range')}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="tabular-nums">{t(`共 ${vitals.length} 次测量`, `${vitals.length} readings`)}</span>
+            <MonitoringTracksPopover locale={locale} trackContext={trackContext} />
             {onAskAi ? (
               <Button
-                className="h-5 gap-1 rounded-full border-info/40 bg-info/10 px-2 text-[11px] text-info hover:bg-info/20"
+                className="h-6 gap-1 rounded-full border-info/40 bg-info/10 px-2 text-[11px] text-info hover:bg-info/20"
                 size="xs"
                 type="button"
                 variant="outline"
@@ -572,114 +1058,177 @@ export function InpatientMonitoringChart({
       </div>
 
       {/* Track 2 & 3: Synced SpO2/RR & MEWS Stepped Trend */}
-      <div className="grid gap-3 lg:grid-cols-2">
-        <div className="rounded-lg border border-border bg-card p-3">
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span className="font-semibold text-foreground">{t('轨道 2 · 血氧 SpO₂ 与呼吸频率', 'Track 2 · SpO₂ & respiratory rate')}</span>
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex items-center gap-1">
-                <span aria-hidden="true" className="inline-block size-2 rounded-full bg-info" />
-                SpO₂ (%)
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span aria-hidden="true" className="inline-block size-2 rounded-full bg-warning" />
-                RR (/min)
-              </span>
+      {(showSpo2Track || showMewsTrack) ? (
+        <div className={cn('grid gap-3', showSpo2Track && showMewsTrack && 'lg:grid-cols-2')}>
+          {showSpo2Track ? (
+            <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-spo2-rr">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">{t('轨道 2 · 血氧 SpO₂ 与呼吸频率', 'Track 2 · SpO₂ & respiratory rate')}</span>
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1">
+                    <span aria-hidden="true" className="inline-block size-2 rounded-full bg-info" />
+                    SpO₂ (%)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span aria-hidden="true" className="inline-block size-2 rounded-full bg-warning" />
+                    RR (/min)
+                  </span>
+                </div>
+              </div>
+              <div className="relative h-[116px] w-full">
+                <canvas ref={spo2CanvasRef} />
+              </div>
             </div>
-          </div>
-          <div className="relative h-[116px] w-full">
-            <canvas ref={spo2CanvasRef} />
-          </div>
-        </div>
+          ) : null}
 
-        <div className="rounded-lg border border-border bg-card p-3">
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span className="font-semibold text-foreground">{t('轨道 3 · MEWS 早期预警阶梯曲线', 'Track 3 · MEWS early warning curve')}</span>
-            <Badge className={cn('text-[10px] tabular-nums', mewsBadgeClass(activePoint.mews.riskLevel))} variant="outline">
-              {t('当前选中', 'Selected')} MEWS {activePoint.mews.total} · {mewsRiskLabel(activePoint.mews.riskLevel, locale)}
-            </Badge>
-          </div>
-          <div className="relative h-[116px] w-full">
-            <canvas ref={mewsCanvasRef} />
-          </div>
+          {showMewsTrack ? (
+            <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-mews-trend">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">{t('轨道 3 · MEWS 早期预警阶梯曲线', 'Track 3 · MEWS early warning curve')}</span>
+                <Badge className={cn('text-[10px] tabular-nums', mewsBadgeClass(activePoint.mews.riskLevel))} variant="outline">
+                  {t('当前选中', 'Selected')} MEWS {activePoint.mews.total} · {mewsRiskLabel(activePoint.mews.riskLevel, locale)}
+                </Badge>
+              </div>
+              <div className="relative h-[116px] w-full">
+                <canvas ref={mewsCanvasRef} />
+              </div>
+            </div>
+          ) : null}
         </div>
-      </div>
+      ) : null}
 
-      {/* Track 4: Non-Overlapping 2-Lane Staggered Swimlane (Clinical Events + MAR Executions) */}
-      {(events.length > 0 || marExecutions.length > 0) ? (
+      {/* Track 4: Dynamic Chronological Clinical Events / MAR / Investigations Timeline */}
+      {trackVisibility['timeline-events'] && timelineLanes.length > 0 ? (
         <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-xs" data-testid="inpatient-monitoring-swimlane">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-semibold text-foreground">
-              {t('轨道 4 · 围术期临床事件与 MAR 给药执行时间轴（防重叠错层）', 'Track 4 · Clinical events & MAR swimlane')}
+              {t('轨道 4 · 临床事件与用药时间轴', 'Track 4 · Events & medications')}
             </span>
             <span className="text-[11px] tabular-nums text-muted-foreground">
-              {formatShanghaiMinute(new Date(timelineBounds.minTs).toISOString()).slice(5)} → {formatShanghaiMinute(new Date(timelineBounds.maxTs).toISOString()).slice(5)}
+              {t(`${timelineLanes.length} 类通道`, `${timelineLanes.length} lanes`)}
             </span>
           </div>
 
-          <div className="space-y-2">
-            {events.length > 0 ? (
-              <div className="grid grid-cols-[64px_1fr] items-stretch gap-2">
-                <div className="flex items-center text-[11px] font-medium text-muted-foreground">
-                  {t('临床事件', 'Events')}
-                </div>
-                <div
-                  className="relative overflow-hidden rounded-md border border-border/80 bg-card"
-                  style={{ height: `${eventLanes.laneCount * 28 + 8}px` }}
-                >
-                  {eventLanes.items.map(({ item, lane, pct }) => (
-                    <span
-                      key={item.id}
-                      className={cn(
-                        'absolute inline-flex h-5 max-w-[210px] -translate-x-1/2 items-center gap-1 truncate rounded-sm border px-1.5 text-[10px] font-semibold',
-                        item.kind === 'admitted'
-                          ? 'border-border bg-muted text-foreground'
-                          : 'border-warning/50 bg-warning/15 text-warning',
-                      )}
-                      style={{ left: `${pct.toFixed(1)}%`, top: `${4 + lane * 28}px` }}
-                      title={`${formatShanghaiMinute(item.occurredAt).slice(5)} · ${zh ? item.labelZh : item.labelEn}`}
-                    >
-                      <span>{item.kind === 'admitted' ? '●' : '★'}</span>
-                      <span className="truncate">{zh ? item.labelZh : item.labelEn}</span>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {marExecutions.length > 0 ? (
-              <div className="grid grid-cols-[64px_1fr] items-stretch gap-2">
-                <div className="flex items-center text-[11px] font-medium text-muted-foreground">
-                  {t('MAR 给药', 'MAR meds')}
-                </div>
-                <div
-                  className="relative overflow-hidden rounded-md border border-border/80 bg-card"
-                  style={{ height: `${marLanes.laneCount * 28 + 8}px` }}
-                >
-                  {marLanes.items.map(({ item, lane, pct }) => (
-                    <span
-                      key={item.id}
-                      className={cn(
-                        'absolute inline-flex h-5 max-w-[200px] -translate-x-1/2 items-center gap-1 truncate rounded-sm border px-1.5 text-[10px] font-medium',
-                        item.status === 'completed'
+          <div className="space-y-1.5">
+            {timelineLanes.map(lane => (
+              <div key={lane.key} className="flex items-start gap-1.5">
+                <span className="w-16 shrink-0 pt-0.5 text-[11px] font-medium text-muted-foreground">
+                  {zh ? lane.labelZh : lane.labelEn}
+                </span>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  {lane.items.map((item) => {
+                    const timeText = formatShanghaiMinute(item.occurredAt).slice(5)
+                    const pillClass = item.badgeKind === 'admitted'
+                      ? 'border-border bg-card text-foreground'
+                      : item.badgeKind === 'procedure'
+                        ? 'border-warning/50 bg-warning/15 text-warning'
+                        : item.badgeKind === 'med-done'
                           ? 'border-success/45 bg-success/15 text-success'
-                          : 'border-info/45 border-dashed bg-info/10 text-info',
-                      )}
-                      style={{ left: `${pct.toFixed(1)}%`, top: `${4 + lane * 28}px` }}
-                      title={`${formatShanghaiMinute(item.occurredAt).slice(5)} · ${item.label} ${item.doseText}`}
-                    >
-                      <span>{item.status === 'completed' ? '✓' : '◷'}</span>
-                      <span className="truncate">{item.label} {item.doseText}</span>
-                    </span>
-                  ))}
+                          : item.badgeKind === 'med-pending'
+                            ? 'border-info/45 border-dashed bg-info/10 text-info'
+                            : item.badgeKind === 'lab-abnormal'
+                              ? 'border-warning/50 bg-warning/15 text-warning'
+                              : 'border-border bg-card text-muted-foreground'
+                    const marker = item.badgeKind === 'admitted'
+                      ? '●'
+                      : item.badgeKind === 'procedure'
+                        ? '★'
+                        : item.badgeKind === 'med-done'
+                          ? '✓'
+                          : item.badgeKind === 'med-pending'
+                            ? '◷'
+                            : item.badgeKind === 'lab-abnormal'
+                              ? '!'
+                              : '◆'
+                    return (
+                      <span
+                        key={item.id}
+                        className={cn(
+                          'inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-medium',
+                          pillClass,
+                        )}
+                        title={`${timeText} · ${item.label}`}
+                      >
+                        <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">{timeText}</span>
+                        <span aria-hidden="true" className="shrink-0">{marker}</span>
+                        <span className="min-w-0 truncate">{item.label}</span>
+                      </span>
+                    )
+                  })}
                 </div>
               </div>
-            ) : null}
+            ))}
           </div>
         </div>
       ) : null}
 
-      {/* Selected Timepoint Snapshot + Expandable 5-Axis MEWS Breakdown */}
+      {/* Pluggable Extension Tracks (Pain NRS / 24h Fluid I/O / POCT Glucose / Key Labs) */}
+      {activeExtendedTrackIds.length > 0 ? (
+        <div className={cn('grid gap-3', activeExtendedTrackIds.length > 1 && 'lg:grid-cols-2')}>
+          {trackVisibility['pain-nrs'] ? (
+            <InpatientPainNrsTrack
+              locale={locale}
+              onSelectRevision={setSelectedRevision}
+              selectedRevision={activePoint.revision}
+              vitals={vitals}
+            />
+          ) : null}
+
+          {trackVisibility['fluid-io'] ? (
+            <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-fluid-io">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">{t('扩展轨 · 24h 出入量与净平衡曲线', 'Extended · 24h fluid I/O & net balance')}</span>
+                {latestBalance ? (
+                  <Badge
+                    className={cn(
+                      'text-[10px] tabular-nums',
+                      latestBalance.oliguriaAlert || latestBalance.balanceAlert !== 'none'
+                        ? 'border-warning/50 bg-warning/15 text-warning'
+                        : 'border-border bg-muted/40 text-foreground',
+                    )}
+                    variant="outline"
+                  >
+                    {formatShortShanghaiDay(latestBalance.businessDay)} {t('净', 'Net')} {latestBalance.netBalanceMl >= 0 ? '+' : ''}{latestBalance.netBalanceMl} mL
+                  </Badge>
+                ) : null}
+              </div>
+              {dailyFluidBalances.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  {t('当前时间窗口暂无 24h 出入量汇总。', 'No fluid balance records in this window.')}
+                </p>
+              ) : (
+                <InpatientFluidIoChart balances={dailyFluidBalances} embedded locale={locale} />
+              )}
+            </div>
+          ) : null}
+
+          {trackVisibility['poct-glucose'] ? (
+            <div className="rounded-lg border border-border bg-card p-3" data-testid="monitoring-track-poct-glucose">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">{t('扩展轨 · 床旁血糖趋势 (POCT)', 'Extended · Bedside POCT glucose')}</span>
+                {latestGlucose ? (
+                  <Badge className={cn('text-[10px] tabular-nums', glucoseFlagClass(latestGlucose.flag))} variant="outline">
+                    {latestGlucose.valueMmolL.toFixed(1)} mmol/L · {glucoseFlagLabel(latestGlucose.flag, locale)}
+                  </Badge>
+                ) : null}
+              </div>
+              {glucoseReadings.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  {t('当前时间窗口暂无床旁血糖记录。', 'No POCT glucose readings in this window.')}
+                </p>
+              ) : (
+                <InpatientGlucoseChart embedded locale={locale} readings={glucoseReadings} />
+              )}
+            </div>
+          ) : null}
+
+          {trackVisibility['key-labs'] ? (
+            <InpatientLabTrendTrack locale={locale} series={labSeries} />
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Selected Timepoint Snapshot + Compact Stepper + Expandable 5-Axis MEWS Breakdown */}
       <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -698,24 +1247,51 @@ export function InpatientMonitoringChart({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {vitals.length > 1 ? (
               <div className="flex items-center gap-1">
-                {vitals.map((v, idx) => (
+                <Button
+                  aria-label={t('上一次测量', 'Previous reading')}
+                  className="h-6 px-1.5"
+                  data-testid="vital-point-prev"
+                  disabled={selectedIndex <= 0}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (selectedIndex > 0) setSelectedRevision(vitals[selectedIndex - 1]!.revision)
+                  }}
+                >
+                  <ChevronLeftIcon aria-hidden="true" className="size-3" />
+                </Button>
+                <span className="px-1 font-mono text-[11px] tabular-nums text-muted-foreground" data-testid="vital-point-indicator">
+                  {t(`第 ${selectedIndex + 1} / ${vitals.length} 次`, `${selectedIndex + 1} / ${vitals.length}`)}
+                </span>
+                <Button
+                  aria-label={t('下一次测量', 'Next reading')}
+                  className="h-6 px-1.5"
+                  data-testid="vital-point-next"
+                  disabled={selectedIndex >= vitals.length - 1}
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (selectedIndex < vitals.length - 1) setSelectedRevision(vitals[selectedIndex + 1]!.revision)
+                  }}
+                >
+                  <ChevronRightIcon aria-hidden="true" className="size-3" />
+                </Button>
+                {selectedIndex < vitals.length - 1 ? (
                   <Button
-                    key={v.revision}
-                    className={cn(
-                      'h-5 px-1.5 font-mono text-[10px] tabular-nums',
-                      v.revision === activePoint.revision && 'border-info/60 bg-info/15 text-info',
-                    )}
+                    className="h-6 px-1.5 text-[11px]"
                     size="xs"
                     type="button"
-                    variant="outline"
-                    onClick={() => setSelectedRevision(v.revision)}
+                    variant="ghost"
+                    onClick={() => setSelectedRevision(vitals.at(-1)!.revision)}
                   >
-                    #{idx + 1}
+                    {t('最新', 'Latest')}
                   </Button>
-                ))}
+                ) : null}
               </div>
             ) : null}
             <Button
@@ -778,7 +1354,9 @@ export function InpatientMonitoringChart({
   )
 }
 
-/** Standard Chinese 6-slot (02/06/10/14/18/22) Three-Test Sheet with Chart.js T/P graph + printable matrix. */
+const THREE_TEST_DAYS_PER_PAGE = 7
+
+/** Standard Chinese 7-day × 6-slot (02/06/10/14/18/22) Three-Test Sheet with week paging + Chart.js T/P graph. */
 export function InpatientThreeTestSheet({
   businessDays,
   dailyFluidBalances,
@@ -796,10 +1374,29 @@ export function InpatientThreeTestSheet({
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const slots = ['02', '06', '10', '14', '18', '22'] as const
 
-  const days = useMemo(
-    () => (businessDays.length > 0 ? businessDays.slice(-4) : []),
-    [businessDays],
-  )
+  const totalPages = Math.max(1, Math.ceil(businessDays.length / THREE_TEST_DAYS_PER_PAGE))
+  const [pageIndex, setPageIndex] = useState(totalPages - 1)
+
+  useEffect(() => {
+    setPageIndex(current => clamp(current, 0, totalPages - 1))
+  }, [totalPages])
+
+  // Snap to latest week when the total number of weeks grows (e.g., switching to a multi-week patient).
+  const prevTotalPagesRef = useRef(totalPages)
+  useEffect(() => {
+    if (totalPages !== prevTotalPagesRef.current) {
+      prevTotalPagesRef.current = totalPages
+      setPageIndex(totalPages - 1)
+    }
+  }, [totalPages])
+
+  const effectivePage = clamp(pageIndex, 0, totalPages - 1)
+
+  const days = useMemo(() => {
+    if (businessDays.length === 0) return []
+    const start = effectivePage * THREE_TEST_DAYS_PER_PAGE
+    return businessDays.slice(start, start + THREE_TEST_DAYS_PER_PAGE)
+  }, [businessDays, effectivePage])
 
   const matrix = useMemo(() => {
     const map = new Map<string, InpatientVitalSignsHistoryItem>()
@@ -838,7 +1435,7 @@ export function InpatientThreeTestSheet({
               borderWidth: 2,
               data: slotColumns.map(c => c.reading?.temperatureC ?? null),
               label: t('体温 (°C)', 'Temp (°C)'),
-              pointRadius: 4,
+              pointRadius: 3.5,
               spanGaps: true,
               yAxisID: 'yT',
             },
@@ -847,12 +1444,12 @@ export function InpatientThreeTestSheet({
               borderWidth: 2,
               data: slotColumns.map(c => c.reading?.pulseBpm ?? null),
               label: t('脉搏 (bpm)', 'Pulse (bpm)'),
-              pointRadius: 4,
+              pointRadius: 3.5,
               spanGaps: true,
               yAxisID: 'yP',
             },
           ],
-          labels: slotColumns.map(c => c.hour),
+          labels: slotColumns.map(c => (c.hour === '02' ? `${formatShortShanghaiDay(c.day)} 02` : c.hour)),
         },
         options: {
           animation: false,
@@ -860,7 +1457,10 @@ export function InpatientThreeTestSheet({
           plugins: { legend: { display: true, labels: { color: palette.mutedForeground, font: { size: 10 } } } },
           responsive: true,
           scales: {
-            x: { grid: { color: palette.grid }, ticks: { color: palette.mutedForeground, font: { size: 10 } } },
+            x: {
+              grid: { color: palette.grid },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 14 },
+            },
             yP: {
               grid: { drawOnChartArea: false },
               max: 160,
@@ -891,16 +1491,49 @@ export function InpatientThreeTestSheet({
     [palette, slotColumns, zh],
   )
 
+  const weekRangeLabel = days.length > 0
+    ? `${formatShortShanghaiDay(days[0]!)} ~ ${formatShortShanghaiDay(days.at(-1)!)}`
+    : '—'
+
   return (
     <div className="space-y-3" data-testid="inpatient-three-test-sheet">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-muted-foreground">
-          {t('标准 6 时点（02 / 06 / 10 / 14 / 18 / 22）体温脉搏曲线与日汇总三测表', 'Standard 6-slot (02–22) hospital temperature/pulse sheet')}
+          {t('标准 6 时点（02 / 06 / 10 / 14 / 18 / 22）7 日/页体温脉搏曲线与日汇总三测表', 'Standard 6-slot (02–22) 7-day/page temperature & pulse sheet')}
         </span>
-        <Button size="xs" type="button" variant="outline" onClick={() => window.print()}>
-          <PrinterIcon aria-hidden="true" className="size-3.5" />
-          <span>{t('打印三测单', 'Print sheet')}</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            className="h-6 gap-0.5 px-2 text-[11px]"
+            data-testid="three-test-prev-week"
+            disabled={effectivePage <= 0}
+            size="xs"
+            type="button"
+            variant="outline"
+            onClick={() => setPageIndex(p => Math.max(0, p - 1))}
+          >
+            <ChevronLeftIcon aria-hidden="true" className="size-3" />
+            <span>{t('上一周', 'Prev wk')}</span>
+          </Button>
+          <span className="px-1 font-mono text-[11px] tabular-nums text-foreground" data-testid="three-test-week-label">
+            {t(`第 ${effectivePage + 1} / ${totalPages} 周（${weekRangeLabel}）`, `Wk ${effectivePage + 1}/${totalPages} (${weekRangeLabel})`)}
+          </span>
+          <Button
+            className="h-6 gap-0.5 px-2 text-[11px]"
+            data-testid="three-test-next-week"
+            disabled={effectivePage >= totalPages - 1}
+            size="xs"
+            type="button"
+            variant="outline"
+            onClick={() => setPageIndex(p => Math.min(totalPages - 1, p + 1))}
+          >
+            <span>{t('下一周', 'Next wk')}</span>
+            <ChevronRightIcon aria-hidden="true" className="size-3" />
+          </Button>
+          <Button size="xs" type="button" variant="outline" onClick={() => window.print()}>
+            <PrinterIcon aria-hidden="true" className="size-3.5" />
+            <span>{t('打印三测单', 'Print sheet')}</span>
+          </Button>
+        </div>
       </div>
 
       <div className="relative h-[180px] w-full rounded-lg border border-border bg-card p-2">
@@ -911,7 +1544,7 @@ export function InpatientThreeTestSheet({
         <Table className="text-xs">
           <TableHeader>
             <TableRow>
-              <TableHead className="w-24 whitespace-nowrap">{t('项目 / 时点', 'Metric / Slot')}</TableHead>
+              <TableHead className="sticky left-0 z-10 w-24 whitespace-nowrap bg-card">{t('项目 / 时点', 'Metric / Slot')}</TableHead>
               {days.map(day => (
                 <TableHead key={day} className="border-l text-center font-semibold tabular-nums" colSpan={6}>
                   {day}
@@ -919,7 +1552,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableHead className="text-[11px] text-muted-foreground">{t('时间', 'Hour')}</TableHead>
+              <TableHead className="sticky left-0 z-10 bg-card text-[11px] text-muted-foreground">{t('时间', 'Hour')}</TableHead>
               {slotColumns.map((col, idx) => (
                 <TableHead
                   key={col.key}
@@ -932,7 +1565,7 @@ export function InpatientThreeTestSheet({
           </TableHeader>
           <TableBody>
             <TableRow>
-              <TableCell className="font-medium">{t('体温 (°C)', 'Temp')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('体温 (°C)', 'Temp')}</TableCell>
               {slotColumns.map((col, idx) => (
                 <TableCell key={col.key} className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}>
                   {col.reading ? col.reading.temperatureC.toFixed(1) : '—'}
@@ -940,7 +1573,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="font-medium">{t('脉搏 (bpm)', 'Pulse')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('脉搏 (bpm)', 'Pulse')}</TableCell>
               {slotColumns.map((col, idx) => (
                 <TableCell
                   key={col.key}
@@ -955,7 +1588,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="font-medium">{t('呼吸 (/min)', 'Resp')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('呼吸 (/min)', 'Resp')}</TableCell>
               {slotColumns.map((col, idx) => (
                 <TableCell key={col.key} className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}>
                   {col.reading ? col.reading.respirationBpm : '—'}
@@ -963,7 +1596,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="font-medium">{t('血压 (mmHg)', 'BP')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('血压 (mmHg)', 'BP')}</TableCell>
               {slotColumns.map((col, idx) => (
                 <TableCell key={col.key} className={cn('px-1 text-center text-[10px] tabular-nums', idx % 6 === 0 && 'border-l')}>
                   {col.reading ? `${col.reading.bloodPressure.systolicMmHg}/${col.reading.bloodPressure.diastolicMmHg}` : '—'}
@@ -971,7 +1604,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="font-medium">SpO₂ (%)</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">SpO₂ (%)</TableCell>
               {slotColumns.map((col, idx) => (
                 <TableCell
                   key={col.key}
@@ -986,7 +1619,7 @@ export function InpatientThreeTestSheet({
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="font-medium">{t('24h 入/出/尿', '24h I/O')}</TableCell>
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('24h 入/出/尿', '24h I/O')}</TableCell>
               {days.map((day) => {
                 const bal = fluidByDay.get(day)
                 return (
@@ -1008,12 +1641,14 @@ export function InpatientThreeTestSheet({
   )
 }
 
-/** Chart.js 24h Fluid Intake / Output Stacked Bar + Net Balance Line. */
+/** Chart.js 24h Fluid Intake / Output Stacked Bar + Net Balance Line (untruncated across active window). */
 export function InpatientFluidIoChart({
   balances,
+  embedded = false,
   locale,
 }: {
   balances: readonly InpatientDailyFluidBalance[]
+  embedded?: boolean | undefined
   locale: WorkspaceLocale
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -1021,19 +1656,17 @@ export function InpatientFluidIoChart({
   const palette = useInpatientChartPalette()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const recent = useMemo(() => balances.slice(-5), [balances])
-
   useChartCanvas(
     canvasRef,
     () => {
-      if (recent.length === 0) return null
+      if (balances.length === 0) return null
       return {
         data: {
           datasets: [
             {
               backgroundColor: palette.info,
               borderRadius: 3,
-              data: recent.map(b => b.ivInfusionMl),
+              data: balances.map(b => b.ivInfusionMl),
               label: t('静脉输液', 'IV'),
               stack: 'intake',
               type: 'bar',
@@ -1043,7 +1676,7 @@ export function InpatientFluidIoChart({
               borderColor: palette.info,
               borderRadius: 3,
               borderWidth: 1,
-              data: recent.map(b => Math.max(0, b.totalIntakeMl - b.ivInfusionMl)),
+              data: balances.map(b => Math.max(0, b.totalIntakeMl - b.ivInfusionMl)),
               label: t('经口/其他入量', 'Oral/other'),
               stack: 'intake',
               type: 'bar',
@@ -1053,7 +1686,7 @@ export function InpatientFluidIoChart({
               borderColor: palette.success,
               borderRadius: 3,
               borderWidth: 1,
-              data: recent.map(b => b.urineMl),
+              data: balances.map(b => b.urineMl),
               label: t('尿量', 'Urine'),
               stack: 'output',
               type: 'bar',
@@ -1063,7 +1696,7 @@ export function InpatientFluidIoChart({
               borderColor: palette.warning,
               borderRadius: 3,
               borderWidth: 1,
-              data: recent.map(b => Math.max(0, b.totalOutputMl - b.urineMl)),
+              data: balances.map(b => Math.max(0, b.totalOutputMl - b.urineMl)),
               label: t('引流/其他出量', 'Drain/other'),
               stack: 'output',
               type: 'bar',
@@ -1071,14 +1704,14 @@ export function InpatientFluidIoChart({
             {
               borderColor: palette.destructive,
               borderWidth: 2,
-              data: recent.map(b => b.netBalanceMl),
+              data: balances.map(b => b.netBalanceMl),
               label: t('净平衡 (mL)', 'Net (mL)'),
               pointRadius: 4,
               tension: 0.2,
               type: 'line',
             },
           ],
-          labels: recent.map(b => formatShortShanghaiDay(b.businessDay)),
+          labels: balances.map(b => formatShortShanghaiDay(b.businessDay)),
         },
         options: {
           animation: false,
@@ -1092,30 +1725,35 @@ export function InpatientFluidIoChart({
           },
           responsive: true,
           scales: {
-            x: { grid: { display: false }, ticks: { color: palette.mutedForeground, font: { size: 10 } } },
+            x: {
+              grid: { display: false },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 0, maxTicksLimit: 10 },
+            },
             y: { grid: { color: palette.grid }, ticks: { color: palette.mutedForeground, font: { size: 10 } } },
           },
         },
         type: 'bar',
       }
     },
-    [palette, recent, zh],
+    [balances, palette, zh],
   )
 
-  if (recent.length === 0) return null
+  if (balances.length === 0) return null
 
   return (
-    <div className="relative h-[165px] w-full rounded-md border border-border/80 bg-card p-2">
+    <div className={cn('relative w-full', embedded ? 'h-[160px]' : 'h-[165px] rounded-md border border-border/80 bg-card p-2')}>
       <canvas ref={canvasRef} />
     </div>
   )
 }
 
-/** Chart.js POCT Bedside Glucose Curve with 3.9–10.0 mmol/L target corridor. */
+/** Chart.js POCT Bedside Glucose Curve with 3.9–10.0 mmol/L target corridor (untruncated across active window). */
 export function InpatientGlucoseChart({
+  embedded = false,
   locale,
   readings,
 }: {
+  embedded?: boolean | undefined
   locale: WorkspaceLocale
   readings: readonly InpatientGlucoseReading[]
 }): React.JSX.Element | null {
@@ -1123,21 +1761,19 @@ export function InpatientGlucoseChart({
   const palette = useInpatientChartPalette()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const recent = useMemo(() => readings.slice(-10), [readings])
-
   useChartCanvas(
     canvasRef,
     () => {
-      if (recent.length === 0) return null
+      if (readings.length === 0) return null
       return {
         data: {
           datasets: [
             {
               borderColor: palette.primary,
               borderWidth: 2,
-              data: recent.map(r => r.valueMmolL),
+              data: readings.map(r => r.valueMmolL),
               label: zh ? '末梢血糖 (mmol/L)' : 'POCT Glucose (mmol/L)',
-              pointBackgroundColor: recent.map(r => (
+              pointBackgroundColor: readings.map(r => (
                 r.flag === 'critical-high' || r.flag === 'critical-low'
                   ? palette.destructive
                   : r.flag === 'high' || r.flag === 'low'
@@ -1146,11 +1782,11 @@ export function InpatientGlucoseChart({
               )),
               pointBorderColor: palette.card,
               pointBorderWidth: 1.5,
-              pointRadius: 5,
+              pointRadius: 4.5,
               tension: 0.25,
             },
           ],
-          labels: recent.map(r => `${formatShortShanghaiDay(r.businessDay)} ${glucoseSlotLabel(r.slot, locale)}`),
+          labels: readings.map(r => `${formatShortShanghaiDay(r.businessDay)} ${glucoseSlotLabel(r.slot, locale)}`),
         },
         options: {
           animation: false,
@@ -1160,7 +1796,7 @@ export function InpatientGlucoseChart({
             tooltip: {
               callbacks: {
                 label: (ctx) => {
-                  const r = recent[ctx.dataIndex]
+                  const r = readings[ctx.dataIndex]
                   if (!r) return ''
                   return `${r.valueMmolL.toFixed(1)} mmol/L · ${glucoseFlagLabel(r.flag, locale)}`
                 },
@@ -1169,7 +1805,10 @@ export function InpatientGlucoseChart({
           },
           responsive: true,
           scales: {
-            x: { grid: { display: false }, ticks: { color: palette.mutedForeground, font: { size: 10 }, maxRotation: 25 } },
+            x: {
+              grid: { display: false },
+              ticks: { autoSkip: true, color: palette.mutedForeground, font: { size: 10 }, maxRotation: 20, maxTicksLimit: 10 },
+            },
             y: {
               grid: { color: palette.grid },
               suggestedMax: 14,
@@ -1191,13 +1830,13 @@ export function InpatientGlucoseChart({
         type: 'line',
       }
     },
-    [locale, palette, recent, zh],
+    [locale, palette, readings, zh],
   )
 
-  if (recent.length === 0) return null
+  if (readings.length === 0) return null
 
   return (
-    <div className="relative h-[165px] w-full rounded-md border border-border/80 bg-card p-2">
+    <div className={cn('relative w-full', embedded ? 'h-[160px]' : 'h-[165px] rounded-md border border-border/80 bg-card p-2')}>
       <canvas ref={canvasRef} />
     </div>
   )

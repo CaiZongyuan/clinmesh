@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { InpatientMonitoring } from './inpatient-monitoring.tsx'
+import { useMonitoringTrackPrefsStore } from './inpatient-monitoring-track-registry.ts'
 import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
 import { InpatientWardBoard } from './inpatient-ward-board.tsx'
 
@@ -217,6 +218,8 @@ const doctorSession: SessionContext = {
 
 beforeEach(() => {
   sessionStorage.clear()
+  localStorage.clear()
+  useMonitoringTrackPrefsStore.getState().resetDefaults()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 })
 
@@ -224,6 +227,8 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   sessionStorage.clear()
+  localStorage.clear()
+  useMonitoringTrackPrefsStore.getState().resetDefaults()
 })
 
 describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
@@ -679,5 +684,223 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
 
     await user.click(screen.getByRole('button', { name: /去手术决策/ }))
     expect(onSelectAdmission).toHaveBeenCalledWith('adm-1', 'surgery')
+  })
+
+  it('支持时间窗口翻段、7 日/页跨周三测单、可插拔轨道显隐配置与补录自定义时间 (#1061)', async () => {
+    const user = userEvent.setup()
+    const days = [
+      '2026-08-15',
+      '2026-08-16',
+      '2026-08-17',
+      '2026-08-18',
+      '2026-08-19',
+      '2026-08-20',
+      '2026-08-21',
+      '2026-08-22',
+      '2026-08-23',
+      '2026-08-24',
+    ]
+    const vitals = days.map((day, idx) => ({
+      bloodPressure: { diastolicMmHg: 78 + (idx % 4), systolicMmHg: 128 + idx * 2 },
+      businessDay: day,
+      consciousness: 'alert' as const,
+      mews: calculateInpatientMews({ consciousness: 'alert', pulseBpm: 72 + idx * 3, respirationBpm: 16 + Math.floor(idx / 3), systolicMmHg: 128 + idx * 2, temperatureC: 36.6 + idx * 0.05 }),
+      note: `第 ${idx + 1} 日测`,
+      observationId: `obs-d-${idx}`,
+      observationVersion: '1',
+      oxygenSaturationPct: 98 - Math.floor(idx / 3),
+      oxygenSupport: 'room-air' as const,
+      painNrs: idx % 5,
+      provenanceId: `prov-d-${idx}`,
+      pulseBpm: 72 + idx * 3,
+      recordedAt: `${day}T10:00:00+08:00`,
+      recordedBy: 'nurse-1',
+      recordedByDisplay: '病区护士',
+      respirationBpm: 16 + Math.floor(idx / 3),
+      revision: idx + 1,
+      shiftCode: 'day' as const,
+      temperatureC: Number((36.6 + idx * 0.05).toFixed(1)),
+    }))
+    const multiDayBundle = makeMonitoringBundle({
+      businessDays: days,
+      vitalSignsHistory: vitals,
+      vitalSignsRevision: vitals.length,
+    })
+
+    const investigations = inpatientInvestigationsSchema.parse({
+      admissionId: 'adm-mon-1',
+      imagingRequests: [],
+      laboratoryRequests: [
+        {
+          catalogItemId: 'lab-cr',
+          id: 'lab-req-1',
+          indicationCode: 'clinical-evaluation',
+          report: {
+            conclusion: '肌酐升高',
+            diagnosticReportId: 'dr-1',
+            diagnosticReportVersion: '1',
+            issuedAt: '2026-08-23T09:00:00+08:00',
+            results: [{
+              code: '2160-0',
+              display: '血清肌酐',
+              interpretation: 'high',
+              observationId: 'obs-lab-1',
+              referenceRange: { high: 106, low: 57, text: '57–106' },
+              unit: { code: 'umol/L', display: 'μmol/L', system: 'http://unitsofmeasure.org' },
+              value: 162,
+            }],
+            revisionNumber: 1,
+            specimenId: 'spec-1',
+            status: 'final',
+          },
+          serviceRequestId: 'sr-lab-1',
+          serviceRequestVersion: '1',
+          status: 'reported',
+          taskId: 'task-lab-1',
+          taskVersion: '1',
+          version: 1,
+        },
+        {
+          catalogItemId: 'lab-cr',
+          id: 'lab-req-2',
+          indicationCode: 'clinical-evaluation',
+          report: {
+            conclusion: '肌酐复查仍升高',
+            diagnosticReportId: 'dr-2',
+            diagnosticReportVersion: '1',
+            issuedAt: '2026-08-24T09:00:00+08:00',
+            results: [{
+              code: '2160-0',
+              display: '血清肌酐',
+              interpretation: 'high',
+              observationId: 'obs-lab-2',
+              referenceRange: { high: 106, low: 57, text: '57–106' },
+              unit: { code: 'umol/L', display: 'μmol/L', system: 'http://unitsofmeasure.org' },
+              value: 175,
+            }],
+            revisionNumber: 1,
+            specimenId: 'spec-2',
+            status: 'final',
+          },
+          serviceRequestId: 'sr-lab-2',
+          serviceRequestVersion: '1',
+          status: 'reported',
+          taskId: 'task-lab-2',
+          taskVersion: '1',
+          version: 1,
+        },
+      ],
+      sent: [],
+    })
+
+    const mutateSpy = vi.fn()
+    const fakeWrite = {
+      blocked: false,
+      mutation: {
+        error: null,
+        isError: false,
+        isPending: false,
+        isSuccess: false,
+        mutate: mutateSpy,
+        reset: vi.fn(),
+        submittedAt: 0,
+      },
+      pending: null,
+      storageFailure: null,
+    } as unknown as ReturnType<typeof useInpatientWriteIntent>
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <InpatientMonitoring
+          bundle={multiDayBundle}
+          error={null}
+          investigations={investigations}
+          isPending={false}
+          locale="zh-CN"
+          onRetry={() => undefined}
+          session={doctorSession}
+          virtualTime={nowIso}
+          write={fakeWrite}
+        />
+      </QueryClientProvider>,
+    )
+
+    // 1. 默认近 7 天窗口：显示 08-18 ~ 08-24 共 7 次测量，可向前翻段
+    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-18 ~ 08-24')
+    expect(screen.getByTestId('vital-point-indicator').textContent).toContain('7 / 7')
+    await user.click(screen.getByTestId('monitoring-window-prev'))
+    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-11 ~ 08-17')
+    expect(screen.getByTestId('vital-point-indicator').textContent).toContain('3 / 3')
+    await user.click(screen.getByTestId('monitoring-window-next'))
+    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-18 ~ 08-24')
+
+    // 2. 声明式扩展轨道在有数据时自动呈现（NRS / 出入量 / 血糖 / 关键检验），且可通过「轨道显示」开关与恢复默认
+    expect(screen.getByTestId('monitoring-track-pain-nrs')).toBeDefined()
+    expect(screen.getByTestId('monitoring-track-fluid-io')).toBeDefined()
+    expect(screen.getByTestId('monitoring-track-poct-glucose')).toBeDefined()
+    expect(screen.getByTestId('monitoring-track-key-labs')).toBeDefined()
+
+    await user.click(screen.getByTestId('monitoring-tracks-toggle'))
+    const painCheckbox = await screen.findByRole('checkbox', { name: '疼痛评分趋势 (NRS)' })
+    await user.click(painCheckbox)
+    expect(screen.queryByTestId('monitoring-track-pain-nrs')).toBeNull()
+    await user.click(screen.getByTestId('monitoring-tracks-reset'))
+    expect(screen.getByTestId('monitoring-track-pain-nrs')).toBeDefined()
+
+    // 3. 标准三测单支持 7 日/页跨周翻页（10 天分 2 周：第 2 周 08-22 ~ 08-24，点上一周看第 1 周 08-15 ~ 08-21）
+    await user.click(screen.getByRole('button', { name: '标准三测单' }))
+    expect(screen.getByTestId('three-test-week-label').textContent).toContain('第 2 / 2 周')
+    await user.click(screen.getByTestId('three-test-prev-week'))
+    expect(screen.getByTestId('three-test-week-label').textContent).toContain('第 1 / 2 周')
+    expect(screen.getByTestId('inpatient-three-test-sheet').textContent).toContain('2026-08-15')
+
+    // 4. 录体征弹窗支持修改补录时间并携带 +08:00 ISO measuredAt 提交
+    await user.click(screen.getByRole('button', { name: '录体征' }))
+    const timeInput = await screen.findByLabelText(/测量日期与时间/)
+    fireEvent.change(timeInput, { target: { value: '2026-08-22T08:30' } })
+    await user.click(screen.getByRole('button', { name: '保存生命体征' }))
+    expect(mutateSpy).toHaveBeenCalledTimes(1)
+    const vitalCall = mutateSpy.mock.calls[0]?.[0] as { operation: string; input: { measuredAt?: string } }
+    expect(vitalCall.operation).toBe('inpatient.vital-signs.record')
+    expect(vitalCall.input.measuredAt).toBe('2026-08-22T08:30:00+08:00')
+  })
+
+  it('无专科扩展数据时扩展轨道自动隐藏，保持主监护区零空框干扰 (#1061)', () => {
+    const bareVitals = makeMonitoringBundle().vitalSignsHistory.map(({ painNrs: _unused, ...rest }) => rest)
+    const bareBundle = makeMonitoringBundle({
+      dailyFluidBalances: [],
+      fluidEntries: [],
+      glucoseReadings: [],
+      vitalSignsHistory: bareVitals,
+    })
+    const fakeWrite = {
+      blocked: false,
+      mutation: { error: null, isError: false, isPending: false, isSuccess: false, mutate: vi.fn(), reset: vi.fn(), submittedAt: 0 },
+      pending: null,
+      storageFailure: null,
+    } as unknown as ReturnType<typeof useInpatientWriteIntent>
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <InpatientMonitoring
+          bundle={bareBundle}
+          error={null}
+          isPending={false}
+          locale="zh-CN"
+          onRetry={() => undefined}
+          session={doctorSession}
+          virtualTime={nowIso}
+          write={fakeWrite}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByTestId('monitoring-track-vitals-core')).toBeDefined()
+    expect(screen.queryByTestId('monitoring-track-pain-nrs')).toBeNull()
+    expect(screen.queryByTestId('monitoring-track-fluid-io')).toBeNull()
+    expect(screen.queryByTestId('monitoring-track-poct-glucose')).toBeNull()
+    expect(screen.queryByTestId('monitoring-track-key-labs')).toBeNull()
   })
 })
