@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../src/kernel/index.ts'
+import { CommandExecutor, WallBusinessClock, type ActorContext } from '../src/kernel/index.ts'
 import { applyMigrations, expectedSchemaVersion, openClinMeshDatabase, verifyMigrations, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { allocateRegistrationNumber, readRegistrationNumberState } from '../src/infrastructure/sqlite/registration-numbering.ts'
@@ -45,7 +45,8 @@ async function legacy(kind: 'main' | 'inpatient') {
   const actor: ActorContext = { ...scope, actorId: 'registrar', roleCode: 'registrar' }
   const fhir = new FhirRepository(database)
   fhir.create(actor, { resourceType: 'Patient', id: 'synthetic-upgrade-patient', name: [{ text: '合成迁移患者' }] })
-  const commands = new CommandExecutor(database, fhir)
+  // 升级前的旧库没有 0191 的墙钟锚点，构造历史命令时使用墙钟记录审计时间。
+  const commands = new CommandExecutor(database, fhir, { businessClock: new WallBusinessClock() })
   const issue = (key: string, number?: string) => commands.execute({ context: actor, operation: 'registration.register', input: { key },
     idempotencyKey: key, expectedVersions: {}, dataSchema: z.object({ encounterId: z.string(), registrationNumber: z.string() }) }, transaction => {
     const registrationNumber = number ?? allocateRegistrationNumber(database, '2026-10-20')
