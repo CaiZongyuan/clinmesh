@@ -2,6 +2,7 @@ import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
+import { z } from 'zod'
 import type { ActorContext, CommandEffect, CommandTransaction } from '../../../kernel/index.ts'
 import type { BillingInvestigationPort } from '../../billing/ports.ts'
 import type { ClinicalRequestPolicy, ClinicalRequestStatus } from '../domain/request-policies.ts'
@@ -160,6 +161,41 @@ export class ClinicalRequestKernel {
 
   queueRequests(context: ActorContext, caseIds: readonly string[]) {
     return this.#repository.queueRequests(context, caseIds)
+  }
+
+  listCaseRequestSummaries(context: ActorContext, caseId: string) {
+    const fallbackByKind = {
+      laboratory: '检验项目',
+      examination: '功能检查',
+      imaging: '放射检查',
+      pathology: '病理检查',
+    } as const
+    const nameSchema = z.object({
+      nameZh: z.string().min(1).optional(),
+      name: z.string().min(1).optional(),
+      display: z.string().min(1).optional(),
+    }).passthrough()
+    return this.#repository.listCaseRequestSummaryRows(context, caseId).map((row) => {
+      let title: string | undefined
+      for (const raw of [row.serviceSnapshotJson, row.referenceJson]) {
+        if (!raw) continue
+        try {
+          const parsed = nameSchema.safeParse(JSON.parse(raw))
+          if (parsed.success) {
+            title = parsed.data.nameZh ?? parsed.data.display ?? parsed.data.name
+            if (title) break
+          }
+        } catch {
+          // ignore malformed snapshot
+        }
+      }
+      return {
+        requestId: row.requestId,
+        kind: row.kind,
+        title: title ?? fallbackByKind[row.kind],
+        status: row.status,
+      }
+    })
   }
 
   pendingServiceRequestIds(context: ActorContext, caseId: string) {

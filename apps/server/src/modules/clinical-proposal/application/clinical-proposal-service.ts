@@ -1052,6 +1052,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return this.#repository.findSessionReference(scope, query)
   }
 
+  listOpenDraftGroups(scope: RepositoryContext, subjectKind: ClinicalChangesetSubjectKind, subjectId: string) {
+    return this.#repository.findOpenDraftGroups(scope, subjectKind, subjectId)
+      .filter((group) => {
+        if (group.status !== 'draft') return true
+        try {
+          return hasAdoptedGroupContent(group.groupKind, JSON.parse(group.payloadJson))
+        } catch {
+          return false
+        }
+      })
+      .map(({ groupKind, investigationKind, status }) => ({ groupKind, investigationKind, status }))
+  }
+
   readonly #itemSources = new Set<PersonalItemSource>()
   closureProposals?: { actions: ClosureActionPort; groups: ReturnType<typeof closureChangesets> }
   planActions: PlanActions | undefined

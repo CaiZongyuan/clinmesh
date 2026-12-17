@@ -130,8 +130,22 @@ export class CaseSimulationService implements CaseSimulationPort {
     return this.scenarioData.unfinishedGoldenCases(context)
   }
 
-  endGoldenCase(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string) {
-    return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey)
+  activeGoldenCases(context: ActorContext) {
+    return this.scenarioData.activeGoldenCases(context)
+  }
+
+  archivedGoldenCases(context: ActorContext) {
+    return this.scenarioData.archivedGoldenCases(context)
+  }
+
+  endGoldenCase(
+    context: ActorContext,
+    selection: CoronarySelection,
+    expectedEpoch: string,
+    idempotencyKey: string,
+    options?: { readonly confirmPending?: boolean | undefined },
+  ) {
+    return this.scenarioData.endGoldenCase(context, selection, expectedEpoch, idempotencyKey, options)
   }
 
   waitForPrevisit(caseId: string) { return this.caseVisits.previsitTasks.get(caseId) }

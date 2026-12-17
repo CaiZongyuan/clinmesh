@@ -290,6 +290,23 @@ export class DiagnosticsRepository {
     `).all(context.workspaceId, context.epoch, ...caseIds))
   }
 
+  listCaseRequestSummaryRows(context: RepoScope, caseId: string) {
+    return z.array(z.object({
+      requestId: z.string().min(1),
+      kind: z.enum(['laboratory', 'examination', 'imaging', 'pathology']),
+      catalogItemId: z.string().min(1),
+      status: clinicalRequestStatusSchema,
+      serviceSnapshotJson: z.string().nullable(),
+      referenceJson: z.string().nullable(),
+    })).parse(this.#database.driver.prepare(`
+      SELECT request_id AS requestId, request_kind AS kind, catalog_item_id AS catalogItemId,
+             status, service_snapshot_json AS serviceSnapshotJson, reference_json AS referenceJson
+      FROM laboratory_request
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status <> 'cancelled'
+      ORDER BY authored_at, request_id
+    `).all(context.workspaceId, context.epoch, caseId))
+  }
+
   listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
     const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
       this.#database.driver.prepare(`

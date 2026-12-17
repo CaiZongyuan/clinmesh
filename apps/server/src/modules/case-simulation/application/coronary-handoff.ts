@@ -1,12 +1,29 @@
-import { HandoffRepository, type Handoff } from '../infra/handoff-repository.ts'
-import type { BillingPort } from '../../billing/ports.ts'
-import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
-import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
+import {
+  coronaryActiveRunSchema,
+  type CoronaryActiveRun,
+  type CoronaryPendingItem,
+  type CoronarySelection,
+} from '@clinmesh/contracts/inpatient-pci-data'
 import type { SyntheticCaseInstance } from '@clinmesh/contracts/scenario'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
+import type { BillingPort } from '../../billing/ports.ts'
+import type { ClinicalProposalPort } from '../../clinical-proposal/ports.ts'
+import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import type { IdentityPort, PatientChannelPort } from '../../identity/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
+import { buildAuthoredCaseProfile } from '../domain/authored-case-pack-compiler.ts'
+import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
+import { AuthoredCasePackError } from '../domain/errors.ts'
+import { HandoffRepository, type ActorHandoffRunRow, type Handoff } from '../infra/handoff-repository.ts'
+import { coronaryPack } from './coronary-journey.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
+
+const investigationDraftLabelByKind = {
+  laboratory: '检验申请',
+  examination: '功能检查申请',
+  imaging: '放射检查申请',
+  pathology: '病理申请',
+} as const
 
 export class CoronaryHandoff {
   readonly repository: HandoffRepository
@@ -15,21 +32,285 @@ export class CoronaryHandoff {
     readonly identity: IdentityPort,
     readonly visits: SyntheticCaseVisitService,
     readonly outpatient: OutpatientPort,
-    readonly billing: BillingPort | undefined, readonly diagnostics: DiagnosticsPort | undefined,
+    readonly billing: BillingPort | undefined,
+    readonly diagnostics: DiagnosticsPort | undefined,
     readonly active: (scope: Handoff) => boolean,
     readonly patientChannel?: PatientChannelPort | undefined,
+    readonly clinicalProposal?: ClinicalProposalPort | undefined,
   ) { this.repository = new HandoffRepository(db) }
 
-  select(actor: ActorContext, current: SyntheticCaseInstance, selection: CoronarySelection): { previsitEntryPath?: string } | undefined {
-    const { workspaceId, epoch, scenarioRunId } = actor
-    const { caseId, activeBriefRevision } = current
-    if (!this.repository.insert(actor, caseId, selection)) return undefined
-    // Archive superseded materialized same-Epoch runs started by the same actor so restarting never stacks duplicate patients in active queues.
-    for (const previous of this.repository.listSupersededCandidateCases(actor, caseId)) {
-      if (previous.outpatientCaseId && this.canEnd(actor, previous.outpatientCaseId)) {
-        this.repository.setStage(actor, previous.caseId, 'ended')
+  matchesActorRoleScope(actor: ActorContext, row: Pick<ActorHandoffRunRow, 'profileId' | 'selection'>): boolean {
+    const pack = coronaryPack(actor, row.selection)
+    const compiledCase = pack.cases[0]
+    if (!compiledCase) return false
+    const fixedProfile = buildAuthoredCaseProfile({
+      compiledCase,
+      createdAt: '1970-01-01T00:00:00Z',
+      pack,
+      workspaceId: actor.workspaceId,
+    })
+    return fixedProfile.profileId === row.profileId
+  }
+
+  inspectCaseRunState(actor: ActorContext, outpatientCaseId: string | null): {
+    readonly reportedCount: number
+    readonly pendingItems: CoronaryPendingItem[]
+  } {
+    if (!outpatientCaseId) return { reportedCount: 0, pendingItems: [] }
+    const pendingItems: CoronaryPendingItem[] = []
+    const seen = new Set<string>()
+    const addPending = (item: CoronaryPendingItem) => {
+      const key = `${item.kind}:${item.title}`
+      if (seen.has(key)) return
+      seen.add(key)
+      pendingItems.push(item)
+    }
+
+    const outpatientSummary = this.outpatient.readCasePendingSummary?.(actor, outpatientCaseId)
+    const signedDocCount = outpatientSummary?.signedDocumentCount ?? 0
+    const nextDocVersion = signedDocCount + 1
+    if (outpatientSummary?.hasPendingDocumentDraft) {
+      addPending({
+        kind: 'clinical-document',
+        title: `门诊病历第 ${nextDocVersion} 版`,
+        statusLabel: '未签署',
+      })
+    }
+    if (outpatientSummary?.hasPendingDiagnosisDraft) {
+      addPending({
+        kind: 'diagnosis',
+        title: '门诊诊断',
+        statusLabel: '未签署',
+      })
+    }
+    if (outpatientSummary?.hasPendingMedicationDraft) {
+      addPending({
+        kind: 'prescription',
+        title: '门诊处方',
+        statusLabel: '未签发',
+      })
+    }
+
+    const openChangesets = this.clinicalProposal?.listOpenDraftGroups?.(
+      { workspaceId: actor.workspaceId, epoch: actor.epoch },
+      'outpatient',
+      outpatientCaseId,
+    ) ?? []
+    for (const group of openChangesets) {
+      if (group.groupKind === 'clinical-note') {
+        addPending({
+          kind: 'clinical-document',
+          title: `门诊病历第 ${nextDocVersion} 版`,
+          statusLabel: '未签署',
+        })
+      } else if (group.groupKind === 'diagnosis-set') {
+        addPending({
+          kind: 'diagnosis',
+          title: '门诊诊断',
+          statusLabel: '未签署',
+        })
+      } else if (group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion') {
+        addPending({
+          kind: 'prescription',
+          title: '门诊处方',
+          statusLabel: '未签发',
+        })
+      } else if (group.groupKind === 'investigation-batch') {
+        const label = group.investigationKind
+          ? investigationDraftLabelByKind[group.investigationKind]
+          : '检查申请'
+        addPending({
+          kind: 'investigation-draft',
+          title: label,
+          statusLabel: '未签发',
+        })
       }
     }
+
+    const pendingDraftTarget = this.diagnostics?.pendingInvestigationDraftTarget?.(actor, outpatientCaseId)
+    if (pendingDraftTarget) {
+      addPending({
+        kind: 'investigation-draft',
+        title: investigationDraftLabelByKind[pendingDraftTarget],
+        statusLabel: '未签发',
+      })
+    }
+
+    const billingCharges = this.billing
+      ? this.billing.billingCase({
+          context: this.#cashier(actor, outpatientCaseId),
+          caseId: outpatientCaseId,
+          page: 1,
+          pageSize: 100,
+        }).charges
+      : []
+    const chargeByRequestId = new Map(
+      billingCharges
+        .filter(charge => typeof charge.requestId === 'string' && charge.requestId.length > 0)
+        .map(charge => [charge.requestId!, charge]),
+    )
+
+    const requests = this.diagnostics?.listCaseRequestSummaries?.(actor, outpatientCaseId) ?? []
+    let reportedCount = 0
+    const listedRequestIds = new Set<string>()
+    for (const request of requests) {
+      if (request.status === 'reported' || request.status === 'acknowledged') {
+        reportedCount += 1
+        continue
+      }
+      if (request.status === 'cancelled') continue
+      listedRequestIds.add(request.requestId)
+      let statusLabel: string
+      if (request.status === 'generation-failed') {
+        statusLabel = '报告生成失败'
+      } else if (request.status === 'accepted' || request.status === 'in-progress') {
+        statusLabel = request.kind === 'laboratory' ? '检验中' : '检查中'
+      } else {
+        const charge = chargeByRequestId.get(request.requestId)
+        statusLabel = charge && ['billable', 'pending', 'processing', 'ambiguous'].includes(charge.status)
+          ? '待缴费'
+          : '已开单'
+      }
+      addPending({
+        kind: 'investigation',
+        title: request.title,
+        statusLabel,
+      })
+    }
+
+    for (const charge of billingCharges) {
+      if (!['ambiguous', 'pending', 'processing'].includes(charge.status)) continue
+      if (charge.requestId && listedRequestIds.has(charge.requestId)) continue
+      addPending({
+        kind: 'payment',
+        title: charge.descriptionZh || '门诊收费项目',
+        statusLabel: charge.status === 'ambiguous' ? '支付待核对' : '支付处理中',
+      })
+    }
+
+    if (outpatientSummary?.hasPendingPrevisitRisk ?? this.outpatient.hasPendingPrevisitRisk?.(actor, outpatientCaseId)) {
+      addPending({
+        kind: 'previsit-risk',
+        title: '诊前风险提示',
+        statusLabel: '待处理',
+      })
+    }
+
+    return { reportedCount, pendingItems }
+  }
+
+  #buildRunSummary(actor: ActorContext, row: ActorHandoffRunRow, includePending: boolean): CoronaryActiveRun {
+    const golden = coronaryGoldenCases[row.selection.draftId].authoredCase
+    const patientName = golden.patient.name
+    const caseTitle = golden.title.replace(/伴外院资料$/, '')
+    const visit = row.outpatientCaseId
+      ? this.outpatient.resolveOutpatientSubjectSummary?.(actor, row.outpatientCaseId)
+      : undefined
+    let encounterStatus: CoronaryActiveRun['encounterStatus']
+    if (!row.outpatientCaseId || !visit) {
+      encounterStatus = 'not-registered'
+    } else if (visit.status === 'completed' || visit.encounterStatus === 'completed') {
+      encounterStatus = 'completed'
+    } else if (visit.status === 'awaiting-triage') {
+      encounterStatus = 'awaiting-triage'
+    } else if (visit.status === 'awaiting-doctor') {
+      encounterStatus = 'awaiting-doctor'
+    } else {
+      encounterStatus = 'in-progress'
+    }
+    const { reportedCount, pendingItems } = includePending && encounterStatus !== 'completed'
+      ? this.inspectCaseRunState(actor, row.outpatientCaseId)
+      : {
+          reportedCount: row.outpatientCaseId
+            ? (this.diagnostics?.listCaseRequestSummaries?.(actor, row.outpatientCaseId) ?? [])
+                .filter(item => item.status === 'reported' || item.status === 'acknowledged').length
+            : 0,
+          pendingItems: [],
+        }
+    return coronaryActiveRunSchema.parse({
+      draftId: row.selection.draftId,
+      caseId: row.caseId,
+      patientName,
+      caseTitle,
+      selection: row.selection,
+      stage: row.stage,
+      startedAt: row.startedAt,
+      encounterStatus,
+      reportedCount,
+      outpatientCaseId: row.outpatientCaseId,
+      registrationId: row.registrationId,
+      encounterId: row.encounterId,
+      pendingItems,
+    })
+  }
+
+  listActiveRuns(actor: ActorContext): CoronaryActiveRun[] {
+    const seenDrafts = new Set<CoronarySelection['draftId']>()
+    const runs: CoronaryActiveRun[] = []
+    for (const row of this.repository.listByActor(actor, 'active')) {
+      if (!this.matchesActorRoleScope(actor, row)) continue
+      if (seenDrafts.has(row.selection.draftId)) continue
+      const summary = this.#buildRunSummary(actor, row, true)
+      if (summary.encounterStatus === 'completed') continue
+      seenDrafts.add(row.selection.draftId)
+      runs.push(summary)
+    }
+    return runs
+  }
+
+  listArchivedRuns(actor: ActorContext): CoronaryActiveRun[] {
+    return this.repository.listByActor(actor, 'archived')
+      .filter(row => this.matchesActorRoleScope(actor, row))
+      .map(row => this.#buildRunSummary(actor, row, false))
+  }
+
+  select(
+    actor: ActorContext,
+    current: SyntheticCaseInstance,
+    selection: CoronarySelection,
+    options?: { readonly restart?: boolean | undefined; readonly confirmPending?: boolean | undefined },
+  ): { previsitEntryPath?: string } | undefined {
+    const { workspaceId, epoch, scenarioRunId } = actor
+    const { caseId, activeBriefRevision } = current
+    const existingRows = this.repository.listByActor(actor, 'active', selection.draftId)
+      .filter(row => row.caseId !== caseId && this.matchesActorRoleScope(actor, row))
+
+    const activeExisting: Array<{ row: ActorHandoffRunRow; summary: CoronaryActiveRun }> = []
+    for (const row of existingRows) {
+      const summary = this.#buildRunSummary(actor, row, true)
+      if (summary.encounterStatus === 'completed') {
+        this.repository.setStage(actor, row.caseId, 'finished')
+        continue
+      }
+      activeExisting.push({ row, summary })
+    }
+
+    if (activeExisting.length > 0) {
+      const primary = activeExisting[0]!
+      if (options?.restart !== true) {
+        throw new AuthoredCasePackError(
+          'GOLDEN_CASE_ALREADY_ACTIVE',
+          '该病例已有进行中的体验，请选择继续上次或重新开始',
+          409,
+          { activeRun: primary.summary },
+        )
+      }
+      const pendingItems = activeExisting.flatMap(entry => entry.summary.pendingItems)
+      if (pendingItems.length > 0 && options?.confirmPending !== true) {
+        throw new AuthoredCasePackError(
+          'GOLDEN_CASE_RESTART_CONFIRMATION_REQUIRED',
+          '这次体验还有未完成事项，请确认后再重新开始',
+          409,
+          { activeRun: primary.summary, pendingItems },
+        )
+      }
+      // Archive only this actor's existing active run(s) for the same draftId; never touch other cases or other actors.
+      for (const entry of activeExisting) {
+        this.repository.setStage(actor, entry.row.caseId, 'ended')
+      }
+    }
+
+    if (!this.repository.insert(actor, caseId, selection)) return undefined
     if (selection.handoff !== 'automatic' || !activeBriefRevision) return undefined
     const previsitMode = selection.previsitMode ?? selection.participation
     const scope = { workspaceId, epoch, scenarioRunId }

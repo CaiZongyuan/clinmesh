@@ -189,7 +189,15 @@ export interface CaseSimulationPort {
   ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection): z.infer<typeof authoredCasePackSummarySchema>
   unfinishedGoldenCases?(context: ActorContext): CoronarySelection[]
-  endGoldenCase?(context: ActorContext, selection: CoronarySelection, expectedEpoch: string, idempotencyKey: string): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
+  activeGoldenCases?(context: ActorContext): import('@clinmesh/contracts/inpatient-pci-data').CoronaryActiveRun[]
+  archivedGoldenCases?(context: ActorContext): import('@clinmesh/contracts/inpatient-pci-data').CoronaryActiveRun[]
+  endGoldenCase?(
+    context: ActorContext,
+    selection: CoronarySelection,
+    expectedEpoch: string,
+    idempotencyKey: string,
+    options?: { readonly confirmPending?: boolean | undefined },
+  ): CommandResponse<z.infer<typeof authoredCasePackSummarySchema>>
   waitForPrevisit?(caseId: string): Promise<void> | undefined
   prepareGoldenCasePack(
     context: ActorContext,

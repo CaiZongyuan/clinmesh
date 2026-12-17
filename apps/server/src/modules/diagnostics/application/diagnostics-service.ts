@@ -267,6 +267,10 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#requests.queueRequests(context, caseIds)
   }
 
+  listCaseRequestSummaries(context: ActorContext, caseId: string) {
+    return this.#requests.listCaseRequestSummaries(context, caseId)
+  }
+
   pendingServiceRequestIds(context: ActorContext, caseId: string) {
     return this.#requests.pendingServiceRequestIds(context, caseId)
   }

@@ -2,18 +2,25 @@ import type { z } from 'zod'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import {
   authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema,
-  coronarySelectionSchema, coronaryVersion, type CoronarySelection,
+  coronaryActiveRunSchema, coronarySelectionSchema, coronaryVersion,
+  type CoronaryActiveRun, type CoronarySelection,
 } from '@clinmesh/contracts/inpatient-pci-data'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckIcon, HeartPulseIcon, PlayIcon, RotateCcwIcon, SquareIcon } from 'lucide-react'
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { apiGet, apiMutation, getRegistrationCatalog, newIdempotencyKey } from '../../shell/api-client.ts'
+import { ApiClientError } from '../../shell/api-transport.ts'
 import { WorkspaceCard } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import {
+  GoldenCaseResumeContent,
+  GoldenCaseResumeDialog,
+  type GoldenCasePromptMode,
+} from './golden-case-resume-dialog.tsx'
 import { JourneyControl } from './journey-control.tsx'
 
 const path = '/api/sim/v1/synthetic-cases/golden-pack'
@@ -93,10 +100,25 @@ function subscribeJourney(notify: () => void) {
   return () => window.removeEventListener('journey-change', notify)
 }
 
+type PrepareMutationInput = {
+  selection: CoronarySelection
+  restart?: boolean | undefined
+  confirmPending?: boolean | undefined
+}
+
+type PromptState = {
+  mode: GoldenCasePromptMode
+  run: CoronaryActiveRun
+}
+
 type Props = {
   renderPrevisit?: (registrationId: string) => React.ReactNode
   onContinue?: (caseId: string) => void
   onNavigate?: (path: string) => void
+  inDialog?: boolean | undefined
+  onCompactChange?: (compact: boolean) => void
+  onPendingChange?: (pending: boolean) => void
+  onCloseDialog?: () => void
   locale: WorkspaceLocale
   session: SessionContext
 }
@@ -107,7 +129,18 @@ export function GoldenCaseEntry(props: Props) {
   return <CaseSelection key={scope} scope={scope} {...props} />
 }
 
-function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderPrevisit }: Props & { scope: string }) {
+function CaseSelection({
+  locale,
+  session,
+  scope,
+  onContinue,
+  onNavigate,
+  renderPrevisit,
+  inDialog = false,
+  onCompactChange,
+  onPendingChange,
+  onCloseDialog,
+}: Props & { scope: string }) {
   const zh = locale === 'zh-CN'
   const { workspaceId, epoch, practitionerRoleId } = session.actor
   const client = useQueryClient()
@@ -117,6 +150,7 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
   const [participation, setParticipation] = useState<CoronarySelection['participation']>(run?.participation ?? 'ai')
   const [mode, setMode] = useState(run?.handoff ?? (run ? 'manual' : 'automatic'))
   const [aiPrevisitStatus, setAiPrevisitStatus] = useState<string | null>(null)
+  const [prompt, setPrompt] = useState<PromptState | null>(null)
   const external = useSyncExternalStore(subscribeJourney, () => typeof Reflect.get(window, 'clinmeshJourney') === 'function', () => false)
   const bridge = session.actor.roleCode === 'administrator' && external
   const selected = run?.draftId === draftId
@@ -124,11 +158,22 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
     && run.participation === participation
     && mode === (run.handoff ?? 'manual')
     ? run : undefined
-  const unfinishedKey = ['golden-case-unfinished', scope]
-  const unfinished = useQuery({
-    queryKey: unfinishedKey, retry: false,
-    queryFn: ({ signal }) => apiGet(path + '/unfinished', coronarySelectionSchema.array(), signal),
+
+  const activeKey = ['golden-case-active', scope]
+  const activeRuns = useQuery({
+    queryKey: activeKey,
+    retry: false,
+    queryFn: ({ signal }) => apiGet(path + '/active', coronaryActiveRunSchema.array(), signal),
   })
+  const activeByDraft = useMemo(() => {
+    const map = new Map<CoronarySelection['draftId'], CoronaryActiveRun>()
+    for (const item of activeRuns.data ?? []) {
+      if (!map.has(item.draftId)) map.set(item.draftId, item)
+    }
+    return map
+  }, [activeRuns.data])
+  const activeRunForDraft = activeByDraft.get(draftId)
+
   const queryKey = ['golden-case-pack', scope, selected]
   const pack = useQuery<z.infer<typeof authoredCasePackSummarySchema>>({
     queryKey, retry: false, enabled: !!selected,
@@ -140,14 +185,34 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
     queryKey: ['registration-catalog', workspaceId, epoch], retry: false, enabled: session.actor.roleCode === 'administrator' && status === 'brief-ready',
     queryFn: ({ signal }) => getRegistrationCatalog(signal),
   })
+
   const prepare = useMutation({
     retry: false,
-    mutationFn: (selection: CoronarySelection) => apiMutation(path + '/prepare', authoredCasePackPrepareResponseSchema,
-      { input: { journey: 'coronary-outpatient', expectedEpoch: epoch, selection } },
-      { idempotencyKey: selection.runId, practitionerRoleId }),
-    onSuccess: async (response, selection) => {
-      await Promise.all([unfinishedKey, ['golden-case-pack', scope, selection], ['synthetic-patient-profiles'], ['registration-catalog', workspaceId, epoch],
-        ['doctor-queue'], ['registration-synthetic-cases', workspaceId, epoch]].map(key => client.invalidateQueries({ queryKey: key })))
+    mutationFn: ({ selection, restart, confirmPending }: PrepareMutationInput) => apiMutation(
+      path + '/prepare',
+      authoredCasePackPrepareResponseSchema,
+      {
+        input: {
+          journey: 'coronary-outpatient',
+          expectedEpoch: epoch,
+          selection,
+          ...(restart ? { restart: true } : {}),
+          ...(confirmPending ? { confirmPending: true } : {}),
+        },
+      },
+      { idempotencyKey: selection.runId, practitionerRoleId },
+    ),
+    onSuccess: async (response, { selection }) => {
+      setPrompt(null)
+      choose(selection)
+      await Promise.all([
+        activeKey,
+        ['golden-case-pack', scope, selection],
+        ['synthetic-patient-profiles'],
+        ['registration-catalog', workspaceId, epoch],
+        ['doctor-queue'],
+        ['registration-synthetic-cases', workspaceId, epoch],
+      ].map(key => client.invalidateQueries({ queryKey: key })))
       const effectivePrevisit = selection.previsitMode ?? selection.participation
       const handoff = response.data.handoff
       if (effectivePrevisit === 'human' && handoff?.patientEntryPath) {
@@ -160,27 +225,57 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
         onContinue?.(handoff.outpatientCaseId)
       }
     },
+    onError: (err) => {
+      if (!(err instanceof ApiClientError)) return
+      const parsedRun = coronaryActiveRunSchema.safeParse(err.details?.activeRun)
+      if (err.code === 'GOLDEN_CASE_ALREADY_ACTIVE' && parsedRun.success) {
+        void client.invalidateQueries({ queryKey: activeKey })
+        setPrompt({ mode: 'resume', run: parsedRun.data })
+        return
+      }
+      if (err.code === 'GOLDEN_CASE_RESTART_CONFIRMATION_REQUIRED' && parsedRun.success) {
+        void client.invalidateQueries({ queryKey: activeKey })
+        setPrompt({ mode: 'restart-confirm', run: parsedRun.data })
+      }
+    },
   })
+
   const end = useMutation({
     retry: false,
-    mutationFn: (selection: CoronarySelection) => apiMutation(path + '/end', authoredCasePackPrepareResponseSchema,
-      { input: { expectedEpoch: epoch, selection } }, { idempotencyKey: 'end-' + selection.runId, practitionerRoleId }),
-    onSuccess: () => Promise.all([queryKey, unfinishedKey, ['registration-synthetic-cases', workspaceId, epoch], ['scenario-current']]
-      .map(key => client.invalidateQueries({ queryKey: key }))),
+    mutationFn: ({ selection, confirmPending }: { selection: CoronarySelection; confirmPending?: boolean | undefined }) => apiMutation(
+      path + '/end',
+      authoredCasePackPrepareResponseSchema,
+      { input: { expectedEpoch: epoch, selection, ...(confirmPending ? { confirmPending: true } : {}) } },
+      { idempotencyKey: `end-${selection.runId}-${confirmPending ? 'confirmed' : 'initial'}`, practitionerRoleId },
+    ),
+    onSuccess: () => Promise.all([
+      queryKey,
+      activeKey,
+      ['doctor-queue'],
+      ['registration-synthetic-cases', workspaceId, epoch],
+      ['scenario-current'],
+    ].map(key => client.invalidateQueries({ queryKey: key }))),
   })
-  function start() {
-    setAiPrevisitStatus(null)
-    const next: CoronarySelection = selected && !status ? selected : {
-      draftId,
-      previsitMode: bridge ? 'human' : previsitMode,
-      participation: bridge ? 'human' : participation,
-      handoff: bridge ? 'manual' : mode,
+
+  useEffect(() => {
+    onCompactChange?.(prompt !== null)
+  }, [onCompactChange, prompt])
+
+  useEffect(() => {
+    onPendingChange?.(prepare.isPending || end.isPending)
+  }, [end.isPending, onPendingChange, prepare.isPending])
+
+  function buildFreshSelection(targetDraftId: CoronarySelection['draftId'], base?: CoronarySelection): CoronarySelection {
+    return {
+      draftId: targetDraftId,
+      previsitMode: bridge ? 'human' : (base?.previsitMode ?? previsitMode),
+      participation: bridge ? 'human' : (base?.participation ?? participation),
+      handoff: bridge ? 'manual' : (base?.handoff ?? mode),
       version: coronaryVersion,
       runId: newIdempotencyKey(),
     }
-    choose(next)
-    prepare.mutate(next)
   }
+
   function choose(next: CoronarySelection) {
     end.reset()
     prepare.reset()
@@ -192,11 +287,76 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
     setMode(next.handoff ?? 'manual')
     setRun(next)
   }
+
+  function handleSelectCaseCard(id: CoronarySelection['draftId']) {
+    setDraftId(id)
+    const active = activeByDraft.get(id)
+    if (active) {
+      prepare.reset()
+      end.reset()
+      setPrompt({ mode: 'resume', run: active })
+    }
+  }
+
+  function handleResume(target: CoronaryActiveRun) {
+    choose(target.selection)
+    setPrompt(null)
+    if (onContinue && target.outpatientCaseId) {
+      onContinue(target.outpatientCaseId)
+      return
+    }
+    if (inDialog && target.outpatientCaseId) {
+      onCloseDialog?.()
+    }
+  }
+
+  async function handleRequestRestart(target: CoronaryActiveRun, useCurrentFormOptions = false) {
+    prepare.reset()
+    end.reset()
+    let latest = target
+    try {
+      const refreshed = await activeRuns.refetch()
+      const freshMatch = refreshed.data?.find(item => item.draftId === target.draftId)
+      if (freshMatch) latest = freshMatch
+    } catch {
+      // Fall back to the run snapshot already loaded; server still enforces confirmation.
+    }
+    if (latest.pendingItems.length > 0) {
+      setPrompt({ mode: 'restart-confirm', run: latest })
+      return
+    }
+    const next = useCurrentFormOptions
+      ? buildFreshSelection(latest.draftId)
+      : buildFreshSelection(latest.draftId, latest.selection)
+    prepare.mutate({ selection: next, restart: true })
+  }
+
+  function handleConfirmRestart(target: CoronaryActiveRun) {
+    const next = buildFreshSelection(target.draftId, target.selection)
+    prepare.mutate({ selection: next, restart: true, confirmPending: true })
+  }
+
+  function start() {
+    setAiPrevisitStatus(null)
+    if (activeRunForDraft) {
+      if (status) {
+        void handleRequestRestart(activeRunForDraft, true)
+      } else {
+        setPrompt({ mode: 'resume', run: activeRunForDraft })
+      }
+      return
+    }
+    const next: CoronarySelection = selected && !status ? selected : buildFreshSelection(draftId)
+    choose(next)
+    prepare.mutate({ selection: next })
+  }
+
   const ready = status === 'brief-ready' && (session.actor.roleCode === 'outpatient-doctor' || catalog.data?.visitTypes.some(item => item.id === 'visit-specialist-cad'))
   const started = status === 'started' || status === 'completed'
   const progress = pack.data?.handoff
   const terminal = progress?.stage === 'ended' || progress?.stage === 'finished'
-  const error = end.error ?? prepare.error ?? pack.error ?? catalog.error ?? unfinished.error
+  const error = end.error ?? prepare.error ?? pack.error ?? catalog.error ?? activeRuns.error
+  const errorText = error ? getWorkspaceErrorMessage(error, getWorkspaceMessages(locale)) : null
   const stageMeta = stageIndex(progress?.stage)
 
   const stageLabelMap = {
@@ -206,288 +366,326 @@ function CaseSelection({ locale, session, scope, onContinue, onNavigate, renderP
     finished: '已完诊', ended: '已结束演练',
   } as const
 
-  return <WorkspaceCard>
-    <section aria-label={zh ? '黄金案例' : 'Golden case'} className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold tracking-tight">{zh ? '黄金案例 · 心血管内科门诊评估' : 'Golden case · Cardiology outpatient assessment'}</h2>
-            <Badge variant="secondary">{zh ? '心血管内科' : 'Cardiology'}</Badge>
+  const promptProps = prompt
+    ? {
+        mode: prompt.mode,
+        run: prompt.run,
+        locale,
+        pending: prepare.isPending,
+        error: prepare.error ? errorText : null,
+        onResume: handleResume,
+        onRequestRestart: (target: CoronaryActiveRun) => { void handleRequestRestart(target, false) },
+        onConfirmRestart: handleConfirmRestart,
+        onBack: () => {
+          prepare.reset()
+          setPrompt(null)
+          if (inDialog) onCloseDialog?.()
+        },
+      }
+    : null
+
+  if (inDialog && promptProps) {
+    return <GoldenCaseResumeContent {...promptProps} />
+  }
+
+  return <>
+    <WorkspaceCard>
+      <section aria-label={zh ? '黄金案例' : 'Golden case'} className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold tracking-tight">{zh ? '黄金案例 · 心血管内科门诊评估' : 'Golden case · Cardiology outpatient assessment'}</h2>
+              <Badge variant="secondary">{zh ? '心血管内科' : 'Cardiology'}</Badge>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">{zh
+              ? '两例独立合成病例，从门诊挂号与预问诊出发，完整演练外院资料核验、检查复核与循证评估。'
+              : 'Two independent synthetic cases for practicing pre-visit intake, outside record verification, local testing and evidence-based assessment.'}</p>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">{zh
-            ? '两例独立合成病例，从门诊挂号与预问诊出发，完整演练外院资料核验、检查复核与循证评估。'
-            : 'Two independent synthetic cases for practicing pre-visit intake, outside record verification, local testing and evidence-based assessment.'}</p>
         </div>
 
-        {unfinished.data && unfinished.data.some(item => item.runId !== selected?.runId) ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {unfinished.data.map((item, index) => item.runId !== selected?.runId && (
-              <Button key={item.runId} type="button" size="sm" variant="outline" agentResponsibility
-                disabled={prepare.isPending || end.isPending} onClick={() => choose(item)}>
-                {zh ? '恢复演练' : 'Resume exercise'} {index + 1} · {item.runId.slice(0, 8)}
+        {/* 2 neutral product-grade coronary case cards */}
+        <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label={zh ? '病例' : 'Case'}>
+          {options.map(id => {
+            const card = caseCards[id]
+            const isSelected = id === draftId
+            const active = activeByDraft.get(id)
+            return (
+              <Button
+                key={id}
+                agentResponsibility
+                type="button"
+                variant="outline"
+                aria-label={zh ? card.ariaZh : card.ariaEn}
+                aria-pressed={isSelected}
+                disabled={prepare.isPending}
+                onClick={() => handleSelectCaseCard(id)}
+                className={cn(
+                  'h-auto min-h-44 flex-col items-stretch justify-between gap-2.5 rounded-xl p-4 text-left whitespace-normal transition-all',
+                  isSelected
+                    ? 'border-info bg-info/5 text-foreground shadow-sm ring-2 ring-info/20 hover:bg-info/8'
+                    : 'bg-card text-foreground hover:border-info/50 hover:bg-muted/30',
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className={cn('text-xs font-medium tabular-nums', isSelected ? 'text-info' : 'text-muted-foreground')}>
+                    {card.indexLabel} · {zh ? '心血管内科门诊' : 'Cardiology Clinic'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {active ? (
+                      <Badge variant="info">{zh ? '进行中' : 'Active'}</Badge>
+                    ) : null}
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'flex size-5 items-center justify-center rounded-full border',
+                        isSelected ? 'border-info bg-info text-info-foreground' : 'border-border text-transparent',
+                      )}
+                    >
+                      <CheckIcon className="size-3" />
+                    </span>
+                  </div>
+                </div>
+
+                <div className="h-10 w-full overflow-hidden rounded-lg bg-muted/35 px-2 py-1">
+                  <svg
+                    aria-hidden="true"
+                    className={cn('size-full', isSelected ? 'text-info' : 'text-muted-foreground/45')}
+                    preserveAspectRatio="none"
+                    viewBox="0 0 308 54"
+                  >
+                    <path
+                      d={card.wavePath}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block text-base font-semibold tracking-tight text-foreground">{zh ? card.titleZh : card.titleEn}</span>
+                  <span className="block text-xs leading-relaxed font-normal text-muted-foreground">
+                    {zh ? card.summaryZh : card.summaryEn}
+                  </span>
+                </div>
+
+                <div className={cn('flex w-full items-center justify-between pt-1 text-[11px]', isSelected ? 'text-info' : 'text-muted-foreground')}>
+                  <span>{zh ? card.goalZh : card.goalEn}</span>
+                  <span>{zh ? '门诊' : 'Outpatient'}</span>
+                </div>
               </Button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+            )
+          })}
+        </div>
 
-      {/* 2 neutral product-grade coronary case cards */}
-      <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label={zh ? '病例' : 'Case'}>
-        {options.map(id => {
-          const card = caseCards[id]
-          const isSelected = id === draftId
-          return (
-            <Button
-              key={id}
-              agentResponsibility
-              type="button"
-              variant="outline"
-              aria-label={zh ? card.ariaZh : card.ariaEn}
-              aria-pressed={isSelected}
-              disabled={prepare.isPending}
-              onClick={() => setDraftId(id)}
-              className={cn(
-                'h-auto min-h-44 flex-col items-stretch justify-between gap-2.5 rounded-xl p-4 text-left whitespace-normal transition-all',
-                isSelected
-                  ? 'border-info bg-info/5 text-foreground shadow-sm ring-2 ring-info/20 hover:bg-info/8'
-                  : 'bg-card text-foreground hover:border-info/50 hover:bg-muted/30',
-              )}
-            >
-              <div className="flex w-full items-center justify-between gap-2">
-                <span className={cn('text-xs font-medium tabular-nums', isSelected ? 'text-info' : 'text-muted-foreground')}>
-                  {card.indexLabel} · {zh ? '心血管内科门诊' : 'Cardiology Clinic'}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'flex size-5 items-center justify-center rounded-full border',
-                    isSelected ? 'border-info bg-info text-info-foreground' : 'border-border text-transparent',
-                  )}
-                >
-                  <CheckIcon className="size-3" />
-                </span>
+        {/* 3 independent segmented option groups + launch bar */}
+        {!bridge ? (
+          <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-border bg-muted/20 p-3.5">
+            <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-foreground">{zh ? '预问诊' : 'Pre-visit intake'}</span>
+                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
+                  {(['human', 'ai'] as const).map(value => (
+                    <Button
+                      key={value}
+                      agentResponsibility
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-pressed={value === previsitMode}
+                      disabled={prepare.isPending}
+                      onClick={() => setPrevisitMode(value)}
+                      className={cn(
+                        'rounded-md',
+                        value === previsitMode
+                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {value === 'human'
+                        ? (zh ? '亲自体验预问诊（默认）' : 'Experience pre-visit (default)')
+                        : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
+                    </Button>
+                  ))}
+                </div>
               </div>
 
-              <div className="h-10 w-full overflow-hidden rounded-lg bg-muted/35 px-2 py-1">
-                <svg
-                  aria-hidden="true"
-                  className={cn('size-full', isSelected ? 'text-info' : 'text-muted-foreground/45')}
-                  preserveAspectRatio="none"
-                  viewBox="0 0 308 54"
-                >
-                  <path
-                    d={card.wavePath}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                </svg>
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-foreground">{zh ? '诊中患者' : 'In-clinic patient'}</span>
+                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
+                  {(['ai', 'human'] as const).map(value => (
+                    <Button
+                      key={value}
+                      agentResponsibility
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-pressed={value === participation}
+                      disabled={prepare.isPending}
+                      onClick={() => setParticipation(value)}
+                      className={cn(
+                        'rounded-md',
+                        value === participation
+                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {value === 'ai' ? (zh ? 'AI 患者' : 'AI patient') : (zh ? '真人面对面' : 'Face-to-face')}
+                    </Button>
+                  ))}
+                </div>
               </div>
 
-              <div className="space-y-1">
-                <span className="block text-base font-semibold tracking-tight text-foreground">{zh ? card.titleZh : card.titleEn}</span>
-                <span className="block text-xs leading-relaxed font-normal text-muted-foreground">
-                  {zh ? card.summaryZh : card.summaryEn}
-                </span>
-              </div>
-
-              <div className={cn('flex w-full items-center justify-between pt-1 text-[11px]', isSelected ? 'text-info' : 'text-muted-foreground')}>
-                <span>{zh ? card.goalZh : card.goalEn}</span>
-                <span>{zh ? '门诊' : 'Outpatient'}</span>
-              </div>
-            </Button>
-          )
-        })}
-      </div>
-
-      {/* 3 independent segmented option groups + launch bar */}
-      {!bridge ? (
-        <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-border bg-muted/20 p-3.5">
-          <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
-            <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-foreground">{zh ? '预问诊' : 'Pre-visit intake'}</span>
-              <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '预问诊方式' : 'Pre-visit mode'}>
-                {(['human', 'ai'] as const).map(value => (
-                  <Button
-                    key={value}
-                    agentResponsibility
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-pressed={value === previsitMode}
-                    disabled={prepare.isPending}
-                    onClick={() => setPrevisitMode(value)}
-                    className={cn(
-                      'rounded-md',
-                      value === previsitMode
-                        ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {value === 'human'
-                      ? (zh ? '亲自体验预问诊（默认）' : 'Experience pre-visit (default)')
-                      : (zh ? 'AI 自动完成预问诊' : 'AI auto pre-visit')}
-                  </Button>
-                ))}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-foreground">{zh ? '后台岗位' : 'Staff handoff'}</span>
+                <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
+                  {(['automatic', 'manual'] as const).map(id => (
+                    <Button
+                      key={id}
+                      agentResponsibility
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-pressed={mode === id}
+                      disabled={prepare.isPending}
+                      onClick={() => setMode(id)}
+                      className={cn(
+                        'rounded-md',
+                        mode === id
+                          ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {id === 'automatic' ? (zh ? '自动交接' : 'Automatic') : (zh ? '逐岗核对' : 'Manual')}
+                    </Button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-foreground">{zh ? '诊中患者' : 'In-clinic patient'}</span>
-              <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '诊中患者方式' : 'Consultation participant'}>
-                {(['ai', 'human'] as const).map(value => (
-                  <Button
-                    key={value}
-                    agentResponsibility
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-pressed={value === participation}
-                    disabled={prepare.isPending}
-                    onClick={() => setParticipation(value)}
-                    className={cn(
-                      'rounded-md',
-                      value === participation
-                        ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {value === 'ai' ? (zh ? 'AI 患者' : 'AI patient') : (zh ? '真人面对面' : 'Face-to-face')}
-                  </Button>
-                ))}
-              </div>
-            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onContinue && progress?.outpatientCaseId && !['ended', 'finished', 'triage', 'registration'].includes(progress.stage) ? (
+                <Button type="button" agentResponsibility onClick={() => onContinue(progress.outpatientCaseId!)}>
+                  <PlayIcon aria-hidden="true" className="size-3.5" />
+                  <span>{zh ? '继续体验' : 'Continue'}</span>
+                </Button>
+              ) : null}
 
-            <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-foreground">{zh ? '后台岗位' : 'Staff handoff'}</span>
-              <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border/60 bg-muted/50 p-1" role="group" aria-label={zh ? '岗位办理' : 'Handoff'}>
-                {(['automatic', 'manual'] as const).map(id => (
-                  <Button
-                    key={id}
-                    agentResponsibility
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-pressed={mode === id}
-                    disabled={prepare.isPending}
-                    onClick={() => setMode(id)}
-                    className={cn(
-                      'rounded-md',
-                      mode === id
-                        ? 'bg-background font-semibold text-info shadow-xs hover:bg-background'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {id === 'automatic' ? (zh ? '自动交接' : 'Automatic') : (zh ? '逐岗核对' : 'Manual')}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {onContinue && progress?.outpatientCaseId && !['ended', 'finished', 'triage', 'registration'].includes(progress.stage) ? (
-              <Button type="button" agentResponsibility onClick={() => onContinue(progress.outpatientCaseId!)}>
-                <PlayIcon aria-hidden="true" className="size-3.5" />
-                <span>{zh ? '继续体验' : 'Continue'}</span>
-              </Button>
-            ) : null}
-
-            <Button
-              type="button"
-              agentResponsibility
-              variant={onContinue && progress?.outpatientCaseId && !terminal ? 'outline' : 'default'}
-              disabled={prepare.isPending || pack.isLoading || pack.isError}
-              onClick={start}
-            >
-              {status ? <RotateCcwIcon aria-hidden="true" className="size-3.5" /> : <HeartPulseIcon aria-hidden="true" className="size-3.5" />}
-              <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
-            </Button>
-
-            {selected && progress && !terminal ? (
               <Button
                 type="button"
                 agentResponsibility
-                variant="outline"
-                data-agent-confirm=""
-                disabled={end.isPending || prepare.isPending}
-                onClick={() => end.mutate(selected)}
+                variant={onContinue && progress?.outpatientCaseId && !terminal ? 'outline' : 'default'}
+                disabled={prepare.isPending || pack.isLoading || pack.isError}
+                onClick={start}
               >
-                <SquareIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? '结束演练' : 'End exercise'}</span>
+                {status ? <RotateCcwIcon aria-hidden="true" className="size-3.5" /> : <HeartPulseIcon aria-hidden="true" className="size-3.5" />}
+                <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
               </Button>
+
+              {selected && progress && !terminal ? (
+                <Button
+                  type="button"
+                  agentResponsibility
+                  variant="outline"
+                  data-agent-confirm=""
+                  disabled={end.isPending || prepare.isPending}
+                  onClick={() => end.mutate({
+                    selection: selected,
+                    confirmPending: (activeRunForDraft?.pendingItems.length ?? 0) > 0,
+                  })}
+                >
+                  <SquareIcon aria-hidden="true" className="size-3" />
+                  <span>{zh ? '结束演练' : 'End exercise'}</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" agentResponsibility disabled={prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
+              <HeartPulseIcon aria-hidden="true" />
+              <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
+            </Button>
+            {selected && progress && !terminal ? (
+              <Button type="button" agentResponsibility variant="outline" data-agent-confirm="" disabled={end.isPending || prepare.isPending}
+                onClick={() => end.mutate({
+                  selection: selected,
+                  confirmPending: (activeRunForDraft?.pendingItems.length ?? 0) > 0,
+                })}>{zh ? '结束演练' : 'End exercise'}</Button>
             ) : null}
           </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" agentResponsibility disabled={prepare.isPending || pack.isLoading || pack.isError} onClick={start}>
-            <HeartPulseIcon aria-hidden="true" />
-            <span>{prepare.isPending ? (zh ? '正在准备…' : 'Preparing…') : status ? (zh ? '重新体验' : 'Start again') : (zh ? '开始体验' : 'Start')}</span>
-          </Button>
-          {selected && progress && !terminal ? (
-            <Button type="button" agentResponsibility variant="outline" data-agent-confirm="" disabled={end.isPending || prepare.isPending}
-              onClick={() => end.mutate(selected)}>{zh ? '结束演练' : 'End exercise'}</Button>
-          ) : null}
-        </div>
-      )}
+        )}
 
-      {/* 6-stage visual progress lane when a run is active or finished */}
-      {progress ? (
-        <div className="space-y-2 rounded-xl border border-border/80 bg-card p-3" data-testid="golden-case-progress-lane">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-foreground">{zh ? '当前演练进度' : 'Exercise progress'}</span>
-            <Badge variant={stageMeta.warn ? 'warning' : stageMeta.done ? 'success' : 'info'}>
-              {zh ? stageLabelMap[progress.stage] : progress.stage}
-            </Badge>
+        {/* 6-stage visual progress lane when a run is active or finished */}
+        {progress ? (
+          <div className="space-y-2 rounded-xl border border-border/80 bg-card p-3" data-testid="golden-case-progress-lane">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-foreground">{zh ? '当前演练进度' : 'Exercise progress'}</span>
+              <Badge variant={stageMeta.warn ? 'warning' : stageMeta.done ? 'success' : 'info'}>
+                {zh ? stageLabelMap[progress.stage] : progress.stage}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+              {PROGRESS_STAGES.map(item => {
+                const passed = stageMeta.done || item.step < stageMeta.step
+                const current = !stageMeta.done && item.step === stageMeta.step
+                return (
+                  <div key={item.key} className="space-y-1">
+                    <div className={cn(
+                      'h-1.5 rounded-full transition-colors',
+                      passed ? 'bg-success' : current ? (stageMeta.warn ? 'bg-warning' : 'bg-info') : 'bg-muted',
+                    )} />
+                    <span className={cn(
+                      'block truncate text-[11px]',
+                      current ? 'font-semibold text-foreground' : passed ? 'text-success' : 'text-muted-foreground',
+                    )}>
+                      {zh ? item.zh : item.en}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-            {PROGRESS_STAGES.map(item => {
-              const passed = stageMeta.done || item.step < stageMeta.step
-              const current = !stageMeta.done && item.step === stageMeta.step
-              return (
-                <div key={item.key} className="space-y-1">
-                  <div className={cn(
-                    'h-1.5 rounded-full transition-colors',
-                    passed ? 'bg-success' : current ? (stageMeta.warn ? 'bg-warning' : 'bg-info') : 'bg-muted',
-                  )} />
-                  <span className={cn(
-                    'block truncate text-[11px]',
-                    current ? 'font-semibold text-foreground' : passed ? 'text-success' : 'text-muted-foreground',
-                  )}>
-                    {zh ? item.zh : item.en}
-                  </span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
-
-      {aiPrevisitStatus ? (
-        <p role="status" className="w-full rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-sm text-info">
-          {aiPrevisitStatus}
-        </p>
-      ) : null}
-
-      <p role="status" className="w-full text-xs text-muted-foreground">{terminal
-        ? zh ? '保留本次诊疗记录和审计。' : 'Clinical and audit records are retained.'
-        : started
-          ? zh ? '已挂号 · 在本次门诊中继续接诊。' : 'Registered. Continue the current encounter.'
-          : ready ? zh ? '已就绪 · 请挂号员确认专病号。' : 'Ready. Confirm registration.'
-            : zh ? '门诊挂号 → 预问诊 → 外院核验与检查复核 → 完诊' : 'Registration → Intake → Review and testing → Completion'}</p>
-
-      {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
-        ? renderPrevisit(progress.registrationId)
-        : (previsitMode === 'human' || participation === 'human') && started && !terminal ? (
-          <p className="text-sm">{zh ? '请有权职工在原挂号上签发诊前入口，患者可独立填写。' : 'Authorized staff can issue the intake link on this registration.'}</p>
         ) : null}
 
-      {bridge ? <JourneyControl zh={zh} /> : null}
-      {error ? <p role="alert" className="w-full text-sm text-destructive">{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</p> : null}
-    </section>
-  </WorkspaceCard>
+        {aiPrevisitStatus ? (
+          <p role="status" className="w-full rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-sm text-info">
+            {aiPrevisitStatus}
+          </p>
+        ) : null}
+
+        <p role="status" className="w-full text-xs text-muted-foreground">{terminal
+          ? zh ? '保留本次诊疗记录和审计。' : 'Clinical and audit records are retained.'
+          : started
+            ? zh ? '已挂号 · 在本次门诊中继续接诊。' : 'Registered. Continue the current encounter.'
+            : ready ? zh ? '已就绪 · 请挂号员确认专病号。' : 'Ready. Confirm registration.'
+              : zh ? '门诊挂号 → 预问诊 → 外院核验与检查复核 → 完诊' : 'Registration → Intake → Review and testing → Completion'}</p>
+
+        {(previsitMode === 'human' || participation === 'human') && started && !terminal && progress?.registrationId && renderPrevisit
+          ? renderPrevisit(progress.registrationId)
+          : (previsitMode === 'human' || participation === 'human') && started && !terminal ? (
+            <p className="text-sm">{zh ? '请有权职工在原挂号上签发诊前入口，患者可独立填写。' : 'Authorized staff can issue the intake link on this registration.'}</p>
+          ) : null}
+
+        {bridge ? <JourneyControl zh={zh} /> : null}
+        {errorText ? <p role="alert" className="w-full text-sm text-destructive">{errorText}</p> : null}
+      </section>
+    </WorkspaceCard>
+
+    {!inDialog && promptProps ? (
+      <GoldenCaseResumeDialog
+        open
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            prepare.reset()
+            setPrompt(null)
+          }
+        }}
+        {...promptProps}
+      />
+    ) : null}
+  </>
 }
