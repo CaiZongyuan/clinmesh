@@ -7,7 +7,7 @@ Status: implemented
 门诊医生工作台在引入真实大模型版本化循证建议后暴露出四类结构性体验与事实缺陷：
 
 1. [诊疗建议组件](../../../../apps/web/src/features/outpatient/clinical-advice.tsx)先前依赖 `!open.isPlaceholderData` 且挂载在病历页内部，后台重算真实模型或草稿水合期间会清空版本化建议并退回旧版检查勾选界面，导致医生跨页签流转时临床分析突然消失；同时「诊疗建议」与「助手对话」使用两套不同宽度外壳。
-2. 循证建议与[诊前小结](../../../../apps/web/src/features/outpatient/previsit-summary.tsx)需要保留来源，确保更正后使用同一版本的事实。
+2. 循证建议与[诊前交接区](../../../../apps/web/src/features/outpatient/previsit-handoff-panel.tsx)需要保留来源，确保更正后使用同一版本的事实。
 3. 患者端预问诊仅在模型临场输出 `openuiProgram` 时才渲染交互控件，真实场景下大量缺口退回纯文本，且对话气泡与组件内 `prompt` 重复显示、最终核对页与 `ConfirmCard` 存在双入口。
 
 ## Decision
