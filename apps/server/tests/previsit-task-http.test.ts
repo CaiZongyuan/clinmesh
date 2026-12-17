@@ -1,3 +1,4 @@
+import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import jpeg from 'jpeg-js'
 import { OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
@@ -78,7 +79,7 @@ it('PF-08 不装配门诊与助手也可创建任务、填写和交出，挂号�
     tasks.create(actor, { ...scope, visitDate, registration: card })
     const { request, sessionId } = await openPage(app, registrar, scope.visitId)
     const initial = await (await request()).json()
-    expect(initial).toEqual({ revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
+    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
     const text = '想问一下上次的结果'
     const sent = await request({ action: 'message', revision: 0, text })
     expect(sent.status, await sent.clone().text()).toBe(200)
@@ -136,16 +137,18 @@ async function consultation(context: TestContext) {
 }
 
 it('PF-01 一轮后交给医生，接诊即见同版事实、原话、未问项和有出处的交接提示', async context => {
-  const { runtime, actor, scope, write, start, read, text, sessionId, snapshot } = await consultation(context)
+  const { runtime, actor, scope, write, request, start, read, text, sessionId, snapshot } = await consultation(context)
   const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+  expect(previsitTaskViewSchema.parse(await (await request()).json()).organized).toBe(false)
   tasks.organize(actor, scope, {
     questions: ['能不能运动'], priority: { sessionId, turn: 1 }, departmentMismatch: '请核对挂号科室',
   })
   const submitted = await write({ action: 'submit', revision: 2 })
   expect(submitted.status, await submitted.clone().text()).toBe(200)
+  expect(previsitTaskViewSchema.parse(await (await request()).json())).toMatchObject({ organized: true, turns: [{ mode: 'raw' }] })
   const frozen = tasks.handoff(actor, scope)
   expect(frozen).toEqual({
-    version: 1, method: 'patient', reviewed: true, handedAt: expect.any(String), organized: false,
+    version: 1, method: 'patient', reviewed: true, handedAt: expect.any(String), organized: true,
     visitFacts: snapshot, unasked: [snapshot.facts.find(item => item.status === 'not-asked')!.factId],
     questions: ['能不能运动'], priority: { at: expect.any(String), quote: text }, departmentMismatch: '请核对挂号科室',
     messages: [{ sessionId, turn: 1, text, at: expect.any(String) }],
@@ -210,13 +213,10 @@ it('PF-09 提交后拒绝新消息和核对更正，补传与后续事实更新�
 })
 
 it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊后原样读回，含降级校验与外院报告标题', async context => {
-  const runtime = await createTestClinMeshRuntime(options(context))
-  context.onTestFinished(() => runtime.close())
+  const outputs = [{}, {}, { ...controlled, summary: '自述近 2 周快走胸闷。' }]
+  const { runtime, visit, request, sessionId, page } = await controlledVisit(context, () => outputs.shift())
   const { app } = runtime
-  const visit = await createTriagedCase(runtime, password)
   const { registrationId, encounterId } = visit.registration
-  const { request, sessionId, page } = await openPage(app, visit.registrarCookie, registrationId)
-
   const msg1 = '最近两个星期快走胸闷，我妈以前心梗过。'
   const msg2 = '说错了，是我爸心梗过。我想知道是不是心脏的问题？'
   expect((await request({ action: 'message', revision: 0, text: msg1 })).status).toBe(200)
@@ -266,7 +266,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   const badDegraded = await organize({ organization: { questions: [], degraded: true } })
   expect(badDegraded.status).toBe(409)
 
-  // 更正亲属主体并写入摘要、代述人与患者想问
+  // 更正亲属主体并登记已知代述人与患者想问
   const secondOrg = await organize({
     facts: {
       expectedVersion: 1,
@@ -279,7 +279,6 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
       }],
     },
     organization: {
-      summary: '自述近 2 周快走胸闷。',
       proxy: '家属',
       questions: ['是不是心脏的问题？'],
     },
@@ -287,6 +286,12 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   expect(secondOrg.status, await secondOrg.clone().text()).toBe(200)
   const secondData = (await secondOrg.json()) as { data: { revision: number; factsVersion: number } }
   expect(secondData.data.factsVersion).toBe(2)
+
+  const msg3 = '再确认一下，胸闷是近两周开始的。'
+  const final = await request({ action: 'message', revision: secondData.data.revision, text: msg3 })
+  expect(final.status, await final.clone().text()).toBe(200)
+  const organized = previsitTaskViewSchema.parse(await final.json())
+  expect(organized.turns.at(-1)).toMatchObject({ mode: 'model', summary: '自述近 2 周快走胸闷。' })
 
   // 上传外院文字报告（含 title）
   runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
@@ -299,7 +304,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   expect(uploaded.status, await uploaded.clone().text()).toBe(200)
 
   // 患者提交后锁定，再调用 organize 返回 409
-  const submitted = await request({ action: 'submit', revision: secondData.data.revision })
+  const submitted = await request({ action: 'submit', revision: organized.revision })
   expect(submitted.status, await submitted.clone().text()).toBe(200)
   expect((await organize({ organization: { questions: ['追加问题'] } })).status).toBe(409)
 
@@ -323,7 +328,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
     summary: '自述近 2 周快走胸闷。',
     proxy: '家属',
     questions: ['是不是心脏的问题？'],
-    messages: [{ turn: 1, text: msg1 }, { turn: 2, text: msg2 }],
+    messages: [{ turn: 1, text: msg1 }, { turn: 2, text: msg2 }, { turn: 3, text: msg3 }],
     visitFacts: { version: 2 },
   })
   const corrected = handoff?.visitFacts.facts.find(item => item.factId === motherFactId)
@@ -381,7 +386,7 @@ const controlled = {
   reply: '这次是从什么时候开始的？', gap: 'symptom.dizziness.onset', guides: ['记不清了'], card: null,
   intents: ['intent.new-symptom'], closure: null, needsOnsite: false, changes: [],
 }
-async function controlledPage(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
+async function controlledVisit(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
   const config = options(context)
   const calls: JsonChatCompletionInput[] = []
   const open = () => createTestClinMeshRuntime({
@@ -399,7 +404,14 @@ async function controlledPage(context: TestContext, generate: ((payload: unknown
   let runtime = await open()
   context.onTestFinished(() => runtime.close())
   const visit = await createTriagedCase(runtime, password)
-  const { page, sessionId } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  const { page, sessionId, request } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  return { runtime, visit, page, sessionId, request, calls, restart: async () => { await runtime.close(); runtime = await open(); return runtime } }
+}
+
+async function controlledPage(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
+  const setup = await controlledVisit(context, generate)
+  const { calls, page, sessionId, visit } = setup
+  let runtime = setup.runtime
   const request = async (body?: unknown) => {
     const response = await runtime.app.request('/api/patient-channel/previsit' + (body ? '' : '/task'), {
       headers: page, ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
@@ -415,7 +427,7 @@ async function controlledPage(context: TestContext, generate: ((payload: unknown
   }
   return {
     answer, calls, sessionId, request, visit, runtime, page, visitRequest: (url: string, init: RequestInit) => runtime.app.request(url, init),
-    restart: async () => { await runtime.close(); runtime = await open() },
+    restart: async () => { runtime = await setup.restart() },
   }
 }
 
@@ -912,3 +924,75 @@ it('患者只可从原上传会话撤下尚未核对的照片，重复撤下重�
  expect(await response.json()).toEqual({documentId,version:2})
  }
 })
+
+for (const raw of [false, true]) {
+  it(`正常开场、更正后${raw ? '末轮降级' : '提交'}，接诊读取提交时的主诉、整理状态和事实版本`, async context => {
+    const text = '我替妈妈讲，她昨天开始头晕'
+    const correction = '记错了，是前天早上'
+    const fact = { concept: 'symptom.dizziness', status: 'present', q: { timing: 'morning' } }
+    const outputs: unknown[] = [
+      { ...controlled, guides: [] },
+      { ...controlled, speakingFor: 'mother', chiefComplaint: '昨天头晕', summary: '母亲昨天头晕',
+        changes: [{ ...fact, time: '昨天', quote: '昨天开始头晕' }] },
+    ]
+    const { runtime, request, visit, sessionId } = await controlledVisit(context, () => outputs.shift())
+    let revision = 0
+    const post = async (action: string, text?: string) => {
+      const response = await request({ action, revision, text })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const view = previsitTaskViewSchema.parse(await response.json())
+      revision = view.revision
+      return view
+    }
+    expect(await post('open')).toMatchObject({ opened: true, organized: false })
+    const first = await post('message', text)
+    const factId = first.visitFacts.facts[0]!.factId
+    const latest = { chiefComplaint: '前天晨起头晕', summary: '母亲前天早晨开始头晕' }
+    outputs.push({ ...controlled, ...latest, changes: [{ ...fact, time: '前天', quote: correction, factId }] })
+    const corrected = await post('message', correction)
+    expect(corrected).toMatchObject({ organized: true, visitFacts: { version: 2, facts: [{
+      factId, subject: 'mother', time: '前天', q: fact.q, sources: [
+        { sessionId, turn: 1, quote: '昨天开始头晕' }, { sessionId, turn: 2, quote: correction },
+      ], revisions: [{ previousVersion: 1, version: 2, source: { sessionId, turn: 2, quote: correction } }],
+    }] } })
+    if (raw) {
+      outputs.push({})
+      expect(await post('message', '还有些情况要补充')).toMatchObject({ organized: false, latestTurn: { modelUnavailable: true } })
+    }
+    const submitted = await post('submit')
+    expect(submitted.organized).toBe(!raw)
+    const { registrationId, encounterId } = visit.registration
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+    const scope = { visitId: registrationId, patientId: visit.patient.id }
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    const frozen = tasks.handoff(actor, scope)
+    expect(frozen).toMatchObject({
+      ...latest, method: 'patient', reviewed: true, organized: submitted.organized, speakingFor: 'mother',
+      visitFacts: corrected.visitFacts, messages: submitted.messages,
+    })
+    expect(frozen).not.toHaveProperty('proxy')
+    const facts = runtime.moduleHost.ports.resolve(VISIT_FACTS_PORT)
+    runtime.database.driver.transaction(() => facts.writeInCurrentTransaction(actor, scope, {
+      expectedVersion: 2, changes: [{
+        factId, subject: 'mother', concept: fact.concept, status: 'unknown', q: {}, time: null,
+        sources: corrected.visitFacts.facts[0]!.sources,
+      }],
+    }, source => source.kind === 'patient' ? submitted.messages[source.turn - 1]?.text : undefined))()
+    expect(facts.read(actor, scope)?.version).toBe(3)
+    const start = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+      method: 'POST', headers: commandHeaders(visit.doctorCookie),
+      body: JSON.stringify({ input: {}, expectedVersions: {
+        [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+      } }),
+    })
+    expect(start.status, await start.clone().text()).toBe(200)
+    const response = await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/previsit`, {
+      headers: { cookie: visit.doctorCookie },
+    })
+    expect(response.status).toBe(200)
+    expect(previsitSummarySchema.parse(await response.json()).handoff).toEqual(frozen)
+    expect(previsitTaskViewSchema.parse(await (await request()).json())).toMatchObject({
+      organized: !raw, visitFacts: corrected.visitFacts,
+    })
+  })
+}

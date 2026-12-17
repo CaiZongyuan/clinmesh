@@ -86,6 +86,7 @@ it('上传回执和刷新都丢失后，同一页面重新选取原文件仍回�
         opened: true,
         opening: { reply: '您好', guides: [], card: null },
         messages: [],
+        organized: false,
         turns: [],
         visitFacts: { version: 0, facts: [], clues: [] },
       })

@@ -1,4 +1,5 @@
-import { ChevronRight, ClipboardList, Pencil, Plus, Undo, X } from 'lucide-react'
+import { formatFactStatus, formatVisitFactLabel } from '@clinmesh/contracts/visit-fact-display'
+import { ChevronRight, ClipboardList, Pencil, Undo, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { people, time, type Task } from './task.ts'
 import { recipient } from './registration-header.tsx'
@@ -98,7 +99,7 @@ function Entry({ row, view, close, save }: { row: Row; view: Task; close: () => 
 
 export function summary(view: Task) {
   const { facts, clues } = view.visitFacts
-  const raw = view.turns.at(-1)?.mode === 'raw' || !view.turns.length
+  const raw = !view.organized
   const questions = [...new Set(view.turns.flatMap((turn) => turn.questions ?? []))].map((text) => ({
     text,
     sources: view.messages.filter((m) => m.text.includes(text)).map((m) => ({ ...m, quote: text })),
@@ -107,9 +108,8 @@ export function summary(view: Task) {
     facts
       .filter((f) => (f.status === 'not-asked') === unasked)
       .map((f) => {
-        const quote = f.sources.at(-1)?.quote ?? ''
-        const who = f.subject === 'self' || f.subject === view.speakingFor ? '' : people[f.subject] + ' · '
-        return { text: who + quote, sources: f.sources, edited: !!f.revisions.length }
+        const text = [people[f.subject], formatFactStatus(f.status, true), formatVisitFactLabel(f, true)].join(' · ')
+        return { text, sources: f.sources, edited: !!f.revisions.length }
       })
   const main = rows(false)
   return { raw, main, questions, clues, more: rows(true), count: main.length + questions.length }
@@ -265,19 +265,7 @@ export function Review({
               </div>
             </div>
           )}
-          {!view.receipt && more.length > 0 && (
-            <div className="sec">
-              <h3>还可以补充</h3>
-              <div className="list">
-                {more.map((item, i) => (
-                  <button className="item add" key={i} onClick={close}>
-                    <Plus />
-                    {item.text}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {section(view.receipt ? '未问及' : '还可以补充', more)}
         </>
       )}
     </Sheet>

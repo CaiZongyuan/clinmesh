@@ -45,6 +45,8 @@ function makeFullHandoff(overrides: Partial<PrevisitHandoff> = {}): PrevisitHand
     method: 'reception',
     reviewed: false,
     handedAt: '2026-12-16T09:31:00+08:00',
+    organized: true,
+    chiefComplaint: '活动后胸闷两周',
     summary: '自述近 2 周快走或爬楼后胸口发闷，休息可缓解。',
     proxy: '子女',
     questions: ['是否是心脏的问题'],
@@ -201,7 +203,7 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
 
   // 顺序校验：优先 -> 摘要 -> 想问医生 -> 存在 -> 否认 -> 不详 -> 未问及 -> 附件
   const text = region.textContent ?? ''
-  const order = ['优先', '自述近 2 周', '想问医生：', '存在', '否认', '不详', '未问及', '外院冠脉 CTA 文字报告']
+  const order = ['优先', '主诉：活动后胸闷两周', '自述近 2 周', '想问医生：', '存在', '否认', '不详', '未问及', '外院冠脉 CTA 文字报告']
   for (let i = 1; i < order.length; i += 1) {
     expect(text.indexOf(order[i - 1]!)).toBeLessThan(text.indexOf(order[i]!))
   }
@@ -250,6 +252,7 @@ it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四�
     method: 'patient',
     reviewed: true,
     handedAt: '2026-12-16T09:24:00+08:00',
+    organized: false,
     degraded: true,
     messages: [
       { sessionId: SESSION_ID, turn: 1, text: '最近两个星期爬楼胸口发闷，休息几分钟就好了。', at: '2026-12-16T09:14:00+08:00' },
@@ -350,6 +353,7 @@ it('PF-14 含优先风险的交接包顶部出现“优先”行含时间与原�
 it('空白交接包（未进行过预问诊）不渲染交接区', async () => {
   const client = new QueryClient()
   const emptyHandoff: PrevisitHandoff = {
+    organized: false,
     version: 1,
     method: 'reception',
     reviewed: false,

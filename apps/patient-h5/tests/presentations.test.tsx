@@ -10,6 +10,7 @@ function display(presentation: Presentation) {
   const screen = render(<Previsit page="test" send={send} view={{
     revision: 5, opening: {reply:'您好', guides:[],card:null},
     messages:[{text:'我想说',sessionId:crypto.randomUUID(),turn:1,at:new Date().toISOString()}],
+    organized: true,
     turns:[{mode:'model',reply:'您再看看',guides:[],closure:null,needsOnsite:false,presentation}],
     visitFacts:{version:0,facts:[],clues:[]},
   }} />)

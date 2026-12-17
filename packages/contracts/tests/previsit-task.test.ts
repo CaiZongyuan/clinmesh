@@ -7,7 +7,7 @@ it('交接包校验交出方式、风险出处和未问项的事实引用', () =
   const factId = '8714e095-06ae-4657-a6d7-97c45d68f244'
   const quote = '突然头晕'
   const handoff = {
-    version: 1, method: 'reception', reviewed: false, handedAt: at, priority: { at, quote },
+    version: 1, method: 'reception', organized: true, reviewed: false, handedAt: at, priority: { at, quote },
     messages: [{ at, text: quote, sessionId, turn: 1 }], questions: [], unasked: [],
     visitFacts: {
       version: 2, clues: [], facts: [{
@@ -21,7 +21,7 @@ it('交接包校验交出方式、风险出处和未问项的事实引用', () =
     { reviewed: true }, { method: 'patient' }, { version: 0 }, { unasked: [factId] },
     { priority: { at, quote: '其他原话' } }, { priority: { at: '2026-12-17T08:59:00+08:00', quote } },
     { visitFacts: { ...handoff.visitFacts, version: 1 } },
-    { degraded: true },
+    { degraded: true }, { organized: false, degraded: true }, { organized: undefined },
   ]) {
     expect(previsitHandoffSchema.safeParse({ ...handoff, ...invalid }).success).toBe(false)
   }
@@ -32,7 +32,7 @@ it('交接包支持接诊摘要、代述人与未经智能整理标记，降级�
   const sessionId = '9b353517-38b6-4664-a90c-b23f484c71c0'
   const degraded = {
     version: 1 as const, method: 'patient' as const, reviewed: true, handedAt: at,
-    degraded: true as const,
+    degraded: true as const, organized: false,
     messages: [
       { at, text: '最近两周爬楼胸闷。', sessionId, turn: 1 },
       { at, text: '没有高血压。', sessionId, turn: 2 },
@@ -51,6 +51,7 @@ it('交接包支持接诊摘要、代述人与未经智能整理标记，降级�
 
   const handoffWithMeta = {
     version: 1 as const, method: 'patient' as const, reviewed: true, handedAt: at,
+    organized: true, speakingFor: 'mother', chiefComplaint: '活动后胸闷 2 周',
     summary: organized.summary,
     proxy: organized.proxy,
     messages: [{ at, text: '我替我妈问，她爬楼胸闷', sessionId, turn: 1 }],

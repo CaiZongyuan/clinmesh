@@ -1,3 +1,4 @@
+export { visitFactConceptNames, visitFactDisplayName } from './visit-fact-display.ts'
 import { z } from 'zod'
 
 const text = z.string().min(1).max(4000).refine(value => value.trim().length > 0)
@@ -54,31 +55,6 @@ export const visitFactVocabulary = z.strictObject({
 })
 
 type VocabularyKey = keyof typeof visitFactVocabulary.shape
-export const visitFactConceptNames = {
-  'symptom.chest-discomfort': '胸部不适',
-  'symptom.chest-discomfort.now': '此刻胸部不适',
-  'symptom.chest-discomfort.at-rest': '静息时发作',
-  'symptom.chest-discomfort.nocturnal': '夜间发作',
-  'symptom.radiation': '其他部位同时不适',
-  'symptom.diaphoresis': '出汗',
-  'symptom.dyspnea': '气促',
-  'symptom.syncope': '晕厥',
-  'symptom.dizziness': '头晕',
-  'symptom.abdominal-pain': '腹痛',
-  'symptom.acid-reflux': '反酸',
-  'symptom.sleep-disturbance': '睡眠差',
-  'symptom.exercise-intolerance': '活动耐量下降',
-  'history.hypertension': '高血压',
-  'history.diabetes': '糖尿病',
-  'history.dyslipidemia': '血脂异常',
-  'history.myocardial-infarction': '心肌梗死',
-  'history.coronary-disease': '冠心病',
-  'behavior.smoking': '吸烟',
-  'med.antihypertensive': '降压药',
-  'med.lipid-lowering': '降脂药',
-  'med.antacid': '胃药 / 抑酸药',
-} as const satisfies Record<VocabularyKey, string>
-
 function inVocabulary(concept: string): concept is VocabularyKey {
   return Object.hasOwn(visitFactVocabulary.shape, concept)
 }
@@ -121,10 +97,6 @@ export type VisitFacts = z.infer<typeof visitFactsSchema>
 export type VisitFactWrite = z.infer<typeof visitFactWriteSchema>
 
 export type VisitFact = VisitFacts['facts'][number]
-
-export function visitFactDisplayName({ concept, conceptName }: Pick<VisitFact, 'concept' | 'conceptName'>): string {
-  return inVocabulary(concept) ? visitFactConceptNames[concept] : conceptName ?? concept
-}
 
 // 主体与概念都可以更正，只有 factId 在修订前后稳定。
 export function latestVisitFacts(history: readonly VisitFact[]): VisitFact[] {

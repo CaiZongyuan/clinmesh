@@ -1,11 +1,14 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
+import { summary } from '../src/review.tsx'
+import { taskSchema } from '../src/task.ts'
 import { Previsit } from '../src/previsit.tsx'
 
 afterEach(cleanup)
 const initial = {
   revision: 0,
   messages: [],
+  organized: false,
   turns: [],
   visitFacts: { version: 0, facts: [], clues: [] },
   registration: { hospital: '市民医院', department: '内科', visitDate: '2026-12-20', room: '内科二室' },
@@ -77,4 +80,44 @@ it('拍照、相册多页和文件都从对话底部打开，关闭后原稿不�
   expect(screen.container.querySelector('input[type=file][multiple]')).toBeTruthy()
   fireEvent.click(screen.getByLabelText('关闭'))
   expect((screen.getByLabelText('回复') as HTMLTextAreaElement).value).toBe('看看这份')
+})
+
+it('核对行保留更正后的主体、概念、限定、时间和四态，逐条回查自己的原话', () => {
+  const sessionId = crypto.randomUUID()
+  const source = (turn: number, quote: string) => ({ sessionId, turn, quote })
+  const original = source(1, '昨天开始头晕')
+  const correction = source(2, '说错了，不是我，是我父亲')
+  const fact = (concept: string, status: string, quote: string) => ({
+    factId: crypto.randomUUID(), subject: 'self', status, concept, time: null, q: {},
+    sources: [source(3, quote)], revisions: [],
+  })
+  const view = taskSchema.parse({
+    ...initial, organized: true,
+    messages: ['昨天开始头晕', '说错了，不是我，是我父亲', '没有晕过去，说不清耳鸣，气促还没问'].map((text, i) => ({
+      sessionId, turn: i + 1, at: new Date().toISOString(), text,
+    })),
+    visitFacts: { version: 2, clues: [], facts: [
+      { ...fact('symptom.dizziness', 'present', ''), subject: 'father', q: { timing: 'morning' }, time: '昨天',
+        sources: [original, correction], revisions: [{ source: correction }] },
+      fact('symptom.syncope', 'absent', '没有晕过去'),
+      { ...fact('symptom.ear-ringing', 'unknown', '说不清耳鸣'), conceptName: '耳鸣' },
+      fact('symptom.dyspnea', 'not-asked', '还没问'),
+    ] },
+  })
+  const result = summary(view)
+  expect(result.raw).toBe(false)
+  expect(result.main).toEqual([
+    { text: '父亲 · 存在 · 头晕（晨起，昨天）', sources: [original, correction], edited: true },
+    { text: '本人 · 否认 · 晕厥', sources: [source(3, '没有晕过去')], edited: false },
+    { text: '本人 · 不详 · 耳鸣', sources: [source(3, '说不清耳鸣')], edited: false },
+  ])
+  expect(result.more).toEqual([{ text: '本人 · 未问及 · 气促', sources: [source(3, '还没问')], edited: false }])
+  expect(summary({ ...view, organized: false }).raw).toBe(true)
+  const receipt = { method: 'patient' as const, handedAt: new Date().toISOString() }
+  const screen = render(<Previsit view={{ ...view, receipt }} page="test" send={async () => true} />)
+  fireEvent.click(screen.getByRole('button', { name: '查看' }))
+  const dialog = screen.container.querySelector('dialog')!
+  fireEvent.click(within(dialog).getByText('本人 · 未问及 · 气促'))
+  expect(screen.container.querySelector('dialog mark')?.textContent).toBe('还没问')
+  expect(screen.queryByLabelText('更正内容')).toBeNull()
 })
