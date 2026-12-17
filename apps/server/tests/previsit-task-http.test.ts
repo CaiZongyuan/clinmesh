@@ -458,7 +458,7 @@ it('连接中断仅补一次，外部取消不补发，重启后原话与成功�
 })
 
 it('重复提交未改变的事实不增加版本与出处，实际补充仍按原编号修订', async context => {
-  const { answer, request } = await controlledPage(context, payload => {
+  const { answer, request, calls } = await controlledPage(context, payload => {
     const view = payload as { visitFacts: { facts: { factId: string }[] }; text: string }
     return {
       ...controlled, changes: [{
@@ -472,6 +472,7 @@ it('重复提交未改变的事实不增加版本与出处，实际补充仍按�
   const { visitFacts } = await request()
   await answer('我想一想')
   expect((await request()).visitFacts).toEqual(visitFacts)
+  expect(calls[1]!.userPayload).toMatchObject({ visitFacts: { facts: [{ index: 0, factId: visitFacts.facts[0].factId }] } })
   await answer('晨起明显')
   expect((await request()).visitFacts).toMatchObject({
     version: 2, facts: [{ factId: visitFacts.facts[0].factId, sources: [{ turn: 1 }, { turn: 3 }] }],

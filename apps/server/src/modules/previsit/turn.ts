@@ -66,6 +66,8 @@ const customChange = change.extend({ ...references, conceptName: change.shape.co
 const wireSchema = z.strictObject({
   changes: z.array(z.union([...knownChanges, customChange])).max(64).describe('逐项提交新增和更正。既往发作与明确的当下状态各占一项，不能只提交其中一项。再基于这些事实组织摘要与回复。'),
   ...modelSchema.omit({ changes: true }).shape,
+  card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
+  reply: modelSchema.shape.reply.describe('一句回应、一个问题，使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
   collections: modelSchema.shape.collections.unwrap(),
 })
 const jsonSchema = z.toJSONSchema(wireSchema, {
@@ -149,16 +151,17 @@ const framework = [
   'text 为空表示开场。根据初诊、复诊、近期本人可见记录自然开场，开放问题不提供引导，不写事实。',
   '1. 先判断现在是否有严重不适需要马上现场处理 needsOnsite。区分过去和现在。需要时停止提问，请患者马上告诉身边工作人员或去分诊台，不能声称已通知，仍记录事实。',
   '2. 理解本轮所有诉求、担忧和事实。intents 每轮都要列全本次就诊仍有效的意图，含前轮尚未撤回的诉求。自述新近不适或日常能力下降，即使说不清具体症状，也应记 intent.new-symptom；可与续方、复查、咨询并存。questions 摘录本轮患者想问医生的原话。问题不作阳性事实。症状和挂号科室不符写 departmentMismatch，继续按实际不适交流。',
-  '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。每个更正或补充在 changes 的 factId 填对应 visitFacts.facts 数组下标（从 0 开始），写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
+  '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。先将本轮每一处更正或补充逐一对应到原事实，在 changes 的 factId 填对应 visitFacts.facts 项的 index（从 0 开始，不填 UUID），写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
   'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。明确限定范围也有否定含义。患者明确不适仅限原部位，另记 symptom.radiation absent，出处用本轮限定范围的原话。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
+  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，原话只放 quote。',
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。',
   '5. reply 简短通俗，先回应担忧、说明记下或改了什么，再问一个问题。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
-  '按需呈现 card，默认 null，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。只有说不清部位时才考虑 location，recordIds 为空，已说清则跳过。',
+  '按需呈现 card，默认 null，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。患者明确难以用语言定位时，给 location 示意辅助指认，recordIds 为空，gap 保持在对应概念的 location。部位已清楚则跳过。伴随主症状同时出现的其他部位不适用 symptom.radiation 表达，没有部位名称也先保留事实，不推断病因。',
+  '卡片和回复互补。处方卡只说明上次开过，正文引导患者对照卡片逐项确认实际情况，不暗示应当继续或停止。指标卡正文用文字解释报告范围的用途，不照抄比较符号，不对个人下结论。已授权展示的记录不自动成为患者自述。',
   '6. 关键问题已清楚 clear、继续收益低 low-yield、不愿继续 declined、即将叫号 calling 时用 closure 收束，不再提问，gap 为 null。否则 closure 为 null。',
   JSON.stringify(vocabulary),
   '提交前逐分句检查 changes。更正中被否定的是旧说法，只修订原事实，不把旧主体、旧限定另记为 absent，回复和摘要也只陈述更正后的内容。对独立表达的肯定或否认逐项记录。',
@@ -191,7 +194,10 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     records: context.records ?? [],
     respondent, speakingFor: view.speakingFor, visit: context.visit, visible: context.visible,
     registration: registration && { ...registration, doctor: context.doctor },
-    visitFacts: view.visitFacts, text,
+    visitFacts: {
+      ...view.visitFacts,
+      facts: view.visitFacts.facts.map((fact, index) => ({ index, ...fact })),
+    }, text,
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
     last: view.latestTurn,
   }
