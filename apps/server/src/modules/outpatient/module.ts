@@ -1,3 +1,4 @@
+import { readPrevisitRecords } from './application/previsit-records.ts'
 import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
@@ -382,6 +383,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       patientChannel?.registerResolver('previsit', (target, issuer) => {
         const visit = issuer ? cases.previsitRegistration(target) : cases.activePrevisitSessionRegistration(target)
         if (!visit) return undefined
+        // 独立问诊完诊后，挂号和病例可能仍在等待结算。
+        if ('encounterId' in visit) {
+          const encounter = fhir.tryRead(target, 'Encounter', visit.encounterId)
+          if (!encounter || encounter.status === 'completed' || encounter.status === 'cancelled') return undefined
+        }
         const canIssue = issuer?.roleCode === 'registrar'
           || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
             && issuer.organizationId === visit.departmentId)
@@ -1269,6 +1275,17 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       return {
         link(linkContext) {
           if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn)
+          previsitTasks()?.bindHospitalRecords(session => {
+            if (!session.verified || !session.revisit) return []
+            const visit = cases.previsitRegistration(session)
+            if (!visit?.revisit || visit.patientId !== session.patientId) return []
+            return readPrevisitRecords(session, cases.recentCompletedVisits(session, session.patientId, visit.visitDate), {
+              fhir, hospital: resolveHospitalName(session),
+              catalogName: (id, kind) => hospitalCatalog.findActiveOutpatientCatalogItem(session.workspaceId, session.epoch, id, kind)?.name_zh,
+              diagnostics: linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
+              pharmacy: linkContext.ports.tryResolve(PHARMACY_PORT),
+            })
+          })
           previsitTasks()?.bindWaitingRoom(session => {
             const visit = cases.previsitRegistration(session, true)
             if (!visit || visit.patientId !== session.patientId) return

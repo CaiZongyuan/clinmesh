@@ -66,8 +66,8 @@ export async function runAcceptanceSuite(
   const loaded = loadFrozenAcceptanceCases(options.casesPath, { verifyHash: true })
 
   const runsPerCase = options.runsPerCase ?? loaded.model.runs
-  if (!Number.isInteger(runsPerCase) || runsPerCase <= 0) {
-    throw new Error(`runsPerCase 必须为正整数，收到 ${String(runsPerCase)}`)
+  if (runsPerCase !== 1 && runsPerCase !== loaded.model.runs) {
+    throw new Error(`runsPerCase 仅支持调试 1 次或正式 3 次，收到 ${String(runsPerCase)}`)
   }
 
   const model: AcceptanceModelConfig = {
@@ -174,6 +174,7 @@ export async function runAcceptanceSuite(
     },
     model,
     runsPerCase,
+    purpose: runsPerCase === 1 ? 'debug' : 'acceptance',
     totalSelectedCases: targetCases.length,
     executedCases: caseReports.length,
     passedCases: caseReports.filter(item => item.stability.passed).length,

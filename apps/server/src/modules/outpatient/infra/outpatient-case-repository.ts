@@ -116,8 +116,8 @@ export class OutpatientCaseRepository {
   /** 既有已兑换诊前会话在当次就诊未完诊、未退号期间仍可按原权限补传替换外院原件（预问诊问答仍由 previsitRegistration 在接诊后关闭）。 */
   activePrevisitSessionRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
     const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
-      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
-      SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
+      caseId: z.string(), encounterId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.case_id AS caseId, r.encounter_id AS encounterId, r.visit_type_id AS slot, r.patient_id AS patientId,
         c.department_id AS departmentId, r.visit_date AS visitDate,
         EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
@@ -251,6 +251,19 @@ export class OutpatientCaseRepository {
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(context.workspaceId, context.epoch, caseId),
     )?.arrived_at
+  }
+
+  recentCompletedVisits(scope: RepositoryContext, patientId: string, visitDate: string) {
+    return z.array(z.object({ caseId: z.string(), encounterId: z.string(), departmentId: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT r.case_id AS caseId, r.encounter_id AS encounterId, c.department_id AS departmentId
+        FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+          AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+        WHERE r.workspace_id=? AND r.epoch=? AND r.patient_id=? AND r.status='completed'
+          AND r.visit_date BETWEEN date(?, '-90 days') AND ?
+        ORDER BY r.created_at DESC, r.registration_id DESC LIMIT 10
+      `).all(scope.workspaceId, scope.epoch, patientId, visitDate, visitDate),
+    )
   }
 
   listPatientOutpatientEncounters(

@@ -161,7 +161,7 @@ export class IntakeService implements PrevisitIntakePort {
       const { departmentCode, clinicCode, registration } = this.context(session, visit)
       return this.tasks?.()?.suggest(session, text, row.respondent, {
         signal, registration, departmentCode, clinicCode, revisit: visit.revisit,
-        forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false }),
+        forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false, patientSpokenText: text }),
       })
     } catch {
       return undefined

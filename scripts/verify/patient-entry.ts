@@ -11,6 +11,7 @@ export function patientModule(id: string) {
     || [
       'apps/patient-h5/index.html',
       'packages/contracts/src/patient-channel.ts',
+      'packages/contracts/src/visit-fact-display.ts',
       'packages/contracts/src/openui.ts',
       'packages/contracts/src/artifacts.ts',
       '\0vite/modulepreload-polyfill.js',

@@ -344,6 +344,8 @@ body:has(main.patient) {
     font-weight: 600;
   }
   .doc .s {
+    display: block;
+    text-wrap: balance;
     font-size: 13px;
     color: var(--muted-foreground);
     margin-top: 2px;
@@ -1102,6 +1104,23 @@ body:has(main.patient) {
     text-align: left;
     width: 100%;
     font-size: 14px;
+  }
+  .supplements {
+    font-size: 14px;
+    summary { cursor: pointer; padding: 12px 0; }
+    article { box-shadow: none; margin-bottom: 0; }
+    article .btn { flex: none; margin: 0 0 0 auto; padding: 0 8px; font-size: 13px; }
+    .pick { grid-template-columns: repeat(2, 1fr); }
+    input:not([type=file]) {
+      display: block;
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 6px 0 12px;
+      padding: 10px;
+    }
+    [role=status]:not(:empty) { margin-top: 10px; color: var(--info-ink); }
   }
   .doc .badge,
   .viewer .badge {

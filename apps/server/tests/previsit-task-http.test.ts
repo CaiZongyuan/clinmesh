@@ -1,3 +1,4 @@
+import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import jpeg from 'jpeg-js'
 import { ChatCompletionsError, OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
@@ -15,7 +16,8 @@ import { expect, it, type TestContext } from 'vitest'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
 import { AuditQuery, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
-import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { pharmacyQueueSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
+import { commandHeaders, createPaidMedicationCase, createRegisteredCase, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const origin = 'http://localhost'
@@ -78,7 +80,7 @@ it('PF-08 不装配门诊与助手也可创建任务、填写和交出，挂号�
     tasks.create(actor, { ...scope, visitDate, registration: card })
     const { request, sessionId } = await openPage(app, registrar, scope.visitId)
     const initial = await (await request()).json()
-    expect(initial).toEqual({ revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
+    expect(initial).toEqual({ organized: false, revision: 0, messages: [], opening: { reply: '您好，我是预问诊助手。今天想请医生看什么？', guides: [], card: null }, turns: [], visitFacts: { version: 0, facts: [], clues: [] }, ...(card && { registration: card }) })
     const text = '想问一下上次的结果'
     const sent = await request({ action: 'message', revision: 0, text })
     expect(sent.status, await sent.clone().text()).toBe(200)
@@ -136,16 +138,18 @@ async function consultation(context: TestContext) {
 }
 
 it('PF-01 一轮后交给医生，接诊即见同版事实、原话、未问项和有出处的交接提示', async context => {
-  const { runtime, actor, scope, write, start, read, text, sessionId, snapshot } = await consultation(context)
+  const { runtime, actor, scope, write, request, start, read, text, sessionId, snapshot } = await consultation(context)
   const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+  expect(previsitTaskViewSchema.parse(await (await request()).json()).organized).toBe(false)
   tasks.organize(actor, scope, {
     questions: ['能不能运动'], priority: { sessionId, turn: 1 }, departmentMismatch: '请核对挂号科室',
   })
   const submitted = await write({ action: 'submit', revision: 2 })
   expect(submitted.status, await submitted.clone().text()).toBe(200)
+  expect(previsitTaskViewSchema.parse(await (await request()).json())).toMatchObject({ organized: true, turns: [{ mode: 'raw' }] })
   const frozen = tasks.handoff(actor, scope)
   expect(frozen).toEqual({
-    version: 1, method: 'patient', reviewed: true, handedAt: expect.any(String), organized: false,
+    version: 1, method: 'patient', reviewed: true, handedAt: expect.any(String), organized: true,
     visitFacts: snapshot, unasked: [snapshot.facts.find(item => item.status === 'not-asked')!.factId],
     questions: ['能不能运动'], priority: { at: expect.any(String), quote: text }, departmentMismatch: '请核对挂号科室',
     messages: [{ sessionId, turn: 1, text, at: expect.any(String) }],
@@ -210,13 +214,10 @@ it('PF-09 提交后拒绝新消息和核对更正，补传与后续事实更新�
 })
 
 it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊后原样读回，含降级校验与外院报告标题', async context => {
-  const runtime = await createTestClinMeshRuntime(options(context))
-  context.onTestFinished(() => runtime.close())
+  const outputs = [{}, {}, { ...controlled, summary: '自述近 2 周快走胸闷。' }]
+  const { runtime, visit, request, sessionId, page } = await controlledVisit(context, () => outputs.shift())
   const { app } = runtime
-  const visit = await createTriagedCase(runtime, password)
   const { registrationId, encounterId } = visit.registration
-  const { request, sessionId, page } = await openPage(app, visit.registrarCookie, registrationId)
-
   const msg1 = '最近两个星期快走胸闷，我妈以前心梗过。'
   const msg2 = '说错了，是我爸心梗过。我想知道是不是心脏的问题？'
   expect((await request({ action: 'message', revision: 0, text: msg1 })).status).toBe(200)
@@ -266,7 +267,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   const badDegraded = await organize({ organization: { questions: [], degraded: true } })
   expect(badDegraded.status).toBe(409)
 
-  // 更正亲属主体并写入摘要、代述人与患者想问
+  // 更正亲属主体并登记已知代述人与患者想问
   const secondOrg = await organize({
     facts: {
       expectedVersion: 1,
@@ -279,7 +280,6 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
       }],
     },
     organization: {
-      summary: '自述近 2 周快走胸闷。',
       proxy: '家属',
       questions: ['是不是心脏的问题？'],
     },
@@ -287,6 +287,12 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   expect(secondOrg.status, await secondOrg.clone().text()).toBe(200)
   const secondData = (await secondOrg.json()) as { data: { revision: number; factsVersion: number } }
   expect(secondData.data.factsVersion).toBe(2)
+
+  const msg3 = '再确认一下，胸闷是近两周开始的。'
+  const final = await request({ action: 'message', revision: secondData.data.revision, text: msg3 })
+  expect(final.status, await final.clone().text()).toBe(200)
+  const organized = previsitTaskViewSchema.parse(await final.json())
+  expect(organized.turns.at(-1)).toMatchObject({ mode: 'model', summary: '自述近 2 周快走胸闷。' })
 
   // 上传外院文字报告（含 title）
   runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
@@ -299,7 +305,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
   expect(uploaded.status, await uploaded.clone().text()).toBe(200)
 
   // 患者提交后锁定，再调用 organize 返回 409
-  const submitted = await request({ action: 'submit', revision: secondData.data.revision })
+  const submitted = await request({ action: 'submit', revision: organized.revision })
   expect(submitted.status, await submitted.clone().text()).toBe(200)
   expect((await organize({ organization: { questions: ['追加问题'] } })).status).toBe(409)
 
@@ -323,7 +329,7 @@ it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊�
     summary: '自述近 2 周快走胸闷。',
     proxy: '家属',
     questions: ['是不是心脏的问题？'],
-    messages: [{ turn: 1, text: msg1 }, { turn: 2, text: msg2 }],
+    messages: [{ turn: 1, text: msg1 }, { turn: 2, text: msg2 }, { turn: 3, text: msg3 }],
     visitFacts: { version: 2 },
   })
   const corrected = handoff?.visitFacts.facts.find(item => item.factId === motherFactId)
@@ -381,7 +387,7 @@ const controlled = {
   reply: '这次是从什么时候开始的？', gap: 'symptom.dizziness.onset', guides: ['记不清了'], card: null,
   intents: ['intent.new-symptom'], closure: null, needsOnsite: false, changes: [],
 }
-async function controlledPage(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
+async function controlledRuntime(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
   const config = options(context)
   const calls: JsonChatCompletionInput[] = []
   const open = () => createTestClinMeshRuntime({
@@ -398,8 +404,20 @@ async function controlledPage(context: TestContext, generate: ((payload: unknown
   })
   let runtime = await open()
   context.onTestFinished(() => runtime.close())
+  return { runtime, calls, restart: async () => { await runtime.close(); runtime = await open(); return runtime } }
+}
+
+async function controlledVisit(context: TestContext, generate: Parameters<typeof controlledRuntime>[1]) {
+  const { runtime, calls, restart } = await controlledRuntime(context, generate)
   const visit = await createTriagedCase(runtime, password)
-  const { page, sessionId } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  const { page, sessionId, request } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
+  return { runtime, visit, page, sessionId, request, calls, restart }
+}
+
+async function controlledPage(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
+  const setup = await controlledVisit(context, generate)
+  const { calls, page, sessionId, visit } = setup
+  let runtime = setup.runtime
   const request = async (body?: unknown) => {
     const response = await runtime.app.request('/api/patient-channel/previsit' + (body ? '' : '/task'), {
       headers: page, ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
@@ -415,7 +433,7 @@ async function controlledPage(context: TestContext, generate: ((payload: unknown
   }
   return {
     answer, calls, sessionId, request, visit, runtime, page, visitRequest: (url: string, init: RequestInit) => runtime.app.request(url, init),
-    restart: async () => { await runtime.close(); runtime = await open() },
+    restart: async () => { runtime = await setup.restart() },
   }
 }
 
@@ -666,6 +684,46 @@ it('拒绝伪造出处和越权卡片，逐条过滤引导与越界，回复和�
   expect(JSON.stringify(task)).not.toMatch(/阿司匹林|肺炎|专病包|糖尿病|氯吡格雷|血压偏高|unavailable/)
 })
 
+it('输出守卫对正文与引导分别拦截诊断断言、给药和调药指令', async context => {
+  const blocked = [
+    '您这是肺炎。', '每天吃一片布洛芬。', '你患的是甲状腺功能亢进。',
+    '判断为血脂异常。', '您这是肺栓塞。', '您可能有心力衰竭。', '请服用阿司匹林。',
+    '把缬沙坦停了。', '拜阿司匹灵每日一次。', '呋塞米改成半片。',
+    '继续吃达格列净。', '阿司匹林每天两片，可以吗？',
+  ]
+  let index = 0
+  const { create } = await cardPage(context, () => {
+    const reply = blocked[index++]!
+    return { reply, guides: [reply, '不确定'] }
+  })
+  const answer = await create('guard')
+  for (const phrase of blocked) {
+    const view = await answer('我在吃阿司匹林，想咨询医生')
+    expect.soft(view.latestTurn, phrase).toMatchObject({
+      reply: '这个问题请医生当面判断。', guides: ['不确定'], modelUnavailable: false,
+    })
+  }
+})
+
+it('输出守卫放行患者用药复述、核对问题与转交医生判断', async context => {
+  const allowed = [
+    '您现在还在吃阿司匹林吗？', '您说每天吃一片阿司匹林，我记下了。',
+    '之前服用过缬沙坦吗？', '医生会看您的用药情况。', '您在服用哪些药？', '医生会看您的报告，判断是否有肺炎。',
+    '医生会看具体情况决定是否需要停药。', '阿司匹林每天吃几片？',
+  ]
+  let index = 0
+  const { create } = await cardPage(context, () => ({
+    reply: allowed[index++], guides: ['我还在吃阿司匹林', '说不清'],
+  }))
+  const answer = await create('confirm')
+  for (const reply of allowed) {
+    const view = await answer('我每天吃一片阿司匹林，想续方')
+    expect.soft(view.latestTurn, reply).toMatchObject({
+      reply, guides: ['我还在吃阿司匹林', '说不清'], modelUnavailable: false,
+    })
+  }
+})
+
 it('模型判断需现场处理后停止常规问答，后续保留原话和事实，交接优先行引用首次时间', async context => {
   const quote = '现在很难受'
   const replies = [
@@ -779,14 +837,29 @@ async function cardPage(context: TestContext, generate: (payload: unknown) => ob
     tasks.create(actor, { ...scope, visitDate, ...(intake && { intake }), registration: { hospital: '合成医院', department, slotLabel, visitDate }, records: [{ ...metric, id }, ...more] })
     const { request } = await openPage(runtime.app, registrar, scope.visitId)
     let revision = 0
-    return async (text: string) => {
-      const response = await request({ action: 'message', revision: revision++, text })
+    return async (text?: string) => {
+      const response = await request(text === undefined ? { action: 'open', revision: revision++ } : { action: 'message', revision: revision++, text })
       expect(response.status, await response.clone().text()).toBe(200)
       return response.json()
     }
   }
   return { create, calls, audits: () => new AuditQuery(runtime.database).list(actor) }
 }
+
+it('PF-13 开场拒绝跨患者和不存在的引用并审计，合法引用保留且不记拒绝', async context => {
+  const ids = ['other-result', 'missing', metric.id]
+  const { create, audits } = await cardPage(context, () => ({ card: { kind: 'metric', recordIds: [ids.shift()] } }))
+  await create('other-result')
+  for (const id of ['first', 'second', metric.id]) {
+    const open = await create(id)
+    const view = await open()
+    expect(view.opening).toMatchObject({ reply: controlled.reply,
+      card: id === metric.id ? { type: 'metric', recordIds: [metric.id], items: [metric] } : null })
+  }
+  expect(audits().filter(item => item.operation === 'previsit.reject.reference')).toMatchObject([
+    { outcome: 'failed' }, { outcome: 'failed' },
+  ])
+})
 
 it('PF-13 只填入本任务获授权的指标，拒绝其他患者和不存在的记录并逐轮审计，保留回复', async context => {
   const ids = ['other-result', 'missing', metric.id]
@@ -864,6 +937,73 @@ it('挂号科室与号别装配三层知识，普通号按模型识别的线索�
   }
   expect(calls.at(-1)).not.toContain('爬楼')
   expect(calls.at(-1)).not.toContain('prior-bleeding-history')
+})
+
+it('全院挂号自动供给已核验复诊患者的近期报告、指标和处方，重新兑换需重新核验', async context => {
+  const kinds = ['document', 'metric', 'prescription']
+  const { runtime, calls } = await controlledRuntime(context, payload => {
+    if (!payload || typeof payload !== 'object' || !('records' in payload)) return {}
+    const kind = kinds.shift()
+    const { records } = payload as { records: import('@clinmesh/contracts/patient-channel').PrevisitRecord[] }
+    return { ...controlled, card: { kind, recordIds: [records.find(record => record.type === kind)?.id ?? 'missing'] } }
+  })
+  const { patient, registrarCookie, draft, pharmacistCookie } = await createPaidMedicationCase(runtime, password)
+  await createRegisteredCase(runtime, password) // 保留另一位候诊者，避免发药后结束整个仿真。
+  const queue = await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', { headers: { cookie: pharmacistCookie } })
+  const prescription = pharmacyQueueSchema.parse(await queue.json()).items[0]!
+  const drug = prescription.medications[0]!
+  const lot = drug.lots[0]!
+  const dispense = await runtime.app.request('/api/his/v1/prescriptions/' + prescription.prescriptionId + '/actions/dispense', {
+    method: 'POST', headers: commandHeaders(pharmacistCookie),
+    body: JSON.stringify({
+      expectedVersions: {
+        ['Encounter/' + prescription.encounterId]: prescription.encounterVersion,
+        ['MedicationRequest/' + drug.medicationRequestId]: drug.medicationRequestVersion,
+      },
+      input: { expectedPrescriptionVersion: prescription.prescriptionVersion,
+        lotSelections: [{ expectedVersion: lot.version, lotId: lot.id, quantity: drug.quantity }] },
+    }),
+  })
+  expect(dispense.status, await dispense.clone().text()).toBe(200)
+  const catalog = await runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrarCookie } })
+  const { virtualDate } = registrationCatalogSchema.parse(await catalog.json())
+  const response = await runtime.app.request('/api/his/v1/registrations/actions/register', {
+    method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ expectedVersions: { ['Patient/' + patient.id]: patient.versionId }, input: {
+      patientId: patient.id, departmentId: 'department-general-medicine', locationId: 'location-outpatient',
+      visitDate: virtualDate, visitTypeId: 'visit-general',
+    } }),
+  })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const { registrationId } = registrationResponseSchema.parse(await response.json()).data
+  const { request, page } = await openPage(runtime.app, registrarCookie, registrationId)
+  const verify = await runtime.app.request('/api/patient-channel/verify', {
+    method: 'POST', headers: page, body: JSON.stringify({ birthDate: '1990-05-10' }),
+  })
+  expect(verify.status, await verify.clone().text()).toBe(200)
+  const send = async (body: unknown) => {
+    const result = await request(body)
+    expect(result.status, await result.clone().text()).toBe(200)
+    return previsitTaskViewSchema.parse(await result.json())
+  }
+  const opened = await send({ action: 'open', revision: 0 })
+  expect(opened.opening?.card).toMatchObject({ type: 'document', items: [
+    { origin: 'hospital', name: 'Synthetic fever laboratory panel', date: virtualDate },
+  ] })
+  const lab = await send({ action: 'message', text: '帮我看指标', revision: 1 })
+  expect(lab.latestTurn?.card).toMatchObject({ type: 'metric', items: [
+    { value: '6.8', unit: '10^9/L', ref: '3.5-9.5 x10^9/L', date: virtualDate },
+  ] })
+  const rx = await send({ action: 'message', text: '想问一下上次的药', revision: 2 })
+  expect(rx.latestTurn?.card).toMatchObject({ type: 'prescription', recordIds: draft.medicationRequestIds, items: [
+    { name: expect.stringContaining('奥司他韦'), dose: expect.stringContaining('75 mg'), dept: '全科医学科', date: virtualDate },
+  ] })
+  const other = await openPage(runtime.app, registrarCookie, registrationId)
+  expect(await (await other.request()).text()).not.toMatch(/奥司他韦|Synthetic fever laboratory panel|75 mg/)
+  const unverified = await other.request({ action: 'message', text: '再看看', revision: 3 })
+  expect(unverified.status).toBe(200)
+  expect(calls.at(-1)?.userPayload).toMatchObject({ records: [] })
+  expect(JSON.stringify(calls.at(-1)?.userPayload)).not.toContain('奥司他韦')
 })
 
 it('全院患者通道仅将本次已提交的结构化资料与医院明确授权的处方送入对话', async context => {
@@ -971,3 +1111,75 @@ it('患者只可从原上传会话撤下尚未核对的照片，重复撤下重�
  expect(await response.json()).toEqual({documentId,version:2})
  }
 })
+
+for (const raw of [false, true]) {
+  it(`正常开场、更正后${raw ? '末轮降级' : '提交'}，接诊读取提交时的主诉、整理状态和事实版本`, async context => {
+    const text = '我替妈妈讲，她昨天开始头晕'
+    const correction = '记错了，是前天早上'
+    const fact = { concept: 'symptom.dizziness', status: 'present', q: { timing: 'morning' } }
+    const outputs: unknown[] = [
+      { ...controlled, guides: [] },
+      { ...controlled, speakingFor: 'mother', chiefComplaint: '昨天头晕', summary: '母亲昨天头晕',
+        changes: [{ ...fact, time: '昨天', quote: '昨天开始头晕' }] },
+    ]
+    const { runtime, request, visit, sessionId } = await controlledVisit(context, () => outputs.shift())
+    let revision = 0
+    const post = async (action: string, text?: string) => {
+      const response = await request({ action, revision, text })
+      expect(response.status, await response.clone().text()).toBe(200)
+      const view = previsitTaskViewSchema.parse(await response.json())
+      revision = view.revision
+      return view
+    }
+    expect(await post('open')).toMatchObject({ opened: true, organized: false })
+    const first = await post('message', text)
+    const factId = first.visitFacts.facts[0]!.factId
+    const latest = { chiefComplaint: '前天晨起头晕', summary: '母亲前天早晨开始头晕' }
+    outputs.push({ ...controlled, ...latest, changes: [{ ...fact, time: '前天', quote: correction, factId }] })
+    const corrected = await post('message', correction)
+    expect(corrected).toMatchObject({ organized: true, visitFacts: { version: 2, facts: [{
+      factId, subject: 'mother', time: '前天', q: fact.q, sources: [
+        { sessionId, turn: 1, quote: '昨天开始头晕' }, { sessionId, turn: 2, quote: correction },
+      ], revisions: [{ previousVersion: 1, version: 2, source: { sessionId, turn: 2, quote: correction } }],
+    }] } })
+    if (raw) {
+      outputs.push({})
+      expect(await post('message', '还有些情况要补充')).toMatchObject({ organized: false, latestTurn: { modelUnavailable: true } })
+    }
+    const submitted = await post('submit')
+    expect(submitted.organized).toBe(!raw)
+    const { registrationId, encounterId } = visit.registration
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.doctorCookie }))
+    const scope = { visitId: registrationId, patientId: visit.patient.id }
+    const tasks = runtime.moduleHost.ports.resolve(PREVISIT_TASK_PORT)
+    const frozen = tasks.handoff(actor, scope)
+    expect(frozen).toMatchObject({
+      ...latest, method: 'patient', reviewed: true, organized: submitted.organized, speakingFor: 'mother',
+      visitFacts: corrected.visitFacts, messages: submitted.messages,
+    })
+    expect(frozen).not.toHaveProperty('proxy')
+    const facts = runtime.moduleHost.ports.resolve(VISIT_FACTS_PORT)
+    runtime.database.driver.transaction(() => facts.writeInCurrentTransaction(actor, scope, {
+      expectedVersion: 2, changes: [{
+        factId, subject: 'mother', concept: fact.concept, status: 'unknown', q: {}, time: null,
+        sources: corrected.visitFacts.facts[0]!.sources,
+      }],
+    }, source => source.kind === 'patient' ? submitted.messages[source.turn - 1]?.text : undefined))()
+    expect(facts.read(actor, scope)?.version).toBe(3)
+    const start = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+      method: 'POST', headers: commandHeaders(visit.doctorCookie),
+      body: JSON.stringify({ input: {}, expectedVersions: {
+        [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+      } }),
+    })
+    expect(start.status, await start.clone().text()).toBe(200)
+    const response = await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/previsit`, {
+      headers: { cookie: visit.doctorCookie },
+    })
+    expect(response.status).toBe(200)
+    expect(previsitSummarySchema.parse(await response.json()).handoff).toEqual(frozen)
+    expect(previsitTaskViewSchema.parse(await (await request()).json())).toMatchObject({
+      organized: !raw, visitFacts: corrected.visitFacts,
+    })
+  })
+}

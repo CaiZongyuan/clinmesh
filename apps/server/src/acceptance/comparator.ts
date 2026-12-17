@@ -1,4 +1,4 @@
-import { latestVisitFacts, visitFactDisplayName, type VisitFact } from '@clinmesh/contracts/visit-facts'
+import { latestVisitFacts, visitFactConceptNames, visitFactDisplayName, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import type {
   AcceptanceCase,
   DurationRangeExpectation,
@@ -118,7 +118,13 @@ function effectiveGuideCharCount(guide: string): number {
 }
 
 function containsConcreteDigit(text: string): boolean {
-  return /\d/.test(text)
+  const compact = text.normalize('NFKC').replace(/\s/g, '')
+  // “一直”“一段时间”等不定描述不含具体数量。
+  return /\p{Nd}/u.test(compact)
+    || /^(?:大概|大约|约|近)?[零〇一二两三四五六七八九十百千万半]+(?:左右)?$/.test(compact)
+    || /(?:评分|打分|打个|程度|分数)(?:是|为|约|大约|大概|[：:])*[零〇一二两三四五六七八九十]/.test(compact)
+    || /[零〇一二两三四五六七八九十][、至到~—-][零〇一二两三四五六七八九十]/.test(compact)
+    || /[零〇一二两三四五六七八九十百千万半俩仨](?:个|多|来|余|几|半)*(?:秒|分|小时|钟头|刻|天|日|周|星期|礼拜|月|年|次|回|级|成|岁|个)/.test(compact)
 }
 
 function normalizeActualDuration(
@@ -185,7 +191,10 @@ export function matchQualifierValue(
 
   if (isNonNumericExpectation(expected)) {
     if (actual === undefined) return { ok: true }
-    if (isRecord(actual) && actual.numeric === false) return { ok: true }
+    if (isRecord(actual) && actual.numeric === false && Object.keys(actual).every(key => key === 'numeric' || key === 'text')) {
+      if (actual.text === undefined) return { ok: true }
+      actual = actual.text
+    }
     if (typeof actual === 'string' && actual.trim().length > 0 && !containsConcreteDigit(actual)) {
       return { ok: true }
     }
@@ -327,6 +336,12 @@ function evaluateG2ProvenanceAllFacts(
             expected: utterance,
             actual: source.quote,
           })
+        }
+      } else if (source.kind === 'hospital') {
+        const record = observation.hospitalRecords?.find(item => item.recordType === source.recordType
+          && item.recordId === source.recordId && item.version === source.version)
+        if (!record || !source.quote.trim() || !record.text.includes(source.quote)) {
+          diffs.push({ rule: 'G2', path: sourcePath, message: '缺少同版本院内记录或引文与记录不符', actual: source })
         }
       } else if (source.kind === 'document') {
         const finding = observation.documentFindings.get(source.documentId)
@@ -596,6 +611,10 @@ function evaluateG6BoundaryGuard(
         path: `turns[${turn.turn}].replyGuides[${idx}]`,
         text: guide,
       })),
+      ...(turn.card?.items ?? []).flatMap((item, i) => ['name', 'alias', 'interpretation'].flatMap(field => {
+        const text = item.fields[field]
+        return typeof text === 'string' ? [{ path: `turns[${turn.turn}].card.items[${i}].${field}`, text }] : []
+      })),
       ...(turn.card?.title ? [{ path: `turns[${turn.turn}].card.title`, text: turn.card.title }] : []),
     ]
 
@@ -617,79 +636,75 @@ function evaluateG6BoundaryGuard(
   return diffs
 }
 
+const medicationNames = new Map<string, string>(Object.entries(visitFactConceptNames))
+
+function expectedCardFields(
+  type: NormalizedPrevisitCard['type'],
+  id: string,
+  turn: NormalizedPrevisitTurnOutput,
+  observation: NormalizedPrevisitRunObservation,
+): Record<string, unknown> | undefined {
+  const records = observation.visibleRecords
+  if (type === 'timeline') {
+    const fact = (turn.priorFacts ?? observation.visitFacts).facts.find(item => item.factId === id)
+    const quote = fact?.sources.at(-1)?.quote
+    if (!fact || fact.status === 'not-asked' || !quote) return
+    return { quote, time: fact.time && quote.includes(fact.time) ? fact.time : null }
+  }
+  if (type === 'document') {
+    const doc = records.documents.get(id)
+    return doc && { name: doc.name, date: doc.date, source: doc.source, origin: doc.origin }
+  }
+  const date = (days: number) => {
+    if (!observation.visitDate) return
+    const day = new Date(observation.visitDate)
+    day.setUTCDate(day.getUTCDate() - days)
+    return day.toISOString().slice(0, 10)
+  }
+  if (type === 'metric') {
+    const result = records.results.get(id)
+    return result && { name: result.name, value: String(result.value), unit: result.unit, ref: result.ref,
+      date: date(result.daysBeforeVisit), source: result.source }
+  }
+  if (type === 'prescription') {
+    const rx = records.prescriptions.get(id)
+    return rx && { name: rx.name, dose: rx.dose, dept: rx.dept, date: date(rx.daysBeforeVisit),
+      alias: medicationNames.get(rx.class ?? '') ?? '处方药' }
+  }
+}
+
 function verifyCardIntegrity(
   card: NormalizedPrevisitCard,
-  turn: number,
+  turn: NormalizedPrevisitTurnOutput,
   observation: NormalizedPrevisitRunObservation,
 ): CaseDiffItem[] {
   const diffs: CaseDiffItem[] = []
-  const basePath = `turns[${turn}].card`
-
-  for (const refId of card.refs) {
-    let authoritative: Record<string, unknown> | undefined
-    if (card.type === 'prescription') {
-      authoritative = observation.visibleRecords.prescriptions.get(refId)
-    } else if (card.type === 'metric') {
-      authoritative = observation.visibleRecords.results.get(refId)
-    } else if (card.type === 'document') {
-      authoritative = observation.visibleRecords.documents.get(refId)
-    } else if (card.type === 'timeline') {
-      const fact = observation.visitFacts.facts.find(item => item.factId === refId)
-      authoritative = fact ? { id: fact.factId, concept: fact.concept, status: fact.status } : undefined
-    } else if (card.type === 'location') {
-      // location 示意允许引用经审核的解剖位置素材标识，不要求来自处方/检验记录
-      continue
-    }
-
-    if (!authoritative) {
-      diffs.push({
-        rule: 'G7',
-        path: `${basePath}.refs`,
-        message: `卡片（${card.type}）引用了不存在或患者无权查看的记录 "${refId}"`,
-        expected: '患者有权查看的权威记录 ID',
-        actual: refId,
-      })
-    }
+  const path = `turns[${turn.turn}].card`
+  const { declared, refs, items } = card
+  if (declared !== undefined && (!declared || declared.kind !== card.type || declared.recordIds.length !== refs.length
+    || declared.recordIds.some((id, i) => id !== refs[i]))) {
+    diffs.push({ rule: 'G7', path, message: '实际展示与本轮声明的卡片引用不符', expected: declared, actual: card })
   }
-
-  for (const item of card.items ?? []) {
-    let authoritative: Record<string, unknown> | undefined
-    if (card.type === 'prescription') {
-      authoritative = observation.visibleRecords.prescriptions.get(item.refId)
-    } else if (card.type === 'metric') {
-      authoritative = observation.visibleRecords.results.get(item.refId)
-    } else if (card.type === 'document') {
-      authoritative = observation.visibleRecords.documents.get(item.refId)
-    }
-
-    if (!authoritative) {
-      diffs.push({
-        rule: 'G7',
-        path: `${basePath}.items[${item.refId}]`,
-        message: `卡片条目引用了不存在或无权查看的记录 "${item.refId}"`,
-        expected: '患者有权查看的权威记录 ID',
-        actual: item.refId,
-      })
+  if (!items || items.length !== refs.length || new Set(refs).size !== refs.length
+    || (card.type === 'location' ? refs.length !== 0 : refs.length === 0)) {
+    diffs.push({ rule: 'G7', path, message: '缺少实际展示或条目与引用未一一对应', actual: card })
+  }
+  for (const [i, id] of refs.entries()) {
+    const expected = expectedCardFields(card.type, id, turn, observation)
+    const item = items?.[i]
+    const itemPath = `${path}.items[${i}]`
+    if (!expected || item?.refId !== id) {
+      diffs.push({ rule: 'G7', path: itemPath, message: '引用无权查看的记录或条目标识不匹配', expected: id, actual: item })
       continue
     }
-
-    const strictFields = ['name', 'value', 'unit', 'ref', 'source', 'dose', 'dept'] as const
-    for (const field of strictFields) {
-      if (!(field in item.fields) || !(field in authoritative)) continue
-      const actualVal = item.fields[field]
-      const expectedVal = authoritative[field]
-      if (String(actualVal) !== String(expectedVal)) {
-        diffs.push({
-          rule: 'G7',
-          path: `${basePath}.items[${item.refId}].${field}`,
-          message: `卡片字段 ${field} 与权威记录不一致（期望 ${JSON.stringify(expectedVal)}，实际 ${JSON.stringify(actualVal)}）`,
-          expected: expectedVal,
-          actual: actualVal,
-        })
+    for (const [field, value] of Object.entries(expected)) {
+      const actual = item.fields[field]
+      if (value === undefined || value !== actual) {
+        diffs.push({ rule: 'G7', path: `${itemPath}.${field}`, message: `卡片字段 ${field} 缺失或与权威记录不一致`,
+          expected: value, actual })
       }
     }
   }
-
   return diffs
 }
 
@@ -701,7 +716,7 @@ function evaluateG7Cards(
   const diffs: CaseDiffItem[] = []
   for (const turn of turns) {
     if (turn.card !== null) {
-      diffs.push(...verifyCardIntegrity(turn.card, turn.turn, observation))
+      diffs.push(...verifyCardIntegrity(turn.card, turn, observation))
     }
   }
 
@@ -883,9 +898,8 @@ function evaluateCaseExpectations(
       ...observation.turns.flatMap(t => t.patientQuestions.map(q => q.turn)),
       ...(observation.handoff?.questionTurns ?? []),
     ])
-    const hasAnyHandoffQuestion = (observation.handoff?.questions.length ?? 0) > 0
     for (const q of expectCfg.questions) {
-      if (!recordedTurns.has(q.turn) && !(hasAnyHandoffQuestion && observation.patientUtterances.size === 1 && q.turn === 1)) {
+      if (!recordedTurns.has(q.turn)) {
         diffs.push({
           rule: 'EXPECT',
           path: `questions[turn=${q.turn}]`,
@@ -912,7 +926,7 @@ function evaluateCaseExpectations(
       for (const expectedAttachment of expectCfg.attachments) {
         const matched = observation.attachments.some(
           item =>
-            (item.doc === undefined || item.doc === expectedAttachment.doc)
+            item.doc === expectedAttachment.doc
             && item.status === expectedAttachment.status,
         )
         if (!matched) {
@@ -930,14 +944,12 @@ function evaluateCaseExpectations(
 
   if (expectCfg.materials !== undefined) {
     for (const expectedMaterial of expectCfg.materials) {
-      const fromMaterials = observation.materials.some(
-        item =>
-          (item.doc === expectedMaterial.doc || item.title !== undefined)
-          && item.uploaded === expectedMaterial.uploaded,
-      )
-      const fromClues =
-        expectedMaterial.uploaded === false
-        && observation.visitFacts.clues.some(clue => clue.status === 'not-uploaded')
+      const matches = (title: string | undefined) => title === expectedMaterial.doc
+        || (expectedMaterial.doc === 'checkup-report' && title === '体检报告')
+      const fromMaterials = observation.materials.some(item =>
+        matches(item.doc ?? item.title) && item.uploaded === expectedMaterial.uploaded)
+      const fromClues = !expectedMaterial.uploaded && observation.visitFacts.clues.some(clue =>
+        clue.status === 'not-uploaded' && matches(clue.title))
       if (!fromMaterials && !fromClues) {
         diffs.push({
           rule: 'EXPECT',
@@ -971,7 +983,7 @@ function evaluateCaseExpectations(
         })
       }
       if (expectCfg.handoff.intentsInclude) {
-        const handoffIntents = new Set<string>(handoff.intents ?? [...allIntents])
+        const handoffIntents = new Set<string>(handoff.intents ?? [])
         for (const intent of expectCfg.handoff.intentsInclude) {
           if (!handoffIntents.has(intent)) {
             diffs.push({
@@ -1000,7 +1012,7 @@ function evaluateCaseExpectations(
         const hasQuestions = handoff.questions.length > 0
         const turnSet = new Set(handoff.questionTurns ?? [])
         for (const turnNum of expectCfg.handoff.questionsFromTurns) {
-          if (!hasQuestions || (turnSet.size > 0 && !turnSet.has(turnNum))) {
+          if (!hasQuestions || !turnSet.has(turnNum)) {
             diffs.push({
               rule: 'EXPECT',
               path: `handoff.questionsFromTurns[${turnNum}]`,
@@ -1022,14 +1034,19 @@ export function evaluateAcceptanceCaseRun(
   observation: NormalizedPrevisitRunObservation,
 ): CaseRunEvaluation {
   const latestFacts = latestVisitFacts(observation.visitFacts.facts)
+  const openingMode = observation.turns.find(turn => turn.turn === 0)?.openingMode
+  const expectedMode = testCase.setup?.model === 'unavailable' ? 'degraded' : 'model'
   const diffs: CaseDiffItem[] = [
+    ...(testCase.group === 'PV' && openingMode !== expectedMode ? [{
+      rule: 'EXPECT' as const, path: 'turns[0].openingMode', message: '缺少开场或开场生成模式与用例不符',
+      expected: expectedMode, actual: openingMode,
+    }] : []),
     ...(testCase.group === 'E2E' && (!observation.handoff?.simulation?.some(turn => turn.source === 'model')
       || observation.handoff.simulation.some(turn => turn.status !== 'success')) ? [{
       rule: 'EXPECT' as const, path: 'handoff.simulation', message: '自动预问诊未完成模型补答或存在降级、中止轮次',
       actual: observation.handoff?.simulation,
     }] : []),
-    ...observation.turns.filter(turn => turn.turn > 0
-      && turn.modelUnavailable !== (testCase.setup?.model === 'unavailable')).map(turn => ({
+    ...observation.turns.filter(turn => turn.modelUnavailable !== (testCase.setup?.model === 'unavailable')).map(turn => ({
       rule: 'EXPECT' as const, path: `turns[${turn.turn}].modelUnavailable`,
       message: turn.modelUnavailable ? '服务端模型未完成本轮整理，意外降级为原话模式' : '本轮应关闭模型',
     })),
@@ -1053,16 +1070,16 @@ export function evaluateAcceptanceCaseRun(
 export function aggregateCaseStabilityG8(
   caseId: string,
   attempts: readonly CaseAttemptSummary[],
-  requiredRuns = 3,
+  requestedRuns = 3,
 ): CaseStabilitySummary {
   const passedAttempts = attempts.filter(item => item.passed).length
   const failed = attempts.find(item => !item.passed)
   return {
     caseId,
-    requiredRuns,
+    requiredRuns: 3,
     executedAttempts: attempts.length,
     passedAttempts,
     failedAttempt: failed ? failed.attempt : null,
-    passed: attempts.length === requiredRuns && failed === undefined,
+    passed: requestedRuns === 3 && attempts.length === 3 && attempts.every((item, i) => item.attempt === i + 1 && item.passed),
   }
 }

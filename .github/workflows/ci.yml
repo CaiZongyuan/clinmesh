@@ -85,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           ref: ${{ github.sha }}
       - uses: ./.github/actions/ci-setup
       - name: 校验冻结用例哈希（SYS-04）与确定性用例覆盖（SYS-06）

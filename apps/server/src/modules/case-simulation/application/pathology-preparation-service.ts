@@ -26,7 +26,6 @@ import type { CaseSourceKeepCriteria } from '../domain/case-source-types.ts'
 import { PathologyPreparationError } from '../domain/errors.ts'
 import type { SourceResource } from '../domain/imaging-preparation.ts'
 import {
-  indexVisitStart,
   matchCasePathology,
   pathologyMatchingCatalogHash,
   pathologySourceProcedures,
@@ -238,16 +237,15 @@ export class PathologyPreparationService {
       return { readyExamCodes: new Set(), sourceProcedures }
     }
     const caseId = this.#preparations.materializedCase(context.workspaceId, context.epoch, visit)
-    const truth = caseId === undefined ? undefined : this.#cases.getTruthForSimulator(context.workspaceId, caseId)
-    if (rules === undefined || caseId === undefined || truth === undefined) return { readyExamCodes, sourceProcedures }
+    if (rules === undefined || caseId === undefined) return { readyExamCodes, sourceProcedures }
     const historyResources = this.#cases.getVisibleResourcesForSimulator(context.workspaceId, caseId)
-    const visitStart = indexVisitStart(truth.hiddenResources, truth.indexEncounterReference)
     for (const service of rules.services) {
       sourceProcedures.set(service.examCode, pathologySourceProcedures({
         codeSystem: rules.codeSystem,
         historyResources,
         service,
-        visitStart,
+        // 病例编译时已按就诊起点截断可见历史，临床目录不能回读隐藏就诊。
+        visitStart: undefined,
       }))
     }
     return { readyExamCodes, sourceProcedures }

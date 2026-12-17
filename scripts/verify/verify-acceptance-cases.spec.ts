@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -14,7 +15,7 @@ import {
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const tempDirs: string[] = []
 
-function makeTempRepo(): string {
+function makeTempRepo(withBaseline = true): string {
   const dir = mkdtempSync(join(tmpdir(), 'clinmesh-acceptance-verify-'))
   tempDirs.push(dir)
   mkdirSync(join(dir, 'data/manifests'), { recursive: true })
@@ -23,6 +24,13 @@ function makeTempRepo(): string {
     resolve(REPO_ROOT, ACCEPTANCE_CASES_RELATIVE_PATH),
     join(dir, ACCEPTANCE_CASES_RELATIVE_PATH),
   )
+  if (withBaseline) {
+    copyFileSync(resolve(REPO_ROOT, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH), join(dir, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH))
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir })
+    git('init', '-q', '-b', 'issue-683-outpatient')
+    git('add', '.')
+    git('-c', 'user.name=测试', '-c', 'user.email=test@example.invalid', 'commit', '-qm', '提交待交付清单')
+  }
   return dir
 }
 
@@ -165,4 +173,42 @@ describe('SYS-04 & SYS-06 冻结用例哈希与确定性用例覆盖门禁', () 
     expect(result.ok).toBe(false)
     expect(result.errors.some(err => err.includes('PF-01') && err.includes('只允许删减'))).toBe(true)
   })
+})
+
+it('SYS-06 跳过祖先内的嵌套和参数化测试均不算覆盖', () => {
+  const sample = `
+    describe.skip('外层', () => describe('内层', () => it('甲', () => {})))
+    test.describe.skip('外层', () => test('乙', () => {}))
+    describe.skip.each([1])('外层', () => it.each([1])('丙', () => {}))
+    skip('整组', () => test('丁', () => {}))
+    describe('外层', () => { test.skip(); test('戊', () => {}) })
+    describe('执行', () => it('己', () => {}))
+  `
+  expect(extractActiveTestTitles(sample, 'sample.spec.ts').map(t => t.title)).toEqual(['己'])
+})
+
+it('SYS-06 同时删除测试并把已交付编号放回清单仍失败', () => {
+  const dir = makeTempRepo(false)
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir })
+  git('init', '-q', '-b', 'issue-683-outpatient')
+  const file = join(dir, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH)
+  const tests = join(dir, 'apps/server/tests/covered.test.ts')
+  const ids = verifyFrozenCasesHash(dir).deterministicCaseIds
+  const cover = (items: readonly string[]) => writeFileSync(tests, items.map(id => `it('${id}', () => {})`).join('\n'))
+  const pending = (ids: string[]) => writeFileSync(file, JSON.stringify({
+    schema: 'clinmesh.acceptance-cases-pending/v1', note: '受控清单', pending: ids.map(id => ({ id, tickets: ['T12'] })),
+  }))
+  pending([])
+  cover(ids)
+  git('add', '.')
+  git('-c', 'user.name=测试', '-c', 'user.email=test@example.invalid', 'commit', '-qm', '测试基线')
+  git('switch', '-qc', 'fixture')
+  expect(verifyDeterministicCaseCoverage(dir).ok).toBe(true)
+  cover(ids.filter(id => id !== 'PF-05'))
+  pending(['PF-05'])
+  git('add', '.')
+  git('-c', 'user.name=测试', '-c', 'user.email=test@example.invalid', 'commit', '-qm', '回填待交付清单')
+  const result = verifyDeterministicCaseCoverage(dir)
+  expect(result.ok).toBe(false)
+  expect(result.errors.some(error => error.includes('PF-05') && error.includes('只允许删减'))).toBe(true)
 })

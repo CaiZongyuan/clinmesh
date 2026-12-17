@@ -1,7 +1,5 @@
-import { Camera, FileText, RefreshCw, ShieldCheck, UploadCloud } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
-import { Badge } from '@clinmesh/ui/components/badge'
 
 export async function prepare(file: File): Promise<Blob> {
   if (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))) return file.slice(0, file.size, 'application/pdf')
@@ -56,13 +54,7 @@ const statusLabel: Record<Target['status'], string> = {
   expired: '原件已过期',
 }
 
-const statusBadgeVariant: Record<Target['status'], 'secondary' | 'outline' | 'destructive'> = {
-  pending: 'secondary',
-  archived: 'outline',
-  expired: 'destructive',
-}
-
-export function Upload({ page, data, draft, refresh, camera }: { camera?: boolean; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
+export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }: { onMaterial?: (material: { title: string; id: string }) => void; onSupplement?: (id: string) => void; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
   const [notice, setNotice] = useState('')
   const [institution, setInstitution] = useState('')
   const [date, setDate] = useState('')
@@ -72,7 +64,9 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
   const [pickedName, setPickedName] = useState('')
   const request = useRef<AbortController | undefined>(undefined)
   const picker = useRef<HTMLInputElement>(null)
-  const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && item.status === 'pending')
+  const replaced = new Set(data.documents.map(item => item.supplements))
+  const available = (item: Target) => item.status === 'pending' && !replaced.has(item.documentId)
+  const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && available(item))
   function changeTarget(next?: Target) {
     if (next && next.documentId === target?.documentId && next.version === target.version) return
     if (picker.current) picker.current.value = ''
@@ -97,8 +91,9 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
         headers: { 'X-Patient-Page': page }, method: 'POST', cache: 'no-store', signal: controller.signal,
       })
       if (!response.ok) throw new Error()
-      documentReceiptSchema.parse(await response.json())
+      const receipt = documentReceiptSchema.parse(await response.json())
       if (!controller.signal.aborted) {
+        if (data.materialTitle) onMaterial?.({ title: data.materialTitle, id: receipt.documentId })
         setNotice('随身报告已提交，等待医生核对。')
         await refresh()
       }
@@ -109,7 +104,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
 
   async function submit(file?: File, birthDate?: string) {
     if (busy || (!file && !birthDate)) return
-    if (target && targetIndex < 0) return
+    if (file && (!target || targetIndex < 0 || !data.verified)) return
     setBusy(true)
     setNotice('')
     const controller = new AbortController()
@@ -163,6 +158,7 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
         documentReceiptSchema.parse(await response.json())
         if (key) draft.pending?.delete(key)
         if (controller.signal.aborted) return
+        if (target) onSupplement?.(target.documentId)
         changeTarget()
         setNotice('已上传，等待医生核对。')
       } else patientSessionSchema.parse(await response.json())
@@ -172,113 +168,75 @@ export function Upload({ page, data, draft, refresh, camera }: { camera?: boolea
   }
 
   const activeFileLabel = photo ? `已拍摄 · ${photo.name}` : pickedName ? `已选择 · ${pickedName}` : ''
-  const maxSizeLabel = data.fileBytes >= 1024 * 1024
-    ? `${(data.fileBytes / (1024 * 1024)).toFixed(0)} MB`
-    : `${Math.round(data.fileBytes / 1024)} KB`
-
-  return <div className="upload-shell">
-    {data.materialTitle && !target && <section className="banner upload-quick-card" aria-label="角色卡随身外院报告">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-base"><FileText className="size-4 shrink-0 text-primary" aria-hidden="true" /><span>角色卡随身外院报告</span></h2>
-        <Badge variant="secondary">快捷交付</Badge>
-      </div>
-      <small className="upload-hint">一键交给接诊医生核验原件，不会自动写入病历。</small>
-      <button disabled={busy} type="button" onClick={() => void submitMaterial()}>
+  return <div className="supplements">
+    {data.materialTitle && !target && (
+      <button className="doc" disabled={busy} type="button" onClick={() => void submitMaterial()}>
+        <span className="sr-only">角色卡随身外院报告</span>
         提交随身报告 · {data.materialTitle}
       </button>
-    </section>}
-    <form className="upload-form" onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-base">
-          {target ? <RefreshCw className="size-4 shrink-0 text-primary" aria-hidden="true" /> : <UploadCloud className="size-4 shrink-0 text-primary" aria-hidden="true" />}
-          <span>{target ? '补交完整报告' : camera ? '拍照或选择报告' : '上传检查报告或照片'}</span>
-        </h2>
-        <Badge variant="outline">{target ? '原件替换' : '图片 / PDF'}</Badge>
+    )}
+    {data.canVerify && !data.verified && (
+      <details className="sec">
+        <summary>复诊核对与补件（可选）</summary>
+        <form autoComplete="off" onSubmit={event => {
+          event.preventDefault()
+          const input = event.currentTarget.querySelector('input')!
+          void submit(undefined, input.value)
+          input.value = ''
+        }}>
+          <label>出生日期<input data-agent-secret="" type="date" required disabled={busy} /></label>
+          <button className="btn primary block" disabled={busy}>核对本人信息</button>
+        </form>
+      </details>
+    )}
+    {data.verified && <>
+      <div className="sec">
+        <h3>已核对本人 · 资料核对状态</h3>
+        <small>原件替换后旧采信依据立即失效，需医生重新核对。</small>
+        {data.documents.map((item, index) => <article className="doc" key={item.documentId}>
+          <div>
+            <div className="t">{targetLabel(item, index)}</div>
+            <div className="s">{new Date(item.uploadedAt).toLocaleString()} · {replaced.has(item.documentId) ? '已有补件' : statusLabel[item.status]}</div>
+          </div>
+          {available(item) && <button className="btn ghost" disabled={busy} onClick={() => changeTarget(item)}>补交完整报告</button>}
+        </article>)}
       </div>
-      {target && <p className="upload-target">{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
-      <div className="upload-picker-grid">
-        <label className={`upload-tile${pickedName ? ' selected' : ''}`}>
-          <input
-            ref={picker}
-            className="sr-only"
-            required={!photo}
-            disabled={busy}
-            type="file"
-            accept="image/*,application/pdf,.pdf"
-            onChange={event => {
-              setPhoto(undefined)
-              setPickedName(event.currentTarget.files?.[0]?.name ?? '')
-              setNotice('')
-            }}
-          />
-          <UploadCloud className="size-5 shrink-0" aria-hidden="true" />
-          <span className="upload-tile-title">选择图片或 PDF</span>
-          <span className="upload-tile-sub">相册 / 文件（上限 {maxSizeLabel}）</span>
-        </label>
-        <label className={`upload-tile take-photo${photo ? ' selected' : ''}`}>
-          <input
-            className="sr-only"
-            type="file"
-            disabled={busy}
-            accept="image/*"
-            capture="environment"
-            onChange={event => {
-              const captured = event.currentTarget.files?.[0]
-              if (!captured) return
-              event.currentTarget.value = ''
-              if (picker.current) picker.current.value = ''
-              setPickedName('')
-              setPhoto(captured)
-              setNotice('')
-            }}
-          />
-          <Camera className="size-5 shrink-0" aria-hidden="true" />
-          <span className="upload-tile-title">拍照</span>
-          <span className="upload-tile-sub">直接拍摄纸质报告</span>
-        </label>
-      </div>
-      {activeFileLabel && <div className="upload-selected-file">{activeFileLabel}</div>}
-      <details className="upload-optional">
-        <summary>补充报告机构与日期（选填）</summary>
-        <div className="upload-optional-fields">
-          <label>报告机构（选填）<input disabled={busy} placeholder="如：市第一人民医院" value={institution} maxLength={120} autoComplete="off"
+      {target && <form className="sec" onSubmit={event => { event.preventDefault(); void submit(photo ?? picker.current?.files?.[0]) }}>
+        <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>
+        <div className="pick">
+          <label>选择图片或 PDF
+            <input ref={picker} className="sr-only" required={!photo} disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
+              onChange={event => {
+                setPhoto(undefined)
+                setPickedName(event.currentTarget.files?.[0]?.name ?? '')
+                setNotice('')
+              }} />
+          </label>
+          <label>拍照补件
+            <input className="sr-only" type="file" disabled={busy} accept="image/*" capture="environment"
+              onChange={event => {
+                const captured = event.currentTarget.files?.[0]
+                if (!captured) return
+                event.currentTarget.value = ''
+                if (picker.current) picker.current.value = ''
+                setPickedName('')
+                setPhoto(captured)
+                setNotice('')
+              }} />
+          </label>
+        </div>
+        {activeFileLabel && <div>{activeFileLabel}</div>}
+        <details>
+          <summary>补充报告机构与日期（选填）</summary>
+          <label>报告机构（选填）<input disabled={busy} maxLength={120} autoComplete="off" value={institution}
             onChange={event => setInstitution(event.currentTarget.value)} /></label>
           <label>报告日期（选填）<input disabled={busy} type="date" value={date}
             onChange={event => setDate(event.currentTarget.value)} /></label>
-          <small className="upload-hint">图片将在本机压缩并自动移除拍摄位置信息。</small>
-        </div>
-      </details>
-      <div className="upload-actions">
-        <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
-        {target && <button type="button" className="secondary" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
-      </div>
-      <p className="upload-status" role="status">{notice}</p>
-    </form>
-    {!data.verified ? <details className="upload-verify"><summary className="flex items-center gap-1.5"><ShieldCheck className="size-4 shrink-0" aria-hidden="true" /><span>复诊核对与补件（可选）</span></summary>
-      <small className="upload-hint">核对出生日期后可查看已提交资料并补传替换原件（替换后旧采信依据立即失效）。</small>
-      <form autoComplete="off" onSubmit={event => {
-        event.preventDefault()
-        const input = event.currentTarget.querySelector('input')!
-        void submit(undefined, input.value)
-        input.value = ''
-      }}><label>出生日期<input type="date" required /></label><button disabled={busy}>核对本人信息</button></form>
-    </details> : <section className="upload-list">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base">资料核对状态</h2>
-        <Badge variant="secondary">已核对本人</Badge>
-      </div>
-      <small className="upload-hint">可在有效诊前会话内补传替换原件；原件替换后旧采信依据立即失效，历史版本保留供医生对照。</small>
-      {data.documents.map((item, index) => <article key={item.documentId}>
-        <div className="row items-center">
-          <strong>{targetLabel(item, index)}</strong>
-          <Badge variant={statusBadgeVariant[item.status]}>{statusLabel[item.status]}</Badge>
-        </div>
-        <small>{new Date(item.uploadedAt).toLocaleString()} · {statusLabel[item.status]}</small>
-        {item.status === 'pending' && <button disabled={busy} onClick={() => {
-          changeTarget(item)
-          picker.current?.focus()
-        }}>补交完整报告</button>}
-      </article>)}
-    </section>}
+        </details>
+        <button className="btn primary block" data-agent-confirm="" disabled={busy || targetIndex < 0}>{busy ? '处理中…' : '提交补件'}</button>
+        <button type="button" className="btn ghost block" disabled={busy} onClick={() => changeTarget()}>取消补件</button>
+      </form>}
+    </>}
+    <p role="status">{notice}</p>
   </div>
 }

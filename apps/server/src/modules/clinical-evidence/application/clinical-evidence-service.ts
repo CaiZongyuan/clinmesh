@@ -73,7 +73,9 @@ export interface ClinicalEvidenceServiceOptions {
  * Local Source Ingestion, and Knowledge Pipeline services.
  */
 export class ClinicalEvidenceService implements ClinicalEvidencePort {
+  attachDocumentRecognition?: NonNullable<ClinicalEvidencePort['attachDocumentRecognition']>
   attachPatientMaterialReader?: NonNullable<ClinicalEvidencePort['attachPatientMaterialReader']>
+  listVisitAttachments?: NonNullable<ClinicalEvidencePort['listVisitAttachments']>
   submittedMaterials?: NonNullable<ClinicalEvidencePort['submittedMaterials']>
   submitMaterial?: NonNullable<ClinicalEvidencePort['submitMaterial']>
   onExternalDocumentChanged?: NonNullable<ClinicalEvidencePort['onExternalDocumentChanged']>

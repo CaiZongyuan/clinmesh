@@ -20,6 +20,7 @@ export const previsitReceiptSchema = z.strictObject({
 }).refine(value => value.reviewed === (value.method === 'patient'))
 
 export const previsitTaskViewSchema = z.strictObject({
+  organized: z.boolean(),
   waiting: z.strictObject({
     aheadCount: z.int().nonnegative().optional(), ticketNumber: z.string().optional(),
     phase: z.enum(['waiting','called','received']), doctor: z.string().optional(),
@@ -28,6 +29,7 @@ export const previsitTaskViewSchema = z.strictObject({
   opened: z.literal(true).optional(),
   speakingFor: previsitTurnSchema.shape.speakingFor,
   opening: z.strictObject({
+    mode: z.enum(['model', 'degraded', 'fixed']).optional(),
     reply: z.string().min(1).max(240), guides: previsitTurnSchema.shape.guides, card: z.nullable(presentationSchema),
   }).optional(),
   latestTurn: previsitTurnSchema.pick({ reply: true, guides: true, intents: true, questions: true }).extend({
@@ -59,7 +61,9 @@ export const previsitSimulationSchema = z.array(z.strictObject({
 export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   simulation: previsitSimulationSchema.optional(),
   intents: previsitTurnSchema.shape.intents.optional(),
-  organized: z.boolean().optional(), visitFacts: visitFactsSchema, messages: z.array(message),
+  organized: z.boolean(), speakingFor: previsitTurnSchema.shape.speakingFor,
+  chiefComplaint: previsitTurnSchema.shape.chiefComplaint,
+  visitFacts: visitFactsSchema, messages: z.array(message),
   unasked: z.array(z.uuid()),
   questions: previsitOrganizationSchema.shape.questions,
   departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,
@@ -71,6 +75,6 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   const ids = visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId)
   return ids.length === unasked.length && ids.every((id, index) => id === unasked[index])
 }).refine(({ messages, priority }) => !priority || messages.some(item => item.text === priority.quote && item.at === priority.at))
-  .refine(({ degraded, visitFacts }) => !degraded || visitFacts.facts.length === 0)
+  .refine(({ degraded, organized, visitFacts }) => !degraded || (!organized && visitFacts.facts.length === 0))
 export type PrevisitHandoff = z.infer<typeof previsitHandoffSchema>
 export type PrevisitTaskView = z.infer<typeof previsitTaskViewSchema>

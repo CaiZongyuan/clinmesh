@@ -206,11 +206,16 @@ export const patientFollowupWithdrawPlanResponseSchema = z.strictObject({
 })
 export type PatientFollowupWithdrawPlanResponse = z.infer<typeof patientFollowupWithdrawPlanResponseSchema>
 
-export const documentReceiptSchema = z.strictObject({ documentId: z.uuid(), version: z.int().check(z.positive()) })
+const documentVersion = z.strictObject({ documentId: z.uuid(), version: z.int().check(z.positive()) })
+const reportLabel = z.string().check(z.trim(), z.minLength(1), z.maxLength(120), z.regex(/^[^\r\n]+$/))
+export const recognitionSchema = z.strictObject({ name: reportLabel, source: reportLabel, date: z.iso.date() })
+export type DocumentRecognition = z.infer<typeof recognitionSchema>
+export const documentReceiptSchema = z.extend(documentVersion, { recognition: z.optional(recognitionSchema) })
 export const patientDocumentsSchema = z.strictObject({
   materialTitle: z.optional(z.string()),
   verified: z.boolean(), fileBytes: z.int().check(z.positive()),
-  documents: z.array(z.extend(documentReceiptSchema, {
+  canVerify: z.optional(z.boolean()),
+  documents: z.array(z.extend(documentVersion, {
     uploadedAt: z.iso.datetime(), status: z.enum(['pending', 'archived', 'expired']),
     supplements: z.nullable(z.uuid()),
   })),

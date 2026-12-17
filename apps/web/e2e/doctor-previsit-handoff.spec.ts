@@ -12,12 +12,12 @@ import {
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
-import type { PrevisitOrganization } from '@clinmesh/contracts/previsit-task'
-import type { VisitFactWrite } from '@clinmesh/contracts/visit-facts'
+import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
+import { commandHeaders, createTriagedCase } from '../../server/tests/fixtures/outpatient-workflow-http-helpers.ts'
 import { CLINICAL_EVIDENCE_PORT } from '../../server/src/modules/clinical-evidence/ports.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { test, expect } from './fixtures.ts'
-import { loginStaffPage } from './outpatient-longitudinal-journey.journey.ts'
+import { buildPatientH5Bundle, loginStaffPage } from './outpatient-longitudinal-journey.journey.ts'
 import { expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 
 const SHOT_DIR = process.env.CLINMESH_T14_SHOT_DIR
@@ -67,8 +67,9 @@ interface ConstructedHandoffSpec {
   readonly birthDate: string
   readonly triageComplaint: string
   readonly messages: readonly string[]
-  readonly buildFacts?: (sessionId: string) => readonly VisitFactWrite[]
-  readonly buildOrganization?: (sessionId: string) => PrevisitOrganization
+  readonly proxy?: string
+  readonly outputs: unknown[]
+  readonly rawFrom?: number
   readonly submitByPatient: boolean
   readonly uploadCta?: boolean
 }
@@ -176,15 +177,30 @@ async function createConstructedHandoffViaHttp(
   }
 
   let revision = 0
-  for (const text of spec.messages) {
-    const msgRes = await fetch(`${origin}/api/patient-channel/previsit/task`, {
-      method: 'POST',
-      headers: patientHeaders,
-      body: JSON.stringify({ action: 'message', revision, text }),
+  if (spec.proxy) {
+    // 只有已知代述人的场景额外登记身份。摘要、问题和事实均来自问答。
+    const response = await fetch(`${origin}/api/previsit/tasks/${registration.registrationId}/organize`, {
+      method: 'POST', headers: staffHeaders(origin, doctor),
+      body: JSON.stringify({ input: { organization: { proxy: spec.proxy, questions: [] } } }),
     })
-    expect(msgRes.status, await msgRes.clone().text()).toBe(200)
-    const view = (await msgRes.json()) as { revision: number }
+    expect(response.status, await response.clone().text()).toBe(200)
+    revision++
+  }
+  const post = async (input: { action: 'open' } | { action: 'message'; text: string }) => {
+    const response = await fetch(`${origin}/api/patient-channel/previsit/task`, {
+      method: 'POST', headers: patientHeaders, body: JSON.stringify({ ...input, revision }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const view = previsitTaskViewSchema.parse(await response.json())
     revision = view.revision
+    return view
+  }
+  spec.outputs.push(base)
+  let view = await post({ action: 'open' })
+  for (const [index, text] of spec.messages.entries()) {
+    const prior = view.visitFacts.facts.find(item => item.concept === 'history.myocardial-infarction')
+    spec.outputs.push(spec.rawFrom !== undefined && index >= spec.rawFrom ? {} : standardOutput(index, prior?.factId))
+    view = await post({ action: 'message', text })
   }
 
   if (spec.uploadCta) {
@@ -205,40 +221,6 @@ async function createConstructedHandoffViaHttp(
       headers: { ...patientHeaders, 'idempotency-key': randomUUID() },
     })
     expect(uploadRes.status, await uploadRes.clone().text()).toBe(200)
-  }
-
-  let lastFactIds: string[] = []
-  const factWrites = spec.buildFacts?.(sessionId) ?? []
-  for (const write of factWrites) {
-    // Allow placeholder "__PREV_FACT_0__" etc. to reference created factIds for revision tests
-    const resolvedChanges = write.changes.map(change => {
-      if (change.factId?.startsWith('00000000-0000-4000-8000-00000000000')) {
-        const idx = Number(change.factId.slice(-1))
-        const targetId = lastFactIds[idx]
-        if (targetId) return { ...change, factId: targetId }
-      }
-      return change
-    })
-    const orgRes = await fetch(`${origin}/api/previsit/tasks/${registration.registrationId}/organize`, {
-      method: 'POST',
-      headers: staffHeaders(origin, doctor),
-      body: JSON.stringify({ input: { facts: { ...write, changes: resolvedChanges } } }),
-    })
-    expect(orgRes.status, await orgRes.clone().text()).toBe(200)
-    const data = (await orgRes.json()) as { data: { revision: number; factIds: string[] } }
-    revision = data.data.revision
-    lastFactIds = data.data.factIds
-  }
-
-  if (spec.buildOrganization) {
-    const orgRes = await fetch(`${origin}/api/previsit/tasks/${registration.registrationId}/organize`, {
-      method: 'POST',
-      headers: staffHeaders(origin, doctor),
-      body: JSON.stringify({ input: { organization: spec.buildOrganization(sessionId) } }),
-    })
-    expect(orgRes.status, await orgRes.clone().text()).toBe(200)
-    const data = (await orgRes.json()) as { data: { revision: number } }
-    revision = data.data.revision
   }
 
   if (spec.submitByPatient) {
@@ -263,7 +245,23 @@ async function openAndStartConsultation(page: Page, origin: string, password: st
   await expectConsultationStarted(page)
 }
 
-const REVISION_PLACEHOLDER_FACT_ID = '00000000-0000-4000-8000-000000000001'
+const base = {
+  reply: '您可以继续说。', changes: [], guides: [], intents: [], needsOnsite: false, gap: null, closure: null, card: null,
+}
+function controlledServer(webRoot: string, outputs: unknown[], patientRoot?: string) {
+  return startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal'], trustedOrigins: ['http://localhost'],
+    ...(patientRoot && { patientRoot }),
+    consultationModel: 'controlled-intake',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        const output = input.schemaName === 'previsit_intake' ? outputs.shift() : {}
+        return { model: input.model, content: JSON.stringify(output ?? {}) }
+      },
+    },
+  })
+}
 
 function buildStandardMessages() {
   return [
@@ -275,77 +273,44 @@ function buildStandardMessages() {
   ] as const
 }
 
-function buildStandardFacts(sessionId: string): VisitFactWrite[] {
-  const msgs = buildStandardMessages()
-  const s = (turn: number, quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
-  return [
-    {
-      expectedVersion: 0,
-      changes: [
-        {
-          subject: 'self', concept: 'symptom.chest-discomfort', status: 'present',
-          q: {
-            trigger: 'exertion', relief: 'rest',
-            onset: { min: 2, max: 2, unit: 'week', approx: true },
-            episodeDuration: { min: 3, max: 4, unit: 'minute', approx: true },
-          },
-          time: null, sources: [s(1, '最近两个星期快步走或爬楼梯时胸口发闷，休息三四分钟就好了')],
-        },
-        {
-          subject: 'mother', concept: 'history.myocardial-infarction', status: 'present',
-          q: {}, time: null, sources: [s(3, '她也有过心肌梗死')],
-        },
-        {
-          subject: 'self', concept: 'symptom.acid-reflux', status: 'present',
-          q: {}, time: null, sources: [s(4, '偶有反酸')],
-        },
-        {
-          subject: 'self', concept: 'symptom.sleep-disturbance', status: 'present',
-          q: {}, time: null, sources: [s(4, '近期睡眠偏浅')],
-        },
-        {
-          subject: 'self', concept: 'history.hypertension', status: 'absent',
-          q: {}, time: null, sources: [s(2, '没有高血压')],
-        },
-        {
-          subject: 'self', concept: 'history.diabetes', status: 'absent',
-          q: {}, time: null, sources: [s(2, '糖尿病')],
-        },
-        {
-          subject: 'self', concept: 'behavior.smoking', status: 'absent',
-          q: {}, time: null, sources: [s(2, '不抽烟')],
-        },
-        {
-          subject: 'self', concept: 'history.dyslipidemia', status: 'unknown',
-          q: { source: 'checkup' }, time: null, sources: [s(2, '去年体检血脂具体数值记不清了')],
-        },
-        {
-          subject: 'self', concept: 'symptom.chest-discomfort.nocturnal', status: 'not-asked',
-          q: {}, time: null, sources: [s(1, msgs[0])],
-        },
-        {
-          subject: 'self', concept: 'symptom.chest-discomfort.at-rest', status: 'not-asked',
-          q: {}, time: null, sources: [s(1, msgs[0])],
-        },
-      ],
+function standardOutput(index: number, factId?: string) {
+  const change = (concept: string, quote: string, status = 'present') => ({
+    concept, quote, status, subject: 'self', time: null, q: {},
+  })
+  const first = buildStandardMessages()[0]
+  const infarction = change('history.myocardial-infarction', '她也有过心肌梗死')
+  const turns = [
+    { changes: [
+      { ...change('symptom.chest-discomfort', first), q: {
+        trigger: 'exertion', relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true },
+        episodeDuration: { min: 3, max: 4, unit: 'minute', approx: true },
+      } },
+      change('symptom.chest-discomfort.nocturnal', first, 'not-asked'),
+      change('symptom.chest-discomfort.at-rest', first, 'not-asked'),
+    ] },
+    { changes: [
+      change('history.hypertension', '没有高血压', 'absent'), change('history.diabetes', '糖尿病', 'absent'),
+      change('behavior.smoking', '不抽烟', 'absent'),
+      { ...change('history.dyslipidemia', '去年体检血脂具体数值记不清了', 'unknown'), q: { source: 'checkup' } },
+    ] },
+    { changes: [{ ...infarction, subject: 'mother' }] },
+    { changes: [
+      { ...infarction, factId, subject: 'father', quote: '说错了，心肌梗死的是我父亲，不是我母亲' },
+      change('symptom.acid-reflux', '偶有反酸'), change('symptom.sleep-disturbance', '近期睡眠偏浅'),
+    ] },
+    { questions: ['是否是心脏的问题', '能否不长期服药'],
+      chiefComplaint: '快走或爬楼后胸闷约两周',
+      summary: '自述近 2 周快走或爬楼后前胸闷胀，每次约 3–4 分钟，休息可缓解；偶有反酸，近期睡眠偏浅。',
     },
-    {
-      expectedVersion: 1,
-      changes: [
-        {
-          factId: REVISION_PLACEHOLDER_FACT_ID,
-          subject: 'father', concept: 'history.myocardial-infarction', status: 'present',
-          q: {}, time: null,
-          sources: [s(3, '她也有过心肌梗死'), s(4, '说错了，心肌梗死的是我父亲，不是我母亲')],
-        },
-      ],
-    },
+    { needsOnsite: true },
   ]
+  return { ...base, ...turns[index] }
 }
 
 test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待核验附件，支持原话与更正回查及收起展开', async ({ page, webRoot }) => {
   test.setTimeout(90_000)
-  const app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'] })
+  const outputs: unknown[] = []
+  const app = await controlledServer(webRoot, outputs)
   try {
     await createConstructedHandoffViaHttp(app, {
       patientName: '林婉清',
@@ -353,12 +318,8 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
       birthDate: '1980-05-12',
       triageComplaint: '活动后胸闷 2 周',
       messages: buildStandardMessages(),
-      buildFacts: buildStandardFacts,
-      buildOrganization: () => ({
-        summary: '自述近 2 周快走或爬楼后前胸闷胀，每次约 3–4 分钟，休息可缓解；偶有反酸，近期睡眠偏浅。',
-        proxy: '家属',
-        questions: ['是否是心脏的问题', '能否不长期服药'],
-      }),
+      proxy: '家属',
+      outputs,
       submitByPatient: true,
       uploadCta: true,
     })
@@ -369,6 +330,7 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
     await expect(handoffRegion).toBeVisible()
     await expect(handoffRegion).toContainText('患者提交')
     await expect(handoffRegion).toContainText('代述 · 家属')
+    await expect(handoffRegion).toContainText('主诉：快走或爬楼后胸闷约两周')
     await expect(handoffRegion).toContainText('自述近 2 周快走或爬楼后前胸闷胀')
     await expect(handoffRegion).toContainText('想问医生：')
     await expect(handoffRegion).toContainText('是否是心脏的问题；能否不长期服药')
@@ -433,7 +395,8 @@ test('DR-14 诊前交接区按顺序展示摘要、四态事实、代述与待�
 
 test('PF-12 医生端诊前交接区：患者未提交即接诊，自动交出并标注“患者未核对”', async ({ page, webRoot }) => {
   test.setTimeout(90_000)
-  const app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'] })
+  const outputs: unknown[] = []
+  const app = await controlledServer(webRoot, outputs)
   try {
     await createConstructedHandoffViaHttp(app, {
       patientName: '林婉清',
@@ -441,11 +404,7 @@ test('PF-12 医生端诊前交接区：患者未提交即接诊，自动交出�
       birthDate: '1980-05-12',
       triageComplaint: '活动后胸闷 2 周',
       messages: buildStandardMessages(),
-      buildFacts: buildStandardFacts,
-      buildOrganization: () => ({
-        summary: '自述近 2 周快走或爬楼后前胸闷胀，每次约 3–4 分钟，休息可缓解；偶有反酸，近期睡眠偏浅。',
-        questions: ['是否是心脏的问题', '能否不长期服药'],
-      }),
+      outputs,
       submitByPatient: false,
       uploadCta: true,
     })
@@ -467,7 +426,8 @@ test('PF-12 医生端诊前交接区：患者未提交即接诊，自动交出�
 
 test('PF-14 医生端诊前交接区：患者诉持续严重不适时顶部一行显示“优先”含时间与原话，不通知分诊台也不置顶候诊队列', async ({ page, webRoot }) => {
   test.setTimeout(90_000)
-  const app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'] })
+  const outputs: unknown[] = []
+  const app = await controlledServer(webRoot, outputs)
   try {
     const urgentQuote = '现在胸口压得特别厉害，一身冷汗'
     const messages = [...buildStandardMessages(), urgentQuote]
@@ -477,12 +437,7 @@ test('PF-14 医生端诊前交接区：患者诉持续严重不适时顶部一�
       birthDate: '1980-05-12',
       triageComplaint: '活动后胸闷 2 周',
       messages,
-      buildFacts: buildStandardFacts,
-      buildOrganization: sessionId => ({
-        summary: '自述近 2 周快走或爬楼后前胸闷胀，每次约 3–4 分钟，休息可缓解；偶有反酸，近期睡眠偏浅。',
-        questions: ['是否是心脏的问题', '能否不长期服药'],
-        priority: { sessionId, turn: messages.length },
-      }),
+      outputs,
       submitByPatient: true,
       uploadCta: true,
     })
@@ -510,7 +465,8 @@ test('PF-14 医生端诊前交接区：患者诉持续严重不适时顶部一�
 
 test('PF-10 医生端诊前交接区：未经智能整理时顶部提示并只列患者原话', async ({ page, webRoot }) => {
   test.setTimeout(90_000)
-  const app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'] })
+  const outputs: unknown[] = []
+  const app = await controlledServer(webRoot, outputs)
   try {
     const rawMessages = [
       '最近两个星期快步走或爬楼梯时胸口发闷，休息几分钟就好了。',
@@ -523,11 +479,8 @@ test('PF-10 医生端诊前交接区：未经智能整理时顶部提示并只�
       gender: 'female',
       birthDate: '1980-05-12',
       triageComplaint: '活动后胸闷 2 周',
-      messages: rawMessages,
-      buildOrganization: () => ({
-        questions: [],
-        degraded: true,
-      }),
+      messages: rawMessages, rawFrom: 0,
+      outputs,
       submitByPatient: true,
       uploadCta: true,
     })
@@ -550,3 +503,100 @@ test('PF-10 医生端诊前交接区：未经智能整理时顶部提示并只�
     await app.close()
   }
 })
+
+test('患者为母亲代填并更正亲属病史，核对和接诊回查同版主诉、事实及两轮出处', async ({ page, webRoot }, info) => {
+  test.setTimeout(90_000)
+  const patientRoot = await buildPatientH5Bundle(info.outputPath('patient'))
+  const first = '我替妈妈填，她昨天早晨头晕，还有高血压十年了'
+  const correction = '说错了，高血压不是她，是我父亲'
+  const history = { concept: 'history.hypertension', status: 'present', time: null, q: { years: 10 } }
+  const outputs: unknown[] = [
+    { ...base, reply: '您好，请说说这次的情况。' },
+    { ...base, speakingFor: 'mother', reply: '还有要补充的吗？', chiefComplaint: '头晕伴高血压史',
+      changes: [
+        { concept: 'symptom.dizziness', status: 'present', time: '昨天', q: { timing: 'morning' }, quote: '昨天早晨头晕' },
+        { ...history, quote: '还有高血压十年了' },
+      ] },
+  ]
+  const app = await controlledServer(webRoot, outputs, patientRoot)
+  try {
+    const visit = await createTriagedCase(app.runtime, app.password)
+    const issued = await app.runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST', headers: commandHeaders(visit.registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+    })
+    expect(issued.status).toBe(200)
+    const patient = await page.context().newPage()
+    await patient.setViewportSize({ width: 390, height: 844 })
+    await patient.goto(app.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath)
+    await expect(patient.getByText('您好，请说说这次的情况。')).toBeVisible()
+    const send = async (text: string) => {
+      await patient.getByLabel('回复', { exact: true }).fill(text)
+      const result = patient.waitForResponse(res => res.url().endsWith('/previsit/task') && res.request().method() === 'POST')
+      await patient.getByRole('form').getByRole('button', { name: '发送' }).click()
+      return previsitTaskViewSchema.parse(await (await result).json())
+    }
+    const view = await send(first)
+    const factId = view.visitFacts.facts.find(fact => fact.concept === history.concept)!.factId
+    outputs.push({ ...base, closure: 'clear', reply: '已更正。',
+      chiefComplaint: '昨日晨起头晕', summary: '母亲昨天早晨头晕。',
+      changes: [{ ...history, subject: 'father', factId, quote: correction }] })
+    const corrected = await send(correction)
+    expect(corrected.visitFacts.version).toBe(2)
+    await patient.getByText('看一下，交给医生').click()
+    const review = patient.getByRole('dialog')
+    await expect(review).toContainText('母亲 · 存在 · 头晕（晨起，昨天）')
+    await expect(review).not.toContainText('母亲 · 存在 · 高血压')
+    await review.getByRole('button', { name: /父亲 · 存在 · 高血压（10 年）.*已改/ }).click()
+    await expect(review.locator('mark')).toHaveText(['还有高血压十年了', correction])
+    await review.getByRole('button', { name: '关闭' }).click()
+    await review.getByRole('button', { name: '交给医生' }).click()
+    await expect(patient.getByText(/已交给医生/)).toBeVisible()
+    await patient.close()
+
+    await openAndStartConsultation(page, app.origin, app.password, '周明')
+    const region = page.getByRole('region', { name: '诊前交接' })
+    await expect(region).toContainText('患者提交')
+    await expect(region).toContainText('为母亲代填')
+    await expect(region).not.toContainText('代述')
+    await expect(region).toContainText('主诉：昨日晨起头晕')
+    await expect(region).not.toContainText('头晕伴高血压史')
+    await expect(region.getByRole('button', { name: /母亲.*头晕（晨起，昨天）/ })).toBeVisible()
+    await region.getByRole('button', { name: /父亲.*高血压（10 年）/ }).click()
+    const transcript = page.getByRole('dialog', { name: '预问诊原话' })
+    await expect(transcript).toContainText('为母亲代填')
+    await expect(transcript).not.toContainText('母亲代述')
+    await expect(transcript).toContainText('第 2 轮更正 · v1 → v2')
+    await expect(transcript).toContainText('原记录：母亲 · 高血压（10 年）')
+    await expect(transcript.locator('mark')).toHaveText(['还有高血压十年了', correction])
+  } finally {
+    await app.close()
+  }
+})
+
+for (const mixed of [false, true]) {
+  test(mixed ? '末轮未整理时医生只看原话，不展示前轮事实和主诉' : '有亲属阳性事实但无主诉时明确标注未整理', async ({ page, webRoot }) => {
+    const outputs: unknown[] = []
+    const app = await controlledServer(webRoot, outputs)
+    try {
+      const messages = mixed ? [...buildStandardMessages(), '刚才还有一句没讲完'] : buildStandardMessages().slice(0, 4)
+      await createConstructedHandoffViaHttp(app, {
+        patientName: '林婉清', gender: 'female', birthDate: '1980-05-12', triageComplaint: '活动后胸闷 2 周',
+        messages, outputs, submitByPatient: true, ...(mixed && { rawFrom: 5 }),
+      })
+      await openAndStartConsultation(page, app.origin, app.password, '林婉清')
+      const region = page.getByRole('region', { name: '诊前交接' })
+      if (mixed) {
+        await expect(region).toContainText('本次预问诊未经智能整理，以下为患者原话')
+        for (const text of messages) await expect(region).toContainText(text)
+        await expect(region).not.toContainText('快走或爬楼后胸闷约两周')
+        await expect(region.getByRole('button', { name: /心肌梗死/ })).toHaveCount(0)
+      } else {
+        await expect(region.getByText('主诉：未整理', { exact: true })).toBeVisible()
+        await expect(region.getByRole('button', { name: /父亲.*心肌梗死/ })).toBeVisible()
+      }
+    } finally {
+      await app.close()
+    }
+  })
+}

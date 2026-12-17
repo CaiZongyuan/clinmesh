@@ -99,7 +99,7 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
 
 - **CI 门禁（零真实模型调用）**：`pnpm verify:acceptance-cases` 由 CI 独立必跑作业 `acceptance-cases` 与 `pnpm check` 执行，包含：
   - `SYS-04`：校验 `data/manifests/acceptance-cases.json` 原始字节 SHA-256 与冻结值完全一致；任意单字节改动即失败。
-  - `SYS-06`：以 TypeScript AST 扫描仓内全部活跃 `it`/`test` 标题，校验 30 条确定性用例（`PF`/`DR`/`SYS`）覆盖情况；尚未交付的并行票编号登记在 [`data/manifests/acceptance-cases-pending.json`](../data/manifests/acceptance-cases-pending.json)（清单只允许删减、禁止新增，且已有测试的编号滞留清单亦判失败）。
+  - `SYS-06`：以 TypeScript AST 扫描仓内全部活跃 `it`/`test` 标题，校验 30 条确定性用例（`PF`/`DR`/`SYS`）覆盖情况；尚未交付的并行票编号登记在 [`data/manifests/acceptance-cases-pending.json`](../data/manifests/acceptance-cases-pending.json)（跳过的测试组及其子测试不计入覆盖。以集成分支已提交清单为基线，新增或回填编号、已有测试的编号滞留清单均判失败）。
 - **本地运行方式（仅限获授权的本地执行会话，不进 CI）**：
   ```sh
   # 默认按冻结配置（gpt-5.6-luna、思考档 medium、每条 3 次）驱动全部 PV 组用例
@@ -108,15 +108,20 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
   # E2E-01、E2E-02 各 3 次，仅验收自动预问诊。全院沙盒按黄金案例挂号，等待两方对话交出后比对交接事实
   pnpm acceptance:run -- --group E2E
 
+  # 单次调试，仅查看本次差异，不能作为 G8 验收证据
+  pnpm acceptance:run -- --case PV-29 --runs 1
+
   # 按用例编号或自定义输出目录定向运行
   pnpm acceptance:run -- --group PV --case PV-01,PV-02 --runs 3 --model gpt-5.6-luna --reasoning medium --mode live --out-dir ../../.data/acceptance-reports/manual-check
   ```
 - **报告输出位置（不入库）**：每次运行同时输出 Markdown 与 JSON 两份逐条、逐次差异报告至 `.data/acceptance-reports/<timestamp>/report.md` 与 `.data/acceptance-reports/<timestamp>/report.json`（`.data/` 已被 `.gitignore` 与公开文档门户双重排除）。
 - **硬编码运行规则**：
+  - 正式验收默认每例 3 次，要求三次全部成功。单次调试在 JSON 中标记为 `purpose=debug`，单次结果见 `attempts`，正式通过数为零。仅支持 `--runs 1` 和 `--runs 3`。
   - PV 组经临时 SQLite 上的 `createClinMeshRuntime`（`previsit-only` 装配）与真实患者通道 HTTP 接口驱动预问诊任务，读取结构化 `VisitFacts`、交接包 `PrevisitHandoff` 与经 [`apps/server/src/acceptance/turn-output-adapter.ts`](../apps/server/src/acceptance/turn-output-adapter.ts) 适配的每轮输出，按通用规则 `G1–G8` 比对。
+  - PV 先读取初始视图，再以该版本发送 `POST open`。第 0 轮记录模型生成、降级或固定问法，按用例要求检查模式、引导和卡片。即使没有患者发言，要求模型可用的用例也必须成功完成模型开场。引导点发保留消息来源，上传状态从本次就诊的服务端资料记录回读，卡片展示按条目核对授权记录。
   - E2E 组经黄金案例 HTTP 入口启动 `chest-a` 和 `chest-b`。按冻结清单检查交接包中的期望与禁止事实、限定及原话出处。缺少患者模型补答、出现降级或中止均判失败。报告范围止于预问诊交出，诊中与完诊另行验收。
   - 运行前按开发服务端的 `readServerStartupConfig` 合同装配计量模型服务。需配置 `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 和 `CLINMESH_AI_INVESTIGATION_MODEL`。预问诊固定使用 `gpt-5.6-luna` 和思考档 `medium`。配置缺失或无效时在首次运行前退出，患者请求不传模型配置，报告不记录服务地址和凭据。
-  - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。运行器从已交出的任务读取逐轮降级原因，写入诊断快照的 `fallbackReason`。服务端的[瞬时故障处理](decisions/implemented/architecture/2026-12-18-previsit-agent.md#瞬时故障与原话降级)不改变用例次数或停止条件。
+  - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。运行器从已交出的任务读取逐轮降级原因，写入诊断快照的 `fallbackReason`。临时部署对开场和普通轮都禁用[瞬时故障自动重试](decisions/implemented/architecture/2026-12-18-previsit-agent.md#瞬时故障与原话降级)，首次故障即保留诊断。
   - 一次运行中任意一条、任意一次出现比对失败或运行异常即刻停止，并在两份报告中完整保留已跑结果与失败用例的每轮输出、`VisitFacts` 和 `PrevisitHandoff` 诊断快照；不在同一次运行内重试、改参或扩载，修复后另起一次运行。
 - **运行器自测**：[`apps/server/tests/acceptance-comparator.test.ts`](../apps/server/tests/acceptance-comparator.test.ts) 对 `G1–G7` 每条规则提供纯函数正反例单元测试及 `G8` 稳定性聚合验证；[`apps/server/tests/acceptance-case-runner.test.ts`](../apps/server/tests/acceptance-case-runner.test.ts) 以本机回环地址上的 Chat Completions HTTP 桩验证服务端发出的模型请求、用例前置数据、3 次运行、资料上传、主体更正、失败即停与报告产出。
 

@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { matchesOriginal } from '../application/doctor-documents.ts'
-import { patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
+import { documentReceiptSchema, patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
 import { documentOriginSchema, supplementTargetSchema } from '@clinmesh/contracts/external-documents'
 import { maxPatientDocumentBytes, type patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
 import { CommandConflictError, type UnitOfWork } from '../../../kernel/index.ts'
@@ -61,7 +61,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     })) : []
     const submitted = store.list(session, session.scopeId).some(row => row.media_type === 'application/json')
     const materialTitle = submitted ? undefined : materials.read(session)?.title
-    return context.json(patientDocumentsSchema.parse({ materialTitle, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+    return context.json(patientDocumentsSchema.parse({ materialTitle, canVerify: !!session.revisit && !session.verified, verified: session.verified, fileBytes: policy().fileBytes, documents }))
   })
   router.post('/api/patient-channel/documents/:id/withdraw', context => {
     const {cookie,session}=resolve(context)
@@ -106,9 +106,12 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const mediaType = mediaTypeSchema.safeParse(context.req.header('content-type')).data
     const bytes = await limitedBody(context.req.raw, maxPatientDocumentBytes)
     if (!mediaType) throw new InvalidDocument()
-    return context.json(await uploadDocument(unit, channel, store, policy, {
+    const receipt = await uploadDocument(unit, channel, store, policy, {
       cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
-    }, onChanged))
+    }, materials.recognize, onChanged)
+    const record = materials.submitted(session).find(item => item.id === receipt.documentId)
+    const recognition = record && { name: record.name, source: record.source, date: record.date }
+    return context.json(documentReceiptSchema.parse({ ...receipt, recognition }))
   })
   return router
 }

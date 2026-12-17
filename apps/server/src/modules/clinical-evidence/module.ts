@@ -731,7 +731,17 @@ export function createClinicalEvidenceModule(
           ...(documentStore === undefined ? {} : { collectPatientDocuments: documentStore.collect.bind(documentStore) }),
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
+        const attachments = documentStore
+        if (attachments) {
+          selfAssembledService.listVisitAttachments = (actor, scope) =>
+            attachments.list({ ...actor, patientId: scope.patientId }, scope.visitId).map(row => ({
+              documentId: row.document_id, version: row.version,
+              status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired'
+                : row.verified_by ? 'verified' : 'pending-verification',
+            }))
+        }
         if (materials) {
+          selfAssembledService.attachDocumentRecognition = materials.attachRecognition
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
           selfAssembledService.submittedMaterials = materials.submitted

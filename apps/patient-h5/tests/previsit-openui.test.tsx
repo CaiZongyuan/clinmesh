@@ -25,6 +25,7 @@ const baseView: Task = {
   waiting: { aheadCount: 2, phase: 'waiting', voiceAllowed: false },
   opening: { reply: '问题', guides: [], card: null },
   messages: [message],
+  organized: true,
   turns: [turn],
   visitFacts: { version: 1, facts: [], clues: [] },
 }

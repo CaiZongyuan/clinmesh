@@ -939,7 +939,11 @@ export type PatientMaterialReader = (input: {workspaceId: string; epoch: string;
   import('zod').infer<typeof import('@clinmesh/contracts/external-documents').patientMaterialSchema> | undefined
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  attachDocumentRecognition?(results: ReadonlyMap<string, import('@clinmesh/contracts/patient-channel').DocumentRecognition>): void
   attachPatientMaterialReader?(reader: PatientMaterialReader | undefined): void
+  listVisitAttachments?(actor: ActorContext, scope: { patientId: string; visitId: string }): readonly {
+    documentId: string; version: number; status: 'pending-verification' | 'verified' | 'expired' | 'archived'
+  }[]
   submittedMaterials?(session: import('../identity/ports.ts').PatientChannelSession): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
   onExternalDocumentChanged?(listener: ExternalDocumentEvidenceChangeListener): () => void

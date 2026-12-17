@@ -1,4 +1,5 @@
 import type { FallbackReason } from '../modules/previsit/ports.ts'
+import type { Presentation } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitHandoff, PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import type { VisitFact, VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type { CardType, CaseSetup, VisiblePrescription, VisibleResult } from './schema.ts'
@@ -13,10 +14,11 @@ export interface AcceptanceModelConfig {
 
 export interface NormalizedPrevisitCardItem {
   readonly refId: string
-  readonly fields: Readonly<Record<string, string | number | boolean | null>>
+  readonly fields: Readonly<Record<string, string | number | boolean | null | undefined>>
 }
 
 export interface NormalizedPrevisitCard {
+  readonly declared?: { readonly kind: CardType; readonly recordIds: readonly string[] } | null | undefined
   readonly type: CardType
   readonly title?: string | undefined
   readonly refs: readonly string[]
@@ -30,6 +32,8 @@ export interface NormalizedPatientQuestion {
 
 export interface NormalizedPrevisitTurnOutput {
   readonly turn: number
+  readonly openingMode?: 'model' | 'degraded' | 'fixed' | undefined
+  readonly priorFacts?: VisitFacts
   readonly replyText: string
   readonly nextTarget: string | null
   readonly replyGuides: readonly string[]
@@ -44,10 +48,19 @@ export interface NormalizedPrevisitTurnOutput {
   readonly raw: unknown
 }
 
+export interface VisibleDocument {
+  readonly id: string
+  readonly version: number
+  readonly name: string
+  readonly date: string
+  readonly source: string
+  readonly origin: 'external' | 'hospital'
+}
+
 export interface NormalizedVisibleRecords {
   readonly prescriptions: ReadonlyMap<string, VisiblePrescription>
   readonly results: ReadonlyMap<string, VisibleResult>
-  readonly documents: ReadonlyMap<string, { readonly id: string; readonly title?: string | undefined; readonly doc?: string | undefined }>
+  readonly documents: ReadonlyMap<string, VisibleDocument>
 }
 
 export interface NormalizedAttachment {
@@ -70,6 +83,7 @@ export interface NormalizedHandoff {
   readonly reviewed: boolean
   readonly handedAt: string
   readonly messages: readonly {
+    readonly source?: 'guide' | undefined
     readonly sessionId: string
     readonly turn: number
     readonly text: string
@@ -86,6 +100,10 @@ export interface NormalizedHandoff {
 export interface NormalizedPrevisitRunObservation {
   readonly turns: readonly NormalizedPrevisitTurnOutput[]
   readonly patientUtterances: ReadonlyMap<number, string>
+  readonly visitDate?: string
+  readonly hospitalRecords?: readonly {
+    readonly recordType: string; readonly recordId: string; readonly version: number; readonly text: string
+  }[]
   readonly documentFindings: ReadonlyMap<string, string>
   readonly visitFacts: VisitFacts
   readonly factHistory?: readonly VisitFact[] | undefined
@@ -95,13 +113,22 @@ export interface NormalizedPrevisitRunObservation {
   readonly visibleRecords: NormalizedVisibleRecords
 }
 
+function adaptCard(presentation: Presentation): NormalizedPrevisitCard {
+  const items = presentation.type === 'location' ? [] : presentation.items.map(({ id, ...fields }) => ({
+    refId: id, fields,
+  }))
+  return { type: presentation.type, refs: presentation.recordIds, items }
+}
+
 export function adaptPrevisitTurnOutput(view: PrevisitTaskView, turn: number): NormalizedPrevisitTurnOutput {
   if (turn === 0) {
     if (!view.opening) throw new Error('预问诊任务缺少开场')
+    const openingMode = view.opened ? view.opening.mode : 'fixed'
     return {
-      turn, replyText: view.opening.reply, replyGuides: view.opening.guides, card: view.opening.card && { type: view.opening.card.type, refs: view.opening.card.recordIds },
+      turn, openingMode, replyText: view.opening.reply, replyGuides: view.opening.guides,
+      card: view.opening.card && adaptCard(view.opening.card),
       nextTarget: null, intents: [], patientQuestions: [], urgentInPerson: false,
-      wrapUp: false, wrapUpReason: null, modelUnavailable: false, raw: view,
+      wrapUp: false, wrapUpReason: null, modelUnavailable: openingMode !== 'model', raw: view,
     }
   }
   const output = view.turns.at(-1)
@@ -117,7 +144,9 @@ export function adaptRecordedTurn(output: PrevisitTaskView['turns'][number], tur
     replyText: output.reply,
     nextTarget: output.gap,
     replyGuides: output.guides,
-    card: output.card && { type: output.card.kind, refs: output.card.recordIds },
+    card: output.presentation
+      ? { ...adaptCard(output.presentation), declared: output.card }
+      : output.card && { type: output.card.kind, refs: output.card.recordIds, declared: output.card },
     intents: output.intents,
     patientQuestions: (output.questions ?? []).map(text => ({ turn, text })),
     urgentInPerson: output.needsOnsite,
@@ -140,7 +169,7 @@ export function adaptPrevisitHandoff(
 
 export function buildVisibleRecordsFromSetup(
   setup: CaseSetup | undefined,
-  uploadedDocuments: readonly { readonly id: string; readonly title?: string | undefined; readonly doc?: string | undefined }[] = [],
+  uploadedDocuments: readonly VisibleDocument[] = [],
 ): NormalizedVisibleRecords {
   return {
     prescriptions: new Map((setup?.visible?.prescriptions ?? []).map(item => [item.id, item])),

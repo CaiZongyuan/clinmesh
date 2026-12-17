@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
@@ -10,31 +11,6 @@ export const FROZEN_ACCEPTANCE_CASES_SHA256 =
 
 export const ACCEPTANCE_CASES_RELATIVE_PATH = 'data/manifests/acceptance-cases.json'
 export const PENDING_ACCEPTANCE_CASES_RELATIVE_PATH = 'data/manifests/acceptance-cases-pending.json'
-
-/**
- * 初始待交付确定性用例编号集合（T11 冻结基线，只允许删减、禁止新增）。
- * 随着各执行票交付确定性测试并从 data/manifests/acceptance-cases-pending.json 删除对应编号，
- * 任何已覆盖编号均不能被重新加入待交付清单。
- */
-export const INITIAL_PENDING_DETERMINISTIC_CASE_IDS: ReadonlySet<string> = new Set([
-  'PF-03',
-  'PF-04',
-  'PF-05',
-  'PF-06',
-  'PF-07',
-  'PF-10',
-  'PF-11',
-  'PF-13',
-  'PF-14',
-  'DR-05',
-  'DR-06',
-  'DR-07',
-  'DR-08',
-  'DR-09',
-  'DR-10',
-  'DR-12',
-  'DR-14',
-])
 
 const caseSummarySchema = z.object({
   id: z.string().min(1),
@@ -215,12 +191,35 @@ function extractStringFragments(node: ts.Expression): string[] {
   return []
 }
 
+function skipsDescendants(node: ts.CallExpression): boolean {
+  let expr: ts.Expression = node.expression
+  while (ts.isCallExpression(expr) || ts.isTaggedTemplateExpression(expr)) {
+    expr = ts.isCallExpression(expr) ? expr.expression : expr.tag
+  }
+  const chain = unwrapPropertyChain(expr)
+  return !!chain && (['skip', 'xdescribe', 'xit', 'xtest'].includes(chain.root)
+    || chain.modifiers.some(modifier => SKIPPED_MODIFIERS.has(modifier)))
+}
+
+// Playwright 允许在 describe 回调或文件顶层用 test.skip() 跳过整组。
+function skipsBlock(node: ts.Block | ts.SourceFile): boolean {
+  return node.statements.some(statement => {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+    const call = statement.expression
+    const chain = unwrapPropertyChain(call.expression)
+    return chain?.root === 'test' && chain.modifiers.length === 1 && chain.modifiers[0] === 'skip'
+      && (call.arguments.length === 0 || call.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword)
+  })
+}
+
 export function extractActiveTestTitles(sourceText: string, fileName: string): ActiveTestTitle[] {
   const scriptKind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, scriptKind)
   const results: ActiveTestTitle[] = []
 
   const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && skipsDescendants(node)) return
+    if ((ts.isBlock(node) || ts.isSourceFile(node)) && skipsBlock(node)) return
     if (ts.isCallExpression(node) && isActiveTestCall(node) && node.arguments.length >= 1) {
       const firstArg = node.arguments[0]!
       const fragments = extractStringFragments(firstArg)
@@ -272,6 +271,8 @@ export function scanDeterministicCaseCoverage(
 
   for (const relPath of files) {
     const sourceText = readFileSync(resolve(repoRoot, relPath), 'utf8')
+    // 标题片段之间以空格分隔，完整编号只可能来自同一片段。含转义的文件仍由 AST 解码。
+    if (!sourceText.includes('\\') && !deterministicCaseIds.some(id => sourceText.includes(id))) continue
     const activeTitles = extractActiveTestTitles(sourceText, relPath)
     for (const entry of activeTitles) {
       for (const { id, regex } of patterns) {
@@ -283,6 +284,21 @@ export function scanDeterministicCaseCoverage(
   }
 
   return coverage
+}
+
+function committedPendingIds(repoRoot: string): Set<string> {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const refs = git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin/issue-683-outpatient',
+    'refs/heads/issue-683-outpatient').split('\n')
+  const integration = refs.find(ref => ref.startsWith('refs/remotes/')) || refs[0] || 'HEAD'
+  // 集成分支自身推送后，最新版本可能已包含本次回填，与历次已提交清单取交集。
+  const revisions = git('log', '--first-parent', '--format=%H', integration, '--', PENDING_ACCEPTANCE_CASES_RELATIVE_PATH)
+  if (!revisions) throw new Error('缺少清单历史')
+  const sets = revisions.split('\n').map(revision => {
+    const content = git('show', `${revision}:${PENDING_ACCEPTANCE_CASES_RELATIVE_PATH}`)
+    return new Set(pendingListSchema.parse(JSON.parse(content)).pending.map(item => item.id))
+  })
+  return new Set([...sets[0]!].filter(id => sets.every(previous => previous.has(id))))
 }
 
 export function verifyDeterministicCaseCoverage(
@@ -322,6 +338,12 @@ export function verifyDeterministicCaseCoverage(
   const deterministicIds = deterministicCases.map(item => item.id)
 
   const pendingPath = resolve(repoRoot, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH)
+  let allowedPending = new Set<string>()
+  try {
+    allowedPending = committedPendingIds(repoRoot)
+  } catch {
+    errors.push('SYS-06: 无法读取已提交的待交付清单基线，请检查 Git 历史与清单格式')
+  }
   const pendingMap = new Map<string, readonly string[]>()
   if (existsSync(pendingPath)) {
     const parsedPending = pendingListSchema.safeParse(JSON.parse(readFileSync(pendingPath, 'utf8')))
@@ -339,7 +361,7 @@ export function verifyDeterministicCaseCoverage(
           errors.push(`SYS-06: 待交付清单包含非确定性或不存在的编号 ${item.id}`)
           continue
         }
-        if (!INITIAL_PENDING_DETERMINISTIC_CASE_IDS.has(item.id)) {
+        if (!allowedPending.has(item.id)) {
           errors.push(`SYS-06: 待交付清单只允许删减、禁止新增已交付编号 ${item.id}`)
           continue
         }

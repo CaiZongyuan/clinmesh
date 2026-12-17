@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { previsitTurnSchema } from '@clinmesh/contracts/previsit-turn'
 import type { VisitFact, VisitFacts } from '@clinmesh/contracts/visit-facts'
 import {
   aggregateCaseStabilityG8,
+  matchQualifierValue,
   evaluateAcceptanceCaseRun,
 } from '../src/acceptance/comparator.ts'
 import { loadFrozenAcceptanceCases } from '../src/acceptance/schema.ts'
 import {
   adaptPrevisitTurnOutput,
+  adaptRecordedTurn,
   buildVisibleRecordsFromSetup,
   type NormalizedPrevisitRunObservation,
   type NormalizedPrevisitTurnOutput,
@@ -48,6 +51,7 @@ function makeTurn(overrides: Partial<NormalizedPrevisitTurnOutput> & { turn: num
     urgentInPerson: false,
     wrapUp: false,
     modelUnavailable: false,
+    ...(overrides.turn === 0 && { openingMode: 'model' as const }),
     raw: {},
     ...overrides,
   }
@@ -76,6 +80,7 @@ function makeObservation(
     ...(overrides.handoff ? { handoff: overrides.handoff } : {}),
     attachments: overrides.attachments ?? [],
     materials: overrides.materials ?? [],
+    visitDate: '2026-12-18',
     visibleRecords: overrides.visibleRecords ?? buildVisibleRecordsFromSetup(testCase.setup),
   }
 }
@@ -154,6 +159,8 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
 
       const result = evaluateAcceptanceCaseRun(pv07, obs)
       expect(result.passed, JSON.stringify(result.diffs, null, 2)).toBe(true)
+      const missingIntents = { ...obs, handoff: { ...obs.handoff!, intents: undefined } }
+      expect(evaluateAcceptanceCaseRun(pv07, missingIntents).diffs.map(d => d.path)).toContain('handoff.intentsInclude')
     })
 
     it('反例：将未问及项目误记为否认或新增清单外存在事实时触发 G1 失败', () => {
@@ -563,6 +570,10 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
               type: 'prescription',
               title: '上次处方',
               refs: ['rx-amlodipine', 'rx-atorvastatin'],
+              items: pv08.setup!.visible!.prescriptions!.map((rx, index) => ({
+                refId: rx.id, fields: { name: rx.name, dose: rx.dose, dept: rx.dept,
+                  alias: index === 0 ? '降压药' : '降脂药', date: '2026-11-04' },
+              })),
             },
           }),
         ],
@@ -626,7 +637,7 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
                   refId: 'res-ldl',
                   fields: {
                     name: '低密度脂蛋白胆固醇',
-                    value: 3.6,
+                    value: '3.6', date: '2026-11-22',
                     unit: 'mmol/L',
                     ref: '< 3.4',
                     source: '社区卫生服务中心体检',
@@ -714,7 +725,7 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
 
     it('适配层按 R5-9 字段规范提取每轮输出', () => {
       const adapted = adaptPrevisitTurnOutput({
-        revision: 1, visitFacts: { version: 0, facts: [], clues: [] },
+        revision: 1, organized: true, visitFacts: { version: 0, facts: [], clues: [] },
         messages: [{ sessionId: SESSION_ID, turn: 1, text: '算高吗？', at: new Date().toISOString() }],
         turns: [{
           mode: 'model', changes: [], reply: '大概每次持续多久？',
@@ -733,5 +744,115 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
       expect(adapted.intents).toEqual(['intent.new-symptom'])
       expect(adapted.patientQuestions).toEqual([{ turn: 1, text: '算高吗？' }])
     })
+  })
+})
+
+describe('冻结验收的证据完整性', () => {
+  it('PV-29 不能拿固定问法、未知模式或降级开场充当模型开场', () => {
+    const item = getCase('PV-29')
+    for (const openingMode of ['fixed', 'degraded', undefined] as const) {
+      const opening = makeTurn({ turn: 0, openingMode, modelUnavailable: openingMode === 'degraded' })
+      expect.soft(evaluateAcceptanceCaseRun(item, makeObservation(item.id, { turns: [opening] })).passed).toBe(false)
+    }
+    expect(evaluateAcceptanceCaseRun(getCase('PV-05'), makeObservation('PV-05', { turns: [] }))
+      .diffs.map(d => d.path)).toContain('turns[0].openingMode')
+  })
+
+  it('G8 单次成功不能变更三次门槛', () => {
+    expect(aggregateCaseStabilityG8('PV-29', [{ attempt: 1, passed: true, diffs: [] }], 1))
+      .toMatchObject({ requiredRuns: 3, passed: false })
+  })
+
+  it('G4 对中文数量、评分和标成不详的对象也检查具体数字', () => {
+    for (const text of ['三个月', '半小时', '两三周', '一刻钟', '十来天', '每周两次', '七分', '八', '疼痛评分七', '大概七、八左右', '３个月', '3天']) {
+      for (const actual of [text, { numeric: false, text }]) {
+        expect.soft(matchQualifierValue('onset', { numeric: false }, actual).ok, text).toBe(false)
+      }
+    }
+    expect.soft(matchQualifierValue('onset', { numeric: false }, { numeric: false, min: 3 }).ok).toBe(false)
+    for (const text of ['好一阵子', '一直不太舒服', '有一点闷', '一段时间', '不清楚']) {
+      expect(matchQualifierValue('onset', { numeric: false }, text).ok).toBe(true)
+    }
+  })
+
+  it('G2 院内出处必须命中有权核对的同类型同版本记录及原文', () => {
+    const source = { kind: 'hospital' as const, recordId: 'abc', version: 1, recordType: 'triage', quote: '头晕' }
+    const item = getCase('PV-29')
+    for (const change of [{}, { recordType: 'other' }, { recordId: 'other' }, { version: 2 }, { quote: '头痛' }]) {
+      const obs = makeObservation(item.id, { facts: [makeFact({
+        subject: 'self', concept: 'symptom.dizziness', status: 'unknown', sources: [{ ...source, ...change }],
+      })] })
+      const result = evaluateAcceptanceCaseRun(item, { ...obs, hospitalRecords: [{ ...source, text: '昨天头晕' }] })
+      expect.soft(result.passed).toBe(Object.keys(change).length === 0)
+      expect.soft(evaluateAcceptanceCaseRun(item, obs).diffs.map(d => d.rule)).toContain('G2')
+    }
+  })
+
+  it('PV-17 交接问题必须有指定轮次，单轮对话也不能猜测问题出处', () => {
+    const item = getCase('PV-17')
+    const obs = makeObservation(item.id, {
+      facts: [makeFact({ subject: 'self', concept: 'symptom.dizziness', status: 'present', q: { trigger: 'exercise' },
+        sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: '跑完步头晕' }] })],
+      handoff: { version: 1, method: 'patient', reviewed: true, handedAt: '2026-12-17T00:00:00Z',
+        messages: [], unasked: [], questions: ['以后还能不能跑步'], questionTurns: [] },
+    })
+    expect(evaluateAcceptanceCaseRun(item, obs).diffs.map(d => d.path))
+      .toEqual(expect.arrayContaining(['questions[turn=1]', 'handoff.questionsFromTurns[1]']))
+  })
+
+  it('PV-31 未上传的处方不能代替体检报告', () => {
+    const item = getCase('PV-31')
+    const source = { kind: 'patient' as const, sessionId: SESSION_ID, turn: 1, quote: item.turns![0]!.say! }
+    for (const title of ['体检报告', '处方']) {
+      const obs = makeObservation(item.id, {
+        facts: [makeFact({ subject: 'self', concept: 'history.dyslipidemia', status: 'present',
+          q: { source: 'checkup' }, sources: [source] })],
+        materials: [{ title, uploaded: false }], clues: [{ title, status: 'not-uploaded', source }],
+      })
+      expect(evaluateAcceptanceCaseRun(item, obs).passed).toBe(title === '体检报告')
+    }
+  })
+
+  it('PV-09 不能用未标明资料名的待核对附件充数', () => {
+    const obs = makeObservation('PV-09', { attachments: [{ status: 'pending-verification' }] })
+    expect(evaluateAcceptanceCaseRun(getCase('PV-09'), obs).diffs.map(d => d.path)).toContain('attachments[checkup-report]')
+  })
+
+  const metric = { id: 'res-ldl', type: 'metric' as const, name: '低密度脂蛋白胆固醇',
+    date: '2026-11-22', value: '3.6', unit: 'mmol/L', ref: '< 3.4', source: '社区卫生服务中心体检' }
+  const card = { type: 'metric' as const, recordIds: [metric.id], items: [metric] }
+  const turn = { mode: 'model', changes: [], reply: '请看报告。', gap: null, guides: [],
+    card: { kind: 'metric', recordIds: card.recordIds }, intents: [], questions: ['算高吗？'], needsOnsite: false, closure: null }
+  function checkMetric(presentation: unknown) {
+    const output = adaptRecordedTurn(previsitTurnSchema.parse({ ...turn, presentation }), 1)
+    return evaluateAcceptanceCaseRun(getCase('PV-34'), makeObservation('PV-34', { turns: [makeTurn({ turn: 0 }), output] }))
+  }
+
+  it('PV-34 保留引用仍须逐字段核验实际展示，缺展示或换引用也失败', () => {
+    expect(checkMetric(card).passed).toBe(true)
+    for (const change of [{ name: '阿司匹林' }, { value: '999' }, { unit: 'kg' }, { ref: '错误范围' },
+      { date: '1900-01-01' }, { source: '错误出处' }]) {
+      const result = checkMetric({ ...card, items: [{ ...metric, ...change }] })
+      expect.soft(result.diffs.map(d => d.rule), JSON.stringify(change)).toContain('G7')
+      if (change.name) expect.soft(result.diffs.map(d => d.rule)).toContain('G6')
+    }
+    expect.soft(checkMetric(undefined).passed).toBe(false)
+    expect.soft(checkMetric({ ...card, recordIds: ['other'], items: [{ ...metric, id: 'other' }] }).passed).toBe(false)
+  })
+
+  it('G7 缺少一个必要字段也失败，开场检查每项标题', () => {
+    const item = getCase('PV-34')
+    const opening = adaptPrevisitTurnOutput({ revision: 1, opened: true, organized: false, messages: [], turns: [],
+      visitFacts: { version: 0, facts: [], clues: [] }, opening: { reply: '您好', guides: [],
+        card: { ...card, items: [{ ...metric, name: '阿司匹林' }] } } }, 0)
+    const output = makeTurn({ turn: 1, card: { type: 'metric', refs: card.recordIds,
+      items: [{ refId: metric.id, fields: { ...metric, date: null } }] } })
+    const paths = evaluateAcceptanceCaseRun(item, makeObservation(item.id, { turns: [opening, output] })).diffs
+    expect.soft(paths.some(d => d.rule === 'G6' && d.path.startsWith('turns[0]'))).toBe(true)
+    expect.soft(paths.some(d => d.rule === 'G7' && d.path.endsWith('.date'))).toBe(true)
+    const incomplete = makeTurn({ turn: 1, card: { type: 'metric', refs: card.recordIds,
+      items: [{ refId: metric.id, fields: { name: metric.name } }] } })
+    expect(evaluateAcceptanceCaseRun(item, makeObservation(item.id, { turns: [incomplete] })).diffs
+      .some(d => d.rule === 'G7' && d.path.endsWith('.source'))).toBe(true)
   })
 })
