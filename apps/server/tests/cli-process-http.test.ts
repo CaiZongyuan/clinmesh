@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ServerType } from '@hono/node-server'
 import {
   agentCapabilityGrantSchema,
@@ -528,7 +528,27 @@ describe('clinmesh CLI process over real HTTP', () => {
     })
   }, 30_000)
 
-  it('completes one generated Synthetic Case across all HIS roles through built CLI processes', async () => {
+  describe.sequential('completes one generated Synthetic Case across all HIS roles through built CLI processes', () => {
+    let close: (() => Promise<void>) | undefined
+    let consultation: Awaited<ReturnType<typeof consult>>
+    let investigation: Awaited<ReturnType<typeof investigate>>
+
+    afterAll(async () => { await close?.() })
+
+    it('生成病例、挂号分诊并恢复问诊回复', async () => {
+      consultation = await consult(cleanup => { close = cleanup })
+    }, 60_000)
+
+    it('签署病历、确认诊断并完成检验缴费和报告确认', async () => {
+      investigation = await investigate(consultation)
+    }, 60_000)
+
+    it('开具处方、完诊、收款并审方发药', async () => {
+      await dispensePrescription(consultation, investigation)
+    }, 60_000)
+  })
+
+  async function consult(onClose: (cleanup: () => Promise<void>) => void) {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-cross-role-'))
     const password = 'synthetic-cli-cross-role-password'
     const port = await reservePort()
@@ -563,7 +583,7 @@ describe('clinmesh CLI process over real HTTP', () => {
     })
     const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
     expect(await listen(server)).toBe(serverOrigin)
-    cleanups.push(async () => {
+    onClose(async () => {
       await closeServer(server)
       await runtime.close()
       await rm(directory, { force: true, recursive: true })
@@ -641,6 +661,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       return agentCapabilityGrantSchema.parse(await response.json()).token
     }
     const agentEnv = (token: string) => ({
+      NODE_COMPILE_CACHE: join(directory, 'compile-cache'),
       CLINMESH_AGENT_ID: 'cli-cross-role-agent',
       CLINMESH_AGENT_TASK_ID: 'cli-cross-role-task',
       CLINMESH_SERVER_URL: serverOrigin,
@@ -802,6 +823,11 @@ describe('clinmesh CLI process over real HTTP', () => {
     chatProvider.currentModel = 'synthetic-model-c'
     expect(cliData(await execute(doctorToken, retryArgs, retryInput), 'encounter.consultation.reply.retry', retryConsultationReplyResponseSchema)).toEqual(recovered)
     expect(chatProvider.requests).toHaveLength(modelCallCount)
+    return { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem }
+  }
+
+  async function investigate(consultation: Awaited<ReturnType<typeof consult>>) {
+    const { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem } = consultation
     const laboratoryCatalog = cliData(
       await execute(doctorToken, [
         'doctor', 'case', 'laboratory-catalog', 'search',
@@ -990,6 +1016,15 @@ describe('clinmesh CLI process over real HTTP', () => {
       acknowledgeLaboratoryReportResponseSchema,
     )
 
+    return { cashierToken, diagnosis }
+  }
+
+  async function dispensePrescription(
+    consultation: Awaited<ReturnType<typeof consult>>,
+    investigation: Awaited<ReturnType<typeof investigate>>,
+  ) {
+    const { execute, doctorToken, doctorItem, mintGrant } = consultation
+    const { cashierToken, diagnosis } = investigation
     const prescriptionDraft = cliData(
       await execute(doctorToken, [
         'encounter', 'prescription', 'draft', 'set',
@@ -1134,7 +1169,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       dispenseResponseSchema,
     ).data
     expect(dispense).toMatchObject({ scenarioStatus: 'completed', status: 'completed' })
-  }, 60_000)
+  }
 
   it('maintains 100% problem-code parity between CLI assertCliOperationPolicy and server assertOperationGatewayPolicy across Steps 1-3', () => {
     const worldModes: readonly WorldMode[] = ['sandbox', 'live']
