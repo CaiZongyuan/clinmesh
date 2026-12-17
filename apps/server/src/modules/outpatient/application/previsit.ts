@@ -1,3 +1,4 @@
+import type { PatientPersonaContent } from '@clinmesh/contracts/scenario'
 import type { PrevisitTaskPort } from '../../previsit/ports.ts'
 import { buildPrevisitForbiddenTerms, openingReply, rawTurn } from '../../previsit/ports.ts'
 import { patientReply } from './previsit-patient.ts'
@@ -124,7 +125,7 @@ export class IntakeService implements PrevisitIntakePort {
     }
   }
 
-  async suggest(session: PatientChannelSession, input: IntakeInput): Promise<IntakeSuggestion | undefined> {
+  async suggest(session: PatientChannelSession, input: IntakeInput, signal?: AbortSignal): Promise<IntakeSuggestion | undefined> {
     if (input.action === 'start') return
     const { row, visit } = this.load(session)
     if (row?.revision !== input.revision) return
@@ -138,14 +139,14 @@ export class IntakeService implements PrevisitIntakePort {
         patientId: session.patientId, departmentId: visit.departmentId,
       })
       return this.tasks?.()?.suggest(session, text, row.respondent, {
-        forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false }),
+        signal, forbiddenTerms: buildPrevisitForbiddenTerms(snapshot, { verified: false }),
       })
     } catch {
       return undefined
     }
   }
 
-  simulate(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, role: PatientRoleCard) {
+  simulate(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, role: PatientPersonaContent) {
     if (this.repository.hasVisit(session)) throw new IntakeConflict()
     const { visit } = this.load(session)
     const first = this.write(raw, recorder, session, { action: 'start', respondent: 'self', conversation: true, revision: 0 }, undefined, true)
@@ -170,26 +171,35 @@ export class IntakeService implements PrevisitIntakePort {
       try {
         let input = answer
         let done = false
+        let patientFailed = false
         for (let round = 1; round <= MAX_SIMULATED_ROUNDS; round++) {
-          const suggestion = await this.suggest(session, input)
+          const suggestion = await this.suggest(session, input, abortController.signal)
           if (abortController.signal.aborted) return
           const committed = runWithSession((patient, system, current) => {
             if (current.sessionId !== session.sessionId) return
             this.write(patient, system, current, input, suggestion, true)
           })
-          if (!committed || done || round === MAX_SIMULATED_ROUNDS || suggestion?.output?.needsOnsite || suggestion?.output?.closure) break
+          if (!committed) return
+          if (!suggestion?.output || done || round === MAX_SIMULATED_ROUNDS || suggestion.output.needsOnsite || suggestion.output.closure) break
           const active = this.read(session)
           if (active.status !== 'active') return
           const reply = await patientReply(runtime, session, role, {
             question: active.card.question, history: active.history, turnNumber: round + 1, abortSignal: abortController.signal,
           })
-          if (abortController.signal.aborted || !reply) break
+          if (abortController.signal.aborted) return
+          if (!reply) {
+            patientFailed = true
+            break
+          }
           const parsed = intakeInputSchema.safeParse({
             action: 'answer', revision: active.revision, value: reply.text, cardId: active.card.id, version: active.card.version,
           })
-          if (!parsed.success) break
+          if (!parsed.success) {
+            patientFailed = true
+            break
+          }
           input = parsed.data
-          done = reply.done || !suggestion?.output
+          done = reply.done
         }
 
         if (abortController.signal.aborted) return
@@ -197,7 +207,7 @@ export class IntakeService implements PrevisitIntakePort {
           if (current.sessionId !== session.sessionId) return
           const activeRow = rowSchema.optional().parse(this.repository.load(current))
           if (!activeRow || activeRow.status !== 'active' || activeRow.roleplay_mode !== 'simulated-agent') return
-          this.write(patient, system, current, { action: 'submit', revision: activeRow.revision }, undefined, true)
+          this.write(patient, system, current, { action: 'submit', revision: activeRow.revision }, undefined, true, patientFailed)
         })
       } finally {
         if (this.activeSimulations.get(visit.caseId) === abortController) {
@@ -214,6 +224,7 @@ export class IntakeService implements PrevisitIntakePort {
     input: IntakeInput,
     suggestion?: IntakeSuggestion,
     simulated = false,
+    patientFailed = false,
   ) {
     const { sessionId, patientId } = session
     const key = `previsit-${sessionId}-${input.revision}`
@@ -247,11 +258,11 @@ export class IntakeService implements PrevisitIntakePort {
           ? [chiefComplaint, text].join('\n')
           : conversation(turns).map(turn => turn.answer).join('\n'))
         if (!this.repository.save(session, { turns, pending, unresolved: [], summary, now, revision: input.revision })) throw new IntakeConflict()
-        if (input.action === 'submit') tasks?.submit(recorder, { visitId: session.scopeId, patientId }, now)
+        if (input.action === 'submit') tasks?.submit(recorder, { visitId: session.scopeId, patientId }, now, { patientFailed })
         return { data: this.read(session, false), effects: [{ kind: 'updated' as const, reference: `PrevisitIntake/${sessionId}`, versionId: String(input.revision + 1) }] }
       }
       if (row) throw new IntakeConflict()
-      this.tasks?.()?.record(recorder, session, now)
+      this.tasks?.()?.begin(session, simulated)
       const packs = ['conversation']
       const card = textCard(openingReply(input.respondent), 1)
       this.repository.create(session, { ...visit, packs,

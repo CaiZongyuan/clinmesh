@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PRACTITIONER_ROLE_HEADER, sessionContextSchema } from '@clinmesh/contracts/his'
+import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
+import { CASE_SIMULATION_PORT } from '../modules/case-simulation/ports.ts'
+import { doctorQueueSchema, PRACTITIONER_ROLE_HEADER, sessionContextSchema } from '@clinmesh/contracts/his'
 import { documentReceiptSchema } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
@@ -13,11 +15,12 @@ import { getPresetDefaultEnabledModuleIds } from '../kernel/index.ts'
 import { CLINICAL_EVIDENCE_PORT, VISIT_FACTS_PORT } from '../modules/clinical-evidence/ports.ts'
 import type { BetterAuthPasswordHasher } from '../modules/identity/index.ts'
 import { PREVISIT_TASK_PORT } from '../modules/previsit/ports.ts'
-import { createClinMeshRuntime } from '../runtime.ts'
+import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../runtime.ts'
 import type { AcceptanceCase } from './schema.ts'
 import {
   DEFAULT_PREVISIT_TASK_HTTP_PATH,
   adaptPrevisitHandoff,
+  adaptRecordedTurn,
   adaptPrevisitTurnOutput,
   buildVisibleRecordsFromSetup,
   type NormalizedAttachment,
@@ -85,13 +88,15 @@ export async function drivePrevisitCaseOverHttp(
   const unavailable = testCase.setup?.model === 'unavailable'
   if (!unavailable && !modelOptions) throw new Error('缺少服务端模型配置')
   const tempRoot = mkdtempSync(join(tmpdir(), `clinmesh-accept-${testCase.id}-${attempt}-`))
-  const preset = 'previsit-only' as const
+  const golden = testCase.group === 'E2E'
+  const preset = golden ? 'full-hospital' : 'previsit-only'
   const enabledModules = unavailable
     ? getPresetDefaultEnabledModuleIds({ preset }).filter(id => id !== 'agent-runtime')
     : getPresetDefaultEnabledModuleIds({ preset })
 
   const runtime = await createClinMeshRuntime({
     ...(unavailable ? {} : modelOptions),
+    ...(golden && { consultationModel: 'gpt-5.6-luna' }),
     databasePath: join(tempRoot, 'acceptance.sqlite'),
     migrationMode: 'apply',
     demoPassword: SYNTHETIC_DEMO_PASSWORD,
@@ -113,20 +118,21 @@ export async function drivePrevisitCaseOverHttp(
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({
-        email: 'registrar@demo.clinmesh.local',
+        email: golden ? 'doctor@demo.clinmesh.local' : 'registrar@demo.clinmesh.local',
         password: SYNTHETIC_DEMO_PASSWORD,
       }),
     })
     if (signInResponse.status !== 200) {
-      throw new Error(`挂号员登录失败（HTTP ${signInResponse.status}）`)
+      throw new Error(`验收账号登录失败（HTTP ${signInResponse.status}）`)
     }
-    const registrarCookie = signInResponse.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
-    const authCtxRes = await app.request('/api/auth/context', { headers: { cookie: registrarCookie } })
+    const staffCookie = signInResponse.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+    const authCtxRes = await app.request('/api/auth/context', { headers: { cookie: staffCookie } })
     if (authCtxRes.status !== 200) {
       throw new Error(`读取登录上下文失败（HTTP ${authCtxRes.status}）`)
     }
     const authCtx = sessionContextSchema.parse(await authCtxRes.json())
-    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: registrarCookie }))
+    if (golden) return await driveGoldenPrevisit(runtime, testCase.id, staffCookie, authCtx.actor.practitionerRoleId)
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: staffCookie }))
 
     const patientId = randomUUID()
     const visitId = randomUUID()
@@ -157,7 +163,7 @@ export async function drivePrevisitCaseOverHttp(
       method: 'POST',
       headers: {
         ...jsonHeaders,
-        cookie: registrarCookie,
+        cookie: staffCookie,
         'idempotency-key': randomUUID(),
         ...(authCtx.actor.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: authCtx.actor.practitionerRoleId } : {}),
       },
@@ -279,5 +285,44 @@ export async function drivePrevisitCaseOverHttp(
   } finally {
     await runtime.close()
     rmSync(tempRoot, { recursive: true, force: true })
+  }
+}
+
+async function driveGoldenPrevisit(runtime: ClinMeshSliceRuntime, id: string, cookie: string, roleId?: string)
+  : Promise<NormalizedPrevisitRunObservation> {
+  const draftId = id === 'E2E-01' ? 'chest-a' : id === 'E2E-02' ? 'chest-b' : undefined
+  if (!draftId) throw new Error('未绑定黄金案例')
+  const headers = { cookie, origin: ORIGIN, 'content-type': 'application/json',
+    ...(roleId && { [PRACTITIONER_ROLE_HEADER]: roleId }) }
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers(headers))
+  const selection = {
+    draftId, version: '2026-12-15.r1', runId: randomUUID(),
+    previsitMode: 'ai', participation: 'human', handoff: 'automatic',
+  }
+  const prepared = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', {
+    method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { expectedEpoch: actor.epoch, journey: 'coronary-outpatient', selection } }),
+  })
+  if (!prepared.ok) throw new Error(`黄金案例准备失败（HTTP ${prepared.status}）`)
+  const { data } = authoredCasePackPrepareResponseSchema.parse(await prepared.json())
+  const caseId = data.cases.find(entry => entry.draftId === draftId)?.case?.caseId
+  const visitId = data.handoff?.registrationId
+  if (!caseId || !visitId) throw new Error('黄金案例未完成挂号')
+  // 准备接口的等待时间有上限，完整多轮对话可能在响应后才结束。
+  await runtime.resolvePort(CASE_SIMULATION_PORT).waitForPrevisit?.(caseId)
+  const queue = await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers })
+  if (!queue.ok) throw new Error(`读取候诊队列失败（HTTP ${queue.status}）`)
+  const visit = doctorQueueSchema.parse(await queue.json()).items.find(item => item.caseId === data.handoff?.outpatientCaseId)
+  if (!visit) throw new Error('未找到本次黄金案例候诊记录')
+  const scope = { visitId, patientId: visit.patient.id }
+  const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
+  const handoff = tasks.handoff(actor, scope)
+  if (!handoff) throw new Error('自动预问诊未交出')
+  const outputs = tasks.simulationTurns(actor, scope)
+  const turns = outputs.map((output, index) => adaptRecordedTurn(output, index + 1))
+  return {
+    turns, visitFacts: handoff.visitFacts, handoff: adaptPrevisitHandoff(handoff, turns),
+    patientUtterances: new Map(handoff.messages.map(message => [message.turn, message.text])),
+    documentFindings: new Map(), visibleRecords: buildVisibleRecordsFromSetup(undefined), attachments: [], materials: [],
   }
 }

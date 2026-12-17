@@ -7,7 +7,7 @@ import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpat
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -254,21 +254,24 @@ it('previsitMode=human 同次流程由人类医生/管理员签发顶层 /p/prev
   expect(JSON.stringify(view)).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|混合斑块/i)
 }, 60_000)
 
-it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多轮对话 2-4 轮自动收束，且支持医生抢先接诊优雅中止', async context => {
+for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02 PF-12 自动预问诊隔离真相，区分预置开场和两次模型补答，抢先接诊中止并标未核对 · ' + blocked, async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-ai-multi-'))
   let assistantCalls = 0
   let patientCalls = 0
+  const patientInputs: unknown[] = []
   let releaseSlowTurn: (() => void) | undefined
   let slowTurnStarted: (() => void) | undefined
   const slowTurnReady = new Promise<void>(resolve => { slowTurnStarted = resolve })
   let blockNextTurn = false
+  let blockedSignal: AbortSignal | undefined
 
   const runtime = await createTestClinMeshRuntime({
     consultationModel: 'controlled-intake',
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
-        if (blockNextTurn && input.schemaName === 'previsit_patient') {
+        if (blockNextTurn && input.schemaName === blocked) {
+          blockedSignal = input.signal
           slowTurnStarted?.()
           await new Promise<void>((resolve, reject) => {
             releaseSlowTurn = resolve
@@ -286,6 +289,7 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
           }
         }
         if (input.schemaName === 'previsit_patient') {
+          patientInputs.push(input.userPayload)
           patientCalls += 1
           if (patientCalls === 1) {
             return {
@@ -339,6 +343,8 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
     participation: 'human' as const,
     handoff: 'automatic' as const,
   }
+  const prepareSql = vi.spyOn(runtime.database.driver, 'prepare')
+  const execSql = vi.spyOn(runtime.database.driver, 'exec')
   const prep1 = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
     input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: aiSelection },
   })
@@ -346,14 +352,34 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
   const prepared1 = authoredCasePackPrepareResponseSchema.parse(await prep1.json())
   expect(prepared1.previsitEntryPath).toBeUndefined()
 
+  const statements = [...prepareSql.mock.calls, ...execSql.mock.calls].map(([sql]) => sql)
+  prepareSql.mockRestore()
+  execSql.mockRestore()
+  expect(statements.some(sql => sql.includes('JOIN patient_persona_revision'))).toBe(true)
+  // 准备黄金案例时允许写入合成真相，包含工具调用在内的完整请求不得查询真相。
+  expect(statements.filter(sql => !/^\s*INSERT INTO synthetic_case_truth/i.test(sql))
+    .filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
+  expect(patientInputs).toHaveLength(2)
+  expect(patientInputs.at(-1)).toMatchObject({
+    role: { persona: { speechStyle: expect.stringContaining('条理清晰') }, knownHistorySummary: expect.stringContaining('纸质资料') },
+    question: '请补充相关情况。',
+    history: [expect.objectContaining({ answer: expect.stringContaining('三个星期') }),
+      { question: '请补充相关情况。', answer: expect.stringContaining('停下来歇一会儿') }],
+  })
+  expect(JSON.stringify(patientInputs)).not.toMatch(/混合斑块|重度狭窄|未见明显狭窄|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId|visitFacts/i)
   const waiting1 = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
-  const visit1 = waiting1.items[0]!
+  const visit1 = waiting1.items.find(item => item.caseId === prepared1.data.handoff?.outpatientCaseId)!
   const start1 = await post(`/api/his/v1/encounters/${visit1.encounterId}/actions/start-first-visit`, doctor, {
     expectedVersions: { [`Encounter/${visit1.encounterId}`]: visit1.encounterVersion, [`Task/${visit1.taskId}`]: visit1.taskVersion },
     input: {},
   })
   expect(start1.status).toBe(200)
   const summary1 = previsitSummarySchema.parse(await get(`/api/his/v1/doctor/cases/${visit1.caseId}/previsit`, doctor))
+  expect(summary1.handoff?.simulation).toEqual([
+    { turn: 1, source: 'preset', status: 'success' },
+    { turn: 2, source: 'model', status: 'success' },
+    { turn: 3, source: 'model', status: 'success' },
+  ])
   expect(summary1.sessions).toHaveLength(1)
   expect(summary1.sessions[0]!.rounds).toBeGreaterThanOrEqual(2)
   expect(summary1.sessions[0]!.rounds).toBeLessThanOrEqual(4)
@@ -382,9 +408,29 @@ it('previsitMode=ai 后台由 Virtual Patient 与 Previsit Assistant 真实多�
     input: {},
   })
   expect(preemptStart.status).toBe(200)
+  expect(blockedSignal?.aborted).toBe(true)
   const prep2 = await prepPromise
   expect(prep2.status).toBe(200)
   const summary2 = previsitSummarySchema.parse(await get(`/api/his/v1/doctor/cases/${visit2.caseId}/previsit`, doctor))
+  if (blocked === 'previsit_intake') {
+    expect(summary2.handoff).toMatchObject({
+      method: 'reception', reviewed: false, version: 1, messages: [], visitFacts: { version: 0, facts: [] },
+      simulation: [{ turn: 1, source: 'preset', status: 'aborted' }],
+    })
+    expect(assistantCalls).toBe(3)
+    expect(patientCalls).toBe(2)
+    return
+  }
+  expect(summary2.handoff).toMatchObject({
+    method: 'reception', reviewed: false, version: 1,
+    messages: [{ text: expect.stringContaining('两个星期') }],
+    simulation: [
+      { turn: 1, source: 'preset', status: 'success' },
+      { turn: 2, source: 'model', status: 'aborted' },
+    ],
+  })
+  expect(patientCalls).toBe(2)
+  expect(assistantCalls).toBe(4)
   expect(summary2.sessions).toHaveLength(1)
   expect(summary2.sessions[0]!.rounds).toBe(1)
 }, 60_000)

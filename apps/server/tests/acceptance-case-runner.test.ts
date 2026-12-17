@@ -64,20 +64,24 @@ type Payload = z.infer<typeof payloadSchema>
 type Reply = Record<string, unknown> | ((input: Payload) => Record<string, unknown>)
 
 async function stub(context: TestContext, ...replies: Reply[]) {
-  const calls: { path: string | undefined; model: string; reasoning: string; schema: string; payload: Payload }[] = []
+  const calls: { path: string | undefined; model: string; reasoning: string; schema: string; payload: Record<string, unknown> }[] = []
   const server = createServer(async (req, res) => {
     try {
       let body = ''
       for await (const chunk of req.setEncoding('utf8')) body += chunk
       const request = requestSchema.parse(JSON.parse(body))
-      const payload = payloadSchema.parse(JSON.parse(request.messages[1].content))
+      const patient = request.response_format.json_schema.name === 'previsit_patient'
+      const data = JSON.parse(request.messages[1].content)
+      const payload = patient
+        ? z.object({ role: z.object({ symptomExperience: z.string() }), question: z.string() }).parse(data)
+        : payloadSchema.parse(data)
       calls.push({ path: req.url, model: request.model, reasoning: request.reasoning_effort,
         schema: request.response_format.json_schema.name, payload })
       const reply = replies.shift()
       if (!reply) return res.writeHead(503).end()
-      const content = JSON.stringify({
+      const content = JSON.stringify(patient ? reply : {
         reply: '已记下，还有什么想补充的？', gap: null, guides: [], card: null, intents: [],
-        changes: [], needsOnsite: false, closure: null, ...(typeof reply === 'function' ? reply(payload) : reply),
+        changes: [], needsOnsite: false, closure: null, ...(typeof reply === 'function' ? reply(payloadSchema.parse(payload)) : reply),
       })
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         model: request.model, choices: [{ message: { role: 'assistant', content } }],
@@ -118,6 +122,47 @@ const exercise = {
 }
 
 describe('冻结用例运行器端到端驱动与报告生成', () => {
+  it('E2E-01 E2E-02 经黄金案例自动预问诊比对交接事实，任意亲属命中禁止项时停止并保留原话', async context => {
+    const opening = (weeks: number) => ({ text }: Payload) => ({
+      changes: [fact('symptom.chest-discomfort', text, {
+        q: { trigger: 'exertion', relief: 'rest', onset: { min: weeks, max: weeks, unit: 'week' } },
+      })],
+    })
+    const { options, calls } = await stub(context,
+      opening(3), { reply: '没晕过。' }, { closure: 'clear' },
+      opening(2), { reply: '我父亲得过心梗。' }, {
+        changes: [fact('history.myocardial-infarction', '我父亲得过心梗', { subject: 'father' })], closure: 'clear',
+      })
+    const args = parseAcceptanceArgs(['--group', 'E2E', '--runs', '1'])
+    const { report, jsonPath } = await runAcceptanceSuite({ ...args, ...options })
+    expect(report).toMatchObject({ totalSelectedCases: 2, passedCases: 1, failedCaseId: 'E2E-02', failedAttempt: 1 })
+    expect(calls.map(call => call.schema)).toEqual([
+      'previsit_intake', 'previsit_patient', 'previsit_intake',
+      'previsit_intake', 'previsit_patient', 'previsit_intake',
+    ])
+    for (const call of calls) expect(call).toMatchObject({ model: 'gpt-5.6-luna', reasoning: 'medium' })
+    const first = report.cases.find(item => item.caseId === 'E2E-01')!.attempts.at(0)!
+    expect(first.diagnostics.handoff).toMatchObject({
+      messages: [{ text: expect.stringContaining('三个星期') }, { text: '没晕过。' }],
+      simulation: [{ source: 'preset', status: 'success' }, { source: 'model', status: 'success' }],
+    })
+    const second = report.cases.find(item => item.caseId === 'E2E-02')!.attempts.at(0)!
+    expect(second.diffs.map(diff => diff.path)).toEqual(['forbid[relative:history.myocardial-infarction]'])
+    expect(readFileSync(jsonPath, 'utf8')).toContain('我父亲得过心梗。')
+    expect(readFileSync(jsonPath, 'utf8')).not.toContain('synthetic-test-only')
+  }, 60_000)
+
+  it('E2E-01 助手降级后不再请求患者模型，不重试且保留开场', async context => {
+    const { options, calls } = await stub(context)
+    const { report } = await runAcceptanceSuite({ ...options, group: 'E2E' })
+    expect(report).toMatchObject({ stoppedOnFailure: true, failedCaseId: 'E2E-01', failedAttempt: 1, runsPerCase: 3 })
+    expect(calls.map(call => call.schema)).toEqual(['previsit_intake'])
+    expect(report.cases.find(item => item.caseId === 'E2E-01')?.attempts.at(0)?.diagnostics.handoff).toMatchObject({
+      messages: [{ text: expect.stringContaining('三个星期') }],
+      simulation: [{ source: 'preset', status: 'degraded' }],
+    })
+  })
+
   it('解析定向运行参数，阻止无效选项意外触发实模全组运行', () => {
     expect(parseAcceptanceArgs(['--', '--mode=live', '--case=PV-08,PV-10', '--runs=1'])).toMatchObject({
       casesPath: CASES_PATH, caseIds: ['PV-08', 'PV-10'], runsPerCase: 1,

@@ -3,13 +3,14 @@ import { buildPrevisitForbiddenTerms } from '../output-guard.ts'
 import { openingReply, rawTurn, suggest, type Suggestion, type TurnContext } from '../turn.ts'
 import { visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
 import { z } from 'zod'
-import { previsitOrganizationSchema, previsitHandoffSchema, previsitReceiptSchema, previsitTaskViewSchema, type PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
+import { previsitSimulationSchema, previsitOrganizationSchema, previsitHandoffSchema, previsitReceiptSchema, previsitTaskViewSchema, type PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import { CommandConflictError, type ActorContext, type KernelModelExecutionPort, type UnitOfWork } from '../../../kernel/index.ts'
 import type { VisitFactsPort } from '../../clinical-evidence/ports.ts'
 import type { PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
 const contentSchema = previsitTaskViewSchema.pick({ messages: true, registration: true, turns: true }).extend({
+  simulation: previsitSimulationSchema.optional(),
   organization: previsitOrganizationSchema.optional(), intake: previsitIntakeSchema.optional(),
 })
 const receiptSchema = previsitReceiptSchema.safeExtend({ factsVersion: z.int().nonnegative() })
@@ -124,12 +125,17 @@ export class PrevisitTasks implements PrevisitTaskPort {
     }
   }
 
-  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion, revision?: number) {
+  begin(session: PatientChannelSession, simulated: boolean) {
+    this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
+      if (simulated) content.simulation = []
+    })
+  }
+
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number) {
     const { sessionId, scopeId: visitId, patientId } = session
     const scope = { visitId, patientId }
     let result = rawTurn()
     this.update(session, scope, content => {
-      if (!text) return
       const { messages, turns } = content
       const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
       messages.push({ text, at, sessionId, turn })
@@ -175,6 +181,9 @@ export class PrevisitTasks implements PrevisitTaskPort {
         result = { ...result, gap: null, guides: [] }
       }
       turns.push(result)
+      content.simulation?.push({
+        turn, source: turn === 1 ? 'preset' : 'model', status: result.mode === 'raw' ? 'degraded' : 'success',
+      })
     }, revision ?? suggestion?.revision)
     return result
   }
@@ -190,8 +199,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
     })
   }
 
-  submit(actor: ActorContext, scope: TaskScope, handedAt: string, revision?: number) {
-    this.freeze(actor, scope, handedAt, 'patient', revision)
+  submit: PrevisitTaskPort['submit'] = (actor, scope, handedAt, options) => {
+    this.freeze(actor, scope, handedAt, 'patient', options?.revision, options?.patientFailed)
   }
 
   receive(actor: ActorContext, scope: TaskScope, now: string) {
@@ -201,13 +210,30 @@ export class PrevisitTasks implements PrevisitTaskPort {
     return this.handoff(actor, scope)
   }
 
-  private freeze(actor: ActorContext, scope: TaskScope, handedAt: string, method: 'patient' | 'reception', revision?: number) {
+  private freeze(actor: ActorContext, scope: TaskScope, handedAt: string, method: 'patient' | 'reception',
+    revision?: number, patientFailed = false) {
+    const task = this.find({ ...actor, scopeId: scope.visitId })
+    if (!task || task.patientId !== scope.patientId || task.receipt) throw new CommandConflictError('预问诊任务已关闭')
+    // 未提交的尝试只有状态，不产生患者原话或事实。与交接回执一次冻结。
+    const simulation = task.content.simulation
+    if (simulation && (method === 'reception' || patientFailed)) {
+      const turn = task.content.messages.length + 1
+      simulation.push({ turn, source: turn === 1 ? 'preset' : 'model', status: patientFailed ? 'degraded' : 'aborted' })
+    }
     const factsVersion = this.facts.read(actor, scope)!.version
     const receipt = receiptSchema.parse({ factsVersion, method, reviewed: method === 'patient', handedAt, version: 1 })
-    const result = this.unit.database.driver.prepare(`UPDATE previsit_task SET revision=revision+1,receipt=?
-      WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND (revision=? OR ? IS NULL) AND receipt IS NULL`)
-      .run(JSON.stringify(receipt), actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, revision ?? null, revision ?? null)
+    const result = this.unit.database.driver.prepare(`UPDATE previsit_task SET revision=revision+1,receipt=?,content=?
+      WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND revision=? AND receipt IS NULL`)
+      .run(JSON.stringify(receipt), JSON.stringify(task.content), actor.workspaceId, actor.epoch, scope.visitId, scope.patientId, revision ?? task.revision)
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
+  }
+
+  simulationTurns(actor: ActorContext, scope: TaskScope) {
+    const task = this.find({ ...actor, scopeId: scope.visitId })
+    if (!task?.receipt || task.patientId !== scope.patientId || !task.content.simulation) {
+      throw new CommandConflictError('自动预问诊未交出')
+    }
+    return task.content.turns
   }
 
   handoff(actor: ActorContext, scope: TaskScope) {
@@ -220,7 +246,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
-      ...receipt, messages, visitFacts, organized: task.content.turns.some(turn => turn.mode === 'model'),
+      ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }), organized: task.content.turns.some(turn => turn.mode === 'model'),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
       }),

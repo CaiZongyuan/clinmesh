@@ -13,7 +13,7 @@ import type { AcceptanceModelConfig } from './turn-output-adapter.ts'
 
 export interface RunAcceptanceSuiteOptions {
   readonly casesPath: string
-  readonly group?: 'PV' | 'all' | undefined
+  readonly group?: 'PV' | 'E2E' | 'all' | undefined
   readonly caseIds?: readonly string[] | undefined
   readonly runsPerCase?: number | undefined
   readonly outDir?: string | undefined
@@ -34,7 +34,7 @@ function defaultOutDir(repoRoot: string): string {
 
 function selectTargetCases(
   allCases: readonly AcceptanceCase[],
-  group: 'PV' | 'all',
+  group: 'PV' | 'E2E' | 'all',
   caseIds?: readonly string[],
 ): AcceptanceCase[] {
   const modelCases = allCases.filter(item => item.mode === 'model' && (group === 'all' || item.group === group))
@@ -83,6 +83,7 @@ export async function runAcceptanceSuite(
   let failedAttempt: number | null = null
 
   outer: for (const testCase of targetCases) {
+    const title = testCase.group === 'E2E' ? testCase.title + '（仅自动预问诊）' : testCase.title
     const attempts: AcceptanceAttemptReport[] = []
     for (let attempt = 1; attempt <= runsPerCase; attempt += 1) {
       const attemptStart = Date.now()
@@ -112,7 +113,7 @@ export async function runAcceptanceSuite(
           failedAttempt = attempt
           caseReports.push({
             caseId: testCase.id,
-            title: testCase.title,
+            title,
             group: testCase.group,
             tickets: testCase.tickets ?? [],
             stability: aggregateCaseStabilityG8(testCase.id, attempts, runsPerCase),
@@ -140,7 +141,7 @@ export async function runAcceptanceSuite(
         failedAttempt = attempt
         caseReports.push({
           caseId: testCase.id,
-          title: testCase.title,
+          title,
           group: testCase.group,
           tickets: testCase.tickets ?? [],
           stability: aggregateCaseStabilityG8(testCase.id, attempts, runsPerCase),
@@ -152,7 +153,7 @@ export async function runAcceptanceSuite(
 
     caseReports.push({
       caseId: testCase.id,
-      title: testCase.title,
+      title,
       group: testCase.group,
       tickets: testCase.tickets ?? [],
       stability: aggregateCaseStabilityG8(testCase.id, attempts, runsPerCase),

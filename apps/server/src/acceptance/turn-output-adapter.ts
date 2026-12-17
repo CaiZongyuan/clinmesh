@@ -61,6 +61,7 @@ export interface NormalizedMaterialClue {
 }
 
 export interface NormalizedHandoff {
+  readonly simulation?: PrevisitHandoff['simulation']
   readonly version: number
   readonly method: 'patient' | 'reception'
   readonly organized?: boolean | undefined
@@ -105,6 +106,10 @@ export function adaptPrevisitTurnOutput(view: PrevisitTaskView, turn: number): N
   if (!output || view.turns.length !== turn || view.messages.at(-1)?.turn !== turn) {
     throw new Error(`预问诊任务缺少第 ${turn} 轮输出或原话`)
   }
+  return adaptRecordedTurn(output, turn, view)
+}
+
+export function adaptRecordedTurn(output: PrevisitTaskView['turns'][number], turn: number, raw: unknown = output): NormalizedPrevisitTurnOutput {
   return {
     turn,
     replyText: output.reply,
@@ -117,7 +122,7 @@ export function adaptPrevisitTurnOutput(view: PrevisitTaskView, turn: number): N
     wrapUp: output.closure !== null,
     wrapUpReason: output.closure,
     modelUnavailable: output.mode === 'raw',
-    raw: view,
+    raw,
   }
 }
 

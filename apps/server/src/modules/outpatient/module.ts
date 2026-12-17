@@ -288,7 +288,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const cases = new OutpatientCaseRepository(database)
       const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
       const previsitTasks = () => context.ports.tryResolve(PREVISIT_TASK_PORT)
-      function roleCard(session: PatientChannelSession): PatientRoleCard | undefined {
+      function patientPersona(session: PatientChannelSession) {
         if (context.worldMode !== 'sandbox' || context.capabilityScope !== 'full-hospital') return
         const outpatientCaseId = session.scopeKind === 'previsit' ? cases.previsitRegistration(session)?.caseId
           : session.scopeKind === 'roleplay' ? session.scopeId : undefined
@@ -297,6 +297,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         if (!binding) return
         const persona = simulationPort?.readCasePersonaBinding(session, binding.case_id)?.content
         if (!persona || !('symptomExperience' in persona)) return
+        return persona
+      }
+      function roleCard(session: PatientChannelSession): PatientRoleCard | undefined {
+        const persona = patientPersona(session)
+        if (!persona) return
         const { openingStatement, symptomExperience, knownHistorySummary, medicationMemory } = persona
         return { openingStatement, symptomExperience, knownHistorySummary, medicationMemory }
       }
@@ -686,7 +691,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           const binding = { ...target, patientId: visit.patientId }
           let followup: (() => Promise<void>) | undefined
           patientChannel.withSimulatedPrevisit(actor, binding, (raw, recorder, uploader, session) => {
-            const card = roleCard(session)
+            const card = patientPersona(session)
             if (!card) throw new WorkflowError('WORKFLOW_CONFLICT', '当前患者角色卡不可用')
             const runLoop = intake.simulate(raw, recorder, session, card)
             evidence.submitMaterial?.(uploader, session)

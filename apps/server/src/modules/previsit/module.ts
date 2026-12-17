@@ -70,7 +70,7 @@ export const previsitModule: ModuleDefinition = {
           }, () => {
             const now = new Date(unit.businessClock.now(raw)).toISOString()
             if (input.action === 'message') tasks.record(raw, session, now, input.text, suggestion, input.revision)
-            else tasks.submit(raw, { visitId, patientId }, now, input.revision)
+            else tasks.submit(raw, { visitId, patientId }, now, { revision: input.revision })
             return { data: tasks.view(session), effects: [
               { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },
             ] }

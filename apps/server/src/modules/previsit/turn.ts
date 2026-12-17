@@ -37,6 +37,7 @@ const envelope = modelSchema.extend({
 })
 
 export interface TurnContext extends Partial<Pick<PrevisitIntake, 'doctor' | 'visit' | 'visible'>> {
+  signal?: AbortSignal | undefined
   forbiddenTerms?: readonly string[]
   canReference?: (reference: PrevisitReference) => boolean
   layers?: readonly string[]
@@ -82,7 +83,8 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
     last: view.latestTurn,
   }
-  const signal = runtime.createGenerationSignal?.() ?? AbortSignal.timeout(60_000)
+  const timeout = runtime.createGenerationSignal?.() ?? AbortSignal.timeout(60_000)
+  const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout
   try {
     const content = await runtime.executePrevisitTurn({
       taskKey, requestId, instructions: systemPrompt, payload: JSON.stringify(userPayload), signal,
