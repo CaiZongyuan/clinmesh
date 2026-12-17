@@ -56,12 +56,7 @@ export const clinicalReportedFactSchema = clinicalReportedFactInputSchema.safeEx
   registeredAt: timestamp,
 })
 
-export const clinicalReportedFactReferenceSchema = z.object({
-  factId: identifier,
-  sourceReference: identifier,
-  sourceVersion: z.string().trim().min(1).max(64),
-}).strict()
-export type ClinicalReportedFactReference = z.infer<typeof clinicalReportedFactReferenceSchema>
+export { clinicalReportedFactReferenceSchema, type ClinicalReportedFactReference } from './clinical-document-origin.ts'
 
 export const patientClinicalFactVerificationInputSchema = recordClinicalFactVerificationBodySchema.extend({
   patientId: identifier,

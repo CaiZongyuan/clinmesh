@@ -756,6 +756,7 @@ export interface CdsPort {
     pendingIndications?: ClinicalQualityPendingIndication[]
     receipt?: ClinicalQualityReceipt
   }
+  readAdviceHistory(context: ActorContext, caseId: string): ClinicalPromptBundle['adviceHistory']
   readOutpatientClinicalPrompts(
     context: ActorContext,
     caseId: string,

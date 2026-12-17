@@ -174,6 +174,7 @@ export async function createImagingRuntime(bundles: unknown[], options: {
   catalog?: boolean
   performanceObserver?: SqlitePerformanceObserver
   persona?: boolean
+  ambientDraft?: (payload: unknown) => unknown
   targetedGeneration?: boolean
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-imaging-'))
@@ -185,8 +186,12 @@ export async function createImagingRuntime(bundles: unknown[], options: {
   // 患者 Persona 与患者对话共用一个记录请求的模型替身。
   const modelRequests: JsonChatCompletionInput[] = []
   const briefProvider: JsonChatCompletionsProvider = {
+    ...(options.ambientDraft && { supportsUsageAccounting: true }),
     completeJson: async (input) => {
       modelRequests.push(input)
+      if (options.ambientDraft && input.schemaName === 'background_draft') {
+        return { model: input.model, content: JSON.stringify(options.ambientDraft(input.userPayload)) }
+      }
       return {
         content: JSON.stringify(input.schemaName === 'patient_dialogue_reply' ? { reply: '好的，医生。' } : persona),
         model: 'fake-brief-model',

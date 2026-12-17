@@ -1,3 +1,5 @@
+import { clinicalDocumentOriginSnapshotSchema } from './clinical-document-origin.ts'
+export { clinicalDocumentOriginSnapshotSchema, type ClinicalDocumentOriginSnapshot } from './clinical-document-origin.ts'
 import { medicationPackageInsertSchema, medicationRouteSchema, medicationSafetyRuleSchema } from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
@@ -1587,6 +1589,7 @@ export const clinicalDocumentSignResponseSchema = commandResponseSchema(z.object
 }).strict())
 
 export const signedClinicalDocumentSchema = z.object({
+  originSnapshot: clinicalDocumentOriginSnapshotSchema.optional(),
   bundleId: z.string().min(1),
   compositionId: z.string().min(1),
   compositionVersion: z.string().regex(/^\d+$/),

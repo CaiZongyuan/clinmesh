@@ -376,7 +376,7 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(page.referenceSearch.onSearch).toHaveBeenLastCalledWith('', 2)
   })
 
-  it('displays assistant list-add laboratory draft rows with adopt/dismiss and section adopt-all controls', async () => {
+  it('mid-orders 待开清单列出检查依据，全部加入后建议消失', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     const initialChangeset: ClinicalChangesetView = {
       changesetId: 'cs-synthetic-case',
@@ -405,6 +405,7 @@ describe('outpatient single-track laboratory workspace', () => {
         lockedFieldPaths: [],
         agentDrafts: [{
           draftId: 'draft-lab-1',
+          rationale: '合成检查指征',
           fieldPath: 'investigation.items[lab-agent-1]',
           kind: 'list-add',
           rowId: 'lab-agent-1',
@@ -442,7 +443,10 @@ describe('outpatient single-track laboratory workspace', () => {
     const pending = within(screen.getByRole('region', { name: '待签批检验项目' }))
     expect(pending.getByText('合成检验项目')).toBeTruthy()
     expect(pending.queryByText(/助手建议/)).toBeNull()
-    await user.click(pending.getByRole('button', { name: '全部采纳' }))
+    expect(pending.getByText(/依据 合成检查指征/)).toBeTruthy()
+    expect(pending.getByRole('button', { name: '加入' })).toBeTruthy()
+    await user.click(pending.getByRole('button', { name: '全部加入' }))
+    await waitFor(() => expect(pending.queryByText(/合成检查指征/)).toBeNull())
     expect(recorder.current?.adoptions).toEqual([{ scope: 'section', groupId: 'grp-lab-1' }])
   })
 

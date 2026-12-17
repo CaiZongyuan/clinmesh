@@ -298,6 +298,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
   // L4: agent-runtime (artifacts, model bindings, usage & task recovery)
+  ambient_trigger_run: { owner: 'agent-runtime' },
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
   ai_model_binding: { owner: 'agent-runtime' },

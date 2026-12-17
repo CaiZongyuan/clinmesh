@@ -18,6 +18,7 @@ import type {
   casePathologyServiceCatalogSchema,
   ClinicalCatalog,
   ClinicalDocumentContent,
+  ClinicalDocumentOriginSnapshot,
   clinicalDocumentAgentFactSchema,
   clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
@@ -419,6 +420,7 @@ export interface OutpatientChangesetSignBaseline {
   readonly patientId: string
   readonly encounterVersion: string
   readonly hasSignedClinicalNote: boolean
+  readonly latestSignedContent?: ClinicalDocumentContent
   readonly latestSignedCompositionId?: string | undefined
   readonly latestSignedCompositionVersion?: string | undefined
   readonly hasConfirmedPrimaryDiagnosis: boolean
@@ -439,6 +441,7 @@ export interface OutpatientChangesetExecutorPort {
     caseId: string,
   ): OutpatientChangesetSignBaseline
   executeClinicalNoteGroup(input: {
+    readonly originSnapshot: ClinicalDocumentOriginSnapshot
     readonly context: ActorContext
     readonly caseId: string
     readonly payload: Record<string, unknown>

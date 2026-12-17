@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useAmbientRecordControls } from './consultation-record.tsx'
 import type {
   ClinicalChangesetGroupView,
   ClinicalChangesetSignPreviewResult,
@@ -232,6 +233,24 @@ function sampleEncounterReview(): EncounterReviewResponse {
 }
 
 describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => {
+  it('病历标题按后台整理运行记录显示完成时间与字段数，不混入较新的对话', async () => {
+    const data = sampleEncounterReview()
+    const run = data.agentWorkLog.find(item => item.source === 'ambient-trigger')!
+    data.agentWorkLog = [
+      { ...run, source: 'assistant-chat', startedAt: NOW },
+      { ...run, status: 'completed', canRetry: false, finishedAt: '2026-12-15T09:06:04' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)))
+    function Title() {
+      return useAmbientRecordControls(data.caseId, { enabled: true, zh: true }).toolbar
+    }
+    wrap(<Title />)
+    const completed = await screen.findByRole('button', { name: '已整理 1 个字段，查看变化' })
+    expect(completed.textContent).toContain('09:06')
+    await userEvent.setup().click(completed)
+    expect(useEncounterReviewStore.getState()).toMatchObject({ open: true, caseId: data.caseId, tab: 'record-changes' })
+  })
+
   it('四视图诊疗回顾支持切换、diff 采纳/保留、失败重试、仅当前建议追问、放大还原及关闭恢复中栏光标', async () => {
     const user = userEvent.setup()
     let retried = 0

@@ -1,3 +1,4 @@
+import { signedOriginSnapshot } from '../domain/signed-document-origin.ts'
 import { clinicalNoteGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { fhirResourceSchema, type FhirResource } from '@clinmesh/contracts/fhir'
@@ -5,6 +6,8 @@ import {
   cancelClinicalDocumentSignResponseSchema,
   clinicalDocumentAgentFactSchema,
   clinicalDocumentContentSchema,
+  clinicalDocumentOriginSnapshotSchema,
+  type ClinicalDocumentOriginSnapshot,
   clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentRevisionResponseSchema,
@@ -1115,6 +1118,7 @@ export class OutpatientClinicalDocumentService {
   reviseClinicalDocument(input: {
     compositionId: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     expectedVersions: Record<string, string>
     idempotencyKey: string
@@ -1276,6 +1280,10 @@ export class OutpatientClinicalDocumentService {
         source.document_id,
       ) + 1
       this.#context.documents.insertSignedClinicalDocumentRevision(input.context, {
+        originSnapshotJson: 'document' in input.revision
+          ? signedOriginSnapshot(input.revision.document, input.context.actorId, now, input.originSnapshot,
+            this.structuredClinicalDocuments(input.context, source.case_id).find(doc => doc.documentId === source.document_id))
+          : undefined,
         documentId,
         sourceDocumentId: source.document_id,
         compositionId,
@@ -1685,6 +1693,7 @@ export class OutpatientClinicalDocumentService {
   signStructuredClinicalDocument(input: {
     commitToken: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedVersions: Record<string, string>
@@ -1803,6 +1812,7 @@ export class OutpatientClinicalDocumentService {
       })
       const documentId = uuidv7()
       this.#context.documents.insertSignedClinicalDocument(input.context, {
+        originSnapshotJson: signedOriginSnapshot(document, input.context.actorId, now, input.originSnapshot),
         documentId,
         caseId: outpatientCase.case_id,
         compositionId,
@@ -1853,6 +1863,7 @@ export class OutpatientClinicalDocumentService {
       ...(latestSigned === undefined
         ? {}
         : {
+            latestSignedContent: latestSigned.content,
             latestSignedCompositionId: latestSigned.compositionId,
             latestSignedCompositionVersion: latestSigned.compositionVersion,
           }),
@@ -1861,6 +1872,7 @@ export class OutpatientClinicalDocumentService {
   }
 
   executeChangesetClinicalNoteGroup(input: {
+    readonly originSnapshot: ClinicalDocumentOriginSnapshot
     readonly context: ActorContext
     readonly caseId: string
     readonly payload: Record<string, unknown>
@@ -1904,10 +1916,14 @@ export class OutpatientClinicalDocumentService {
     }
     const validatedDoc = clinicalDocumentContentSchema.safeParse(assembledRaw)
     if (!validatedDoc.success) {
-      const issueSummary = validatedDoc.error.issues
-        .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
-        .join('；')
-      throw new WorkflowError('WORKFLOW_CONFLICT', `病历内容未达到签署完整度要求：${issueSummary}`)
+      const labels: Record<keyof ClinicalDocumentContent, string> = {
+        chiefComplaint: '主诉', historyOfPresentIllness: '现病史', priorMedicalHistory: '既往史',
+        familyHistory: '家族史', allergyHistory: '过敏史', menstrualHistory: '月经史', obstetricHistory: '孕产史',
+        physicalExamination: '体格检查', auxiliaryExamination: '辅助检查', assessment: '评估',
+        disposition: '处置', followUp: '随访',
+      }
+      const fields = validatedDoc.error.issues.map(issue => labels[issue.path[0] as keyof ClinicalDocumentContent] ?? '病历内容')
+      throw new WorkflowError('WORKFLOW_CONFLICT', `请核对并补全${[...new Set(fields)].join('、')}`)
     }
     const document = validatedDoc.data
 
@@ -1929,6 +1945,7 @@ export class OutpatientClinicalDocumentService {
       }
       input.onBeforeStep?.('revise')
       const revised = this.reviseClinicalDocument({
+        originSnapshot: input.originSnapshot,
         compositionId: latestSigned.compositionId,
         context: input.context,
         draftingAgentActorIds: input.draftingAgentActorIds,
@@ -1986,6 +2003,7 @@ export class OutpatientClinicalDocumentService {
     })
     input.onBeforeStep?.('sign')
     const signResult = this.signStructuredClinicalDocument({
+      originSnapshot: input.originSnapshot,
       commitToken: previewResult.data.commitToken,
       context: input.context,
       draftingAgentActorIds: input.draftingAgentActorIds,
@@ -2135,6 +2153,9 @@ export class OutpatientClinicalDocumentService {
         ...(parent === undefined ? {} : { revisionOfCompositionId: parent.compositionId }),
         ...(revisionReason === undefined ? {} : { revisionReason }),
         signedAt: row.signed_at,
+        ...(row.origin_snapshot_json === null ? {} : {
+          originSnapshot: clinicalDocumentOriginSnapshotSchema.parse(JSON.parse(row.origin_snapshot_json)),
+        }),
       }]
     })
   }

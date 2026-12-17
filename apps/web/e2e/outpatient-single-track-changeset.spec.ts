@@ -631,10 +631,10 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await refreshed
   const suggestionStrip = page.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')
   await expect(suggestionStrip).toBeVisible({ timeout: 10_000 })
-  await expect(suggestionStrip).toContainText('手改保护 · 增量建议')
+  await expect(suggestionStrip).toContainText('助手整理为')
   await expect(suggestionStrip).toContainText('咳嗽发热伴咽痛两天')
-  const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
-  await expect(suggestionTrigger).toHaveText('对比')
+  const compareBox = noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')
+  await expect(compareBox.getByRole('button', { name: '保留', exact: true })).toBeVisible()
   await expect(chiefInput).toBeFocused()
   expect(await scrollOffsets()).toEqual(beforeRefresh)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
@@ -652,17 +652,15 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect((await saved).status()).toBe(200)
   await page.unroute(editPath)
 
-  // 展开对比视图，验证替换 / 追加 / 忽略，选择忽略后不留任何痕迹行
-  await suggestionTrigger.click()
-  const compareBox = page.getByTestId('draft-suggestion-compare-clinicalNote.chiefComplaint')
+  // 冲突直接对照原文与建议，只允许替换或保留。
   await expect(compareBox).toBeVisible()
-  await expect(compareBox).toContainText('阵发性咳嗽伴发热两天，夜间加重')
+  await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
   await expect(compareBox).toContainText('咳嗽发热伴咽痛两天')
   await expect(compareBox.getByRole('button', { name: '替换', exact: true })).toBeVisible()
-  await expect(compareBox.getByRole('button', { name: '追加', exact: true })).toBeVisible()
-  await compareBox.getByRole('button', { name: '忽略', exact: true }).click()
-  await expect(compareBox).toHaveCount(0)
-  await expect(suggestionTrigger).toHaveCount(0)
+  await expect(compareBox.getByRole('button', { name: '追加', exact: true })).toHaveCount(0)
+  await compareBox.getByRole('button', { name: '保留', exact: true }).click()
+  await expect(compareBox.getByRole('button', { name: '保留', exact: true })).toHaveCount(0)
+  await expect(suggestionStrip).toHaveCount(0)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
 
   // 诊断页签：助手新增行淡色插入，区块顶部点击「全部采纳」后转为已采纳行，底部签批栏变为 2 组
@@ -796,16 +794,16 @@ test('W3-24 直接修改当前预填后独立手写，另一位提出者的建�
   }
   const direct = await edit('第二份合成病史，医生核对')
   expect(direct.adoptedEntries).toMatchObject([{ groupId, draftId: 'history-two', proposedByActorId: agentDrafts[1]!.proposedByActorId }])
-  const suggestion = page.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')
+  const suggestion = page.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness')
   await expect(suggestion).toBeVisible()
   const manual = await edit('医生独立手写病史')
   expect(manual.adoptedEntries).toEqual([])
   expect(manual.changeset.groups[0]!.agentDrafts).toEqual([agentDrafts[0]])
-  await suggestion.click()
-  const compare = page.getByTestId('draft-suggestion-compare-clinicalNote.presentIllness')
+  const compare = page.locator('[data-changeset-field="clinicalNote.presentIllness"]')
+  await expect(compare.getByRole('button', { name: '替换', exact: true })).toBeVisible()
   await expect(compare).toContainText('第一份合成病史')
   const dismissed = page.waitForResponse(response => response.url() === `${endpoint}/dismiss` && response.request().method() === 'POST')
-  await compare.getByRole('button', { name: '忽略', exact: true }).click()
+  await compare.getByRole('button', { name: '保留', exact: true }).click()
   const response = await dismissed
   expect(response.status()).toBe(200)
   expect(response.request().postDataJSON()).toMatchObject({ input: { groupId, mode: 'entries', draftIds: ['history-one'] } })
@@ -860,7 +858,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   const adopt = async (field: string) => {
     const container = page.locator(`[data-changeset-field="clinicalNote.${field}"]`)
     await container.hover()
-    await container.getByRole('button', { name: '采纳', exact: true }).click()
+    await container.getByRole('button', { name: '确认', exact: true }).click()
     await expect(container).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   }
   const sign = async (remaining: number) => {

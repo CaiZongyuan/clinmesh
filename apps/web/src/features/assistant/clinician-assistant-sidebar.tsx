@@ -552,6 +552,10 @@ export function ClinicianAssistantSidebar({
     if (embedded) return null
     return isRunning ? <Button className="fixed right-3 bottom-3 z-20" onClick={onExpand}>{zh ? '助手生成中…' : 'Assistant running…'}</Button> : null
   }
+  const latestReply = activeDetail?.messages.findLast(message => message.role === 'assistant')
+  const chatStatus = isRunning ? (zh ? '进行中' : 'Running')
+    : latestReply?.errorMessage || sendMutation.isError ? (zh ? '失败' : 'Failed')
+      : latestReply?.stopReason === 'stop' ? (zh ? '已完成' : 'Completed') : null
   const inner = <>
     {!embedded && onAdvice && <div className="mx-3 mt-3 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
       <Button className="flex-1 text-muted-foreground" aria-pressed={false} variant="ghost" onClick={onAdvice}>{zh ? '诊疗建议' : 'Clinical advice'}</Button>
@@ -561,6 +565,8 @@ export function ClinicianAssistantSidebar({
       ? 'flex h-10 shrink-0 items-center justify-between gap-1.5 border-y border-border/70 px-3'
       : 'flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3'}>
       <span className="truncate text-xs font-semibold text-muted-foreground" data-testid="assistant-session-title">{activeDetail?.session.title ?? (zh ? '临床助手' : 'Clinician Assistant')}</span>
+      {chatStatus && <span role="status" aria-label={zh ? '助手对话' : 'Assistant chat'}
+        className="shrink-0 text-xs text-muted-foreground">{chatStatus}</span>}
       <div className="flex items-center gap-0.5">
         <Button aria-label={zh ? '新建助手会话' : 'New assistant session'} onClick={startNewDraftSession} size="icon-sm" variant="ghost"><MessageSquarePlusIcon aria-hidden="true" /></Button>
         <AssistantHistoryMenu createPending={false} deletePending={deleteMutation.isPending} encounterId={activeEncounter.encounterId}

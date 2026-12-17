@@ -396,11 +396,19 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
     expect(afterVerifyOnly.adviceHistory).toHaveLength(1)
     expect(llmPayloads).toHaveLength(1)
 
+    const pause = await post(`/api/his/v1/doctor/cases/${caseId}/ambient-trigger/pause`, doctor, { paused: true })
+    expect(pause.status).toBe(200)
     // Doctor ADOPTS external CTA -> triggers Revision 2 with previousVersion=1 & changeReason
     const adoptRes = await post(`/api/his/v1/doctor/cases/${caseId}/external-documents/review`, doctor, {
       input: { ...materialReceipt!, patientId, metric: 'external-report-finding', decision: 'adopt', page: 2 },
     })
     expect(adoptRes.status, await adoptRes.clone().text()).toBe(200)
+    // 标题轮询读工作记录不能在医生请求建议之前抢先触发生成。
+    const beforeRead = llmPayloads.length
+    const review = await get(`/api/his/v1/doctor/cases/${caseId}/encounter-review`, doctor)
+    expect(llmPayloads).toHaveLength(beforeRead)
+    expect(review.adviceHistory).toHaveLength(beforeRead)
+    expect(review.adviceHistory).toEqual(r1.adviceHistory)
     const r2 = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(llmPayloads).toHaveLength(2)
     expect(r2.adviceHistory).toHaveLength(2)

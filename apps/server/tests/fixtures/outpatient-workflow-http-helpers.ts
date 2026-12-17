@@ -359,7 +359,8 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
     },
   })
   const generated = await runtime.scenarioData.processNextGenerationJob()
-  const syntheticCaseId = generated?.caseIds[0]
+  if (generated?.caseIds.length !== 1) throw new Error('Expected one synthetic patient')
+  const [syntheticCaseId] = generated.caseIds
   if (syntheticCaseId === undefined) throw new Error('Synthetic Case was not generated')
   await runtime.patientPersona.enqueue({
     caseId: syntheticCaseId,
@@ -392,7 +393,7 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
         expectedCaseRevision: syntheticCase.revision,
         locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
-        visitTypeId: catalog.visitTypes[0]!.id,
+        visitTypeId: 'visit-general',
       }),
       headers: commandHeaders(registrarCookie),
       method: 'POST',

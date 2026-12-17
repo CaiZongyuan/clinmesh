@@ -99,6 +99,8 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export type ReadDraftSourceVersion = (actor: ActorContext, caseId: string, reference: string) => string | undefined
+
 export interface AmbientSourcePort {
   resolve(context: ActorContext, subject: { subjectId: string; patientId: string }, locator: AmbientSourceLocator): AmbientDraftSource | undefined
   register(context: ActorContext, subject: { subjectId: string; patientId: string }, source: AmbientDraftSource): import('@clinmesh/contracts/clinical-reported-fact').ClinicalReportedFactReference
@@ -113,6 +115,7 @@ export interface OpenChangesetDraftGroupSummary {
 }
 
 export interface ClinicalProposalPort {
+  attachDraftSourceReader?(reader: ReadDraftSourceVersion | undefined): void
   attachAmbientSource?(port: AmbientSourcePort | undefined): void
   registerPersonalItemSource(source: PersonalItemSource): () => void
   personalItems(context: ActorContext, key?: string): PersonalItemsResponse

@@ -19,6 +19,8 @@ import {
   latestTurnIdInGroup,
 } from '../clinical-proposal/index.ts'
 
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
+
 export interface InvestigationAdoptedRowDisplay {
   readonly rowId: string
   readonly title: string
@@ -36,7 +38,7 @@ export interface InvestigationAgentRowDisplay {
 
 /**
  * 门诊四类检查（检验／功能检查／放射／病理）共享单轨待签批列表：
- * - 展示已采纳待签批行与助手原位草稿行（淡色插入 + 左侧细竖线，支持逐行采纳／丢弃与区块全部采纳／撤销本轮）；
+ * - 展示已采纳待签批行与助手原位草稿行（浅灰底显示依据，支持逐行加入／忽略与区块全部加入／撤销本轮）；
  * - 仅在存在硬性拦截、软性提示或资料过期时标示，预检通过不显示任何状态标签；
  * - 所有写入直接经 `clinical-changeset.edit` 落库，签批统一在底部签批栏完成。
  */
@@ -119,6 +121,7 @@ export function OutpatientInvestigationDraftList({
         </div>
         {readOnly ? null : (
           <SectionDraftToolbar
+            adoptAllLabel={safeDrafts.every(draft => draft.kind === 'list-add') ? (zh ? '全部加入' : 'Add all') : (zh ? '全部采纳' : 'Adopt all')}
             disabled={readOnly}
             hasNonStaleDrafts={hasNonStaleDrafts}
             latestTurnId={latestTurnId}
@@ -202,17 +205,16 @@ export function OutpatientInvestigationDraftList({
               previewGroup,
             })
             return (
-              <InlineDraftListRow
+              <OutpatientSuggestionRow
                 disabled={readOnly}
-                fieldPath={row.draft.fieldPath}
+                draft={row.draft}
+                action={zh ? '加入' : 'Add'}
                 issues={issues}
                 key={row.draft.draftId}
                 locale={locale}
-                mode="agent-add"
                 onAdopt={confirmStale => onAdoptDraft(row.draft, confirmStale)}
                 onDismiss={() => onDismissDraft(row.draft.draftId)}
                 pending={pending}
-                stale={row.draft.stale}
               >
                 <div className="flex min-w-0 flex-col gap-0.5 text-sm">
                   <span className="font-medium text-foreground break-words">{row.title}</span>
@@ -221,7 +223,7 @@ export function OutpatientInvestigationDraftList({
                   ) : null}
                   {row.extra}
                 </div>
-              </InlineDraftListRow>
+              </OutpatientSuggestionRow>
             )
           })}
         </div>

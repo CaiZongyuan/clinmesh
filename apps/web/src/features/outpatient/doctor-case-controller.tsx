@@ -54,6 +54,8 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
+  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
@@ -441,6 +443,13 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
   const showPrevisitHandoff = !detailUnavailable && detail.data !== undefined
     && detail.data.status !== 'awaiting-doctor' && detail.data.status !== 'awaiting-triage'
+  const priorDocument = detail.data?.clinicalDocument?.signed.toSorted((a, b) => b.revisionNumber - a.revisionNumber).at(0)
+  const priorNote = priorDocument && {
+    payload: Object.fromEntries(Object.entries(priorDocument.content).map(([field, value]) =>
+      [CLINICAL_DOCUMENT_TO_NOTE_FIELD[field as keyof typeof CLINICAL_DOCUMENT_TO_NOTE_FIELD], value])),
+    fieldOrigins: priorDocument.originSnapshot?.fieldOrigins,
+  }
+  const previewNoteRef = useRef<() => void>(null)
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
@@ -499,6 +508,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   const dockConsultationPill = consulting && !completionAction.success
   return (
     <OutpatientChangesetProvider value={{
+      onPreviewSign: () => previewNoteRef.current?.(),
+      previewSignDisabled: Boolean(completionReview) || changesetController.previewSignMutation.isPending
+        || changesetController.signMutation.isPending
+        || !listSignableDraftGroups(changesetController.changeset).some(group => group.groupKind === 'clinical-note'),
       controller: changesetController,
       previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
@@ -521,6 +534,9 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            previewNoteRef={previewNoteRef}
+            priorNote={priorNote}
+            onConfirmNote={groupId => changesetController.adoptMutation.mutateAsync({ scope: 'section', groupId })}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending

@@ -649,6 +649,55 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(onSign).toHaveBeenCalledOnce()
   })
 
+  it('DR-05 修订时按上版已签内容识别冲突并保留未改字段来源', async () => {
+    const note = makeGroup({
+      payload: { assessment: '新评估' },
+      agentDrafts: [makeDraft({ kind: 'suggestion', value: '约 3–4 分钟' })],
+    })
+    render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
+      priorNote={{ payload: { presentIllness: '数分钟', chiefComplaint: '活动后胸闷' }, fieldOrigins: {
+        'clinicalNote.chiefComplaint': { adoptionMode: 'ai-adopted', sourceKind: 'ambient-trigger', updatedAt: NOW },
+      } }}
+      onConfirmNote={vi.fn()} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('现病史 · 数分钟')
+    expect(dialog.textContent).toContain('采纳助手整理1')
+    expect(dialog.textContent).toContain('冲突待选1')
+    expect(within(dialog).queryByRole('button', { name: '全部确认' })).toBeNull()
+  })
+
+  it('DR-06 签署前按来源计数，删除线只划去未确认补句和起草，冲突保留原文并阻止签署', async () => {
+    const note = makeGroup({
+      payload: { chiefComplaint: '数分钟', presentIllness: '休息后缓解。', pastHistory: '已复核' },
+      fieldOrigins: {
+        'clinicalNote.presentIllness': { adoptionMode: 'ai-adopted', sourceKind: 'ambient-trigger', updatedAt: NOW },
+        'clinicalNote.pastHistory': { adoptionMode: 'ai-edited', sourceKind: 'assistant-chat', updatedAt: NOW },
+      },
+      agentDrafts: [
+        makeDraft({ kind: 'suggestion', value: '休息后缓解。无气促。' }),
+        makeDraft({ draftId: 'second', fieldPath: 'clinicalNote.assessment', value: '需复查' }),
+        makeDraft({ draftId: 'conflict', fieldPath: 'clinicalNote.chiefComplaint', kind: 'suggestion', value: '约 3–4 分钟' }),
+      ],
+    })
+    const confirm = vi.fn().mockResolvedValue(undefined)
+    render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
+      onConfirmNote={confirm} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(Array.from(dialog.querySelectorAll('del'), item => item.textContent)).toEqual(['无气促。', '需复查'])
+    expect(dialog.textContent).toContain('数分钟')
+    expect(dialog.textContent).not.toContain('约 3–4 分钟')
+    for (const text of ['医生手写1', '采纳助手整理1', '基于助手修改1', '未确认，不写入2', '冲突待选1']) {
+      expect(dialog.textContent).toContain(text)
+    }
+    expect(within(dialog).getByRole('button', { name: '还差：处理 1 处冲突' })).toHaveProperty('disabled', true)
+    fireEvent.click(within(dialog).getByRole('button', { name: '全部确认' }))
+    expect(confirm).toHaveBeenCalledWith(note.groupId)
+  })
+
   it.each(['pastHistory', 'allergyHistory', 'followUp'])('仅填写 %s 时显示首个非空病历内容', async field => {
     const note = makeGroup({ payload: { chiefComplaint: '  ', [field]: '合成病历摘要' } })
     render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}

@@ -794,6 +794,7 @@ export const encounterCompletionResourceSchema = fhirResourceSchema.extend({
 }).loose()
 
 export const signedClinicalDocumentRowSchema = z.object({
+  origin_snapshot_json: z.string().nullable(),
   bundle_id: z.string().min(1),
   composition_id: z.string().min(1),
   document_id: z.string().min(1),

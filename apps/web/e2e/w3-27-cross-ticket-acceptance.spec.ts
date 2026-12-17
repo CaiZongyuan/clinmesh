@@ -372,11 +372,11 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
 
-    // 既往史已有基线，普通建议以补充建议方式展示 -> 展开比对并点击「替换」采纳 Agent A
+    // 既往史已有基线，普通建议以补充建议方式展示 -> 直接比对并点击「替换」采纳 Agent A
     await expect(page.locator('[data-changeset-field="clinicalNote.pastHistory"]')).toHaveAttribute('data-changeset-draft-mode', 'suggestion')
-    await page.getByTestId('draft-suggestion-trigger-clinicalNote.pastHistory').click()
-    await page.getByTestId('draft-suggestion-compare-clinicalNote.pastHistory').getByRole('button', { name: '替换', exact: true }).click()
-    await expect(page.getByTestId('draft-suggestion-trigger-clinicalNote.pastHistory')).toHaveCount(0)
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.pastHistory')).toContainText('普通建议既往史：高血压 5 年。')
+    await page.locator('[data-changeset-field="clinicalNote.pastHistory"]').getByRole('button', { name: '替换', exact: true }).click()
+    await expect(page.getByTestId('draft-suggestion-strip-clinicalNote.pastHistory')).toHaveCount(0)
 
     // 现病史为分诊预填槽位，听写建议以填空草稿方式展示 -> 点击「采纳」采纳 Agent C
     const hpiContainer = page.locator('[data-changeset-field="clinicalNote.presentIllness"]')

@@ -152,7 +152,7 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
 
       // 打开黄金案例，先结束刚才的患者端案例或直接从队列接诊，验证接诊工作台
       await adminPage.getByRole('button', { name: '开始首诊', exact: true }).click()
-      await expect(adminPage.getByRole('heading', { name: '结构化病历' })).toBeVisible()
+      await expect(adminPage.getByRole('heading', { name: '门诊病历', exact: true })).toBeVisible()
       await captureParityScreenshot(adminPage, 'parity-doctor-workbench-1440px.png')
 
       // 1) 单一可彻底关闭右栏 -> 释放中栏宽度 -> 顶栏「展开助手」重新打开

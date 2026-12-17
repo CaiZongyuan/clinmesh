@@ -189,7 +189,7 @@ it('待签批功能检查行展示缺项待补提示（PendingIndicationLine）�
   expect(within(pending).getByText('助手建议排查心律失常')).toBeTruthy()
 
   // 采纳助手建议行后转为已采纳行，并触发缺项待补提示（PendingIndicationLine）
-  await user.click(within(pending).getByRole('button', { name: '采纳' }))
+  await user.click(within(pending).getByRole('button', { name: '加入' }))
   expect(recorder.current?.adoptions).toHaveLength(1)
   expect(await within(pending).findByText('缺项待补：先做心电图和肌钙蛋白')).toBeTruthy()
   expect(prompts[0]).toContain(`catalogItemId=${service.id}`)

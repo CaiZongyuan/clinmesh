@@ -1,4 +1,5 @@
 import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
+import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { PauseIcon, PlayIcon, RefreshCwIcon, SparklesIcon } from 'lucide-react'
@@ -43,18 +44,21 @@ export function useAmbientRecordControls(caseId: string, options: {
   const review = reviewQuery.data
   const paused = review?.paused ?? false
   const status = review?.activeTriggerStatus ?? 'idle'
+  const completed = review?.agentWorkLog.find(run => run.source === 'ambient-trigger')
+  const count = new Set(completed?.affectedFields).size
+  const summary = zh ? `已整理 ${count} 个字段，查看变化` : `${count} fields updated, review changes`
   const recordChanges = review?.recordChanges ?? []
 
   const toolbar: ReactNode = enabled ? (
-    <div className="ml-auto flex flex-wrap items-center gap-1.5" data-agent-hidden="" data-testid="ambient-record-toolbar">
+    <div className="flex items-center gap-1 text-muted-foreground" data-agent-hidden="" data-testid="ambient-record-toolbar">
       {status === 'running' ? (
         <Badge className="gap-1.5" variant="info" role="status">
           <SparklesIcon aria-hidden="true" className="size-3 animate-pulse motion-reduce:animate-none" />
           <span>{zh ? '后台整理中…' : 'Updating drafts…'}</span>
         </Badge>
       ) : status === 'failed' ? (
-        <div className="inline-flex items-center gap-1" role="status">
-          <Badge variant="warning">{zh ? '后台整理失败' : 'Draft update failed'}</Badge>
+        <div className="inline-flex items-center gap-0.5" role="status">
+          <span className="text-warning" title={completed?.errorMessage}>{zh ? '整理未完成' : 'Draft update failed'}</span>
           <Button
             agentResponsibility
             disabled={retryMutation.isPending}
@@ -64,15 +68,21 @@ export function useAmbientRecordControls(caseId: string, options: {
             variant="outline"
           >
             <RefreshCwIcon aria-hidden="true" className={retryMutation.isPending ? 'size-3 animate-spin' : 'size-3'} />
-            <span>{zh ? '重试整理' : 'Retry'}</span>
+            <span className="sr-only">{zh ? '重试整理' : 'Retry'}</span>
           </Button>
         </div>
       ) : paused ? (
         <Badge variant="outline" role="status">{zh ? '已暂停后台整理' : 'Auto-draft paused'}</Badge>
+      ) : completed?.finishedAt && (completed.status === 'completed' || completed.status === 'needs-review') ? (
+        <Button size="xs" variant="ghost" type="button" aria-label={summary} title={summary}
+          onClick={() => openReview({ caseId, tab: 'record-changes' })}>
+          <time dateTime={completed.finishedAt}>{formatClinicalTime(completed.finishedAt, zh ? 'zh-CN' : 'en-US')}</time>
+        </Button>
       ) : null}
 
       <Button
         agentResponsibility
+        aria-label={paused ? (zh ? '恢复整理' : 'Resume drafts') : (zh ? '暂停整理' : 'Pause drafts')}
         aria-pressed={paused}
         className="gap-1 text-info"
         disabled={pauseMutation.isPending}
@@ -82,7 +92,6 @@ export function useAmbientRecordControls(caseId: string, options: {
         variant="ghost"
       >
         {paused ? <PlayIcon aria-hidden="true" className="size-3.5" /> : <PauseIcon aria-hidden="true" className="size-3.5" />}
-        <span>{paused ? (zh ? '恢复整理' : 'Resume drafts') : (zh ? '暂停整理' : 'Pause drafts')}</span>
       </Button>
     </div>
   ) : null
