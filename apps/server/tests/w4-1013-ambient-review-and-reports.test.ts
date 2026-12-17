@@ -254,6 +254,15 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     const noteGroup = changeset.groups.find(group => group.groupKind === 'clinical-note')!
     expect(noteGroup.reportSummary?.status).toBe('applied')
 
+    // 前版已有医生结论，报告起草不会越过医生直接写回。
+    const kept = dismissClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/dismiss', mutation(labVisit.doctor, {
+        input: { subjectKind: 'outpatient', subjectId: labVisit.outpatientCaseId, expectedRev: changeset.rev,
+          mode: 'entries', groupId: noteGroup.groupId, draftIds: noteGroup.agentDrafts.map(draft => draft.draftId) },
+      }),
+    )).json())
+    expect(kept.data.dismissedDraftIds).toHaveLength(3)
+
     // Preview + sign merges Report Acknowledgement atomically
     const previewRes = await runtime.app.request(
       '/api/his/v1/clinical-changesets/actions/preview-sign',
@@ -261,7 +270,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         input: {
           subjectKind: 'outpatient',
           subjectId: labVisit.outpatientCaseId,
-          expectedRev: changeset.rev,
+          expectedRev: kept.data.changeset.rev,
           selectedGroupIds: [noteGroup.groupId],
         },
       }),
@@ -276,7 +285,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         input: {
           subjectKind: 'outpatient',
           subjectId: labVisit.outpatientCaseId,
-          expectedRev: changeset.rev,
+          expectedRev: kept.data.changeset.rev,
           selectedGroupIds: [noteGroup.groupId],
           previewDigest: preview.payloadDigest,
           confirmReportReview: true,

@@ -302,7 +302,7 @@ function ClinicalDocumentPageContent({
         : undefined
       const localValue = localEdits[field]?.value
       const baseline = workingDocument[field] ?? baseDocument[field] ?? ''
-      const triagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness')
+      const triagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness' || field === 'auxiliaryExamination')
         && latestSignedDocument === undefined && detail.clinicalDocument?.draft === undefined
         && baseline === baseDocument[field]
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)
@@ -1213,7 +1213,10 @@ function ClinicalRecordEditor({
                   maxLength={maxLength}
                   minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
                   onBlur={onBlur}
-                  onChange={event => onChange(field, event.currentTarget.value, activeFillDraftId)}
+                  onChange={event => {
+                    if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
+                    onChange(field, event.currentTarget.value, activeFillDraftId)
+                  }}
                   required={!optional}
                   value={value}
                 />
@@ -1226,7 +1229,10 @@ function ClinicalRecordEditor({
                   maxLength={maxLength}
                   minLength={optional ? undefined : 2}
                   onBlur={onBlur}
-                  onChange={event => onChange(field, event.currentTarget.value, activeFillDraftId)}
+                  onChange={event => {
+                    if (optional && !event.currentTarget.value.trim() && !expanded.has(field)) toggle(field, true)
+                    onChange(field, event.currentTarget.value, activeFillDraftId)
+                  }}
                   required={!optional}
                   value={value}
                 />
