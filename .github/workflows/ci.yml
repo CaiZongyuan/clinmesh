@@ -152,6 +152,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
     runs-on: ubuntu-24.04
     env:
+      PLAYWRIGHT_WORKERS: 1
       CI_PLAN: ${{ needs.plan.outputs.selection }}
     steps:
       - uses: actions/checkout@v4

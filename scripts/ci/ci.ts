@@ -266,7 +266,7 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
   }
   if (stage === 'e2e') {
     return plan.mode === 'full' || plan.mode === 'frontend'
-      ? ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
+      ? ['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13']
       : ['1/1']
   }
   return ['1/1']

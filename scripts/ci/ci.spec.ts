@@ -258,15 +258,15 @@ describe('CI stage execution contracts', () => {
     expect(ciCommands(plan, 'browser', '2/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=2/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '1/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '6/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '12/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
-      ['test:e2e', '--shard=6/6', '--grep-invert=@dedicated-e2e'],
+      ['test:e2e', '--shard=12/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '7/7')).toEqual([
+    expect(ciCommands(plan, 'e2e', '13/13')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:e2e', '--grep=@dedicated-e2e'],
     ])
@@ -281,13 +281,13 @@ describe('CI stage execution contracts', () => {
     expect(ciCommands(plan, 'browser', '1/2')).toEqual([
       ['exec', 'playwright', 'install', '--with-deps', 'chromium'], ['test:browser', '--shard=1/2'],
     ])
-    expect(ciCommands(plan, 'e2e', '1/7').slice(-1)).toEqual([
-      ['test:e2e', '--shard=1/6', '--grep-invert=@dedicated-e2e'],
+    expect(ciCommands(plan, 'e2e', '1/13').slice(-1)).toEqual([
+      ['test:e2e', '--shard=1/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '3/7').slice(-1)).toEqual([
-      ['test:e2e', '--shard=3/6', '--grep-invert=@dedicated-e2e'],
+    expect(ciCommands(plan, 'e2e', '3/13').slice(-1)).toEqual([
+      ['test:e2e', '--shard=3/12', '--grep-invert=@dedicated-e2e'],
     ])
-    expect(ciCommands(plan, 'e2e', '7/7').slice(-1)).toEqual([
+    expect(ciCommands(plan, 'e2e', '13/13').slice(-1)).toEqual([
       ['test:e2e', '--grep=@dedicated-e2e'],
     ])
   })
@@ -299,13 +299,13 @@ describe('CI stage execution contracts', () => {
     expect(stageShards(full, 'unit-server')).toEqual(['1/4', '2/4', '3/4', '4/4'])
     expect(stageShards(full, 'unit')).toEqual(['1/2', '2/2'])
     expect(stageShards(full, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(full, 'e2e')).toEqual(['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'])
+    expect(stageShards(full, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
     const frontend = createCiPlan('pull_request', [{ status: 'M', path: 'packages/ui/src/components/input.tsx' }])
     expect(stageShards(frontend, 'unit-server')).toEqual(['1/1'])
     expect(stageShards(frontend, 'unit')).toEqual(['1/2', '2/2'])
     expect(stageShards(frontend, 'browser')).toEqual(['1/2', '2/2'])
-    expect(stageShards(frontend, 'e2e')).toEqual(['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7'])
+    expect(stageShards(frontend, 'e2e')).toEqual(['1/13', '2/13', '3/13', '4/13', '5/13', '6/13', '7/13', '8/13', '9/13', '10/13', '11/13', '12/13', '13/13'])
 
     const narrow = [
       createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }]),
@@ -323,7 +323,7 @@ describe('CI stage execution contracts', () => {
     { name: 'an unsharded complete unit-server suite', plan: createCiPlan('push'), stage: 'unit-server' as const, shard: undefined },
     { name: 'a shard outside the browser count', plan: createCiPlan('push'), stage: 'browser' as const, shard: '3/2' },
     { name: 'an unsharded full end-to-end suite', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '1/1' },
-    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '8/7' },
+    { name: 'a shard outside the e2e count', plan: createCiPlan('push'), stage: 'e2e' as const, shard: '14/13' },
     { name: 'a sharded selected server test', plan: createCiPlan('pull_request', [
       { status: 'M', path: 'apps/server/tests/payment-ledger-migration.test.ts' }]), stage: 'unit-server' as const, shard: '1/4' },
     { name: 'a sharded selected unit test', plan: createCiPlan('pull_request', [
@@ -606,6 +606,9 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(ciYml).toContain('needs: [plan, checks, boot-matrix, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]')
     expect(ciYml).toContain('unit-server:')
     expect(ciYml).toContain('needs.plan.outputs.e2e_shards')
+    const e2eJob = ciYml.split('\n  e2e:\n')[1]?.split(/\n  \S/)[0]
+    expect(e2eJob).toContain('\n    env:\n      PLAYWRIGHT_WORKERS: 1\n')
+    expect(ciYml.match(/PLAYWRIGHT_WORKERS/g)).toEqual(['PLAYWRIGHT_WORKERS'])
     expect(ciYml.match(/turbo-cache:\s*'true'/g)).toEqual(["turbo-cache: 'true'"])
 
     const setupYml = readFileSync('.github/actions/ci-setup/action.yml', 'utf8')
