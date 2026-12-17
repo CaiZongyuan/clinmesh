@@ -18,6 +18,8 @@ export interface InpatientSuggestionCard {
   readonly askPrompt: string
   readonly category: 'rounding' | 'decision' | 'safety' | 'discharge' | 'ward'
   readonly evidence: string
+  readonly hasEscalation?: boolean | undefined
+  readonly hasPendingDecision?: boolean | undefined
   readonly id: string
   readonly priorityLabel?: string | undefined
   readonly rationale: string
@@ -440,6 +442,8 @@ export function deriveInpatientSuggestions(input: {
         id: idWard,
         priorityLabel: `P${idx + 1}`,
         category: item.category,
+        hasEscalation: item.bed.unacknowledgedEscalationCount > 0,
+        hasPendingDecision: item.bed.hasStandbyPciDecision || item.bed.unacknowledgedReportCount > 0 || item.bed.pendingSurgeryCount > 0,
         severity: item.severity,
         title: `${item.bed.bedName} ${item.bed.patientName ?? ''} · ${item.actionHeadline}`,
         rationale: item.rationale,

@@ -500,28 +500,130 @@ describe('InpatientSuggestionsPane (#1034)', () => {
       />,
     )
 
-    const priorityBadges = screen.getAllByTestId('inpatient-suggestion-priority')
-    expect(priorityBadges.map(el => el.textContent?.trim())).toEqual(['P1', 'P2', 'P3'])
+    // Default stratified ward view: P1 critical + P2 warning expanded in priority order, P3 stable collapsed into summary bar
+    const defaultBadges = screen.getAllByTestId('inpatient-suggestion-priority')
+    expect(defaultBadges.map(el => el.textContent?.trim())).toEqual(['P1', 'P2'])
+    const listTextBeforeExpand = screen.getByTestId('inpatient-suggestions-list').textContent ?? ''
+    expect(listTextBeforeExpand.indexOf('2床 赵德明')).toBeGreaterThan(-1)
+    expect(listTextBeforeExpand.indexOf('1床 周秀兰')).toBeGreaterThan(listTextBeforeExpand.indexOf('2床 赵德明'))
+    expect(listTextBeforeExpand).not.toContain('3床 林建国')
 
-    const listText = screen.getByTestId('inpatient-suggestions-list').textContent ?? ''
-    const idxZhao = listText.indexOf('2床 赵德明')
-    const idxZhou = listText.indexOf('1床 周秀兰')
-    const idxLin = listText.indexOf('3床 林建国')
-    expect(idxZhao).toBeGreaterThan(-1)
-    expect(idxZhou).toBeGreaterThan(idxZhao)
-    expect(idxLin).toBeGreaterThan(idxZhou)
+    const stableToggle = screen.getByTestId('ward-stable-beds-toggle')
+    expect(stableToggle.textContent).toContain('体征平稳 · 可评估出院')
+    expect(stableToggle.textContent).toContain('1 床')
+
+    // Expanding stable summary bar reveals P3 3床 林建国 and allows jumping to discharge evaluation
+    await user.click(stableToggle)
+    expect(screen.getAllByTestId('inpatient-suggestion-priority').map(el => el.textContent?.trim())).toEqual(['P1', 'P2', 'P3'])
+    expect(screen.getByTestId('inpatient-suggestions-list').textContent).toContain('3床 林建国')
+
+    // Category filter pills filter accurately (e.g., critical-only vs discharge-only)
+    await user.click(screen.getByTestId('ward-filter-pill-critical'))
+    expect(screen.getByTestId('inpatient-suggestions-list').textContent).toContain('2床 赵德明')
+    expect(screen.getByTestId('inpatient-suggestions-list').textContent).not.toContain('1床 周秀兰')
+
+    await user.click(screen.getByTestId('ward-filter-pill-discharge'))
+    expect(screen.getByTestId('inpatient-suggestions-list').textContent).toContain('3床 林建国')
+    expect(screen.getByTestId('inpatient-suggestions-list').textContent).not.toContain('2床 赵德明')
+
+    // Clicking P3 stable bed navigates directly to discharge evaluation stage
+    await user.click(screen.getByRole('button', { name: /出院评估/ }))
+    const action = useInpatientCopilotBridgeStore.getState().pendingActionRequest
+    expect(action?.kind).toBe('select-admission')
+    expect(action?.admissionId).toBe('adm-3')
+    expect(action?.stage).toBe('discharge')
 
     // Single ward brief trigger in top ward banner triggers in-place ward brief without jumping to chat
     await user.click(screen.getByTestId('inpatient-generate-brief-btn'))
     expect(onGenerateBrief).toHaveBeenCalledTimes(1)
     expect(onGenerateBrief.mock.calls[0]?.[1]).toBe('ward')
     expect(onAskAi).not.toHaveBeenCalled()
+  })
 
-    // Clicking P3 stable bed navigates directly to discharge evaluation stage
-    await user.click(screen.getByRole('button', { name: /前往出院评估/ }))
-    const action = useInpatientCopilotBridgeStore.getState().pendingActionRequest
-    expect(action?.kind).toBe('select-admission')
-    expect(action?.admissionId).toBe('adm-3')
-    expect(action?.stage).toBe('discharge')
+  it('大病区同分组超过 5 床时默认仅展示前 5 床，支持按需展开其余床位', async () => {
+    const user = userEvent.setup()
+    const watchMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 52, respirationBpm: 17, systolicMmHg: 130, temperatureC: 36.6 })
+    const beds: InpatientWardMonitoringOverview['beds'] = Array.from({ length: 7 }, (_, i) => ({
+      admissionId: `adm-w-${i + 1}`,
+      admissionStatus: 'admitted' as const,
+      admittedAt: nowIso,
+      bedId: `bed-w-${i + 1}`,
+      bedName: `${i + 1}床`,
+      currentNursingLevel: 'level-1' as const,
+      diagnosisCount: 1,
+      firstVital: null,
+      hasStandbyPciDecision: false,
+      inpatientNumber: `ZY-W-${i + 1}`,
+      latestCareEntry: null,
+      latestGlucose: null,
+      latestMews: watchMews,
+      latestVital: {
+        bloodPressure: { diastolicMmHg: 78, systolicMmHg: 130 },
+        businessDay: '2026-08-25',
+        consciousness: 'alert',
+        mews: watchMews,
+        observationId: `obs-w-${i + 1}`,
+        observationVersion: '1',
+        oxygenSaturationPct: 97,
+        oxygenSupport: 'room-air',
+        provenanceId: `prov-w-${i + 1}`,
+        pulseBpm: 52,
+        recordedAt: nowIso,
+        recordedBy: 'nurse-1',
+        respirationBpm: 17,
+        revision: 1,
+        temperatureC: 36.6,
+      },
+      occupied: true,
+      patientBirthDate: '1965-01-01',
+      patientGender: 'male' as const,
+      patientId: `pat-w-${i + 1}`,
+      patientName: `患者${i + 1}`,
+      pendingInvestigationCount: 0,
+      pendingSurgeryCount: 0,
+      primaryDiagnosisDisplay: '冠心病',
+      recentVitals: [],
+      riskTier: 'watch' as const,
+      roomId: 'room-1',
+      stayDay: 2,
+      todayFluidBalance: null,
+      unacknowledgedEscalationCount: 1,
+      unacknowledgedReportCount: 0,
+      wardId: 'ward-1',
+      wardName: '心内一病区',
+      watchFlags: [],
+    }))
+
+    render(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        brief={null}
+        onAskAi={vi.fn()}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={null}
+        wardOverview={{
+          beds,
+          generatedAt: nowIso,
+          summary: {
+            emptyBeds: 0,
+            escalationCount: 7,
+            highRiskCount: 0,
+            occupiedBeds: 7,
+            pendingDecisionCount: 7,
+            totalBeds: 7,
+            watchCount: 7,
+          },
+          wards: [{ id: 'ward-1', name: '心内一病区', organizationId: 'org-1' }],
+        }}
+        zh={true}
+      />,
+    )
+
+    expect(screen.getAllByTestId('inpatient-suggestion-priority')).toHaveLength(5)
+    const expandBtn = screen.getByTestId('ward-group-expand-warning')
+    expect(expandBtn.textContent).toContain('展开其余 2 床')
+    await user.click(expandBtn)
+    expect(screen.getAllByTestId('inpatient-suggestion-priority')).toHaveLength(7)
   })
 })

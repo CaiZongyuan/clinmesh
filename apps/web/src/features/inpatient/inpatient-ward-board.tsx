@@ -8,18 +8,37 @@ import type {
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent } from '@clinmesh/ui/components/card'
+import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@clinmesh/ui/components/table'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  ArrowDownIcon,
   ArrowRightIcon,
+  ArrowUpDownIcon,
+  ArrowUpIcon,
   BedDoubleIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  Grid3X3Icon,
   HeartPulseIcon,
+  LayoutGridIcon,
   RefreshCwIcon,
+  SearchIcon,
   ShieldAlertIcon,
   StethoscopeIcon,
+  Table2Icon,
+  XIcon,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { z } from 'zod'
@@ -33,6 +52,30 @@ import {
 } from './inpatient-monitoring-labels.ts'
 
 type WardFilter = 'all' | 'high' | 'todo' | 'perioperative'
+type WardViewMode = 'detailed' | 'compact' | 'table'
+type WardSortKey = 'risk' | 'bed' | 'netBalance'
+type WardSortDir = 'asc' | 'desc'
+
+const WARD_VIEW_STORAGE_KEY = 'clinmesh.inpatient.ward-board-view.v1'
+const EMPTY_BEDS_COLLAPSED_LIMIT = 8
+
+function readStoredWardView(): WardViewMode | null {
+  try {
+    const raw = window.localStorage.getItem(WARD_VIEW_STORAGE_KEY)
+    if (raw === 'detailed' || raw === 'compact' || raw === 'table') return raw
+  } catch {
+    // Ignore storage access errors in restricted browsers.
+  }
+  return null
+}
+
+function writeStoredWardView(mode: WardViewMode): void {
+  try {
+    window.localStorage.setItem(WARD_VIEW_STORAGE_KEY, mode)
+  } catch {
+    // Ignore storage access errors in restricted browsers.
+  }
+}
 
 interface InpatientWardBoardProps {
   admissions: readonly InpatientAdmission[]
@@ -202,6 +245,11 @@ export function InpatientWardBoard({
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const [filter, setFilter] = useState<WardFilter>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [viewModePref, setViewModePref] = useState<WardViewMode | null>(() => readStoredWardView())
+  const [sortKey, setSortKey] = useState<WardSortKey>('risk')
+  const [sortDir, setSortDir] = useState<WardSortDir>('asc')
+  const [emptyBedsExpanded, setEmptyBedsExpanded] = useState(false)
 
   const beds = useMemo(
     () => wardMonitoring?.beds ?? buildFallbackBeds(admissions, catalog, virtualTime),
@@ -224,6 +272,22 @@ export function InpatientWardBoard({
     }
   }, [beds, wardMonitoring])
 
+  const effectiveViewMode: WardViewMode = viewModePref ?? (summary.occupiedBeds > 8 ? 'compact' : 'detailed')
+
+  const handleViewModeChange = (next: WardViewMode) => {
+    setViewModePref(next)
+    writeStoredWardView(next)
+  }
+
+  const handleToggleSort = (key: WardSortKey) => {
+    if (sortKey === key) {
+      setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(key)
+      setSortDir(key === 'risk' || key === 'bed' ? 'asc' : 'desc')
+    }
+  }
+
   const filterCounts = useMemo(() => {
     const high = beds.filter(b => b.occupied && b.riskTier === 'high').length
     const todo = beds.filter(
@@ -238,37 +302,75 @@ export function InpatientWardBoard({
     return { high, perioperative, todo }
   }, [beds])
 
-  const filteredBeds = useMemo(() => {
-    const sorted = [...beds].sort((a, b) => {
-      if (a.occupied !== b.occupied) return a.occupied ? -1 : 1
-      const tierRank: Record<InpatientWardBedRiskTier, number> = {
-        empty: 5,
-        high: 0,
-        low: 3,
-        medium: 1,
-        watch: 2,
-      }
-      const rankDiff = tierRank[a.riskTier] - tierRank[b.riskTier]
-      if (rankDiff !== 0) return rankDiff
-      return a.bedName.localeCompare(b.bedName, 'zh-CN')
-    })
+  const normalizedQuery = searchQuery.trim().toLowerCase()
 
-    if (filter === 'all') return sorted
-    if (filter === 'high') {
-      return sorted.filter(b => b.occupied && b.riskTier === 'high')
+  const { filteredEmptyBeds, filteredOccupiedBeds } = useMemo(() => {
+    const tierRank: Record<InpatientWardBedRiskTier, number> = {
+      empty: 5,
+      high: 0,
+      low: 3,
+      medium: 1,
+      watch: 2,
     }
-    if (filter === 'todo') {
-      return sorted.filter(
-        b => b.occupied && (
-          b.unacknowledgedEscalationCount > 0
+
+    const occupied = beds.filter(
+      (b): b is InpatientWardBedMonitoringItem & { admissionId: string } => b.occupied && b.admissionId !== null,
+    )
+    const empty = beds
+      .filter(b => !b.occupied || b.admissionId === null)
+      .sort((a, b) => a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true }))
+
+    const matchesSearch = (bed: InpatientWardBedMonitoringItem): boolean => {
+      if (normalizedQuery.length === 0) return true
+      const haystack = [
+        bed.bedName,
+        bed.patientName ?? '',
+        bed.inpatientNumber ?? '',
+        bed.primaryDiagnosisDisplay ?? '',
+      ].join(' ').toLowerCase()
+      return haystack.includes(normalizedQuery)
+    }
+
+    let matchedOccupied = occupied.filter(matchesSearch)
+    if (filter === 'high') {
+      matchedOccupied = matchedOccupied.filter(b => b.riskTier === 'high')
+    } else if (filter === 'todo') {
+      matchedOccupied = matchedOccupied.filter(
+        b => b.unacknowledgedEscalationCount > 0
           || b.hasStandbyPciDecision
           || b.unacknowledgedReportCount > 0
-          || b.pendingSurgeryCount > 0
-        ),
+          || b.pendingSurgeryCount > 0,
       )
+    } else if (filter === 'perioperative') {
+      matchedOccupied = matchedOccupied.filter(b => b.hasStandbyPciDecision || b.pendingSurgeryCount > 0)
     }
-    return sorted.filter(b => b.occupied && (b.hasStandbyPciDecision || b.pendingSurgeryCount > 0))
-  }, [beds, filter])
+
+    const dirMul = sortDir === 'asc' ? 1 : -1
+    matchedOccupied.sort((a, b) => {
+      if (sortKey === 'bed') {
+        return a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true }) * dirMul
+      }
+      if (sortKey === 'netBalance') {
+        const diff = ((a.todayFluidBalance?.netBalanceMl ?? -999_999) - (b.todayFluidBalance?.netBalanceMl ?? -999_999)) * dirMul
+        if (diff !== 0) return diff
+      } else {
+        const tierDiff = (tierRank[a.riskTier] - tierRank[b.riskTier]) * dirMul
+        if (tierDiff !== 0) return tierDiff
+        const mewsDiff = ((b.latestMews?.total ?? -1) - (a.latestMews?.total ?? -1)) * dirMul
+        if (mewsDiff !== 0) return mewsDiff
+      }
+      return a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true })
+    })
+
+    const matchedEmpty = filter === 'all'
+      ? (normalizedQuery.length === 0 ? empty : empty.filter(b => b.bedName.toLowerCase().includes(normalizedQuery)))
+      : []
+
+    return {
+      filteredEmptyBeds: matchedEmpty,
+      filteredOccupiedBeds: matchedOccupied,
+    }
+  }, [beds, filter, normalizedQuery, sortDir, sortKey])
 
   const wardTitle = wardMonitoring?.wards[0]?.name
     ?? catalog?.wards[0]?.name
@@ -292,21 +394,88 @@ export function InpatientWardBoard({
   return (
     <section
       aria-label={t('病区床位全景监护板', 'Ward bed telemetry board')}
-      className="flex flex-col gap-3.5"
+      className="@container/ward-board flex flex-col gap-3.5"
       data-testid="inpatient-ward-board"
     >
-      {/* Header & Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold text-foreground">
-            {wardTitle} · {t('床位全景监护板', 'Bed telemetry board')}
-          </h2>
-          <Badge variant="outline" className="tabular-nums text-xs">
-            {t(`在床 ${summary.occupiedBeds}/${summary.totalBeds}`, `${summary.occupiedBeds}/${summary.totalBeds} occupied`)}
-          </Badge>
+      {/* Header & Unified Toolbar (Scalable 4 -> 60 beds) */}
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold text-foreground">
+              {wardTitle} · {t('床位全景监护板', 'Bed telemetry board')}
+            </h2>
+            <Badge variant="outline" className="tabular-nums text-xs">
+              {t(`在床 ${summary.occupiedBeds}/${summary.totalBeds}`, `${summary.occupiedBeds}/${summary.totalBeds} occupied`)}
+            </Badge>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-44 sm:w-52">
+              <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label={t('搜索床号、姓名或诊断', 'Search bed, patient, or diagnosis')}
+                className="h-8 pr-7 pl-8 text-xs"
+                data-testid="ward-board-search"
+                placeholder={t('搜床号 / 姓名 / 诊断…', 'Bed, name, diagnosis…')}
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+              {searchQuery.length > 0 ? (
+                <Button
+                  aria-label={t('清空搜索', 'Clear search')}
+                  className="absolute top-1/2 right-1 size-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setSearchQuery('')}
+                >
+                  <XIcon aria-hidden="true" className="size-3" />
+                </Button>
+              ) : null}
+            </div>
+
+            <ToggleGroup
+              aria-label={t('切换病区展示密度', 'Switch ward board layout')}
+              data-testid="ward-board-view-toggle"
+              data-view-switch=""
+              size="sm"
+              value={[effectiveViewMode]}
+              variant="outline"
+              onValueChange={(vals) => {
+                const next = vals[0]
+                if (next === 'detailed' || next === 'compact' || next === 'table') {
+                  handleViewModeChange(next)
+                }
+              }}
+            >
+              <ToggleGroupItem aria-label={t('详卡视图', 'Detailed cards')} value="detailed">
+                <LayoutGridIcon aria-hidden="true" className="size-3.5" />
+                <span>{t('详卡', 'Cards')}</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem aria-label={t('紧凑床头卡视图', 'Compact grid')} value="compact">
+                <Grid3X3Icon aria-hidden="true" className="size-3.5" />
+                <span>{t('紧凑', 'Compact')}</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem aria-label={t('监护表格视图', 'Telemetry table')} value="table">
+                <Table2Icon aria-hidden="true" className="size-3.5" />
+                <span>{t('表格', 'Table')}</span>
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            <Button
+              aria-label={t('刷新病区监护数据', 'Refresh ward telemetry')}
+              size="sm"
+              type="button"
+              variant="outline"
+              onClick={onRefresh}
+            >
+              <RefreshCwIcon aria-hidden="true" className="size-3.5" />
+              <span>{t('刷新', 'Refresh')}</span>
+            </Button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <ToggleGroup
             aria-label={t('按风险与待办筛选床位', 'Filter ward beds')}
             data-view-switch=""
@@ -347,16 +516,25 @@ export function InpatientWardBoard({
             </ToggleGroupItem>
           </ToggleGroup>
 
-          <Button
-            aria-label={t('刷新病区监护数据', 'Refresh ward telemetry')}
-            size="sm"
-            type="button"
-            variant="outline"
-            onClick={onRefresh}
-          >
-            <RefreshCwIcon aria-hidden="true" className="size-3.5" />
-            <span>{t('刷新', 'Refresh')}</span>
-          </Button>
+          {normalizedQuery.length > 0 || filter !== 'all' ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t(`显示 ${filteredOccupiedBeds.length} / ${summary.occupiedBeds} 位在床患者`, `Showing ${filteredOccupiedBeds.length} / ${summary.occupiedBeds} patients`)}
+              </span>
+              <Button
+                className="h-6 px-2 text-xs"
+                size="xs"
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setFilter('all')
+                  setSearchQuery('')
+                }}
+              >
+                {t('重置筛选', 'Reset')}
+              </Button>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -441,33 +619,358 @@ export function InpatientWardBoard({
         </Card>
       </div>
 
-      {/* Bed Telemetry Grid */}
-      {filteredBeds.length === 0 ? (
+      {/* Occupied Bed Telemetry Display (Detailed Cards / Compact Electronic Board / Sortable Table) */}
+      {filteredOccupiedBeds.length === 0 ? (
         <Card className="border-dashed py-8 text-center shadow-none">
-          <CardContent>
+          <CardContent className="space-y-2">
             <p className="text-sm text-muted-foreground">
-              {t('当前筛选条件下暂无符合床位，可切换至「全部床位」查看全病区状态。', 'No beds match this filter. Switch to All to inspect the ward.')}
+              {normalizedQuery.length > 0
+                ? t(`未找到匹配「${searchQuery.trim()}」的在床患者。`, `No occupied beds match "${searchQuery.trim()}".`)
+                : t('当前筛选条件下暂无符合床位，可切换至「全部床位」查看全病区状态。', 'No beds match this filter. Switch to All to inspect the ward.')}
             </p>
+            {(normalizedQuery.length > 0 || filter !== 'all') ? (
+              <Button
+                size="xs"
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setFilter('all')
+                  setSearchQuery('')
+                }}
+              >
+                {t('查看全部在床患者', 'Show all occupied beds')}
+              </Button>
+            ) : null}
           </CardContent>
         </Card>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {filteredBeds.map((bed) => {
-            if (!bed.occupied || bed.admissionId === null) {
-              return (
-                <article
-                  key={bed.bedId}
-                  aria-label={`${bed.bedName} ${t('空床', 'Empty bed')}`}
-                  className="flex min-h-[168px] flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border bg-muted/20 p-5 text-center text-muted-foreground"
-                  data-ward-bed-id={bed.bedId}
-                >
-                  <Badge variant="outline" className="font-mono text-xs">{bed.bedName}</Badge>
-                  <p className="text-sm font-medium text-foreground/80">{t('空床可用', 'Available empty bed')}</p>
-                  <p className="text-xs">{t('支持接收新入院、转科或门诊绿色通道转入', 'Ready for new admissions or outpatient referrals')}</p>
-                </article>
-              )
-            }
+      ) : effectiveViewMode === 'table' ? (
+        <div
+          className="overflow-hidden rounded-lg border border-border bg-card"
+          data-testid="ward-board-table-view"
+          data-ward-view="table"
+        >
+          <Table className="text-xs">
+            <TableHeader className="bg-muted/35">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="h-9 px-2.5">
+                  <Button
+                    className="h-6 gap-1 px-1 text-xs font-medium text-foreground"
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => handleToggleSort('bed')}
+                  >
+                    <span>{t('床号 / 患者', 'Bed / Patient')}</span>
+                    {sortKey === 'bed'
+                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                      : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
+                  </Button>
+                </TableHead>
+                <TableHead className="h-9 px-2">{t('主诊断 / 预警', 'Diagnosis & Alerts')}</TableHead>
+                <TableHead className="h-9 px-2">
+                  <Button
+                    className="h-6 gap-1 px-1 text-xs font-medium text-foreground"
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => handleToggleSort('risk')}
+                  >
+                    <span>MEWS</span>
+                    {sortKey === 'risk'
+                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                      : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
+                  </Button>
+                </TableHead>
+                <TableHead className="h-9 px-2">{t('生命体征', 'Vitals')}</TableHead>
+                <TableHead className="h-9 px-2">
+                  <Button
+                    className="h-6 gap-1 px-1 text-xs font-medium text-foreground"
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => handleToggleSort('netBalance')}
+                  >
+                    <span>{t('24h 净平衡', '24h Net')}</span>
+                    {sortKey === 'netBalance'
+                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                      : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
+                  </Button>
+                </TableHead>
+                <TableHead className="h-9 px-2.5 text-right">{t('操作', 'Action')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filteredOccupiedBeds.map((bed) => {
+                const admissionId = bed.admissionId
+                const age = bed.patientBirthDate && refDate ? patientAge(bed.patientBirthDate, refDate) : undefined
+                const genderText = bed.patientGender === 'female' ? t('女', 'F') : bed.patientGender === 'male' ? t('男', 'M') : null
+                const netMl = bed.todayFluidBalance?.netBalanceMl
+                const netText = netMl === undefined ? '—' : `${netMl >= 0 ? '+' : ''}${netMl} mL`
+                return (
+                  <TableRow
+                    key={bed.bedId}
+                    className={cn('cursor-pointer', riskBorderClass(bed.riskTier))}
+                    data-ward-bed-id={bed.bedId}
+                    data-ward-bed-risk={bed.riskTier}
+                    onClick={(event) => {
+                      if ((event.target as HTMLElement).closest('button, a')) return
+                      onSelectAdmission(admissionId)
+                    }}
+                  >
+                    <TableCell className="px-2.5 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="shrink-0 border-info/40 bg-info/10 px-1.5 font-mono text-[11px] font-semibold text-info">
+                          {bed.bedName}
+                        </Badge>
+                        <span className="font-semibold text-foreground">{bed.patientName}</span>
+                        <span className="text-[11px] text-muted-foreground tabular-nums">
+                          {[genderText, age !== undefined && age >= 0 ? t(`${age}岁`, `${age}y`) : null].filter(Boolean).join('·')}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground tabular-nums">
+                        {bed.stayDay !== null ? <span>{t(`第 ${bed.stayDay} 天`, `Day ${bed.stayDay}`)}</span> : null}
+                        {bed.currentNursingLevel ? (
+                          <span
+                            className={cn(
+                              bed.currentNursingLevel === 'special' ? 'font-medium text-destructive' : 'text-info',
+                            )}
+                          >
+                            {nursingLevelLabel(bed.currentNursingLevel, locale)}
+                          </span>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-52 px-2 py-2 whitespace-normal">
+                      <div className="truncate font-medium text-foreground/90" title={bed.primaryDiagnosisDisplay ?? undefined}>
+                        {bed.primaryDiagnosisDisplay ?? t('待确诊', 'Pending')}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {bed.hasStandbyPciDecision ? (
+                          <Badge variant="outline" className="h-4 border-warning/50 bg-warning/15 px-1 text-[10px] text-warning">
+                            {t('待同台 PCI', 'Standby PCI')}
+                          </Badge>
+                        ) : null}
+                        {bed.unacknowledgedEscalationCount > 0 ? (
+                          <Badge variant="outline" className="h-4 border-destructive/45 bg-destructive/10 px-1 text-[10px] text-destructive tabular-nums">
+                            {t(`升级 ${bed.unacknowledgedEscalationCount}`, `Esc ${bed.unacknowledgedEscalationCount}`)}
+                          </Badge>
+                        ) : null}
+                        {bed.todayFluidBalance?.oliguriaAlert ? (
+                          <Badge variant="outline" className="h-4 border-warning/45 bg-warning/10 px-1 text-[10px] text-warning">
+                            {t('少尿', 'Oliguria')}
+                          </Badge>
+                        ) : null}
+                        {!bed.hasStandbyPciDecision && bed.unacknowledgedEscalationCount === 0 && !bed.todayFluidBalance?.oliguriaAlert && bed.watchFlags.length === 0 ? (
+                          <Badge variant="outline" className="h-4 border-success/40 bg-success/10 px-1 text-[10px] text-success">
+                            {t('体征平稳', 'Stable')}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-2 py-2">
+                      {bed.latestMews ? (
+                        <Badge
+                          title={`MEWS ${bed.latestMews.total} · ${mewsRiskLabel(bed.latestMews.riskLevel, locale)}`}
+                          variant="outline"
+                          className={cn('px-1.5 text-[10px] tabular-nums', mewsBadgeClass(bed.latestMews.riskLevel))}
+                        >
+                          M{bed.latestMews.total}
+                        </Badge>
+                      ) : <span className="text-muted-foreground">—</span>}
+                    </TableCell>
+                    <TableCell className="px-2 py-2 tabular-nums">
+                      {bed.latestVital ? (
+                        <div className="leading-tight">
+                          <div className="text-foreground">
+                            {bed.latestVital.bloodPressure.systolicMmHg}/{bed.latestVital.bloodPressure.diastolicMmHg}
+                            <span className="ml-1 text-[10px] text-muted-foreground">mmHg</span>
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+                            <span
+                              className={cn(
+                                'font-semibold',
+                                bed.latestVital.pulseBpm >= 110 || bed.latestVital.pulseBpm <= 45
+                                  ? 'text-destructive'
+                                  : bed.latestVital.pulseBpm < 55
+                                    ? 'text-warning'
+                                    : 'text-foreground',
+                              )}
+                            >
+                              HR {bed.latestVital.pulseBpm}
+                            </span>
+                            <span className="text-muted-foreground">·</span>
+                            <span
+                              className={cn(
+                                'font-semibold',
+                                bed.latestVital.oxygenSaturationPct < 90
+                                  ? 'text-destructive'
+                                  : bed.latestVital.oxygenSaturationPct < 94
+                                    ? 'text-warning'
+                                    : 'text-foreground',
+                              )}
+                            >
+                              {bed.latestVital.oxygenSaturationPct}%
+                            </span>
+                          </div>
+                        </div>
+                      ) : <span className="text-muted-foreground">—</span>}
+                    </TableCell>
+                    <TableCell className="px-2 py-2 tabular-nums">
+                      <span
+                        className={cn(
+                          'font-medium',
+                          bed.todayFluidBalance?.oliguriaAlert || (bed.todayFluidBalance && bed.todayFluidBalance.balanceAlert !== 'none')
+                            ? 'text-warning'
+                            : 'text-foreground',
+                        )}
+                      >
+                        {netText}
+                      </span>
+                    </TableCell>
+                    <TableCell className="px-2.5 py-2 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {bed.hasStandbyPciDecision ? (
+                          <Button
+                            className="h-6 border-warning/50 px-2 text-[11px] text-warning hover:bg-warning/10"
+                            size="xs"
+                            type="button"
+                            variant="outline"
+                            onClick={() => onSelectAdmission(admissionId, 'surgery')}
+                          >
+                            {t('手术决策', 'Surgery')}
+                          </Button>
+                        ) : (
+                          <Button
+                            className="h-6 px-2 text-[11px]"
+                            size="xs"
+                            type="button"
+                            variant={bed.riskTier === 'high' ? 'destructive' : 'outline'}
+                            onClick={() => onSelectAdmission(admissionId, 'monitoring')}
+                          >
+                            {t('监护', 'Monitor')}
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      ) : effectiveViewMode === 'compact' ? (
+        <div
+          className="grid grid-cols-1 gap-2.5 @[460px]/ward-board:grid-cols-2 @[720px]/ward-board:grid-cols-3 @[960px]/ward-board:grid-cols-4"
+          data-testid="ward-board-compact-view"
+          data-ward-view="compact"
+        >
+          {filteredOccupiedBeds.map((bed) => {
+            const admissionId = bed.admissionId
+            const netMl = bed.todayFluidBalance?.netBalanceMl
+            const netText = netMl === undefined ? null : `${netMl >= 0 ? '+' : ''}${netMl}`
+            return (
+              <article
+                key={bed.bedId}
+                aria-label={`${bed.bedName} ${bed.patientName ?? ''}`}
+                className={cn(
+                  'flex cursor-pointer flex-col gap-1.5 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:border-info/50 hover:bg-muted/20',
+                  riskBorderClass(bed.riskTier),
+                )}
+                data-ward-bed-id={bed.bedId}
+                data-ward-bed-risk={bed.riskTier}
+                onClick={() => onSelectAdmission(admissionId, bed.hasStandbyPciDecision && bed.riskTier !== 'high' ? 'surgery' : 'monitoring')}
+              >
+                {/* Compact Row 1: Bed + Name + MEWS */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Badge variant="outline" className="shrink-0 border-info/40 bg-info/10 px-1.5 font-mono text-[11px] font-semibold text-info">
+                      {bed.bedName}
+                    </Badge>
+                    <span className="min-w-0 truncate text-xs font-semibold text-foreground">{bed.patientName}</span>
+                  </div>
+                  {bed.latestMews ? (
+                    <Badge variant="outline" className={cn('shrink-0 px-1.5 text-[10px] tabular-nums', mewsBadgeClass(bed.latestMews.riskLevel))}>
+                      M{bed.latestMews.total}
+                    </Badge>
+                  ) : null}
+                </div>
 
+                {/* Compact Row 2: Diagnosis + Nursing */}
+                <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                  <span className="min-w-0 truncate text-muted-foreground" title={bed.primaryDiagnosisDisplay ?? undefined}>
+                    {bed.primaryDiagnosisDisplay ?? t('待确诊', 'Pending')}
+                  </span>
+                  {bed.currentNursingLevel ? (
+                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                      {nursingLevelLabel(bed.currentNursingLevel, locale)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Compact Row 3: Key Vitals + Alert Status */}
+                <div className="flex items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-[11px] tabular-nums">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={cn(
+                        'shrink-0 font-medium',
+                        bed.latestVital && (bed.latestVital.pulseBpm >= 110 || bed.latestVital.pulseBpm <= 45)
+                          ? 'text-destructive'
+                          : bed.latestVital && bed.latestVital.pulseBpm < 55
+                            ? 'text-warning'
+                            : 'text-foreground',
+                      )}
+                    >
+                      HR {bed.latestVital ? bed.latestVital.pulseBpm : '—'}
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 font-medium',
+                        bed.latestVital && bed.latestVital.oxygenSaturationPct < 90
+                          ? 'text-destructive'
+                          : bed.latestVital && bed.latestVital.oxygenSaturationPct < 94
+                            ? 'text-warning'
+                            : 'text-foreground',
+                      )}
+                    >
+                      {bed.latestVital ? `${bed.latestVital.oxygenSaturationPct}%` : '—'}
+                    </span>
+                    {netText ? (
+                      <span
+                        className={cn(
+                          'truncate text-[10px]',
+                          bed.todayFluidBalance?.oliguriaAlert || bed.todayFluidBalance?.balanceAlert !== 'none'
+                            ? 'text-warning'
+                            : 'text-muted-foreground',
+                        )}
+                        title={t(`24h 净平衡 ${netText} mL`, `24h net ${netText} mL`)}
+                      >
+                        {netText}
+                      </span>
+                    ) : null}
+                  </div>
+                  {bed.hasStandbyPciDecision ? (
+                    <Badge variant="outline" className="shrink-0 border-warning/50 bg-warning/15 px-1 text-[10px] text-warning">
+                      {t('待PCI', 'PCI')}
+                    </Badge>
+                  ) : bed.unacknowledgedEscalationCount > 0 ? (
+                    <Badge variant="outline" className="shrink-0 border-destructive/45 bg-destructive/10 px-1 text-[10px] text-destructive">
+                      {t(`升级${bed.unacknowledgedEscalationCount}`, `E${bed.unacknowledgedEscalationCount}`)}
+                    </Badge>
+                  ) : (
+                    <span className="shrink-0 text-[10px] text-success">{t('平稳', 'OK')}</span>
+                  )}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        <div
+          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
+          data-testid="ward-board-detailed-view"
+          data-ward-view="detailed"
+        >
+          {filteredOccupiedBeds.map((bed) => {
             const admissionId = bed.admissionId
             const age = bed.patientBirthDate && refDate ? patientAge(bed.patientBirthDate, refDate) : undefined
             const genderText = bed.patientGender === 'female' ? t('女', 'F') : bed.patientGender === 'male' ? t('男', 'M') : null
@@ -687,6 +1190,55 @@ export function InpatientWardBoard({
           })}
         </div>
       )}
+
+      {/* Collapsed Empty Beds Footer Capsule Bar (avoids wasting grid space in large wards) */}
+      {filteredEmptyBeds.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="ward-empty-beds-bar"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <BedDoubleIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="font-medium text-foreground/85 tabular-nums">
+              {t(`空床 ${filteredEmptyBeds.length} 张`, `${filteredEmptyBeds.length} empty bed(s)`)}
+            </span>
+            {(emptyBedsExpanded ? filteredEmptyBeds : filteredEmptyBeds.slice(0, EMPTY_BEDS_COLLAPSED_LIMIT)).map(bed => (
+              <Badge
+                key={bed.bedId}
+                className="bg-card px-1.5 font-mono text-[11px]"
+                data-ward-bed-id={bed.bedId}
+                variant="outline"
+              >
+                {bed.bedName}
+              </Badge>
+            ))}
+            {filteredEmptyBeds.length > EMPTY_BEDS_COLLAPSED_LIMIT ? (
+              <Button
+                className="h-5 gap-0.5 px-1.5 text-[11px]"
+                size="xs"
+                type="button"
+                variant="ghost"
+                onClick={() => setEmptyBedsExpanded(prev => !prev)}
+              >
+                {emptyBedsExpanded ? (
+                  <>
+                    <ChevronUpIcon aria-hidden="true" className="size-3" />
+                    <span>{t('收起', 'Less')}</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDownIcon aria-hidden="true" className="size-3" />
+                    <span>{t(`展开其余 ${filteredEmptyBeds.length - EMPTY_BEDS_COLLAPSED_LIMIT} 张`, `+${filteredEmptyBeds.length - EMPTY_BEDS_COLLAPSED_LIMIT} more`)}</span>
+                  </>
+                )}
+              </Button>
+            ) : null}
+          </div>
+          <span className="text-[11px]">
+            {t('可承接新入院、转科或门诊绿色通道转入', 'Available for admissions or referrals')}
+          </span>
+        </div>
+      ) : null}
     </section>
   )
 }

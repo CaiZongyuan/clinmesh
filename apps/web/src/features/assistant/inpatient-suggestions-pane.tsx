@@ -7,6 +7,7 @@ import {
   ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   HeartPulseIcon,
   LoaderCircleIcon,
@@ -37,6 +38,8 @@ export interface InpatientAiBriefView {
 }
 
 const EMPTY_FLAG_MAP: Readonly<Record<string, boolean>> = {}
+const WARD_GROUP_PAGE_SIZE = 5
+type WardSuggestionFilter = 'all' | 'critical' | 'escalation' | 'decision' | 'discharge'
 
 export function InpatientSuggestionsPane({
   approvalPending,
@@ -67,6 +70,10 @@ export function InpatientSuggestionsPane({
   const scopeKey = snapshot?.admissionId ?? '__ward__'
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const [briefCollapsed, setBriefCollapsed] = useState(false)
+  const [wardFilter, setWardFilter] = useState<WardSuggestionFilter>('all')
+  const [stableExpanded, setStableExpanded] = useState(false)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [expandedCardId, setExpandedCardId] = useState<string | null>(null)
 
   const adoptedMap = useInpatientCopilotBridgeStore(
     state => state.adoptedIdsByAdmission[scopeKey] ?? EMPTY_FLAG_MAP,
@@ -84,6 +91,249 @@ export function InpatientSuggestionsPane({
 
   const activeCards = cards.filter(c => c.status !== 'dismissed')
   const dismissedCards = cards.filter(c => c.status === 'dismissed')
+
+  const wardGroups = useMemo(() => {
+    const critical = activeCards.filter(c => c.severity === 'critical')
+    const warning = activeCards.filter(c => c.severity === 'warning' || c.severity === 'info')
+    const stable = activeCards.filter(c => c.severity === 'success')
+    const escalation = activeCards.filter(c => c.hasEscalation === true)
+    const decision = activeCards.filter(c => c.hasPendingDecision === true)
+    return { critical, decision, escalation, stable, warning }
+  }, [activeCards])
+
+  const filteredWardCards = useMemo(() => {
+    switch (wardFilter) {
+      case 'critical':
+        return wardGroups.critical
+      case 'escalation':
+        return wardGroups.escalation
+      case 'decision':
+        return wardGroups.decision
+      case 'discharge':
+        return wardGroups.stable
+      default:
+        return activeCards
+    }
+  }, [activeCards, wardFilter, wardGroups])
+
+  const stageActionLabel = (stage: InpatientSuggestionCard['stage'], compact: boolean) => {
+    if (stage === 'surgery') return compact ? t('手术决策', 'Surgery') : t('前往手术决策', 'Open Surgery')
+    if (stage === 'orders') return compact ? t('医嘱', 'Orders') : t('前往诊断医嘱', 'Open Orders')
+    if (stage === 'investigations') return compact ? t('检验', 'Labs') : t('前往检验检查', 'Open Labs')
+    if (stage === 'discharge') return compact ? t('出院评估', 'Discharge') : t('前往出院评估', 'Open Discharge')
+    return compact ? t('床旁监护', 'Monitor') : t('前往床旁监护', 'Open Monitoring')
+  }
+
+  const renderWardPriorityCard = (card: InpatientSuggestionCard, layout: 'critical' | 'compact') => {
+    const isExpanded = expandedCardId === card.id
+    if (layout === 'critical') {
+      return (
+        <div
+          key={card.id}
+          className="space-y-1.5 rounded-lg border border-destructive/45 bg-card p-2 transition-colors"
+          data-suggestion-status={card.status}
+          data-ward-tier="critical"
+        >
+          <div className="flex items-start justify-between gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {card.priorityLabel ? (
+                <Badge
+                  className="shrink-0 border-destructive/50 bg-destructive/15 px-1.5 text-[10px] tabular-nums text-destructive"
+                  data-testid="inpatient-suggestion-priority"
+                  variant="outline"
+                >
+                  <ShieldAlertIcon aria-hidden="true" className="mr-0.5 size-2.5" />
+                  {card.priorityLabel}
+                </Badge>
+              ) : null}
+              <span className="min-w-0 truncate font-semibold text-foreground" title={card.title}>
+                {card.title}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Badge className="text-[10px]" variant="destructive">
+                {t('高危干预', 'Critical')}
+              </Badge>
+              <Button
+                aria-label={t('暂不处理此建议', 'Dismiss suggestion')}
+                className="size-5 text-muted-foreground"
+                size="icon-xs"
+                title={t('暂不处理', 'Dismiss')}
+                type="button"
+                variant="ghost"
+                onClick={() => useInpatientCopilotBridgeStore.getState().setSuggestionDismissed(scopeKey, card.id, true)}
+              >
+                <XIcon aria-hidden="true" className="size-3" />
+              </Button>
+            </div>
+          </div>
+
+          <p className="text-[11px] leading-snug text-muted-foreground">{card.rationale}</p>
+
+          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+            <Button
+              className="h-6 gap-1 border-destructive/45 bg-destructive/10 px-2 text-[11px] text-destructive hover:bg-destructive/15"
+              size="xs"
+              type="button"
+              variant="outline"
+              onClick={() => handlePrimaryAction(card)}
+            >
+              <span>{stageActionLabel(card.stage, false)}</span>
+              <ArrowRightIcon aria-hidden="true" className="size-3" />
+            </Button>
+
+            <Button
+              aria-label={t('AI 深入分析', 'Ask AI')}
+              className="size-6 border-info/35 bg-info/5 text-info hover:bg-info/15"
+              size="icon-xs"
+              title={t('AI 深入分析', 'Ask AI')}
+              type="button"
+              variant="outline"
+              onClick={() => onAskAi(card.askPrompt)}
+            >
+              <SparklesIcon aria-hidden="true" className="size-3" />
+            </Button>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div
+        key={card.id}
+        className={cn(
+          'space-y-1 rounded-lg border bg-card px-2.5 py-2 transition-colors',
+          card.severity === 'warning'
+            ? 'border-warning/45'
+            : card.severity === 'success'
+              ? 'border-success/35'
+              : 'border-border',
+        )}
+        data-suggestion-status={card.status}
+        data-ward-tier={card.severity === 'success' ? 'stable' : 'warning'}
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {card.priorityLabel ? (
+              <Badge
+                className={cn(
+                  'shrink-0 px-1.5 text-[10px] tabular-nums',
+                  card.severity === 'warning'
+                    ? 'border-warning/50 bg-warning/15 text-warning'
+                    : card.severity === 'success'
+                      ? 'border-success/40 bg-success/10 text-success'
+                      : 'border-info/40 bg-info/10 text-info',
+                )}
+                data-testid="inpatient-suggestion-priority"
+                variant="outline"
+              >
+                {card.priorityLabel}
+              </Badge>
+            ) : null}
+            <span className="min-w-0 flex-1 truncate font-semibold text-foreground" title={card.title}>
+              {card.title}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              className={cn(
+                'h-6 gap-0.5 px-1.5 text-[11px]',
+                card.severity === 'warning' && 'border-warning/45 text-warning hover:bg-warning/10',
+                card.severity === 'success' && 'border-success/45 text-success hover:bg-success/10',
+              )}
+              size="xs"
+              type="button"
+              variant="outline"
+              onClick={() => handlePrimaryAction(card)}
+            >
+              <span>{stageActionLabel(card.stage, true)}</span>
+              <ArrowRightIcon aria-hidden="true" className="size-2.5" />
+            </Button>
+            <Button
+              aria-label={t('AI 深入分析', 'Ask AI')}
+              className="size-6 border-info/35 bg-info/5 text-info hover:bg-info/15"
+              size="icon-xs"
+              title={t('AI 深入分析', 'Ask AI')}
+              type="button"
+              variant="outline"
+              onClick={() => onAskAi(card.askPrompt)}
+            >
+              <SparklesIcon aria-hidden="true" className="size-3" />
+            </Button>
+            <Button
+              aria-label={t('暂不处理此建议', 'Dismiss suggestion')}
+              className="size-5 text-muted-foreground"
+              size="icon-xs"
+              title={t('暂不处理', 'Dismiss')}
+              type="button"
+              variant="ghost"
+              onClick={() => useInpatientCopilotBridgeStore.getState().setSuggestionDismissed(scopeKey, card.id, true)}
+            >
+              <XIcon aria-hidden="true" className="size-3" />
+            </Button>
+          </div>
+        </div>
+
+        <Button
+          aria-expanded={isExpanded}
+          className="h-auto w-full justify-start p-0 text-left text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+          size="xs"
+          type="button"
+          variant="ghost"
+          onClick={() => setExpandedCardId(prev => (prev === card.id ? null : card.id))}
+        >
+          <span className={cn('min-w-0 flex-1', isExpanded ? 'whitespace-normal leading-relaxed' : 'truncate')}>
+            {card.rationale}
+          </span>
+        </Button>
+
+        {isExpanded ? (
+          <p className="rounded bg-muted/30 px-2 py-1 text-[10.5px] tabular-nums text-foreground/85">
+            {card.evidence}
+          </p>
+        ) : null}
+      </div>
+    )
+  }
+
+  const renderWardGroupWithCap = (
+    groupKey: string,
+    groupCards: readonly InpatientSuggestionCard[],
+    layout: 'critical' | 'compact',
+  ) => {
+    if (groupCards.length === 0) return null
+    const expanded = Boolean(expandedGroups[groupKey])
+    const visible = expanded ? groupCards : groupCards.slice(0, WARD_GROUP_PAGE_SIZE)
+    const remaining = groupCards.length - visible.length
+    return (
+      <div className="space-y-1.5">
+        {visible.map(card => renderWardPriorityCard(card, layout))}
+        {groupCards.length > WARD_GROUP_PAGE_SIZE ? (
+          <Button
+            className="h-6 w-full gap-1 border-dashed text-[11px] text-muted-foreground hover:text-foreground"
+            data-testid={`ward-group-expand-${groupKey}`}
+            size="xs"
+            type="button"
+            variant="outline"
+            onClick={() => setExpandedGroups(prev => ({ ...prev, [groupKey]: !prev[groupKey] }))}
+          >
+            {expanded ? (
+              <>
+                <ChevronUpIcon aria-hidden="true" className="size-3" />
+                <span>{t(`收起至前 ${WARD_GROUP_PAGE_SIZE} 床`, `Show top ${WARD_GROUP_PAGE_SIZE}`)}</span>
+              </>
+            ) : (
+              <>
+                <ChevronDownIcon aria-hidden="true" className="size-3" />
+                <span>{t(`展开其余 ${remaining} 床`, `Show ${remaining} more bed(s)`)}</span>
+              </>
+            )}
+          </Button>
+        ) : null}
+      </div>
+    )
+  }
 
   const handlePrimaryAction = (card: InpatientSuggestionCard) => {
     const bridge = useInpatientCopilotBridgeStore.getState()
@@ -398,10 +648,94 @@ export function InpatientSuggestionsPane({
           </span>
         </div>
 
+        {!snapshot && activeCards.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1" data-testid="ward-suggestions-filter">
+            {(
+              [
+                { count: activeCards.length, id: 'all', label: t('全部', 'All') },
+                { count: wardGroups.critical.length, id: 'critical', label: t('高危', 'Critical') },
+                { count: wardGroups.escalation.length, id: 'escalation', label: t('护理升级', 'Escalations') },
+                { count: wardGroups.decision.length, id: 'decision', label: t('待决策', 'Decisions') },
+                { count: wardGroups.stable.length, id: 'discharge', label: t('拟出院', 'Discharge') },
+              ] as const
+            ).map(pill => (
+              <Button
+                key={pill.id}
+                aria-pressed={wardFilter === pill.id}
+                className={cn(
+                  'h-6 gap-1 rounded-full px-2 text-[11px] tabular-nums',
+                  wardFilter === pill.id
+                    ? 'border-info/50 bg-info/15 font-medium text-info hover:bg-info/20'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+                data-testid={`ward-filter-pill-${pill.id}`}
+                size="xs"
+                type="button"
+                variant="outline"
+                onClick={() => setWardFilter(pill.id)}
+              >
+                <span>{pill.label}</span>
+                <span className="opacity-80">{pill.count}</span>
+              </Button>
+            ))}
+          </div>
+        ) : null}
+
         {activeCards.length === 0 ? (
           <div className="rounded-lg border border-dashed px-3 py-5 text-center text-muted-foreground">
-            {t('当前床位无待处理异常建议，可点击下方按钮由 AI 生成完整查房病程。', 'No pending alerts for this bed. Ask AI below for a full rounding summary.')}
+            {snapshot
+              ? t('当前床位无待处理异常建议，可点击下方按钮由 AI 生成完整查房病程。', 'No pending alerts for this bed. Ask AI below for a full rounding summary.')
+              : t('当前病区暂无在床患者记录。', 'No occupied beds in this ward.')}
           </div>
+        ) : !snapshot ? (
+          wardFilter !== 'all' ? (
+            filteredWardCards.length === 0 ? (
+              <div className="rounded-lg border border-dashed px-3 py-4 text-center text-[11px] text-muted-foreground">
+                {t('当前分类暂无符合床位。', 'No beds in this category.')}
+              </div>
+            ) : (
+              renderWardGroupWithCap(
+                `filtered-${wardFilter}`,
+                filteredWardCards,
+                wardFilter === 'critical' ? 'critical' : 'compact',
+              )
+            )
+          ) : (
+            <div className="space-y-2">
+              {renderWardGroupWithCap('critical', wardGroups.critical, 'critical')}
+              {renderWardGroupWithCap('warning', wardGroups.warning, 'compact')}
+
+              {wardGroups.stable.length > 0 ? (
+                <div className="space-y-1.5">
+                  <Button
+                    aria-expanded={stableExpanded}
+                    className="h-9 w-full justify-between border-success/35 bg-success/5 px-2.5 text-xs font-medium text-foreground hover:bg-success/10"
+                    data-testid="ward-stable-beds-toggle"
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                    onClick={() => setStableExpanded(prev => !prev)}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {stableExpanded ? (
+                        <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                      ) : (
+                        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                      )}
+                      <span className="truncate">{t('体征平稳 · 可评估出院', 'Stable · discharge ready')}</span>
+                      <Badge className="shrink-0 text-[10px] tabular-nums" variant="success">
+                        {t(`${wardGroups.stable.length} 床`, `${wardGroups.stable.length}`)}
+                      </Badge>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                      {stableExpanded ? t('收起', 'Hide') : t('展开查看', 'Expand')}
+                    </span>
+                  </Button>
+                  {stableExpanded ? renderWardGroupWithCap('stable', wardGroups.stable, 'compact') : null}
+                </div>
+              ) : null}
+            </div>
+          )
         ) : (
           activeCards.map((card) => {
             const isReconciled = card.status === 'reconciled'

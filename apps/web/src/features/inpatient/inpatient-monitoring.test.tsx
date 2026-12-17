@@ -670,7 +670,26 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     expect(screen.getByText(/心内一病区/)).toBeDefined()
     expect(screen.getByText('赵德明')).toBeDefined()
     expect(screen.getByText('周秀兰')).toBeDefined()
-    expect(screen.getByText('4床')).toBeDefined()
+    // Empty bed collapses into the single-line bottom capsule bar instead of wasting a full grid card
+    const emptyBar = screen.getByTestId('ward-empty-beds-bar')
+    expect(emptyBar.textContent).toContain('空床 1 张')
+    expect(emptyBar.textContent).toContain('4床')
+
+    // Search by bed/patient/diagnosis filters instantly
+    const searchInput = screen.getByTestId('ward-board-search')
+    await user.type(searchInput, '周秀兰')
+    expect(screen.getByText('周秀兰')).toBeDefined()
+    expect(screen.queryByText('赵德明')).toBeNull()
+    await user.clear(searchInput)
+
+    // Switch to Compact electronic ward board & Telemetry Table views
+    await user.click(screen.getByRole('button', { name: '紧凑床头卡视图' }))
+    expect(screen.getByTestId('ward-board-compact-view')).toBeDefined()
+    await user.click(screen.getByRole('button', { name: '监护表格视图' }))
+    const tableView = screen.getByTestId('ward-board-table-view')
+    expect(tableView.textContent).toContain('赵德明')
+    expect(tableView.textContent).toContain('周秀兰')
+    await user.click(screen.getByRole('button', { name: '详卡视图' }))
 
     // Filter to High Risk only
     await user.click(screen.getByRole('button', { name: /高危预警/ }))
