@@ -64,6 +64,37 @@ it('only the treating doctor can record consent and a refusal survives restart u
   } finally { await runtime.close(); await rm(world.directory,{recursive:true,force:true}) }
 }, 60000)
 
+it('拒绝录音后医生仍可手工记录查体，重放原回执且保持拒绝状态', async () => {
+  const world = await createImagingRuntime([caseBundle({ gender: 'female', name: '合成测试', index: [{ ...acuteBronchitis, resourceType: 'Condition' }] })], { persona: true })
+  const { runtime } = world
+  try {
+    const admin = await signIn(runtime)
+    const { doctor, outpatientCaseId: caseId } = await startConsultation(runtime, admin, await generateCase(runtime, admin))
+    const path = '/api/his/v1/voice/ambient-scribe'
+    await receipt(await runtime.app.request(`${path}/start`, mutation(doctor, { input: { caseId, revision: 0 } })))
+    const { data: declined } = await receipt(await runtime.app.request(`${path}/decline`, mutation(doctor, { input: { caseId, revision: 1 } })))
+    expect(declined.status).toBe('declined')
+
+    const text = '听诊双肺呼吸音清。'
+    const request = mutation(doctor, { input: { caseId, speaker: 'doctor', text, examLane: true } })
+    const record = async () => {
+      const response = await runtime.app.request(`${path}/manual-segment`, request)
+      expect(response.status).toBe(200)
+      return commandResponseSchema(ambientViewSchema).parse(await response.json())
+    }
+    const first = await record()
+    expect(await record()).toEqual(first)
+    const response = await runtime.app.request(`${path}?caseId=${caseId}`, { headers: request.headers })
+    expect(response.status).toBe(200)
+    const view = ambientViewSchema.parse(await response.json())
+    expect(view).toEqual(first.data)
+    expect(view.session).toEqual(declined)
+    expect(view.segments).toMatchObject([
+      { sessionId: declined.sessionId, streamId: 'manual', speaker: 'doctor', text, examLane: true, finalized: true },
+    ])
+  } finally { await runtime.close(); await rm(world.directory, { recursive: true, force: true }) }
+}, 60000)
+
 it('binds a staff stream, revises in place, and preserves the unknown tail on disconnect', async () => {
   const world = await createImagingRuntime([caseBundle({ gender: 'female', name: '合成测试', index: [{ ...acuteBronchitis, resourceType: 'Condition' }] })], { persona: true })
   await world.runtime.close()
