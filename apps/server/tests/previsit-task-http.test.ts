@@ -1,4 +1,5 @@
 import { CLINICAL_EVIDENCE_PORT, VISIT_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { documentReceiptSchema, intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { rememberCookiePractitionerRole } from './fixtures/request-role.ts'
@@ -203,4 +204,137 @@ it('PF-09 提交后拒绝新消息和核对更正，补传与后续事实更新�
   expect(newer.version).toBe(2)
   await start()
   expect(await read()).toEqual(original)
+})
+
+it('全院装配经 HTTP 写入原话、就诊事实与交接整理并在接诊后原样读回，含降级校验与外院报告标题', async context => {
+  const runtime = await createTestClinMeshRuntime(options(context))
+  context.onTestFinished(() => runtime.close())
+  const { app } = runtime
+  const visit = await createTriagedCase(runtime, password)
+  const { registrationId, encounterId } = visit.registration
+  const { request, sessionId, page } = await openPage(app, visit.registrarCookie, registrationId)
+
+  const msg1 = '最近两个星期快走胸闷，我妈以前心梗过。'
+  const msg2 = '说错了，是我爸心梗过。我想知道是不是心脏的问题？'
+  expect((await request({ action: 'message', revision: 0, text: msg1 })).status).toBe(200)
+  expect((await request({ action: 'message', revision: 1, text: msg2 })).status).toBe(200)
+
+  const organize = (input: unknown, cookie = visit.doctorCookie) => app.request(
+    `/api/previsit/tasks/${registrationId}/organize`,
+    { method: 'POST', headers: commandHeaders(cookie), body: JSON.stringify({ input }) },
+  )
+
+  // 伪造原话被 G2 出处校验拒绝
+  const forged = await organize({
+    facts: {
+      expectedVersion: 0,
+      changes: [{
+        subject: 'self', concept: 'symptom.chest-discomfort', status: 'present', q: {}, time: null,
+        sources: [{ kind: 'patient', sessionId, turn: 1, quote: '根本没说过的话' }],
+      }],
+    },
+  })
+  expect(forged.status).toBe(400)
+  expect(await forged.json()).toMatchObject({ error: { code: 'INVALID_SOURCE' } })
+
+  // 首次写入事实（含初版亲属心梗）
+  const firstOrg = await organize({
+    facts: {
+      expectedVersion: 0,
+      changes: [
+        {
+          subject: 'self', concept: 'symptom.chest-discomfort', status: 'present',
+          q: { trigger: 'exertion', onset: { min: 2, max: 2, unit: 'week' } }, time: null,
+          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '最近两个星期快走胸闷' }],
+        },
+        {
+          subject: 'mother', concept: 'history.myocardial-infarction', status: 'present', q: {}, time: null,
+          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '我妈以前心梗过' }],
+        },
+      ],
+    },
+  })
+  expect(firstOrg.status, await firstOrg.clone().text()).toBe(200)
+  const firstData = (await firstOrg.json()) as { data: { factsVersion: number; revision: number; factIds: string[] } }
+  expect(firstData.data.factsVersion).toBe(1)
+  const motherFactId = firstData.data.factIds[1]!
+
+  // 存在事实时拒绝标记 degraded
+  const badDegraded = await organize({ organization: { questions: [], degraded: true } })
+  expect(badDegraded.status).toBe(409)
+
+  // 更正亲属主体并写入摘要、代述人与患者想问
+  const secondOrg = await organize({
+    facts: {
+      expectedVersion: 1,
+      changes: [{
+        factId: motherFactId, subject: 'father', concept: 'history.myocardial-infarction', status: 'present', q: {}, time: null,
+        sources: [
+          { kind: 'patient', sessionId, turn: 1, quote: '我妈以前心梗过' },
+          { kind: 'patient', sessionId, turn: 2, quote: '说错了，是我爸心梗过' },
+        ],
+      }],
+    },
+    organization: {
+      summary: '自述近 2 周快走胸闷。',
+      proxy: '家属',
+      questions: ['是不是心脏的问题？'],
+    },
+  })
+  expect(secondOrg.status, await secondOrg.clone().text()).toBe(200)
+  const secondData = (await secondOrg.json()) as { data: { revision: number; factsVersion: number } }
+  expect(secondData.data.factsVersion).toBe(2)
+
+  // 上传外院文字报告（含 title）
+  runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
+    input.registrationId === registrationId
+      ? { title: '外院冠脉 CTA 文字报告', finding: '未见明显狭窄', institution: '明州市中心医院', date: '2026-12-13', page: 1 }
+      : undefined)
+  const uploaded = await app.request('/api/patient-channel/documents/material', {
+    method: 'POST', headers: { ...page, 'idempotency-key': randomUUID() },
+  })
+  expect(uploaded.status, await uploaded.clone().text()).toBe(200)
+
+  // 患者提交后锁定，再调用 organize 返回 409
+  const submitted = await request({ action: 'submit', revision: secondData.data.revision })
+  expect(submitted.status, await submitted.clone().text()).toBe(200)
+  expect((await organize({ organization: { questions: ['追加问题'] } })).status).toBe(409)
+
+  // 医生接诊并读回交接包与外院资料标题
+  const started = await app.request(`/api/his/v1/encounters/${encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(visit.doctorCookie),
+    body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${encounterId}`]: '2', [`Task/${visit.triage.doctorTaskId}`]: '1',
+    } }),
+  })
+  expect(started.status, await started.clone().text()).toBe(200)
+
+  const previsitRes = await app.request(`/api/his/v1/doctor/cases/${visit.caseId}/previsit`, {
+    headers: { cookie: visit.doctorCookie },
+  })
+  expect(previsitRes.status).toBe(200)
+  const { handoff } = previsitSummarySchema.parse(await previsitRes.json())
+  expect(handoff).toMatchObject({
+    method: 'patient',
+    reviewed: true,
+    summary: '自述近 2 周快走胸闷。',
+    proxy: '家属',
+    questions: ['是不是心脏的问题？'],
+    messages: [{ turn: 1, text: msg1 }, { turn: 2, text: msg2 }],
+    visitFacts: { version: 2 },
+  })
+  const corrected = handoff?.visitFacts.facts.find(item => item.factId === motherFactId)
+  expect(corrected?.subject).toBe('father')
+  expect(corrected?.revisions).toHaveLength(1)
+
+  const docsRes = await app.request(`/api/his/v1/doctor/cases/${visit.caseId}/external-documents`, {
+    headers: { cookie: visit.doctorCookie },
+  })
+  expect(docsRes.status).toBe(200)
+  const docs = externalDocumentsSchema.parse(await docsRes.json())
+  expect(docs.documents[0]).toMatchObject({
+    title: '外院冠脉 CTA 文字报告',
+    institution: '明州市中心医院',
+    date: '2026-12-13',
+  })
 })

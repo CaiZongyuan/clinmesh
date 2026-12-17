@@ -1,0 +1,376 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { SessionContext } from '@clinmesh/contracts/his'
+import type { PrevisitHandoff } from '@clinmesh/contracts/previsit-task'
+import { afterEach, expect, it, vi } from 'vitest'
+import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
+
+const session: SessionContext = {
+  actor: {
+    actorId: 'actor-doctor',
+    workspaceId: 'workspace-demo',
+    epoch: 'epoch-1',
+    scenarioRunId: 'run-1',
+    practitionerRoleId: 'role-doctor',
+    practitionerId: 'practitioner-doctor',
+    organizationId: 'organization-outpatient',
+    locationId: 'location-outpatient',
+    roleCode: 'outpatient-doctor',
+  },
+  user: { id: 'account-doctor', name: '合成医生', email: 'doctor@demo.clinmesh.local' },
+  availableRoles: [],
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const SESSION_ID = '11111111-1111-4111-8111-111111111111'
+const FACT_CHEST = '22222222-2222-4222-8222-222222222222'
+const FACT_HTN = '33333333-3333-4333-8333-333333333333'
+const FACT_LIPID = '44444444-4444-4444-8444-444444444444'
+const FACT_NOCTURNAL = '55555555-5555-4555-8555-555555555555'
+const FACT_MOTHER_DIZZY = '66666666-6666-4666-8666-666666666666'
+
+function makeFullHandoff(overrides: Partial<PrevisitHandoff> = {}): PrevisitHandoff {
+  const m1 = '最近两个星期快走或爬楼时胸口发闷，休息三四分钟缓解。'
+  const m2 = '平时没有高血压，也不抽烟，去年体检血脂具体数值记不清了。'
+  const m3 = '我替我爸问，他头晕几天了。'
+  const m4 = '说错了，头晕的是我妈，不是我爸。我想知道是不是心脏的问题。'
+  const m5 = '现在胸口压得特别厉害，一身冷汗'
+  return {
+    version: 1,
+    method: 'reception',
+    reviewed: false,
+    handedAt: '2026-12-16T09:31:00+08:00',
+    summary: '自述近 2 周快走或爬楼后胸口发闷，休息可缓解。',
+    proxy: '子女',
+    questions: ['是否是心脏的问题'],
+    priority: { at: '2026-12-16T09:21:00+08:00', quote: m5 },
+    messages: [
+      { sessionId: SESSION_ID, turn: 1, text: m1, at: '2026-12-16T09:14:00+08:00' },
+      { sessionId: SESSION_ID, turn: 2, text: m2, at: '2026-12-16T09:16:00+08:00' },
+      { sessionId: SESSION_ID, turn: 3, text: m3, at: '2026-12-16T09:18:00+08:00' },
+      { sessionId: SESSION_ID, turn: 4, text: m4, at: '2026-12-16T09:20:00+08:00' },
+      { sessionId: SESSION_ID, turn: 5, text: m5, at: '2026-12-16T09:21:00+08:00' },
+    ],
+    unasked: [FACT_NOCTURNAL],
+    visitFacts: {
+      version: 2,
+      clues: [],
+      facts: [
+        {
+          factId: FACT_CHEST,
+          version: 1,
+          subject: 'self',
+          concept: 'symptom.chest-discomfort',
+          status: 'present',
+          q: { trigger: 'exertion', relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true } },
+          time: null,
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: '快走或爬楼时胸口发闷，休息三四分钟缓解' }],
+          revisions: [],
+        },
+        {
+          factId: FACT_MOTHER_DIZZY,
+          version: 2,
+          subject: 'mother',
+          concept: 'symptom.dizziness',
+          status: 'present',
+          q: {},
+          time: null,
+          sources: [
+            { kind: 'patient', sessionId: SESSION_ID, turn: 3, quote: m3 },
+            { kind: 'patient', sessionId: SESSION_ID, turn: 4, quote: '说错了，头晕的是我妈，不是我爸' },
+          ],
+          revisions: [
+            {
+              previousVersion: 1,
+              version: 2,
+              source: { kind: 'patient', sessionId: SESSION_ID, turn: 4, quote: '说错了，头晕的是我妈，不是我爸' },
+            },
+          ],
+        },
+        {
+          factId: FACT_HTN,
+          version: 1,
+          subject: 'self',
+          concept: 'history.hypertension',
+          status: 'absent',
+          q: {},
+          time: null,
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 2, quote: '平时没有高血压' }],
+          revisions: [],
+        },
+        {
+          factId: FACT_LIPID,
+          version: 1,
+          subject: 'self',
+          concept: 'history.dyslipidemia',
+          status: 'unknown',
+          q: { source: 'checkup' },
+          time: null,
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 2, quote: '去年体检血脂具体数值记不清了' }],
+          revisions: [],
+        },
+        {
+          factId: FACT_NOCTURNAL,
+          version: 1,
+          subject: 'self',
+          concept: 'symptom.chest-discomfort.nocturnal',
+          status: 'not-asked',
+          q: {},
+          time: null,
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: m1 }],
+          revisions: [],
+        },
+      ],
+    },
+    ...overrides,
+  }
+}
+
+it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述、待核验附件，支持原话与更正回查及收起展开', async () => {
+  const client = new QueryClient()
+  const handoff = makeFullHandoff()
+  const documentId = '77777777-7777-4777-8777-777777777777'
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) {
+      return Response.json({
+        documents: [{
+          documentId,
+          patientId: 'patient-1',
+          version: 1,
+          title: '外院冠脉 CTA 文字报告',
+          institution: '明州市中心医院',
+          date: '2026-12-13',
+          source: 'patient-upload',
+          mediaType: 'application/json',
+          uploadedAt: '2026-12-16T09:22:00.000Z',
+          size: 512,
+          supplements: null,
+          available: true,
+          accepted: [],
+        }],
+      })
+    }
+    if (url.includes('/visit-facts?version=1')) {
+      return Response.json({
+        version: 1,
+        clues: [],
+        facts: [{
+          factId: FACT_MOTHER_DIZZY,
+          version: 1,
+          subject: 'father',
+          concept: 'symptom.dizziness',
+          status: 'present',
+          q: {},
+          time: null,
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 3, quote: '我替我爸问，他头晕几天了。' }],
+          revisions: [],
+        }],
+      })
+    }
+    return Response.json({ sessions: [], handoff })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-dr14" patientId="patient-1" session={session} scope="scope-dr14" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  // 接诊时交出 · 患者未核对 + 代述标注
+  expect(region.textContent).toContain('接诊时交出')
+  expect(region.textContent).toContain('患者未核对')
+  expect(region.textContent).toContain('代述 · 子女')
+
+  // 优先行在摘要上方，不含危险信号红条与分诊台回执
+  expect(region.textContent).toContain('优先')
+  expect(region.textContent).toContain('现在胸口压得特别厉害，一身冷汗')
+  expect(region.textContent).not.toContain('危险信号')
+  expect(region.textContent).not.toContain('分诊台')
+
+  // 接诊摘要（主诉 + 患者想问）
+  expect(region.textContent).toContain('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')
+  expect(region.textContent).toContain('想问医生：')
+  expect(region.textContent).toContain('是否是心脏的问题')
+
+  // 顺序校验：优先 -> 摘要 -> 想问医生 -> 存在 -> 否认 -> 不详 -> 未问及 -> 附件
+  const text = region.textContent ?? ''
+  const order = ['优先', '自述近 2 周', '想问医生：', '存在', '否认', '不详', '未问及', '外院冠脉 CTA 文字报告']
+  for (let i = 1; i < order.length; i += 1) {
+    expect(text.indexOf(order[i - 1]!)).toBeLessThan(text.indexOf(order[i]!))
+  }
+
+  // 四态与代述人标签
+  expect(screen.getByText('存在')).toBeTruthy()
+  expect(screen.getByText('否认')).toBeTruthy()
+  expect(screen.getByText('不详')).toBeTruthy()
+  expect(screen.getByText('未问及')).toBeTruthy()
+  expect(screen.getByRole('button', { name: /母亲.*头晕/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /高血压/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /夜间发作/ })).toBeTruthy()
+
+  // 附件待核验
+  expect(region.textContent).toContain('外院冠脉 CTA 文字报告 · 明州市中心医院 · 12-13')
+  expect(region.textContent).toContain('待核验')
+  expect(screen.getByRole('button', { name: '核验' })).toBeTruthy()
+
+  // 点击带更正记录的事实条目，回查原话与更正
+  fireEvent.click(screen.getByRole('button', { name: /母亲.*头晕/ }))
+  const dialog = await screen.findByRole('dialog', { name: '预问诊原话' })
+  expect(dialog.textContent).toContain('更正记录')
+  expect(dialog.textContent).toContain('说错了，头晕的是我妈，不是我爸')
+  await waitFor(() => expect(dialog.textContent).toContain('父亲'))
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+  expect(screen.queryByRole('dialog', { name: '预问诊原话' })).toBeNull()
+
+  // 收起为一行摘要并支持展开
+  fireEvent.click(screen.getByRole('button', { name: '收起' }))
+  const expandButton = screen.getByRole('button', { name: /诊前交接/ })
+  expect(expandButton.textContent).toContain('存在 2')
+  expect(expandButton.textContent).toContain('否认 1')
+  expect(expandButton.textContent).toContain('不详 1')
+  expect(expandButton.textContent).toContain('未问及 1')
+  expect(expandButton.textContent).toContain('展开')
+  expect(screen.queryByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeNull()
+
+  fireEvent.click(expandButton)
+  expect(screen.getByText('自述近 2 周快走或爬楼后胸口发闷，休息可缓解。')).toBeTruthy()
+})
+
+it('PF-10 未经智能整理时顶部提示并只列患者原话，不展示四态事实与旧会话摘要', async () => {
+  const client = new QueryClient()
+  const degradedHandoff: PrevisitHandoff = {
+    version: 1,
+    method: 'patient',
+    reviewed: true,
+    handedAt: '2026-12-16T09:24:00+08:00',
+    degraded: true,
+    messages: [
+      { sessionId: SESSION_ID, turn: 1, text: '最近两个星期爬楼胸口发闷，休息几分钟就好了。', at: '2026-12-16T09:14:00+08:00' },
+      { sessionId: SESSION_ID, turn: 2, text: '平时没有高血压，也不抽烟。', at: '2026-12-16T09:18:00+08:00' },
+    ],
+    questions: [],
+    unasked: [],
+    visitFacts: { version: 0, clues: [], facts: [] },
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    // 故意携带旧 sessions，证明组件只读 handoff 不再读旧会话摘要
+    return Response.json({
+      handoff: degradedHandoff,
+      sessions: [{
+        sessionId: SESSION_ID,
+        respondent: 'self',
+        rounds: 2,
+        flags: ['旧红旗不应出现'],
+        summary: '旧会话摘要不应出现',
+        unresolved: ['旧待补问不应出现'],
+        sources: [],
+      }],
+    })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-pf10" patientId="patient-1" session={session} scope="scope-pf10" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  expect(region.textContent).toContain('本次预问诊未经智能整理，以下为患者原话')
+  expect(region.textContent).toContain('最近两个星期爬楼胸口发闷，休息几分钟就好了。')
+  expect(region.textContent).toContain('平时没有高血压，也不抽烟。')
+  expect(region.textContent).not.toContain('旧会话摘要不应出现')
+  expect(region.textContent).not.toContain('旧红旗不应出现')
+  expect(screen.queryByText('存在')).toBeNull()
+  expect(screen.queryByText('否认')).toBeNull()
+  expect(screen.queryByText('未问及')).toBeNull()
+})
+
+it('PF-12 接诊时自动交出的交接包在医生端显示“接诊时交出”与“患者未核对”', async () => {
+  const client = new QueryClient()
+  const handoff = makeFullHandoff({
+    method: 'reception',
+    reviewed: false,
+    priority: undefined,
+    proxy: undefined,
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    return Response.json({ sessions: [], handoff })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-pf12" patientId="patient-1" session={session} scope="scope-pf12" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  expect(region.textContent).toContain('接诊时交出')
+  expect(region.textContent).toContain('患者未核对')
+})
+
+it('PF-14 含优先风险的交接包顶部出现“优先”行含时间与原话，不出现通知分诊台或危险信号红条', async () => {
+  const client = new QueryClient()
+  const handoff = makeFullHandoff({
+    method: 'patient',
+    reviewed: true,
+    proxy: undefined,
+  })
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    return Response.json({ sessions: [], handoff })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-pf14" patientId="patient-1" session={session} scope="scope-pf14" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  const region = await screen.findByRole('region', { name: '诊前交接' })
+  expect(region.textContent).toContain('优先')
+  expect(region.textContent).toContain('现在胸口压得特别厉害，一身冷汗')
+  expect(region.textContent).toContain('已请其告知现场工作人员')
+  expect(region.textContent).not.toContain('危险信号')
+  expect(region.textContent).not.toContain('分诊台')
+  expect(region.textContent).not.toContain('120')
+})
+
+it('空白交接包（未进行过预问诊）不渲染交接区', async () => {
+  const client = new QueryClient()
+  const emptyHandoff: PrevisitHandoff = {
+    version: 1,
+    method: 'reception',
+    reviewed: false,
+    handedAt: '2026-12-16T09:31:00+08:00',
+    messages: [],
+    questions: [],
+    unasked: [],
+    visitFacts: { version: 0, clues: [], facts: [] },
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    return Response.json({ sessions: [], handoff: emptyHandoff })
+  }))
+
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId="case-empty" patientId="patient-1" session={session} scope="scope-empty" canWrite zh />
+    </QueryClientProvider>,
+  )
+
+  await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled())
+  expect(screen.queryByRole('region', { name: '诊前交接' })).toBeNull()
+})

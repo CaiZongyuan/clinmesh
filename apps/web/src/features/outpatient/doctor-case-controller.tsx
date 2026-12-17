@@ -7,7 +7,7 @@ import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { CarePlanActions } from './care-plan-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { PrevisitSummary } from './previsit-summary.tsx'
+import { PrevisitHandoffPanel } from './previsit-handoff-panel.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -439,6 +439,8 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   const canWrite = !handoffReadonly && detail.data?.careTeamAccess?.canWrite !== false
   const consulting = !detailUnavailable && canWrite && detail.data !== undefined && detail.data.consultation !== undefined
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
+  const showPrevisitHandoff = !detailUnavailable && detail.data !== undefined
+    && detail.data.status !== 'awaiting-doctor' && detail.data.status !== 'awaiting-triage'
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
@@ -657,7 +659,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           ) : (
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
-              previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} showDocumentEntry={false} /> : null}
+              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,

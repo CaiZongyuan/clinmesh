@@ -449,22 +449,14 @@ export async function step2ConsultationSignAndInFlightComplete(
   await expectConsultationStarted(doctorPage)
   await closeQueue(doctorPage)
 
-  // 核验诊前小结与待补问可见
-  const previsitRegion = doctorPage.getByRole('region', { name: '诊前小结', exact: true })
+  // 核验诊前交接区只读交接包并展示患者提交的原话（T09 尚未替换旧预问诊时走未经智能整理展示）
+  const previsitRegion = doctorPage.getByRole('region', { name: '诊前交接', exact: true })
   await expect(previsitRegion).toBeVisible()
-  await expect(previsitRegion).toContainText('诊前小结')
-  await expect(previsitRegion).toContainText('患者自述')
-  await previsitRegion.getByRole('button', { name: '预问诊原话', exact: true }).click()
-  const originalAnswers = doctorPage.getByRole('dialog', { name: '预问诊原话', exact: true })
-  await expect(originalAnswers).toBeVisible()
-  await expect(originalAnswers).toContainText('发热伴咳嗽两天，以前住过院')
-  await expect(originalAnswers).toContainText('记不清')
-  await originalAnswers.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(originalAnswers).toBeHidden()
-  await expect(previsitRegion).toContainText('住过院')
-  await expect(previsitRegion).toContainText('发作特点')
-  await expect(previsitRegion).toContainText('伴随记不清')
-  await expect(previsitRegion).toContainText('待补问')
+  await expect(previsitRegion).toContainText('诊前交接')
+  await expect(previsitRegion).toContainText('患者提交')
+  await expect(previsitRegion).toContainText('本次预问诊未经智能整理，以下为患者原话')
+  await expect(previsitRegion).toContainText('发热伴咳嗽两天，以前住过院')
+  await expect(previsitRegion).toContainText('记不清')
 
   // 核验临床事实总账：诊前“记不清”落盘为 unknown，且所有未采信诊前事实不参与评分/红线
   const ledgerResponse = await doctorPage.request.get(
