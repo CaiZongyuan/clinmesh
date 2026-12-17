@@ -335,6 +335,8 @@ function conflictsWithNote(
   draft: ChangesetAgentDraftEntry,
   signed: Record<string, unknown>,
 ): boolean {
+  // 医生口述查体是待单独核实的原话，不是对已有查体的替换提议。
+  if (draft.ambientSource?.examLane) return false
   const path = parseChangesetFieldPath('clinical-note', draft.fieldPath)
   return path?.kind === 'scalar' && classifyClinicalNoteDraft(payload[path.field] ?? signed[path.field], draft.value) === 'conflict'
 }

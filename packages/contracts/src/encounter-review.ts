@@ -49,6 +49,7 @@ export const ambientModelOutputSchema = z.strictObject({
     value: z.string().trim().min(1).max(4000),
     rationale: z.string().trim().min(1).max(400),
     sourceQuote: z.string().trim().min(1).max(400),
+    sourceReference: z.optional(z.string().trim().min(1).max(192).nullable()),
     sourceKind: z.enum(['previsit', 'consultation', 'external-document', 'report', 'ambient-exam']),
     ambientSessionId: z.optional(z.string().max(128).nullable()),
     ambientSegmentSeq: z.optional(z.number().int().nonnegative().nullable()),

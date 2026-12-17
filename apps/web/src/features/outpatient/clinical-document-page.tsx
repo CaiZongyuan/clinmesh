@@ -51,6 +51,7 @@ import {
   clinicalDocumentFieldToChangesetPath,
   extractPhysicalExamMeasurementDrafts,
   filterSafeAgentDrafts,
+  countSafeUnadoptedDraftsInGroup,
   findOpenDraftGroup,
   hasAdoptedGroupContent,
   latestTurnIdInGroup,
@@ -597,7 +598,7 @@ function ClinicalDocumentPageContent({
 
   const hasPendingInProgressRevision = isInProgress
     && latestSignedDocument !== undefined
-    && (!!noteGroup?.reportSummary || hasAdoptedNoteContent || unadoptedCount > 0 || Object.keys(localEdits).length > 0)
+    && (!!noteGroup?.reportSummary || hasAdoptedNoteContent || countSafeUnadoptedDraftsInGroup(noteGroup) > 0 || Object.keys(localEdits).length > 0)
 
   const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
   const [revisionOpen, setRevisionOpen] = useState(
@@ -643,7 +644,7 @@ function ClinicalDocumentPageContent({
       <ClinicalRecordEditor
         content={mergedDocument}
         fieldSource={reportReview}
-        origins={showSources ? noteGroup?.fieldOrigins : undefined}
+        origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
         caseId={detail.caseId}
@@ -697,7 +698,7 @@ function ClinicalDocumentPageContent({
       {demoPresetNoiseReduction ? null : (
         <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       )}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1 text-xs">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{locale === 'zh-CN' ? '门诊病历' : messages.structuredClinicalDocument}</h3>
         {!readOnly && <Badge variant="outline">{locale === 'zh-CN' ? '草稿 · 第 ' + (controller?.changeset?.rev ?? 0) + ' 版' : 'Draft v' + (controller?.changeset?.rev ?? 0)}</Badge>}
         {ambient.toolbar}
@@ -711,7 +712,7 @@ function ClinicalDocumentPageContent({
         {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
           <Switch checked={showSources} onCheckedChange={setShowSources} />{locale === 'zh-CN' ? '来源' : 'Sources'}
         </label>}
-        {!readOnly && changesetContext?.onPreviewSign && <Button type="button" size="xs" variant="outline"
+        {!readOnly && changesetContext?.onPreviewSign && <Button agentResponsibility type="button" size="xs" variant="outline"
           disabled={mutationPending || changesetContext.previewSignDisabled} onClick={changesetContext.onPreviewSign}>
           <FileSignatureIcon />{locale === 'zh-CN' ? '预览并签署' : 'Preview and sign'}
         </Button>}
@@ -1392,7 +1393,7 @@ function ClinicalDocumentForm({
         >
           {collapseAction => (['menstrualHistory', 'obstetricHistory'] as const).map(field => {
             const required = isReproductiveHistoryRequired(historyRequirements, field)
-            const trailing = collapseAction
+            const trailing = field === 'obstetricHistory' ? collapseAction : null
             return (
               <Field key={field} className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

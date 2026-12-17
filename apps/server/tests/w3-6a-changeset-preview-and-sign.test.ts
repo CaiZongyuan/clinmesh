@@ -316,6 +316,11 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const { action, groupId, proposed, runtime, doctorCookie, started } = await prepareNoteDrafts({
       assessment: '待进一步评估', disposition: '门诊观察', auxiliaryExamination: '待补充资料',
     }, ['clinicalNote.assessment', 'clinicalNote.disposition'])
+    const incomplete = previewClinicalChangesetSignResponseSchema.parse(await action('preview-sign', {
+      expectedRev: proposed.rev, selectedGroupIds: [groupId],
+    }))
+    expect(incomplete.canSign).toBe(false)
+    expect(incomplete.groups.flatMap(group => group.issues.map(issue => issue.message))).toContain('请核对并补全评估、处置')
     const sourceReferences = [{ reference: `Encounter/${started.encounterId}`, versionId: started.encounterVersion }]
     const adopted = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
       expectedRev: proposed.rev, scope: 'entry', groupId, draftId: 'assessment',
@@ -2496,7 +2501,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
     const draftId = 'draft-locked-follow-up'
     const proposal = await propose(edited.rev, [
-      { groupKind: 'clinical-note', entries: [{ draftId, fieldPath, operation: 'set', value: '明日复诊' }] },
+      { groupKind: 'clinical-note', entries: [{ draftId, fieldPath, operation: 'set', value: '一周后复诊，症状加重及时就诊。' }] },
     ])
     const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
     const ingestReport = async () => {
@@ -2512,13 +2517,14 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       expect(report.status).toBe(200)
       expect(ingestExternalReportResponseSchema.parse(await report.json()).data.outcome).toBe('created')
     }
-    const groupId = proposed.groups[0]!.groupId
+    const groupId = proposed.groups.find(group => group.groupKind === 'clinical-note')!.groupId
     const signNote = async () => {
       const before = await read()
       const selection = { expectedRev: before.rev, selectedGroupIds: [groupId] }
       const preview = previewClinicalChangesetSignResponseSchema.parse(await (
         await post('preview-sign', selection, previewHeaders(doctorCookie))
       ).json())
+      expect(preview.canSign).toBe(true)
       expect(preview.unadoptedAgentDraftCount).toBe(1)
       const sign = await post('sign', { ...selection, previewDigest: preview.payloadDigest })
       const signed = signClinicalChangesetResponseSchema.parse(await sign.json()).data

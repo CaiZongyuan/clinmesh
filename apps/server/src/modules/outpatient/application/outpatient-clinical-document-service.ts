@@ -1942,10 +1942,14 @@ export class OutpatientClinicalDocumentService {
     }
     const validatedDoc = clinicalDocumentContentSchema.safeParse(assembledRaw)
     if (!validatedDoc.success) {
-      const issueSummary = validatedDoc.error.issues
-        .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
-        .join('；')
-      throw new WorkflowError('WORKFLOW_CONFLICT', `病历内容未达到签署完整度要求：${issueSummary}`)
+      const labels: Record<keyof ClinicalDocumentContent, string> = {
+        chiefComplaint: '主诉', historyOfPresentIllness: '现病史', priorMedicalHistory: '既往史',
+        familyHistory: '家族史', allergyHistory: '过敏史', menstrualHistory: '月经史', obstetricHistory: '孕产史',
+        physicalExamination: '体格检查', auxiliaryExamination: '辅助检查', assessment: '评估',
+        disposition: '处置', followUp: '随访',
+      }
+      const fields = validatedDoc.error.issues.map(issue => labels[issue.path[0] as keyof ClinicalDocumentContent] ?? '病历内容')
+      throw new WorkflowError('WORKFLOW_CONFLICT', `请核对并补全${[...new Set(fields)].join('、')}`)
     }
     const document = validatedDoc.data
 

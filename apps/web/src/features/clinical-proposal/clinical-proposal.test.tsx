@@ -649,6 +649,25 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(onSign).toHaveBeenCalledOnce()
   })
 
+  it('DR-05 修订时按上版已签内容识别冲突并保留未改字段来源', async () => {
+    const note = makeGroup({
+      payload: { assessment: '新评估' },
+      agentDrafts: [makeDraft({ kind: 'suggestion', value: '约 3–4 分钟' })],
+    })
+    render(<ClinicalSignBar changeset={makeChangeset([note])} locale="zh-CN" pendingActionProposals={[]}
+      priorNote={{ payload: { presentIllness: '数分钟', chiefComplaint: '活动后胸闷' }, fieldOrigins: {
+        'clinicalNote.chiefComplaint': { adoptionMode: 'ai-adopted', sourceKind: 'ambient-trigger', updatedAt: NOW },
+      } }}
+      onConfirmNote={vi.fn()} onPreviewSign={async () => makePreview()} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '核对门诊病历' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('现病史 · 数分钟')
+    expect(dialog.textContent).toContain('采纳助手整理1')
+    expect(dialog.textContent).toContain('冲突待选1')
+    expect(within(dialog).queryByRole('button', { name: '全部确认' })).toBeNull()
+  })
+
   it('DR-06 签署前按来源计数，删除线只划去未确认补句和起草，冲突保留原文并阻止签署', async () => {
     const note = makeGroup({
       payload: { chiefComplaint: '数分钟', presentIllness: '休息后缓解。', pastHistory: '已复核' },

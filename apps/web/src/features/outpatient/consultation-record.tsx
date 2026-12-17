@@ -57,8 +57,8 @@ export function useAmbientRecordControls(caseId: string, options: {
           <span>{zh ? '后台整理中…' : 'Updating drafts…'}</span>
         </Badge>
       ) : status === 'failed' ? (
-        <div className="inline-flex items-center gap-1" role="status">
-          <Badge variant="warning">{zh ? '后台整理失败' : 'Draft update failed'}</Badge>
+        <div className="inline-flex items-center gap-0.5" role="status">
+          <span className="text-warning" title={completed?.errorMessage}>{zh ? '整理未完成' : 'Draft update failed'}</span>
           <Button
             agentResponsibility
             disabled={retryMutation.isPending}
@@ -68,7 +68,7 @@ export function useAmbientRecordControls(caseId: string, options: {
             variant="outline"
           >
             <RefreshCwIcon aria-hidden="true" className={retryMutation.isPending ? 'size-3 animate-spin' : 'size-3'} />
-            <span>{zh ? '重试整理' : 'Retry'}</span>
+            <span className="sr-only">{zh ? '重试整理' : 'Retry'}</span>
           </Button>
         </div>
       ) : paused ? (

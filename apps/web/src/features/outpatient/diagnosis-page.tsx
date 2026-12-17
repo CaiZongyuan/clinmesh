@@ -647,10 +647,10 @@ export function DiagnosisPage({
             )
           })}
 
-          {[...statusSuggestions, ...agentAddRows].map(suggestion => {
+          {[...statusSuggestions, ...agentAddRows.map(row => ({ ...row, status: undefined }))].map(suggestion => {
             const { draft, item } = suggestion
             const info = resolveDisplay(item.catalogItemId)
-            const status = 'status' in suggestion ? suggestion.status : undefined
+            const status = suggestion.status
             return (
               <OutpatientSuggestionRow
                 draft={draft}

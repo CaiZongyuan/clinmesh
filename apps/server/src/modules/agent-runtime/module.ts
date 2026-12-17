@@ -1,3 +1,4 @@
+import { AmbientRunRepository } from './infra/ambient-run-repository.ts'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import {
@@ -600,7 +601,7 @@ export function createAgentRuntimeModule(
       }
 
       const ambientTrigger = new AmbientTriggerService({
-        database,
+        runs: new AmbientRunRepository(database),
         executeAmbientTurn: input => agentSessions.executeAmbientTurn(input),
         readVisitFacts(actor, caseId) {
           if (!outpatientPortRef || !clinicalEvidencePortRef) return undefined

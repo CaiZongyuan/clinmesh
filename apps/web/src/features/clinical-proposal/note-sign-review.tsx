@@ -18,7 +18,7 @@ export function noteSignReview(group: ClinicalChangesetGroupView, zh: boolean) {
     }
     for (const draft of drafts) {
       if (draft.fieldPath !== path || typeof draft.value !== 'string') continue
-      const kind = classifyClinicalNoteDraft(current, draft.value)
+      const kind = draft.ambientSource?.examLane ? 'fill' : classifyClinicalNoteDraft(current, draft.value)
       if (kind === 'conflict') counts.conflicts++
       else omitted.push({
         id: draft.draftId, label: zh ? cn : en, field,
@@ -51,7 +51,7 @@ export function NoteOrigins({ review, zh, onConfirm, disabled }: {
         <dt>{label}</dt><dd className="font-medium tabular-nums">{count}</dd>
       </div>)}
     </dl>
-    {review.canConfirm && onConfirm && <Button size="sm" type="button" variant="outline"
+    {review.canConfirm && onConfirm && <Button agentResponsibility size="sm" type="button" variant="outline"
       disabled={disabled} onClick={onConfirm}>{zh ? '全部确认' : 'Confirm all'}</Button>}
   </aside>
 }

@@ -2639,7 +2639,21 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
       }),
     })
     expect(adoptRes.status).toBe(200)
-    const adopted = adoptClinicalChangesetResponseSchema.parse(await adoptRes.json())
+    const imported = adoptClinicalChangesetResponseSchema.parse(await adoptRes.json()).data
+    expect(imported.adoptedEntries).toEqual([])
+    const kept = imported.changeset.groups.find(group => group.groupId === noteGroup.groupId)!
+    expect(kept.payload).toEqual({})
+    expect(kept.agentDrafts).toEqual(noteGroup.agentDrafts)
+    const conflict = kept.agentDrafts.find(draft => draft.fieldPath === 'clinicalNote.assessment')!
+    const replace = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: claimed.caseId, expectedRev: imported.changeset.rev,
+        groupId: noteGroup.groupId, scope: 'entry', draftId: conflict.draftId,
+      } }),
+    })
+    expect(replace.status).toBe(200)
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await replace.json())
     const adoptedNote = adopted.data.changeset.groups.find(g => g.groupKind === 'clinical-note')!
     expect(adoptedNote.payload).toMatchObject({
       chiefComplaint: structuredClinicalDocument.chiefComplaint,

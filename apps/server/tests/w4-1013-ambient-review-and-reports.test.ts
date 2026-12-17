@@ -352,6 +352,14 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
                     sourceKind: 'consultation',
                   },
                   {
+                    field: 'allergyHistory',
+                    value: '引用编号与原话不匹配',
+                    rationale: '仅匹配原话但编号错误不可采用',
+                    sourceKind: 'consultation',
+                    sourceQuote: '我父亲五十四岁做过心脏支架。',
+                    sourceReference: 'AmbientScribeSegment/missing.19',
+                  },
+                  {
                     field: 'pastHistory',
                     value: '未经证实的既往史',
                     rationale: '编造原话不得写入草稿',
@@ -521,6 +529,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     expect(draftPaths).toContain('clinicalNote.familyHistory')
     expect(draftPaths).not.toContain('clinicalNote.physicalExamination')
     expect(draftPaths).not.toContain('clinicalNote.pastHistory')
+    expect(draftPaths).not.toContain('clinicalNote.allergyHistory')
     const speech = ambientView.segments.find(segment => segment.speaker === 'patient')!
     expect(noteGroup.agentDrafts.find(d => d.fieldPath === 'clinicalNote.familyHistory')?.sourceReferences)
       .toEqual([{ reference: `AmbientScribeSegment/${speech.sessionId}.${speech.seq}`, versionId: '1' }])
@@ -616,6 +625,21 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(deferredReview.agentWorkLog[0]!.status).toBe('completed')
     expect(deferredReview.agentWorkLog[0]!.summary).toContain('暂缓')
+
+    // 关闭期间中断的整理不能在下一次读取时仍显示为运行中。
+    blockFirstAmbient = true
+    const blocked = new Promise<void>(resolve => { firstBlockedStarted = resolve })
+    const retry = await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/ambient-trigger/retry`, post(doctor, {}))
+    const interrupted = ambientTriggerActionResponseSchema.parse(await retry.json()).run!
+    await blocked
+    runtime.agentRuntime.ambientTrigger!.stopAll()
+    const stopped = encounterReviewResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } },
+    )).json())
+    expect(stopped.agentWorkLog.find(run => run.runId === interrupted.runId)).toMatchObject({
+      status: 'failed', canRetry: true, errorMessage: '后台整理服务已停止',
+    })
+
   }, 60_000)
 
   it('字段来源元数据区分未改 AI / 改过 AI / 医生手写，清空最后一项不回填旧来源，锁定字段不绕过手改保护，且签署后不按提交组顺序错配', async () => {

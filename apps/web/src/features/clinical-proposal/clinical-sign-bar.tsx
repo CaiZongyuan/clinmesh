@@ -193,6 +193,7 @@ export interface ClinicalSignBarProps {
   readonly previewPending?: boolean | undefined
   readonly signPending?: boolean | undefined
   readonly approvalPending?: boolean | undefined
+  readonly priorNote?: Pick<ClinicalChangesetGroupView, 'payload' | 'fieldOrigins'> | undefined
   readonly previewNoteRef?: React.Ref<() => void>
   readonly onConfirmNote?: (groupId: string) => Promise<unknown>
   readonly onPreviewSign: (selectedGroupIds: readonly string[]) => Promise<ClinicalChangesetSignPreviewResult>
@@ -232,6 +233,7 @@ export function ClinicalSignBar({
   signPending: mutationPending = false,
   approvalPending = false,
   onPreviewSign,
+  priorNote,
   previewNoteRef,
   onConfirmNote,
   onSign,
@@ -420,7 +422,12 @@ export function ClinicalSignBar({
     }
   }
 
-  const noteGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const currentNote = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const noteGroup = currentNote && priorNote ? {
+    ...currentNote,
+    payload: { ...priorNote.payload, ...currentNote.payload },
+    fieldOrigins: { ...priorNote.fieldOrigins, ...currentNote.fieldOrigins },
+  } : currentNote
   useImperativeHandle(previewNoteRef, () => () => {
     if (noteGroup && !previewPending && !signPending) void runPreviewForGroups([noteGroup.groupId])
   })
@@ -437,7 +444,6 @@ export function ClinicalSignBar({
     if (prerequisiteNotice === null) return
     const extraIds: string[] = []
     if (!prerequisiteNotice.clinicalNoteSigned) {
-      const noteGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
       if (noteGroup !== undefined) extraIds.push(noteGroup.groupId)
     }
     if (!prerequisiteNotice.primaryDiagnosisConfirmed) {
@@ -475,7 +481,7 @@ export function ClinicalSignBar({
         namesReady = false
         continue
       }
-      const facts = signFacts(selected, zh, getItemName)
+      const facts = signFacts(noteGroup?.groupId === id ? noteGroup : selected, zh, getItemName)
       factsByGroup.set(id, facts)
       if (facts.some(fact => fact.unresolved)) namesReady = false
     }
