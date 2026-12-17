@@ -323,8 +323,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         context.unitOfWork,
         cases,
         (scope, visit) => {
-          const department = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.departmentId, 'department')?.name_zh ?? '门诊'
-          const slotLabel = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.slot, 'visit-type')?.name_zh
+          const dept = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.departmentId, 'department')
+          const department = dept?.name_zh ?? '门诊'
+          const slot = hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, visit.slot, 'visit-type')
+          const slotLabel = slot?.name_zh
           const location = visit.locationId ? fhir.tryRead(scope, 'Location', visit.locationId) : undefined
           const room = typeof location?.name === 'string' && location.name.trim().length > 0 ? location.name.trim() : undefined
           const sessionPeriod = resolveSessionPeriod(visit.arrivedAt)
@@ -349,7 +351,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             : undefined
           const statusLabel = visit.caseStatus === 'awaiting-triage' ? '待分诊' : '候诊中'
           return {
-            department,
+            department, departmentCode: dept?.code, clinicCode: slot?.code,
             voiceAllowed: context.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? false,
             sandbox: context.worldMode === 'sandbox' ? true : undefined,
             registration: {
@@ -792,12 +794,12 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             if (row === undefined) return undefined
             return { case_id: row.case_id, encounter_id: row.encounter_id, patient_id: row.patient_id }
           },
-          readBoundChestComplaint: (actor, caseId) => {
+          readBoundComplaint: (actor, caseId, concept) => {
             const visit = cases.findCaseInScenarioRun(actor, caseId)
             if (!visit || ['completed', 'cancelled', 'awaiting-doctor', 'awaiting-triage'].includes(visit.status)) return
             const handoff = previsitTasks()?.handoff(actor, { visitId: visit.registration_id, patientId: visit.patient_id })
             const symptom = handoff?.visitFacts.facts.find(fact =>
-              fact.subject === 'self' && fact.status === 'present' && fact.concept === 'symptom.chest-discomfort')
+              fact.subject === 'self' && fact.status === 'present' && fact.concept === concept)
             if (!symptom || handoff?.priority) return
             const sessions = cases.boundPrevisit(actor, caseId, visit.patient_id)
             if (sessions.length !== 1) return

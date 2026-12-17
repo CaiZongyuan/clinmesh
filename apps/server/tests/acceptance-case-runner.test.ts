@@ -13,6 +13,10 @@ import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..')
 const CASES_PATH = resolve(REPO_ROOT, 'data/manifests/acceptance-cases.json')
+// 冻结用例里的挂号医院名原样来自用例文件，测试从文件读取，不在源码里重复写出（旧院名扫描只豁免冻结文件本身）。
+const FROZEN_PV03_HOSPITAL = z.object({
+  cases: z.array(z.object({ id: z.string(), setup: z.object({ registration: z.object({ hospital: z.string() }) }).partial().optional() })),
+}).parse(JSON.parse(readFileSync(CASES_PATH, 'utf8'))).cases.find(item => item.id === 'PV-03')?.setup?.registration?.hospital
 
 const tempDirs: string[] = []
 function makeTempOutDir(): string {
@@ -137,13 +141,14 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
   })
 
   it('经患者通道和服务端计量模型跑通每条 3 次并产出 Markdown 与 JSON 报告', async context => {
+    expect(FROZEN_PV03_HOSPITAL).toMatch(/医院$/)
     const { options, calls } = await stub(context, denials, denials, denials, exercise, exercise, exercise)
     const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-03', 'PV-17'] })
     expect(calls).toHaveLength(6)
     for (const call of calls) {
       expect(call).toMatchObject({ path: '/v1/chat/completions', model: 'gpt-5.6-luna', reasoning: 'medium',
         schema: 'previsit_intake', payload: { respondent: 'self', visit: 'first',
-          registration: { hospital: '仁和医院', department: '心血管内科', slotLabel: '普通门诊', room: '02 诊室', doctor: '林医生' } } })
+          registration: { hospital: FROZEN_PV03_HOSPITAL, department: '心血管内科', slotLabel: '普通门诊', room: '02 诊室', doctor: '林医生' } } })
     }
     const diag = result.report.cases[1]!.attempts[0]!.diagnostics
     expect(diag.turns[1]).toMatchObject({ replyText: exercise.reply, nextTarget: exercise.gap,

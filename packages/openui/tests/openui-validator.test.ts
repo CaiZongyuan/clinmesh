@@ -55,18 +55,20 @@ describe('@clinmesh/openui/validator', () => {
     expect(urlResult.issues.some(i => i.code === 'forbidden-external-url')).toBe(true)
   })
 
-  it('enforces patient-previsit allowlist: accepts BodyAtlas/ChoiceCards and blocks Chart/NavButton/EvidenceCard', () => {
+  it('enforces patient-previsit allowlist: accepts BodyAtlas and blocks Chart/NavButton/EvidenceCard', () => {
     const validPatient = [
-      'root = Col([title, atlas, choices])',
+      'root = Col([title, atlas])',
       'title = Title("请标记不适部位", "md")',
-      'atlas = BodyAtlas("哪里最不舒服？", true)',
-      'choices = ChoiceCards("有没有伴随以下诱因？", [{id: "exertion", label: "上楼或快走时加重"}, {id: "rest", label: "休息后缓解"}], true)',
+      'atlas = BodyAtlas("哪里最不舒服？")',
     ].join('\n')
     const okResult = validateClinMeshOpenUiProgram(validPatient, { mode: 'final', profile: 'patient-previsit' })
     expect(okResult.ok).toBe(true)
     expect(checkOpenUiClientGuard(validPatient, { mode: 'final', profile: 'patient-previsit' }).ok).toBe(true)
 
     for (const forbidden of [
+      'root = Col([s])\ns = ScaleSlider("程度", 0, 10)',
+      'root = Col([t])\nt = TimelinePills("时间", [{id: "now", label: "现在"}])',
+      'root = Col([c])\nc = ChoiceCards("选择", [{id: "a", label: "甲"}])',
       'root = Col([c])\nc = Chart("趋势", "line", ["D1"], [{name: "BP", values: [120]}])',
       'root = Col([n])\nn = NavButton("工作台", "/consultation")',
       'root = Col([e])\ne = EvidenceCard("指南", "ESC", "摘要")',
