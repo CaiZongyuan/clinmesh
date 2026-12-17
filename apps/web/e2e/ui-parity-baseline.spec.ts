@@ -176,13 +176,14 @@ async function captureAndVerify(
 }
 
 async function collectProductionStyleMetrics(page: Page) {
-  return page.evaluate(() => {
+  // 刷新后外壳先于工作台挂载，等两个实际采样目标同时出现。
+  const workspace = page.locator('.clinmesh-web-root:has([data-slot="card"]):has([data-slot="input"], input)')
+  return workspace.evaluate(root => {
     const parsePx = (value: string) => Math.round(Number.parseFloat(value) * 100) / 100
-    const root = document.querySelector<HTMLElement>('.clinmesh-web-root')!
     const rootStyle = getComputedStyle(root)
-    const card = document.querySelector<HTMLElement>('[data-slot="card"]')!
-    const existingTable = document.querySelector<HTMLElement>('[data-slot="table"]')
-    const input = document.querySelector<HTMLInputElement>('[data-slot="input"], input')!
+    const card = root.querySelector<HTMLElement>('[data-slot="card"]')!
+    const existingTable = root.querySelector<HTMLElement>('[data-slot="table"]')
+    const input = root.querySelector<HTMLInputElement>('[data-slot="input"], input')!
 
     const probeHost = document.createElement('div')
     probeHost.style.position = 'fixed'
@@ -284,7 +285,7 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   const lightLarge = await collectProductionStyleMetrics(page)
   await setPreferences(page, { theme: 'light', fontSize: 'standard' }, { allowSkeleton: true })
 
-  const headerHeightPx = await page.evaluate(() => Math.round(document.querySelector('header')!.getBoundingClientRect().height))
+  const headerHeightPx = await page.locator('header').first().evaluate(header => Math.round(header.getBoundingClientRect().height))
 
   const fingerprint: StyleFingerprint = {
     headerHeightPx,

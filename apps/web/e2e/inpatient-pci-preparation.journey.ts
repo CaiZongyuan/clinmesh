@@ -42,6 +42,8 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   await page.getByRole('option', { name: /合成冠脉病例甲/ }).click()
   await page.getByRole('button', { name: '办理住院', exact: true }).click()
   await expect(page.getByRole('heading', { name: '合成冠脉病例甲', exact: true })).toBeVisible()
+  // 待登记时已显示患者姓名，登记摘要只在写入完成后出现。
+  await expect(page.getByRole('region', { name: '登记摘要', exact: true })).toBeVisible()
   const admissions = await s.read('registrar', '/api/his/v1/inpatient/admissions', inpatientListSchema)
   expect(admissions.items).toHaveLength(1)
   const admission = admissions.items[0]!
@@ -107,6 +109,10 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   }
   page.on('response', receiveAcknowledgement)
   await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
+  // 九份报告串行提交，逐笔等待回执后再核对最终展示。
+  for (const index of laboratories.keys()) {
+    await expect.poll(() => acknowledgements[index], `第 ${index + 1} 份报告已阅回执`).toBe(200)
+  }
   await expect(reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('本次办理已结束 · 成功 9/9')
   page.off('response', receiveAcknowledgement)
   expect(acknowledgements).toEqual(Array.from({ length: 9 }, () => 200))
