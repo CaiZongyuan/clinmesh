@@ -510,7 +510,7 @@ describe('InpatientSuggestionsPane (#1034)', () => {
 
     const stableToggle = screen.getByTestId('ward-stable-beds-toggle')
     expect(stableToggle.textContent).toContain('体征平稳 · 可评估出院')
-    expect(stableToggle.textContent).toContain('1 床')
+    expect(stableToggle.textContent).toContain('1 例')
 
     // Expanding stable summary bar reveals P3 3床 林建国 and allows jumping to discharge evaluation
     await user.click(stableToggle)
@@ -622,7 +622,7 @@ describe('InpatientSuggestionsPane (#1034)', () => {
 
     expect(screen.getAllByTestId('inpatient-suggestion-priority')).toHaveLength(5)
     const expandBtn = screen.getByTestId('ward-group-expand-warning')
-    expect(expandBtn.textContent).toContain('展开其余 2 床')
+    expect(expandBtn.textContent).toContain('展开其余 2 例')
     await user.click(expandBtn)
     expect(screen.getAllByTestId('inpatient-suggestion-priority')).toHaveLength(7)
   })

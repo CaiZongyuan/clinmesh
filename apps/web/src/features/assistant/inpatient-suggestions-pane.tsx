@@ -321,12 +321,12 @@ export function InpatientSuggestionsPane({
             {expanded ? (
               <>
                 <ChevronUpIcon aria-hidden="true" className="size-3" />
-                <span>{t(`收起至前 ${WARD_GROUP_PAGE_SIZE} 床`, `Show top ${WARD_GROUP_PAGE_SIZE}`)}</span>
+                <span>{t(`收起至前 ${WARD_GROUP_PAGE_SIZE} 例`, `Show top ${WARD_GROUP_PAGE_SIZE}`)}</span>
               </>
             ) : (
               <>
                 <ChevronDownIcon aria-hidden="true" className="size-3" />
-                <span>{t(`展开其余 ${remaining} 床`, `Show ${remaining} more bed(s)`)}</span>
+                <span>{t(`展开其余 ${remaining} 例`, `Show ${remaining} more`)}</span>
               </>
             )}
           </Button>
@@ -455,7 +455,7 @@ export function InpatientSuggestionsPane({
                 <span>{t('全病区实时查房雷达', 'Ward live rounding radar')}</span>
                 {wardOverview ? (
                   <Badge className="text-[10px] tabular-nums" variant="info">
-                    {t(`在床 ${wardOverview.summary.occupiedBeds} 床`, `${wardOverview.summary.occupiedBeds} occupied`)}
+                    {t(`在床 ${wardOverview.summary.occupiedBeds} 例`, `${wardOverview.summary.occupiedBeds} occupied`)}
                   </Badge>
                 ) : null}
               </div>
@@ -724,7 +724,7 @@ export function InpatientSuggestionsPane({
                       )}
                       <span className="truncate">{t('体征平稳 · 可评估出院', 'Stable · discharge ready')}</span>
                       <Badge className="shrink-0 text-[10px] tabular-nums" variant="success">
-                        {t(`${wardGroups.stable.length} 床`, `${wardGroups.stable.length}`)}
+                        {t(`${wardGroups.stable.length} 例`, `${wardGroups.stable.length}`)}
                       </Badge>
                     </span>
                     <span className="shrink-0 text-[11px] font-normal text-muted-foreground">

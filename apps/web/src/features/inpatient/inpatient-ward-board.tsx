@@ -612,7 +612,7 @@ export function InpatientWardBoard({
                 {summary.pendingDecisionCount}
               </span>
               <span className="text-xs text-muted-foreground">
-                {t(`重点观察 ${summary.watchCount} 床`, `${summary.watchCount} watch beds`)}
+                {t(`重点观察 ${summary.watchCount} 例`, `${summary.watchCount} watch`)}
               </span>
             </div>
           </CardContent>
