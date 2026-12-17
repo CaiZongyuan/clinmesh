@@ -460,11 +460,12 @@ it('连接中断仅补一次，外部取消不补发，重启后原话与成功�
 it('按事件独立记录发作史与当下否认，未涉及不写，按可见下标只更正目标时段', async context => {
   const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null }
   const history = { status: 'present', quote: 1, time: '昨夜', q: { character: '压迫感' }, factId: null }
-  const now = { status: 'absent', quote: 2, time: '此刻', q: {}, factId: null }
+  const now = { basis: '患者明确描述说话时刻的状态', status: 'absent', quote: 2, time: '此刻', q: {}, factId: null }
   const outputs = [
     [{ ...event, history, now }, { ...event, concept: 'symptom.dizziness', history: null, now: null }],
     [{ ...event, history: null, now: { ...now, factId: 1, status: 'present', quote: 0 } }],
-    [{ ...event, history: { ...history, factId: 0, quote: 0 }, now: { ...now, factId: 9, quote: 0 } }],
+    [{ ...event, history: { ...history, factId: 0, quote: 0 }, now: { ...now, factId: 9, quote: 0 } },
+      { ...event, history: null, now: { ...now, basis: '根据提问推测', quote: 0 } }],
   ]
   const { calls, answer, request } = await controlledPage(context, () => ({ ...controlled, changes: outputs.shift() }))
   await answer('昨夜胸前像压了块石头。此刻没事了。')

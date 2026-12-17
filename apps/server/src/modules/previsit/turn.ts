@@ -65,7 +65,7 @@ const qualifierCodes = {
   onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
   episodeDuration: '一次发作持续多久。患者说经过多久才缓解、多久就好，均把该时长写在此处，无论语序。相邻数字连读给出上下限和 approx=true。',
   quitAgo: '戒除至今的时长，持续年限另记。',
-  stoppedAgo: '停止使用至今的时长。',
+  stoppedAgo: '停止使用至今的时长。相对日历表达按相差的单位数填写范围，保留原始单位，不足以精确到日时标为估计。',
   frequency: '每个时间单位发作次数。保留上下限和约数标记，用 per 表示时间单位。',
   trigger: '诱因按活动性质选中文枚举，仅其余诱因用 other。明确的体育项目、运动训练期间或结束后统一用 exercise。日常出行或生活用力统一用 exertion，无论强度。情绪用 emotion。日常步行、地形变化和负重归入日常活动。只有原话明确具体体育项目或锻炼才选体育类。仅有活动诱因不推断活动耐量下降。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
@@ -89,12 +89,14 @@ const vocabularyByKey = new Map(Object.entries(visitFactVocabulary.shape))
 const eventHeader = change.pick({ concept: true, conceptName: true }).extend({
   subject: change.shape.subject.describe('事实最终归属人。更正归属时只提交正确主体的一项，沿用原事实下标和状态，禁止为误写的主体另记否认。'),
 })
+const nowBasis = z.enum(['患者明确描述说话时刻的状态', '患者直接回答了此刻有无的提问'])
+  .describe('患者只补充其他维度时，即使上一问针对当前状态也没有时间依据，整个 now 填 null。')
 const observation = change.pick({ status: true, time: true, q: true }).extend(references)
 
 function eventPeriods(q: z.ZodType, nowQ = q) {
   return {
     history: observation.extend({ q }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
-    now: observation.extend({ q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
+    now: z.strictObject({ basis: nowBasis, ...observation.shape, q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
   }
 }
 
@@ -109,6 +111,7 @@ const eventEnvelope = eventHeader.extend({
   history: z.json(), now: z.json(),
 })
 const periodEnvelope = observation.extend({ q: z.unknown() })
+const nowEnvelope = periodEnvelope.extend({ basis: nowBasis }).transform(({ basis: _basis, ...period }) => period)
 
 // 旧工具直接返回单条事实。新请求只给事件分支，独立检查两个时段，绝不从一个时段推演另一个。
 function expandEvent(entry: unknown): unknown[] {
@@ -118,7 +121,7 @@ function expandEvent(entry: unknown): unknown[] {
   const { history, now, concept, ...header } = parsed.data
   return [history, now].flatMap((value, index): unknown[] => {
     if (value === null) return []
-    const period = periodEnvelope.safeParse(value)
+    const period = (index === 1 ? nowEnvelope : periodEnvelope).safeParse(value)
     if (!period.success) return [undefined]
     const key = index === 1 && vocabularyByKey.has(concept + '.now') ? concept + '.now' : concept
     return [{ ...header, concept: key, ...period.data }]
@@ -226,11 +229,11 @@ const framework = [
   '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。先将本轮每一处更正或补充逐一对应到原事实，在 changes 的 factId 填对应 visitFacts.facts 项的 index（从 0 开始，不填 UUID），写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
   'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
-  '先区分事实本身与它的限定。患者回答上轮追问时，按 last 的问题和目标理解指代。无法描述具体位置、程度、时长等只表示该限定不确定，保留已经明确的事实及其状态。指示词不能自动绑定到最初的主诉部位，含糊时继续核实。只有患者明确纠正或否认事实本身时才改变其状态。',
+  '先区分事实本身与它的限定。先判断患者是否在回答上轮问题。仅当确实回应了该问题时，才按 last 的问题和目标理解省略。提问的时间和假设都不是患者的陈述。无法描述具体位置、程度、时长等只表示该限定不确定，保留已经明确的事实及其状态。指示词不能自动绑定到最初的主诉部位，含糊时继续核实。只有患者明确纠正或否认事实本身时才改变其状态。',
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。只有明确排除了其他部位不适时才记 symptom.radiation absent，排除可以通过明确限定唯一部位表达。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '每项事实独立核实。处方记录不能证明在用，先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 和 character 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
+  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。相对日历时间也有数量，用距今相隔的日、周、月、年等单位数表达，边界不精确标约数。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 和 character 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。即使患者答非所问或暂时无法回答，也不要连续追问同一目标。按 messages 中已问过的 gap 换一个有价值的新方向，或收束。只有提供新的辅助表达方式时才继续同一目标。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
   '5. 先确定 gap 再写 reply，卡片不能替代问题。除开场、现场求助和收束外 gap 必填。reply 简短通俗，先回应担忧或更正，再问一个问题。核对卡片时直接提问，省去对上文的复述。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
@@ -257,7 +260,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const requestId = hash([taskKey, result, session.sessionId, text])
   const followUp = view.messages.length ? [
     '续轮先按患者本轮实际表达理解，允许答非所问。逐一核对更正、范围限定和独立补充，再作下一问。更正主体时改原事实的 subject，沿用其 index，不拆成一否一肯。明确排他范围时要记录其否认的内容。',
-    '检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
+    '同一信息只说一次。检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
   ] : []
   const systemPrompt = [framework, ...(context.layers ?? []), ...followUp].join('\n')
   const registration = context.registration ?? view.registration

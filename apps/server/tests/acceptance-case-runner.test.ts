@@ -472,7 +472,7 @@ describe('真实患者入口的受控驱动', () => {
     const { options } = await stub(context, {
       ...exercise, reply: '您这是肺炎。', changes: [
         { subject: 'self', concept: 'symptom.chest-discomfort', conceptName: null,
-          history: state, now: { ...state, factId: 42 } },
+          history: state, now: { ...state, basis: '患者直接回答了此刻有无的提问', factId: 42 } },
         { ...state, concept: 'symptom.dizziness', quote: '伪造模型引文' },
       ],
     })
