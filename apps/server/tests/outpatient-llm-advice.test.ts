@@ -1,3 +1,4 @@
+import { coronaryGoldenCases } from '../src/modules/case-simulation/domain/coronary-golden-cases.ts'
 import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
@@ -14,6 +15,11 @@ import {
 } from '../src/modules/cds/application/outpatient-advice-generator.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
+
+// 合成报告日期不影响原文。仅为两份完整夹具配置受控输出。
+const cases = coronaryGoldenCases('2026-12-18')
+const findingA = cases['chest-a'].outsideMaterial.finding
+const findingB = cases['chest-b'].outsideMaterial.finding
 
 function makeLabFact(overrides: {
   factId: string
@@ -226,10 +232,10 @@ describe('版本化诊疗建议', () => {
             localGuidelines?: Array<{ sourceId: string }>
           }
           const adoptedExternal = (payload.verifiedEvidence ?? []).filter(item => item.external)
-          const hasSevereStenosis = adoptedExternal.some(item => /重度狭窄|75%|80%/.test(item.value ?? ''))
+          const hasReportA = adoptedExternal.some(item => item.value?.endsWith(findingA))
           const hasLocalReport = (payload.verifiedEvidence ?? []).some(item => !item.external)
           const firstGuide = payload.localGuidelines?.[0]?.sourceId ?? 'coronary-31-2019'
-          if (hasLocalReport && hasSevereStenosis) {
+          if (hasLocalReport && hasReportA) {
             return {
               model: input.model,
               content: JSON.stringify({
@@ -238,11 +244,11 @@ describe('版本化诊疗建议', () => {
               }),
             }
           }
-          if (hasSevereStenosis) {
+          if (hasReportA) {
             return {
               model: input.model,
               content: JSON.stringify({
-                judgment: '已采信外院前降支重度狭窄 CTA，建议完善本院评估并制定冠心病诊疗方案', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
+                judgment: '已采信外院 CTA 提示前降支重度狭窄', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [firstGuide],
               }),
             }
@@ -383,16 +389,16 @@ describe('版本化诊疗建议', () => {
           }
           const guideId = payload.localGuidelines?.[0]?.sourceId ?? 'coronary-32-2018'
           const extText = (payload.verifiedEvidence ?? []).filter(item => item.external).map(item => item.value ?? '').join(' ')
-          if (/重度狭窄/.test(extText)) {
+          if (extText.endsWith(findingA)) {
             return {
               model: input.model,
               content: JSON.stringify({
-                judgment: '外院 CTA 示前降支重度狭窄，建议按冠心病高危路径综合确诊与规范干预', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
+                judgment: '外院 CTA 示前降支重度狭窄，需核对发作变化', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [guideId],
               }),
             }
           }
-          if (/未见明显狭窄/.test(extText)) {
+          if (extText.endsWith(findingB)) {
             return {
               model: input.model,
               content: JSON.stringify({
@@ -436,6 +442,8 @@ describe('版本化诊疗建议', () => {
     const adviceA = clinicalPromptBundleSchema.parse(await caseA.get(`/api/his/v1/doctor/cases/${caseA.caseId}/clinical-prompts?timing=encounter-open`, caseA.doctor)).adviceHistory![0]!
     const adviceB = clinicalPromptBundleSchema.parse(await caseB.get(`/api/his/v1/doctor/cases/${caseB.caseId}/clinical-prompts?timing=encounter-open`, caseB.doctor)).adviceHistory![0]!
 
+    expect(adviceA.evidence.some(item => item.external && item.value.endsWith(findingA))).toBe(true)
+    expect(adviceB.evidence.some(item => item.external && item.value.endsWith(findingB))).toBe(true)
     expect(adviceA.guidance.title).not.toBe(adviceB.guidance.title)
     expect(adviceA.guidance.title).toContain('重度狭窄')
     expect(adviceB.guidance.title).toContain('非阻塞性')
