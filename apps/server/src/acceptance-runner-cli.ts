@@ -45,14 +45,15 @@ async function main(): Promise<void> {
   if (report.stoppedOnFailure) {
     console.error(
       `冻结用例运行失败即停：停在 ${report.failedCaseId} 第 ${report.failedAttempt} 次` +
-        `（已执行 ${report.executedCases}/${report.totalSelectedCases} 条，通过 ${report.passedCases} 条）。`,
+        `（已执行 ${report.executedCases}/${report.totalSelectedCases} 条，正式通过 ${report.passedCases} 条）。`,
     )
     console.error(`Markdown 报告：${markdownPath}`)
     console.error(`JSON 报告：${jsonPath}`)
     process.exitCode = 1
   } else {
     console.log(
-      `冻结用例运行全部通过：共 ${report.passedCases}/${report.totalSelectedCases} 条（每条 ${report.runsPerCase} 次）。`,
+      report.purpose === 'debug' ? `调试单跑完成，共 ${report.executedCases} 条，不计入正式验收。`
+        : `冻结用例运行全部通过：共 ${report.passedCases}/${report.totalSelectedCases} 条（每条 ${report.runsPerCase} 次）。`,
     )
     console.log(`Markdown 报告：${markdownPath}`)
     console.log(`JSON 报告：${jsonPath}`)

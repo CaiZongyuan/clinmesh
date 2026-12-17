@@ -29,6 +29,7 @@ export const previsitTaskViewSchema = z.strictObject({
   opened: z.literal(true).optional(),
   speakingFor: previsitTurnSchema.shape.speakingFor,
   opening: z.strictObject({
+    mode: z.enum(['model', 'degraded', 'fixed']).optional(),
     reply: z.string().min(1).max(240), guides: previsitTurnSchema.shape.guides, card: z.nullable(presentationSchema),
   }).optional(),
   latestTurn: previsitTurnSchema.pick({ reply: true, guides: true, intents: true, questions: true }).extend({
