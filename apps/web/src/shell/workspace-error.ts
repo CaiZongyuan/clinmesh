@@ -182,7 +182,7 @@ export function getWorkspaceErrorMessage(
       ? error.message || (red ? '触发药事安全红线，不可越权放行。' : '存在临床质控警示，请补齐依据或登记原因后重新提交。')
       : red ? 'Medication safety red-line block; adjust or remove the blocked item.' : 'Clinical quality alert requires workup/orders or an override reason.'
   }
-  const byReason = prescriptionIssueReasonMessage(error.reason, messages)
+  const byReason = prescriptionIssueReasonMessage(error.reason ?? error.code, messages)
   if (byReason !== null) return byReason
   if (error.status === 401 || error.code === 'AUTHENTICATION_REQUIRED') {
     return messages.authenticationRequiredDescription

@@ -692,6 +692,14 @@ export function CaseDetail({
         ...(request.externalReceiptId === undefined ? {} : { externalReceiptId: request.externalReceiptId }),
         ...(request.reason === undefined ? {} : { reason: request.reason }),
       })
+      if (
+        request.action === 'return-to-draft'
+        && request.group.groupKind === 'prescription-sheet'
+      ) {
+        await changesetController.previewSignMutation.mutateAsync({
+          selectedGroupIds: [request.group.groupId],
+        }).catch(() => {})
+      }
     } catch (error) {
       setRecoverError(
         error instanceof Error

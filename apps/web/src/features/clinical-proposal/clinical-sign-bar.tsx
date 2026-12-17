@@ -281,6 +281,10 @@ export function ClinicalSignBar({
   const [actionError, setActionError] = useState<string | null>(null)
 
   useEffect(() => {
+    setActionError(null)
+  }, [changeset?.changesetId, changeset?.rev])
+
+  useEffect(() => {
     setUnselectedIds((prev) => {
       if (prev.size === 0) return prev
       // 仅剩 1 个可签批组时隐藏分组勾选器，必须自动恢复选中避免 0 选中死锁

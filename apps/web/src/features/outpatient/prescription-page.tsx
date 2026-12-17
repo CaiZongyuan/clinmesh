@@ -935,11 +935,31 @@ function PrescriptionPageContent({
   const diagnosisNotAllowedText = confirmedDiagnosisSummary.length > 0
     ? (zh ? `诊断「${confirmedDiagnosisSummary}」不在这味药的适应证内` : `The diagnosis "${confirmedDiagnosisSummary}" is outside this medication's indications`)
     : undefined
+  const signError = controller?.signMutation.error ?? null
+  const signErrorVariables = controller?.signMutation.variables
+  const currentChangesetRev = controller?.changeset?.rev
+  const currentRxGroupId = rxGroup?.groupId
   const directDisallowedCatalogIds = useMemo(() => {
-    if (!(editError instanceof ApiClientError) || editError.reason !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED') return new Set<string>()
-    const parsed = prescriptionDiagnosisNotAllowedDetailsSchema.safeParse(editError.details)
-    return new Set(parsed.success ? parsed.data.medicationCatalogItemIds : [])
-  }, [editError])
+    const ids = new Set<string>()
+    const collect = (error: unknown) => {
+      if (!(error instanceof ApiClientError)) return
+      if (error.reason !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && error.code !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED') return
+      const parsed = prescriptionDiagnosisNotAllowedDetailsSchema.safeParse(error.details)
+      if (parsed.success) {
+        for (const id of parsed.data.medicationCatalogItemIds) ids.add(id)
+      }
+    }
+    collect(editError)
+    if (
+      currentRxGroupId !== undefined
+      && currentChangesetRev !== undefined
+      && signErrorVariables?.expectedRev === currentChangesetRev
+      && signErrorVariables.selectedGroupIds.includes(currentRxGroupId)
+    ) {
+      collect(signError)
+    }
+    return ids
+  }, [currentChangesetRev, currentRxGroupId, editError, signError, signErrorVariables])
   const formatPrescriptionIssues = (item: PrescriptionGroupItem, rawIssues: ReturnType<typeof extractRowIssues>) => {
     const mapped = rawIssues.map(issue => (
       issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && diagnosisNotAllowedText !== undefined

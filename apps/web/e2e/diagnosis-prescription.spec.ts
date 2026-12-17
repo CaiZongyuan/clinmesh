@@ -15,6 +15,9 @@ import {
   pharmacyQueueSchema,
 } from '@clinmesh/contracts/his'
 import type { ReferenceMedicationProduct } from '@clinmesh/contracts/reference-data'
+import { CLINICAL_PROPOSAL_PORT } from '../../server/src/modules/clinical-proposal/index.ts'
+import { IDENTITY_PORT } from '../../server/src/modules/identity/ports.ts'
+import { OUTPATIENT_CHANGESET_EXECUTOR_PORT } from '../../server/src/modules/outpatient/ports.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { signInCashier, submitPayment } from './billing-payments.fixture.ts'
@@ -381,7 +384,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
 
-  // 处方页：先选适应证仅限流感的奥司他韦，验证签批预演或执行拦截提示。
+  // 处方页：同时加入 R50.9 允许的对乙酰氨基酚片与仅限流感的奥司他韦，构造确定性预演拦截场景。
   await openWorkspaceTab(page, '处方')
   const medicationEntry = page.locator('[data-agent-section="prescription"]').getByRole('region', { name: '填写处方', exact: true })
   const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
@@ -395,38 +398,41 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await nitroRoute.click()
   await page.getByRole('option', { name: '口服（po）', exact: true }).click()
   await expect(nitroRoute).toContainText('口服（po）')
+  await oseltamivirDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
+  await oseltamivirDialog.getByRole('button', { name: '加入处方', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '选择 磷酸奥司他韦胶囊', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '加入处方', exact: true }).click()
   await oseltamivirDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
   await expect(pendingPrescription).toContainText('磷酸奥司他韦胶囊')
 
-  // 签批奥司他韦应因适应证不符被拦截，并在处方页定位到对应药品行。
+  // 确定性预演拦截：核对窗口禁用签发按钮；返回草稿后仅标红被拒药行、保留未受影响行并核对味数与无笼统提示。
   const signBar = page.locator('[data-changeset-sign-bar="true"]')
-  await signBar.getByRole('button', { name: '核对处方（1 种药）', exact: true }).click()
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
   const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
   await expect(summaryDialog).toBeVisible()
   await expect(summaryDialog.getByText(/磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 \d+ · 疗程 \d+ 天/)).toBeVisible()
-  if (await summaryDialog.getByRole('button', { name: '签发处方（1 种药）' }).isDisabled()) {
-    await expect(summaryDialog.getByRole('button', { name: /^签(?:发|署)/ })).toBeDisabled()
-    await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
-    await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
-    await expect(pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
-      .getByText('诊断「发热，未特指 R50.9」不在这味药的适应证内', { exact: true })).toBeVisible()
-  } else {
-    await summaryDialog.getByRole('button', { name: '签发处方（1 种药）' }).click()
-    const recovery = page.locator('[data-changeset-recovery-panel="true"]')
-    await expect(recovery).toBeVisible()
-    await recovery.getByRole('button', { name: '退回草稿', exact: true }).click()
-  }
+  await expect(summaryDialog.getByText(/对乙酰氨基酚片 · 0\.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/)).toBeVisible()
+  await expect(summaryDialog.getByRole('button', { name: '签发处方（2 种药）', exact: true })).toBeDisabled()
+  await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
+  await expect(summaryDialog).toHaveCount(0)
 
-  // 将唯一条目替换为 R50.9 允许的本院药房对乙酰氨基酚片并正式签批
-  await pendingPrescription.getByRole('button', { name: '编辑 磷酸奥司他韦胶囊', exact: true }).click()
-  const replaceDialog = page.getByRole('dialog', { name: '编辑药品', exact: true })
-  await expect(replaceDialog.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await replaceDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
-  await replaceDialog.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const indicationReason = '诊断「发热，未特指 R50.9」不在这味药的适应证内'
+  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
+  const rejectedRow = pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
+  const allowedRow = pendingPrescription.getByRole('group', { name: '对乙酰氨基酚片', exact: true })
+  await expect(rejectedRow.getByText(indicationReason, { exact: true })).toBeVisible()
+  await expect(rejectedRow).toHaveClass(/border-destructive/)
+  await expect(allowedRow).toBeVisible()
+  await expect(allowedRow.getByText(indicationReason, { exact: true })).toHaveCount(0)
+  await expect(allowedRow).not.toHaveClass(/border-destructive/)
+  await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+
+  // 移除适应证不符的奥司他韦，保留 R50.9 允许的本院药房对乙酰氨基酚片并正式签批
+  await pendingPrescription.getByRole('button', { name: '移除 磷酸奥司他韦胶囊', exact: true }).click()
+  await expect(pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })).toHaveCount(0)
+  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toHaveCount(0)
   await expect(pendingPrescription).toContainText('对乙酰氨基酚片')
   await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: /对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/ })
   await expect(page.getByRole('region', { name: '药品列表', exact: true })).toBeVisible()
@@ -539,4 +545,133 @@ test('completes encounter with national reference external prescription without 
   expect(pharmacistLogin.status()).toBe(200)
   const pharmacyQueue = pharmacyQueueSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/pharmacy/queue?status=pending`)).json())
   expect(pharmacyQueue.items.filter(item => item.caseId === consultationCase.outpatientCaseId)).toHaveLength(0)
+})
+
+test('localizes disallowed prescription row after deterministic execution conflict recovery without generic failure copy', async ({ page, browserApp, consultationCase }) => {
+  const proposal = browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  await page.route(/\/recommendations\/(diagnosis|prescription|laboratory|imaging|pathology)$/, route => route.abort('failed'))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+  await signInitialOutpatientRecordAndRefresh(page, browserApp.origin, consultationCase.outpatientCaseId, {
+    assessment: '合成病例初诊评估为流感，拟开具奥司他韦与对乙酰氨基酚。',
+    chiefComplaint: '合成发热伴咳嗽一天。',
+    disposition: '门诊对症抗病毒治疗。',
+    followUp: '症状持续加重及时复诊。',
+    historyOfPresentIllness: '一天前发热伴咽痛、咳嗽。',
+    menstrualHistory: '患者自述已绝经，年龄记不清。',
+    obstetricHistory: '患者自述孕2产2。',
+    physicalExamination: '神志清楚，双肺呼吸音清。',
+  })
+
+  const catalog = clinicalCatalogSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/clinical`)).json())
+  const influenza = catalog.diagnoses.find(item => item.code === 'J10.1')
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')
+  if (influenza === undefined || fever === undefined) {
+    throw new Error('The synthetic catalog must provide both J10.1 and R50.9 diagnoses')
+  }
+
+  // 先确诊 J10.1（流感伴呼吸道表现），使对乙酰氨基酚与奥司他韦均通过预演。
+  await openWorkspaceTab(page, '诊断')
+  await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
+  const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
+  await diagnosisDialog.getByRole('button', { name: `选择 ${influenza.nameZh} ${influenza.code}`, exact: true }).click()
+  await diagnosisDialog.getByText('确诊', { exact: true }).click()
+  await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
+  await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
+  await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toContainText(influenza.nameZh)
+
+  // 处方页加入 2 味药：对乙酰氨基酚片（R50.9 允许）+ 磷酸奥司他韦胶囊（仅限流感）
+  await openWorkspaceTab(page, '处方')
+  const medicationEntry = page.locator('[data-agent-section="prescription"]').getByRole('region', { name: '填写处方', exact: true })
+  const pendingPrescription = page.getByRole('region', { name: '待签批处方清单', exact: true })
+  await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '选择药品', exact: true })
+  await dialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()
+  await dialog.getByRole('button', { name: '加入处方', exact: true }).click()
+  await dialog.getByRole('button', { name: '选择 磷酸奥司他韦胶囊', exact: true }).click()
+  await dialog.getByRole('button', { name: '加入处方', exact: true }).click()
+  await dialog.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // 预演通过：签发按钮处于可点击状态。
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await signBar.getByRole('button', { name: '核对处方（2 种药）', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: '签署前核对' })
+  await expect(summaryDialog).toBeVisible()
+  const signButton = summaryDialog.getByRole('button', { name: '签发处方（2 种药）', exact: true })
+  await expect(signButton).toBeEnabled()
+
+  // 确定性注入执行冲突：在签批冻结后、处方执行前将确诊主诊断切换为 R50.9，使执行阶段稳定命中适应证拦截并进入恢复面板。
+  const identity = browserApp.runtime.moduleHost.ports.resolve(IDENTITY_PORT)
+  const outpatientExecutor = browserApp.runtime.moduleHost.ports.resolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
+  const roleHeader = await currentRoleHeader(page, browserApp.origin)
+  const cookieHeader = (await page.context().cookies()).map(item => `${item.name}=${item.value}`).join('; ')
+  const { actor } = await identity.resolveSessionContext(new Headers({ cookie: cookieHeader, ...roleHeader }), { requirePractitionerRoleHeader: true })
+  const currentBeforeSign = doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`)).json())
+  const encounterRef = `Encounter/${currentBeforeSign.encounter.id}`
+  const expectedVersions = { [encounterRef]: currentBeforeSign.encounter.versionId }
+  let conflictInjected = false
+  proposal.setTestHooks?.({
+    onAfterFreeze: () => {
+      if (conflictInjected) return
+      conflictInjected = true
+      outpatientExecutor.executeDiagnosisSetGroup({
+        context: actor,
+        caseId: consultationCase.outpatientCaseId,
+        expectedVersions,
+        idempotencyKey: randomUUID(),
+        payload: {
+          items: [{
+            rowId: 'dx-conflict-r50',
+            catalogItemId: fever.id,
+            role: 'primary',
+            verificationStatus: 'confirmed',
+          }],
+        },
+      })
+    },
+  })
+
+  try {
+    await signButton.click()
+    const recovery = page.locator('[data-changeset-recovery-panel]')
+    await expect(recovery).toBeVisible()
+    await expect(recovery).toContainText('签批失败')
+    await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+    expect(conflictInjected).toBe(true)
+
+    await recovery.getByRole('button', { name: '回到草稿', exact: true }).click()
+    await expect(recovery).toHaveCount(0)
+
+    // 回到草稿后逐行定位被拒药品与诊断原因，未受影响药品不标红，且不得出现笼统错误提示。
+    const indicationReason = `诊断「${fever.nameZh} ${fever.code}」不在这味药的适应证内`
+    await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
+    const rejectedRow = pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
+    const allowedRow = pendingPrescription.getByRole('group', { name: '对乙酰氨基酚片', exact: true })
+    await expect(rejectedRow.getByText(indicationReason, { exact: true })).toBeVisible()
+    await expect(rejectedRow).toHaveClass(/border-destructive/)
+    await expect(allowedRow).toBeVisible()
+    await expect(allowedRow.getByText(indicationReason, { exact: true })).toHaveCount(0)
+    await expect(allowedRow).not.toHaveClass(/border-destructive/)
+    await expect(page.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
+
+    // 移除被拒药品后可正常签发未受影响的对乙酰氨基酚片
+    await pendingPrescription.getByRole('button', { name: '移除 磷酸奥司他韦胶囊', exact: true }).click()
+    await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toHaveCount(0)
+    await signChangesetInWorkspace(page, { expectedGroups: 1, expectedMedication: /对乙酰氨基酚片 · 0.5 g · 频次 PRN · 途径 PO · 数量 6 · 疗程 3 天/ })
+    await expect(page.getByRole('region', { name: '药品列表', exact: true })).toContainText('对乙酰氨基酚片')
+  } finally {
+    proposal.setTestHooks?.(undefined)
+  }
 })

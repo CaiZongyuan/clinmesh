@@ -3725,10 +3725,38 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           issue => issue.severity === 'hard-block' && !issue.overridable,
         )
         if (hardBlock !== undefined) {
+          const medicationCatalogItemIds = hardBlock.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED'
+            ? (() => {
+                const plan = orderedPlans.find(item => item.group.group_id === previewGroup.groupId)
+                const items = Array.isArray(plan?.payload.items) ? plan.payload.items : []
+                const rowIds = new Set(
+                  previewGroup.issues
+                    .filter(issue => issue.code === 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' && typeof issue.fieldPath === 'string')
+                    .map(issue => /^prescription\.items\[([^\]]+)\]$/.exec(issue.fieldPath!)?.[1])
+                    .filter((id): id is string => id !== undefined),
+                )
+                return items
+                  .filter((item): item is { rowId: string; catalogItemId: string } => (
+                    item !== null
+                    && typeof item === 'object'
+                    && typeof (item as { rowId?: unknown }).rowId === 'string'
+                    && rowIds.has((item as { rowId: string }).rowId)
+                    && typeof (item as { catalogItemId?: unknown }).catalogItemId === 'string'
+                    && (item as { catalogItemId: string }).catalogItemId.length > 0
+                  ))
+                  .map(item => item.catalogItemId)
+              })()
+            : undefined
           throw new ChangesetSignHardBlockError(
             hardBlock.code,
             hardBlock.message,
-            { groupId: previewGroup.groupId, overridable: false },
+            {
+              groupId: previewGroup.groupId,
+              overridable: false,
+              ...(medicationCatalogItemIds && medicationCatalogItemIds.length > 0
+                ? { medicationCatalogItemIds }
+                : {}),
+            },
           )
         }
       }
