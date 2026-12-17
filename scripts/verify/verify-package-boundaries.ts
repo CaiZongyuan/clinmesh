@@ -20,6 +20,7 @@ import {
   type TableOwnershipEntry,
   type TablePrefixOwnershipEntry,
 } from '../../apps/server/src/kernel/table-ownership.ts'
+import { verifyInTransactionHookBoundaries } from './verify-in-transaction-hooks.ts'
 import { findHardcodedPackIdViolations } from './verify-no-hardcoded-pack-ids.ts'
 
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../..')
@@ -3240,20 +3241,38 @@ export function verifyPackageBoundaries(
         }
       }
 
-      // (d) Case Truth / hidden-fact SQL hard isolation inside modules/<X>/**
+      // (d) SQL table ownership check inside modules/<X>/**
       if (!isTestFile(relPath)) {
         const isInfra = restA.startsWith('infra/')
         const reportedForFile = new Set<string>()
         for (const literal of signals.stringLiterals) {
           for (const tableName of extractSqlTableReferences(literal.text)) {
-            if (!COMPOSITION_FORBIDDEN_TRUTH_TABLES.has(tableName)) continue
-            if (modA === 'case-simulation' && isInfra) continue
-            const dedupKey = `truth-isolation:${tableName}:${literal.line}`
-            if (!reportedForFile.has(dedupKey)) {
-              reportedForFile.add(dedupKey)
-              errors.push(
-                `${relPath}:${literal.line}: direct SQL access to Case Truth / hidden-fact table "${tableName}" is forbidden outside modules/case-simulation/infra/`,
-              )
+            const ownership = lookupManifestOwner(ownershipManifest, tableName)
+            if (ownership === undefined) continue
+
+            if (!isInfra) {
+              const dedupKey = `outside-infra:${tableName}:${literal.line}`
+              if (!reportedForFile.has(dedupKey)) {
+                reportedForFile.add(dedupKey)
+                errors.push(
+                  `${relPath}:${literal.line}: direct SQL reference to table "${tableName}" (owned by "${ownership.owner}") is forbidden outside modules/${modA}/infra/`,
+                )
+              }
+            } else {
+              const allowed = (ownership.subModule === undefined && ownership.owner === modA)
+                || ownership.subModule === modA
+              if (!allowed) {
+                const dedupKey = `cross-owner:${tableName}:${literal.line}`
+                if (!reportedForFile.has(dedupKey)) {
+                  reportedForFile.add(dedupKey)
+                  const ownerLabel = ownership.subModule === undefined
+                    ? `"${ownership.owner}"`
+                    : `"${ownership.owner}" (subModule "${ownership.subModule}")`
+                  errors.push(
+                    `${relPath}:${literal.line}: module "${modA}" infra must not directly query table "${tableName}" owned by ${ownerLabel}`,
+                  )
+                }
+              }
             }
           }
         }
@@ -3390,6 +3409,9 @@ export function verifyPackageBoundaries(
       errors.push(`apps/web/src/shell: cyclic dependency between shell and features: ${cycle.join(' -> ')}`)
     }
   }
+
+  // 8b. In-transaction hook declaration, direction, and same-layer acyclicity verification.
+  verifyInTransactionHookBoundaries(serverSourceFiles, knownFiles, errors)
 
   // 8b2. ModuleDefinition `worlds` consistency against CLINMESH_MODULE_CATALOG.
   verifyModuleWorldsConsistency(serverSourceFiles, errors)

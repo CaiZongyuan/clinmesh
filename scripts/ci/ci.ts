@@ -80,8 +80,13 @@ function matchesDocsPortalTriggerPath(path: string): boolean {
   return docsPortalTriggerMatchers.some(matcher => matcher.test(path))
 }
 
-const stages = ['checks', 'unit-server', 'unit', 'browser', 'e2e'] as const
+const stages = ['checks', 'boot-matrix', 'unit-server', 'unit', 'browser', 'e2e'] as const
 export type CiStage = typeof stages[number]
+
+const BOOT_MATRIX_TEST_FILES = new Set<string>([
+  'apps/server/tests/sys-01-sys-05-preset-boot-matrix.test.ts',
+  'apps/server/tests/kernel-hook-disabled-publisher-assembly.test.ts',
+])
 
 const testPackages = [
   ['apps/server', '@clinmesh/server', /^(src|tests)\/.*\.(test|spec)\.ts$/],
@@ -121,7 +126,7 @@ function testOwner(path: string) {
   return testPackages.find(([directory]) => path.startsWith(`${directory}/`))
 }
 
-function testStage(path: string): Exclude<CiStage, 'checks'> | undefined {
+function testStage(path: string): Exclude<CiStage, 'checks' | 'boot-matrix'> | undefined {
   if (!isSafePath(path)) return
   if (/^apps\/web\/src\/.*\.browser\.test\.ts$/.test(path)) return 'browser'
   if (/^apps\/web\/e2e\/[^/]+\.spec\.ts$/.test(path)) return 'e2e'
@@ -238,11 +243,12 @@ export function createCiPlan(event: string, changes?: ChangedFile[]): CiPlan {
 export function requiredStages(plan: CiPlan): CiStage[] {
   if (plan.mode === 'docs') return ['checks']
   if (plan.mode === 'tests') return stages
-    .filter(stage => stage === 'checks' || plan.tests.some(path => testStage(path) === stage))
-  if (plan.mode === 'frontend') return ['checks', 'unit', 'browser', 'e2e']
+    .filter(stage => stage === 'checks' || stage === 'boot-matrix' || plan.tests.some(path => testStage(path) === stage))
+  if (plan.mode === 'frontend') return ['checks', 'boot-matrix', 'unit', 'browser', 'e2e']
   if (plan.mode === 'backend-packages') {
     return [
       'checks',
+      'boot-matrix',
       'unit-server',
       'unit',
       ...(backendE2eTests(plan.packages).length > 0 ? (['e2e'] as const) : []),
@@ -290,6 +296,9 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
     return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
+  }
+  if (stage === 'boot-matrix') {
+    return [['test:boot-matrix']]
   }
   if (stage === 'unit-server') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
@@ -549,6 +558,7 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
   })
   if (stage === 'checks') return { tree: entries.map(({ meta, path }) => `${meta}\t${path}`), candidates: [] }
   const others = entries.map(({ path }) => path).filter(path => {
+    if (stage === 'boot-matrix' && BOOT_MATRIX_TEST_FILES.has(path)) return false
     const owner = testStage(path)
     return owner !== undefined && owner !== stage
   })
@@ -560,10 +570,10 @@ function stageInputs(stage: CiStage): { tree: string[]; candidates: string[] } {
       if (isPureBackendSource(path)) excluded.add(path)
     }
   }
-  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式（纯服务端单测不编译 CSS）。
+  // 测试组只依赖其他组专属测试的路径与模式；这些文件和普通文档仍经仓库根 Tailwind 扫描影响生成样式（纯服务端单测与启动矩阵不编译 CSS）。
   const tree = entries.filter(({ path }) => !isDocumentation(path)).map(({ meta, path }) =>
     excluded.has(path) ? `${meta.split(' ')[0]}\t${path}` : `${meta}\t${path}`)
-  if (stage === 'unit-server') return { tree, candidates: [] }
+  if (stage === 'unit-server' || stage === 'boot-matrix') return { tree, candidates: [] }
   const documents = entries.map(({ path }) => path).filter(isDocumentation)
   return { tree, candidates: tailwindCandidates([...documents, ...excluded]) }
 }
