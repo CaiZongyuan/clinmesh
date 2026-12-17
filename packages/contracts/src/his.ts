@@ -1118,6 +1118,7 @@ const triageSummarySchema = z.object({
 })
 
 const triageVitalSummarySchema = triageSummarySchema.extend({
+  recordedAt: z.iso.datetime({ offset: true }).optional(),
   bloodPressure: z.object({
     diastolicMmHg: z.number(),
     systolicMmHg: z.number(),
@@ -2413,6 +2414,11 @@ export const sameVisitReportViewSchema = z.object({
 export const sameVisitReportViewResponseSchema = commandResponseSchema(sameVisitReportViewSchema)
 
 export const doctorCaseDetailSchema = z.object({
+  timeAdvances: z.array(z.object({
+    minutes: z.number().int().positive(),
+    occurredAt: z.iso.datetime({ offset: true }),
+    title: z.string().min(1),
+  }).strict()).optional(),
   sameVisitReportViews: z.array(sameVisitReportViewSchema).optional(),
   payerType: patientPayerTypeSchema.optional(),
   allergies: z.array(allergyWarningSchema),

@@ -923,12 +923,22 @@ export class AmbientTriggerService {
     }
 
     const timeline: EncounterReviewTimelineEntry[] = []
-    const fallbackAt = this.#nowIso(actor)
+    for (const event of detail.timeAdvances ?? []) {
+      timeline.push({
+        id: 'advance:' + event.occurredAt,
+        at: event.occurredAt,
+        actorKind: 'technician',
+        actorLabel: '医技岗位',
+        category: 'investigation',
+        title: event.title,
+        body: event.minutes + ' 分钟',
+      })
+    }
 
-    if (previsit) {
+    if (previsit?.latestAt) {
       timeline.push({
         id: `previsit-summary:${caseId}`,
-        at: previsit.latestAt ?? fallbackAt,
+        at: previsit.latestAt,
         actorKind: 'patient',
         actorLabel: '患者 · 诊前预问诊',
         category: 'previsit',
@@ -938,10 +948,10 @@ export class AmbientTriggerService {
       })
     }
 
-    if (detail.triage) {
+    if (detail.triage?.recordedAt) {
       timeline.push({
         id: `triage:${caseId}`,
-        at: fallbackAt,
+        at: detail.triage.recordedAt,
         actorKind: 'system',
         actorLabel: '分诊台',
         category: 'consultation',
@@ -970,7 +980,7 @@ export class AmbientTriggerService {
     }
 
     for (const segment of ambientView?.segments ?? []) {
-      if (!segment.finalized) continue
+      if (!segment.finalized || !segment.recordedAt) continue
       const speakerLabel = segment.speaker === 'doctor'
         ? '医生'
         : segment.speaker === 'patient'
@@ -980,7 +990,7 @@ export class AmbientTriggerService {
             : '待标说话人'
       timeline.push({
         id: `ambient-segment:${segment.sessionId}:${segment.seq}`,
-        at: fallbackAt,
+        at: segment.recordedAt,
         actorKind: segment.speaker === 'patient' ? 'patient' : 'doctor',
         actorLabel: segment.examLane ? `${speakerLabel} · 口述查体专道` : `${speakerLabel} · 面对面诊间记录`,
         category: 'ambient-scribe',
@@ -1017,9 +1027,10 @@ export class AmbientTriggerService {
       && !item.isExpiredAtAsOf
       && !item.requiresRecheckPrompt,
     )) {
+      if (!fact.reportedAt) continue
       timeline.push({
         id: `ext-fact:${fact.factId}`,
-        at: fact.reportedAt ?? fallbackAt,
+        at: fact.reportedAt,
         actorKind: 'doctor',
         actorLabel: '外院采信依据',
         category: 'external-document',
@@ -1035,7 +1046,7 @@ export class AmbientTriggerService {
         id: req.id,
         title: req.laboratoryService?.nameZh ?? '检验申请',
         status: req.status,
-        issuedAt: req.report?.issuedAt ?? fallbackAt,
+        issuedAt: req.authoredAt,
         report: req.report
           ? {
               id: req.report.diagnosticReportId,
@@ -1052,7 +1063,7 @@ export class AmbientTriggerService {
         id: req.id,
         title: req.service.name,
         status: req.status,
-        issuedAt: req.report?.issuedAt ?? fallbackAt,
+        issuedAt: req.authoredAt,
         report: req.report
           ? {
               id: req.report.diagnosticReportId,
@@ -1068,7 +1079,7 @@ export class AmbientTriggerService {
         id: req.id,
         title: req.service.name,
         status: req.status,
-        issuedAt: req.report?.issuedAt ?? fallbackAt,
+        issuedAt: req.authoredAt,
         report: req.report
           ? {
               id: req.report.diagnosticReportId,
@@ -1083,7 +1094,7 @@ export class AmbientTriggerService {
     ]
 
     for (const inv of allInvestigations) {
-      timeline.push({
+      if (inv.issuedAt) timeline.push({
         id: `inv-order:${inv.id}`,
         at: inv.issuedAt,
         actorKind: 'doctor',

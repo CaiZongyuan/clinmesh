@@ -1287,7 +1287,9 @@ export class OutpatientLaboratoryService {
       const specimenId = `sp-${request.service_request_id}`
       const diagnosticReportId = `dr-${request.service_request_id}`
       const provenanceId = `prov-${request.service_request_id}`
-      const now = this.#contextPort.virtualTime(input.context)
+      const now = this.#contextPort.reportClock?.complete(
+        input.context, request.case_id, laboratoryService?.nameZh ?? '检验', laboratoryService?.tatMinutes ?? 60,
+      ) ?? this.#contextPort.virtualTime(input.context)
       const specimen = transaction.fhir.create(input.context, {
         resourceType: 'Specimen',
         id: specimenId,

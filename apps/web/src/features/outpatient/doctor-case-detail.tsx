@@ -1,3 +1,4 @@
+import { ReportTimeNotice } from './report-time-notice.tsx'
 import { chestPainReportsReviewed } from './chest-pain-reports.ts'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
@@ -750,6 +751,7 @@ export function CaseDetail({
 
   return (
     <DoctorCaseLayout>
+      <ReportTimeNotice key={detail.caseId} detail={detail} />
       {!clinicalReadOnly && detail.consultation !== undefined && usesStructuredClinicalDocument(detail) ? (
         <AdvicePortal>
           <ClinicalAdvice

@@ -120,10 +120,10 @@ describe('Preview W3-27｜跨票联合验收（三源共存审计与双窗口同
     const hpiQuote = '近三天活动后胸闷伴气短，休息后可缓解'
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '0', finalized: true, text: examQuote, timing: { status: 'known', startMs: 0, endMs: 1200 },
-    }, true)
+    }, true, '2026-08-24T01:00:00.000Z')
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '1', finalized: true, text: hpiQuote, timing: { status: 'known', startMs: 1300, endMs: 2800 },
-    }, false)
+    }, false, '2026-08-24T01:00:01.300Z')
 
     // 4 个独立提出者：Agent A（普通将采纳）、Agent B（普通不采纳）、Agent C（听写将采纳）、Agent D（口述查体首次不采纳、修订时采纳）
     const agentA = await mintProposeAgent(runtime, adminCookie, roleId, 'W3-27-Normal-Adopted')

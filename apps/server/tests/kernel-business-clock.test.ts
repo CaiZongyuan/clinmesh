@@ -198,9 +198,31 @@ it('pumps every live workspace on the wall-clock interval and stops on runtime c
 })
 
 describe('BusinessClock (virtual mode)', () => {
+  it('SYS-02 同一版本自然跨天也会扫描，快进后继续按毫秒走时', async () => {
+    let wall = Date.parse('2027-01-01T00:00:00Z')
+    const clock = createBusinessClock({ mode: 'virtual', database: createSeededClockDatabase(), now: () => new Date(wall) })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    clock.state.seedEpochState({ ...context, scenarioId: 'clock-test-scenario', deterministicSeed: 42,
+      virtualTime: '2026-12-31T23:59:59.999Z', initialStateHash: 'a'.repeat(64) })
+    const scanner = new RecordingDueScanner('calendar')
+    clock.registerDueScanner(scanner)
+    wall += 1
+    expect(clock.now(context)).toBe('2027-01-01T00:00:00.000Z')
+    clock.triggerTick(context)
+    await clock.waitForDueWork(context)
+    wall += 60000
+    clock.triggerTick(context)
+    await clock.waitForDueWork(context)
+    expect(scanner.scans.map(scan => scan.businessTime)).toEqual(['2027-01-01T00:00:00.000Z', '2027-01-01T00:01:00.000Z'])
+    clock.advanceTo(context, '2027-01-02T01:00:00.123Z')
+    wall += 2
+    expect(clock.now(context)).toBe('2027-01-02T01:00:00.125Z')
+    await clock.closeDueWork()
+  })
+
   it('seeds, queries, and reads epoch clock state, now, tryNow, and revision from scenario_epoch_state', () => {
     const database = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
 
     expect(clock.mode).toBe('virtual')
     expect(clock.state.hasEpochState('ws-clock', 'epoch-1')).toBe(false)
@@ -251,7 +273,7 @@ describe('BusinessClock (virtual mode)', () => {
 
   it('advances virtual time monotonically, increments revision, handles same-instant no-op, and notifies onTick synchronously', () => {
     const database = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
 
     clock.state.seedEpochState({
@@ -427,7 +449,7 @@ describe('BusinessClock (wall mode)', () => {
 describe('DueScanner registration and revision deduplication', () => {
   it('returns from advance before processing due work in priority order with four workers', async () => {
     const database = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     clock.state.seedEpochState({
       ...context,
@@ -614,7 +636,7 @@ describe('DueScanner registration and revision deduplication', () => {
   it('discards queued work and unread pages after a sandbox Epoch transition', async () => {
     const database = createSeededClockDatabase()
     const workspaces = new WorkspaceRepository(database)
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     const scenarioId = 'clock-test-scenario'
     clock.state.seedEpochState({
@@ -672,7 +694,7 @@ describe('DueScanner registration and revision deduplication', () => {
   it('frees a saturated queue on the first inactive Epoch lookup so the new Epoch can run', async () => {
     const database = createSeededClockDatabase()
     const workspaces = new WorkspaceRepository(database)
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     const nextContext = { ...context, epoch: 'epoch-2', scenarioRunId: 'scenario-run-2' }
     const seed = {
@@ -887,7 +909,7 @@ describe('DueScanner registration and revision deduplication', () => {
 
   it('coalesces pending virtual advances to the latest businessTime, clockRevision, and context', async () => {
     const database = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
 
     clock.state.seedEpochState({
@@ -925,7 +947,7 @@ describe('DueScanner registration and revision deduplication', () => {
 
   it('routes CommandExecutor action_trace virtual_timestamp through BusinessClock in both virtual and wall modes', () => {
     const virtualDb = createSeededClockDatabase()
-    const virtualClock = createBusinessClock({ mode: 'virtual', database: virtualDb })
+    const virtualClock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database: virtualDb })
     virtualClock.state.seedEpochState({
       workspaceId: 'ws-clock',
       epoch: 'epoch-1',
@@ -1033,7 +1055,7 @@ describe('DueScanner registration and revision deduplication', () => {
         INSERT INTO scenario_definition (scenario_id, version, kind, schema_version, clinical_review_json)
         VALUES ('clock-test-scenario', '1.0.0', 'candidate', '3', NULL)
       `).run()
-      const clock = createBusinessClock({ mode: 'virtual', database: db })
+      const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database: db })
       clock.state.seedEpochState({
         workspaceId: 'ws-clock',
         epoch: 'epoch-1',
@@ -1061,11 +1083,11 @@ describe('DueScanner registration and revision deduplication', () => {
     const upgradedDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: upgradedPath })
     openDatabases.push(upgradedDb)
     applyMigrations(upgradedDb, legacyMigrationDir)
+    applyMigrations(upgradedDb)
     seedDeterministicWorkspace(upgradedDb)
     if (preLatestMigrations.includes('0134_diagnostic-system-actors.sql')) {
       provisionWorkspaceDiagnosticSystemActors(upgradedDb, { workspaceId: 'ws-clock' })
     }
-    applyMigrations(upgradedDb)
     expect(canonicalStateHash(upgradedDb)).toBe(freshHash)
 
     // Path 3: Backup & restore
@@ -1080,7 +1102,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
   it('suppresses ticks and preserves DueScanner watermark on CommandExecutor rollback, then delivers cleanly on commit with post-commit error isolation', async () => {
     const database = createSeededClockDatabase()
     const errors: unknown[] = []
-    const clock = createBusinessClock({ dueWork: { onError: error => errors.push(error) }, mode: 'virtual', database })
+    const clock = createBusinessClock({ dueWork: { onError: error => errors.push(error) }, mode: 'virtual', now: () => new Date(0), database })
     const commands = new CommandExecutor(database, new FhirRepository(database), {
       businessClock: clock,
       now: () => new Date('2026-08-24T01:00:00.000Z'),
@@ -1188,7 +1210,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     // Also verifies lazy statement caching works when clock is created BEFORE applyMigrations.
     const database = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
     openDatabases.push(database)
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     applyMigrations(database)
     database.driver.prepare(`
       INSERT INTO scenario_definition (scenario_id, version, kind, schema_version)
@@ -1270,7 +1292,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
 
   it('allows a DueScanner to execute CommandExecutor.execute() post-commit during standalone and CommandExecutor-wrapped advanceTo without nested-transaction errors or reentrancy', async () => {
     const database = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database })
     const commands = new CommandExecutor(database, new FhirRepository(database), {
       businessClock: clock,
       now: () => new Date('2026-08-24T01:00:00.000Z'),
@@ -1387,14 +1409,15 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dir, 'clinmesh.sqlite'),
+      businessNow: () => new Date('2026-08-24T01:00:00Z'),
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
     openRuntimes.push(runtime)
-    expect(startedTaskNames).not.toContain('business-clock-pump')
+    expect(startedTaskNames).toContain('business-clock-pump')
     expect(startedTaskNames).toContain('patient-document-retention-timer')
-    expect(intervals.mock.calls.filter(([, interval]) => interval === DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)).toHaveLength(1)
+    expect(intervals.mock.calls.filter(([, interval]) => interval === DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)).toHaveLength(2)
 
     const signIn = await runtime.app.request('/api/auth/sign-in/email', {
       body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
@@ -1419,6 +1442,12 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       workspaceId: z.string(),
     }).parse(await currentRes.json())
 
+    const natural = new RecordingDueScanner('natural')
+    const unsubscribe = runtime.workflow.businessClock.registerDueScanner(natural)
+    vi.advanceTimersByTime(2 * DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)
+    await runtime.workflow.businessClock.waitForDueWork(initialScenario)
+    expect(natural.scans.map(scan => scan.businessTime)).toEqual([initialScenario.virtualTime])
+    unsubscribe()
     const scanner = new RecordingDueScanner('runtime-e2e-due-scanner')
     const observedEvents: Array<{ readonly event: BusinessClockTickEvent; readonly inTx: boolean }> = []
     runtime.workflow.businessClock.onTick((event) => {
@@ -1467,7 +1496,6 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
         completed.push(item.payload)
       },
     })
-    vi.advanceTimersByTime(2 * DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS)
     expect(observedEvents).toEqual([])
     expect(queries).toEqual([])
 
@@ -1625,7 +1653,8 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
   it('reuses CommandExecutor.businessClock by default in standalone SqliteUnitOfWork assembly', async () => {
     const db = createSeededClockDatabase()
     const fhir = new FhirRepository(db)
-    const commands = new CommandExecutor(db, fhir)
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database: db })
+    const commands = new CommandExecutor(db, fhir, { businessClock: clock })
     const uow = new SqliteUnitOfWork({ database: db, fhir, commands })
 
     expect(uow.businessClock).toBe(commands.businessClock)
@@ -1638,7 +1667,6 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       scenarioRunId: 'scenario-run-1',
       workspaceId: 'ws-clock',
     }
-    const clock = createBusinessClock({ mode: 'virtual', database: db })
     clock.state.seedEpochState({
       workspaceId: 'ws-clock',
       epoch: 'epoch-1',
@@ -1692,7 +1720,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
 
   it('rejects advanceTo inside unmanaged ambient SQLite transactions (including nested savepoints) and drains higher-revision reentrant DueScanner ticks', async () => {
     const db = createSeededClockDatabase()
-    const clock = createBusinessClock({ mode: 'virtual', database: db })
+    const clock = createBusinessClock({ mode: 'virtual', now: () => new Date(0), database: db })
     const uow = new SqliteUnitOfWork({ database: db, businessClock: clock })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     clock.state.seedEpochState({
@@ -1748,7 +1776,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
   it('isolates post-commit onTick/DueScanner errors in SqliteUnitOfWork.runInTransaction and drains queued higher-revision ticks when listDue throws', async () => {
     const db = createSeededClockDatabase()
     const errors: unknown[] = []
-    const clock = createBusinessClock({ dueWork: { onError: error => errors.push(error) }, mode: 'virtual', database: db })
+    const clock = createBusinessClock({ dueWork: { onError: error => errors.push(error) }, mode: 'virtual', now: () => new Date(0), database: db })
     const uow = new SqliteUnitOfWork({ database: db, businessClock: clock })
     const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     clock.state.seedEpochState({
@@ -1837,4 +1865,65 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     unsubReentrantFail()
     unsubIsolatedReentrant()
   })
+})
+
+it('SYS-02 HTTP 重启继续走时，快进跨天后重启，回滚不留时间、版本或到期通知', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clock-restart-'))
+  tempDirs.push(dir)
+  let wall = Date.parse('2027-12-31T15:59:59.950Z')
+  const boot = async () => {
+    const password = 'Synthetic-Clock-Test-2026!'
+    const runtime = await createClinMeshRuntime({
+      databasePath: join(dir, 'world.sqlite'), demoPassword: password, migrationMode: 'apply',
+      authBaseUrl: 'http://localhost', trustedOrigins: ['http://localhost'],
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER, now: () => new Date(wall),
+    })
+    const login = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+    })
+    const cookie = login.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+    const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json',
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator' }
+    const read = async () => z.object({ now: z.string(), revision: z.number() }).parse(
+      await (await runtime.app.request('/api/his/v1/workspace/clock', { headers })).json())
+    const scenario = z.object({ scenarioRunId: z.string(), virtualTime: z.string() }).parse(
+      await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers })).json())
+    expect(Date.parse(scenario.virtualTime)).toBe(Date.parse((await read()).now))
+    const advance = (targetVirtualTime: string) => runtime.app.request(
+      '/api/sim/v1/scenario-runs/' + scenario.scenarioRunId + '/actions/advance-time', {
+        method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({ input: { expectedVirtualTime: scenario.virtualTime, targetVirtualTime } }),
+      })
+    return { runtime, read, advance }
+  }
+  const first = await boot()
+  try {
+    expect(Date.parse((await first.read()).now)).toBe(wall)
+  } finally { await first.runtime.close() }
+  wall += 25
+  const second = await boot()
+  try {
+    expect(Date.parse((await second.read()).now)).toBe(wall)
+    const before = await second.read()
+    const ticks: string[] = []
+    second.runtime.workflow.businessClock.onTick(event => ticks.push(event.now))
+    second.runtime.database.driver.exec(`CREATE TEMP TRIGGER fail_clock AFTER UPDATE OF virtual_time
+      ON scenario_epoch_state BEGIN SELECT RAISE(ABORT, 'clock rollback'); END`)
+    const target = '2027-12-31T16:30:00.123Z'
+    expect((await second.advance(target)).status).toBe(500)
+    expect(await second.read()).toEqual(before)
+    expect(ticks).toEqual([])
+    second.runtime.database.driver.exec('DROP TRIGGER fail_clock')
+    wall += 10
+    expect((await second.advance(target)).status).toBe(200)
+    expect(ticks).toEqual([target])
+  } finally { await second.runtime.close() }
+  wall += 1234
+  const third = await boot()
+  try {
+    expect(await third.read()).toMatchObject({ now: '2027-12-31T16:30:01.357Z', revision: 2 })
+  } finally { await third.runtime.close() }
 })

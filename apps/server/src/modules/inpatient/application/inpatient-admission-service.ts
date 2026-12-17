@@ -1,3 +1,4 @@
+import { VirtualBusinessClock } from '../../../kernel/index.ts'
 import { doctorInpatientHistoryRecordSchema } from '@clinmesh/contracts/agent'
 import {
   advanceVirtualTimeInputSchema,
@@ -483,7 +484,11 @@ export class InpatientAdmissionService {
     }, () => {
       const current = this.#unit.virtualTime(context)
       const targetMs = Date.parse(input.targetVirtualTime)
-      if (Date.parse(input.expectedVirtualTime) !== Date.parse(current) || targetMs < Date.parse(current)) {
+      const expectedMs = Date.parse(input.expectedVirtualTime)
+      const anchor = this.#unit.commands.businessClock
+      if (!(anchor instanceof VirtualBusinessClock) ||
+        expectedMs < Date.parse(anchor.state.readEpochState(context)!.virtualTime) ||
+        expectedMs > Date.parse(current) || targetMs < Date.parse(current)) {
         throw new InpatientError('VIRTUAL_TIME_CONFLICT', '虚拟时间已变化或目标时间早于当前时间')
       }
       const midnights = enumerateShanghaiBusinessMidnights(current, input.targetVirtualTime)

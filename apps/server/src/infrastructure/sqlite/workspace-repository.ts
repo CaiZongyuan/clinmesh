@@ -830,7 +830,7 @@ export class WorkspaceRepository {
     return z.array(activeWorkspaceRowSchema).parse(rows)
   }
 
-  listLiveClockContexts(): Array<z.infer<typeof activeWorkspaceRowSchema>> {
+  listClockContexts(mode: 'live' | 'sandbox'): Array<z.infer<typeof activeWorkspaceRowSchema>> {
     const rows = this.#database.driver.prepare(`
       SELECT workspace.workspace_id AS workspaceId, epoch.epoch AS epoch,
         run.scenario_run_id AS scenarioRunId
@@ -846,9 +846,9 @@ export class WorkspaceRepository {
           ORDER BY candidate.started_at DESC, candidate.scenario_run_id DESC
           LIMIT 1
         )
-      WHERE workspace.world_mode = 'live' AND epoch.state = 'active'
+      WHERE workspace.world_mode = ? AND epoch.state = 'active'
       ORDER BY workspace.workspace_id
-    `).all()
+    `).all(mode)
     return z.array(activeWorkspaceRowSchema).parse(rows)
   }
 

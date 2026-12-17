@@ -5,7 +5,7 @@ import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/di
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
-import { bindInProcessDelegatedSessionRequest, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
+import { bindInProcessDelegatedSessionRequest, createBusinessClock, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
@@ -49,6 +49,7 @@ async function open(existingRoot?: string, beforePackReviewCommit?: (taskKey: st
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), 'clinmesh-866-'))
   if (!roots.includes(root)) roots.push(root)
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     ...(packBindingPlanImpact ? { packBindingPlanImpact } : {}),
     databasePath: join(root, 'main.sqlite'), authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-secret-866-at-least-32',
     cursorSecret: 'synthetic-cursor-secret-866-at-least-32', demoPassword: 'Synthetic-Password-Aa1!', migrationMode: 'apply',
@@ -636,7 +637,9 @@ it('旧病例转换失败保留来源，修复后按科室与医生独立锁版�
   roots.push(root)
   const legacy = openLegacyDatabase(world.root, root)
   const { databasePath } = legacy
-  const commands = new CommandExecutor(legacy, new FhirRepository(legacy))
+  const commands = new CommandExecutor(legacy, new FhirRepository(legacy), {
+    businessClock: createBusinessClock({ mode: 'wall', now: () => new Date('2026-08-24T01:00:00Z') }),
+  })
   const ids = [caseId, second.caseId]
   for (const subjectId of ids) {
     const actor = subjectId === caseId ? doctor.actor : other
@@ -1191,8 +1194,11 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
         target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
       }
     })()
-    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_previsit-task.sql'])
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql'])
     target.transaction(() => {
+      target.exec(`UPDATE main.scenario_epoch_state AS target SET wall_anchor_ms = source.wall_anchor_ms
+        FROM fixture.scenario_epoch_state AS source
+        WHERE target.workspace_id = source.workspace_id AND target.epoch = source.epoch`)
       const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
       expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)
       expect(target.prepare('INSERT INTO care_plan_revision SELECT * FROM fixture.care_plan_revision').run().changes).toBe(2)
@@ -1518,7 +1524,7 @@ it('获授权智能体可查询入组但不能确认或退出，跨工作区患�
   const original = w.doctor.actor
   const scope = { workspaceId: 'other-866', epoch: original.epoch, scenarioRunId: 'run-other-866', scenarioId: 'synthetic', workspaceName: '另一工作区' }
   new WorkspaceRepository(database).install(scope)
-  database.driver.prepare(`INSERT INTO scenario_epoch_state VALUES (?,?,?,?,1,'2026-08-24T00:00:00.000Z',1,'initial')`).run(scope.workspaceId, scope.epoch, scope.scenarioRunId, scope.scenarioId)
+  database.driver.prepare(`INSERT INTO scenario_epoch_state VALUES (?,?,?,?,1,'2026-08-24T00:00:00.000Z',1,'initial',1787533200000)`).run(scope.workspaceId, scope.epoch, scope.scenarioRunId, scope.scenarioId)
   const registrar = await w.login('registrar@demo.clinmesh.local')
   database.driver.prepare("UPDATE workspace_membership SET status='suspended' WHERE workspace_id=? AND actor_id=?").run(original.workspaceId, registrar.actor.actorId)
   database.driver.prepare(`INSERT INTO workspace_membership SELECT 'other-member', ?, user_id, ?, 'active', created_at FROM workspace_membership WHERE workspace_id=? AND actor_id=?`).run(scope.workspaceId, original.actorId, original.workspaceId, registrar.actor.actorId)

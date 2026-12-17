@@ -1286,6 +1286,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         'module:voice:register',
         'module:voice:link',
         'module:voice:start',
+        'kernel:setInterval:60000',
         'kernel:modelUsage.subscribe',
         'kernel:setInterval:25',
         'kernel:setInterval:25',
@@ -1294,7 +1295,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         'kernel:setInterval:15000',
         'kernel:setInterval:60000',
       ])
-      expect(activeTimers.size).toBe(6)
+      expect(activeTimers.size).toBe(7)
       expect(runtimeWithAutoDispatch.voice).toBeDefined()
       await runtimeWithAutoDispatch.close()
       runtimes.pop()
@@ -1313,13 +1314,14 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       })
       runtimes.push(runtimeManualDispatch)
       expect(lifecycleTrace).toEqual([
+        'kernel:setInterval:60000',
         'kernel:modelUsage.subscribe',
         'kernel:setInterval:3600000',
         'kernel:setInterval:3600000',
         'kernel:setInterval:15000',
         'kernel:setInterval:60000',
       ])
-      expect(activeTimers.size).toBe(4)
+      expect(activeTimers.size).toBe(5)
       await runtimeManualDispatch.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)
@@ -1859,7 +1861,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         trustedOrigins: ['http://localhost'],
       })
       runtimes.push(zeroRuntime)
-      expect(activeTimers.size).toBe(6)
+      expect(activeTimers.size).toBe(7)
       await zeroRuntime.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)

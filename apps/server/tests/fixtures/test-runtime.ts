@@ -131,6 +131,8 @@ const ensureCatalogTemplatePath = createWorkerTemplateCache(
   },
 )
 
+const fixedBusinessTime = () => new Date('2026-08-24T01:00:00Z')
+
 const ensureSeededTemplatePath = createWorkerTemplateCache(
   'clinmesh-seeded-template-',
   async seededDir => {
@@ -148,6 +150,7 @@ const ensureSeededTemplatePath = createWorkerTemplateCache(
       },
       databasePath: targetPath,
       databaseSynchronous: 'OFF',
+      businessNow: fixedBusinessTime,
       demoPassword: TEMPLATE_DEMO_PASSWORD,
       imagingAssetDirectory: join(seededDir, 'imaging-assets'),
       imagingCatalogDirectory: join(seededDir, 'imaging-catalog'),
@@ -175,6 +178,7 @@ function canUseSeededTemplate(options: CreateClinMeshRuntimeOptions): boolean {
   return canUseMigratedTemplate(options)
     && options.passwordHasher === undefined
     && options.now === undefined
+    && options.businessNow === undefined
     && options.referenceDatabasePath === undefined
     && options.activeReferenceReleaseId === undefined
     && options.guidelineDatabasePath === undefined
@@ -266,6 +270,7 @@ export async function createTestClinMeshRuntime(
   }
 
   const runtime = await createClinMeshRuntime({
+    businessNow: fixedBusinessTime,
     ...runtimeOptions,
     demoProfile: runtimeOptions.demoProfile ?? 'full-hospital',
     createBaselineRuntime: runtimeOptions.createBaselineRuntime ?? createTestClinMeshRuntime,

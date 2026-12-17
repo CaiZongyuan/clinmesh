@@ -369,6 +369,7 @@ export interface CreateClinMeshRuntimeOptions {
   catalogEnrichmentModel?: string
   consultationModel?: string
   patientPersonaModel?: string
+  businessNow?: () => Date
   now?: () => Date
   outboxRetryDelayMs?: number
   performanceObserver?: SqlitePerformanceObserver
@@ -988,8 +989,9 @@ async function bootClinMeshRuntime(
     }
     const businessClock = configuredWorldMode === 'live'
       ? createBusinessClock({ mode: 'wall', dueWork, ...clockOptions })
-      : createBusinessClock({ mode: 'virtual', database, dueWork })
+      : createBusinessClock({ mode: 'virtual', database, dueWork, ...clockOptions, ...(options.businessNow && { now: options.businessNow }) })
     clockForCleanup = businessClock
+    if (businessClock.mode === 'virtual') businessClock.initializeLegacyAnchors()
     telemetry.setRuntimeMetricsCollector(() => {
       let sqliteWalBytes = 0
       if (!isMemoryDb) {
@@ -1853,31 +1855,29 @@ async function bootClinMeshRuntime(
         },
       })
     }
-    if (businessClock.mode === 'wall') {
-      kernelTasks.push({
-        name: 'business-clock-pump',
-        start: () => {
-          const timer = setInterval(() => {
-            let contexts: ReturnType<WorkspaceRepository['listLiveClockContexts']>
+    kernelTasks.push({
+      name: 'business-clock-pump',
+      start: () => {
+        const timer = setInterval(() => {
+          let contexts: ReturnType<WorkspaceRepository['listClockContexts']>
+          try {
+            contexts = workspaceRepo.listClockContexts(configuredWorldMode)
+          } catch (error) {
+            reportRuntimeError({ error, scope: 'business-clock-pump' })
+            return
+          }
+          for (const context of contexts) {
             try {
-              contexts = workspaceRepo.listLiveClockContexts()
+              businessClock.triggerTick(context)
             } catch (error) {
               reportRuntimeError({ error, scope: 'business-clock-pump' })
-              return
             }
-            for (const context of contexts) {
-              try {
-                businessClock.triggerTick(context)
-              } catch (error) {
-                reportRuntimeError({ error, scope: 'business-clock-pump' })
-              }
-            }
-          }, businessClock.tickIntervalMs)
-          timer.unref()
-          return () => clearInterval(timer)
-        },
-      })
-    }
+          }
+        }, businessClock.tickIntervalMs)
+        timer.unref()
+        return () => clearInterval(timer)
+      },
+    })
     if (modelExec?.subscribeModelUsage !== undefined) {
       kernelTasks.push({
         name: 'model-usage-recovery-subscription',

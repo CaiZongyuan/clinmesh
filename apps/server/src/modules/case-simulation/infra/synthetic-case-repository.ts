@@ -445,15 +445,28 @@ export class SyntheticCaseRepository {
     }
   }
 
+  visitDate(workspaceId: string, epoch: string, scope: string) {
+    return z.object({ visit_date: z.iso.date() }).optional().parse(this.#database.driver.prepare(`
+      SELECT visit_date FROM coronary_visit_date WHERE workspace_id=? AND epoch=? AND selection_hash=?
+    `).get(workspaceId, epoch, scope))?.visit_date
+  }
+
+  saveVisitDate(workspaceId: string, epoch: string, scope: string, caseId: string, date: string) {
+    this.#database.driver.prepare(`
+      INSERT INTO coronary_visit_date VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING
+    `).run(workspaceId, epoch, scope, caseId, date)
+  }
+
   registrationAuthoring(input: { workspaceId: string; epoch: string; registrationId: string }) {
     const row = this.#database.driver.prepare(`
-      SELECT p.authoring_json FROM synthetic_case_materialization m
+      SELECT p.authoring_json, d.visit_date FROM synthetic_case_materialization m
+      JOIN coronary_visit_date d ON d.workspace_id=m.workspace_id AND d.epoch=m.epoch AND d.case_id=m.case_id
       JOIN synthetic_patient_profile p ON p.workspace_id = m.workspace_id AND p.profile_id = m.profile_id
       WHERE m.workspace_id = ? AND m.epoch = ? AND m.registration_id = ? AND p.provider_id = 'clinmesh-authored'
     `).get(input.workspaceId, input.epoch, input.registrationId)
     if (!row) return undefined
-    const { authoring_json } = z.object({ authoring_json: z.string() }).parse(row)
-    return z.object({ packageId: z.string(), packageVersion: z.string(), draftId: z.string() }).parse(JSON.parse(authoring_json))
+    const { authoring_json, visit_date } = z.object({ authoring_json: z.string(), visit_date: z.iso.date() }).parse(row)
+    return { visitDate: visit_date, ...z.object({ packageId: z.string(), packageVersion: z.string(), draftId: z.string() }).parse(JSON.parse(authoring_json)) }
   }
 
   findMaterializationForOutpatientCase(

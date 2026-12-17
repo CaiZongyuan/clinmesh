@@ -1005,7 +1005,8 @@ export class OutpatientConsultationService {
         : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
       ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
       ...(this.#context.hasDiagnostics
-        ? { sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
+        ? { timeAdvances: this.#context.diagnostics.timeAdvances?.(context, row.case_id) ?? [],
+            sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
       presentation,
@@ -1015,7 +1016,7 @@ export class OutpatientConsultationService {
       status: row.status,
       taskId: row.doctor_task_id,
       taskVersion,
-      ...(triage === undefined ? {} : { triage }),
+      ...(triage === undefined ? {} : { triage: { ...triage, ...(row.triage_recorded_at && { recordedAt: row.triage_recorded_at }) } }),
     } as z.infer<typeof doctorCaseDetailSchema>
   }
 

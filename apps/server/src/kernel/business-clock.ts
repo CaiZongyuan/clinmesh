@@ -23,7 +23,7 @@ export interface SeedEpochClockStateInput {
   readonly scenarioRunId: string
   readonly scenarioId: string
   readonly deterministicSeed: number
-  readonly virtualTime: string
+  readonly virtualTime?: string
   readonly initialStateHash: string
   readonly clockRevision?: number
 }
@@ -90,6 +90,7 @@ interface AdvanceTransactionOutcome {
 const isoDatetimeWithOffsetSchema = z.iso.datetime({ offset: true })
 
 const virtualTimeRowSchema = z.object({
+  wall_anchor_ms: z.number().int(),
   virtual_time: isoDatetimeWithOffsetSchema,
 }).strict()
 
@@ -126,7 +127,7 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   #updateVirtualTimeByEpochStmt: PreparedStatement | undefined
   #updateVirtualTimeByRunStmt: PreparedStatement | undefined
 
-  constructor(database: ClinMeshDatabase) {
+  constructor(database: ClinMeshDatabase, private readonly wallNow = () => new Date()) {
     this.#database = database
   }
 
@@ -191,18 +192,18 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     }
   }
 
-  readVirtualTime(context: BusinessClockContext): string | undefined {
+  readVirtualTime(context: BusinessClockContext, wallMs = this.wallNow().getTime()): string | undefined {
     let rawRow: unknown
     if (context.scenarioRunId === undefined) {
       this.#readVirtualTimeByEpochStmt ??= this.#database.driver.prepare(`
-        SELECT virtual_time
+        SELECT virtual_time, wall_anchor_ms
         FROM scenario_epoch_state
         WHERE workspace_id = ? AND epoch = ?
       `)
       rawRow = this.#readVirtualTimeByEpochStmt.get(context.workspaceId, context.epoch)
     } else {
       this.#readVirtualTimeByRunStmt ??= this.#database.driver.prepare(`
-        SELECT virtual_time
+        SELECT virtual_time, wall_anchor_ms
         FROM scenario_epoch_state
         WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
       `)
@@ -212,7 +213,10 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
         context.scenarioRunId,
       )
     }
-    return virtualTimeRowSchema.optional().parse(rawRow)?.virtual_time
+    const row = virtualTimeRowSchema.optional().parse(rawRow)
+    if (!row) return undefined
+    const elapsed = wallMs - row.wall_anchor_ms
+    return elapsed === 0 ? row.virtual_time : new Date(Date.parse(row.virtual_time) + elapsed).toISOString()
   }
 
   readClockRevision(context: BusinessClockContext): number | undefined {
@@ -240,7 +244,10 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   }
 
   seedEpochState(input: SeedEpochClockStateInput): void {
-    const virtualTimeResult = isoDatetimeWithOffsetSchema.safeParse(input.virtualTime)
+    const wallMs = this.wallNow().getTime()
+    const local = new Date(wallMs + 8 * 3600_000).toISOString()
+    const initial = local.slice(0, local.endsWith('.000Z') ? -5 : -1) + '+08:00'
+    const virtualTimeResult = isoDatetimeWithOffsetSchema.safeParse(input.virtualTime ?? initial)
     if (!virtualTimeResult.success) {
       throw new BusinessClockError(
         'INVALID_CLOCK_TIME',
@@ -257,8 +264,8 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     this.#seedEpochStateStmt ??= this.#database.driver.prepare(`
       INSERT INTO scenario_epoch_state (
         workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
-        virtual_time, clock_revision, initial_state_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        virtual_time, clock_revision, initial_state_hash, wall_anchor_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     this.#seedEpochStateStmt.run(
       input.workspaceId,
@@ -269,6 +276,7 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
       virtualTimeResult.data,
       clockRevision,
       input.initialStateHash,
+      wallMs,
     )
   }
 
@@ -276,17 +284,19 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     context: BusinessClockContext,
     targetIso: string,
     changed: boolean,
+    wallMs: number,
   ): { readonly virtualTime: string; readonly clockRevision: number } | undefined {
     let rawRow: unknown
     if (context.scenarioRunId === undefined) {
       this.#updateVirtualTimeByEpochStmt ??= this.#database.driver.prepare(`
         UPDATE scenario_epoch_state
-        SET virtual_time = ?, clock_revision = clock_revision + ?
+        SET virtual_time = ?, wall_anchor_ms = ?, clock_revision = clock_revision + ?
         WHERE workspace_id = ? AND epoch = ?
         RETURNING virtual_time, clock_revision
       `)
       rawRow = this.#updateVirtualTimeByEpochStmt.get(
         targetIso,
+        wallMs,
         changed ? 1 : 0,
         context.workspaceId,
         context.epoch,
@@ -294,12 +304,13 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
     } else {
       this.#updateVirtualTimeByRunStmt ??= this.#database.driver.prepare(`
         UPDATE scenario_epoch_state
-        SET virtual_time = ?, clock_revision = clock_revision + ?
+        SET virtual_time = ?, wall_anchor_ms = ?, clock_revision = clock_revision + ?
         WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
         RETURNING virtual_time, clock_revision
       `)
       rawRow = this.#updateVirtualTimeByRunStmt.get(
         targetIso,
+        wallMs,
         changed ? 1 : 0,
         context.workspaceId,
         context.epoch,
@@ -321,6 +332,7 @@ export function createEpochClockStateStore(database: ClinMeshDatabase): Business
 
 export interface VirtualBusinessClockOptions {
   readonly mode: 'virtual'
+  readonly now?: () => Date
   readonly database: ClinMeshDatabase
   readonly dueWork?: DueWorkOptions
 }
@@ -406,7 +418,21 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
   readonly #state: SqliteEpochClockStateStore
   readonly #pendingTickStack: BusinessClockTickEvent[][] = []
 
-  constructor(database: ClinMeshDatabase, dueWork: DueWorkOptions = {}) {
+  /** 旧版静态时钟在首次启动时开始计时，保留原业务时间与版本。 */
+  initializeLegacyAnchors(): void {
+    this.#database.driver.prepare(`
+      UPDATE scenario_epoch_state SET wall_anchor_ms = ?
+      WHERE wall_anchor_ms IS NULL AND workspace_id IN (SELECT workspace_id FROM workspace WHERE world_mode = 'sandbox')
+    `).run(this.wallNow().getTime())
+  }
+
+  readonly tickIntervalMs = DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS
+
+  triggerTick(context: BusinessClockContext): void {
+    this.notifyTick({ mode: this.mode, context, now: this.now(context), revision: this.revision(context) })
+  }
+
+  constructor(database: ClinMeshDatabase, dueWork: DueWorkOptions = {}, private readonly wallNow = () => new Date()) {
     let { isEpochActive } = dueWork
     if (isEpochActive === undefined) {
       const workspaces = new WorkspaceRepository(database)
@@ -414,7 +440,7 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
     }
     super({ ...dueWork, isEpochActive })
     this.#database = database
-    this.#state = new SqliteEpochClockStateStore(database)
+    this.#state = new SqliteEpochClockStateStore(database, wallNow)
     this.state = {
       hasEpochState: (workspaceId, epoch) => this.#state.hasEpochState(workspaceId, epoch),
       readEpochState: context => this.#state.readEpochState(context),
@@ -492,7 +518,8 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
     targetIso: string,
     targetMs: number,
   ): AdvanceTransactionOutcome {
-    const current = this.#state.readVirtualTime(context)
+    const wallMs = this.wallNow().getTime()
+    const current = this.#state.readVirtualTime(context, wallMs)
     if (current === undefined) {
       throw new BusinessClockError(
         'CLOCK_STATE_MISSING',
@@ -507,7 +534,7 @@ export class VirtualBusinessClock extends BusinessClockWithTicks implements Busi
       )
     }
     const changed = targetMs !== currentMs
-    const updated = this.#state.updateVirtualTime(context, targetIso, changed)
+    const updated = this.#state.updateVirtualTime(context, targetIso, changed, wallMs)
     if (updated === undefined) {
       throw new BusinessClockError(
         'CLOCK_STATE_MISSING',
@@ -679,5 +706,5 @@ export function createBusinessClock(options: BusinessClockOptions): BusinessCloc
       ...(options.tickIntervalMs === undefined ? {} : { tickIntervalMs: options.tickIntervalMs }),
     })
   }
-  return new VirtualBusinessClock(options.database, options.dueWork)
+  return new VirtualBusinessClock(options.database, options.dueWork, options.now)
 }

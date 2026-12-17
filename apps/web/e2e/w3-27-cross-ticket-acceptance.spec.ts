@@ -321,10 +321,10 @@ test('AC2：门诊手写、普通与听写建议共存部分采纳，双次刷�
     const examQuote = '双肺呼吸音清，未闻及啰音。'
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '0', finalized: true, text: examQuote, timing: { status: 'known', startMs: 0, endMs: 1200 },
-    }, true)
+    }, true, '2026-08-24T01:00:00.000Z')
     ambRepo.saveSegment(['workspace-demo', 'epoch-1', sessionId], streamId, {
       id: '1', finalized: true, text: hpiQuote, timing: { status: 'known', startMs: 1300, endMs: 2600 },
-    }, false)
+    }, false, '2026-08-24T01:00:01.300Z')
 
     // 医生手写基础病历字段
     const editRes = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/edit`, {
