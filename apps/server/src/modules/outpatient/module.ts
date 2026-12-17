@@ -1,3 +1,4 @@
+import { readPrevisitRecords } from './application/previsit-records.ts'
 import { PREVISIT_TASK_PORT } from '../previsit/ports.ts'
 import type { PatientChannelSession } from '../identity/ports.ts'
 import type { PatientRoleCard } from '@clinmesh/contracts/patient-channel'
@@ -1274,6 +1275,17 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       return {
         link(linkContext) {
           if (intake) previsitTasks()?.bindPatientTurn(intake.recordPatientTurn)
+          previsitTasks()?.bindHospitalRecords(session => {
+            if (!session.verified || !session.revisit) return []
+            const visit = cases.previsitRegistration(session)
+            if (!visit?.revisit || visit.patientId !== session.patientId) return []
+            return readPrevisitRecords(session, cases.recentCompletedVisits(session, session.patientId, visit.visitDate), {
+              fhir, hospital: resolveHospitalName(session),
+              catalogName: (id, kind) => hospitalCatalog.findActiveOutpatientCatalogItem(session.workspaceId, session.epoch, id, kind)?.name_zh,
+              diagnostics: linkContext.ports.tryResolve(DIAGNOSTICS_PORT),
+              pharmacy: linkContext.ports.tryResolve(PHARMACY_PORT),
+            })
+          })
           previsitTasks()?.bindWaitingRoom(session => {
             const visit = cases.previsitRegistration(session, true)
             if (!visit || visit.patientId !== session.patientId) return

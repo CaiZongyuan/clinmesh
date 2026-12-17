@@ -134,7 +134,7 @@ export const previsitModule: ModuleDefinition = {
             const turn = tasks.record(raw, currentSession, now, input.text, suggestion, input.revision, input.source)
             if (view.opened) tasks.patientTurn?.(currentSession, view, input.text, turn, now)
           }
-          else if (input.action === 'open') tasks.open(currentSession, input.revision, suggestion)
+          else if (input.action === 'open') tasks.open(raw, currentSession, input.revision, suggestion)
           else tasks.submit(raw, { visitId, patientId }, now, { revision: input.revision })
           return { data: tasks.view(currentSession), effects: [
             { kind: 'updated' as const, reference: `PrevisitTask/${visitId}`, versionId: String(input.revision + 1) },

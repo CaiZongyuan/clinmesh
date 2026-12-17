@@ -125,7 +125,8 @@ it('PrevisitClinicalContextPort 动态读取获准专病采集项与可见既往
         return {
           model: input.model,
           content: JSON.stringify({
-            reply: callIndex === 1 ? '您以前有原发性高血压' : '明白，发作最明显时大概几分难受呢？',
+            reply: callIndex === 1 ? '您以前有原发性高血压' : callIndex === 2
+              ? '明白，发作最明显时大概几分难受呢？' : '您现在还在吃阿托伐他汀钙片吗？',
             guides: ['冠心病与冠脉介入专病包', '磺胺类药物'], card: null, changes: [], intents: [],
             gap: 'severity', closure: null, needsOnsite: false,
           }),
@@ -202,4 +203,16 @@ it('PrevisitClinicalContextPort 动态读取获准专病采集项与可见既往
   expect(turn2.card.question).toBe('明白，发作最明显时大概几分难受呢？')
   expect(turn2.openuiProgram).toBeUndefined()
   expect(JSON.stringify(turn2)).not.toMatch(/专病包|冠心病/)
+
+  const confirm = async (view: typeof turn2, value: string) => {
+    const result = intakeViewSchema.parse(await (await request({
+      action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value,
+    })).json())
+    if (result.status !== 'active') throw new Error('预期对话继续')
+    return result
+  }
+  const turn3 = await confirm(turn2, '我想续方')
+  expect(turn3.card.question).toBe('这个问题请医生当面判断。')
+  const turn4 = await confirm(turn3, '我想续阿托伐他汀钙片')
+  expect(turn4.card.question).toBe('您现在还在吃阿托伐他汀钙片吗？')
 })

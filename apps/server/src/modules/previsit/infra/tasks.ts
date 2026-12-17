@@ -68,12 +68,21 @@ export class PrevisitTasks implements PrevisitTaskPort {
 
   patientTurn?: Parameters<PrevisitTaskPort['bindPatientTurn']>[0]
   bindPatientTurn: PrevisitTaskPort['bindPatientTurn'] = record => { this.patientTurn = record }
+  private hospitalRecords?: Parameters<PrevisitTaskPort['bindHospitalRecords']>[0]
+  bindHospitalRecords: PrevisitTaskPort['bindHospitalRecords'] = read => { this.hospitalRecords = read }
   private waitingRoom?: Parameters<PrevisitTaskPort['bindWaitingRoom']>[0]
   bindWaitingRoom: PrevisitTaskPort['bindWaitingRoom'] = read => { this.waitingRoom = read }
 
-  open(session: PatientChannelSession, revision: number, suggestion?: Suggestion) {
+  private auditRejections(actor: ActorContext, sessionId: string, turn: number, suggestion?: Suggestion) {
+    const reject = (reason: string) => this.unit.commands.auditRead(actor, 'previsit.reject.' + reason, { sessionId, turn }, 'failed')
+    for (const reason of new Set(suggestion?.rejected)) reject(reason)
+    return reject
+  }
+
+  open(actor: ActorContext, session: PatientChannelSession, revision: number, suggestion?: Suggestion) {
     this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
       if (content.opening || content.messages.length) throw new CommandConflictError('已开场')
+      this.auditRejections(actor, session.sessionId, 0, suggestion)
       content.opening = {
         reply: suggestion?.output?.reply ?? openingReply(content.intake?.respondent),
         guides: suggestion?.output?.guides ?? [], card: suggestion?.presentation ?? null,
@@ -104,7 +113,19 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const visible = (source: { kind: string; sessionId?: string; turn?: number; quote: string }) =>
       source.kind === 'patient' && task.content.messages.some(item => item.sessionId === source.sessionId &&
         item.turn === source.turn && item.text.includes(source.quote))
-    const last = task.content.turns.at(-1)
+    // 换发入口不会继承上一会话的核验。历史卡片也须按当前会话投影。
+    const { opening, turns } = task.content
+    if (session.revisit && !session.verified) {
+      const restricted = (card: NonNullable<PrevisitTaskView['opening']>['card']) => card?.type === 'metric'
+        || card?.type === 'prescription' || (card?.type === 'document' && card.items.some(item => item.origin === 'hospital'))
+      if (opening && restricted(opening.card)) opening.card = null
+      for (const turn of turns) {
+        if (!restricted(turn.presentation ?? null)) continue
+        delete turn.presentation
+        turn.card = null
+      }
+    }
+    const last = turns.at(-1)
     const display = this.waitingRoom?.(session)
     return previsitTaskViewSchema.parse({
       ...organizationState(task.content),
@@ -152,7 +173,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     if (!task) throw new CommandConflictError('预问诊任务不存在')
     const view = this.view(session, task)
     if (view.receipt) throw new CommandConflictError('预问诊任务已关闭')
-    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, view.revision])
+    const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, session.sessionId, session.verified, view.revision])
     const current = this.pending.get(key)
     if (current) {
       if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
@@ -166,7 +187,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const trusted = intake && intakeContext(intake)
     const result = suggest(this.runtime(), session, view, text, intake?.respondent ?? respondent, {
       ...trusted, signal: context?.signal, registration, visit: revisit ? 'return' : 'first', layers, visitDate: task.visitDate,
-      records: [...records, ...this.evidence.submittedMaterials?.(session) ?? []],
+      records: [...records, ...this.hospitalRecords?.(session) ?? [], ...this.evidence.submittedMaterials?.(session) ?? []],
       forbiddenTerms: [...terms, ...trusted?.forbiddenTerms ?? [], ...context?.forbiddenTerms ?? []],
     })
     this.pending.set(key, { text, result })
@@ -191,8 +212,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       const { messages, turns } = content
       const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
       messages.push({ text, at, sessionId, turn, ...(sourceKind && { source: sourceKind }) })
-      const reject = (reason: string) => this.unit.commands.auditRead(actor, 'previsit.reject.' + reason, { sessionId, turn }, 'failed')
-      for (const reason of new Set(suggestion?.rejected)) reject(reason)
+      const reject = this.auditRejections(actor, sessionId, turn, suggestion)
       const output = suggestion?.output
       if (output && suggestion) {
         const { changes, clues, collections, ...reply } = output
