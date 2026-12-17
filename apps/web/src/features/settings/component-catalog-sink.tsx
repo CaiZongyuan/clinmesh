@@ -17,7 +17,7 @@ import {
 } from '@clinmesh/ui/components/combobox'
 import { DataGrid } from '@clinmesh/ui/components/data-grid'
 import { DataTable, type DataTableColumn } from '@clinmesh/ui/components/data-table'
-import { DatePickerField } from '@clinmesh/ui/components/date-picker'
+import { DatePickerField, DateRangePickerField } from '@clinmesh/ui/components/date-picker'
 import {
   Drawer,
   DrawerContent,
@@ -457,6 +457,16 @@ export function ComponentCatalogSink({ locale }: { locale: WorkspaceLocale }): R
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-foreground">{zh ? '随访预约日期（DatePicker）' : 'Follow-up Date'}</span>
                 <DatePickerField defaultValue="2026-09-10" inputAriaLabel={zh ? '随访预约日期' : 'Follow-up date'} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">{zh ? '住院监测区间（DateRangePicker）' : 'Monitoring Date Range'}</span>
+                <DateRangePickerField
+                  defaultValue={['2026-08-19', '2026-08-25']}
+                  presets={[
+                    { label: zh ? '近 3 天' : '3d', value: ['2026-08-23', '2026-08-25'] },
+                    { label: zh ? '近 7 天' : '7d', value: ['2026-08-19', '2026-08-25'] },
+                  ]}
+                />
               </div>
             </div>
 

@@ -18,6 +18,7 @@ import {
 import { calculateInpatientMews, classifyInpatientGlucose } from '@clinmesh/core/inpatient-monitoring'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { DatePickerField } from '@clinmesh/ui/components/date-picker'
 import {
   Dialog,
   DialogClose,
@@ -100,6 +101,69 @@ function isRecordedAtWithinWindow(iso: string | undefined, referenceIso: string 
   return ts <= refMs + 60_000 && ts >= refMs - 30 * 24 * 60 * 60 * 1000
 }
 
+function shanghaiDateBounds(referenceIso: string | undefined): { maxDate?: string; minDate?: string } {
+  if (!referenceIso) return {}
+  const refMs = Date.parse(referenceIso)
+  if (Number.isNaN(refMs)) return {}
+  const toDay = (ms: number) => new Date(ms).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' })
+  return {
+    maxDate: toDay(refMs),
+    minDate: toDay(refMs - 30 * 24 * 60 * 60 * 1000),
+  }
+}
+
+function MonitoringDateTimePicker({
+  id,
+  invalid,
+  locale,
+  maxDate,
+  minDate,
+  onChange,
+  value,
+}: {
+  id: string
+  invalid: boolean
+  locale: WorkspaceLocale
+  maxDate?: string | undefined
+  minDate?: string | undefined
+  onChange: (nextLocal: string) => void
+  value: string
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const [datePart = '', timePart = '12:00'] = value.split('T')
+  return (
+    <div className="flex items-center gap-1.5">
+      <DatePickerField
+        className="min-w-0 flex-1"
+        inputAriaLabel={zh ? '记录日期' : 'Recorded date'}
+        inputId={id}
+        invalid={invalid}
+        locale={locale}
+        max={maxDate}
+        min={minDate}
+        timeZone="Asia/Shanghai"
+        today={maxDate}
+        triggerAriaLabel={zh ? '打开日期日历' : 'Open calendar'}
+        value={datePart || null}
+        onValueChange={(nextDate) => {
+          if (nextDate) onChange(`${nextDate}T${timePart || '12:00'}`)
+        }}
+      />
+      <Input
+        aria-invalid={invalid || undefined}
+        aria-label={zh ? '记录时刻' : 'Recorded time'}
+        className="h-8 w-[6.5rem] shrink-0 font-mono text-xs tabular-nums"
+        type="time"
+        value={timePart}
+        onChange={(e) => {
+          const nextTime = e.target.value
+          if (datePart && nextTime) onChange(`${datePart}T${nextTime}`)
+        }}
+      />
+    </div>
+  )
+}
+
 export function RecordVitalSignsDialog({
   bundle,
   defaultRecordedAt,
@@ -120,7 +184,7 @@ export function RecordVitalSignsDialog({
   const latest = bundle.summary.latestVital
   const referenceIso = defaultRecordedAt ?? latest?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
   const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
-  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+  const { maxDate, minDate } = shanghaiDateBounds(defaultRecordedAt)
 
   const [temp, setTemp] = useState('')
   const [pulse, setPulse] = useState('')
@@ -309,14 +373,14 @@ export function RecordVitalSignsDialog({
                 <FieldLabel htmlFor="mon-vital-time">
                   {t('测量日期与时间（可补录 30 天内班次）', 'Measured date & time (backdatable 30d)')}
                 </FieldLabel>
-                <Input
-                  aria-invalid={!timeValid}
+                <MonitoringDateTimePicker
                   id="mon-vital-time"
-                  max={maxLocal || undefined}
-                  type="datetime-local"
+                  invalid={!timeValid}
+                  locale={locale}
+                  maxDate={maxDate}
+                  minDate={minDate}
                   value={measuredAtLocal}
-                  onChange={(e) => {
-                    const nextVal = e.target.value
+                  onChange={(nextVal) => {
                     setMeasuredAtLocal(nextVal)
                     const inferred = inferShiftFromDatetimeLocal(nextVal)
                     if (inferred) setShiftCode(inferred)
@@ -385,7 +449,7 @@ export function RecordFluidIoDialog({
   const t = (cn: string, en: string) => (zh ? cn : en)
   const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
   const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
-  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+  const { maxDate, minDate } = shanghaiDateBounds(defaultRecordedAt)
 
   const [direction, setDirection] = useState<InpatientFluidDirection>('intake')
   const [category, setCategory] = useState<InpatientFluidCategory>('oral')
@@ -479,16 +543,16 @@ export function RecordFluidIoDialog({
               <FieldLabel htmlFor="mon-fluid-vol">{t('容量 (mL)', 'Volume (mL)')}</FieldLabel>
               <Input id="mon-fluid-vol" type="number" min={1} max={20000} value={volume} onChange={e => setVolume(e.target.value)} />
             </Field>
-            <Field>
+            <Field className="sm:col-span-2">
               <FieldLabel htmlFor="mon-fluid-time">{t('记录日期与时间（可补录）', 'Recorded time (backdatable)')}</FieldLabel>
-              <Input
-                aria-invalid={!timeValid}
+              <MonitoringDateTimePicker
                 id="mon-fluid-time"
-                max={maxLocal || undefined}
-                type="datetime-local"
+                invalid={!timeValid}
+                locale={locale}
+                maxDate={maxDate}
+                minDate={minDate}
                 value={recordedAtLocal}
-                onChange={(e) => {
-                  const nextVal = e.target.value
+                onChange={(nextVal) => {
                   setRecordedAtLocal(nextVal)
                   const inferred = inferShiftFromDatetimeLocal(nextVal)
                   if (inferred) setShiftCode(inferred)
@@ -545,7 +609,7 @@ export function RecordGlucoseDialog({
   const t = (cn: string, en: string) => (zh ? cn : en)
   const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
   const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
-  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+  const { maxDate, minDate } = shanghaiDateBounds(defaultRecordedAt)
 
   const [slot, setSlot] = useState<InpatientGlucoseSlot>('fasting')
   const [value, setValue] = useState('')
@@ -625,13 +689,14 @@ export function RecordGlucoseDialog({
             </Field>
             <Field className="sm:col-span-2">
               <FieldLabel htmlFor="mon-glu-time">{t('测量日期与时间（可补录）', 'Measured time (backdatable)')}</FieldLabel>
-              <Input
-                aria-invalid={!timeValid}
+              <MonitoringDateTimePicker
                 id="mon-glu-time"
-                max={maxLocal || undefined}
-                type="datetime-local"
+                invalid={!timeValid}
+                locale={locale}
+                maxDate={maxDate}
+                minDate={minDate}
                 value={recordedAtLocal}
-                onChange={e => setRecordedAtLocal(e.target.value)}
+                onChange={setRecordedAtLocal}
               />
             </Field>
             {previewFlag ? (
@@ -685,7 +750,7 @@ export function RecordDailyCareDialog({
   const t = (cn: string, en: string) => (zh ? cn : en)
   const referenceIso = defaultRecordedAt ?? bundle.summary.latestVital?.recordedAt ?? `${bundle.summary.todayBusinessDay}T12:00:00+08:00`
   const defaultLocal = toShanghaiDatetimeLocal(referenceIso)
-  const maxLocal = toShanghaiDatetimeLocal(defaultRecordedAt)
+  const { maxDate, minDate } = shanghaiDateBounds(defaultRecordedAt)
 
   const [entryKind, setEntryKind] = useState<InpatientCareEntryKind>(isDoctor ? 'doctor-round' : 'shift-handover')
   const [recordedAtLocal, setRecordedAtLocal] = useState('')
@@ -843,14 +908,14 @@ export function RecordDailyCareDialog({
               </Field>
               <Field className="sm:col-span-2">
                 <FieldLabel htmlFor="mon-care-time">{t('记录日期与时间（可补录 30 天内班次）', 'Recorded date & time (backdatable 30d)')}</FieldLabel>
-                <Input
-                  aria-invalid={!timeValid}
+                <MonitoringDateTimePicker
                   id="mon-care-time"
-                  max={maxLocal || undefined}
-                  type="datetime-local"
+                  invalid={!timeValid}
+                  locale={locale}
+                  maxDate={maxDate}
+                  minDate={minDate}
                   value={recordedAtLocal}
-                  onChange={(e) => {
-                    const nextVal = e.target.value
+                  onChange={(nextVal) => {
                     setRecordedAtLocal(nextVal)
                     const inferred = inferShiftFromDatetimeLocal(nextVal)
                     if (inferred) setShiftCode(inferred)

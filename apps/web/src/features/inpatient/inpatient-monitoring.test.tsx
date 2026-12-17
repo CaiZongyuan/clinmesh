@@ -826,14 +826,14 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
       </QueryClientProvider>,
     )
 
-    // 1. 默认近 7 天窗口：显示 08-18 ~ 08-24 共 7 次测量，可向前翻段
-    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-18 ~ 08-24')
+    // 1. 复用 @clinmesh/ui DateRangePickerField：默认近 7 天（7 / 7），打开日历预设可切「近 3 天」「全部住院日」
     expect(screen.getByTestId('vital-point-indicator').textContent).toContain('7 / 7')
-    await user.click(screen.getByTestId('monitoring-window-prev'))
-    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-11 ~ 08-17')
+    await user.click(screen.getByRole('button', { name: '打开监测日期日历' }))
+    await user.click(await screen.findByRole('button', { name: '近 3 天' }))
     expect(screen.getByTestId('vital-point-indicator').textContent).toContain('3 / 3')
-    await user.click(screen.getByTestId('monitoring-window-next'))
-    expect(screen.getByTestId('monitoring-window-label').textContent).toBe('08-18 ~ 08-24')
+    await user.click(screen.getByRole('button', { name: '打开监测日期日历' }))
+    await user.click(await screen.findByRole('button', { name: '全部住院日' }))
+    expect(screen.getByTestId('vital-point-indicator').textContent).toContain('10 / 10')
 
     // 2. 声明式扩展轨道在有数据时自动呈现（NRS / 出入量 / 血糖 / 关键检验），且可通过「轨道显示」开关与恢复默认
     expect(screen.getByTestId('monitoring-track-pain-nrs')).toBeDefined()
@@ -855,10 +855,13 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     expect(screen.getByTestId('three-test-week-label').textContent).toContain('第 1 / 2 周')
     expect(screen.getByTestId('inpatient-three-test-sheet').textContent).toContain('2026-08-15')
 
-    // 4. 录体征弹窗支持修改补录时间并携带 +08:00 ISO measuredAt 提交
+    // 4. 录体征弹窗复用 DatePickerField + 时刻输入，修改补录日期与时刻后携带 +08:00 ISO measuredAt 提交
     await user.click(screen.getByRole('button', { name: '录体征' }))
-    const timeInput = await screen.findByLabelText(/测量日期与时间/)
-    fireEvent.change(timeInput, { target: { value: '2026-08-22T08:30' } })
+    const dateInput = await screen.findByLabelText('记录日期')
+    await user.clear(dateInput)
+    await user.type(dateInput, '2026/08/22{Enter}')
+    const clockInput = screen.getByLabelText('记录时刻')
+    fireEvent.change(clockInput, { target: { value: '08:30' } })
     await user.click(screen.getByRole('button', { name: '保存生命体征' }))
     expect(mutateSpy).toHaveBeenCalledTimes(1)
     const vitalCall = mutateSpy.mock.calls[0]?.[0] as { operation: string; input: { measuredAt?: string } }

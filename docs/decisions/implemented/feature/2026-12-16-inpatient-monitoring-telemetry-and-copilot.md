@@ -27,9 +27,10 @@ Status: implemented
    - 新增纯客户端视图与一次性动作桥接 `apps/web/src/shell/inpatient-copilot-bridge.ts`（仅存客户端选中床位、写锁态、已采纳/忽略 UI 标记与一次性唤起/动作指令，按工作区/Epoch/岗位签名自动重置，**绝不在 Zustand 中镜像服务端 payload**），并由 `apps/web/src/features/assistant/inpatient-copilot-data.ts` 经 `useCachedQueryData` 直接订阅 TanStack Query 缓存派生实时床旁快照（覆盖 `ckd-epi-2021-egfr` 评分与本院检验目录血钾/肌酐编码），严格保持 `features/inpatient` 与 `features/assistant` 零直接导入。
    - 新增 `inpatient-ward-ai-radar.tsx` 嵌入病区全景板顶部，按 MEWS/少尿/低氧/围术期/上报确定性排定今日查房优先级；在监测异常体征、24h 出入量异常与异常检验微标尺挂载行内 `✦ AI 归因 / 解读` 按钮，点击后自动展开右侧抽屉并待接诊上下文绑定一致后再发送带客观数据的精准提问。
    - 扩展 `ClinicianAssistantSidebar` 为住院医生开放「智能建议 | AI 助手」双页签，新增 `inpatient-suggestions-model.ts` 与 `inpatient-suggestions-pane.tsx`，顶部原位承接 `ClinicianApprovalCard`（严守 `data-agent-confirm` 高危审批门禁），中部确定性展示窦缓 β 阻滞剂拦截、低氧、少尿超负荷、CKD 3b+ 与高钾红线，并提供一键采纳查房 SBAR 回应建议（调用真实 `inpatient.daily-care.record` 并在服务端成功提交后才标记已采纳并实时对账为「已写入查房 ✓」）。
-5. **跨天/多周趋势无截断、30 天补录时间闭环与声明式可插拔轨道引擎（`#1061`）**：
-   - 四个监测录入弹窗（`inpatient-monitoring-dialogs.tsx`）统一接入 `defaultRecordedAt`（默认当前院内时间）与 `datetime-local` 补录时间控件，按上海时区 `+08:00` 透传 `measuredAt` / `recordedAt`，前端对齐后端 30 天内补录窗口校验并自动推断白/晚/夜班次。
-   - `inpatient-monitoring.tsx` 将平铺日期按钮升级为「`近 24h / 近 3 天 / 近 7 天 / 全部` 窗口分段 + `‹/›` 跨段翻页 + 单日聚焦下拉」；移除 `InpatientFluidIoChart`（原 `.slice(-5)`）与 `InpatientGlucoseChart`（原 `.slice(-10)`）硬截断，将 `InpatientThreeTestSheet` 升级为标准 **7 日/页** 跨周翻页三测单，并将选中时点切换器由无限平铺按钮改为紧凑步进器（`‹ 第 k / N 次 ›` + `最新`）。
+5. **跨天/多周趋势无截断、复用共享日期选择器闭环与声明式可插拔轨道引擎（`#1061`）**：
+   - 在 `@clinmesh/ui/components/date-picker`（基于 `@ui-sdk/react/date-picker`）补齐 Portal 容器支持并新增共享 `DateRangePickerField`（原生 `mode="range"` + `DatePickerPreset` + `DatePickerClear`），同步在组件工作坊补齐可视示例。
+   - `inpatient-monitoring.tsx` 顶栏直接复用 `DateRangePickerField` 承接「今日 / 近 3 天 / 近 7 天 / 全部住院日」预设、自定义起止区间与连点单日筛选；四个监测录入弹窗（`inpatient-monitoring-dialogs.tsx`）统一复用 `DatePickerField` + 时刻输入（按上海时区 `+08:00` 透传 `measuredAt` / `recordedAt`，日历原生限制 30 天内补录并自动推断班次），移除所有散装日期下拉框与浏览器原生 `datetime-local` 控件。
+   - 移除 `InpatientFluidIoChart`（原 `.slice(-5)`）与 `InpatientGlucoseChart`（原 `.slice(-10)`）硬截断，将 `InpatientThreeTestSheet` 升级为标准 **7 日/页** 跨周翻页三测单，并将选中时点切换器由无限平铺按钮改为紧凑步进器（`‹ 第 k / N 次 ›` + `最新`）。
    - 新增声明式监测轨道注册表 `apps/web/src/features/inpatient/inpatient-monitoring-track-registry.ts`（4 基础轨 + 4 `when-present` 专科扩展轨：`pain-nrs` 疼痛 NRS、`fluid-io` 24h 出入量、`poct-glucose` 床旁血糖、`key-labs` 关键检验纵向曲线；动态 `events / medications / investigations` 三类时间轴通道隐藏空行），通过 `MonitoringTracksPopover`（`轨道显示 (m/n)` + 本机持久化偏好 Store `useMonitoringTrackPrefsStore` + `恢复默认`）自由启停；多轨区已呈现出入量或血糖曲线时，下方明细卡自动隐藏重复图表。
    - 在 `preview-demo-service.ts` 将 2 床赵德明充实为 7 天连续演变轨迹（`08-19` → `08-25`：12 组多班次体征由 MEWS 0 演进至 MEWS 4、7 日出入量由 `-50 mL` 演进至 `+1570 mL` 伴少尿 380 mL、7 日床旁血糖与 3 条分级照料/升级记录，并在次日 12:00 经真实检验命令复查肾功/电解质形成纵向复查点），其余床位与门诊日期保持零改动。
 
