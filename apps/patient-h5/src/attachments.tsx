@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Camera, ChevronLeft, FileText, ImageIcon, RefreshCw, X } from 'lucide-react'
-import { documentReceiptSchema, patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
-import { prepare, sameContent } from './upload.tsx'
+import { documentReceiptSchema, patientDocumentsSchema, type DocumentRecognition, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
+import { prepare, sameContent, Upload, type UploadDraft } from './upload.tsx'
 import { Sheet } from './review.tsx'
 
 type Photo = {
   id: string
+  batch: string
   file: File
   url: string
   progress: number
   failed?: boolean
   documentId?: string
+  recognition?: DocumentRecognition | undefined
   blob?: Blob
 }
 const endpoint = '/api/patient-channel/documents'
@@ -22,8 +24,10 @@ const choices = [
 
 export function useAttachments(page: string, dismiss: () => void) {
   const [open, setOpen] = useState(false)
-  const [material, setMaterial] = useState<string>()
-  const [submitted, setSubmitted] = useState<string>()
+  const [data, setData] = useState<PatientDocuments>()
+  const draft = useRef<UploadDraft>({})
+  const listing = useRef<AbortController | undefined>(undefined)
+  const [submitted, setSubmitted] = useState<{ title: string; id: string }>()
   const [photos, setPhotos] = useState<Photo[]>([])
   const [index, show] = useState<number>()
   const [error, setError] = useState(false)
@@ -36,33 +40,37 @@ export function useAttachments(page: string, dismiss: () => void) {
     const handles = urls.current,
       requests = pending.current
     return () => {
+      listing.current?.abort()
       for (const request of requests) request.abort()
       for (const url of handles) URL.revokeObjectURL(url)
       handles.clear()
     }
   }, [])
   function close() {
+    listing.current?.abort()
+    draft.current.target = undefined
     setOpen(false)
     show(undefined)
   }
   function upload() {
     setOpen(true)
     setError(false)
-    void fetch(endpoint, { headers, cache: 'no-store' })
-      .then(async (res) => {
-        const data = patientDocumentsSchema.parse(await res.json())
-        setMaterial(data.materialTitle)
-      })
-      .catch(() => setError(true))
+    setData(undefined)
+    void refresh()
   }
-  async function submitMaterial() {
+  async function refresh() {
+    listing.current?.abort()
+    const controller = new AbortController()
+    listing.current = controller
     try {
-      const result = await fetch(endpoint + '/material', { method: 'POST', headers })
-      documentReceiptSchema.parse(await result.json())
-      setSubmitted(material)
-      setMaterial(undefined)
+      const response = await fetch(endpoint, { headers, cache: 'no-store', signal: controller.signal })
+      const next = patientDocumentsSchema.parse(await response.json())
+      if (!controller.signal.aborted) setData(next)
     } catch {
-      setError(true)
+      if (!controller.signal.aborted) {
+        setData(undefined)
+        setError(true)
+      }
     }
   }
   function patch(id: string, change: Partial<Photo>) {
@@ -90,12 +98,22 @@ export function useAttachments(page: string, dismiss: () => void) {
       xhr.onload = () => {
         const result = documentReceiptSchema.safeParse(xhr.response)
         if (xhr.status !== 200 || !result.success) return fail()
-        patch(row.id, { progress: 100, documentId: result.data.documentId })
+        patch(row.id, { progress: 100, documentId: result.data.documentId, recognition: result.data.recognition })
       }
       xhr.send(blob)
     } catch {
       fail()
     }
+  }
+  function forget(row: Photo) {
+    urls.current.delete(row.url)
+    URL.revokeObjectURL(row.url)
+    setPhotos((rows) => rows.filter((item) => item.id !== row.id))
+  }
+  function replaced(id: string) {
+    const original = photos.find(photo => photo.documentId === id)
+    if (original) forget(original)
+    if (submitted?.id === id) setSubmitted(undefined)
   }
   async function remove(row: Photo) {
     if (row.documentId) {
@@ -108,9 +126,7 @@ export function useAttachments(page: string, dismiss: () => void) {
         return false
       }
     }
-    urls.current.delete(row.url)
-    URL.revokeObjectURL(row.url)
-    setPhotos((rows) => rows.filter((item) => item.id !== row.id))
+    forget(row)
     return true
   }
   async function add(files: File[], position?: number) {
@@ -124,10 +140,11 @@ export function useAttachments(page: string, dismiss: () => void) {
       }
     }
     dismiss()
+    const batch = current?.batch ?? crypto.randomUUID()
     const rows = files.map((file) => {
       const url = URL.createObjectURL(file)
       urls.current.add(url)
-      return { file, url, id: crypto.randomUUID(), progress: 0 }
+      return { file, url, batch, id: crypto.randomUUID(), progress: 0 }
     })
     setPhotos((old) => {
       const next = [...old]
@@ -137,7 +154,14 @@ export function useAttachments(page: string, dismiss: () => void) {
     rows.forEach((row) => void send(row))
     close()
   }
-  const count = Number(photos.some((photo) => photo.documentId)) + Number(!!submitted)
+  const groups = new Map<string, Photo[]>()
+  photos.forEach(photo => {
+    if (!photo.documentId) return
+    const key = JSON.stringify([photo.batch, photo.blob?.type, photo.recognition])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(photo)
+  })
+  const count = groups.size + Number(!!submitted)
   const preview = (photo: Photo) =>
     photo.file.type.startsWith('image/') ? (
       <img alt={photo.file.name} src={photo.url} />
@@ -147,22 +171,34 @@ export function useAttachments(page: string, dismiss: () => void) {
       </a>
     )
   const badge = <span className="badge pending">待医生核对</span>
+  function report(rows: Photo[], reply: boolean) {
+    const first = rows[0]!
+    const info = first.recognition
+    const pages = rows.length + ' 页'
+    return (
+      <div key={first.id} className={reply ? 'msg a' : undefined}>
+        {reply && <p>{info
+          ? `收到了，是${info.source} ${info.date} 的${info.name}，共 ${pages}，会交给医生核对。`
+          : first.file.type.startsWith('image/') ? '未能识别，医生会查看原图。' : '未能识别，医生会查看原件。'}</p>}
+        <button className="doc" onClick={() => show(photos.indexOf(first))}>
+          <FileText />
+          {info ? <span>
+            <span className="t">外院{info.name}</span>
+            <span className="s">{info.source} · {info.date} · {pages}</span>
+          </span> : <span>{first.file.name} · {pages}</span>}
+          {badge}
+        </button>
+      </div>
+    )
+  }
   const documents = count ? (
     <div className="sec">
       <h3>已上传</h3>
-      {photos.some((item) => item.documentId) && (
-        <button className="doc" onClick={() => show(0)}>
-          <FileText />
-          <span>
-            {photos.at(0)?.file.name} · {photos.length} 页
-          </span>
-          {badge}
-        </button>
-      )}
+      {Array.from(groups.values(), rows => report(rows, false))}
       {submitted && (
         <div className="doc">
           <FileText />
-          {submitted}
+          {submitted.title}
           {badge}
         </div>
       )}
@@ -196,7 +232,10 @@ export function useAttachments(page: string, dismiss: () => void) {
           </div>
         </div>
       )}
-      {!open && photos.every((photo) => photo.documentId) && documents}
+      {!open && photos.every((photo) => photo.documentId) && <>
+        {Array.from(groups.values(), rows => report(rows, true))}
+        {submitted && <div className="doc"><FileText />{submitted.title}{badge}</div>}
+      </>}
     </>
   )
   const overlay = current ? (
@@ -265,12 +304,9 @@ export function useAttachments(page: string, dismiss: () => void) {
           </label>
         ))}
       </div>
-      {material && (
-        <button className="doc" onClick={() => void submitMaterial()}>
-          提交随身报告 · {material}
-        </button>
-      )}
       {documents}
+      {data && <Upload page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={setSubmitted}
+        onSupplement={replaced} />}
       {error && <p role="alert">资料暂时不可用</p>}
     </Sheet>
   ) : null

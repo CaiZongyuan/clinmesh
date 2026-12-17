@@ -70,7 +70,7 @@ export function createPrevisitController(main: HTMLElement) {
       ...(input && { method: 'POST', body: JSON.stringify({ ...input, revision: task?.revision }) }),
     })
     signal.throwIfAborted()
-    if ([401, 403, 410].includes(response.status)) {
+    if ((listener && response.status === 204) || [401, 403, 410].includes(response.status)) {
       end()
       return false
     }

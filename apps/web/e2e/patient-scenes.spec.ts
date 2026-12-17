@@ -1,4 +1,10 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { documentReceiptSchema } from '@clinmesh/contracts/patient-channel'
+import { apiErrorSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { CLINICAL_EVIDENCE_PORT } from '../../server/src/modules/clinical-evidence/ports.ts'
+import { persona, signIn, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
+import { satisfyOutpatientOrderPrerequisites } from '../../server/tests/fixtures/outpatient-order-gate.ts'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import { PREVISIT_TASK_PORT } from '../../server/src/modules/previsit/ports.ts'
@@ -27,9 +33,12 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
       patientRoot,
       trustedOrigins: ['http://localhost'],
       consultationModel: 'controlled-intake',
+      patientPersonaModel: 'controlled-persona',
+      syntheaProvider: new StubSyntheaProvider(),
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          if (input.schemaName === 'patient_persona') return { model: input.model, content: JSON.stringify(persona) }
           if (input.schemaName !== 'previsit_intake') return { model: input.model, content: '{}' }
           return { model: input.model, content: JSON.stringify(output) }
         },
@@ -48,7 +57,9 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const click = (name: string) => button(name).click()
     const reply = page.getByLabel('回复', { exact: true })
-    const file = async (name: string) => {
+    const recognition = { name: '血常规报告', source: '市北检验中心', date }
+    const recognized = new Map<string, typeof recognition>()
+    const file = async (name: string, register = false) => {
       const buffer = await page.evaluate((title) => {
         const sheet = document.createElement('canvas')
         sheet.width = 540
@@ -60,9 +71,16 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         ctx.font = '24px sans-serif'
         ctx.fillText('合成门诊资料 · ' + title, 68, 88)
         for (let i = 0; i < 12; i++) ctx.fillRect(56, 145 + i * 32, i % 4 === 3 ? 230 : 415, 5)
-        return sheet.toDataURL().split(',').at(-1)!
+        return {
+          png: sheet.toDataURL().split(',').at(-1)!,
+          jpeg: sheet.toDataURL('image/jpeg', 0.87).split(',').at(-1)!,
+        }
       }, name)
-      return { name, mimeType: 'image/png', buffer: Buffer.from(buffer, 'base64') }
+      if (register) {
+        recognized.set(createHash('sha256').update(Buffer.from(buffer.jpeg, 'base64')).digest('hex'), recognition)
+        runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachDocumentRecognition?.(recognized)
+      }
+      return { name, mimeType: 'image/png', buffer: Buffer.from(buffer.png, 'base64') }
     }
     const shot = async (id: string) => {
       for (const [width, height] of [
@@ -70,6 +88,24 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         [1440, 900],
       ] as const) {
         await page.setViewportSize({ width, height })
+        if (id === 'review' || id === 'degraded-review') {
+          const dialog = page.getByRole('dialog')
+          const raw = id === 'degraded-review'
+          await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(raw ? '您提供的内容' : '整理的情况')
+          await expect(dialog.getByText(raw ? '您说的话' : '主要情况')).toBeVisible()
+          await expect(dialog.getByText(raw ? '主要情况' : '您说的话')).toHaveCount(0)
+        }
+        if (id === 'receipt') {
+          await expect(button('本次挂号')).toContainText('前面 4 人')
+          await expect(page.getByText(/已交给医生 · \d\d:\d\d/)).toBeVisible()
+        }
+        if (id === 'up-recognized') {
+          await expect(page.getByText('收到了，是市北检验中心 2026-12-01 的血常规报告，共 2 页，会交给医生核对。')).toBeVisible()
+          const report = page.getByRole('button', { name: /外院血常规报告/ })
+          await expect(report).toContainText('市北检验中心 · 2026-12-01 · 2 页')
+          await expect(report.getByText('待医生核对')).toBeVisible()
+          await expect(reply).toHaveValue('我还想补充一下')
+        }
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
         if (process.env.CLINMESH_PATIENT_SHOTS)
           await page.screenshot({
@@ -91,8 +127,16 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
       },
       waiting: { phase, doctor: '周医生', ticketNumber: '018', aheadCount: ahead, voiceAllowed: false },
     }))
+    async function consultation() {
+      const started = await startConsultationCase(runtime, server.password)
+      return {
+        registration: started, caseId: started.outpatientCaseId, patient: { id: started.patientId }, triage: started,
+        doctorCookie: await signIn(runtime, 'doctor@demo.clinmesh.local', server.password),
+        registrarCookie: await signIn(runtime, 'registrar@demo.clinmesh.local', server.password),
+      }
+    }
     async function open(text: string, fields: object = {}) {
-      const visit = await createTriagedCase(runtime, server.password)
+      const visit = group === '资料和降级' ? await consultation() : await createTriagedCase(runtime, server.password)
       const { registrationId, encounterId } = visit.registration
       const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: visit.registrarCookie }))
       tasks.authorizeRecords(actor, { visitId: registrationId, patientId: visit.patient.id }, [
@@ -129,6 +173,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         })
         expect(result.status).toBe(200)
         await expect(page.getByText(/医生已接诊/)).toBeVisible()
+        return visit
       }
     }
     async function send(text: string, response: string, fields: object = {}) {
@@ -195,6 +240,16 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await expect(page.getByText('暂无排队信息')).toBeVisible()
         await expect(page.getByText(/前面|即将叫号/)).toHaveCount(0)
         await shot('q-unknown')
+        ahead = 0
+        await open('请告诉我今天的来意。')
+        await send('我在候诊', '您可以核对了。', { closure: 'calling' })
+        await expect(page.getByText('即将叫号')).toBeVisible()
+        await shot('q-soon')
+        phase = 'called'
+        await send('我看到了', '好的。')
+        await expect(page.getByText('请进 二楼 05 诊室')).toBeVisible()
+        await shot('q-called')
+        phase = 'waiting'
         ahead = 4
         const start = await open('请说说今天的情况。')
         const first = await send('周三头晕，周五胃痛。可以游泳吗？', '记下了。', {
@@ -235,13 +290,6 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         output = { ...base, reply: '新情况也记下了。' }
         await click('发送后再交')
         await expect(page.getByText('新情况也记下了。')).toBeVisible()
-        ahead = 0
-        await send('我在候诊', '您可以核对了。', { closure: 'calling' })
-        await shot('q-soon')
-        phase = 'called'
-        await send('我看到了', '好的。')
-        await expect(page.getByText('请进 二楼 05 诊室')).toBeVisible()
-        await shot('q-called')
         await page.getByText('查看', { exact: true }).click()
         await click('交给医生')
         await expect(page.getByText('二楼 05 诊室 · 周医生', { exact: true })).toBeVisible()
@@ -254,6 +302,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await click('补充资料')
         await page.getByLabel('相册').setInputFiles([await file('报告单.png'), await file('药盒.png')])
         await expect(page.getByText('第 2 页', { exact: true })).toBeVisible()
+        await expect(page.getByText('未能识别，医生会查看原图。')).toBeVisible()
         await click('补充资料')
         await expect(page.getByRole('dialog').getByText('待医生核对')).toBeVisible()
         await shot('after-upload')
@@ -263,7 +312,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await receive()
         await shot('after-auto')
       } else {
-        await open('您好，有什么想说的？')
+        const receive = await open('您好，有什么想说的？')
         await send('我带了照片', '可以直接上传照片。')
         await click('添加资料')
         await shot('up-choose')
@@ -279,7 +328,8 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
           }
           return route.continue()
         })
-        await page.getByLabel('相册').setInputFiles([await file('资料甲.png'), await file('资料乙.png')])
+        const uploaded = page.waitForResponse(res => res.url().endsWith('/patient-channel/documents') && res.request().method() === 'POST')
+        await page.getByLabel('相册').setInputFiles([await file('资料甲.png', true), await file('资料乙.png', true)])
         await reply.fill('我还想补充一下')
         await expect(page.getByText('第 1 页', { exact: true })).toBeVisible()
         await shot('up-progress')
@@ -299,14 +349,38 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await expect(page.getByRole('dialog')).toHaveCount(0)
         await expect(page.getByText('第 2 页', { exact: true })).toHaveCount(0)
         await reply.clear()
+        const original = documentReceiptSchema.parse(await (await uploaded).json())
+        expect(original.recognition).toEqual(recognition)
+        const referenced = await send('还有一页是什么资料？', '请看看这份报告。', { card: card('document', original.documentId) })
+        expect(referenced.turns.at(-1)?.presentation).toMatchObject({
+          type: 'document', items: [{ id: original.documentId, origin: 'external', ...recognition }],
+        })
         await send('我还想问点别的', '', { changes: null })
         await shot('degraded')
         await page.getByText('查看', { exact: true }).click()
         await expect(page.getByText('您说的话')).toBeVisible()
         await shot('degraded-review')
-        await page.evaluate(() => history.replaceState(null, '', location.pathname))
-        await page.reload()
+        await click('关闭')
+        const { doctorCookie, caseId, registration } = await receive()
+        const { encounterId } = registration
+        await satisfyOutpatientOrderPrerequisites(runtime, doctorCookie, caseId)
+        const closed = page.waitForResponse(res => res.url().endsWith('/previsit/task') && res.status() === 204)
+        for (const [action, input] of [
+          ['medication-conclusion/actions/confirm-no-medication', { expectedDraftVersion: 0 }],
+          ['actions/complete', {}],
+        ] as const) {
+          const response = await runtime.app.request('/api/his/v1/doctor/cases/' + caseId, { headers: { cookie: doctorCookie } })
+          const detail = doctorCaseDetailSchema.parse(await response.json())
+          const result = await runtime.app.request('/api/his/v1/encounters/' + encounterId + '/' + action, {
+            method: 'POST', headers: commandHeaders(doctorCookie),
+            body: JSON.stringify({ input, expectedVersions: { ['Encounter/' + encounterId]: detail.encounter.versionId } }),
+          })
+          if (!result.ok) throw new Error(action + ' ' + apiErrorSchema.parse(await result.json()).error.message)
+          expect(result.status).toBe(200)
+        }
         await expect(page.getByText('本次就诊已结束')).toBeVisible()
+        expect((await closed).request().headers()['x-previsit-wait']).toBeTruthy()
+        await expect(button('补充资料')).toHaveCount(0)
         await shot('closed')
       }
       expect(errors).toEqual([])

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { recognitionSchema, type DocumentRecognition } from '@clinmesh/contracts/patient-channel'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { originalMaterialSchema, type documentOriginSchema, type supplementTargetSchema } from '@clinmesh/contracts/external-documents'
 import type { patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
@@ -27,15 +28,23 @@ export async function uploadDocument(unit: UnitOfWork, channel: PatientChannelPo
     cookie: string; page: string; key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema>
     origin: z.infer<typeof documentOriginSchema>
     target: z.infer<typeof supplementTargetSchema> | null
-  }, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
+  }, recognize: (hash: string) => DocumentRecognition | undefined, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const { cookie, page, key, bytes, mediaType, target, origin } = request
   const valid = await validDocument(bytes, mediaType)
   return channel.withDocumentUpload(cookie, page, (actor, current) =>
-    saveDocument(unit, store, policy, actor, current, { key, bytes, mediaType, target, origin, valid },
+    saveDocument(unit, store, policy, actor, current, { key, bytes, mediaType, target, origin, valid, recognize },
       () => channel.authenticate(cookie, current, 'upload'), onChanged))
 }
 
 export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>) {
+  // 受控适配器只查服务端登记的文件摘要，文件名、患者自填机构和日期均不能触发识别。
+  let results: ReadonlyMap<string, DocumentRecognition> = new Map()
+  function attachRecognition(entries: typeof results) {
+    results = new Map(entries)
+  }
+  function recognize(hash: string) {
+    return recognitionSchema.safeParse(results.get(hash)).data
+  }
   let reader: import('../ports.ts').PatientMaterialReader | undefined
   function read({ workspaceId, epoch, scopeId, scopeKind }: PatientChannelSession) {
     return scopeKind === 'previsit' ? reader?.({ workspaceId, epoch, registrationId: scopeId }) : undefined
@@ -62,7 +71,7 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
     const rows = store.list(session, session.scopeId)
     const superseded = new Set(rows.map(row => row.supplements))
     return rows.flatMap(row => {
-      if (row.media_type !== 'application/json' || row.version !== 1 || row.expires_at <= Date.now() || superseded.has(row.document_id)) return []
+      if (row.version !== 1 || row.expires_at <= Date.now() || superseded.has(row.document_id)) return []
       const data = metadata.safeParse(fhir.tryRead(session, 'DocumentReference', row.document_id)).data
       if (!data || data.subject.reference !== `Patient/${session.patientId}`) return []
       const source = data.extension.find(entry => entry.url === documentInstitutionUrl)?.valueString
@@ -72,15 +81,16 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
         name: attachment.title, date: attachment.creation, source }]
     })
   }
-  return { read, submit, submitted, attach: (provider: typeof reader) => { reader = provider } }
+  return { read, submit, submitted, recognize, attachRecognition, attach: (provider: typeof reader) => { reader = provider } }
 }
 
 function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
   actor: ActorContext, current: PatientChannelSession, request: {
     key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema> | 'application/json'
+    recognize?: (hash: string) => DocumentRecognition | undefined
     origin: z.infer<typeof documentOriginSchema>; title?: string | undefined; target: z.infer<typeof supplementTargetSchema> | null; valid: boolean
   }, authenticate?: () => void, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
-  const { key, bytes, mediaType, origin, title, target, valid } = request
+  const { key, bytes, mediaType, target, valid } = request
   const fhir = unit.fhir.forModule('clinical-evidence')
   const reportedFacts = new ClinicalReportedFactRepository(unit.database)
   const hash = digest(bytes)
@@ -89,7 +99,7 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
     const { sessionId, scopeId, patientId } = current
     let parent: ReturnType<PatientDocumentStore['list']>[number] | undefined
     return unit.commands.execute({ context: actor, operation: 'clinical.document.upload',
-      input: { sessionId, scopeId, patientId, hash, mediaType, target, ...(origin.institution || origin.date ? { origin } : {}) },
+      input: { sessionId, scopeId, patientId, hash, mediaType, target, ...(request.origin.institution || request.origin.date ? { origin: request.origin } : {}) },
       expectedVersions: target ? { [`DocumentReference/${target.id}`]: target.version } : {},
       mapExpectedVersionConflict: () => new CommandConflictError('Document changed'), idempotencyKey: `${sessionId}:${key}`,
       dataSchema: z.strictObject({ documentId: z.uuid(), version: z.literal(1) }),
@@ -109,6 +119,9 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
       if (mediaType === 'application/json' && store.list(current, scopeId).some(row => row.media_type === mediaType)) {
         throw new CommandConflictError('Already submitted')
       }
+      const recognized = request.recognize?.(hash)
+      const title = recognized?.name ?? request.title
+      const origin = recognized ? { institution: recognized.source, date: recognized.date } : request.origin
       const documentId = randomUUID()
       const uploadedAt = new Date(unit.businessClock.now(actor)).toISOString()
       created = randomUUID()

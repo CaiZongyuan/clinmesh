@@ -7,28 +7,43 @@ import { syntheticGuidelinePdf } from '../../apps/server/tests/fixtures/syntheti
 
 const launchOptions = process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined
 
-// 对话页没有复诊核对和定向补件表单，沿用刷新后的浏览器会话验证这两项合同。
 async function checkSupplement(page: Page, origin: string, original: { documentId: string; version: number }) {
   const endpoint = origin + '/api/patient-channel'
-  const listing = page.waitForResponse(res => res.url() === endpoint + '/documents' && res.request().method() === 'GET')
+  const listing = () => page.waitForResponse(res => res.url() === endpoint + '/documents' && res.request().method() === 'GET')
+  const initial = listing()
   await page.getByRole('button', { name: '添加资料' }).click()
-  const response = await listing
-  expect(patientDocumentsSchema.parse(await response.json())).toMatchObject({ verified: false, documents: [] })
-  const binding = await response.request().headerValue('x-patient-page')
-  if (!binding) throw new Error('缺少诊前页面绑定')
-  const headers = { origin, 'X-Patient-Page': binding }
-  const verified = await page.request.post(endpoint + '/verify', { headers, data: { birthDate: '1990-05-10' } })
+  expect(patientDocumentsSchema.parse(await (await initial).json())).toMatchObject({ canVerify: true, verified: false, documents: [] })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('复诊核对与补件（可选）').click()
+  const birth = dialog.getByLabel('出生日期')
+  await birth.fill('1990-05-10')
+  const verification = page.waitForResponse(res => res.url() === endpoint + '/verify')
+  const verifiedList = listing()
+  await dialog.getByRole('button', { name: '核对本人信息' }).click()
+  const verified = await verification
+  expect(await verified.request().headerValue('x-patient-page')).toBeTruthy()
   expect(patientSessionSchema.parse(await verified.json()).verified).toBe(true)
-  const documents = async () => patientDocumentsSchema.parse(await (await page.request.get(endpoint + '/documents', { headers })).json())
-  expect((await documents()).documents).toContainEqual(expect.objectContaining(original))
-  const upload = await page.request.post(endpoint + '/documents', {
-    headers: { ...headers, 'Content-Type': 'application/pdf', 'Idempotency-Key': crypto.randomUUID(),
-      'X-Supplements': original.documentId, 'X-Document-Version': String(original.version) },
-    data: Buffer.from(syntheticGuidelinePdf([['Synthetic']])),
+  const documents = patientDocumentsSchema.parse(await (await verifiedList).json())
+  expect(documents.verified).toBe(true)
+  expect(documents.documents).toContainEqual(expect.objectContaining(original))
+  const target = dialog.getByRole('article').filter({ hasText: original.documentId.slice(0, 8) })
+  await target.getByRole('button', { name: '补交完整报告' }).click()
+  await dialog.getByLabel('选择图片或 PDF').setInputFiles({
+    name: 'supplement.pdf', mimeType: 'application/pdf', buffer: Buffer.from(syntheticGuidelinePdf([['Synthetic']])),
   })
+  const uploaded = page.waitForResponse(res => res.url() === endpoint + '/documents' && res.request().method() === 'POST')
+  const refreshed = listing()
+  await dialog.getByRole('button', { name: '提交补件' }).click()
+  const upload = await uploaded
   expect(upload.status()).toBe(200)
+  expect(await upload.request().headerValue('x-supplements')).toBe(original.documentId)
+  expect(await upload.request().headerValue('x-document-version')).toBe(String(original.version))
   const receipt = documentReceiptSchema.parse(await upload.json())
-  expect((await documents()).documents[0]).toMatchObject({ ...receipt, version: 1, supplements: original.documentId })
+  expect(patientDocumentsSchema.parse(await (await refreshed).json()).documents[0]).toMatchObject({
+    ...receipt, version: 1, supplements: original.documentId,
+  })
+  await dialog.getByText('已上传，等待医生核对。').waitFor()
+  await dialog.getByRole('article').filter({ hasText: receipt.documentId.slice(0, 8) }).waitFor()
 }
 
 export async function checkPrevisitPage(origin: string, issue: () => Promise<string>, expire: () => void) {
