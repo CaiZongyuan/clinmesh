@@ -610,6 +610,13 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(ciYml).toContain('boot-matrix:')
     expect(ciYml).toContain('acceptance-cases:')
     expect(ciYml).toContain('pnpm verify:acceptance-cases')
+    // ci-setup 会执行 `ci.ts prepare`，它读取 CI_PLAN；凡用 ci-setup 的作业都必须注入计划。
+    const setupJobs = ciYml.split(/\n {2}(?=[a-z][a-z-]*:\n)/).slice(1)
+      .filter(job => job.includes('uses: ./.github/actions/ci-setup'))
+    expect(setupJobs.map(job => job.slice(0, job.indexOf(':')))).toContain('acceptance-cases')
+    for (const job of setupJobs) {
+      expect(job, job.slice(0, job.indexOf(':'))).toContain('CI_PLAN: ${{ needs.plan.outputs.selection }}')
+    }
     expect(ciYml).toContain('needs: [plan, checks, boot-matrix, acceptance-cases, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]')
     expect(ciYml).toContain('unit-server:')
     expect(ciYml).toContain('needs.plan.outputs.e2e_shards')

@@ -12,6 +12,9 @@ import {
 
 const REPOSITORY_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const LEGACY_HOSPITAL_NAME = '仁' + '和'
+// 冻结验收用例集由负责人冻结、按 SYS-04 逐字节校验哈希，不得改写；其中的医院名只是用例场景描述，
+// 不进入任何运行数据。这里按精确路径豁免，不按目录或模式放宽。
+const FROZEN_EXTERNAL_ARTIFACTS = new Set(['data/manifests/acceptance-cases.json'])
 const BINARY_EXTENSIONS = new Set([
   '.db',
   '.dcm',
@@ -58,8 +61,10 @@ describe('ClinMesh synthetic hospital & manufacturer naming guard', () => {
   it('contains zero occurrences of the retired synthetic hospital name across tracked files', () => {
     const trackedFiles = listTrackedTextFiles()
     expect(trackedFiles.length).toBeGreaterThan(100)
+    for (const frozenPath of FROZEN_EXTERNAL_ARTIFACTS) expect(trackedFiles).toContain(frozenPath)
     const offendingFiles: string[] = []
     for (const relativePath of trackedFiles) {
+      if (FROZEN_EXTERNAL_ARTIFACTS.has(relativePath)) continue
       const absolutePath = resolve(REPOSITORY_ROOT, relativePath)
       if (!existsSync(absolutePath) || !statSync(absolutePath).isFile()) continue
       const content = readFileSync(absolutePath, 'utf8')
