@@ -9,6 +9,8 @@ export const SUPERVISED_RESTART_EXIT_CODE = 75
 export const DEFAULT_METRICS_HOST = '127.0.0.1'
 export const DEFAULT_METRICS_PORT = 9464
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
+const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
+const HTTP_HEADERS_TIMEOUT_MS = 66_000
 
 const restartResponse = new AsyncLocalStorage<Promise<void>>()
 
@@ -160,6 +162,11 @@ export function startServer(options: StartServerOptions) {
     hostname: options.hostname,
     port: options.port,
   })
+
+  if ('keepAliveTimeout' in server) {
+    server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS
+    server.headersTimeout = Math.max(server.headersTimeout, HTTP_HEADERS_TIMEOUT_MS)
+  }
 
   if (options.identity !== undefined && options.voice !== undefined) {
     options.voice.attachSttWebSocket?.(server as HttpServer, options.identity)
