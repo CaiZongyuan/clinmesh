@@ -47,7 +47,7 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
     const original = originalMaterialSchema.parse({ ...material, patientId: session.patientId })
     return saveDocument(unit, store, policy, actor, session, {
       key: 'fixed-material', bytes: Buffer.from(JSON.stringify(original)), mediaType: 'application/json',
-      target: null, valid: true, origin: { institution: original.institution, date: original.date },
+      target: null, valid: true, origin: { institution: original.institution, date: original.date }, title: original.title,
     }, authenticate)
   }
   function submitted(session: PatientChannelSession) {
@@ -74,9 +74,9 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
 function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
   actor: ActorContext, current: PatientChannelSession, request: {
     key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema> | 'application/json'
-    origin: z.infer<typeof documentOriginSchema>; target: z.infer<typeof supplementTargetSchema> | null; valid: boolean
+    origin: z.infer<typeof documentOriginSchema>; title?: string | undefined; target: z.infer<typeof supplementTargetSchema> | null; valid: boolean
   }, authenticate?: () => void, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
-  const { key, bytes, mediaType, origin, target, valid } = request
+  const { key, bytes, mediaType, origin, title, target, valid } = request
   const fhir = unit.fhir.forModule('clinical-evidence')
   const reportedFacts = new ClinicalReportedFactRepository(unit.database)
   const hash = digest(bytes)
@@ -117,7 +117,7 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
         description: '外院资料（患者上传，未经核对）', author: [{ reference: `Patient/${patientId}` }],
         ...(target && { relatesTo: [{ code: { coding: [{ system: 'http://hl7.org/fhir/document-relationship-type', code: 'appends' }] },
           target: { reference: `DocumentReference/${target.id}/_history/${target.version}` } }] }),
-        content: [{ attachment: { contentType: mediaType, ...(origin.date && { creation: origin.date }), size: String(bytes.length), url: `urn:uuid:${created}` } }],
+        content: [{ attachment: { contentType: mediaType, ...(origin.date && { creation: origin.date }), ...(title && { title }), size: String(bytes.length), url: `urn:uuid:${created}` } }],
       }))
       if (target) {
         const priorFacts = reportedFacts.list(current, patientId).filter(

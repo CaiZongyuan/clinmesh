@@ -8,14 +8,12 @@
     { "id": "PF-06", "tickets": ["T12"] },
     { "id": "PF-07", "tickets": ["T12"] },
     { "id": "PF-11", "tickets": ["T12"] },
-    { "id": "PF-14", "tickets": ["T12", "T14"] },
     { "id": "DR-05", "tickets": ["T15"] },
     { "id": "DR-06", "tickets": ["T15"] },
     { "id": "DR-07", "tickets": ["T15", "T22"] },
     { "id": "DR-08", "tickets": ["T17"] },
     { "id": "DR-09", "tickets": ["T18"] },
     { "id": "DR-10", "tickets": ["T18"] },
-    { "id": "DR-12", "tickets": ["T15", "T16"] },
-    { "id": "DR-14", "tickets": ["T14"] }
+    { "id": "DR-12", "tickets": ["T15", "T16"] }
   ]
 }
