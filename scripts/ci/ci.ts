@@ -259,7 +259,12 @@ export function stageShards(plan: CiPlan, stage: CiStage): string[] {
       ? ['1/4', '2/4', '3/4', '4/4']
       : ['1/1']
   }
-  if (stage === 'unit' || stage === 'browser') {
+  if (stage === 'unit') {
+    return plan.mode === 'full' || plan.mode === 'frontend'
+      ? ['1/4', '2/4', '3/4', '4/4']
+      : ['1/1']
+  }
+  if (stage === 'browser') {
     return plan.mode === 'full' || plan.mode === 'frontend'
       ? ['1/2', '2/2']
       : ['1/1']
@@ -310,12 +315,15 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       if (!owner) throw new Error('测试所属包不明')
       return ['--filter', owner[1], 'exec', 'vitest', 'run', path.slice(owner[0].length + 1)]
     })
+    // Turbo 和 Vitest 分别控制包间与包内并发，避免同机多个 jsdom 任务争用 CPU。
+    const turbo = ['exec', 'turbo', 'run', 'test', '--concurrency=1']
+    const workers = '--maxWorkers=1'
     if (plan.mode === 'frontend') {
       const filters = ['--filter=@clinmesh/ui', '--filter=@clinmesh/web',
         ...(plan.docsPortal ? ['--filter=@clinmesh/docs'] : [])]
       return [
-        ['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs],
-        ...(plan.docsPortal && (shard === '1/1' || shard.startsWith('1/')) ? [['test:scripts:docs']] : []),
+        [...turbo, ...filters, '--', workers, ...shardArgs],
+        ...(plan.docsPortal && shard === '1/4' ? [['test:scripts:docs', workers]] : []),
       ]
     }
     if (plan.mode === 'backend-packages') {
@@ -328,9 +336,16 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
         ...(plan.docsPortal ? [['test:scripts:docs']] : []),
       ]
     }
-    const filters = ['--filter=!@clinmesh/server', ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
+    // Vitest 拒绝分片数大于文件数的套件，两个小包在末片各完整运行一次。
+    const smallPackages = ['@clinmesh/agent-mirage', '@clinmesh/ontology']
+    const filters = ['--filter=!@clinmesh/server', ...smallPackages.map(name => `--filter=!${name}`),
+      ...(plan.docsPortal ? [] : ['--filter=!@clinmesh/docs'])]
     const scriptsTask = plan.docsPortal ? 'test:scripts' : 'test:scripts:core'
-    return [['exec', 'turbo', 'run', 'test', '--concurrency=2', ...filters, '--', ...shardArgs], [scriptsTask, ...shardArgs]]
+    return [
+      [...turbo, ...filters, '--', workers, ...shardArgs],
+      ...(shard === '4/4' ? [[...turbo, ...smallPackages.map(name => `--filter=${name}`), '--', workers]] : []),
+      [scriptsTask, workers, ...shardArgs],
+    ]
   }
   if (plan.mode === 'tests') return [
     [...PLAYWRIGHT_INSTALL_ARGS],

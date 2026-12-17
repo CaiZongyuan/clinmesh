@@ -283,6 +283,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     const currentActions = () => within(screen.getByRole('region', { name: '当前操作' }))
     async function expandConsultation() {
       await user.click(await currentActions().findByRole('button', { name: '展开问诊记录' }))
+      await act(async () => { await vi.dynamicImportSettled() })
       return screen.findByRole('region', { name: '问诊记录' })
     }
 
@@ -309,7 +310,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     const entry = within(await screen.findByRole('region', { name: '填写诊断' }))
     await user.click(entry.getByRole('button', { name: '添加诊断' }))
     const primaryComposer = within(await screen.findByRole('dialog'))
-    await user.type(await primaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), '流感')
+    fireEvent.change(await primaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), { target: { value: '流感' } })
     await user.click(primaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
     await waitFor(() => expect(diagnosisQueries).toContain('流感'))
     await user.click(await primaryComposer.findByRole('button', {
@@ -318,10 +319,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(primaryComposer.getByLabelText('诊断备注'))
     await user.paste('结合甲型流感抗原结果。')
     await user.click(primaryComposer.getByRole('button', { name: '加入诊断' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    const secondaryComposer = within(await screen.findByRole('dialog'))
-    await user.clear(secondaryComposer.getByRole('textbox', { name: '搜索疾病目录' }))
-    await user.type(await secondaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), '高血')
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toBeTruthy()
+    const secondaryComposer = within(dialog)
+    fireEvent.change(secondaryComposer.getByRole('textbox', { name: '搜索疾病目录' }), { target: { value: '高血' } })
     await user.click(secondaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
     await waitFor(() => expect(diagnosisQueries).toContain('高血'))
     await user.click(await secondaryComposer.findByRole('button', {
@@ -364,7 +365,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
       expect(Array.isArray(grp?.payload.items) ? grp.payload.items : []).toHaveLength(1)
     }, { timeout: 3_000 })
-    expect((await screen.findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((await currentActions().findByRole('button', { name: /^核对(?:门诊病历|处方|无需用药|\d+ 项)/ }) as HTMLButtonElement).disabled).toBe(false)
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
     expect(signCount).toBe(1)
@@ -561,13 +562,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(within(stackCompletion).getAllByRole('listitem')).toHaveLength(5)
     expect(within(stackCompletion).getByText('已完成 2 / 7 项')).toBeTruthy()
     await user.click(within(screen.getByRole('region', { name: '完诊操作' })).getByRole('button', { name: '返回' }))
-    await openRoleConsultationWindow(user)
-    await user.type(screen.getByRole('textbox', { name: '向患者提问' }), questionText)
-    await user.click(screen.getByRole('button', { name: '向患者提问' }))
-    expect((await screen.findByRole('button', {
+    const consultation = within(await openRoleConsultationWindow(user))
+    fireEvent.change(consultation.getByRole('textbox', { name: '向患者提问' }), { target: { value: questionText } })
+    await user.click(consultation.getByRole('button', { name: '向患者提问' }))
+    expect((await consultation.findByRole('button', {
       name: '正在等待患者回答',
     }) as HTMLButtonElement).disabled).toBe(true)
-    await user.click(screen.getByRole('button', { name: '选择病例 李静' }))
+    await user.click(within(queueRegion).getByRole('button', { name: '选择病例 李静' }))
     expect(screen.queryByRole('region', { name: '当前患者' })).toBeNull()
     expect(flow.querySelector('[aria-current="step"]')).toBeNull()
     expect(within(flow).queryByText(/已完成/)).toBeNull()
@@ -585,15 +586,14 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
     expect(screen.getByRole('heading', { name: '李静' })).toBeTruthy()
     expect(screen.queryByText('操作冲突')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '选择病例 王晓明' }))
+    await user.click(within(queueRegion).getByRole('button', { name: '选择病例 王晓明' }))
     await openRoleWorkspaceTab(user, '病历记录')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
     const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
     expect(displayedExam.length).toBeGreaterThan(0)
-    await user.clear(history)
     fireEvent.change(history, { target: { value: '患者三天前受凉后出现咳嗽、发热。' } })
-    await user.click(screen.getByRole('button', { name: '选择病例 李静' }))
-    await user.click(await screen.findByRole('button', { name: '选择病例 王晓明' }))
+    await user.click(within(queueRegion).getByRole('button', { name: '选择病例 李静' }))
+    await user.click(await within(queueRegion).findByRole('button', { name: '选择病例 王晓明' }))
 
     expect((await screen.findByLabelText('现病史') as HTMLTextAreaElement).value)
       .toBe('患者三天前受凉后出现咳嗽、发热。')
@@ -608,7 +608,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       physicalExamination: displayedExam,
     }))
     const copyBeforeFailedRead = within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: /^复制门诊号/ })
-    await user.click(screen.getByRole('button', { name: '选择病例 读取失败合成患者' }))
+    await user.click(within(queueRegion).getByRole('button', { name: '选择病例 读取失败合成患者' }))
     expect(await screen.findByText('诊疗服务不可用')).toBeTruthy()
     expect(screen.queryByRole('region', { name: '当前患者' })).toBeNull()
     expect(flow.querySelector('[aria-current="step"]')).toBeNull()

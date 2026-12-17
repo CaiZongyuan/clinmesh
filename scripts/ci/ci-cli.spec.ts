@@ -148,7 +148,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const outputs = readFileSync(fixture.outputPath, 'utf8')
     for (const stage of ['checks', 'boot_matrix', 'unit_server', 'unit', 'browser', 'e2e']) expect(outputs).toContain(`${stage}=true\n`)
     expect(outputs).toContain('unit_server_shards=["1/4","2/4","3/4","4/4"]\n')
-    expect(outputs).toContain('unit_shards=["1/2","2/2"]\n')
+    expect(outputs).toContain('unit_shards=["1/4","2/4","3/4","4/4"]\n')
     expect(outputs).toContain('browser_shards=["1/2","2/2"]\n')
     expect(outputs).toContain('e2e_shards=["1/13","2/13","3/13","4/13","5/13","6/13","7/13","8/13","9/13","10/13","11/13","12/13","13/13"]\n')
   })
@@ -379,31 +379,31 @@ describe('CI command execution boundary', () => {
     ])
 
     const unitFixture = commands()
-    expect((await run(unitFixture.directory, ['run', 'unit', '1/2'], {
+    expect((await run(unitFixture.directory, ['run', 'unit', '1/4'], {
       ...unitFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
     })).code).toBe(0)
     expect(unitFixture.calls().map(call => call.args)).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts:core', '--shard=1/2'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--filter=!@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:core', '--maxWorkers=1', '--shard=1/4'],
     ])
 
     const frontendBusinessPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: false, reason: 'synthetic inpatient frontend' }
     const frontendUnitFixture = commands()
-    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '1/2'], {
+    expect((await run(frontendUnitFixture.directory, ['run', 'unit', '1/4'], {
       ...frontendUnitFixture.env, CI_PLAN: JSON.stringify(frontendBusinessPlan),
     })).code).toBe(0)
     expect(frontendUnitFixture.calls().map(call => call.args)).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--shard=1/2'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--', '--maxWorkers=1', '--shard=1/4'],
     ])
 
     const frontendDocsPlan = { mode: 'frontend', tests: [], docs: true, docsPortal: true, reason: 'synthetic ui frontend' }
     const frontendDocsShard1 = commands()
-    expect((await run(frontendDocsShard1.directory, ['run', 'unit', '1/2'], {
+    expect((await run(frontendDocsShard1.directory, ['run', 'unit', '1/4'], {
       ...frontendDocsShard1.env, CI_PLAN: JSON.stringify(frontendDocsPlan),
     })).code).toBe(0)
     expect(frontendDocsShard1.calls().map(call => call.args)).toEqual([
-      ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--shard=1/2'],
-      ['test:scripts:docs'],
+      ['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=@clinmesh/ui', '--filter=@clinmesh/web', '--filter=@clinmesh/docs', '--', '--maxWorkers=1', '--shard=1/4'],
+      ['test:scripts:docs', '--maxWorkers=1'],
     ])
 
     const backendDocsPlan = {
@@ -440,7 +440,7 @@ describe('CI command execution boundary', () => {
   it.each([
     { stage: 'boot-matrix', shard: '1/1', expected: [['test:boot-matrix']] },
     { stage: 'unit-server', shard: '3/4', expected: [['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=3/4']] },
-    { stage: 'unit', shard: '2/2', expected: [['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--', '--shard=2/2'], ['test:scripts', '--shard=2/2']] },
+    { stage: 'unit', shard: '2/4', expected: [['exec', 'turbo', 'run', 'test', '--concurrency=1', '--filter=!@clinmesh/server', '--filter=!@clinmesh/agent-mirage', '--filter=!@clinmesh/ontology', '--', '--maxWorkers=1', '--shard=2/4'], ['test:scripts', '--maxWorkers=1', '--shard=2/4']] },
     { stage: 'browser', shard: '1/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
       ['test:browser', '--shard=1/2']] },
     { stage: 'browser', shard: '2/2', expected: [['exec', 'playwright', 'install', '--with-deps', 'chromium'],
@@ -601,7 +601,7 @@ describe('CI result aggregation through the CLI', () => {
 
 describe('CI success reuse through the CLI', { timeout: 20_000 }, () => {
   const sourceChange = { 'apps/server/src/runtime.ts': 'export const runtime = 2\n' }
-  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/2'], ['browser', '1/2'], ['e2e', '1/13']] as const
+  const groups = [['checks'], ['unit-server', '1/4'], ['unit', '1/4'], ['browser', '1/2'], ['e2e', '1/13']] as const
 
   function reusable(commits: Array<Record<string, string>>, baseline: Record<string, string> = {}) {
     const fixture = withPnpm(pullRequest(commits, {
