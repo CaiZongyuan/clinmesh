@@ -5,6 +5,8 @@ import {
   cancelClinicalDocumentSignResponseSchema,
   clinicalDocumentAgentFactSchema,
   clinicalDocumentContentSchema,
+  clinicalDocumentOriginSnapshotSchema,
+  type ClinicalDocumentOriginSnapshot,
   clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentRevisionResponseSchema,
@@ -71,6 +73,33 @@ import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts
 export interface OutpatientClinicalDocumentServiceOptions {
   readonly context: OutpatientWorkflowContext
   readonly caseSources: OutpatientCaseSourceService
+}
+
+function signedOriginSnapshot(
+  document: ClinicalDocumentContent,
+  actorId: string,
+  updatedAt: string,
+  current?: ClinicalDocumentOriginSnapshot,
+  previous?: { content: ClinicalDocumentContent; originSnapshot?: ClinicalDocumentOriginSnapshot | undefined },
+): string {
+  const fieldOrigins: ClinicalDocumentOriginSnapshot['fieldOrigins'] = {}
+  for (const [field, value] of Object.entries(document)) {
+    if (!value) continue
+    const key = field === 'historyOfPresentIllness' ? 'presentIllness' : field === 'priorMedicalHistory' ? 'pastHistory' : field
+    const path = `clinicalNote.${key}`
+    const origin = current?.fieldOrigins[path]
+    const prior = previous?.originSnapshot?.fieldOrigins[path]
+    if (origin && origin.adoptionMode !== 'manual') {
+      fieldOrigins[path] = origin
+    } else if (prior && previous?.content[field as keyof ClinicalDocumentContent] === value) {
+      fieldOrigins[path] = prior
+    } else if (prior && (prior.adoptionMode === 'ai-adopted' || prior.adoptionMode === 'ai-edited')) {
+      fieldOrigins[path] = { ...prior, adoptionMode: 'ai-edited', updatedAt, actorId }
+    } else {
+      fieldOrigins[path] = origin ?? { sourceKind: 'doctor-edit', adoptionMode: 'manual', updatedAt, actorId }
+    }
+  }
+  return JSON.stringify({ groupId: current?.groupId, fieldOrigins, omittedDrafts: current?.omittedDrafts ?? [] })
 }
 
 /**
@@ -1115,6 +1144,7 @@ export class OutpatientClinicalDocumentService {
   reviseClinicalDocument(input: {
     compositionId: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     expectedVersions: Record<string, string>
     idempotencyKey: string
@@ -1276,6 +1306,10 @@ export class OutpatientClinicalDocumentService {
         source.document_id,
       ) + 1
       this.#context.documents.insertSignedClinicalDocumentRevision(input.context, {
+        originSnapshotJson: 'document' in input.revision
+          ? signedOriginSnapshot(input.revision.document, input.context.actorId, now, input.originSnapshot,
+            this.structuredClinicalDocuments(input.context, source.case_id).find(doc => doc.documentId === source.document_id))
+          : undefined,
         documentId,
         sourceDocumentId: source.document_id,
         compositionId,
@@ -1685,6 +1719,7 @@ export class OutpatientClinicalDocumentService {
   signStructuredClinicalDocument(input: {
     commitToken: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedVersions: Record<string, string>
@@ -1803,6 +1838,7 @@ export class OutpatientClinicalDocumentService {
       })
       const documentId = uuidv7()
       this.#context.documents.insertSignedClinicalDocument(input.context, {
+        originSnapshotJson: signedOriginSnapshot(document, input.context.actorId, now, input.originSnapshot),
         documentId,
         caseId: outpatientCase.case_id,
         compositionId,
@@ -1853,6 +1889,7 @@ export class OutpatientClinicalDocumentService {
       ...(latestSigned === undefined
         ? {}
         : {
+            latestSignedContent: latestSigned.content,
             latestSignedCompositionId: latestSigned.compositionId,
             latestSignedCompositionVersion: latestSigned.compositionVersion,
           }),
@@ -1861,6 +1898,7 @@ export class OutpatientClinicalDocumentService {
   }
 
   executeChangesetClinicalNoteGroup(input: {
+    readonly originSnapshot: ClinicalDocumentOriginSnapshot
     readonly context: ActorContext
     readonly caseId: string
     readonly payload: Record<string, unknown>
@@ -1929,6 +1967,7 @@ export class OutpatientClinicalDocumentService {
       }
       input.onBeforeStep?.('revise')
       const revised = this.reviseClinicalDocument({
+        originSnapshot: input.originSnapshot,
         compositionId: latestSigned.compositionId,
         context: input.context,
         draftingAgentActorIds: input.draftingAgentActorIds,
@@ -1986,6 +2025,7 @@ export class OutpatientClinicalDocumentService {
     })
     input.onBeforeStep?.('sign')
     const signResult = this.signStructuredClinicalDocument({
+      originSnapshot: input.originSnapshot,
       commitToken: previewResult.data.commitToken,
       context: input.context,
       draftingAgentActorIds: input.draftingAgentActorIds,
@@ -2135,6 +2175,9 @@ export class OutpatientClinicalDocumentService {
         ...(parent === undefined ? {} : { revisionOfCompositionId: parent.compositionId }),
         ...(revisionReason === undefined ? {} : { revisionReason }),
         signedAt: row.signed_at,
+        ...(row.origin_snapshot_json === null ? {} : {
+          originSnapshot: clinicalDocumentOriginSnapshotSchema.parse(JSON.parse(row.origin_snapshot_json)),
+        }),
       }]
     })
   }

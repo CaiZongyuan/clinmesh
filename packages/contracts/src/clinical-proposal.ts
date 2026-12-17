@@ -1,3 +1,4 @@
+import { changesetFieldOriginsMapSchema, changesetSourceReferenceSchema } from './clinical-document-origin.ts'
 import { z } from 'zod'
 import { clinicalReportedFactReferenceSchema } from './clinical-reported-fact.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
@@ -837,11 +838,7 @@ export function validateChangesetGroupPayload(
 
 // ── Agent Draft Entry, Source References & Static Precheck ───────────────────
 
-export const changesetSourceReferenceSchema = z.object({
-  reference: z.string().trim().regex(/^[A-Za-z]+\/[A-Za-z0-9._-]{1,128}$/),
-  versionId: z.string().trim().min(1).max(64),
-}).strict()
-export type ChangesetSourceReference = z.infer<typeof changesetSourceReferenceSchema>
+export { changesetSourceReferenceSchema, type ChangesetSourceReference } from './clinical-document-origin.ts'
 
 export const changesetStaticPrecheckIssueSchema = z.object({
   severity: z.enum(['hard-block', 'warning']),
@@ -911,6 +908,11 @@ export const changesetAgentDraftEntrySchema = z.object({
   precheck: changesetStaticPrecheckResultSchema,
 }).strict()
 export type ChangesetAgentDraftEntry = z.infer<typeof changesetAgentDraftEntrySchema>
+
+export function classifyClinicalNoteDraft(current: unknown, proposed: unknown): 'fill' | 'append' | 'conflict' {
+  if (typeof current !== 'string' || !current.trim() || current === proposed) return 'fill'
+  return typeof proposed === 'string' && proposed.startsWith(current) ? 'append' : 'conflict'
+}
 
 // ── Sign Preview Snapshot & Changeset Read View DTOs ─────────────────────────
 
@@ -1035,17 +1037,7 @@ export const clinicalNoteReportSummarySchema = z.object({
 }).strict()
 export type ClinicalNoteReportSummary = z.infer<typeof clinicalNoteReportSummarySchema>
 
-export const changesetFieldOriginSchema = z.object({
-  sourceKind: z.enum(['ambient-trigger', 'assistant-chat', 'doctor-edit', 'report-summary', 'previsit']),
-  adoptionMode: z.enum(['ai-adopted', 'ai-edited', 'manual', 'auto-applied']),
-  updatedAt: z.iso.datetime({ offset: true }),
-  actorId: z.string().min(1).optional(),
-  turnId: z.string().min(1).optional(),
-  rationale: z.string().max(600).optional(),
-}).strict()
-export type ChangesetFieldOrigin = z.infer<typeof changesetFieldOriginSchema>
-export const changesetFieldOriginsMapSchema = z.record(z.string().min(1), changesetFieldOriginSchema)
-export type ChangesetFieldOriginsMap = z.infer<typeof changesetFieldOriginsMapSchema>
+export { changesetFieldOriginSchema, type ChangesetFieldOrigin, changesetFieldOriginsMapSchema, type ChangesetFieldOriginsMap } from './clinical-document-origin.ts'
 
 export const clinicalChangesetGroupViewSchema = z.object({
   reportSummary: clinicalNoteReportSummarySchema.optional(),

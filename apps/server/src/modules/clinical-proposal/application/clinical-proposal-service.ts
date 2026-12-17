@@ -36,6 +36,7 @@ import {
   editClinicalChangesetDataSchema,
   editClinicalChangesetInputSchema,
   inspectDownstreamReturnOccupancy,
+  classifyClinicalNoteDraft,
   parseChangesetFieldPath,
   previewClinicalChangesetSignInputSchema,
   previewClinicalChangesetSignResponseSchema,
@@ -323,6 +324,19 @@ function mergeSourceReferences(
   for (const item of existing) byRef.set(item.reference, item)
   for (const item of additions) byRef.set(item.reference, item)
   return [...byRef.values()]
+}
+
+function signedNoteFields(baseline: OutpatientChangesetSignBaseline | undefined) {
+  return baseline?.latestSignedContent ? legacyClinicalDocumentToNotePayload(baseline.latestSignedContent) : {}
+}
+
+function conflictsWithNote(
+  payload: Record<string, unknown>,
+  draft: ChangesetAgentDraftEntry,
+  signed: Record<string, unknown>,
+): boolean {
+  const path = parseChangesetFieldPath('clinical-note', draft.fieldPath)
+  return path?.kind === 'scalar' && classifyClinicalNoteDraft(payload[path.field] ?? signed[path.field], draft.value) === 'conflict'
 }
 
 export class ClinicalProposalService implements ClinicalProposalPort {
@@ -1849,6 +1863,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             if (groupKind === 'clinical-note' && op.kind === 'set') {
               const exactVerbatim = typeof op.value === 'string' && typeof draft.value === 'string' && op.value.trim() === draft.value.trim()
               fieldOrigins[parsedPath.canonicalPath] = {
+                draftId: draft.draftId,
+                sourceReferences: draft.sourceReferences,
+                reportedFactReferences: draft.reportedFactReferences,
                 sourceKind: draft.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
                 adoptionMode: exactVerbatim ? 'ai-adopted' : 'ai-edited',
                 updatedAt: now,
@@ -2076,6 +2093,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const fieldOrigins: ChangesetFieldOriginsMap = { ...group.field_origins }
         let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
+        const bulkNote = groupKind === 'clinical-note' && (parsed.scope === 'all' || parsed.scope === 'section')
+        const signed = bulkNote ? signedNoteFields(this.#readOutpatientBaselineIfNeeded(input.context, subject)) : {}
 
         for (const idx of matchedIndices) {
           const entry = drafts[idx]!
@@ -2106,6 +2125,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
           }
 
+          if (bulkNote && conflictsWithNote(payload, entry, signed)) continue
           const applied = applyAgentDraftEntryToPayload(payload, groupKind, entry, {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
@@ -2114,6 +2134,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
           if (groupKind === 'clinical-note') {
             fieldOrigins[entry.fieldPath] = {
+              draftId: entry.draftId,
+              sourceReferences: entry.sourceReferences,
+              reportedFactReferences: entry.reportedFactReferences,
               sourceKind: entry.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
               adoptionMode: 'ai-adopted',
               updatedAt: now,
@@ -3505,6 +3528,21 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               ? silentOutcome.result.get(plan.group.group_id)!
               : nonInternalResults.get(plan.group.group_id)!
           ))
+        }
+
+        for (const plan of orderedPlans) {
+          if (plan.groupKind !== 'clinical-note') continue
+          const signed = signedNoteFields(outpatientBaseline)
+          const result = groupResults.find(group => group.groupId === plan.group.group_id)!
+          for (const draft of parseAgentDraftsJson(plan.group.agent_draft_json)) {
+            if (!conflictsWithNote(plan.payload, draft, signed)) continue
+            result.status = 'blocked'
+            result.issues.push({
+              severity: 'hard-block', code: 'CLINICAL_NOTE_DRAFT_CONFLICT',
+              message: '病历起草与医生原文冲突，请先选择替换或保留',
+              fieldPath: draft.fieldPath, overridable: false, source: 'domain',
+            })
+          }
         }
 
         const buildResult = (degraded: boolean) => {
@@ -7369,6 +7407,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         )
       }
       return executor.executeClinicalNoteGroup({
+        originSnapshot: {
+          groupId: group.group_id,
+          fieldOrigins: group.field_origins ?? {},
+          omittedDrafts: parseAgentDraftsJson(group.agent_draft_json).map(({ draftId, fieldPath, turnId }) =>
+            ({ draftId, fieldPath, turnId })),
+        },
         context: input.context,
         caseId: input.subject.subjectId,
         payload,
