@@ -48,6 +48,7 @@ import {
   useConsultationAmbientStore,
 } from '../../shell/consultation-ambient-store.ts'
 import { useClinicalSuggestionsBridgeStore } from '../../shell/clinical-suggestions-bridge.ts'
+import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
@@ -83,6 +84,13 @@ import {
   selectAutoAcceptableSuggestions,
   useUnifiedClinicalSuggestions,
 } from './clinical-suggestions-pane.tsx'
+import { useInpatientCopilotData } from './inpatient-copilot-data.ts'
+import { InpatientSuggestionsPane } from './inpatient-suggestions-pane.tsx'
+import {
+  deriveInpatientRedlines,
+  deriveInpatientSuggestions,
+  INPATIENT_STARTER_PROMPTS,
+} from './inpatient-suggestions-model.ts'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { OpenArtifactCard } from './open-artifact-card.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
@@ -95,6 +103,7 @@ const MIN_SIDEBAR_WIDTH = 320
 const MAX_SIDEBAR_WIDTH = 680
 const EMPTY_CLINICAL_SUGGESTIONS: readonly ClinicalSuggestionItem[] = []
 const EMPTY_AMBIENT_FIELD_PROVENANCE: Readonly<Record<string, AmbientFieldProvenance>> = {}
+const EMPTY_INPATIENT_FLAG_MAP: Readonly<Record<string, boolean>> = {}
 
 function clampSidebarWidth(width: number): number {
   const maxByViewport = typeof window !== 'undefined'
@@ -612,9 +621,12 @@ export function ClinicianAssistantSidebar({
   const onRunningChangeRef = useRef(onRunningChange)
   onRunningChangeRef.current = onRunningChange
 
+  const isOutpatientDoctor = session.actor.roleCode === 'outpatient-doctor'
+  const isInpatientDoctor = session.actor.roleCode === 'inpatient-doctor'
+
   const specialtyContext = useAssistantSpecialtyContext({
     activeEncounter,
-    fallbackStarters: STARTER_PROMPTS,
+    fallbackStarters: isInpatientDoctor ? INPATIENT_STARTER_PROMPTS : STARTER_PROMPTS,
     open,
     session,
   })
@@ -765,15 +777,37 @@ export function ClinicianAssistantSidebar({
   const setAmbientEnabled = useConsultationAmbientStore(state => state.setAmbientEnabled)
   const rightSidebarTabPref = useSpaceNavigationStore(state => state.rightSidebarTab)
   const setRightSidebarTabPref = useSpaceNavigationStore(state => state.setRightSidebarTab)
-  const showSuggestionsTab = session.actor.roleCode === 'outpatient-doctor'
+  const showSuggestionsTab = isOutpatientDoctor || isInpatientDoctor
   const activeOutpatientCaseId = activeEncounter.targetKind === 'outpatient' ? activeEncounter.caseId : null
   const ambientLocalSyncing = useConsultationAmbientStore(
     state => (activeOutpatientCaseId !== null ? Boolean(state.localSyncingByCaseId[activeOutpatientCaseId]) : false),
   )
 
+  const inpatientActiveAdmissionId = useInpatientCopilotBridgeStore(state => state.activeAdmissionId)
+  const { snapshot: inpatientSnapshot, wardOverview: inpatientWardOverview } = useInpatientCopilotData(
+    session,
+    isInpatientDoctor,
+    inpatientActiveAdmissionId,
+  )
+  const inpatientScopeKey = inpatientSnapshot?.admissionId ?? '__ward__'
+  const inpatientAdoptedMap = useInpatientCopilotBridgeStore(
+    state => state.adoptedIdsByAdmission[inpatientScopeKey] ?? EMPTY_INPATIENT_FLAG_MAP,
+  )
+  const inpatientDismissedMap = useInpatientCopilotBridgeStore(
+    state => state.dismissedIdsByAdmission[inpatientScopeKey] ?? EMPTY_INPATIENT_FLAG_MAP,
+  )
+  const inpatientPendingOpenRequest = useInpatientCopilotBridgeStore(state => state.pendingOpenRequest)
+
+  useEffect(() => {
+    if (!isInpatientDoctor) return
+    useInpatientCopilotBridgeStore.getState().syncScopeSignature(
+      `${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}`,
+    )
+  }, [isInpatientDoctor, session.actor.epoch, session.actor.practitionerRoleId, session.actor.workspaceId])
+
   const {
     rows: unifiedSuggestionRows,
-    pendingCount: pendingSuggestionCount,
+    pendingCount: outpatientPendingSuggestionCount,
     serverPendingCount,
     postReportNextActions,
     canAutoAccept,
@@ -789,11 +823,42 @@ export function ClinicianAssistantSidebar({
     zh,
   })
 
+  const inpatientPendingSuggestionCount = useMemo(() => {
+    if (!isInpatientDoctor) return 0
+    const redlines = deriveInpatientRedlines(inpatientSnapshot, zh)
+    const cards = deriveInpatientSuggestions({
+      adoptedMap: inpatientAdoptedMap,
+      dismissedMap: inpatientDismissedMap,
+      snapshot: inpatientSnapshot,
+      wardOverview: inpatientWardOverview,
+      zh,
+    })
+    return redlines.length + cards.filter(c => c.status === 'pending').length
+  }, [inpatientAdoptedMap, inpatientDismissedMap, inpatientSnapshot, inpatientWardOverview, isInpatientDoctor, zh])
+
+  const pendingSuggestionCount = isInpatientDoctor
+    ? inpatientPendingSuggestionCount
+    : outpatientPendingSuggestionCount
+
   const effectiveRightTab: 'suggestions' | 'chat' = !showSuggestionsTab
     ? 'chat'
     : rightSidebarTabPref !== null
       ? rightSidebarTabPref
-      : (serverPendingCount > 0 && !hasMessages ? 'suggestions' : 'chat')
+      : isInpatientDoctor
+        ? (inpatientPendingSuggestionCount > 0 && !hasMessages ? 'suggestions' : 'chat')
+        : (serverPendingCount > 0 && !hasMessages ? 'suggestions' : 'chat')
+
+  useEffect(() => {
+    if (!open || !isInpatientDoctor || inpatientPendingOpenRequest === null) return
+    const req = inpatientPendingOpenRequest
+    // Wait until the active encounter matches the target admission so the prompt runs in the patient's isolated session
+    if (req.admissionId !== null && activeEncounter.encounterId !== req.admissionId) return
+    useInpatientCopilotBridgeStore.getState().consumeOpenRequest(req.nonce)
+    setRightSidebarTabPref(req.openTab)
+    if (req.prompt && req.prompt.trim().length > 0) {
+      sendDirect(req.prompt)
+    }
+  }, [activeEncounter.encounterId, inpatientPendingOpenRequest, isInpatientDoctor, open, sendDirect, setRightSidebarTabPref])
 
   useEffect(() => {
     useClinicalSuggestionsBridgeStore.getState().setHeaderStatus({
@@ -877,7 +942,7 @@ export function ClinicianAssistantSidebar({
   ])
 
   useEffect(() => {
-    if (!showSuggestionsTab || !ambientPreferenceEnabled || !canAutoAccept || activeOutpatientCaseId === null) return
+    if (!isOutpatientDoctor || !ambientPreferenceEnabled || !canAutoAccept || activeOutpatientCaseId === null) return
     const bridge = useClinicalSuggestionsBridgeStore.getState()
     const alreadyAutoAccepted = bridge.autoAcceptedIdsByCaseId[activeOutpatientCaseId]
     const targets = selectAutoAcceptableSuggestions(
@@ -1620,8 +1685,8 @@ export function ClinicianAssistantSidebar({
           zh={zh}
         />
 
-        {/* Light Paused Notice (ONLY rendered when master auto-suggestion switch is OFF; zero height when ON) */}
-        {showSuggestionsTab && !ambientEnabled ? (
+        {/* Light Paused Notice (ONLY rendered for outpatient doctor when master auto-suggestion switch is OFF; zero height when ON) */}
+        {isOutpatientDoctor && !ambientEnabled ? (
           <div
             className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-xs"
             data-testid="assistant-ambient-paused-bar"
@@ -1660,46 +1725,61 @@ export function ClinicianAssistantSidebar({
 
         {/* Phase 1 Tab 1: Unified Clinical Suggestions Hub (includes inline high-risk approval cards) */}
         {showSuggestionsTab && effectiveRightTab === 'suggestions' ? (
-          <ClinicalSuggestionsPane
-            activeActivityLabel={activeToolActivityLabel}
-            activeCaseId={activeOutpatientCaseId}
-            activeMilestone={activeMilestone}
-            ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
-            approvalPending={resolveApprovalMutation.isPending}
-            caseDetail={activeOutpatientCaseDetail}
-            clinicalOverview={activeDetail?.clinicalOverview ?? null}
-            isRunning={isRunning || ambientLocalSyncing}
-            onAmbientAction={handleAmbientAction}
-            onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
-            onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
-            onRestoreAmbientField={(field, appliedValue, updatedAt) => {
-              if (activeOutpatientCaseId === null) return
-              useConsultationAmbientStore.getState().requestResolveProvenance(
-                activeOutpatientCaseId,
-                field,
-                'restore',
-                appliedValue,
-                updatedAt,
-              )
-            }}
-            onRevertAmbientField={(field, previousValue, updatedAt) => {
-              if (activeOutpatientCaseId === null) return
-              useConsultationAmbientStore.getState().requestResolveProvenance(
-                activeOutpatientCaseId,
-                field,
-                'revert',
-                previousValue,
-                updatedAt,
-              )
-            }}
-            onServerResolve={handleServerResolveSuggestion}
-            pendingApprovals={pendingApprovals}
-            postReportNextActions={postReportNextActions}
-            rows={unifiedSuggestionRows}
-            specialtyContext={specialtyContext}
-            workflowStage={activeOutpatientWorkflowStage}
-            zh={zh}
-          />
+          isInpatientDoctor ? (
+            <InpatientSuggestionsPane
+              approvalPending={resolveApprovalMutation.isPending}
+              onAskAi={(prompt) => {
+                setRightSidebarTabPref('chat')
+                sendDirect(prompt)
+              }}
+              onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
+              pendingApprovals={pendingApprovals}
+              snapshot={inpatientSnapshot}
+              wardOverview={inpatientWardOverview}
+              zh={zh}
+            />
+          ) : (
+            <ClinicalSuggestionsPane
+              activeActivityLabel={activeToolActivityLabel}
+              activeCaseId={activeOutpatientCaseId}
+              activeMilestone={activeMilestone}
+              ambientSuggestedActions={activeDetail?.ambientState?.latestSuggestedActions ?? []}
+              approvalPending={resolveApprovalMutation.isPending}
+              caseDetail={activeOutpatientCaseDetail}
+              clinicalOverview={activeDetail?.clinicalOverview ?? null}
+              isRunning={isRunning || ambientLocalSyncing}
+              onAmbientAction={handleAmbientAction}
+              onAskAssistantForSuggestions={handleAskAssistantForSuggestions}
+              onResolveApproval={(approvalId, approved) => resolveApprovalMutation.mutate({ approvalId, approved })}
+              onRestoreAmbientField={(field, appliedValue, updatedAt) => {
+                if (activeOutpatientCaseId === null) return
+                useConsultationAmbientStore.getState().requestResolveProvenance(
+                  activeOutpatientCaseId,
+                  field,
+                  'restore',
+                  appliedValue,
+                  updatedAt,
+                )
+              }}
+              onRevertAmbientField={(field, previousValue, updatedAt) => {
+                if (activeOutpatientCaseId === null) return
+                useConsultationAmbientStore.getState().requestResolveProvenance(
+                  activeOutpatientCaseId,
+                  field,
+                  'revert',
+                  previousValue,
+                  updatedAt,
+                )
+              }}
+              onServerResolve={handleServerResolveSuggestion}
+              pendingApprovals={pendingApprovals}
+              postReportNextActions={postReportNextActions}
+              rows={unifiedSuggestionRows}
+              specialtyContext={specialtyContext}
+              workflowStage={activeOutpatientWorkflowStage}
+              zh={zh}
+            />
+          )
         ) : null}
 
         {/* Phase 1 Tab 2: AI Assistant Chat Pane (kept mounted so composer/scroll/guideline sheet stay alive) */}

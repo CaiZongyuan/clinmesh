@@ -22,7 +22,7 @@
 
 | 能力类别 | 代表工具 | 权限层级 | 行为与边界 |
 | --- | --- | --- | --- |
-| 感知与只读核查（`perceive`） | `ui_read_workspace`、`macro_clinical_briefing`、`doctor_case_get`、各类只读临床查询 | 默认放行 | 读取当前工作区控件、未保存人工输入、病例摘要、报告文字、生命体征、指南专题与确定性评分；永不返回 `Case Truth` 或影像／切片像素 |
+| 感知与只读核查（`perceive`） | `ui_read_workspace`、`macro_clinical_briefing`、`doctor_case_get`、`inpatient_ward_monitoring_read`、各类只读临床查询 | 默认放行 | 读取当前工作区控件、未保存人工输入、病例摘要、全病区床位监护摘要、报告文字、生命体征、指南专题与确定性评分；永不返回 `Case Truth` 或影像／切片像素 |
 | 界面导航（`navigate`） | `ui_navigate_workspace`、`ui_act_workspace` | 默认放行 | 在问诊、病历、诊断、检验检查、处方及住院各阶段页签间切换与展开面板 |
 | 草稿起草与问诊（`draft`） | `ui_stage_form_draft`、`macro_consultation_ask`、`macro_clinical_document_patch_draft`、`emit_clinical_suggestions`、各类 `*.draft.set` 工具 | 默认放行 | 自动起草或随问诊增量更新结构化病历、诊断、处方与检查申请草稿，产出可执行追问与后续操作建议卡片（自动避开医生手改字段且禁止根据口头对话杜撰体格检查）；`macro_consultation_ask` 封装一步虚拟患者问诊 |
 | 沙箱编排与目录发现（`compute`） | `codemode`、`tool_search`、`read_clinical_playbook`、`list_agent_capabilities`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight` | 默认放行 | 在 QuickJS 沙箱中并行执行只读／草稿／预览查询、按岗位延迟检索 `hisOperationCatalog` 并查阅精简 `Clinical Playbook` |

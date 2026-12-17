@@ -98,6 +98,7 @@ import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useClinicalSuggestionsBridgeStore } from './clinical-suggestions-bridge.ts'
+import { useInpatientCopilotBridgeStore } from './inpatient-copilot-bridge.ts'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { useWebRuntime } from './web-runtime.tsx'
 import {
@@ -839,6 +840,7 @@ export function WorkspaceShell({
   }, [assistantOpen, onAssistantOpenChange])
   const [assistantRunning, setAssistantRunning] = useState(false)
   const suggestionHeaderStatus = useClinicalSuggestionsBridgeStore(s => s.headerStatus)
+  const inpatientPendingOpenNonce = useInpatientCopilotBridgeStore(s => s.pendingOpenRequest?.nonce ?? null)
   const ambientOverride = useConsultationAmbientStore(s => s.ambientOverride)
   const setAmbientEnabled = useConsultationAmbientStore(s => s.setAmbientEnabled)
   const activeOutpatientCaseId = useActiveEncounterStore(s => (s.targetKind === 'outpatient' ? s.caseId : null))
@@ -863,6 +865,17 @@ export function WorkspaceShell({
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
   const showAssistantSidebar = clinicalMode && activeSection !== 'diseaseGovernance'
+
+  useEffect(() => {
+    if (
+      inpatientPendingOpenNonce !== null
+      && showAssistantSidebar
+      && session.actor.roleCode === 'inpatient-doctor'
+      && !assistantOpen
+    ) {
+      setAssistantOpen(true)
+    }
+  }, [assistantOpen, inpatientPendingOpenNonce, session.actor.roleCode, setAssistantOpen, showAssistantSidebar])
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)

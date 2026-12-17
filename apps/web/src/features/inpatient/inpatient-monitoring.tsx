@@ -1,8 +1,11 @@
+import type { InpatientStage } from '@clinmesh/contracts/agent'
+import type { SessionContext } from '@clinmesh/contracts/his'
+import type { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import type { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type {
   InpatientGlucoseSlot,
   InpatientMonitoringBundle,
 } from '@clinmesh/contracts/inpatient-monitoring'
-import type { SessionContext } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
@@ -14,24 +17,34 @@ import { cn } from '@clinmesh/ui/lib/utils'
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  CheckIcon,
   ClipboardCheckIcon,
   DropletsIcon,
   HeartPulseIcon,
   PlusIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   StethoscopeIcon,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import type { z } from 'zod'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { InpatientMonitoringChart } from './inpatient-monitoring-chart.tsx'
+import {
+  InpatientFluidIoChart,
+  InpatientGlucoseChart,
+  InpatientMonitoringChart,
+  InpatientThreeTestSheet,
+  type InpatientMarSwimlaneItem,
+} from './inpatient-monitoring-chart.tsx'
 import {
   RecordDailyCareDialog,
   RecordFluidIoDialog,
   RecordGlucoseDialog,
   RecordVitalSignsDialog,
 } from './inpatient-monitoring-dialogs.tsx'
+import { InpatientMonitoringSpecialtySection } from './inpatient-monitoring-specialty.tsx'
 import {
   activityLevelLabel,
   careEntryKindLabel,
@@ -132,24 +145,51 @@ export function InpatientMonitoringHeaderAnchor({
           <span>{t(`24h 净平衡 ${netLabel}`, `24h Net ${netLabel}`)}</span>
         </Button>
       ) : null}
-      {summary.watchFlags.slice(0, 2).map(flag => (
-        <Button
-          key={flag.code}
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={onOpenMonitoring}
-          className={cn(
-            'h-6 gap-1 rounded-md px-2 text-xs',
-            flag.severity === 'critical'
-              ? 'border-destructive/50 bg-destructive/15 text-destructive'
-              : 'border-warning/50 bg-warning/15 text-warning',
-          )}
-        >
-          <AlertTriangleIcon aria-hidden="true" className="size-3" />
-          <span>{zh ? flag.labelZh : flag.labelEn}</span>
-        </Button>
-      ))}
+      {(() => {
+        const dedupedFlags = summary.watchFlags.filter((flag) => {
+          if (summary.latestMews && flag.code.startsWith('mews-')) return false
+          if (netLabel !== null && (flag.code === 'fluid-positive-overload' || flag.code === 'fluid-negative-deficit')) {
+            return false
+          }
+          return true
+        })
+        const visibleFlags = dedupedFlags.slice(0, 2)
+        const overflowFlags = dedupedFlags.slice(2)
+        return (
+          <>
+            {visibleFlags.map(flag => (
+              <Button
+                key={flag.code}
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={onOpenMonitoring}
+                className={cn(
+                  'h-6 gap-1 rounded-md px-2 text-xs',
+                  flag.severity === 'critical'
+                    ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                    : 'border-warning/50 bg-warning/15 text-warning',
+                )}
+              >
+                <AlertTriangleIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? flag.labelZh : flag.labelEn}</span>
+              </Button>
+            ))}
+            {overflowFlags.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={onOpenMonitoring}
+                title={overflowFlags.map(f => (zh ? f.labelZh : f.labelEn)).join(' · ')}
+                className="h-6 rounded-md border-warning/45 bg-warning/10 px-2 text-xs tabular-nums text-warning"
+              >
+                {t(`+${overflowFlags.length} 项预警`, `+${overflowFlags.length} alerts`)}
+              </Button>
+            ) : null}
+          </>
+        )
+      })()}
       {activeStage !== 'monitoring' && summary.watchFlags.length === 0 && summary.latestVital ? (
         <Button type="button" variant="ghost" size="xs" onClick={onOpenMonitoring} className="h-6 px-2 text-xs text-muted-foreground">
           {t('查看照料与监测 →', 'Open monitoring →')}
@@ -161,18 +201,28 @@ export function InpatientMonitoringHeaderAnchor({
 
 export function InpatientMonitoring({
   bundle,
+  clinical,
   error,
+  investigations,
   isPending,
   locale,
+  onAskAi,
+  onOpenStage,
   onRetry,
+  scope,
   session,
   write,
 }: {
   bundle: InpatientMonitoringBundle | undefined
+  clinical?: z.infer<typeof inpatientFullClinicalSchema> | undefined
   error: unknown
+  investigations?: z.infer<typeof inpatientInvestigationsSchema> | undefined
   isPending: boolean
   locale: WorkspaceLocale
+  onAskAi?: ((prompt: string) => void) | undefined
+  onOpenStage?: ((stage: InpatientStage) => void) | undefined
   onRetry: () => void
+  scope?: readonly unknown[] | undefined
   session: SessionContext
   write: Write
 }): React.JSX.Element {
@@ -183,11 +233,29 @@ export function InpatientMonitoring({
   const canWrite = (role === 'ward-nurse' || isDoctor) && bundle !== undefined && !bundle.readOnly
 
   const [selectedDay, setSelectedDay] = useState<string>('all')
-  const [vitalsView, setVitalsView] = useState<'chart' | 'table'>('chart')
+  const [vitalsView, setVitalsView] = useState<'chart' | 'three-test' | 'table'>('chart')
   const [vitalDialogOpen, setVitalDialogOpen] = useState(false)
   const [fluidDialogOpen, setFluidDialogOpen] = useState(false)
   const [glucoseDialogOpen, setGlucoseDialogOpen] = useState(false)
   const [careDialogOpen, setCareDialogOpen] = useState(false)
+
+  const marExecutions = useMemo<InpatientMarSwimlaneItem[]>(() => {
+    if (!clinical) return []
+    const orderById = new Map(clinical.orders.map(order => [order.id, order]))
+    return clinical.executions
+      .filter(exec => exec.status !== 'cancelled')
+      .flatMap((exec) => {
+        const order = orderById.get(exec.orderId)
+        if (!order || order.kind !== 'medication') return []
+        return [{
+          doseText: order.doseText,
+          id: exec.id,
+          label: order.display,
+          occurredAt: exec.scheduledFor,
+          status: exec.status,
+        }]
+      })
+  }, [clinical])
 
   const effectiveDay = useMemo(() => {
     if (!bundle) return 'all'
@@ -250,15 +318,40 @@ export function InpatientMonitoring({
 
   const latestPuncture = summary.currentPunctureSite
   const punctureState = latestPuncture ? punctureSiteAlertState(latestPuncture) : null
+  const baselineVital = bundle.vitalSignsHistory[0]
+  const hrDelta = summary.latestVital && baselineVital && bundle.vitalSignsHistory.length > 1
+    ? Math.round(summary.latestVital.pulseBpm - baselineVital.pulseBpm)
+    : null
+  const spo2Delta = summary.latestVital && baselineVital && bundle.vitalSignsHistory.length > 1
+    ? Math.round(summary.latestVital.oxygenSaturationPct - baselineVital.oxygenSaturationPct)
+    : null
+
+  const quickAcknowledgeEscalation = (sourceSbar: string) => {
+    if (!canWrite || write.blocked) return
+    const briefSource = sourceSbar.slice(0, 120)
+    write.mutation.mutate({
+      input: {
+        admissionId: bundle.admissionId,
+        encounterVersion: bundle.encounterVersion,
+        entryKind: 'doctor-round',
+        escalateToDoctor: false,
+        sbarSummary: zh
+          ? `管床医生查房已阅并回应护理交班提醒（原摘要：${briefSource}${sourceSbar.length > 120 ? '…' : ''}），已结合最新生命体征、MEWS 评分及出入量评估后续诊疗方案。`
+          : `Attending physician reviewed and acknowledged nursing escalation (${briefSource}${sourceSbar.length > 120 ? '…' : ''}); care plan updated with latest vitals, MEWS, and fluid balance.`,
+      },
+      operation: 'inpatient.daily-care.record',
+    })
+  }
 
   return (
-    <div className="space-y-4">
+    <div className="@container/monitoring space-y-4">
       {/* Top toolbar: Day switcher + Quick recording actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">{t('住院日视图', 'Hospital day')}</span>
           <ToggleGroup
             aria-label={t('按住院自然日筛选监测记录', 'Filter monitoring by hospital day')}
+            data-view-switch=""
             variant="outline"
             size="sm"
             value={[effectiveDay]}
@@ -329,8 +422,8 @@ export function InpatientMonitoring({
         </section>
       ) : null}
 
-      {/* Row 1: 4-Card Rounding Overview */}
-      <section aria-label={t('查房监测核心概览', 'Rounding overview')} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Row 1: 4-Card Rounding Overview (container-responsive so open Copilot never crams 4 narrow columns) */}
+      <section aria-label={t('查房监测核心概览', 'Rounding overview')} className="grid grid-cols-1 gap-3 @min-[520px]/monitoring:grid-cols-2 @min-[920px]/monitoring:grid-cols-4">
         {/* Card 1: Latest Vitals + MEWS */}
         <Card className="gap-2 py-3">
           <CardHeader className="px-3.5 pb-0">
@@ -349,21 +442,46 @@ export function InpatientMonitoring({
           <CardContent className="px-3.5 pt-1 text-xs">
             {summary.latestVital ? (
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
                   <span className="text-base font-semibold tabular-nums text-foreground">
                     {summary.latestVital.bloodPressure.systolicMmHg}/{summary.latestVital.bloodPressure.diastolicMmHg}
                     <span className="ml-0.5 text-[11px] font-normal text-muted-foreground">mmHg</span>
                   </span>
                   <span className={cn('text-sm font-semibold tabular-nums', (summary.latestVital.pulseBpm < 55 || summary.latestVital.pulseBpm >= 110) && 'text-warning')}>
                     HR {summary.latestVital.pulseBpm}
+                    {hrDelta !== null && hrDelta !== 0 ? (
+                      <span className="ml-1 text-[11px] font-medium">
+                        ({hrDelta > 0 ? `↑+${hrDelta}` : `↓${hrDelta}`})
+                      </span>
+                    ) : null}
                   </span>
                 </div>
                 <p className="tabular-nums text-muted-foreground">
                   T {summary.latestVital.temperatureC.toFixed(1)}°C · RR {summary.latestVital.respirationBpm} · SpO2 {summary.latestVital.oxygenSaturationPct}%
+                  {spo2Delta !== null && spo2Delta !== 0 ? ` (${spo2Delta > 0 ? `↑+${spo2Delta}` : `↓${spo2Delta}`}%)` : ''}
                 </p>
-                <p className="text-[11px] text-muted-foreground">
-                  {formatShanghaiMinute(summary.latestVital.recordedAt).slice(5)} · {zh ? summary.latestMews?.actionZh : summary.latestMews?.actionEn}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate">
+                    {formatShanghaiMinute(summary.latestVital.recordedAt).slice(5)} · {zh ? summary.latestMews?.actionZh : summary.latestMews?.actionEn}
+                  </span>
+                  {onAskAi && (summary.latestVital.pulseBpm < 55 || summary.latestVital.pulseBpm >= 110 || summary.latestVital.oxygenSaturationPct < 94 || (summary.latestMews?.total ?? 0) >= 3) ? (
+                    <Button
+                      className="h-5 gap-1 rounded-full border-info/40 bg-info/10 px-2 text-[10px] text-info hover:bg-info/20"
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                      onClick={() => onAskAi(
+                        t(
+                          `请结合当前生命体征（BP ${summary.latestVital!.bloodPressure.systolicMmHg}/${summary.latestVital!.bloodPressure.diastolicMmHg}、HR ${summary.latestVital!.pulseBpm}、RR ${summary.latestVital!.respirationBpm}、SpO2 ${summary.latestVital!.oxygenSaturationPct}%、MEWS ${summary.latestMews?.total ?? 0}）进行异常归因并给出查房处置建议。`,
+                          `Explain the cause of current abnormal vitals (BP ${summary.latestVital!.bloodPressure.systolicMmHg}/${summary.latestVital!.bloodPressure.diastolicMmHg}, HR ${summary.latestVital!.pulseBpm}, RR ${summary.latestVital!.respirationBpm}, SpO2 ${summary.latestVital!.oxygenSaturationPct}%, MEWS ${summary.latestMews?.total ?? 0}) and suggest actions.`,
+                        ),
+                      )}
+                    >
+                      <SparklesIcon aria-hidden="true" className="size-2.5" />
+                      <span>{t('AI 归因', 'AI cause')}</span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : (
               <p className="text-muted-foreground">{t('尚无生命体征记录', 'No vitals recorded yet')}</p>
@@ -397,9 +515,28 @@ export function InpatientMonitoring({
                 <p className="tabular-nums text-muted-foreground">
                   {t('入量', 'In')} {activeFluidBalance.totalIntakeMl} mL · {t('出量', 'Out')} {activeFluidBalance.totalOutputMl} mL
                 </p>
-                <p className="tabular-nums text-[11px] text-muted-foreground">
-                  {t('尿量', 'Urine')} {activeFluidBalance.urineMl} mL · {t('输液', 'IV')} {activeFluidBalance.ivInfusionMl} mL
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate tabular-nums">
+                    {t('尿量', 'Urine')} {activeFluidBalance.urineMl} mL · {t('输液', 'IV')} {activeFluidBalance.ivInfusionMl} mL
+                  </span>
+                  {onAskAi && (activeFluidBalance.oliguriaAlert || activeFluidBalance.balanceAlert !== 'none') ? (
+                    <Button
+                      className="h-5 gap-1 rounded-full border-info/40 bg-info/10 px-2 text-[10px] text-info hover:bg-info/20"
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                      onClick={() => onAskAi(
+                        t(
+                          `请结合当前 24h 出入量异常（总入量 ${activeFluidBalance.totalIntakeMl} mL、总出量 ${activeFluidBalance.totalOutputMl} mL、尿量 ${activeFluidBalance.urineMl} mL、净平衡 ${activeFluidBalance.netBalanceMl >= 0 ? '+' : ''}${activeFluidBalance.netBalanceMl} mL）与在院体征、心肾功能进行原因归因并给出限液/利尿核查建议。`,
+                          `Explain the cause of abnormal 24h fluid balance (in ${activeFluidBalance.totalIntakeMl} mL, out ${activeFluidBalance.totalOutputMl} mL, urine ${activeFluidBalance.urineMl} mL, net ${activeFluidBalance.netBalanceMl >= 0 ? '+' : ''}${activeFluidBalance.netBalanceMl} mL) and suggest management.`,
+                        ),
+                      )}
+                    >
+                      <SparklesIcon aria-hidden="true" className="size-2.5" />
+                      <span>{t('AI 归因', 'AI cause')}</span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : (
               <p className="text-muted-foreground">{t('当前日尚无出入量登记', 'No fluid entries for this day')}</p>
@@ -508,25 +645,38 @@ export function InpatientMonitoring({
             </CardDescription>
           </div>
           <ToggleGroup
-            aria-label={t('切换体征趋势图或表格视图', 'Switch vitals chart or table view')}
+            aria-label={t('切换体征趋势图、标准三测单或表格视图', 'Switch vitals chart, 3-test sheet, or table view')}
+            data-view-switch=""
             variant="outline"
             size="sm"
             value={[vitalsView]}
             onValueChange={(vals) => {
               const first = vals[0]
-              if (first === 'chart' || first === 'table') setVitalsView(first)
+              if (first === 'chart' || first === 'three-test' || first === 'table') setVitalsView(first)
             }}
           >
-            <ToggleGroupItem value="chart">{t('趋势图', 'Trend chart')}</ToggleGroupItem>
+            <ToggleGroupItem value="chart">{t('多轨趋势图', 'Multi-track')}</ToggleGroupItem>
+            <ToggleGroupItem value="three-test">{t('标准三测单', '3-test sheet')}</ToggleGroupItem>
             <ToggleGroupItem value="table">{t('分班表格', 'Shift table')}</ToggleGroupItem>
           </ToggleGroup>
         </CardHeader>
         <CardContent>
           {vitalsView === 'chart' ? (
             <InpatientMonitoringChart
-              events={bundle.clinicalEvents}
+              events={effectiveDay === 'all' ? bundle.clinicalEvents : bundle.clinicalEvents.filter(ev => ev.businessDay === effectiveDay)}
               locale={locale}
+              marExecutions={effectiveDay === 'all'
+                ? marExecutions
+                : marExecutions.filter(m => new Date(m.occurredAt).toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' }) === effectiveDay)}
+              onAskAi={onAskAi}
               vitals={filteredVitals}
+            />
+          ) : vitalsView === 'three-test' ? (
+            <InpatientThreeTestSheet
+              businessDays={bundle.businessDays}
+              dailyFluidBalances={bundle.dailyFluidBalances}
+              locale={locale}
+              vitals={bundle.vitalSignsHistory}
             />
           ) : filteredVitals.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">
@@ -600,6 +750,7 @@ export function InpatientMonitoring({
             ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
+            <InpatientFluidIoChart balances={bundle.dailyFluidBalances} locale={locale} />
             {bundle.dailyFluidBalances.length > 0 ? (
               <div className="grid gap-2 sm:grid-cols-2">
                 {bundle.dailyFluidBalances.slice(-2).map(bal => (
@@ -672,6 +823,7 @@ export function InpatientMonitoring({
             ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
+            <InpatientGlucoseChart locale={locale} readings={filteredGlucose} />
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {GLUCOSE_SLOTS.map((slot) => {
                 const reading = glucoseBySlot.get(slot)
@@ -734,6 +886,18 @@ export function InpatientMonitoring({
           </CardContent>
         </Card>
       </div>
+
+      {/* Row 3b: Key Labs Micro-Gauges, ECG/TTE/CAG Conclusions & Promoted 6 Clinical Risk Scores */}
+      {scope ? (
+        <InpatientMonitoringSpecialtySection
+          admissionId={bundle.admissionId}
+          investigations={investigations}
+          locale={locale}
+          onAskAi={onAskAi}
+          onOpenStage={onOpenStage}
+          scope={scope}
+        />
+      ) : null}
 
       {/* Row 4: Daily Care Status + SBAR Shift Rounds / Handover Feed */}
       <div className="grid gap-4 lg:grid-cols-5">
@@ -897,6 +1061,22 @@ export function InpatientMonitoring({
                       </p>
                     ) : null}
                     <p className="leading-relaxed text-foreground/90 whitespace-pre-wrap">{entry.sbarSummary}</p>
+                    {isDoctor && canWrite && summary.unacknowledgedEscalationCount > 0 && (entry.escalateToDoctor || entry.entryKind === 'escalation') ? (
+                      <div className="flex justify-end pt-1">
+                        <Button
+                          className="h-6 gap-1 border-success/50 bg-success/10 text-[11px] text-success hover:bg-success/20"
+                          data-testid="sbar-quick-ack-btn"
+                          disabled={write.blocked}
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                          onClick={() => quickAcknowledgeEscalation(entry.sbarSummary)}
+                        >
+                          <CheckIcon aria-hidden="true" className="size-3" />
+                          <span>{t('查房已阅并回应', 'Acknowledge in round')}</span>
+                        </Button>
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ol>

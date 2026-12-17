@@ -111,6 +111,8 @@ import {
   inpatientGlucoseInputSchema,
   inpatientMonitoringBundleSchema,
   inpatientMonitoringCommandResponseSchema,
+  inpatientWardMonitoringOverviewSchema,
+  inpatientWardMonitoringReadInputSchema,
 } from './inpatient-monitoring.ts'
 import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
 import {
@@ -2250,6 +2252,12 @@ const rawOperationRuntimeDefinitions = [
   },
   admQuery('inpatient.clinical.read', '/clinical', inpatientFullClinicalSchema),
   admOp('inpatient.vital-signs.record', '/vital-signs', inpatientVitalSignsInputSchema, inpatientFullClinicalResponseSchema),
+  {
+    id: 'inpatient.ward-monitoring.read',
+    http: { method: 'GET', path: '/api/his/v1/inpatient/ward-monitoring' },
+    input: inpatientWardMonitoringReadInputSchema,
+    output: inpatientWardMonitoringOverviewSchema,
+  },
   admQuery('inpatient.monitoring.read', '/monitoring', inpatientMonitoringBundleSchema),
   admOp('inpatient.fluid-io.record', '/monitoring/fluid-io', inpatientFluidIoInputSchema, inpatientMonitoringCommandResponseSchema),
   admOp('inpatient.glucose.record', '/monitoring/glucose', inpatientGlucoseInputSchema, inpatientMonitoringCommandResponseSchema),

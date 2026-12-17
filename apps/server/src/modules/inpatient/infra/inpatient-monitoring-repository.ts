@@ -126,7 +126,7 @@ export class InpatientMonitoringRepository {
         SELECT revision, vital_json, observation_id, observation_version, provenance_id, recorded_at, recorded_by
         FROM inpatient_vital_signs
         WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-        ORDER BY recorded_at ASC, revision ASC
+        ORDER BY julianday(recorded_at) ASC, revision ASC
       `).all(context.workspaceId, context.epoch, admissionId),
     )
     return rows.map(row => ({
@@ -148,7 +148,7 @@ export class InpatientMonitoringRepository {
                recorded_by, recorded_by_display, recorded_by_role, recorded_at
         FROM inpatient_fluid_io_entry
         WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-        ORDER BY recorded_at ASC, id ASC
+        ORDER BY julianday(recorded_at) ASC, id ASC
       `).all(context.workspaceId, context.epoch, admissionId),
     )
   }
@@ -213,7 +213,7 @@ export class InpatientMonitoringRepository {
                recorded_by, recorded_by_display, recorded_by_role, recorded_at
         FROM inpatient_glucose_reading
         WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-        ORDER BY recorded_at ASC, id ASC
+        ORDER BY julianday(recorded_at) ASC, id ASC
       `).all(context.workspaceId, context.epoch, admissionId),
     )
   }
@@ -275,7 +275,7 @@ export class InpatientMonitoringRepository {
                recorded_by, recorded_by_display, recorded_by_role, recorded_at
         FROM inpatient_daily_care_entry
         WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-        ORDER BY recorded_at ASC, id ASC
+        ORDER BY julianday(recorded_at) ASC, id ASC
       `).all(context.workspaceId, context.epoch, admissionId),
     )
     return rows.map(({ care_json, escalate_to_doctor, ...rest }) => ({

@@ -8,6 +8,7 @@ import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatie
 import {
   inpatientMonitoringBundleSchema,
   inpatientMonitoringCommandResponseSchema,
+  inpatientWardMonitoringOverviewSchema,
 } from '@clinmesh/contracts/inpatient-monitoring'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compactHisOperationOutput } from '../src/modules/agent-runtime/application/agent-his-tools.ts'
@@ -114,6 +115,43 @@ describe('Issue #970: 住院每日照料与健康监测（MEWS / 24h出入量 / 
     expect(initial.summary.watchFlags.map(f => f.code)).toEqual(
       expect.arrayContaining(['bradycardia', 'nurse-escalation']),
     )
+
+    // 校验事件轴显示真实中文术式名（不回退为“手术/介入操作”）且与入科安床时间错峰不重叠
+    const admittedEvent = initial.clinicalEvents.find(e => e.kind === 'admitted')
+    const surgeryEvent = initial.clinicalEvents.find(e => e.kind === 'surgery-started')
+    expect(admittedEvent).toBeDefined()
+    expect(surgeryEvent).toBeDefined()
+    expect(surgeryEvent!.labelZh).not.toContain('手术/介入操作')
+    expect(surgeryEvent!.labelZh).toContain('冠状动脉造影')
+    expect(admittedEvent!.occurredAt).not.toBe(surgeryEvent!.occurredAt)
+
+    // 校验全病区床位监护汇总 API：3 床梯度在院患者（周秀兰/赵德明高危 MEWS 4/林建国平稳 MEWS 0）+ 4床空床
+    const wardRes = await runtime.app.request('/api/his/v1/inpatient/ward-monitoring', {
+      headers: { cookie: linhaiCookie },
+    })
+    expect(wardRes.status).toBe(200)
+    const wardOverview = inpatientWardMonitoringOverviewSchema.parse(await wardRes.json())
+    expect(wardOverview.summary.totalBeds).toBe(4)
+    expect(wardOverview.summary.occupiedBeds).toBe(3)
+    expect(wardOverview.summary.emptyBeds).toBe(1)
+    expect(wardOverview.summary.highRiskCount).toBe(1)
+    const zhouBed = wardOverview.beds.find(b => b.patientName === '周秀兰')
+    const zhaoBed = wardOverview.beds.find(b => b.patientName === '赵德明')
+    const linBed = wardOverview.beds.find(b => b.patientName === '林建国')
+    const emptyBed = wardOverview.beds.find(b => !b.occupied)
+    expect(zhouBed).toMatchObject({ bedId: 'bed-general-1', hasStandbyPciDecision: true, riskTier: 'medium' })
+    expect(zhaoBed).toMatchObject({ bedId: 'bed-general-2', currentNursingLevel: 'special', riskTier: 'high' })
+    expect(zhaoBed?.latestMews?.total).toBe(4)
+    expect(zhaoBed?.todayFluidBalance?.oliguriaAlert).toBe(true)
+    expect(zhaoBed?.todayFluidBalance?.balanceAlert).toBe('positive-overload')
+    expect(linBed).toMatchObject({ bedId: 'bed-general-3', currentNursingLevel: 'level-2', riskTier: 'low' })
+    expect(linBed?.latestMews?.total).toBe(0)
+    expect(emptyBed).toMatchObject({ bedId: 'bed-general-4', occupied: false, riskTier: 'empty' })
+
+    // 验证助手宏精简函数对全病区监护汇总与单床监测数据的投影
+    const compactedWard = compactHisOperationOutput('inpatient.ward-monitoring.read', wardOverview) as Record<string, unknown>
+    expect(compactedWard.summary).toBeDefined()
+    expect(Array.isArray(compactedWard.beds)).toBe(true)
 
     // 验证助手宏精简函数对监测数据的投影
     const compacted = compactHisOperationOutput('inpatient.monitoring.read', initial) as Record<string, unknown>
@@ -293,6 +331,16 @@ describe('Issue #970: 住院每日照料与健康监测（MEWS / 24h出入量 / 
     expect(afterRound.dailyCareEntries.at(-1)?.recordedByRole).toBe('inpatient-doctor')
 
     // 6. 权限隔离：收费员禁读禁写，病案人员只读禁写
+    const cashierWardRead = await runtime.app.request('/api/his/v1/inpatient/ward-monitoring', {
+      headers: { cookie: cashierCookie },
+    })
+    expect(cashierWardRead.status).toBe(403)
+
+    const recordsWardRead = await runtime.app.request('/api/his/v1/inpatient/ward-monitoring', {
+      headers: { cookie: recordsCookie },
+    })
+    expect(recordsWardRead.status).toBe(200)
+
     const cashierRead = await runtime.app.request(`/api/his/v1/inpatient/admissions/${zhou.id}/monitoring`, {
       headers: { cookie: cashierCookie },
     })
@@ -319,5 +367,5 @@ describe('Issue #970: 住院每日照料与健康监测（MEWS / 24h出入量 / 
       method: 'POST',
     })
     expect(recordsWrite.status).toBe(403)
-  })
+  }, 45_000)
 })

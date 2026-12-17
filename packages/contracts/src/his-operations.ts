@@ -2594,6 +2594,16 @@ const operationCliMetadataList = [
     version: 3,
   },
   {
+    cliPath: ['inpatient', 'monitoring', 'ward'],
+    id: 'inpatient.ward-monitoring.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
+    summary: '读取当前授权病区的全病区床位监护全景汇总，含空床状态、MEWS风险分层、近期生命体征趋势、24h出入量、护理升级及围术期待办',
+    version: 1,
+  },
+  {
     cliPath: ['inpatient', 'monitoring', 'get'],
     id: 'inpatient.monitoring.read',
     mode: 'query',

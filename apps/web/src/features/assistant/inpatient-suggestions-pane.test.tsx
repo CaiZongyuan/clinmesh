@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { calculateInpatientMews } from '@clinmesh/core/inpatient-monitoring'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
+import type { InpatientCopilotSnapshot } from './inpatient-copilot-data.ts'
+import { InpatientSuggestionsPane } from './inpatient-suggestions-pane.tsx'
+
+const nowIso = '2026-08-24T10:00:00+08:00'
+
+function makeSnapshot(overrides: Partial<InpatientCopilotSnapshot> = {}): InpatientCopilotSnapshot {
+  const mews = calculateInpatientMews({
+    consciousness: 'alert',
+    pulseBpm: 51,
+    respirationBpm: 17,
+    systolicMmHg: 132,
+    temperatureC: 36.6,
+  })
+  return {
+    abnormalLabs: [
+      {
+        code: '2160-0',
+        display: '血肌酐',
+        interpretation: 'high',
+        numericValue: 168,
+        refText: '57–111',
+        unit: 'μmol/L',
+        valueText: '168',
+      },
+    ],
+    activeOrderDisplays: ['阿司匹林肠溶片 100 mg QD'],
+    admissionId: 'adm-1',
+    admissionStatus: 'admitted',
+    bedName: '1床',
+    creatinineUmolL: 168,
+    egfrValue: 38,
+    encounterVersion: '3',
+    hasStandbyPciDecision: true,
+    latestEscalationSummary: 'S：造影术后基础心率 51 次/分，提请管床医生评估。',
+    latestMews: mews,
+    latestVital: {
+      bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
+      businessDay: '2026-08-24',
+      consciousness: 'alert',
+      mews,
+      observationId: 'obs-1',
+      observationVersion: '1',
+      oxygenSaturationPct: 98,
+      oxygenSupport: 'room-air',
+      provenanceId: 'prov-1',
+      pulseBpm: 51,
+      recordedAt: nowIso,
+      recordedBy: 'nurse-1',
+      respirationBpm: 17,
+      revision: 1,
+      temperatureC: 36.6,
+    },
+    patientName: '周秀兰',
+    pciPreparedReadyCount: 2,
+    potassiumMmolL: 4.4,
+    primaryDiagnosisDisplay: '不稳定型心绞痛',
+    readOnly: false,
+    standbyPciLabel: '冠状动脉造影（备选同台 PCI）',
+    todayFluidBalance: null,
+    unacknowledgedEscalationCount: 1,
+    wardName: '心内一病区',
+    watchFlags: [],
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  useInpatientCopilotBridgeStore.setState({
+    activeAdmissionId: null,
+    adoptedIdsByAdmission: {},
+    dismissedIdsByAdmission: {},
+    pciPreparedCountByAdmission: {},
+    pendingActionRequest: null,
+    pendingOpenRequest: null,
+    scopeSignature: null,
+    writeBlocked: false,
+  })
+})
+
+afterEach(() => {
+  cleanup()
+})
+
+describe('InpatientSuggestionsPane (#1034)', () => {
+  it('确定性展示心率偏缓 β-blocker 红线与 CKD 3b+ 红线，并支持一键采纳查房 SBAR 与实时对账', async () => {
+    const user = userEvent.setup()
+    const onAskAi = vi.fn()
+    const snapshot = makeSnapshot()
+
+    const { rerender } = render(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        onAskAi={onAskAi}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={snapshot}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+
+    // Deterministic safety redlines render for HR < 55 & CKD 3b+
+    const redlines = screen.getByTestId('inpatient-safety-redlines')
+    expect(redlines.textContent).toContain('β 受体阻滞剂')
+    expect(redlines.textContent).toContain('CKD 3b+')
+
+    // Adopt SBAR bedside round response -> publishes ack-round bridge action (server commit marks adopted)
+    await user.click(screen.getByTestId('inpatient-suggestion-adopt-round'))
+    const action = useInpatientCopilotBridgeStore.getState().pendingActionRequest
+    expect(action).not.toBeNull()
+    expect(action?.kind).toBe('ack-round')
+    expect(action?.admissionId).toBe('adm-1')
+    expect(action?.sbarSummary).toContain('周秀兰')
+
+    // Once middle workspace confirms server commit and unacknowledgedEscalationCount drops to 0, card reconciles live
+    useInpatientCopilotBridgeStore.getState().setSuggestionAdopted('adm-1', action!.suggestionId!, true)
+    rerender(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        onAskAi={onAskAi}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={makeSnapshot({ unacknowledgedEscalationCount: 0 })}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+    expect(screen.getByText('已写入查房 ✓')).toBeDefined()
+
+    // Clicking "前往手术决策" dispatches open-stage surgery action
+    await user.click(screen.getByRole('button', { name: /前往手术决策/ }))
+    const stageAction = useInpatientCopilotBridgeStore.getState().pendingActionRequest
+    expect(stageAction?.kind).toBe('open-stage')
+    expect(stageAction?.stage).toBe('surgery')
+  })
+
+  it('高危低氧与少尿超负荷患者展示低氧/少尿红线并可一键触发 AI 核查', async () => {
+    const user = userEvent.setup()
+    const onAskAi = vi.fn()
+    const highMews = calculateInpatientMews({
+      consciousness: 'alert',
+      pulseBpm: 114,
+      respirationBpm: 24,
+      systolicMmHg: 162,
+      temperatureC: 37.4,
+    })
+
+    render(
+      <InpatientSuggestionsPane
+        approvalPending={false}
+        onAskAi={onAskAi}
+        onResolveApproval={() => undefined}
+        pendingApprovals={[]}
+        snapshot={makeSnapshot({
+          admissionId: 'adm-2',
+          bedName: '2床',
+          hasStandbyPciDecision: false,
+          latestMews: highMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 96, systolicMmHg: 162 },
+            businessDay: '2026-08-24',
+            consciousness: 'alert',
+            mews: highMews,
+            observationId: 'obs-2',
+            observationVersion: '1',
+            oxygenSaturationPct: 91,
+            oxygenSupport: 'nasal-cannula',
+            provenanceId: 'prov-2',
+            pulseBpm: 114,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 24,
+            revision: 1,
+            temperatureC: 37.4,
+          },
+          patientName: '赵德明',
+          potassiumMmolL: 5.5,
+          todayFluidBalance: {
+            balanceAlert: 'positive-overload',
+            businessDay: '2026-08-24',
+            drainageMl: 0,
+            entryCount: 3,
+            ivInfusionMl: 1400,
+            netBalanceMl: 1250,
+            oliguriaAlert: true,
+            oralMl: 200,
+            totalIntakeMl: 1600,
+            totalOutputMl: 350,
+            urineMl: 350,
+          },
+        })}
+        wardOverview={null}
+        zh={true}
+      />,
+    )
+
+    const redlines = screen.getByTestId('inpatient-safety-redlines')
+    expect(redlines.textContent).toContain('低氧血症警示')
+    expect(redlines.textContent).toContain('容量正平衡 / 少尿红线')
+    expect(redlines.textContent).toContain('高钾血症红线')
+
+    const auditButtons = screen.getAllByRole('button', { name: /AI 核查医嘱冲突/ })
+    await user.click(auditButtons[0]!)
+    expect(onAskAi).toHaveBeenCalledTimes(1)
+    expect(onAskAi.mock.calls[0]?.[0]).toContain('赵德明')
+  })
+})

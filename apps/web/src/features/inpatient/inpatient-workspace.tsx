@@ -4,7 +4,11 @@ import { InpatientPatientHeader, InpatientQueueGroup } from '../../shell/inpatie
 import { InpatientPatientWorkspace, inpatientStatus } from './inpatient-patient-workspace.tsx'
 import { InpatientNurseBench } from './inpatient-nurse-bench.tsx'
 import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
+import { InpatientWardAiRadar } from './inpatient-ward-ai-radar.tsx'
+import { InpatientWardBoard } from './inpatient-ward-board.tsx'
 import { InpatientInsuranceReview } from '../billing-drg/index.ts'
+import type { InpatientStage } from '@clinmesh/contracts/agent'
+import { inpatientWardMonitoringOverviewSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientTransferCatalogSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { InpatientIncomingTransfers } from './inpatient-transfers.tsx'
 import { scenarioStateSchema, type PatientSummary, type SessionContext } from '@clinmesh/contracts/his'
@@ -34,6 +38,7 @@ import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-gro
 import { ChevronDownIcon, RefreshCwIcon } from 'lucide-react'
 import { useInpatientRecordContinuation } from './inpatient-record-continuation.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
+import { useInpatientCopilotBridgeStore } from '../../shell/inpatient-copilot-bridge.ts'
 import { invalidateDiseasePackSubjectQueries } from '../cds/index.ts'
 
 export { yuanToFen } from '../../shell/workspace-format.ts'
@@ -51,9 +56,16 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const admissions = useQuery({ queryKey: [...key, 'admissions'], queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/admissions', inpatientListSchema, signal) })
   const registrar = session.actor.roleCode === 'registrar'
   const nurse = session.actor.roleCode === 'ward-nurse'
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], enabled: registrar || session.actor.roleCode === 'inpatient-doctor',
+  const isDoctor = session.actor.roleCode === 'inpatient-doctor'
+  const wardMonitoring = useQuery({
+    queryKey: [...key, 'ward-monitoring'],
+    enabled: isDoctor || nurse,
+    queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/ward-monitoring', inpatientWardMonitoringOverviewSchema, signal),
+    retry: false,
+  })
+  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], enabled: registrar || isDoctor,
     queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
-  const transferCatalog = useQuery({ queryKey: [...key, 'transfer-catalog'], enabled: nurse || session.actor.roleCode === 'inpatient-doctor',
+  const transferCatalog = useQuery({ queryKey: [...key, 'transfer-catalog'], enabled: nurse || isDoctor,
     queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/transfer-catalog', inpatientTransferCatalogSchema, signal) })
   const allowTransfers = (transferCatalog.data?.wards.length ?? 0) > 1
   const referrals = useQuery({ queryKey: [...key, 'referrals'], enabled: registrar,
@@ -69,6 +81,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const [wardId, setWardId] = useState<string | null>(null)
   const [deposit, setDeposit] = useState('2000.00')
   const [selectedId, setSelectedId] = useState<string>()
+  const [requestedStage, setRequestedStage] = useState<InpatientStage>()
   const fromCase = route === 'direct' && source === 'synthetic'
   const cases = useQuery({ queryKey: [...key, 'synthetic-cases', casePage], enabled: registrar && fromCase,
     queryFn: ({ signal }) => getSyntheticCasesAwaitingRegistration(signal, casePage) })
@@ -103,6 +116,25 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
     setActiveEncounter,
   ])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
+  useEffect(() => {
+    if (!isDoctor) return
+    useInpatientCopilotBridgeStore.getState().syncScopeSignature(
+      `${session.actor.workspaceId}:${session.actor.epoch}:${session.actor.practitionerRoleId}`,
+    )
+  }, [isDoctor, session.actor.epoch, session.actor.practitionerRoleId, session.actor.workspaceId])
+  useEffect(() => {
+    if (!isDoctor) return
+    if (selected === undefined) {
+      useInpatientCopilotBridgeStore.getState().clearActiveAdmission()
+    }
+  }, [isDoctor, selected])
+  const pendingWardAction = useInpatientCopilotBridgeStore(state => state.pendingActionRequest)
+  useEffect(() => {
+    if (!isDoctor || pendingWardAction === null || pendingWardAction.kind !== 'select-admission') return
+    useInpatientCopilotBridgeStore.getState().consumeActionRequest(pendingWardAction.nonce)
+    setSelectedId(pendingWardAction.admissionId)
+    setRequestedStage(pendingWardAction.stage)
+  }, [isDoctor, pendingWardAction])
   const issuedReferrals = (referrals.data?.items ?? []).filter(item => item.status === 'issued')
   const referral = referrals.data?.items.find(item => item.id === referralId) ?? (route === 'outpatient' ? issuedReferrals[0] : undefined)
   const availableWards = (catalog.data?.wards ?? []).filter(ward => ward.acceptingAdmissions !== false)
@@ -286,7 +318,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
         return <ToggleGroupItem key={value} value={value!} className="justify-between px-2 text-xs" aria-label={zh ? cn : en} aria-description={zh ? `${count} 份病案` : `${count} records`}><span>{zh ? cn : en}</span> <span aria-hidden="true" className="tabular-nums">{count}</span></ToggleGroupItem>
       })}</ToggleGroup> : null}
       <div className={nurse ? "clinmesh-inpatient-nurse-queue-list" : undefined}>{admissions.isPending ? <Skeleton className="h-24 w-full" /> : nurse ? <InpatientNurseBench admissions={items} selectedId={selectedId} catalog={catalog.data} session={session} locale={locale} onSelect={setSelectedId} allowTransfers={allowTransfers} />
-        : session.actor.roleCode === 'inpatient-doctor' ? <InpatientDoctorPatientList admissions={items} viewedId={selectedId ?? ''} catalog={catalog.data} virtualTime={scenario.data?.virtualTime} locale={locale} onSelect={setSelectedId} />
+        : isDoctor ? <InpatientDoctorPatientList admissions={items} viewedId={selectedId ?? ''} catalog={catalog.data} virtualTime={scenario.data?.virtualTime} locale={locale} wardMonitoring={wardMonitoring.data} onSelect={(id) => { setSelectedId(id); setRequestedStage(undefined) }} />
         : session.actor.roleCode === 'cashier' ? <>{[['待结算', 'To settle', items.filter(item => item.status === 'departed' && item.financialStatus === 'open')], ['在院', 'Admitted', items.filter(item => item.status === 'admitted' || item.status === 'discharge-pending')], ['待入科', 'Registered', items.filter(item => item.status === 'registered')], ['已结算', 'Settled', items.filter(item => item.financialStatus === 'settled' || item.status === 'cleared')]].map(([cn, en, rows]) => <InpatientQueueGroup key={String(cn)} title={String(zh ? cn : en)} count={(rows as InpatientAdmission[]).length}>{queueRows(rows as InpatientAdmission[])}</InpatientQueueGroup>)}</>
           : registrar ? <>
             <InpatientQueueGroup title={zh ? '门诊住院证' : 'Outpatient referrals'} count={issuedReferrals.length}>
@@ -327,7 +359,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
   const submitting = write.mutation.isPending && !isInpatientDraftSave(write.pending?.command ?? write.mutation.variables)
     ? zh ? '正在提交' : 'Submitting' : undefined
   const nextReferral = issuedReferrals[0]
-  if (selected && !registrar) return <WorkspaceSubmittingProvider value={submitting}><section aria-label={zh ? '住院工作台' : 'Inpatient workspace'} className="clinmesh-inpatient-workspace flex min-h-0 min-w-0 flex-1 flex-col"><InpatientPatientWorkspace key={selected.id} admission={selected} admissions={admissions.data?.items ?? []} catalog={catalog.data} allowTransfers={allowTransfers} session={session} locale={locale} write={recordContinuation.checking ? { ...write, blocked: true } : write} queue={queue} notices={notices} onBeforeRecordAction={recordContinuation.beforeAction} recordContinuation={recordContinuation.content} /></section></WorkspaceSubmittingProvider>
+  if (selected && !registrar) return <WorkspaceSubmittingProvider value={submitting}><section aria-label={zh ? '住院工作台' : 'Inpatient workspace'} className="clinmesh-inpatient-workspace flex min-h-0 min-w-0 flex-1 flex-col"><InpatientPatientWorkspace key={selected.id} admission={selected} admissions={admissions.data?.items ?? []} catalog={catalog.data} allowTransfers={allowTransfers} initialStage={requestedStage} session={session} locale={locale} write={recordContinuation.checking ? { ...write, blocked: true } : write} queue={queue} notices={notices} onBeforeRecordAction={recordContinuation.beforeAction} recordContinuation={recordContinuation.content} /></section></WorkspaceSubmittingProvider>
   return <WorkspaceSubmittingProvider value={submitting}><section aria-label={zh ? '住院工作台' : 'Inpatient workspace'} className="clinmesh-inpatient-workspace flex min-h-0 min-w-0 flex-1 flex-col"><WorkspaceCardLayout id={`inpatient-${session.actor.practitionerRoleId}`} locale={locale} queue={queue} flow={inpatientFlow(selected, locale)} patient={selected ? <InpatientPatientHeader name={selected.patientName} identity={selectedIdentity} status={inpatientStatus(selected, locale)} location={catalog.data?.wards.find(ward => ward.id === selected.wardId)?.name} fields={<><InpatientNumber locale={locale} number={selected.inpatientNumber} /><span>{zh ? '预交金 ' : 'Deposits '}{formatFen(selected.depositFen, locale)}</span><span>{zh ? '登记于 ' : 'Registered '}{formatShanghaiMinute(selected.registeredAt).slice(5)}</span></>} /> : registrar ? (registrationPatient ? <InpatientPatientHeader name={registrationPatient} status={zh ? '待登记' : 'Awaiting registration'} location={receivingWard?.name} identity={registrationIdentity} fields={referral && route === 'outpatient' ? <span>{zh ? '来自门诊住院证 · ' : 'From referral · '}{referral.reason}</span> : undefined} /> : <InpatientPatientHeader name={zh ? '新患者' : 'New patient'} status={zh ? '待登记' : 'Awaiting registration'} identity={zh ? '先检索已有患者' : 'Search existing patient first'} />) : undefined}
     action={registrar && registrationComplete && selected ? <WorkspaceActionBar tone="complete"
       summary={zh ? `${selected.patientName} 已出现在病区护士的「新入院」` : `${selected.patientName} is in the ward nurse's new admissions queue`}
@@ -350,7 +382,7 @@ function InpatientWorkspaceContent({ session, locale }: { session: SessionContex
           <div><div className="text-xs text-muted-foreground">{zh ? '登记时间' : 'Registered at'}</div><div className="font-semibold tabular-nums">{formatShanghaiMinute(selected.registeredAt).slice(5)}</div></div>
         </section>
       </> : registrationForm}
-    </div> : <WorkspaceCard title={zh ? '从队列选择患者' : 'Select an inpatient'}><p>{zh ? '选择当前患者后，先显示本岗位有待办的环节。' : 'Selecting a patient opens the first stage with work for your role.'}</p></WorkspaceCard>}
+    </div> : isDoctor ? <InpatientWardBoard admissions={items} catalog={catalog.data} isPending={admissions.isPending || wardMonitoring.isPending} locale={locale} radarSlot={<InpatientWardAiRadar locale={locale} onSelectAdmission={(id, stage) => { setSelectedId(id); setRequestedStage(stage) }} wardMonitoring={wardMonitoring.data} />} virtualTime={scenario.data?.virtualTime} wardMonitoring={wardMonitoring.data} onRefresh={() => void refresh()} onSelectAdmission={(id, stage) => { setSelectedId(id); setRequestedStage(stage) }} /> : <WorkspaceCard title={zh ? '从队列选择患者' : 'Select an inpatient'}><p>{zh ? '选择当前患者后，先显示本岗位有待办的环节。' : 'Selecting a patient opens the first stage with work for your role.'}</p></WorkspaceCard>}
     {nurse && allowTransfers ? <WorkspaceCard title={zh ? '待接收转科' : 'Incoming transfers'}><InpatientIncomingTransfers session={session} locale={locale} write={write} /></WorkspaceCard> : null}
   </WorkspaceCardLayout></section></WorkspaceSubmittingProvider>
 }

@@ -59,6 +59,8 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
   await user.keyboard('{Escape}')
   await waitFor(() => expect(banner.textContent).toContain('住院第 1 天'))
   expect(within(screen.getByRole('list', { name: '办理流程' })).getByRole('listitem', { current: 'step' }).textContent).toBe('在院诊疗')
+  expect(screen.getByRole('tab', { name: '照料与监测', selected: true })).toBeDefined()
+  await selectStage(user, '诊断医嘱')
   expect(screen.getByRole('tab', { name: '诊断医嘱', selected: true })).toBeDefined()
   expect(screen.getByRole('tab', { name: '检查检验', hidden: true })).toBeDefined()
   await screen.findByRole('button', { name: '开立医嘱' })

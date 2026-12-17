@@ -437,6 +437,7 @@ export function InpatientVitalsAndScoresDisclosure({
   canEdit,
   clinicalRevision,
   encounterVersion,
+  hideVitalsForm = false,
   latestVitalSigns,
   locale,
   onScoresOpenChange,
@@ -450,6 +451,7 @@ export function InpatientVitalsAndScoresDisclosure({
   canEdit: boolean
   clinicalRevision?: string | undefined
   encounterVersion: string
+  hideVitalsForm?: boolean | undefined
   latestVitalSigns: InpatientVitalSignsRecord | undefined
   locale: WorkspaceLocale
   onScoresOpenChange?: ((open: boolean) => void) | undefined
@@ -527,7 +529,8 @@ export function InpatientVitalsAndScoresDisclosure({
 
   return (
     <div className="flex flex-col gap-2">
-      <details className="clinmesh-inpatient-disclosure">
+      {hideVitalsForm ? null : (
+        <details className="clinmesh-inpatient-disclosure">
         <summary>
           {t('护理生命体征', 'Nursing vital signs')}{' '}
           <span className="text-xs font-normal text-muted-foreground tabular-nums">{vitalsSummary}</span>
@@ -577,6 +580,7 @@ export function InpatientVitalsAndScoresDisclosure({
           ) : null}
         </form>
       </details>
+      )}
 
       <details
         className="clinmesh-inpatient-disclosure"

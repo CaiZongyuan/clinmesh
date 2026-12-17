@@ -115,11 +115,67 @@ export function inpatientStageTabs(input: InpatientActivity, allowTransfers: boo
     { value: 'investigations', zh: '检查检验', en: 'Investigations', group: 1 },
     { value: 'surgery', zh: '手术', en: 'Surgery', group: 1 },
     { value: 'transfer', zh: '转科交接', en: 'Transfer', group: 1 },
-    { value: 'drg', zh: 'DRG 预分组', en: 'DRG pre-grouping', group: 1 },
-    { value: 'fees', zh: '费用', en: 'Charges', group: 1 },
+    { value: 'drg', zh: 'DRG 预分组', en: 'DRG pre-grouping', group: 2 },
+    { value: 'fees', zh: '费用', en: 'Charges', group: 2 },
     { value: 'discharge', zh: '出院', en: 'Discharge', group: 2 },
-    { value: 'record', zh: input.role === 'medical-records' ? '病案首页' : '病案', en: 'Medical record', group: 3 },
+    { value: 'record', zh: input.role === 'medical-records' ? '病案首页' : '病案', en: 'Medical record', group: 2 },
   ]
+  const buildPendingTooltip = (stage: InpatientStage, count: number): WorkspaceTabItem['pendingTooltip'] => {
+    if (count <= 0) return undefined
+    const t = (cn: string, en: string) => (zh ? cn : en)
+    const items: Array<{ label: string; detail?: string }> = []
+    if (stage === 'monitoring' && doctor) {
+      const escalations = input.monitoring?.summary.unacknowledgedEscalationCount ?? 0
+      if (escalations > 0) {
+        items.push({
+          label: t(`护理交班升级 ${escalations} 条待回应`, `${escalations} nursing escalation(s) awaiting response`),
+        })
+      }
+    } else if (stage === 'orders') {
+      if (doctor && input.clinical?.diagnosis.entries.length === 0) {
+        items.push({ label: t('待确认住院主诊断', 'Confirm primary diagnosis') })
+      } else if (nurse) {
+        items.push({ label: t(`待校对/执行医嘱 ${count} 项`, `${count} order(s) to verify or execute`) })
+      }
+    } else if (stage === 'investigations') {
+      const reqs = [
+        ...(input.investigations?.laboratoryRequests ?? []),
+        ...(input.investigations?.examinationRequests ?? []),
+        ...(input.investigations?.imagingRequests ?? []),
+      ]
+      if (doctor) {
+        const unread = reqs.filter(r => r.status === 'reported').length
+        const failed = reqs.filter(r => r.status === 'generation-failed').length
+        if (unread > 0) items.push({ label: t(`待阅检查检验报告 ${unread} 份`, `${unread} unread report(s)`) })
+        if (failed > 0) items.push({ label: t(`生成失败需处理 ${failed} 项`, `${failed} failed request(s)`) })
+      } else if (nurse) {
+        items.push({ label: t(`待校对并送检 ${count} 项`, `${count} investigation(s) to send`) })
+      }
+    } else if (stage === 'surgery') {
+      const standby = input.surgery?.requests.filter(r => r.status === 'standby-pci').length ?? 0
+      const inProg = input.surgery?.inProgress.length ?? 0
+      const reviewTodos = input.review?.todos.filter(
+        todo => todo.ownerRole === input.role && (todo.status === 'pending' || todo.status === 'in-progress'),
+      ).length ?? 0
+      if (standby > 0) items.push({ label: t('冠脉造影完成，待同台 PCI 决策', 'Standby PCI decision required') })
+      if (inProg > 0) items.push({ label: t(`进行中手术 ${inProg} 台待登记结台`, `${inProg} in-progress surgery`) })
+      if (reviewTodos > 0) items.push({ label: t(`术后核查待办 ${reviewTodos} 项`, `${reviewTodos} post-op review item(s)`) })
+      if (items.length === 0) {
+        items.push({ label: nurse ? t(`待完成术前核对 ${count} 项`, `${count} pre-op check(s)`) : t(`待确认手术准备或实施 ${count} 项`, `${count} pending surgery item(s)`) })
+      }
+    } else if (stage === 'discharge') {
+      if (doctor) items.push({ label: t(`尚有 ${count} 条在用医嘱需先停嘱`, `${count} active order(s) must be stopped`) })
+      else if (nurse) items.push({ label: input.admission.financialStatus === 'settled' ? t('待办理清床', 'Clear bed') : t('待办理出院离床', 'Complete discharge') })
+      else items.push({ label: t('待办理出院费用结算', 'Settle discharge charges') })
+    } else if (stage === 'record') {
+      items.push({ label: t('待核对并提交病案首页', 'Review & submit medical record') })
+    } else if (stage === 'admission') {
+      items.push({ label: t('待病区护士接诊并分床', 'Receive patient and assign bed') })
+    } else if (stage === 'transfer') {
+      items.push({ label: t(`待办理转科交接 ${count} 项`, `${count} pending transfer(s)`) })
+    }
+    return items.length > 0 ? { items, title: t('当前待办', 'Pending items') } : undefined
+  }
   return stages.filter(stage => {
     if (nurse && input.admission.status === 'registered') return stage.value === 'admission'
     if (doctor && input.admission.recordStatus === 'archived') return stage.value === 'record'
@@ -139,9 +195,10 @@ export function inpatientStageTabs(input: InpatientActivity, allowTransfers: boo
         : stage.value === 'record' ? admission.recordStatus === 'archived' ? zh ? '已归档' : 'Archived' : admission.recordStatus === 'reviewed' ? zh ? '审核通过' : 'Approved'
           : ['departed', 'cleared'].includes(admission.status) ? zh ? '待提交首页' : 'Awaiting submission' : zh ? '出院后' : 'After discharge'
           : stage.value === 'transfer' && !transferring ? zh ? '无进行中转科' : 'No active transfer' : undefined
+    const pendingTooltip = buildPendingTooltip(stage.value, counts[stage.value])
     return { value: stage.value, label: zh ? stage.zh : stage.en,
-      group: (zh ? ['入院', '在院', '出院', '病案'] : ['Admission', 'In care', 'Discharge', 'Record'])[stage.group]!,
-      count: counts[stage.value], ...(more ? { more } : {}), ...(summary === undefined ? {} : { summary }) }
+      group: (zh ? ['入院', '临床诊疗', '院务结案'] : ['Admission', 'Clinical care', 'Discharge & admin'])[stage.group]!,
+      count: counts[stage.value], ...(pendingTooltip ? { pendingTooltip } : {}), ...(more ? { more } : {}), ...(summary === undefined ? {} : { summary }) }
   })
 }
 

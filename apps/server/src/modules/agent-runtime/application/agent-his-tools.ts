@@ -32,6 +32,7 @@ import {
   diseasePackPreloadMutationResponseSchema,
 } from '@clinmesh/contracts/consultation-clues'
 import { consultationClueInputSchema } from '@clinmesh/contracts/disease-pack-preload'
+import { inpatientWardMonitoringOverviewSchema } from '@clinmesh/contracts/inpatient-monitoring'
 import {
   ambientClinicalDocumentFieldKeySchema,
   ambientSuggestedActionSchema,
@@ -669,6 +670,66 @@ function encodeQuery(input: Record<string, unknown>): URLSearchParams {
 export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   if (raw === null || raw === undefined || typeof raw !== 'object') return raw
   const obj = raw as Record<string, unknown>
+
+  if (opId === 'inpatient.ward-monitoring.read') {
+    const parsed = inpatientWardMonitoringOverviewSchema.safeParse(raw)
+    if (!parsed.success) return raw
+    const overview = parsed.data
+    return {
+      beds: overview.beds.map((bed) => {
+        if (!bed.occupied) {
+          return {
+            bedId: bed.bedId,
+            bedName: bed.bedName,
+            occupied: false,
+            riskTier: bed.riskTier,
+            wardId: bed.wardId,
+          }
+        }
+        return {
+          admissionId: bed.admissionId,
+          bedId: bed.bedId,
+          bedName: bed.bedName,
+          currentNursingLevel: bed.currentNursingLevel,
+          hasStandbyPciDecision: bed.hasStandbyPciDecision,
+          latestMews: bed.latestMews === null
+            ? null
+            : { riskLevel: bed.latestMews.riskLevel, total: bed.latestMews.total, triggersZh: bed.latestMews.triggersZh },
+          latestVital: bed.latestVital === null
+            ? null
+            : {
+                bloodPressure: bed.latestVital.bloodPressure,
+                oxygenSaturationPct: bed.latestVital.oxygenSaturationPct,
+                pulseBpm: bed.latestVital.pulseBpm,
+                recordedAt: bed.latestVital.recordedAt,
+                respirationBpm: bed.latestVital.respirationBpm,
+                temperatureC: bed.latestVital.temperatureC,
+              },
+          occupied: true,
+          patientName: bed.patientName,
+          pendingInvestigationCount: bed.pendingInvestigationCount,
+          pendingSurgeryCount: bed.pendingSurgeryCount,
+          primaryDiagnosisDisplay: bed.primaryDiagnosisDisplay,
+          riskTier: bed.riskTier,
+          stayDay: bed.stayDay,
+          todayFluidBalance: bed.todayFluidBalance === null
+            ? null
+            : {
+                balanceAlert: bed.todayFluidBalance.balanceAlert,
+                netBalanceMl: bed.todayFluidBalance.netBalanceMl,
+                oliguriaAlert: bed.todayFluidBalance.oliguriaAlert,
+                urineMl: bed.todayFluidBalance.urineMl,
+              },
+          unacknowledgedEscalationCount: bed.unacknowledgedEscalationCount,
+          unacknowledgedReportCount: bed.unacknowledgedReportCount,
+          watchFlags: bed.watchFlags,
+        }
+      }),
+      generatedAt: overview.generatedAt,
+      summary: overview.summary,
+      wards: overview.wards,
+    }
+  }
 
   if (opId === 'inpatient.monitoring.read') {
     const vitals = Array.isArray(obj.vitalSignsHistory) ? obj.vitalSignsHistory : []

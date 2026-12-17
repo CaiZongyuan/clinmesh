@@ -150,7 +150,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   // 验证实时科室候诊/在院人数摘要
   await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]')).toContainText('候诊 2 人')
   await expect(portal.locator('[data-department-role-id="practitioner-role-preview-endo-opd"]')).toContainText('候诊 1 人')
-  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 3 床')
   const portalText = await portal.innerText()
   expect(portalText).not.toContain('合成')
   expect(portalText).not.toContain('仿真')
@@ -173,20 +173,16 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '选择病例 王淑芬', exact: true })).toHaveCount(0)
 
-  // 4. 选中陈志远 -> 展开右侧临床助手 -> 验证急性胸痛指南原文只读抽屉；切换周明远 -> 自动命中早筛专病包与快捷协助
+  // 4. 选中陈志远 -> 展开右侧临床助手 -> 初始无启用专病包不展示指南原文按钮；折叠与展开专病感知区；切换周明远 -> 自动命中早筛专病包
   await page.getByRole('button', { name: '选择病例 陈志远', exact: true }).click()
   await page.getByRole('button', { name: '展开临床助手' }).click()
 
   const specialtyDock = page.getByTestId('assistant-specialty-dock')
   await expect(specialtyDock).toBeVisible()
   const guideBtn = page.getByTestId('assistant-specialty-guide-btn')
-  await expect(guideBtn).toBeVisible()
-  await guideBtn.click()
   const assistantGuideDrawer = page.getByTestId('assistant-guideline-drawer')
-  await expect(assistantGuideDrawer).toBeVisible()
-  await expect(assistantGuideDrawer.getByTestId('assistant-guideline-passages')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(assistantGuideDrawer).toBeHidden()
+  await expect(page.getByTestId('assistant-specialty-empty-pill')).toBeVisible()
+  await expect(guideBtn).toHaveCount(0)
 
   // 折叠与展开专病感知区
   await page.getByTestId('assistant-specialty-dock-toggle').click()
@@ -248,16 +244,29 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.keyboard.press('Escape')
   await expect(assistantGuideDrawer).toBeHidden()
 
-  // 6. 顶栏换科室 -> 心内一病区 -> 验证在院人数自动刷新为 2 床，周秀兰与经绿色通道转入的陈志远均已在床
+  // 6. 顶栏换科室 -> 心内一病区 -> 验证病区床位全景监护板、AI 巡检雷达、多轨遥测/标准三测单与右侧住院双页签智能建议
   await deptSwitcher.click()
   await expect(portal).toBeVisible()
-  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 2 床')
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 4 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]').click()
   await expect(deptSwitcher).toContainText('心内一病区')
+  await expect(page.getByTestId('inpatient-ward-board')).toBeVisible()
+  await expect(page.getByTestId('inpatient-ward-ai-radar')).toBeVisible()
   await expect(page.getByRole('button', { name: /周秀兰/ }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /赵德明/ }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /林建国/ }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: /陈志远/ }).first()).toBeVisible()
   await page.getByRole('button', { name: /周秀兰/ }).first().click()
+  await expect(page.getByTestId('inpatient-clinical-phase-ribbon')).toBeVisible()
+  await expect(page.getByTestId('mews-breakdown-grid')).toBeVisible()
+  await expect(page.getByTestId('inpatient-monitoring-swimlane')).toContainText('冠状动脉造影')
+  await page.getByRole('button', { name: '标准三测单' }).click()
+  await expect(page.getByTestId('inpatient-three-test-sheet')).toBeVisible()
+  await page.getByRole('button', { name: '多轨趋势图' }).click()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
+  await page.getByTestId('assistant-tab-suggestions').click()
+  await expect(page.getByTestId('inpatient-suggestions-pane')).toBeVisible()
+  await expect(page.getByTestId('inpatient-safety-redlines')).toContainText('β 受体阻滞剂')
 
   // 7. 左侧导航轨进入《专病管理与上线准入》3 Tab 闭环（主任医师保持心内一病区临床身份，不切管理员角色）
   await page.locator('[data-cm="rail-disease-governance"]').click()
@@ -329,7 +338,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.getByTestId('confirm-reset-preview-demo').click()
   await expect(page.getByText('演示环境已重置')).toBeVisible({ timeout: 30_000 })
 
-  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 3 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   await expect(page.getByRole('button', { name: '选择病例 陈志远', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()

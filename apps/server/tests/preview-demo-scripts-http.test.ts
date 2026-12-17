@@ -121,7 +121,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       await (await runtime.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie } })).json(),
     )
     expect(status.bootstrapped).toBe(true)
-    expect(status.cases).toHaveLength(4)
+    expect(status.cases).toHaveLength(6)
 
     // 1. 心血管内科门诊：见陈志远（干净问诊起步，仅首条患者开场白、空白病历）与周明远（含 FH 早筛与多年度外院血脂），不见内分泌科王淑芬
     await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-opd')
@@ -382,7 +382,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(resetRes.status).toBe(200)
     const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
     expect(resetBody.epoch).not.toBe(status.epoch)
-    expect(resetBody.cases).toHaveLength(4)
+    expect(resetBody.cases).toHaveLength(6)
 
     // 重置后原周秀兰恢复为干净的 standby-pci 初始状态
     const admissionsAfterReset = inpatientListSchema.parse(
@@ -466,7 +466,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       await (await previewRuntime1.app.request('/api/sim/v1/preview/status', { headers: { cookie: linhaiCookie1 } })).json(),
     )
     expect(status1.bootstrapped).toBe(true)
-    expect(status1.cases).toHaveLength(4)
+    expect(status1.cases).toHaveLength(6)
 
     await previewRuntime1.close()
     runtimes.pop()
@@ -568,7 +568,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     })
     expect(resetRes.status, await resetRes.clone().text()).toBe(200)
     const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
-    expect(resetBody.cases).toHaveLength(4)
+    expect(resetBody.cases).toHaveLength(6)
   }, 60_000)
 
   it('无外部参考库时 Preview 自动发布胸痛/血脂/糖化核心检验目录，支持中文短词与 LOINC/WST 编码检索且重置后保留', async () => {
@@ -1110,14 +1110,14 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(replayed.data.referral.id).toBe(issued.data.referral.id)
     expect(replayed.data.referral.status).toBe('received')
 
-    // 顶栏选科上下文立即反映心内一病区在院人数升至 2 床（周秀兰 + 陈志远）
+    // 顶栏选科上下文立即反映心内一病区在院人数升至 4 床（周秀兰 + 赵德明 + 林建国 + 陈志远）
     const sessionCtx = sessionContextSchema.parse(
       await (await runtime.app.request('/api/auth/context', { headers: { cookie: linhaiCookie } })).json(),
     )
     const wardRole = sessionCtx.availableRoles.find(role => role.id === 'practitioner-role-preview-cardio-ward')
-    expect(wardRole?.activeCaseCount).toBe(2)
+    expect(wardRole?.activeCaseCount).toBe(4)
 
-    // 切至心内一病区立即可见陈志远已分床在院，并自动保留合成病例来源
+    // 切至心内一病区立即可见陈志远已分床在院（落入空置的 4 床），并自动保留合成病例来源
     await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-ward')
     const admissions = inpatientListSchema.parse(
       await (await runtime.app.request('/api/his/v1/inpatient/admissions', {
@@ -1128,7 +1128,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(chenAdmissions).toHaveLength(1)
     expect(chenAdmissions[0]).toMatchObject({
       admissionRoute: 'outpatient',
-      bedId: 'bed-general-2',
+      bedId: 'bed-general-4',
       referralId: issued.data.referral.id,
       referralReason: '急性非ST段抬高型心肌梗死高危胸痛，收入心内一病区监护评估冠脉造影',
       status: 'admitted',

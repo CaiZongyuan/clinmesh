@@ -50,6 +50,13 @@ export interface PreviewDemoServiceDeps {
   readonly workspaces: WorkspaceRepository
 }
 
+function shiftShanghaiIso(baseIso: string, hoursDelta: number): string {
+  const shiftedMs = Date.parse(baseIso) + Math.round(hoursDelta * 3_600_000)
+  const shanghai = new Date(shiftedMs + 8 * 3_600_000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
+}
+
 const PREVIEW_CASE_SPECS = [
   {
     draftId: 'cardio-nstemi-chest-pain-v1',
@@ -112,6 +119,22 @@ const PREVIEW_CASE_SPECS = [
     locationId: 'ward-general',
     roleId: 'practitioner-role-preview-cardio-ward',
     scenarioLabelZh: '心内一病区 · 临界病变 FFR 阴性与同台 PCI 决策',
+  },
+  {
+    draftId: 'cardio-cad-ckd3b-hydration-pci-v1',
+    kind: 'inpatient' as const,
+    departmentId: 'department-cardiology',
+    locationId: 'ward-general',
+    roleId: 'practitioner-role-preview-cardio-ward',
+    scenarioLabelZh: '心内一病区 · 冠心病合并 CKD 3b 与容量负荷高危监护',
+  },
+  {
+    draftId: 'cardio-elective-lad-pci-v1',
+    kind: 'inpatient' as const,
+    departmentId: 'department-cardiology',
+    locationId: 'ward-general',
+    roleId: 'practitioner-role-preview-cardio-ward',
+    scenarioLabelZh: '心内一病区 · 择期冠脉评估术后平稳恢复与出院前评估',
   },
 ] as const
 
@@ -373,6 +396,7 @@ export class PreviewDemoService {
     const registrar = this.#makeSeededActor(workspaceId, epoch, scenarioRunId, 'registrar')
     const triage = this.#makeSeededActor(workspaceId, epoch, scenarioRunId, 'triage-nurse')
     const cashier = this.#makeSeededActor(workspaceId, epoch, scenarioRunId, 'cashier')
+    const pharmacist = this.#makeSeededActor(workspaceId, epoch, scenarioRunId, 'pharmacist')
     const wardNurse = this.#makeSeededActor(workspaceId, epoch, scenarioRunId, 'ward-nurse')
     const cardioOpd = this.#makePreviewDoctorActor(workspaceId, epoch, scenarioRunId, 'practitioner-role-preview-cardio-opd')
     const endoOpd = this.#makePreviewDoctorActor(workspaceId, epoch, scenarioRunId, 'practitioner-role-preview-endo-opd')
@@ -398,10 +422,107 @@ export class PreviewDemoService {
       }
     }
 
+    const baseVirtualIso = this.#deps.inpatient.virtualTime(admin)
+    const advanceClockTo = (targetIso: string) => {
+      const current = this.#deps.inpatient.virtualTime(admin)
+      if (Date.parse(targetIso) <= Date.parse(current)) return
+      this.#deps.inpatient.advanceTime(
+        admin,
+        { expectedVirtualTime: current, targetVirtualTime: targetIso },
+        `preview-clock-${targetIso}-${randomUUID()}`,
+      )
+    }
+
+    const results: PreviewDemoCaseEntry[] = []
+
+    // 2. 心内一病区 3 床梯度在院病例（保留 4 床为空床供门诊绿色通道转入），通过真实虚拟时钟推进拉开入科、造影/手术、MAR 给药与多班次监护时序
+    const zhouSpec = PREVIEW_CASE_SPECS[3]
+    const zhaoSpec = PREVIEW_CASE_SPECS[4]
+    const linSpec = PREVIEW_CASE_SPECS[5]
+
+    // T0 (+0h): 2床 赵德明（高危 MEWS 4）、3床 林建国（低风险平稳）入科分床、确诊与基线检验检查
+    const zhaoAdmitted = await this.#admitAndPrepareBaselineInpatient({
+      admin,
+      bedId: 'bed-general-2',
+      diagnosisSpecs: [
+        { codes: ['I25.103', 'I25.1'], note: '冠心病合并心功能不全及 CKD 3b 期，严密监测心肺容量负荷', role: 'primary' },
+        { codes: ['I50.9'], note: '急性失代偿期容量负荷加重风险，严格控制入量并监测尿量', role: 'secondary' },
+        { codes: ['N18.3', 'N18.9'], note: 'CKD 3b 期（基线 Scr 175 μmol/L，eGFR 36.1），慎用肾毒性药物与高钾风险药', role: 'secondary' },
+      ],
+      doctor: cardioWard,
+      epoch,
+      medicationHints: ['氨氯地平', '阿司匹林'],
+      registrar,
+      syntheticCaseId: syntheticCaseIdByDraft.get(zhaoSpec.draftId)!,
+      wardNurse,
+    })
+
+    const linAdmitted = await this.#admitAndPrepareBaselineInpatient({
+      admin,
+      bedId: 'bed-general-3',
+      diagnosisSpecs: [
+        { codes: ['I25.103', 'I25.1'], note: '择期前降支重度狭窄冠脉评估及介入后平稳恢复', role: 'primary' },
+      ],
+      doctor: cardioWard,
+      epoch,
+      medicationHints: ['阿托伐他汀', '阿司匹林'],
+      registrar,
+      syntheticCaseId: syntheticCaseIdByDraft.get(linSpec.draftId)!,
+      wardNurse,
+    })
+
+    // T1 (+5h): 3床 林建国完成冠脉造影术；1床 周秀兰入科分床、确诊、在用他汀与基线检验/心电图/心超
+    advanceClockTo(shiftShanghaiIso(baseVirtualIso, 5))
+    await this.#runInpatientAngiographyProcedure({
+      admissionId: linAdmitted.admissionId,
+      doctor: cardioWard,
+      note: '择期冠脉造影术完成，前降支中段 85% 狭窄（FFR 0.72），术程顺利，返病房后生命体征平稳。',
+      patientName: linAdmitted.patientName,
+      plannedFor: shiftShanghaiIso(baseVirtualIso, 5),
+      standbyAdHocPci: false,
+      wardNurse,
+    })
+
+    const zhouAdmitted = await this.#admitAndPrepareBaselineInpatient({
+      admin,
+      bedId: 'bed-general-1',
+      diagnosisSpecs: [
+        { codes: ['I25.103', 'I25.1'], note: '冠心病临界病变拟行冠脉造影及 FFR 功能学评估', role: 'primary' },
+      ],
+      doctor: cardioWard,
+      epoch,
+      medicationHints: ['阿托伐他汀'],
+      registrar,
+      syntheticCaseId: syntheticCaseIdByDraft.get(zhouSpec.draftId)!,
+      wardNurse,
+    })
+
+    // T2 (+23h，次日 08:00): 跨午夜自动生成当日床位费与长期医嘱执行单 → 完成晨间发药与 MAR 给药；1床 周秀兰实施阶段 1 冠脉造影（进入 standby-pci，回报 FFR=0.86）
+    advanceClockTo(shiftShanghaiIso(baseVirtualIso, 23))
+    this.#fulfillDueInpatientExecutions(pharmacist, wardNurse, zhouAdmitted.admissionId)
+    this.#fulfillDueInpatientExecutions(pharmacist, wardNurse, zhaoAdmitted.admissionId)
+    this.#fulfillDueInpatientExecutions(pharmacist, wardNurse, linAdmitted.admissionId)
+
+    await this.#runInpatientAngiographyProcedure({
+      admissionId: zhouAdmitted.admissionId,
+      doctor: cardioWard,
+      note: '阶段 1 冠脉造影及 FFR 测定完成，等待同台决策。',
+      patientName: zhouAdmitted.patientName,
+      plannedFor: shiftShanghaiIso(baseVirtualIso, 23),
+      standbyAdHocPci: true,
+      wardNurse,
+    })
+
+    // T3 (+27h，次日 12:00): 与入科安床拉开 22h、与造影操作拉开 4h，灌入 3 例梯度多班次体征、24h 出入量、床旁血糖与 SBAR 护理/查房记录
+    advanceClockTo(shiftShanghaiIso(baseVirtualIso, 27))
+    this.#seedZhouXiulanMonitoring(cardioWard, wardNurse, zhouAdmitted.admissionId)
+    this.#seedZhaoDemingMonitoring(cardioWard, wardNurse, zhaoAdmitted.admissionId)
+    this.#seedLinJianguoMonitoring(cardioWard, wardNurse, linAdmitted.admissionId)
+
+    // 3. 在当前虚拟日期灌入 3 个门诊剧本（陈志远、王淑芬、周明远）
     const registrationCatalog = this.#deps.outpatient.registrationCatalog(registrar)
     const visitTypeId = registrationCatalog.visitTypes[0]?.id ?? 'visit-general'
     const visitDate = registrationCatalog.virtualDate
-    const results: PreviewDemoCaseEntry[] = []
 
     const seedOutpatientSpec = (
       spec: typeof PREVIEW_CASE_SPECS[0] | typeof PREVIEW_CASE_SPECS[1] | typeof PREVIEW_CASE_SPECS[2],
@@ -433,10 +554,10 @@ export class PreviewDemoService {
       return started
     }
 
-    // 2. 剧本① 陈志远（心血管内科门诊：胸痛已接诊并保留首条开场白，空白病历干净起步，供现场语音/文字问诊触发无感伴随病历与急查闭环）
+    // 剧本① 陈志远（心血管内科门诊：胸痛已接诊并保留首条开场白，空白病历干净起步）
     seedOutpatientSpec(PREVIEW_CASE_SPECS[0], cardioOpd)
 
-    // 3. 剧本② 王淑芬（内分泌科门诊：已完成病历签名、诊断与肌酐检验回报 eGFR < 30，待演练用药红线与安全替代）
+    // 剧本② 王淑芬（内分泌科门诊：已完成病历签名、诊断与肌酐检验回报 eGFR < 30）
     const wangStarted = seedOutpatientSpec(PREVIEW_CASE_SPECS[1], endoOpd)
     await this.#prepareRenalRedLineOutpatient({
       caseId: wangStarted.outpatientCaseId,
@@ -445,30 +566,26 @@ export class PreviewDemoService {
       encounterId: wangStarted.encounterId,
     })
 
-    // 4. 剧本③ 周明远（心血管内科门诊：携多年度外院 LDL-C 与家族史可见记录，就绪展示 FH 早筛线索与外院事实核实）
+    // 剧本③ 周明远（心血管内科门诊：携多年度外院 LDL-C 与家族史可见记录）
     seedOutpatientSpec(PREVIEW_CASE_SPECS[2], cardioOpd)
 
-    // 5. 剧本④ 周秀兰（心内一病区：入科分床、确诊冠心病、心动过缓体征与在用他汀、完成造影待同台决策且 FFR=0.86 已回报）
-    const zhouXiulanSpec = PREVIEW_CASE_SPECS[3]
-    const zhouXiulan = await this.#prepareInpatientBorderlineFfr({
-      admin,
-      doctor: cardioWard,
-      epoch,
-      registrar,
-      syntheticCaseId: syntheticCaseIdByDraft.get(zhouXiulanSpec.draftId)!,
-      wardNurse,
-    })
-    results.push({
-      caseId: zhouXiulan.admissionId,
-      departmentId: zhouXiulanSpec.departmentId,
-      draftId: zhouXiulanSpec.draftId,
-      encounterId: zhouXiulan.admissionId,
-      kind: 'inpatient',
-      patientId: zhouXiulan.patientId,
-      patientName: zhouXiulan.patientName,
-      roleId: zhouXiulanSpec.roleId,
-      scenarioLabelZh: zhouXiulanSpec.scenarioLabelZh,
-    })
+    for (const [spec, admitted] of [
+      [zhouSpec, zhouAdmitted],
+      [zhaoSpec, zhaoAdmitted],
+      [linSpec, linAdmitted],
+    ] as const) {
+      results.push({
+        caseId: admitted.admissionId,
+        departmentId: spec.departmentId,
+        draftId: spec.draftId,
+        encounterId: admitted.admissionId,
+        kind: 'inpatient',
+        patientId: admitted.patientId,
+        patientName: admitted.patientName,
+        roleId: spec.roleId,
+        scenarioLabelZh: spec.scenarioLabelZh,
+      })
+    }
 
     return results
   }
@@ -753,10 +870,17 @@ export class PreviewDemoService {
     })
   }
 
-  async #prepareInpatientBorderlineFfr(input: {
+  async #admitAndPrepareBaselineInpatient(input: {
     readonly admin: ActorContext
+    readonly bedId: string
+    readonly diagnosisSpecs: ReadonlyArray<{
+      readonly codes: readonly string[]
+      readonly note: string
+      readonly role: 'primary' | 'secondary'
+    }>
     readonly doctor: ActorContext
     readonly epoch: string
+    readonly medicationHints: readonly string[]
     readonly registrar: ActorContext
     readonly syntheticCaseId: string
     readonly wardNurse: ActorContext
@@ -765,7 +889,7 @@ export class PreviewDemoService {
     const started = this.#deps.caseSimulation.startInpatientVisit({
       caseId: syntheticCase.caseId,
       context: input.registrar,
-      idempotencyKey: `preview-inpatient-start-${randomUUID()}`,
+      idempotencyKey: `preview-inpatient-start-${input.bedId}-${randomUUID()}`,
       request: {
         activeBriefRevision: syntheticCase.activeBriefRevision!,
         expectedCaseRevision: syntheticCase.revision,
@@ -780,47 +904,403 @@ export class PreviewDemoService {
       input.wardNurse,
       {
         admissionId,
-        bedId: 'bed-general-1',
+        bedId: input.bedId,
         encounterVersion: registered.admission.versionId,
       },
-      `preview-inpatient-bed-${randomUUID()}`,
+      `preview-inpatient-bed-${input.bedId}-${randomUUID()}`,
       'receive',
     ).data.admission
 
-    // 1. 确认住院主诊断（I25.103 冠状动脉粥样硬化性心脏病）
+    // 1. 确认住院诊断（确保唯一主诊断且不重复目录项）
     const clinicalCatalog = this.#deps.pharmacy.inpatientClinicalCatalog(input.doctor)
-    const cadDiag = clinicalCatalog.diagnoses.find(item => item.code === 'I25.103')
-      ?? clinicalCatalog.diagnoses.find(item => item.code.startsWith('I25.1'))
-      ?? clinicalCatalog.diagnoses[0]!
+    const usedDiagIds = new Set<string>()
+    const diagEntries: Array<{
+      admissionCondition: '1'
+      catalogItemId: string
+      note: string
+      role: 'primary' | 'secondary'
+    }> = []
+    for (const spec of input.diagnosisSpecs) {
+      const matched = clinicalCatalog.diagnoses.find(item => (
+        !usedDiagIds.has(item.id)
+        && spec.codes.some(code => item.code === code || item.code.startsWith(code))
+      )) ?? (spec.role === 'primary' ? clinicalCatalog.diagnoses[0] : undefined)
+      if (matched === undefined || usedDiagIds.has(matched.id)) continue
+      usedDiagIds.add(matched.id)
+      diagEntries.push({
+        admissionCondition: '1',
+        catalogItemId: matched.id,
+        note: spec.note,
+        role: spec.role,
+      })
+    }
+    if (diagEntries.length > 0) {
+      this.#deps.inpatient.confirmDiagnosis(
+        input.doctor,
+        {
+          admissionId,
+          encounterVersion: received.versionId,
+          entries: diagEntries,
+          expectedRevision: 0,
+        },
+        `preview-inpatient-diag-${input.bedId}-${randomUUID()}`,
+      )
+    }
 
-    this.#deps.inpatient.confirmDiagnosis(
+    // 2. 开具并核对长期基础药物医嘱（跨午夜推进后自动形成可发药、可执行的真实 MAR 记录）
+    const issuedMedIds = new Set<string>()
+    for (const hint of input.medicationHints) {
+      const med = clinicalCatalog.medications.find(item => (
+        !issuedMedIds.has(item.id)
+        && (
+          (hint === '阿托伐他汀' && item.id === 'medication-pci-atorvastatin')
+          || item.display.includes(hint)
+        )
+      ))
+      if (med === undefined) continue
+      const freq = med.frequencyCodes.find(code => code === 'QN' || code === 'QD') ?? med.frequencyCodes[0]
+      if (freq === undefined) continue
+      issuedMedIds.add(med.id)
+      const isAtorvastatin = med.id === 'medication-pci-atorvastatin' || med.display.includes('阿托伐他汀')
+      const doseText = med.doseBasis !== undefined
+        ? `${med.doseBasis.amount * (isAtorvastatin ? 2 : 1)} ${med.doseBasis.unit}`
+        : (med.doses[0]?.doseText ?? '1 片')
+      const doseQuantity = med.doseBasis !== undefined
+        ? (isAtorvastatin ? 2 : 1)
+        : (med.doses[0]?.quantity ?? 1)
+      try {
+        const detailForOrder = this.#deps.inpatient.detail(input.doctor, admissionId)
+        const issuedOrder = this.#deps.pharmacy.issueInpatientOrder(
+          input.doctor,
+          {
+            admissionId,
+            duration: 'long',
+            encounterVersion: detailForOrder.admission.versionId,
+            selection: {
+              catalogItemId: med.id,
+              catalogVersion: med.version,
+              doseQuantity,
+              doseText,
+              frequencyCode: freq,
+              kind: 'medication',
+              routeCode: med.defaultRouteCode,
+            },
+          },
+          `preview-inpatient-med-${input.bedId}-${med.id}-${randomUUID()}`,
+        ).data
+        const createdOrder = issuedOrder.orders[issuedOrder.orders.length - 1]
+        if (createdOrder !== undefined) {
+          this.#deps.pharmacy.actionInpatientOrder(
+            input.wardNurse,
+            {
+              admissionId,
+              expectedOrderVersion: createdOrder.version,
+              orderId: createdOrder.id,
+            },
+            `preview-inpatient-med-verify-${input.bedId}-${createdOrder.id}-${randomUUID()}`,
+            'verify',
+          )
+        }
+      } catch {
+        // 若目录项触发红线或暂不可开具则跳过，不影响基线初始化
+      }
+    }
+
+    // 3. 经真实住院检查检验命令开立、送检、派发并签收基线检验（肌酐/血钾/肌钙蛋白/NT-proBNP/血脂/血常规）+ 12导联心电图 + 经胸超声心动图
+    await this.#seedInpatientBaselineInvestigations({
+      admissionId,
+      doctor: input.doctor,
+      wardNurse: input.wardNurse,
+    })
+
+    return {
+      admissionId,
+      patientId: started.patientId,
+      patientName: registered.admission.patientName,
+    }
+  }
+
+  async #seedInpatientBaselineInvestigations(input: {
+    readonly admissionId: string
+    readonly doctor: ActorContext
+    readonly wardNurse: ActorContext
+  }): Promise<void> {
+    const catalog = await this.#deps.diagnostics.inpatientInvestigationCatalog(input.doctor)
+    const availableItems = catalog.items.filter(item => item.available && item.priceFen !== undefined)
+
+    const pickLab = (patterns: readonly string[]) => availableItems.find(item => (
+      item.kind === 'laboratory'
+      && patterns.some(p => item.display.includes(p) || item.id.includes(p) || (item.assayKeys ?? []).some(k => k.includes(p)))
+    ))
+
+    const targetLabs = [
+      pickLab(['肌酐', '2160-0', '1700404A']),
+      pickLab(['钾', '2823-3', '1700704A']),
+      pickLab(['肌钙蛋白', '89579-7', 'hs-cTnI']),
+      pickLab(['NT-proBNP', '利钠肽', '33762-6']),
+      pickLab(['低密度脂蛋白', 'LDL', '13457-7', '血脂']),
+      pickLab(['血红蛋白', '血常规', '718-7']),
+    ].filter((item, idx, arr): item is NonNullable<typeof item> => (
+      item !== undefined && arr.findIndex(other => other?.id === item.id) === idx
+    ))
+
+    const targetExams = [
+      availableItems.find(item => item.kind === 'examination' && (item.display.includes('心电图') || item.id.includes('ecg'))),
+      availableItems.find(item => item.kind === 'examination' && (item.display.includes('超声心动图') || item.id.includes('tte'))),
+    ].filter((item, idx, arr): item is NonNullable<typeof item> => (
+      item !== undefined && arr.findIndex(other => other?.id === item.id) === idx
+    ))
+
+    for (const item of targetLabs) {
+      try {
+        const detail = this.#deps.inpatient.detail(input.doctor, input.admissionId)
+        await this.#deps.diagnostics.issueInpatientInvestigation(
+          input.doctor,
+          {
+            admissionId: input.admissionId,
+            catalogVersion: item.version,
+            encounterVersion: detail.admission.versionId,
+            selection: {
+              catalogItemId: item.id,
+              indicationCode: item.indicationCodes[0] ?? 'clinical-evaluation',
+              kind: 'laboratory',
+            },
+          },
+          `preview-ip-lab-issue-${input.admissionId}-${item.id}-${randomUUID()}`,
+        )
+      } catch {
+        // 个别目录项不适用时跳过
+      }
+    }
+
+    for (const item of targetExams) {
+      try {
+        const detail = this.#deps.inpatient.detail(input.doctor, input.admissionId)
+        await this.#deps.diagnostics.issueInpatientInvestigation(
+          input.doctor,
+          {
+            admissionId: input.admissionId,
+            catalogVersion: item.version,
+            encounterVersion: detail.admission.versionId,
+            selection: {
+              indication: '冠心病住院基线心功能与节律评估',
+              kind: 'examination',
+              serviceId: item.id,
+            },
+          },
+          `preview-ip-exam-issue-${input.admissionId}-${item.id}-${randomUUID()}`,
+        )
+      } catch {
+        // 跳过不可用检查
+      }
+    }
+
+    const issuedSnapshot = this.#deps.diagnostics.readInpatientInvestigations(input.wardNurse, input.admissionId)
+    const sentSet = new Set(issuedSnapshot.sent.map(entry => entry.requestId))
+    const unsentRequests = [
+      ...issuedSnapshot.laboratoryRequests,
+      ...issuedSnapshot.examinationRequests,
+    ].filter(req => req.status === 'issued' && !sentSet.has(req.id))
+
+    for (const req of unsentRequests) {
+      try {
+        this.#deps.diagnostics.actionInpatientInvestigation(
+          input.wardNurse,
+          {
+            admissionId: input.admissionId,
+            expectedRequestVersion: req.version,
+            requestId: req.id,
+            serviceRequestVersion: req.serviceRequestVersion,
+            taskVersion: req.taskVersion,
+          },
+          `preview-ip-inv-send-${req.id}-${randomUUID()}`,
+          'send',
+        )
+      } catch {
+        // 跳过状态已变化的申请
+      }
+    }
+
+    await this.#deps.dispatchPending()
+
+    const reportedSnapshot = this.#deps.diagnostics.readInpatientInvestigations(input.doctor, input.admissionId)
+    const reportedRequests = [
+      ...reportedSnapshot.laboratoryRequests,
+      ...reportedSnapshot.examinationRequests,
+    ].filter(req => req.status === 'reported' && req.report !== undefined && req.report.acknowledgement === undefined)
+
+    for (const req of reportedRequests) {
+      if (req.report === undefined) continue
+      try {
+        await this.#deps.diagnostics.acknowledgeInpatientInvestigation(
+          input.doctor,
+          {
+            admissionId: input.admissionId,
+            diagnosticReportId: req.report.diagnosticReportId,
+            diagnosticReportVersion: req.report.diagnosticReportVersion,
+            expectedRequestVersion: req.version,
+            requestId: req.id,
+            serviceRequestVersion: req.serviceRequestVersion,
+            taskVersion: req.taskVersion,
+          },
+          `preview-ip-inv-ack-${req.id}-${randomUUID()}`,
+        )
+      } catch {
+        // 跳过已签收报告
+      }
+    }
+  }
+
+  #fulfillDueInpatientExecutions(
+    pharmacist: ActorContext,
+    wardNurse: ActorContext,
+    admissionId: string,
+  ): void {
+    const pharmacyState = this.#deps.pharmacy.readInpatientPharmacy(pharmacist, admissionId)
+    const orderById = new Map(pharmacyState.orders.map(order => [order.id, order]))
+    const pendingExecutions = pharmacyState.executions.filter(exec => exec.status === 'pending')
+
+    for (const exec of pendingExecutions) {
+      const order = orderById.get(exec.orderId)
+      if (order === undefined) continue
+      const latestPharmacy = this.#deps.pharmacy.readInpatientPharmacy(pharmacist, admissionId)
+      const med = latestPharmacy.medications.find(item => item.id === order.catalogItemId)
+      const lot = med?.lots.find(item => item.quantityOnHand >= order.doseQuantity) ?? med?.lots[0]
+      if (lot === undefined) continue
+      try {
+        const dispensed = this.#deps.pharmacy.dispenseInpatientExecution(
+          pharmacist,
+          {
+            admissionId,
+            executionId: exec.id,
+            expectedExecutionVersion: exec.version,
+            lotSelections: [{
+              expectedVersion: lot.version,
+              lotId: lot.id,
+              quantity: Math.min(order.doseQuantity, lot.quantityOnHand),
+            }],
+          },
+          `preview-ip-dispense-${exec.id}-${randomUUID()}`,
+        ).data
+        const updatedExec = dispensed.executions.find(item => item.id === exec.id)
+        if (updatedExec !== undefined && updatedExec.status === 'dispensed') {
+          this.#deps.pharmacy.administerInpatientExecution(
+            wardNurse,
+            {
+              admissionId,
+              executionId: updatedExec.id,
+              expectedExecutionVersion: updatedExec.version,
+            },
+            `preview-ip-admin-${updatedExec.id}-${randomUUID()}`,
+          )
+        }
+      } catch {
+        // 跳过库存不足或非药嘱执行单
+      }
+    }
+  }
+
+  async #runInpatientAngiographyProcedure(input: {
+    readonly admissionId: string
+    readonly doctor: ActorContext
+    readonly note: string
+    readonly patientName: string
+    readonly plannedFor: string
+    readonly standbyAdHocPci: boolean
+    readonly wardNurse: ActorContext
+  }): Promise<void> {
+    const surgeryCatalog = this.#deps.inpatient.surgeryCatalog(input.doctor)
+    const angioProc = surgeryCatalog.procedures.find(item => item.coding.code === '88.5500')
+    if (angioProc === undefined) return
+
+    const detailForSurgery = this.#deps.inpatient.detail(input.doctor, input.admissionId)
+    const req = this.#deps.inpatient.requestSurgery(
       input.doctor,
       {
-        admissionId,
-        encounterVersion: received.versionId,
-        entries: [{
-          admissionCondition: '1',
-          catalogItemId: cadDiag.id,
-          note: '冠心病临界病变拟行冠脉造影及 FFR 功能学评估',
-          role: 'primary',
-        }],
-        expectedRevision: 0,
+        admissionId: input.admissionId,
+        anesthesiaMethod: 'local-infiltration',
+        catalogVersion: angioProc.version,
+        encounterVersion: detailForSurgery.admission.versionId,
+        locationId: 'location-catheterization-lab',
+        plannedFor: input.plannedFor,
+        preopOrderPolicy: 'continue-active',
+        procedureId: angioProc.id,
+        reason: input.standbyAdHocPci
+          ? '冠状动脉造影及 FFR 功能学评估，必要时同台 PCI'
+          : '择期冠状动脉造影术及功能学评估',
+        standbyAdHocPci: input.standbyAdHocPci,
+        surgeonPractitionerId: previewChiefPhysicianAccount.practitionerId,
+        surgeryType: 'elective',
       },
-      `preview-inpatient-diag-${randomUUID()}`,
+      `preview-inpatient-cag-req-${input.admissionId}-${randomUUID()}`,
+    ).data.requests[0]!
+
+    const preop = this.#deps.inpatient.prepareSurgery(
+      input.wardNurse,
+      {
+        admissionId: input.admissionId,
+        expectedRequestVersion: req.version,
+        note: '冠脉造影术前核对已完成',
+        requestId: req.id,
+      },
+      `preview-inpatient-cag-preop-${input.admissionId}-${randomUUID()}`,
+      'check-preop',
+    ).data.requests[0]!
+
+    const clinical = this.#deps.pharmacy.readInpatientClinical(input.doctor, input.admissionId)
+    const consented = this.#deps.inpatient.confirmSurgeryConsent(
+      input.doctor,
+      {
+        admissionId: input.admissionId,
+        expectedDiagnosisRevision: clinical.diagnosis.revision,
+        expectedRequestVersion: preop.version,
+        note: input.standbyAdHocPci
+          ? '已签署冠脉造影及必要时同台 PCI 联合知情同意书'
+          : '已签署择期冠脉造影术知情同意书',
+        patientChoice: 'agree',
+        requestId: req.id,
+        signerName: input.patientName,
+        signerRole: 'patient',
+      },
+      `preview-inpatient-cag-consent-${input.admissionId}-${randomUUID()}`,
+    ).data.requests[0]!
+
+    const pkg = surgeryCatalog.medicationPackages.find(item => item.id === 'catheterization-contrast-anticoagulation')
+    this.#deps.inpatient.executeSurgery(
+      input.doctor,
+      {
+        admissionId: input.admissionId,
+        catalogVersion: angioProc.version,
+        expectedRequestVersion: consented.version,
+        materials: [],
+        medications: (pkg?.items ?? []).flatMap(item => (
+          item.catalogVersion === undefined
+            ? []
+            : [{
+                catalogVersion: item.catalogVersion,
+                doseText: item.doseText,
+                medicationId: item.medicationId,
+                quantity: item.quantity,
+                routeCode: item.routeCode,
+              }]
+        )),
+        note: input.note,
+        procedureId: angioProc.id,
+        requestId: req.id,
+      },
+      `preview-inpatient-cag-exec-${input.admissionId}-${randomUUID()}`,
     )
 
-    // 2. 录入多班次住院生命体征序列（最新脉搏保持 51 bpm 心动过缓，触发 PCI 术后组套 β 受体阻滞剂自动筛除）
-    const nowVirtualIso = this.#deps.inpatient.virtualTime(input.doctor)
-    const offsetShanghaiIso = (hoursDelta: number): string => {
-      const shiftedMs = Date.parse(nowVirtualIso) + Math.round(hoursDelta * 3_600_000)
-      const shanghai = new Date(shiftedMs + 8 * 3_600_000)
-      const pad = (n: number) => String(n).padStart(2, '0')
-      return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}:${pad(shanghai.getUTCSeconds())}+08:00`
-    }
+    await this.#deps.dispatchPending()
+  }
+
+  #seedZhouXiulanMonitoring(doctor: ActorContext, wardNurse: ActorContext, admissionId: string): void {
+    const nowVirtualIso = this.#deps.inpatient.virtualTime(doctor)
+    const offsetShanghaiIso = (hoursDelta: number) => shiftShanghaiIso(nowVirtualIso, hoursDelta)
 
     const vitalSnapshots = [
       {
-        actor: input.wardNurse,
+        actor: wardNurse,
         bloodPressure: { diastolicMmHg: 84, systolicMmHg: 138 },
         consciousness: 'alert' as const,
         heightCm: 162,
@@ -835,7 +1315,7 @@ export class PreviewDemoService {
         weightKg: 60,
       },
       {
-        actor: input.wardNurse,
+        actor: wardNurse,
         bloodPressure: { diastolicMmHg: 80, systolicMmHg: 134 },
         consciousness: 'alert' as const,
         measuredAt: offsetShanghaiIso(-12),
@@ -848,7 +1328,7 @@ export class PreviewDemoService {
         temperatureC: 36.5,
       },
       {
-        actor: input.wardNurse,
+        actor: wardNurse,
         bloodPressure: { diastolicMmHg: 82, systolicMmHg: 136 },
         consciousness: 'alert' as const,
         measuredAt: offsetShanghaiIso(-5),
@@ -861,11 +1341,11 @@ export class PreviewDemoService {
         temperatureC: 36.6,
       },
       {
-        actor: input.doctor,
+        actor: doctor,
         bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
         consciousness: 'alert' as const,
         heightCm: 162,
-        measuredAt: nowVirtualIso,
+        measuredAt: offsetShanghaiIso(0),
         note: '冠脉造影及 FFR 测定术后复测，窦性心率偏缓（51 次/分），无胸痛及气促',
         oxygenSaturationPct: 98,
         oxygenSupport: 'room-air' as const,
@@ -899,13 +1379,11 @@ export class PreviewDemoService {
           temperatureC: snap.temperatureC,
           ...(snap.weightKg === undefined ? {} : { weightKg: snap.weightKg }),
         },
-        `preview-inpatient-vitals-${i}-${randomUUID()}`,
+        `preview-inpatient-zhou-vitals-${i}-${randomUUID()}`,
       )
     }
 
-    // 2b. 录入 24h 出入量（含造影围术期水化补液与排尿监测）、床旁血糖与两班次每日照料/SBAR 交班
-    const detailForMonitoring = this.#deps.inpatient.detail(input.wardNurse, admissionId)
-    const monitoringEncounterVersion = detailForMonitoring.admission.versionId
+    const monitoringEncounterVersion = this.#deps.inpatient.detail(wardNurse, admissionId).admission.versionId
     const fluidSeeds = [
       { category: 'oral' as const, direction: 'intake' as const, note: '入院后常规饮水与流质饮食', recordedAt: offsetShanghaiIso(-16), volumeMl: 650 },
       { category: 'urine' as const, direction: 'output' as const, note: '夜班前自主排尿通畅，色淡黄', recordedAt: offsetShanghaiIso(-14), volumeMl: 550 },
@@ -916,7 +1394,7 @@ export class PreviewDemoService {
     for (let i = 0; i < fluidSeeds.length; i += 1) {
       const seed = fluidSeeds[i]!
       this.#deps.inpatient.recordFluidIo(
-        input.wardNurse,
+        wardNurse,
         {
           admissionId,
           category: seed.category,
@@ -926,7 +1404,7 @@ export class PreviewDemoService {
           recordedAt: seed.recordedAt,
           volumeMl: seed.volumeMl,
         },
-        `preview-inpatient-fluid-${i}-${randomUUID()}`,
+        `preview-inpatient-zhou-fluid-${i}-${randomUUID()}`,
       )
     }
 
@@ -937,7 +1415,7 @@ export class PreviewDemoService {
     for (let i = 0; i < glucoseSeeds.length; i += 1) {
       const seed = glucoseSeeds[i]!
       this.#deps.inpatient.recordGlucose(
-        input.wardNurse,
+        wardNurse,
         {
           admissionId,
           encounterVersion: monitoringEncounterVersion,
@@ -946,12 +1424,12 @@ export class PreviewDemoService {
           slot: seed.slot,
           valueMmolL: seed.valueMmolL,
         },
-        `preview-inpatient-glucose-${i}-${randomUUID()}`,
+        `preview-inpatient-zhou-glucose-${i}-${randomUUID()}`,
       )
     }
 
     this.#deps.inpatient.recordDailyCare(
-      input.wardNurse,
+      wardNurse,
       {
         activityLevel: 'bed-rest-with-bathroom',
         admissionId,
@@ -968,11 +1446,11 @@ export class PreviewDemoService {
         sleepSummary: '夜间可间断入睡约 6 小时，无阵发性夜间呼吸困难',
         symptomStatus: '静息状态下无胸痛发作，偶感轻度乏力',
       },
-      `preview-inpatient-care-0-${randomUUID()}`,
+      `preview-inpatient-zhou-care-0-${randomUUID()}`,
     )
 
     this.#deps.inpatient.recordDailyCare(
-      input.wardNurse,
+      wardNurse,
       {
         activityLevel: 'bed-rest-with-bathroom',
         admissionId,
@@ -997,139 +1475,379 @@ export class PreviewDemoService {
         sleepSummary: '造影过程配合良好，返病房后神清精神可',
         symptomStatus: '诉右腕穿刺处轻度胀感（NRS 1 分），无胸痛、头晕或黑矇',
       },
-      `preview-inpatient-care-1-${randomUUID()}`,
+      `preview-inpatient-zhou-care-1-${randomUUID()}`,
+    )
+  }
+
+  #seedZhaoDemingMonitoring(doctor: ActorContext, wardNurse: ActorContext, admissionId: string): void {
+    const nowVirtualIso = this.#deps.inpatient.virtualTime(doctor)
+    const offsetShanghaiIso = (hoursDelta: number) => shiftShanghaiIso(nowVirtualIso, hoursDelta)
+
+    // 2床 赵德明（高危 MEWS 4）：心率 92→114、呼吸 19→24、SpO2 96%→91%（鼻导管吸氧），24h 正平衡 +1570 mL + 少尿 380 mL
+    const vitalSnapshots = [
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 88, systolicMmHg: 148 },
+        consciousness: 'alert' as const,
+        heightCm: 170,
+        measuredAt: offsetShanghaiIso(-24),
+        note: '入院初测，活动后气短，双下肢轻度凹陷性水肿',
+        oxygenSaturationPct: 96,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 92,
+        respirationBpm: 19,
+        temperatureC: 36.8,
+        weightKg: 74,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 90, systolicMmHg: 154 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-16),
+        note: '晚间诉平卧憋气，抬高床头 30° 后稍缓',
+        oxygenSaturationPct: 94,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 98,
+        respirationBpm: 20,
+        temperatureC: 36.9,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 94, systolicMmHg: 158 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-8),
+        note: '夜间血氧降至 93%，已予鼻导管吸氧 3 L/min 并严密记录尿量',
+        oxygenSaturationPct: 93,
+        oxygenSupport: 'nasal-cannula' as const,
+        painNrs: 2,
+        pulseBpm: 106,
+        respirationBpm: 22,
+        temperatureC: 37.0,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 88, systolicMmHg: 150 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-2),
+        note: '晨间复测心率与呼吸进一步增快，双肺底湿啰音增多',
+        oxygenSaturationPct: 92,
+        oxygenSupport: 'nasal-cannula' as const,
+        painNrs: 2,
+        pulseBpm: 112,
+        respirationBpm: 23,
+        temperatureC: 37.1,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 86, systolicMmHg: 146 },
+        consciousness: 'alert' as const,
+        heightCm: 170,
+        measuredAt: offsetShanghaiIso(0),
+        note: 'MEWS 升至 4 分（HR 114、RR 24），SpO2 91%（鼻导管 3 L/min），已立即呼叫管床医生评估',
+        oxygenSaturationPct: 91,
+        oxygenSupport: 'nasal-cannula' as const,
+        painNrs: 2,
+        pulseBpm: 114,
+        respirationBpm: 24,
+        temperatureC: 37.1,
+        weightKg: 75.2,
+      },
+    ]
+
+    for (let i = 0; i < vitalSnapshots.length; i += 1) {
+      const snap = vitalSnapshots[i]!
+      const detailForVitals = this.#deps.inpatient.detail(snap.actor, admissionId)
+      this.#deps.cds.recordInpatientVitalSigns(
+        snap.actor,
+        {
+          admissionId,
+          bloodPressure: snap.bloodPressure,
+          consciousness: snap.consciousness,
+          encounterVersion: detailForVitals.admission.versionId,
+          expectedRevision: i,
+          ...(snap.heightCm === undefined ? {} : { heightCm: snap.heightCm }),
+          measuredAt: snap.measuredAt,
+          note: snap.note,
+          oxygenSaturationPct: snap.oxygenSaturationPct,
+          oxygenSupport: snap.oxygenSupport,
+          painNrs: snap.painNrs,
+          pulseBpm: snap.pulseBpm,
+          respirationBpm: snap.respirationBpm,
+          temperatureC: snap.temperatureC,
+          ...(snap.weightKg === undefined ? {} : { weightKg: snap.weightKg }),
+        },
+        `preview-inpatient-zhao-vitals-${i}-${randomUUID()}`,
+      )
+    }
+
+    const monitoringEncounterVersion = this.#deps.inpatient.detail(wardNurse, admissionId).admission.versionId
+    const fluidSeeds = [
+      { category: 'oral' as const, direction: 'intake' as const, note: '昨日经口饮水与进食', recordedAt: offsetShanghaiIso(-20), volumeMl: 900 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '昨日等渗盐水慢速静脉补液', recordedAt: offsetShanghaiIso(-18), volumeMl: 650 },
+      { category: 'urine' as const, direction: 'output' as const, note: '昨日总尿量偏少', recordedAt: offsetShanghaiIso(-14), volumeMl: 950 },
+      { category: 'iv-infusion' as const, direction: 'intake' as const, note: '今日静脉输液（含水化液）', recordedAt: offsetShanghaiIso(-6), volumeMl: 1100 },
+      { category: 'oral' as const, direction: 'intake' as const, note: '今日经口饮水与流食', recordedAt: offsetShanghaiIso(-3), volumeMl: 850 },
+      { category: 'urine' as const, direction: 'output' as const, note: '今日累计尿量明显减少，触发少尿提醒', recordedAt: offsetShanghaiIso(-0.5), volumeMl: 380 },
+    ]
+    for (let i = 0; i < fluidSeeds.length; i += 1) {
+      const seed = fluidSeeds[i]!
+      this.#deps.inpatient.recordFluidIo(
+        wardNurse,
+        {
+          admissionId,
+          category: seed.category,
+          direction: seed.direction,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          volumeMl: seed.volumeMl,
+        },
+        `preview-inpatient-zhao-fluid-${i}-${randomUUID()}`,
+      )
+    }
+
+    const glucoseSeeds = [
+      { note: '空腹末梢血糖略高', recordedAt: offsetShanghaiIso(-5), slot: 'fasting' as const, valueMmolL: 7.4 },
+      { note: '早餐后 2h 血糖升高，应激高血糖需复测', recordedAt: offsetShanghaiIso(-2.5), slot: 'post-breakfast' as const, valueMmolL: 11.8 },
+      { note: '午餐前复测仍高于空腹目标区间', recordedAt: offsetShanghaiIso(-0.5), slot: 'pre-lunch' as const, valueMmolL: 8.6 },
+    ]
+    for (let i = 0; i < glucoseSeeds.length; i += 1) {
+      const seed = glucoseSeeds[i]!
+      this.#deps.inpatient.recordGlucose(
+        wardNurse,
+        {
+          admissionId,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          slot: seed.slot,
+          valueMmolL: seed.valueMmolL,
+        },
+        `preview-inpatient-zhao-glucose-${i}-${randomUUID()}`,
+      )
+    }
+
+    this.#deps.inpatient.recordDailyCare(
+      wardNurse,
+      {
+        activityLevel: 'strict-bed-rest',
+        admissionId,
+        bowelBladderSummary: '昨日排尿 950 mL，已置精准集尿袋计量',
+        cathetersAndLines: ['右前臂外周静脉留置针', '鼻导管吸氧 3 L/min', '床旁连续心电血氧监护'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'daily-care',
+        escalateToDoctor: false,
+        nursingLevel: 'special',
+        recordedAt: offsetShanghaiIso(-12),
+        sbarSummary: 'S：赵德明，冠心病合并 CKD 3b 期（Scr 175 μmol/L，eGFR 36.1）及心功能不全。B：入院体重 74 kg，轻度双下肢水肿。A：夜间平卧稍憋气，SpO2 降至 93%，已予鼻导管 3 L/min 吸氧并半卧位。R：严密监测出入量与呼吸频率变化。',
+        skinStatus: 'pressure-risk',
+        sleepSummary: '夜间需垫高枕头半卧位入睡约 4 小时',
+        symptomStatus: '活动及平卧时气短加重，伴双下肢轻中度水肿',
+      },
+      `preview-inpatient-zhao-care-0-${randomUUID()}`,
     )
 
-    // 3. 开具并核对一条在用他汀医嘱（用于演练 PCI 术后成套医嘱 4 级预筛“重复/已在用”提示）
-    const statinMed = clinicalCatalog.medications.find(item => item.id === 'medication-pci-atorvastatin')
-      ?? clinicalCatalog.medications.find(item => item.display.includes('阿托伐他汀'))
-    const defaultFreq = statinMed?.frequencyCodes.find(code => code === 'QN') ?? statinMed?.frequencyCodes[0]
-    if (statinMed !== undefined && defaultFreq !== undefined) {
-      const doseText = statinMed.doseBasis !== undefined
-        ? `${statinMed.doseBasis.amount * 2} ${statinMed.doseBasis.unit}`
-        : (statinMed.doses[0]?.doseText ?? '20 mg')
-      const doseQuantity = statinMed.doseBasis !== undefined
-        ? 2
-        : (statinMed.doses[0]?.quantity ?? 1)
-      const detailForOrder = this.#deps.inpatient.detail(input.doctor, admissionId)
-      const issuedOrder = this.#deps.pharmacy.issueInpatientOrder(
-        input.doctor,
-        {
-          admissionId,
-          duration: 'long',
-          encounterVersion: detailForOrder.admission.versionId,
-          selection: {
-            catalogItemId: statinMed.id,
-            catalogVersion: statinMed.version,
-            doseQuantity,
-            doseText,
-            frequencyCode: defaultFreq,
-            kind: 'medication',
-            routeCode: statinMed.defaultRouteCode,
-          },
-        },
-        `preview-inpatient-statin-${randomUUID()}`,
-      ).data
-      const createdOrder = issuedOrder.orders[issuedOrder.orders.length - 1]
-      if (createdOrder !== undefined) {
-        this.#deps.pharmacy.actionInpatientOrder(
-          input.wardNurse,
-          {
-            admissionId,
-            expectedOrderVersion: createdOrder.version,
-            orderId: createdOrder.id,
-          },
-          `preview-inpatient-statin-verify-${randomUUID()}`,
-          'verify',
-        )
-      }
-    }
+    this.#deps.inpatient.recordDailyCare(
+      wardNurse,
+      {
+        activityLevel: 'strict-bed-rest',
+        admissionId,
+        bowelBladderSummary: '今日累计尿量仅 380 mL（少尿），体重较昨日增加 1.2 kg',
+        cathetersAndLines: ['右前臂外周静脉留置针（通畅）', '鼻导管吸氧 3 L/min', '床旁连续心电血氧血压监护'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'escalation',
+        escalateToDoctor: true,
+        nursingLevel: 'special',
+        recordedAt: offsetShanghaiIso(-0.3),
+        sbarSummary: 'S：2床赵德明病情波动，MEWS 升至 4 分（HR 114 次/分、RR 24 次/分），SpO2 降至 91%（鼻导管 3 L/min）。B：冠心病合并心衰与 CKD 3b 期（基线 Scr 175 μmol/L、eGFR 36.1）。A：今日入量 1950 mL、尿量仅 380 mL，24h 净正平衡 +1570 mL，双肺底可闻及湿啰音，体重较入院增加 1.2 kg。R：请管床医生立即床旁评估，确认限制入量、强化利尿及复查血气/电解质/肾功方案。',
+        skinStatus: 'pressure-risk',
+        sleepSummary: '晨起端坐位休息，未再入睡',
+        symptomStatus: '诉胸闷气短明显、轻微端坐呼吸，无剧烈胸痛或意识障碍',
+      },
+      `preview-inpatient-zhao-care-1-${randomUUID()}`,
+    )
+  }
 
-    // 4. 冠脉造影申请（备选同台 PCI）→ 术前核对 → 联合知情同意 → 阶段 1 造影实施（进入 standby-pci）→ 派发确定性 FFR=0.86 报告
-    const surgeryCatalog = this.#deps.inpatient.surgeryCatalog(input.doctor)
-    const angioProc = surgeryCatalog.procedures.find(item => item.coding.code === '88.5500')
-    if (angioProc !== undefined) {
-      const detailForSurgery = this.#deps.inpatient.detail(input.doctor, admissionId)
-      const req = this.#deps.inpatient.requestSurgery(
-        input.doctor,
-        {
-          admissionId,
-          anesthesiaMethod: 'local-infiltration',
-          catalogVersion: angioProc.version,
-          encounterVersion: detailForSurgery.admission.versionId,
-          locationId: 'location-catheterization-lab',
-          plannedFor: '2026-08-24T15:00:00+08:00',
-          preopOrderPolicy: 'continue-active',
-          procedureId: angioProc.id,
-          reason: '冠状动脉造影及 FFR 功能学评估，必要时同台 PCI',
-          standbyAdHocPci: true,
-          surgeonPractitionerId: previewChiefPhysicianAccount.practitionerId,
-          surgeryType: 'elective',
-        },
-        `preview-inpatient-cag-req-${randomUUID()}`,
-      ).data.requests[0]!
+  #seedLinJianguoMonitoring(doctor: ActorContext, wardNurse: ActorContext, admissionId: string): void {
+    const nowVirtualIso = this.#deps.inpatient.virtualTime(doctor)
+    const offsetShanghaiIso = (hoursDelta: number) => shiftShanghaiIso(nowVirtualIso, hoursDelta)
 
-      const preop = this.#deps.inpatient.prepareSurgery(
-        input.wardNurse,
-        {
-          admissionId,
-          expectedRequestVersion: req.version,
-          note: '冠脉造影及备选同台 PCI 术前核对已完成',
-          requestId: req.id,
-        },
-        `preview-inpatient-cag-preop-${randomUUID()}`,
-        'check-preop',
-      ).data.requests[0]!
+    // 3床 林建国（低风险 MEWS 0）：平稳恢复，待出院前评估
+    const vitalSnapshots = [
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 82, systolicMmHg: 134 },
+        consciousness: 'alert' as const,
+        heightCm: 172,
+        measuredAt: offsetShanghaiIso(-24),
+        note: '入院初测生命体征平稳，准备择期冠脉造影',
+        oxygenSaturationPct: 98,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 74,
+        respirationBpm: 14,
+        temperatureC: 36.6,
+        weightKg: 70,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 78, systolicMmHg: 128 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-16),
+        note: '造影术后返病房，心律齐，右桡动脉压迫器固定良好',
+        oxygenSaturationPct: 99,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 1,
+        pulseBpm: 72,
+        respirationBpm: 14,
+        temperatureC: 36.5,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 76, systolicMmHg: 126 },
+        consciousness: 'alert' as const,
+        measuredAt: offsetShanghaiIso(-6),
+        note: '晨间复测平稳，穿刺器已完全拆除，无渗血血肿',
+        oxygenSaturationPct: 99,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 0,
+        pulseBpm: 70,
+        respirationBpm: 14,
+        temperatureC: 36.5,
+      },
+      {
+        actor: wardNurse,
+        bloodPressure: { diastolicMmHg: 74, systolicMmHg: 122 },
+        consciousness: 'alert' as const,
+        heightCm: 172,
+        measuredAt: offsetShanghaiIso(0),
+        note: '术后第 2 日状态佳，可床边自主活动，无胸闷胸痛，MEWS 0 分',
+        oxygenSaturationPct: 99,
+        oxygenSupport: 'room-air' as const,
+        painNrs: 0,
+        pulseBpm: 68,
+        respirationBpm: 14,
+        temperatureC: 36.5,
+        weightKg: 70,
+      },
+    ]
 
-      const clinical = this.#deps.pharmacy.readInpatientClinical(input.doctor, admissionId)
-      const consented = this.#deps.inpatient.confirmSurgeryConsent(
-        input.doctor,
+    for (let i = 0; i < vitalSnapshots.length; i += 1) {
+      const snap = vitalSnapshots[i]!
+      const detailForVitals = this.#deps.inpatient.detail(snap.actor, admissionId)
+      this.#deps.cds.recordInpatientVitalSigns(
+        snap.actor,
         {
           admissionId,
-          expectedDiagnosisRevision: clinical.diagnosis.revision,
-          expectedRequestVersion: preop.version,
-          note: '已签署冠脉造影及必要时同台 PCI 联合知情同意书',
-          patientChoice: 'agree',
-          requestId: req.id,
-          signerName: registered.admission.patientName,
-          signerRole: 'patient',
+          bloodPressure: snap.bloodPressure,
+          consciousness: snap.consciousness,
+          encounterVersion: detailForVitals.admission.versionId,
+          expectedRevision: i,
+          ...(snap.heightCm === undefined ? {} : { heightCm: snap.heightCm }),
+          measuredAt: snap.measuredAt,
+          note: snap.note,
+          oxygenSaturationPct: snap.oxygenSaturationPct,
+          oxygenSupport: snap.oxygenSupport,
+          painNrs: snap.painNrs,
+          pulseBpm: snap.pulseBpm,
+          respirationBpm: snap.respirationBpm,
+          temperatureC: snap.temperatureC,
+          ...(snap.weightKg === undefined ? {} : { weightKg: snap.weightKg }),
         },
-        `preview-inpatient-cag-consent-${randomUUID()}`,
-      ).data.requests[0]!
-
-      const pkg = surgeryCatalog.medicationPackages.find(item => item.id === 'catheterization-contrast-anticoagulation')
-      this.#deps.inpatient.executeSurgery(
-        input.doctor,
-        {
-          admissionId,
-          catalogVersion: angioProc.version,
-          expectedRequestVersion: consented.version,
-          materials: [],
-          medications: (pkg?.items ?? []).flatMap(item => (
-            item.catalogVersion === undefined
-              ? []
-              : [{
-                  catalogVersion: item.catalogVersion,
-                  doseText: item.doseText,
-                  medicationId: item.medicationId,
-                  quantity: item.quantity,
-                  routeCode: item.routeCode,
-                }]
-          )),
-          note: '阶段 1 冠脉造影及 FFR 测定完成，等待同台决策。',
-          procedureId: angioProc.id,
-          requestId: req.id,
-        },
-        `preview-inpatient-cag-exec-${randomUUID()}`,
+        `preview-inpatient-lin-vitals-${i}-${randomUUID()}`,
       )
-
-      await this.#deps.dispatchPending()
     }
 
-    return {
-      admissionId,
-      patientId: started.patientId,
-      patientName: registered.admission.patientName,
+    const monitoringEncounterVersion = this.#deps.inpatient.detail(wardNurse, admissionId).admission.versionId
+    const fluidSeeds = [
+      { category: 'oral' as const, direction: 'intake' as const, note: '术后正常饮食饮水', recordedAt: offsetShanghaiIso(-8), volumeMl: 1650 },
+      { category: 'urine' as const, direction: 'output' as const, note: '自主排尿通畅，色清量足', recordedAt: offsetShanghaiIso(-1), volumeMl: 1550 },
+    ]
+    for (let i = 0; i < fluidSeeds.length; i += 1) {
+      const seed = fluidSeeds[i]!
+      this.#deps.inpatient.recordFluidIo(
+        wardNurse,
+        {
+          admissionId,
+          category: seed.category,
+          direction: seed.direction,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          volumeMl: seed.volumeMl,
+        },
+        `preview-inpatient-lin-fluid-${i}-${randomUUID()}`,
+      )
     }
+
+    const glucoseSeeds = [
+      { note: '空腹末梢血糖正常', recordedAt: offsetShanghaiIso(-5), slot: 'fasting' as const, valueMmolL: 5.6 },
+      { note: '早餐后 2h 血糖正常', recordedAt: offsetShanghaiIso(-2), slot: 'post-breakfast' as const, valueMmolL: 7.2 },
+    ]
+    for (let i = 0; i < glucoseSeeds.length; i += 1) {
+      const seed = glucoseSeeds[i]!
+      this.#deps.inpatient.recordGlucose(
+        wardNurse,
+        {
+          admissionId,
+          encounterVersion: monitoringEncounterVersion,
+          note: seed.note,
+          recordedAt: seed.recordedAt,
+          slot: seed.slot,
+          valueMmolL: seed.valueMmolL,
+        },
+        `preview-inpatient-lin-glucose-${i}-${randomUUID()}`,
+      )
+    }
+
+    this.#deps.inpatient.recordDailyCare(
+      wardNurse,
+      {
+        activityLevel: 'independent',
+        admissionId,
+        bowelBladderSummary: '二便通畅，尿色清亮',
+        cathetersAndLines: ['外周留置针已拔除'],
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'daily-care',
+        escalateToDoctor: false,
+        nursingLevel: 'level-2',
+        punctureSite: {
+          bleedingOrHematoma: 'none',
+          compressionBandNote: '压迫止血器已规范撤除，无菌敷料覆盖干燥',
+          distalPulse: 'normal',
+          dressingIntact: true,
+          limbTemperatureColor: 'warm-normal',
+          siteLabel: '右桡动脉穿刺处',
+        },
+        recordedAt: offsetShanghaiIso(-4),
+        sbarSummary: 'S：3床林建国，择期冠脉造影术后第 2 日，恢复良好。B：基础血压控制平稳，规律服药。A：MEWS 0 分，24h 出入量平衡（+100 mL），右桡动脉穿刺处干燥无血肿。R：可由管床医生评估出院及二级预防随访安排。',
+        skinStatus: 'intact',
+        sleepSummary: '夜间安睡 7.5 小时，无不适',
+        symptomStatus: '无胸痛、胸闷、心悸或出血倾向，已下床室内慢走',
+      },
+      `preview-inpatient-lin-care-0-${randomUUID()}`,
+    )
+
+    this.#deps.inpatient.recordDailyCare(
+      doctor,
+      {
+        activityLevel: 'independent',
+        admissionId,
+        dietStatus: 'low-salt-low-fat',
+        encounterVersion: monitoringEncounterVersion,
+        entryKind: 'doctor-round',
+        escalateToDoctor: false,
+        nursingLevel: 'level-2',
+        recordedAt: offsetShanghaiIso(-1),
+        sbarSummary: '主任医师查房：患者术后恢复平稳，MEWS 0 分，生命体征、肾功能及穿刺点均佳，继续阿司匹林及他汀二级预防，拟完善出院前评估与随访宣教。',
+        skinStatus: 'intact',
+      },
+      `preview-inpatient-lin-care-1-${randomUUID()}`,
+    )
   }
 }

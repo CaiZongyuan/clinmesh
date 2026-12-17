@@ -347,3 +347,77 @@ export type InpatientMonitoringBundle = z.infer<typeof inpatientMonitoringBundle
 
 export const inpatientMonitoringCommandResponseSchema = commandResponseSchema(inpatientMonitoringBundleSchema)
 export type InpatientMonitoringCommandResponse = z.infer<typeof inpatientMonitoringCommandResponseSchema>
+
+export const inpatientWardMonitoringReadInputSchema = z.object({
+  wardId: z.string().min(1).max(64).optional(),
+}).strict()
+export type InpatientWardMonitoringReadInput = z.infer<typeof inpatientWardMonitoringReadInputSchema>
+
+export const inpatientWardBedRiskTierSchema = z.enum(['high', 'medium', 'watch', 'low', 'empty'])
+export type InpatientWardBedRiskTier = z.infer<typeof inpatientWardBedRiskTierSchema>
+
+export const inpatientWardBedVitalPointSchema = z.object({
+  mewsTotal: z.number().int().min(0).max(14),
+  oxygenSaturationPct: z.number().finite(),
+  pulseBpm: z.number().finite(),
+  recordedAt: z.iso.datetime({ offset: true }),
+  systolicMmHg: z.number().finite(),
+  temperatureC: z.number().finite(),
+}).strict()
+export type InpatientWardBedVitalPoint = z.infer<typeof inpatientWardBedVitalPointSchema>
+
+export const inpatientWardBedMonitoringItemSchema = z.object({
+  admissionId: z.string().min(1).nullable(),
+  admissionStatus: z.enum(['registered', 'admitted', 'discharge-pending', 'departed', 'cleared']).nullable(),
+  admittedAt: z.iso.datetime({ offset: true }).nullable(),
+  bedId: z.string().min(1),
+  bedName: z.string().min(1),
+  currentNursingLevel: inpatientNursingLevelSchema.nullable(),
+  diagnosisCount: z.number().int().nonnegative(),
+  firstVital: inpatientVitalSignsHistoryItemSchema.nullable(),
+  hasStandbyPciDecision: z.boolean(),
+  inpatientNumber: z.string().min(1).nullable(),
+  latestCareEntry: inpatientDailyCareEntrySchema.nullable(),
+  latestGlucose: inpatientGlucoseReadingSchema.nullable(),
+  latestMews: inpatientMewsScoreSchema.nullable(),
+  latestVital: inpatientVitalSignsHistoryItemSchema.nullable(),
+  occupied: z.boolean(),
+  patientBirthDate: z.iso.date().nullable(),
+  patientGender: z.enum(['female', 'male', 'other', 'unknown']).nullable(),
+  patientId: z.string().min(1).nullable(),
+  patientName: z.string().min(1).nullable(),
+  pendingInvestigationCount: z.number().int().nonnegative(),
+  pendingSurgeryCount: z.number().int().nonnegative(),
+  primaryDiagnosisDisplay: z.string().min(1).nullable(),
+  recentVitals: z.array(inpatientWardBedVitalPointSchema),
+  riskTier: inpatientWardBedRiskTierSchema,
+  roomId: z.string().min(1),
+  stayDay: z.number().int().positive().nullable(),
+  todayFluidBalance: inpatientDailyFluidBalanceSchema.nullable(),
+  unacknowledgedEscalationCount: z.number().int().nonnegative(),
+  unacknowledgedReportCount: z.number().int().nonnegative(),
+  wardId: z.string().min(1),
+  wardName: z.string().min(1),
+  watchFlags: z.array(inpatientMonitoringWatchFlagSchema),
+}).strict()
+export type InpatientWardBedMonitoringItem = z.infer<typeof inpatientWardBedMonitoringItemSchema>
+
+export const inpatientWardMonitoringOverviewSchema = z.object({
+  beds: z.array(inpatientWardBedMonitoringItemSchema),
+  generatedAt: z.iso.datetime({ offset: true }),
+  summary: z.object({
+    emptyBeds: z.number().int().nonnegative(),
+    escalationCount: z.number().int().nonnegative(),
+    highRiskCount: z.number().int().nonnegative(),
+    occupiedBeds: z.number().int().nonnegative(),
+    pendingDecisionCount: z.number().int().nonnegative(),
+    totalBeds: z.number().int().nonnegative(),
+    watchCount: z.number().int().nonnegative(),
+  }).strict(),
+  wards: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    organizationId: z.string().min(1),
+  }).strict()),
+}).strict()
+export type InpatientWardMonitoringOverview = z.infer<typeof inpatientWardMonitoringOverviewSchema>

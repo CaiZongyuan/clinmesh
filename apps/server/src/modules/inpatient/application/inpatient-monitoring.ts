@@ -4,12 +4,16 @@ import {
   inpatientFluidIoInputSchema,
   inpatientGlucoseInputSchema,
   inpatientMonitoringBundleSchema,
+  inpatientWardMonitoringOverviewSchema,
   type InpatientDailyCareEntry,
   type InpatientFluidIoEntry,
   type InpatientGlucoseReading,
   type InpatientMonitoringBundle,
   type InpatientMonitoringEventMarker,
   type InpatientVitalSignsHistoryItem,
+  type InpatientWardBedMonitoringItem,
+  type InpatientWardBedRiskTier,
+  type InpatientWardMonitoringOverview,
 } from '@clinmesh/contracts/inpatient-monitoring'
 import {
   calculateInpatientMews,
@@ -23,15 +27,62 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ActorContext, CommandEffect } from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
+import {
+  INPATIENT_CLINICAL_ROLES,
+  formatInpatientConceptLabel,
+  parseInpatientConcept,
+} from '../domain/inpatient-rules.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
 
 const MONITORING_READ_ROLES = ['inpatient-doctor', 'ward-nurse', 'medical-records'] as const
 const MONITORING_WRITE_ROLES = ['ward-nurse', 'inpatient-doctor'] as const
 const ACTIVE_IN_BED_STATUSES = new Set(['admitted', 'discharge-pending'])
+const PENDING_SURGERY_STATUSES = new Set(['requested', 'preop-checked', 'consented', 'in-progress', 'standby-pci'])
+const PENDING_INVESTIGATION_STATUSES = new Set(['issued', 'accepted', 'in-progress'])
 
 const procedureDisplaySchema = z.object({
+  coding: z.object({
+    display: z.string().min(1).optional(),
+  }).optional(),
   display: z.string().min(1).optional(),
 })
+
+function calculateStayDay(startIso: string, nowIso: string): number {
+  const startDay = resolveShanghaiBusinessDay(startIso)
+  const currentDay = resolveShanghaiBusinessDay(nowIso)
+  const startMs = Date.parse(`${startDay}T00:00:00Z`)
+  const currentMs = Date.parse(`${currentDay}T00:00:00Z`)
+  if (Number.isNaN(startMs) || Number.isNaN(currentMs)) return 1
+  return Math.max(1, Math.floor((currentMs - startMs) / 86_400_000) + 1)
+}
+
+function resolveBedRiskTier(input: {
+  readonly hasStandbyPciDecision: boolean
+  readonly summary: InpatientMonitoringBundle['summary']
+}): InpatientWardBedRiskTier {
+  const { hasStandbyPciDecision, summary } = input
+  const mews = summary.latestMews
+  if (
+    mews?.riskLevel === 'high'
+    || mews?.singleParameterCritical === true
+    || (mews !== null && mews.total >= 4)
+    || summary.watchFlags.some(flag => flag.severity === 'critical')
+  ) {
+    return 'high'
+  }
+  if (
+    mews?.riskLevel === 'medium'
+    || summary.unacknowledgedEscalationCount > 0
+    || hasStandbyPciDecision
+    || summary.watchFlags.length >= 2
+  ) {
+    return 'medium'
+  }
+  if (mews?.riskLevel === 'watch' || summary.watchFlags.length > 0) {
+    return 'watch'
+  }
+  return 'low'
+}
 
 function validateObservationTime(timestamp: string, nowIso: string): string {
   const tsMs = Date.parse(timestamp)
@@ -84,6 +135,181 @@ export class InpatientMonitoringService {
     return this.#unit.external.consistentRead(() => {
       this.#unit.readAdmissionBinding(context, admissionId)
       return this.#buildBundle(context, admissionId)
+    })
+  }
+
+  readWardMonitoringOverview(context: ActorContext, rawWardId?: string): InpatientWardMonitoringOverview {
+    this.#unit.assertReadRole(context, MONITORING_READ_ROLES)
+    return this.#unit.external.consistentRead(() => {
+      const nowIso = this.#unit.virtualTime(context)
+      const scoped = (INPATIENT_CLINICAL_ROLES as readonly string[]).includes(context.roleCode)
+      const allowedWards = this.#unit.catalogRepository.listInpatientWards(
+        context.workspaceId,
+        context.epoch,
+        scoped
+          ? { organizationId: context.organizationId ?? '', wardId: context.locationId ?? '' }
+          : undefined,
+      )
+      const requestedWardId = rawWardId?.trim()
+      const wards = requestedWardId === undefined || requestedWardId.length === 0
+        ? allowedWards
+        : allowedWards.filter(ward => ward.ward_id === requestedWardId)
+
+      if (requestedWardId !== undefined && requestedWardId.length > 0 && wards.length === 0) {
+        const exists = this.#unit.catalogRepository.findInpatientWard(context.workspaceId, context.epoch, requestedWardId)
+        if (exists !== undefined) {
+          throw new InpatientError('INPATIENT_ROLE_FORBIDDEN', '当前岗位无权查看其他病区的监护总览', 403)
+        }
+        throw new InpatientError('INPATIENT_WARD_NOT_FOUND', '住院病区不存在', 404)
+      }
+
+      const activeOccupancyByBed = this.#unit.admissionRepo.listActiveOccupancyByBed(context)
+      const beds: InpatientWardBedMonitoringItem[] = []
+
+      for (const ward of wards) {
+        const wardBeds = this.#unit.catalogRepository.listInpatientBeds(context.workspaceId, context.epoch, ward.ward_id)
+        for (const bed of wardBeds) {
+          const admissionId = activeOccupancyByBed.get(bed.bed_id)
+          if (admissionId === undefined) {
+            beds.push({
+              admissionId: null,
+              admissionStatus: null,
+              admittedAt: null,
+              bedId: bed.bed_id,
+              bedName: bed.name,
+              currentNursingLevel: null,
+              diagnosisCount: 0,
+              firstVital: null,
+              hasStandbyPciDecision: false,
+              inpatientNumber: null,
+              latestCareEntry: null,
+              latestGlucose: null,
+              latestMews: null,
+              latestVital: null,
+              occupied: false,
+              patientBirthDate: null,
+              patientGender: null,
+              patientId: null,
+              patientName: null,
+              pendingInvestigationCount: 0,
+              pendingSurgeryCount: 0,
+              primaryDiagnosisDisplay: null,
+              recentVitals: [],
+              riskTier: 'empty',
+              roomId: bed.room_id,
+              stayDay: null,
+              todayFluidBalance: null,
+              unacknowledgedEscalationCount: 0,
+              unacknowledgedReportCount: 0,
+              wardId: ward.ward_id,
+              wardName: ward.name,
+              watchFlags: [],
+            })
+            continue
+          }
+
+          const admission = this.#unit.detailUnchecked(context, admissionId).admission
+          const bundle = this.#buildBundle(context, admissionId)
+          const diagnosis = this.#unit.readDiagnosis(context, admissionId)
+          const primaryEntry = diagnosis.entries.find(entry => entry.role === 'primary') ?? diagnosis.entries[0]
+          const primaryDiagnosisDisplay = primaryEntry === undefined
+            ? null
+            : formatInpatientConceptLabel(parseInpatientConcept(primaryEntry.coding))
+
+          const surgeryRequests = this.#unit.surgeryRepo.listRequests(context, admissionId)
+          const hasStandbyPciDecision = surgeryRequests.some(
+            req => req.status === 'standby-pci' && req.ad_hoc_pci_json === null,
+          )
+          const pendingSurgeryCount = surgeryRequests.filter(req => PENDING_SURGERY_STATUSES.has(req.status)).length
+
+          const investigations = this.#unit.diagnostics.readInpatientInvestigationSnapshot(context, admissionId)
+          const allInvestigationReqs = [
+            ...investigations.laboratoryRequests,
+            ...investigations.examinationRequests,
+            ...investigations.imagingRequests,
+          ]
+          const pendingInvestigationCount = allInvestigationReqs.filter(
+            req => PENDING_INVESTIGATION_STATUSES.has(req.status),
+          ).length
+          const unacknowledgedReportCount = allInvestigationReqs.filter(
+            req => req.status === 'reported',
+          ).length
+
+          const riskTier = resolveBedRiskTier({
+            hasStandbyPciDecision,
+            summary: bundle.summary,
+          })
+
+          beds.push({
+            admissionId: admission.id,
+            admissionStatus: admission.status,
+            admittedAt: admission.admittedAt ?? null,
+            bedId: bed.bed_id,
+            bedName: bed.name,
+            currentNursingLevel: bundle.summary.currentNursingLevel,
+            diagnosisCount: diagnosis.entries.length,
+            firstVital: bundle.vitalSignsHistory[0] ?? null,
+            hasStandbyPciDecision,
+            inpatientNumber: admission.inpatientNumber,
+            latestCareEntry: bundle.summary.latestCareEntry,
+            latestGlucose: bundle.summary.latestGlucose,
+            latestMews: bundle.summary.latestMews,
+            latestVital: bundle.summary.latestVital,
+            occupied: true,
+            patientBirthDate: admission.patientBirthDate ?? null,
+            patientGender: admission.patientGender ?? null,
+            patientId: admission.patientId,
+            patientName: admission.patientName,
+            pendingInvestigationCount,
+            pendingSurgeryCount,
+            primaryDiagnosisDisplay,
+            recentVitals: bundle.vitalSignsHistory.slice(-8).map(v => ({
+              mewsTotal: v.mews.total,
+              oxygenSaturationPct: v.oxygenSaturationPct,
+              pulseBpm: v.pulseBpm,
+              recordedAt: v.recordedAt,
+              systolicMmHg: v.bloodPressure.systolicMmHg,
+              temperatureC: v.temperatureC,
+            })),
+            riskTier,
+            roomId: bed.room_id,
+            stayDay: calculateStayDay(admission.admittedAt ?? admission.registeredAt, nowIso),
+            todayFluidBalance: bundle.summary.todayFluidBalance,
+            unacknowledgedEscalationCount: bundle.summary.unacknowledgedEscalationCount,
+            unacknowledgedReportCount,
+            wardId: ward.ward_id,
+            wardName: ward.name,
+            watchFlags: bundle.summary.watchFlags,
+          })
+        }
+      }
+
+      const occupiedBeds = beds.filter(bed => bed.occupied)
+      const highRiskCount = occupiedBeds.filter(bed => bed.riskTier === 'high').length
+      const watchCount = occupiedBeds.filter(bed => bed.riskTier === 'medium' || bed.riskTier === 'watch').length
+      const escalationCount = occupiedBeds.reduce((sum, bed) => sum + bed.unacknowledgedEscalationCount, 0)
+      const pendingDecisionCount = occupiedBeds.filter(
+        bed => bed.hasStandbyPciDecision || bed.unacknowledgedReportCount > 0 || bed.unacknowledgedEscalationCount > 0,
+      ).length
+
+      return inpatientWardMonitoringOverviewSchema.parse({
+        beds,
+        generatedAt: nowIso,
+        summary: {
+          emptyBeds: beds.length - occupiedBeds.length,
+          escalationCount,
+          highRiskCount,
+          occupiedBeds: occupiedBeds.length,
+          pendingDecisionCount,
+          totalBeds: beds.length,
+          watchCount,
+        },
+        wards: wards.map(ward => ({
+          id: ward.ward_id,
+          name: ward.name,
+          organizationId: ward.organization_id,
+        })),
+      })
     })
   }
 
@@ -478,8 +704,11 @@ export class InpatientMonitoringService {
       let procDisplay = '手术/介入操作'
       try {
         const parsed = procedureDisplaySchema.safeParse(JSON.parse(execution.actual_procedure_json))
-        if (parsed.success && parsed.data.display !== undefined) {
-          procDisplay = parsed.data.display
+        const resolvedDisplay = parsed.success
+          ? (parsed.data.coding?.display ?? parsed.data.display)
+          : undefined
+        if (resolvedDisplay !== undefined) {
+          procDisplay = resolvedDisplay
         }
       } catch {
         // Keep generic display when JSON cannot be parsed.
@@ -503,7 +732,7 @@ export class InpatientMonitoringService {
         })
       }
     }
-    clinicalEvents.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
+    clinicalEvents.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
 
     const daySet = new Set<string>([resolveShanghaiBusinessDay(nowIso)])
     for (const v of vitalSignsHistory) daySet.add(v.businessDay)

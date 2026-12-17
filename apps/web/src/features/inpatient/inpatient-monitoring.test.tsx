@@ -6,7 +6,7 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema, inpatientCatalogSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
-import { inpatientMonitoringBundleSchema, type InpatientMonitoringBundle } from '@clinmesh/contracts/inpatient-monitoring'
+import { inpatientMonitoringBundleSchema, inpatientWardMonitoringOverviewSchema, type InpatientMonitoringBundle } from '@clinmesh/contracts/inpatient-monitoring'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { calculateInpatientMews } from '@clinmesh/core/inpatient-monitoring'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { InpatientMonitoring } from './inpatient-monitoring.tsx'
 import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
+import { InpatientWardBoard } from './inpatient-ward-board.tsx'
 
 const nowIso = '2026-08-24T10:00:00+08:00'
 
@@ -352,5 +353,331 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     )
     expect(screen.queryByRole('button', { name: '录体征' })).toBeNull()
     expect(screen.getByText(/只读查阅/)).toBeDefined()
+  })
+
+  it('支持标准三测单 6 时段切换、MEWS 五维拆解、防重叠事件/MAR 泳道及一键 SBAR 查房回应 (#1033)', async () => {
+    const user = userEvent.setup()
+    const bundle = makeMonitoringBundle()
+    const clinical = inpatientFullClinicalSchema.parse({
+      admissionId: 'adm-mon-1',
+      charges: [],
+      chargesFen: 0,
+      diagnosis: { entries: [], revision: 0 },
+      dispenses: [],
+      encounterVersion: '3',
+      executions: [{
+        id: 'exec-1',
+        orderId: 'ord-med-1',
+        scheduledFor: '2026-08-24T08:00:00+08:00',
+        status: 'completed',
+        version: 1,
+      }],
+      orders: [{
+        admissionId: 'adm-mon-1',
+        catalogItemId: 'med-aspirin',
+        catalogVersion: 1,
+        display: '阿司匹林肠溶片',
+        doseQuantity: 100,
+        doseText: '100 mg',
+        duration: 'long',
+        frequencyCode: 'QD',
+        id: 'ord-med-1',
+        kind: 'medication',
+        organizationId: 'org-1',
+        requestVersion: '1',
+        routeCode: 'PO',
+        signedAt: '2026-08-23T13:00:00+08:00',
+        signedBy: 'doctor-1',
+        state: 'verified',
+        unit: 'mg',
+        version: 1,
+      }],
+    })
+    const mutateSpy = vi.fn()
+    const fakeWrite = {
+      blocked: false,
+      mutation: {
+        error: null,
+        isError: false,
+        isPending: false,
+        isSuccess: false,
+        mutate: mutateSpy,
+        reset: vi.fn(),
+        submittedAt: 0,
+      },
+      pending: null,
+      storageFailure: null,
+    } as unknown as ReturnType<typeof useInpatientWriteIntent>
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <InpatientMonitoring
+          bundle={bundle}
+          clinical={clinical}
+          error={null}
+          isPending={false}
+          locale="zh-CN"
+          onRetry={() => undefined}
+          session={doctorSession}
+          write={fakeWrite}
+        />
+      </QueryClientProvider>,
+    )
+
+    // MEWS 5-axis breakdown renders all 5 dimensions
+    const breakdown = screen.getByTestId('mews-breakdown-grid')
+    expect(breakdown.textContent).toContain('收缩压')
+    expect(breakdown.textContent).toContain('心率')
+    expect(breakdown.textContent).toContain('呼吸')
+    expect(breakdown.textContent).toContain('体温')
+    expect(breakdown.textContent).toContain('意识')
+
+    // Staggered clinical events + MAR swimlane displays procedure and completed MAR execution
+    const swimlane = screen.getByTestId('inpatient-monitoring-swimlane')
+    expect(swimlane.textContent).toContain('实施：冠状动脉造影')
+    expect(swimlane.textContent).toContain('阿司匹林肠溶片')
+
+    // Switch to Standard 6-slot Three-Test Sheet (标准三测单)
+    await user.click(screen.getByRole('button', { name: '标准三测单' }))
+    const threeTest = screen.getByTestId('inpatient-three-test-sheet')
+    expect(threeTest.textContent).toContain('标准 6 时点')
+    expect(threeTest.textContent).toContain('06')
+    expect(threeTest.textContent).toContain('10')
+    expect(threeTest.textContent).toContain('14')
+    expect(threeTest.textContent).toContain('22')
+    expect(threeTest.textContent).toContain('132/78')
+
+    // 1-click SBAR doctor round acknowledgement button triggers real inpatient.daily-care.record command
+    await user.click(screen.getByTestId('sbar-quick-ack-btn'))
+    expect(mutateSpy).toHaveBeenCalledTimes(1)
+    const callArg = mutateSpy.mock.calls[0]?.[0] as { operation: string; input: { entryKind: string; admissionId: string } }
+    expect(callArg.operation).toBe('inpatient.daily-care.record')
+    expect(callArg.input.entryKind).toBe('doctor-round')
+    expect(callArg.input.admissionId).toBe('adm-mon-1')
+  })
+
+  it('病区床位全景监护板展示 4 床分布、风险筛选与直达监护/手术决策 (#1032)', async () => {
+    const user = userEvent.setup()
+    const onSelectAdmission = vi.fn()
+    const bed2FirstMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 92, respirationBpm: 20, systolicMmHg: 152, temperatureC: 36.8 })
+    const bed2LatestMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 112, respirationBpm: 24, systolicMmHg: 162, temperatureC: 37.3 })
+    const bed1LatestMews = calculateInpatientMews({ consciousness: 'alert', pulseBpm: 51, respirationBpm: 17, systolicMmHg: 132, temperatureC: 36.6 })
+    const overview = inpatientWardMonitoringOverviewSchema.parse({
+      beds: [
+        {
+          admissionId: 'adm-2',
+          admissionStatus: 'admitted',
+          admittedAt: '2026-08-23T08:00:00+08:00',
+          bedId: 'bed-2',
+          bedName: '2床',
+          currentNursingLevel: 'special',
+          diagnosisCount: 2,
+          firstVital: {
+            bloodPressure: { diastolicMmHg: 90, systolicMmHg: 152 },
+            businessDay: '2026-08-23',
+            consciousness: 'alert',
+            mews: bed2FirstMews,
+            observationId: 'obs-b2-1',
+            observationVersion: '1',
+            oxygenSaturationPct: 95,
+            oxygenSupport: 'room-air',
+            provenanceId: 'prov-b2-1',
+            pulseBpm: 92,
+            recordedAt: '2026-08-23T10:00:00+08:00',
+            recordedBy: 'nurse-1',
+            respirationBpm: 20,
+            revision: 1,
+            temperatureC: 36.8,
+          },
+          hasStandbyPciDecision: false,
+          inpatientNumber: 'ZY-2026-002',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: bed2LatestMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 96, systolicMmHg: 162 },
+            businessDay: '2026-08-24',
+            consciousness: 'alert',
+            mews: bed2LatestMews,
+            observationId: 'obs-b2-2',
+            observationVersion: '1',
+            oxygenSaturationPct: 92,
+            oxygenSupport: 'nasal-cannula',
+            provenanceId: 'prov-b2-2',
+            pulseBpm: 112,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 24,
+            revision: 2,
+            temperatureC: 37.3,
+          },
+          occupied: true,
+          patientBirthDate: '1954-02-14',
+          patientGender: 'male',
+          patientId: 'pat-2',
+          patientName: '赵德明',
+          pendingInvestigationCount: 1,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: '冠心病合并心衰及CKD 3b期',
+          recentVitals: [
+            { mewsTotal: 2, oxygenSaturationPct: 95, pulseBpm: 92, recordedAt: '2026-08-23T10:00:00+08:00', systolicMmHg: 152, temperatureC: 36.8 },
+            { mewsTotal: 4, oxygenSaturationPct: 92, pulseBpm: 112, recordedAt: nowIso, systolicMmHg: 162, temperatureC: 37.3 },
+          ],
+          riskTier: 'high',
+          roomId: 'room-1',
+          stayDay: 2,
+          todayFluidBalance: {
+            balanceAlert: 'positive-overload',
+            businessDay: '2026-08-24',
+            drainageMl: 0,
+            entryCount: 3,
+            ivInfusionMl: 1200,
+            netBalanceMl: 1150,
+            oliguriaAlert: true,
+            oralMl: 300,
+            totalIntakeMl: 1500,
+            totalOutputMl: 350,
+            urineMl: 350,
+          },
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [
+            { code: 'mews-high', labelEn: 'MEWS 4', labelZh: 'MEWS 4 高危', severity: 'critical' },
+            { code: 'oliguria', labelEn: 'Oliguria', labelZh: '少尿预警 350 mL', severity: 'critical' },
+          ],
+        },
+        {
+          admissionId: 'adm-1',
+          admissionStatus: 'admitted',
+          admittedAt: '2026-08-23T12:00:00+08:00',
+          bedId: 'bed-1',
+          bedName: '1床',
+          currentNursingLevel: 'level-1',
+          diagnosisCount: 1,
+          firstVital: null,
+          hasStandbyPciDecision: true,
+          inpatientNumber: 'ZY-2026-001',
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: bed1LatestMews,
+          latestVital: {
+            bloodPressure: { diastolicMmHg: 78, systolicMmHg: 132 },
+            businessDay: '2026-08-24',
+            consciousness: 'alert',
+            mews: bed1LatestMews,
+            observationId: 'obs-b1-1',
+            observationVersion: '1',
+            oxygenSaturationPct: 98,
+            oxygenSupport: 'room-air',
+            provenanceId: 'prov-b1-1',
+            pulseBpm: 51,
+            recordedAt: nowIso,
+            recordedBy: 'nurse-1',
+            respirationBpm: 17,
+            revision: 1,
+            temperatureC: 36.6,
+          },
+          occupied: true,
+          patientBirthDate: '1960-05-10',
+          patientGender: 'female',
+          patientId: 'pat-1',
+          patientName: '周秀兰',
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 1,
+          primaryDiagnosisDisplay: '不稳定型心绞痛',
+          recentVitals: [],
+          riskTier: 'medium',
+          roomId: 'room-1',
+          stayDay: 2,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 1,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [
+            { code: 'bradycardia', labelEn: 'Bradycardia 51 bpm', labelZh: '心率偏缓 51 次/分', severity: 'warning' },
+          ],
+        },
+        {
+          admissionId: null,
+          admissionStatus: null,
+          admittedAt: null,
+          bedId: 'bed-4',
+          bedName: '4床',
+          currentNursingLevel: null,
+          diagnosisCount: 0,
+          firstVital: null,
+          hasStandbyPciDecision: false,
+          inpatientNumber: null,
+          latestCareEntry: null,
+          latestGlucose: null,
+          latestMews: null,
+          latestVital: null,
+          occupied: false,
+          patientBirthDate: null,
+          patientGender: null,
+          patientId: null,
+          patientName: null,
+          pendingInvestigationCount: 0,
+          pendingSurgeryCount: 0,
+          primaryDiagnosisDisplay: null,
+          recentVitals: [],
+          riskTier: 'empty',
+          roomId: 'room-2',
+          stayDay: null,
+          todayFluidBalance: null,
+          unacknowledgedEscalationCount: 0,
+          unacknowledgedReportCount: 0,
+          wardId: 'ward-general',
+          wardName: '心内一病区',
+          watchFlags: [],
+        },
+      ],
+      generatedAt: nowIso,
+      summary: {
+        emptyBeds: 1,
+        escalationCount: 2,
+        highRiskCount: 1,
+        occupiedBeds: 2,
+        pendingDecisionCount: 1,
+        totalBeds: 3,
+        watchCount: 1,
+      },
+      wards: [{ id: 'ward-general', name: '心内一病区', organizationId: 'org-1' }],
+    })
+
+    render(
+      <InpatientWardBoard
+        admissions={[]}
+        catalog={undefined}
+        isPending={false}
+        locale="zh-CN"
+        onRefresh={() => undefined}
+        onSelectAdmission={onSelectAdmission}
+        virtualTime={nowIso}
+        wardMonitoring={overview}
+      />,
+    )
+
+    expect(screen.getByText(/心内一病区/)).toBeDefined()
+    expect(screen.getByText('赵德明')).toBeDefined()
+    expect(screen.getByText('周秀兰')).toBeDefined()
+    expect(screen.getByText('4床')).toBeDefined()
+
+    // Filter to High Risk only
+    await user.click(screen.getByRole('button', { name: /高危预警/ }))
+    expect(screen.getByText('赵德明')).toBeDefined()
+    expect(screen.queryByText('周秀兰')).toBeNull()
+
+    // Filter to Perioperative only and click quick-jump to surgery decision
+    await user.click(screen.getByRole('button', { name: /围术期/ }))
+    expect(screen.getByText('周秀兰')).toBeDefined()
+    expect(screen.queryByText('赵德明')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: /去手术决策/ }))
+    expect(onSelectAdmission).toHaveBeenCalledWith('adm-1', 'surgery')
   })
 })

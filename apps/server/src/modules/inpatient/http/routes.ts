@@ -9,6 +9,7 @@ import {
   inpatientDailyCareInputSchema,
   inpatientFluidIoInputSchema,
   inpatientGlucoseInputSchema,
+  inpatientWardMonitoringReadInputSchema,
 } from '@clinmesh/contracts/inpatient-monitoring'
 import {
   inpatientDepartInputSchema,
@@ -281,6 +282,18 @@ export function createInpatientRouter(deps: InpatientRouterDeps): Hono {
   })
 
   // ── Daily Care & Health Monitoring ─────────────────────────────────────────
+
+  router.get('/api/his/v1/inpatient/ward-monitoring', async (context) => {
+    try {
+      const rawWardId = context.req.query('wardId')
+      const query = inpatientWardMonitoringReadInputSchema.parse(
+        rawWardId === undefined || rawWardId.length === 0 ? {} : { wardId: rawWardId },
+      )
+      return context.json(inpatient.readWardMonitoringOverview(await actor(context), query.wardId))
+    } catch (error) {
+      return inpatientErrorResponse(context, error)
+    }
+  })
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/monitoring', async (context) => {
     try {

@@ -116,10 +116,11 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
 
   await page.reload()
   await page.getByRole('button', { name: new RegExp(regAdm.patientName) }).click()
+  await selectInpatientStage(page, '诊断医嘱')
 
   // Clinical risk assessment & score display
   await openInpatientDisclosure(page, '专病风险评估与临床评分')
-  await expect(page.getByText('CKD-EPI 2021 估算肾小球滤过率 (eGFR)')).toBeVisible()
+  await expect(page.getByRole('region', { name: '住院诊疗' }).getByText('CKD-EPI 2021 估算肾小球滤过率 (eGFR)')).toBeVisible()
   await page.getByRole('combobox', { name: 'Killip 分级', exact: true }).click()
   await page.getByRole('option', { name: 'Killip I', exact: true }).click()
   await page.getByRole('combobox', { name: '吸烟状态', exact: true }).click()

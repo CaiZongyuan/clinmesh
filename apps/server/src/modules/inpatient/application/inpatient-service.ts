@@ -398,6 +398,10 @@ export class InpatientModuleService implements InpatientPort {
     return this.monitoring.readMonitoring(context, admissionId)
   }
 
+  readWardMonitoringOverview(context: ActorContext, wardId?: string) {
+    return this.monitoring.readWardMonitoringOverview(context, wardId)
+  }
+
   recordFluidIo(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.monitoring.recordFluidIo(context, raw, idempotencyKey)
   }

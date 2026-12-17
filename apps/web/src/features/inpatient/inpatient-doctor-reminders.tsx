@@ -74,18 +74,19 @@ export function aggregateDoctorReminders(input: {
 }
 
 const toneClassName: Record<DoctorReminderTone, string> = {
-  crit: 'text-destructive',
-  warn: 'text-warning',
-  info: 'text-foreground',
+  crit: 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15',
+  warn: 'border-warning/50 bg-warning/10 text-warning hover:bg-warning/15',
+  info: 'border-border bg-background text-foreground hover:bg-muted',
 }
 
-/** 住院医生站右栏：按当前患者聚合真实待办；无待办显示空态，不显示虚构建议。 */
-export function InpatientDoctorReminders({ admission, admissions, session, locale, activeStage }: {
+/** 住院医生站头部临床提醒：聚合既有待办事实并支持点击直达对应诊疗环节，不生成虚构建议。 */
+export function InpatientDoctorReminders({ admission, admissions, session, locale, activeStage, onOpenStage }: {
   admission: InpatientAdmission
   admissions: readonly InpatientAdmission[]
   session: SessionContext
   locale: WorkspaceLocale
   activeStage?: InpatientStage
+  onOpenStage?: (stage: InpatientStage) => void
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const scope = inpatientScopeKey(session)
@@ -99,11 +100,31 @@ export function InpatientDoctorReminders({ admission, admissions, session, local
   const failed = clinical.error !== null || surgeries.error !== null
   const reminders = aggregateDoctorReminders({ outstandingFen: item.outstandingFen,
     orders: careOpen ? clinical.data?.orders : undefined, executions: careOpen ? clinical.data?.executions : undefined,
-    surgeryRequests: careOpen ? surgeries.data?.requests : undefined, locale }).filter(reminder => activeStage === undefined || reminder.stage !== activeStage)
+    surgeryRequests: careOpen ? surgeries.data?.requests : undefined, locale })
+    .filter(reminder => onOpenStage !== undefined || activeStage === undefined || reminder.stage !== activeStage)
   // 临床提醒是患者头部的一行事实；没有提醒时不占行，已归档患者由头部状态徽标统一表达只读。
   if ((!careOpen || (!loading && !failed)) && reminders.length === 0) return null
   return <section aria-label={t('临床提醒', 'Clinical reminders')} data-inpatient-doctor-reminders className="clinmesh-inpatient-reminders">
-    {reminders.map(reminder => <span key={reminder.key} title={reminder.text} aria-label={reminder.text} className={cn('rounded-md border px-2 py-0.5', toneClassName[reminder.tone])}>{reminder.summary}</span>)}
+    {reminders.map(reminder => {
+      const targetStage = reminder.stage ?? (reminder.key === 'arrears' ? 'fees' : undefined)
+      if (onOpenStage && targetStage) {
+        return (
+          <Button
+            key={reminder.key}
+            aria-label={reminder.text}
+            className={cn('h-6 gap-1 rounded-md px-2 text-xs', toneClassName[reminder.tone])}
+            size="xs"
+            title={reminder.text}
+            type="button"
+            variant="outline"
+            onClick={() => onOpenStage(targetStage)}
+          >
+            <span>{reminder.summary}</span>
+          </Button>
+        )
+      }
+      return <span key={reminder.key} title={reminder.text} aria-label={reminder.text} className={cn('rounded-md border px-2 py-0.5', toneClassName[reminder.tone])}>{reminder.summary}</span>
+    })}
     {careOpen && loading ? <Skeleton className="h-6 w-40" /> : null}
     {careOpen && !loading && failed ? <span role="alert" className="inline-flex flex-wrap items-center gap-2">{t('临床提醒读取失败，请重试。', 'Clinical reminders failed to load. Try again.')}<Button size="sm" variant="outline" onClick={() => { void clinical.refetch(); void surgeries.refetch() }}>{t('重试临床提醒', 'Retry clinical reminders')}</Button></span> : null}
   </section>

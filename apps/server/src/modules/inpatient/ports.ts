@@ -17,6 +17,7 @@ import type {
 } from '@clinmesh/contracts/inpatient-clinical'
 import type {
   InpatientMonitoringBundle,
+  InpatientWardMonitoringOverview,
 } from '@clinmesh/contracts/inpatient-monitoring'
 import type {
   inpatientDischargeEventsSchema,
@@ -611,6 +612,7 @@ export interface InpatientPort {
 
   // Daily Care & Health Monitoring
   readMonitoring(context: ActorContext, admissionId: string): InpatientMonitoringBundle
+  readWardMonitoringOverview(context: ActorContext, wardId?: string): InpatientWardMonitoringOverview
   recordFluidIo(
     context: ActorContext,
     raw: unknown,

@@ -96,6 +96,7 @@ clinmesh inpatient catalog-search --kind laboratory --source reference --query è
 clinmesh inpatient clinical-catalog
 clinmesh inpatient clinical --admission-id <admission-id>
 clinmesh inpatient record-vital-signs --input @vital-signs.json --idempotency-key <key>
+clinmesh inpatient monitoring ward --ward-id ward-general
 clinmesh inpatient monitoring get --admission-id <admission-id>
 clinmesh inpatient monitoring record-fluid-io --input @fluid-io.json --idempotency-key <key>
 clinmesh inpatient monitoring record-glucose --input @glucose.json --idempotency-key <key>

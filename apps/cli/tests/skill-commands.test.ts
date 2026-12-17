@@ -1257,6 +1257,7 @@ it('keeps clinical risk assessment, nursing vitals, and deterministic clinical s
     [doctorSkill, 'doctor case order-set-drafts get', 'doctor.case.order-set-drafts.read'],
     [doctorSkill, 'encounter risk-assessment record', 'encounter.risk-assessment.record'],
     [inpatientSkill, 'inpatient record-vital-signs', 'inpatient.vital-signs.record'],
+    [inpatientSkill, 'inpatient monitoring ward', 'inpatient.ward-monitoring.read'],
     [inpatientSkill, 'inpatient monitoring get', 'inpatient.monitoring.read'],
     [inpatientSkill, 'inpatient monitoring record-fluid-io', 'inpatient.fluid-io.record'],
     [inpatientSkill, 'inpatient monitoring record-glucose', 'inpatient.glucose.record'],
