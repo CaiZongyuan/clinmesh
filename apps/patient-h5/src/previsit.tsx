@@ -100,7 +100,7 @@ export function Previsit({ view, send, page }: { view: Task; page: string; send:
             text={text}
             update={(value) => {
               dismiss()
-              if (!keepDraft) update(value)
+              update(value)
             }}
             dismiss={dismiss}
             upload={upload}
