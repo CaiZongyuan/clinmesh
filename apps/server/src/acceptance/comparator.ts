@@ -1034,6 +1034,17 @@ export function evaluateAcceptanceCaseRun(
   observation: NormalizedPrevisitRunObservation,
 ): CaseRunEvaluation {
   const latestFacts = latestVisitFacts(observation.visitFacts.facts)
+  if (testCase.group === 'DR') {
+    const diffs: CaseDiffItem[] = observation.doctor ? [...observation.doctor.diffs] :
+      [{ rule: 'EXPECT', path: 'doctor', message: '未能完成医生接诊与建议生成' }]
+    if (testCase.id === 'DR-01') {
+      const previsit = evaluateAcceptanceCaseRun({ ...testCase, group: 'PV', expect: {
+        facts: [{ subject: 'self', concept: 'symptom.chest-discomfort', status: 'present' }],
+      } }, observation)
+      diffs.push(...previsit.diffs)
+    }
+    return { passed: diffs.length === 0, diffs, latestFactsCount: latestFacts.length, rulesChecked: ['EXPECT'] }
+  }
   const openingMode = observation.turns.find(turn => turn.turn === 0)?.openingMode
   const expectedMode = testCase.setup?.model === 'unavailable' ? 'degraded' : 'model'
   const diffs: CaseDiffItem[] = [

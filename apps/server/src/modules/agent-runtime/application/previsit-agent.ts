@@ -20,7 +20,8 @@ const resultTool = (name: string, description: string) => defineTool({
   }),
 })
 const draft = resultTool('submit_ambient_draft', '提交带逐字段出处的门诊病历待确认建议')
-export const ambientExtension = defineExtension({ name: 'clinmesh-ambient', tools: [draft] })
+const consultationFacts = resultTool('submit_consultation_facts', '提交逐项引用患者原话的诊中事实与更正')
+export const ambientExtension = defineExtension({ name: 'clinmesh-ambient', tools: [draft, consultationFacts] })
 const submit = resultTool('submit_previsit_turn', '提交当前任务的患者原话事实、更正和本轮回复')
 const answer = resultTool('answer_as_patient', '只返回本人的口语回答与是否说完，不修改就诊事实')
 export const patientPrevisitExtension = defineExtension({ name: 'clinmesh-previsit-patient', tools: [answer] })
@@ -28,7 +29,7 @@ export const previsitExtension = defineExtension({ name: 'clinmesh-previsit', to
 
 type Execute = NonNullable<KernelModelExecutionPort['executePrevisitTurn']>
 
-export type AmbientTurn = Omit<Parameters<Execute>[0], 'agent' | 'taskKey'> & { agent: 'ambient'; model: string }
+export type AmbientTurn = Omit<Parameters<Execute>[0], 'agent' | 'taskKey'> & { agent: 'ambient'; model: string; collectFacts?: boolean }
 
 export async function runStructuredTurn(harness: Harness, providers: ClinMeshProviderRegistry,
   providerId: (conversation: Conversation) => Promise<string>, input: Parameters<Execute>[0] | AmbientTurn) {
@@ -36,7 +37,7 @@ export async function runStructuredTurn(harness: Harness, providers: ClinMeshPro
   const patient = input.agent === 'patient'
   const ambient = input.agent === 'ambient'
   const taskKey = ambient ? undefined : patient ? 'patient:' + input.taskKey : input.taskKey
-  const tool = ambient ? draft : patient ? answer : submit
+  const tool = ambient ? input.collectFacts ? consultationFacts : draft : patient ? answer : submit
   const agent = { extensions: [ambient ? ambientExtension : patient ? patientPrevisitExtension : previsitExtension], tools: [tool] }
   const ctx = BACKGROUND_CONTEXT
   const current = taskKey && (await harness.snapshot(index, ctx))?.tasks[taskKey]

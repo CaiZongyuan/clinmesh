@@ -336,7 +336,46 @@ export type OutpatientAdviceGuidelineRef = z.infer<typeof outpatientAdviceGuidel
 export const outpatientAdviceEvidenceComparabilitySchema = z.enum(['single', 'comparable', 'incomparable'])
 export type OutpatientAdviceEvidenceComparability = z.infer<typeof outpatientAdviceEvidenceComparabilitySchema>
 
-export const outpatientAdviceSchema = chestPainAssessmentSchema.extend({
+export const outpatientAdviceCandidateSchema = z.strictObject({
+  id: nonEmptyId,
+  kind: z.enum(['differential', 'investigation', 'management']),
+  label: nonEmptyText,
+  source: nonEmptyText,
+  quote: z.string().min(1).optional(),
+  rowId: nonEmptyId.optional(),
+  draftId: nonEmptyId.optional(),
+  groupId: nonEmptyId.optional(),
+})
+export type OutpatientAdviceCandidate = z.infer<typeof outpatientAdviceCandidateSchema>
+
+export const outpatientAdviceRunSchema = z.strictObject({
+  trigger: nonEmptyText,
+  factVersion: z.int().nonnegative(),
+  startedAt: dt,
+  status: z.enum(['running', 'completed', 'failed']),
+  failureReason: nonEmptyText.optional(),
+  revision: z.int().positive().optional(),
+})
+export type OutpatientAdviceRun = z.infer<typeof outpatientAdviceRunSchema>
+
+export const generalAdviceSchema = z.strictObject({
+  judgment: nonEmptyText,
+  questions: z.array(nonEmptyText).max(8),
+  missing: z.array(nonEmptyText).max(8),
+})
+
+export const outpatientAdviceSchema = chestPainAssessmentSchema.partial({
+  sessionId: true, respondent: true, complaint: true, packId: true, packVersion: true,
+}).extend({
+  general: generalAdviceSchema.optional(),
+  candidates: z.array(outpatientAdviceCandidateSchema).optional(),
+  suggestedPack: z.strictObject({
+    packId: nonEmptyId, packVersion: nonEmptyId, quote: z.string().min(1).optional(), factVersion: z.int().nonnegative(),
+  }).optional(),
+  ignoredCandidateSources: z.array(nonEmptyText).optional(),
+  factVersion: z.int().nonnegative().optional(),
+  packSource: z.enum(['specialist-visit', 'manual']).optional(),
+  updatedSections: z.array(z.enum(['judgment', 'questions', 'missing', 'differential', 'investigation', 'management'])).optional(),
   guidance: z.strictObject({
     title: nonEmptyText,
     explanation: z.string().trim().min(1).max(2000),
@@ -375,6 +414,7 @@ export type OutpatientAdvice = z.infer<typeof outpatientAdviceSchema>
 export type OutpatientAdviceRevision = z.infer<typeof outpatientAdviceRevisionSchema>
 
 export const clinicalPromptBundleSchema = z.object({
+  adviceRun: outpatientAdviceRunSchema.optional(),
   adviceHistory: z.array(outpatientAdviceRevisionSchema).max(30).optional(),
   chestPainAssessment: chestPainAssessmentSchema.optional(),
   blockedAuditCount: z.number().int().nonnegative(),
@@ -397,6 +437,7 @@ export const clinicalPromptReadQuerySchema = z.object({
   candidateMedicationClasses: z.string().trim().min(1).max(500).optional(),
   catalogItemId: z.string().trim().min(1).max(128).optional(),
   includeDismissed: z.boolean().optional(),
+  retryAdvice: z.boolean().optional(),
   reevaluateWithLatestKnowledge: z.boolean().optional(),
   selectedTemplateId: z.string().trim().min(1).max(64).optional(),
   timing: clinicalPromptTimingSchema.optional(),

@@ -8,6 +8,8 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import {
+  VISIT_FACTS_PORT,
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
@@ -289,6 +291,13 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
         const promptCardReadPort: ClinicalPromptCardReadPort = {
           findOutpatientCaseByEncounter(scope, encounterId) {
             return outpatientPeerRef?.findOutpatientCaseByEncounter(scope, encounterId)
+          },
+          adviceFacts(actor, caseId) {
+            const visit = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)?.resolveOutpatientSubject(actor, caseId)
+            if (!visit?.registrationId || !visit.writable) return
+            return context.ports.tryResolve(VISIT_FACTS_PORT)?.read(actor, {
+              visitId: visit.registrationId, patientId: visit.patientId,
+            }) ?? { version: 0, facts: [], clues: [] }
           },
           readBoundComplaint(actor, caseId, concept) {
             return outpatientPeerRef?.readBoundComplaint?.(actor, caseId, concept)

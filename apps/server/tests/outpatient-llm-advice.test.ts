@@ -1,3 +1,4 @@
+import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -5,16 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
-import { doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
-import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
-import { documentReceiptSchema, intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { describe, expect, it } from 'vitest'
 import {
   buildShortIndexedEvidenceGroups,
   buildVerifiedOutpatientEvidence,
   resolveVerifiedKeyEvidenceRefs,
 } from '../src/modules/cds/application/outpatient-advice-generator.ts'
-import { signIn } from './fixtures/imaging-scenario.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -168,81 +165,8 @@ describe('buildVerifiedOutpatientEvidence 证据核验与可比性语义', () =>
   })
 })
 
-async function setupConsultedCoronaryCase(
-  runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>>,
-  draftId: 'chest-a' | 'chest-b',
-  complaintText: string,
-  submitMaterial: boolean,
-) {
-  const admin = await signIn(runtime)
-  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
-  const get = async (path: string, cookie = doctor) =>
-    (await runtime.app.request(path, { headers: { cookie } })).json()
-  const post = (path: string, cookie: string, body: unknown, key = randomUUID()) => runtime.app.request(path, {
-    method: 'POST', body: JSON.stringify(body),
-    headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': key },
-  })
-  const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
-  const selection = {
-    draftId,
-    version: '2026-12-15.r1' as const,
-    runId: randomUUID(),
-    previsitMode: 'human' as const,
-    participation: 'ai' as const,
-    handoff: 'automatic' as const,
-  }
-  const prepRes = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
-    input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection },
-  }, selection.runId)
-  expect(prepRes.status, await prepRes.clone().text()).toBe(200)
-  const prepared = authoredCasePackPrepareResponseSchema.parse(await prepRes.json()).data
-  const handoff = prepared.handoff!
-  expect(handoff.patientEntryPath).toMatch(/^\/p\/previsit#[A-Za-z0-9_-]{43}$/)
-
-  const entryToken = handoff.patientEntryPath!.split('#')[1]!
-  const exchange = await post('/api/patient-channel/exchange', '', { entryToken })
-  expect(exchange.status).toBe(200)
-  const pageId = exchange.headers.get('x-patient-page')!
-  const patientHeaders = {
-    origin: 'http://localhost',
-    'content-type': 'application/json',
-    'x-patient-page': pageId,
-    cookie: exchange.headers.get('set-cookie')!.split(';')[0]!,
-  }
-  const reply = async (body: unknown) => intakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', {
-    method: 'POST', headers: patientHeaders, body: JSON.stringify(body),
-  })).json())
-
-  let view = await reply({ action: 'start', revision: 0, respondent: 'self', conversation: true })
-  let materialReceipt: { documentId: string; version: number } | undefined
-  if (submitMaterial) {
-    const matRes = await runtime.app.request('/api/patient-channel/documents/material', {
-      method: 'POST',
-      headers: { ...patientHeaders, 'idempotency-key': randomUUID() },
-    })
-    expect(matRes.status, await matRes.clone().text()).toBe(200)
-    materialReceipt = documentReceiptSchema.parse(await matRes.json())
-  }
-  for (const value of [complaintText, '现在没有不舒服', '5']) {
-    if (view.status !== 'active') throw new Error('预问诊未处于答题态')
-    view = await reply({ action: 'answer', revision: view.revision, cardId: view.card.id, version: view.card.version, value })
-  }
-  if (view.status !== 'active') throw new Error('预问诊未处于可提交态')
-  expect(await reply({ action: 'submit', revision: view.revision })).toMatchObject({ status: 'submitted' })
-
-  const waiting = doctorQueueSchema.parse(await get('/api/his/v1/doctor/queue?view=waiting', doctor))
-  const item = waiting.items.find(row => row.caseId === handoff.outpatientCaseId)!
-  const started = await post(`/api/his/v1/encounters/${item.encounterId}/actions/start-first-visit`, doctor, {
-    expectedVersions: { [`Encounter/${item.encounterId}`]: item.encounterVersion, [`Task/${item.taskId}`]: item.taskVersion },
-    input: {},
-  })
-  expect(started.status, await started.clone().text()).toBe(200)
-  const detail = await get(`/api/his/v1/doctor/cases/${item.caseId}`, doctor)
-  return { admin, doctor, caseId: item.caseId, encounterId: item.encounterId, patientId: detail.patient.id as string, materialReceipt, get, post }
-}
-
-describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁移）', () => {
-  it('模型未配置或故障时诚实降级为结构化证据汇总，严禁输出硬编码冠心病模板或 nice.org.uk 外链', async context => {
+describe('版本化诊疗建议', () => {
+  it('模型未配置时记录失败并且不制造首版，严禁输出硬编码冠心病模板或 nice.org.uk 外链', async context => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-llm-advice-offline-'))
     const runtime = await createTestClinMeshRuntime({
       chatCompletionsProvider: {
@@ -269,20 +193,16 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
     )
     const bundle = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(bundle.llmInvocationCount).toBe(0)
-    expect(bundle.adviceHistory).toHaveLength(1)
-    const rev1 = bundle.adviceHistory![0]!
-    expect(rev1.revision).toBe(1)
-    expect(rev1.guidance.generationMode).toBe('degraded')
-    expect(rev1.guidance.degradedReason).toBeTruthy()
-    expect(rev1.guidance.previousVersion).toBeNull()
-    expect(rev1.guidance.changeReason).toBeTruthy()
-    expect(rev1.guidance.guidelineRefs?.length).toBeGreaterThan(0)
-    const serialized = JSON.stringify(rev1)
+    expect(bundle.adviceHistory).toEqual([])
+    expect(bundle.adviceRun).toMatchObject({
+      status: 'failed', failureReason: '未配置诊疗建议模型', factVersion: expect.any(Number),
+    })
+    const serialized = JSON.stringify(bundle.adviceHistory)
     expect(serialized).not.toContain('nice.org.uk')
     expect(serialized).not.toMatch(/核实胸部不适的诱因与缓解方式|结合已核实的外院所见复核胸闷原因|外院未见明显狭窄，重新评估胸闷原因|典型劳力性胸痛/)
   }, 60_000)
 
-  it('通过 pi-durable 受控模型流生成版本化建议：缓存复用、未采信外院资料不入算、采信后版本演进并持久化变化原因，零隐藏真值泄漏', async context => {
+  it('DR-04 通过 pi-durable 受控模型流生成版本化建议：缓存复用、未采信外院资料不入算、采信后版本演进并持久化变化原因，零隐藏真值泄漏', async context => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-llm-advice-evolution-'))
     const llmPayloads: unknown[] = []
     const runtime = await createTestClinMeshRuntime({
@@ -313,10 +233,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
             return {
               model: input.model,
               content: JSON.stringify({
-                title: '结合已采信外院重度狭窄 CTA 与本院心电图综合评估冠心病',
-                explanation: '患者劳力性胸闷且已采信外院冠脉 CTA 提示前降支近中段重度狭窄，叠加本院静息心电图结果，支持综合评估冠心病确诊与规范药物及血运重建指征。',
-                limitation: '静息心电图未见急性抬高不能低估解剖重度狭窄风险，治疗方案需结合症状负荷与肾功能。',
-                changeReason: '新增本院 12 导联心电图报告，结合既有已采信外院冠脉 CTA 更新综合评估建议。',
+                judgment: '结合已采信外院重度狭窄 CTA 与本院心电图综合评估冠心病', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [firstGuide],
               }),
             }
@@ -325,10 +242,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
             return {
               model: input.model,
               content: JSON.stringify({
-                title: '已采信外院前降支重度狭窄 CTA，建议完善本院评估并制定冠心病诊疗方案',
-                explanation: '已采信外院冠脉 CTA 显示左前降支近中段重度狭窄，结合典型劳力性胸闷，建议完善本院心电图/检验以支持同次就诊综合确诊与规范处置。',
-                limitation: '外院 CTA 需结合本院心电图、实验室基线与患者意愿共同决策。',
-                changeReason: '新增已采信的外院冠脉 CTA 文字报告（前降支近中段重度狭窄），较首版仅主诉阶段显著提升冠脉病变依据。',
+                judgment: '已采信外院前降支重度狭窄 CTA，建议完善本院评估并制定冠心病诊疗方案', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [firstGuide],
               }),
             }
@@ -336,10 +250,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
           return {
             model: input.model,
             content: JSON.stringify({
-              title: '依据当前已核实劳力性胸闷病史完善初步客观检查',
-              explanation: '当前仅有已核实的预问诊活动后胸闷主诉，尚无已采信的外院冠脉解剖资料或本院报告，建议先完善问诊与基础心电图检查，切勿提前下结论。',
-              limitation: '单凭主诉不能确诊或排除冠心病；未采信的外院资料不作为正式建议依据。',
-              changeReason: '首版建议：基于已核实的预问诊主诉生成。',
+              judgment: '活动后出现胸闷', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
               citedGuidelineIds: [firstGuide],
             }),
           }
@@ -364,6 +275,9 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
 
     // Revision 1: before external CTA is verified or adopted (may have been warmed proactively on encounter start)
     const r1 = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    expect(r1.adviceRun).toMatchObject({ status: 'completed', trigger: '接诊', factVersion: expect.any(Number) })
+    expect(r1.adviceHistory?.[0]).toMatchObject({ packSource: 'specialist-visit', packId: 'coronary-cad',
+      general: { judgment: '活动后出现胸闷', questions: ['有无伴随不适'], missing: ['发作频率'] } })
     expect(llmPayloads).toHaveLength(1)
     expect(r1.adviceHistory).toHaveLength(1)
     expect(r1.adviceHistory![0]).toMatchObject({
@@ -417,7 +331,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
       guidance: {
         generationMode: 'llm',
         previousVersion: 1,
-        changeReason: expect.stringContaining('外院冠脉 CTA'),
+        changeReason: '报告或外院采信更新',
         title: expect.stringContaining('重度狭窄'),
       },
       evidence: [expect.objectContaining({ external: true, sourceLabel: '外院已采信资料', comparability: 'single' })],
@@ -448,7 +362,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
     const priorBeforeEcg = r3.adviceHistory![1]!
     expect(latestAfterEcg).toMatchObject({
       revision: r3.adviceHistory!.length,
-      guidance: { previousVersion: priorBeforeEcg.revision, generationMode: 'llm', changeReason: expect.stringContaining('心电图') },
+      guidance: { previousVersion: priorBeforeEcg.revision, generationMode: 'llm', changeReason: '报告或外院采信更新' },
     })
     expect(latestAfterEcg.evidence.some(item => !item.external)).toBe(true)
   }, 60_000)
@@ -473,10 +387,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
             return {
               model: input.model,
               content: JSON.stringify({
-                title: '外院 CTA 示前降支重度狭窄，建议按冠心病高危路径综合确诊与规范干预',
-                explanation: '结合活动后胸闷与已采信外院 CTA 前降支近中段重度狭窄，支持完善本院检查后评估冠心病确诊、规范二级预防及血运重建指征。',
-                limitation: '仍需结合本院心电图与实验室结果核对缺血与安全边界。',
-                changeReason: '采信外院重度狭窄冠脉 CTA 后更新建议。',
+                judgment: '外院 CTA 示前降支重度狭窄，建议按冠心病高危路径综合确诊与规范干预', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [guideId],
               }),
             }
@@ -485,10 +396,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
             return {
               model: input.model,
               content: JSON.stringify({
-                title: '外院 CTA 未见明显阻塞性狭窄，建议转入非阻塞性病因与鉴别评估',
-                explanation: '已采信外院冠脉 CTA 提示各主要冠脉管腔通畅、未见明显阻塞性狭窄，不支持直接确立阻塞性冠心病诊断，建议排查微血管功能障碍、消化道或焦虑相关胸闷等鉴别病因。',
-                limitation: '冠脉未见明显狭窄不排除微血管性心绞痛或非心源性病因，仍需结合临床随访。',
-                changeReason: '采信外院无明显狭窄冠脉 CTA 后更新为非阻塞性鉴别建议。',
+                judgment: '外院 CTA 未见明显狭窄，不支持直接确立阻塞性冠心病，需核实非阻塞性因素', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
                 citedGuidelineIds: [guideId],
               }),
             }
@@ -496,10 +404,7 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
           return {
             model: input.model,
             content: JSON.stringify({
-              title: '先核实症状特征与客观检查，不提前确立冠心病结论',
-              explanation: '当前仅见活动后胸闷主诉，尚无已采信冠脉解剖证据。',
-              limitation: '单凭主诉不可确诊或排除冠心病。',
-              changeReason: '首版基于预问诊主诉生成。',
+              judgment: '先核实症状特征与客观检查，不提前确立冠心病结论', questions: ['有无伴随不适'], missing: ['发作频率'], candidateIds: [], keyEvidenceIds: [],
               citedGuidelineIds: [guideId],
             }),
           }
@@ -539,4 +444,58 @@ describe('真 LLM 版本化循证诊疗建议（0184 snapshot_json 零新增迁�
       expect(JSON.stringify(payload)).not.toMatch(/chest-a|chest-b|caseTruth|hiddenDiagnosis|answerPoints/i)
     }
   }, 60_000)
+})
+
+it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式重试成功', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'clinmesh-advice-retry-'))
+  const inputs: unknown[] = []
+  const runtime = await createTestClinMeshRuntime({
+    consultationModel: 'controlled-advice-model',
+    chatCompletionsProvider: {
+      supportsUsageAccounting: true,
+      async completeJson(input) {
+        if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
+        if (input.schemaName !== 'doctor_recommendations') throw new Error(input.schemaName)
+        inputs.push(input.userPayload)
+        return { model: input.model, content: JSON.stringify({
+          judgment: inputs.length === 1 ? '活动时不适' : '活动后不适，病程已更正',
+          questions: ['有无伴随症状'], missing: ['活动强度'],
+          candidateIds: [], keyEvidenceIds: [], citedGuidelineIds: inputs.length === 2 ? ['伪造指南'] : [],
+        }) }
+      },
+    },
+    authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
+    cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
+  })
+  context.onTestFinished(async () => {
+    await runtime.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const { doctor, caseId, get, post } = await setupConsultedCoronaryCase(runtime, 'chest-a', '走快时胸口发紧。', false)
+  const path = '/api/his/v1/doctor/cases/' + caseId + '/clinical-prompts?timing=encounter-open'
+  const read = async (extra = '') => clinicalPromptBundleSchema.parse(await get(path + extra))
+  const first = await read()
+  expect(first.adviceRun).toMatchObject({ status: 'completed', revision: 1 })
+  const chiefComplaint = '快步后胸口发紧四天'
+  const edit = await post('/api/his/v1/clinical-changesets/actions/edit', doctor, {
+    input: {
+      subjectKind: 'outpatient', subjectId: caseId, expectedRev: 0,
+      edits: [{ groupKind: 'clinical-note', operations: [
+        { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: chiefComplaint },
+      ] }],
+    },
+  })
+  expect(edit.status, await edit.clone().text()).toBe(200)
+  const failed = await read()
+  expect(failed.adviceRun).toMatchObject({ status: 'failed', trigger: '主诉更新', failureReason: expect.any(String) })
+  expect(failed.adviceHistory).toEqual(first.adviceHistory)
+  expect((await read()).adviceRun).toEqual(failed.adviceRun)
+  expect(inputs).toHaveLength(2)
+  expect(inputs.at(-1)).toMatchObject({ chiefComplaint })
+  const retried = await read('&retryAdvice=true')
+  expect(retried.adviceRun).toMatchObject({ status: 'completed', trigger: '重试', revision: 2 })
+  expect(retried.adviceHistory?.[0]?.updatedSections).toEqual(['judgment'])
+  expect(retried.adviceHistory?.[1]).toEqual(first.adviceHistory?.[0])
+  expect(inputs).toHaveLength(3)
 })

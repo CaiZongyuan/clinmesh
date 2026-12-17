@@ -209,6 +209,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_prompt_card_dismissal: { owner: 'cds' },
   clinical_prompt_card_snapshot: { owner: 'cds' },
   outpatient_advice_revision: { owner: 'cds' },
+  outpatient_advice_run: { owner: 'cds' },
   clinical_prompt_safety_block_audit: { owner: 'cds' },
   clinical_quality_override: { owner: 'cds' },
   clinical_risk_assessment: { owner: 'cds' },

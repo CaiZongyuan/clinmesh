@@ -128,7 +128,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     }
   })
 
-  it('registers clinical-evidence ownership, consolidates prompt cards in cds (8 tables), verifies case-simulation (24 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
+  it('registers clinical-evidence ownership, consolidates prompt cards in cds (9 tables), verifies case-simulation (24 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
     const ceCatalog = CLINMESH_MODULE_CATALOG_BY_ID['clinical-evidence']
     expect(ceCatalog).toEqual({
       id: 'clinical-evidence',
@@ -168,6 +168,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       'clinical_risk_assessment',
       'inpatient_guideline_advice',
       'outpatient_advice_revision',
+      'outpatient_advice_run',
     ])
 
     const simTables = getTablesByOwner('case-simulation')
