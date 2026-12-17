@@ -70,7 +70,7 @@ test('云与浏览器出口关闭时，职工问诊、助手和设置经真实�
   await page.waitForTimeout(700)
   await page.mouse.up()
   await expect.poll(() => asked).toEqual(['院内口述。未定稿尾句'])
-  await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+  await page.getByRole('button', { name: '助手对话', exact: true }).click()
   await page.getByTestId('assistant-voice-dictate-btn').click()
   const composer = page.getByLabel('向临床助手提问', { exact: true })
   await expect(composer).toHaveValue('院内口述。')

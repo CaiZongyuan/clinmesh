@@ -46,6 +46,7 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     }
     copyDependency('better-sqlite3', serverRequire)
     copyDependency('quickjs-wasi', serverRequire)
+    copyDependency('@earendil-works/pi-ai', serverRequire)
 
     const fixture = join(isolated, 'candidate')
     mkdirSync(join(fixture, 'data'), { recursive: true })
@@ -74,7 +75,7 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
       writeFileSync(join(fixture, 'checksums.json'), JSON.stringify({ files: Object.entries(sections).map(([path, content]) => ({ path, sha256: sha(content) })) }))
     }
     const preload = join(isolated, 'forbid-source.mjs')
-    writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read = fs.readFileSync; fs.readFileSync = function(path, ...args) { if (/(?:\\/src\\/|\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(String(path))) throw new Error('FORBIDDEN_EXAM_READ:' + path); return read.call(this,path,...args); }; syncBuiltinESMExports();`)
+    writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read = fs.readFileSync; fs.readFileSync = function(path, ...args) { const target = String(path); if ((/\\/src\\//.test(target) && !/\\/node_modules\\//.test(target)) || /(?:\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(target)) throw new Error('FORBIDDEN_EXAM_READ:' + target); return read.call(this,path,...args); }; syncBuiltinESMExports();`)
     const runProcess = (expectedExit: number) => {
       publishFixture()
       const processResult = spawnSync(process.execPath, ['--import', preload, join(targetDist, 'disease-pack-exam.js'), fixture, '2026-12-10T08:00:00Z'], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
@@ -103,7 +104,6 @@ if(!rejected) throw new Error('production verifier accepted tampering');`)
     const signatureResult = spawnSync(process.execPath, [verifyScript], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
     if (signatureResult.error !== undefined || signatureResult.status !== 0) throw new Error(`独立生产验签失败：${signatureResult.error?.message ?? signatureResult.status}\n${signatureResult.stdout}\n${signatureResult.stderr}`)
     copyDependency('tar', serverRequire)
-    copyDependency('@earendil-works/pi-ai', serverRequire)
     const installScript = join(isolated, 'install-admin.mjs')
     writeFileSync(installScript, `import fs, {readFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';

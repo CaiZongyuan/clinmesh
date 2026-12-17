@@ -189,6 +189,7 @@ test('虚拟时间推进回执丢失后保持原时间输入和key恢复，不�
   await page.getByLabel('账户邮箱').fill('admin@demo.clinmesh.local')
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await page.getByLabel('推进到（北京时间）').fill('2026-08-25T09:00')
   const posts: Array<{ input: unknown; key: string | undefined }> = []
   await page.route('**/api/sim/v1/scenario-runs/*/actions/advance-time', async route => {
@@ -202,6 +203,7 @@ test('虚拟时间推进回执丢失后保持原时间输入和key恢复，不�
   const clock = page.getByRole('form', { name: '场景虚拟时间', exact: true })
   await expect(clock.getByRole('alert')).toContainText('无法连接科灵脉智服务，请检查网络连接后重试。')
   await page.reload()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await page.getByRole('button', { name: '恢复原时间推进', exact: true }).click()
   await expect(clock.getByRole('status')).toContainText('已推进，新增0笔床位费')
   expect(posts).toHaveLength(2)

@@ -78,7 +78,7 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
     await expect(completionSection.getByText(label, { exact: true })).toBeVisible()
   }
   await page.getByRole('region', { name: '完诊操作', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
-  await expect(page.getByRole('complementary', { name: '诊疗建议' })).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })).toHaveAttribute('data-clinmesh-right-rail', 'open')
   const workspace = page.locator('[data-workspace-id="outpatient-doctor"]')
   const queue = page.getByRole('complementary', { name: '候诊队列', exact: true })
   const main = page.locator('[data-doctor-region="detail"]')

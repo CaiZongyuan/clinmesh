@@ -339,12 +339,32 @@ export function FaceToFaceScribePanel({
                     ) : null}
                   </>
                 ) : status === 'paused' ? (
-                  <Button agentResponsibility type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('resume') }}>
+                  <Button
+                    agentResponsibility
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={busy || !micSupported}
+                    onClick={event => {
+                      if (!event.nativeEvent.isTrusted) return
+                      void control('resume')
+                    }}
+                  >
                     <PlayIcon aria-hidden="true" className="size-3" />
                     <span>{zh ? '恢复录音' : 'Resume'}</span>
                   </Button>
                 ) : (
-                  <Button agentResponsibility type="button" size="xs" variant="default" disabled={busy || !micSupported} onClick={() => { void control('start') }}>
+                  <Button
+                    agentResponsibility
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={busy || !micSupported}
+                    onClick={event => {
+                      if (!event.nativeEvent.isTrusted) return
+                      void control('start')
+                    }}
+                  >
                     <MicIcon aria-hidden="true" className="size-3" />
                     <span>{zh ? '患者同意开启录音' : 'Start with consent'}</span>
                   </Button>
@@ -355,7 +375,7 @@ export function FaceToFaceScribePanel({
                     <span>{zh ? '结束' : 'End'}</span>
                   </Button>
                 ) : null}
-                {status === 'pending' ? (
+                {status !== 'ended' ? (
                   <Button agentResponsibility type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('decline') }}>
                     {zh ? '拒绝录音' : 'Decline'}
                   </Button>

@@ -172,11 +172,13 @@ function mapFieldKeyToChangesetPath(field: string): string {
 
 export function EncounterReviewWindow({
   caseId,
+  hostManaged = false,
   patientName,
   locale,
   readOnly = false,
 }: {
   caseId: string
+  hostManaged?: boolean
   patientName: string
   locale: WorkspaceLocale
   readOnly?: boolean | undefined
@@ -198,13 +200,14 @@ export function EncounterReviewWindow({
   const setMountedCaseId = useEncounterReviewStore(state => state.setMountedCaseId)
 
   useEffect(() => {
+    if (hostManaged) return
     setMountedCaseId(caseId)
     return () => {
       if (useEncounterReviewStore.getState().mountedCaseId === caseId) {
         setMountedCaseId(null)
       }
     }
-  }, [caseId, setMountedCaseId])
+  }, [caseId, hostManaged, setMountedCaseId])
 
   const reviewQuery = useEncounterReviewQuery(caseId, open)
   const pauseMutation = usePauseAmbientTrigger(caseId)

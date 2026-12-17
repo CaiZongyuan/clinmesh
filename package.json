@@ -61,6 +61,7 @@
     "verify:docs-dist": "tsx apps/docs/scripts/verify-docs-dist.ts",
     "verify:boundaries": "tsx scripts/verify/verify-package-boundaries.ts",
     "verify:prod-artifacts": "tsx scripts/verify/verify-production-artifacts.ts",
+    "verify:release-artifacts": "tsx scripts/verify/verify-release-artifacts.ts",
     "verify:staff-entry": "node --import tsx scripts/verify/accept-staff-entry.ts",
     "verify:patient-entry": "node --import tsx scripts/verify/accept-patient-entry.ts",
     "docs:dev": "pnpm --filter @clinmesh/docs dev",
@@ -68,7 +69,7 @@
     "docs:check": "pnpm verify:docs && pnpm verify:agent-notes && pnpm verify:ontology && pnpm docs:build && pnpm verify:docs-dist",
     "test:docs": "playwright test -c apps/docs/playwright.config.ts",
     "doc-sync": "pnpm verify:docs && pnpm verify:agent-notes && pnpm verify:ontology",
-    "check": "pnpm verify:boundaries && pnpm typecheck && pnpm lint && pnpm lint:ui-consistency && pnpm test && pnpm doc-sync && pnpm build && pnpm verify:prod-artifacts",
+    "check": "pnpm verify:boundaries && pnpm typecheck && pnpm lint && pnpm lint:ui-consistency && pnpm test && pnpm perf:ci && pnpm doc-sync && pnpm build && pnpm verify:prod-artifacts && pnpm verify:release-artifacts",
     "clean": "turbo run clean && rm -rf node_modules"
   },
   "devDependencies": {

@@ -246,15 +246,19 @@ export async function startGoldenOutpatientVisit(
     '/api/his/v1/catalogs/registration',
     { headers: { cookie: cookies.admin } },
   )).json())
+  const generalMedicineDepartment = registration.departments.find(department => department.id === 'department-general-medicine')
+  assert.ok(generalMedicineDepartment, 'Expected department-general-medicine in registration catalog')
+  const generalOutpatientLocation = registration.locations.find(location => location.id === 'location-outpatient')
+  assert.ok(generalOutpatientLocation, 'Expected location-outpatient in registration catalog')
   const started = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await postJson(
     runtime,
     `/api/his/v1/synthetic-cases/${syntheticCase.caseId}/actions/start-outpatient-visit`,
     cookies.admin,
     {
       activeBriefRevision: syntheticCase.activeBriefRevision,
-      departmentId: registration.departments[0]!.id,
+      departmentId: generalMedicineDepartment.id,
       expectedCaseRevision: syntheticCase.revision,
-      locationId: registration.locations[0]!.id,
+      locationId: generalOutpatientLocation.id,
       visitDate: registration.virtualDate,
       visitTypeId: registration.visitTypes[0]!.id,
     },

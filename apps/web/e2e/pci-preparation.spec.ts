@@ -39,6 +39,7 @@ test('从零页面准备固定PCI及自动选用Persona，原回执恢复直接�
 
   await login(page, browserApp.password, 'admin')
   await page.goto(`${browserApp.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const preparation = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await preparation.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
   await expect(preparation).toContainText('目录已准备')
@@ -61,6 +62,7 @@ test('从零页面准备固定PCI及自动选用Persona，原回执恢复直接�
   await preparation.getByRole('button', { name: '准备固定 PCI 病例', exact: true }).click()
   await expect(preparation.getByRole('alert')).toContainText('无法连接')
   await page.reload()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await preparation.getByRole('button', { name: '恢复原准备操作', exact: true }).click()
   await expect(page.getByRole('button', { name: '手工创建患者档案', exact: true })).toBeVisible()
   expect(preparationPosts).toBe(1)
@@ -72,7 +74,7 @@ test('从零页面准备固定PCI及自动选用Persona，原回执恢复直接�
   const profiles = syntheticPatientProfileListSchema.parse(await (await page.request.get(`${browserApp.origin}/api/sim/v1/synthetic-patients`)).json())
   expect(profiles.items).toHaveLength(1)
 
-  await page.getByRole('tab', { name: '演示准备', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await expect(preparation).toContainText('患者档案已就绪，可办理入院')
   await page.getByRole('tab', { name: '患者库', exact: true }).click()
   await expect(page.getByRole('form', { name: '编辑患者档案', exact: true })).toHaveCount(0)

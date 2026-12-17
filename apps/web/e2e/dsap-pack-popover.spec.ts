@@ -175,6 +175,7 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
   let queuePending = false
   let detailPending = false
   let detailReleased = false
+  try {
   await page.route(url => url.pathname === '/api/his/v1/doctor/queue' && url.searchParams.get('view') === 'active', async route => {
     const response = await route.fetch()
     const data = doctorQueueSchema.parse(await response.json())
@@ -250,6 +251,11 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
   await expect.poll(() => dialog.evaluate(element => ({ left: element.getBoundingClientRect().left >= 0,
     right: element.getBoundingClientRect().right <= window.innerWidth, overflow: element.scrollWidth > element.clientWidth })))
     .toEqual({ left: true, right: true, overflow: false })
+  } finally {
+    queue.release()
+    detail.release()
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
 })
 
 test('门诊双包：关闭一个包展示可选说明并恢复自动，接口留下回执与版本，按钮计数随之变化', async ({ page, dsapApp }) => {

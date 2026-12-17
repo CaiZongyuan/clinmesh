@@ -1,3 +1,5 @@
+import { acceptPatientEntry } from './accept-patient-entry.ts'
+import { acceptStaffEntry } from './accept-staff-entry.ts'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -778,8 +780,10 @@ async function main(): Promise<void> {
     return
   }
 
+  acceptStaffEntry(join(DEFAULT_REPO_ROOT, 'apps/web/dist'))
+  acceptPatientEntry()
   console.log(
-    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts).`,
+    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; staff & patient entries accepted).`,
   )
 }
 

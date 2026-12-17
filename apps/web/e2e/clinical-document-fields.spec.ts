@@ -54,7 +54,7 @@ test('restores independent histories across cases and protects unsaved allergy t
     await expect(advice).toBeVisible()
     await expect(advice.getByRole('textbox')).toHaveCount(0)
     await page.getByRole('button', { name: '助手对话', exact: true }).click()
-    const draft = page.getByRole('complementary', { name: '临床助手侧栏' }).getByRole('textbox').first()
+    const draft = page.getByRole('complementary', { name: '诊疗建议侧栏' }).getByRole('textbox').first()
     await draft.fill('整理病史，先不要发送')
     await page.getByRole('button', { name: '诊疗建议', exact: true }).click()
     await expect(advice).toBeVisible()

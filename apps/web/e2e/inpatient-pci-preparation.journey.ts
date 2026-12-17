@@ -19,6 +19,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const s = app.fixture
   await loginPciBrowser(page, app, 'admin')
   await page.goto(`${app.origin}/scenario-data`)
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   const preparation = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await preparation.getByRole('button', { name: '准备 PCI 目录', exact: true }).click()
   await expect(preparation).toContainText('目录已准备')
@@ -27,7 +28,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   const source = pciCaseSourceResponseSchema.parse(await (await sourceResponse).json()).data
   expect(source.case).toMatchObject({ status: 'brief-ready', activeBriefRevision: 1 })
   await expect(page.getByRole('tab', { name: '患者库', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('tab', { name: '演示准备', exact: true }).click()
+  await page.getByRole('tab', { name: '数据与环境管理', exact: true }).click()
   await expect(preparation).toContainText('患者档案已就绪，可办理入院')
   await page.getByRole('tab', { name: '患者库', exact: true }).click()
   await expect(page.getByText('当前使用', { exact: true })).toBeVisible()
