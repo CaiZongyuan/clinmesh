@@ -38,6 +38,7 @@ import {
   InpatientMonitoringChart,
   InpatientThreeTestSheet,
   type InpatientMarSwimlaneItem,
+  type InpatientThreeTestPrintMeta,
 } from './inpatient-monitoring-chart.tsx'
 import {
   MONITORING_TRACK_REGISTRY,
@@ -247,6 +248,7 @@ export function InpatientMonitoring({
   onAskAi,
   onOpenStage,
   onRetry,
+  printMeta,
   scope,
   session,
   virtualTime,
@@ -261,6 +263,7 @@ export function InpatientMonitoring({
   onAskAi?: ((prompt: string) => void) | undefined
   onOpenStage?: ((stage: InpatientStage) => void) | undefined
   onRetry: () => void
+  printMeta?: InpatientThreeTestPrintMeta | undefined
   scope?: readonly unknown[] | undefined
   session: SessionContext
   virtualTime?: string | undefined
@@ -750,6 +753,7 @@ export function InpatientMonitoring({
               businessDays={bundle.businessDays}
               dailyFluidBalances={bundle.dailyFluidBalances}
               locale={locale}
+              printMeta={printMeta}
               vitals={bundle.vitalSignsHistory}
             />
           ) : filteredVitals.length === 0 ? (

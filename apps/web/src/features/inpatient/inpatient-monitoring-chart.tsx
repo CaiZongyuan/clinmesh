@@ -24,7 +24,9 @@ import {
   SparklesIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { z } from 'zod'
+import './inpatient-three-test-print.css'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useInpatientChartPalette, type InpatientChartPalette } from './inpatient-chart-theme.ts'
@@ -1356,22 +1358,37 @@ export function InpatientMonitoringChart({
 
 const THREE_TEST_DAYS_PER_PAGE = 7
 
-/** Standard Chinese 7-day × 6-slot (02/06/10/14/18/22) Three-Test Sheet with week paging + Chart.js T/P graph. */
+export interface InpatientThreeTestPrintMeta {
+  readonly admittedAt?: string | undefined
+  readonly ageLabel?: string | undefined
+  readonly bedLabel?: string | undefined
+  readonly genderLabel?: string | undefined
+  readonly hospitalName?: string | undefined
+  readonly inpatientNumber?: string | undefined
+  readonly patientName: string
+  readonly printedAt?: string | undefined
+  readonly wardLabel?: string | undefined
+}
+
+/** Standard Chinese 7-day × 6-slot (02/06/10/14/18/22) Three-Test Sheet with week paging + A4 landscape print isolation. */
 export function InpatientThreeTestSheet({
   businessDays,
   dailyFluidBalances,
   locale,
+  printMeta,
   vitals,
 }: {
   businessDays: readonly string[]
   dailyFluidBalances: readonly InpatientDailyFluidBalance[]
   locale: WorkspaceLocale
+  printMeta?: InpatientThreeTestPrintMeta | undefined
   vitals: readonly InpatientVitalSignsHistoryItem[]
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const palette = useInpatientChartPalette()
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const [printChartSrc, setPrintChartSrc] = useState<string | null>(null)
   const slots = ['02', '06', '10', '14', '18', '22'] as const
 
   const totalPages = Math.max(1, Math.ceil(businessDays.length / THREE_TEST_DAYS_PER_PAGE))
@@ -1491,13 +1508,77 @@ export function InpatientThreeTestSheet({
     [palette, slotColumns, zh],
   )
 
+  const capturePrintChart = (): string | null => {
+    const canvas = sheetCanvasRef.current
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return null
+    try {
+      const url = canvas.toDataURL('image/png')
+      return url.startsWith('data:image/') ? url : null
+    } catch {
+      return null
+    }
+  }
+
+  useEffect(() => {
+    const onBeforePrint = () => {
+      const src = capturePrintChart()
+      if (src) setPrintChartSrc(src)
+    }
+    const onAfterPrint = () => setPrintChartSrc(null)
+    window.addEventListener('beforeprint', onBeforePrint)
+    window.addEventListener('afterprint', onAfterPrint)
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint)
+      window.removeEventListener('afterprint', onAfterPrint)
+    }
+  }, [])
+
+  const handlePrintSheet = () => {
+    const src = capturePrintChart()
+    if (src) {
+      flushSync(() => setPrintChartSrc(src))
+    }
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print()
+    }
+  }
+
+  const bpHalfDayCells = useMemo(
+    () => days.flatMap((day) => {
+      const amReading = matrix.get(`${day}:2`) ?? matrix.get(`${day}:1`) ?? matrix.get(`${day}:0`) ?? null
+      const pmReading = matrix.get(`${day}:5`) ?? matrix.get(`${day}:4`) ?? matrix.get(`${day}:3`) ?? null
+      return [
+        { day, half: 'am' as const, isDayStart: true, key: `${day}:am`, reading: amReading },
+        { day, half: 'pm' as const, isDayStart: false, key: `${day}:pm`, reading: pmReading },
+      ]
+    }),
+    [days, matrix],
+  )
+
   const weekRangeLabel = days.length > 0
     ? `${formatShortShanghaiDay(days[0]!)} ~ ${formatShortShanghaiDay(days.at(-1)!)}`
     : '—'
+  const hospitalTitle = printMeta?.hospitalName ?? t('ClinMesh 医疗中心', 'ClinMesh Medical Center')
 
   return (
-    <div className="space-y-3" data-testid="inpatient-three-test-sheet">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="space-y-3" data-testid="inpatient-three-test-sheet" data-three-test-sheet="printable">
+      {/* Print-only formal hospital Three-Test Sheet header */}
+      <header className="cm-three-test-print-only cm-three-test-print-header">
+        <div className="cm-three-test-print-hospital">{hospitalTitle}</div>
+        <div className="cm-three-test-print-subtitle">{t('住院体温单（三测单）', 'Inpatient Temperature & Vital Signs Sheet')}</div>
+        <div className="cm-three-test-print-meta">
+          <span>{t('姓名：', 'Patient: ')}{printMeta?.patientName ?? '—'}</span>
+          {printMeta?.genderLabel ? <span>{t('性别：', 'Sex: ')}{printMeta.genderLabel}</span> : null}
+          {printMeta?.ageLabel ? <span>{t('年龄：', 'Age: ')}{printMeta.ageLabel}</span> : null}
+          {printMeta?.wardLabel ? <span>{t('病区：', 'Ward: ')}{printMeta.wardLabel}</span> : null}
+          {printMeta?.bedLabel ? <span>{t('床号：', 'Bed: ')}{printMeta.bedLabel}</span> : null}
+          {printMeta?.inpatientNumber ? <span>{t('住院号：', 'Inpatient No.: ')}{printMeta.inpatientNumber}</span> : null}
+          {printMeta?.admittedAt ? <span>{t('入院：', 'Admitted: ')}{formatShanghaiMinute(printMeta.admittedAt)}</span> : null}
+          <span>{t(`第 ${effectivePage + 1} / ${totalPages} 周（${weekRangeLabel}）`, `Wk ${effectivePage + 1}/${totalPages} (${weekRangeLabel})`)}</span>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs" data-print-hide="">
         <span className="text-muted-foreground">
           {t('标准 6 时点（02 / 06 / 10 / 14 / 18 / 22）7 日/页体温脉搏曲线与日汇总三测表', 'Standard 6-slot (02–22) 7-day/page temperature & pulse sheet')}
         </span>
@@ -1529,24 +1610,34 @@ export function InpatientThreeTestSheet({
             <span>{t('下一周', 'Next wk')}</span>
             <ChevronRightIcon aria-hidden="true" className="size-3" />
           </Button>
-          <Button size="xs" type="button" variant="outline" onClick={() => window.print()}>
+          <Button size="xs" type="button" variant="outline" onClick={handlePrintSheet}>
             <PrinterIcon aria-hidden="true" className="size-3.5" />
             <span>{t('打印三测单', 'Print sheet')}</span>
           </Button>
         </div>
       </div>
 
-      <div className="relative h-[180px] w-full rounded-lg border border-border bg-card p-2">
-        <canvas ref={sheetCanvasRef} />
+      <div
+        className="cm-three-test-chart-box relative h-[180px] w-full rounded-lg border border-border bg-card p-2"
+        data-has-print-img={printChartSrc ? 'true' : 'false'}
+      >
+        <canvas ref={sheetCanvasRef} className="cm-three-test-live-canvas" />
+        {printChartSrc ? (
+          <img
+            alt={t('住院体温脉搏曲线打印图', 'Printable temperature & pulse chart')}
+            className="cm-three-test-print-chart-img"
+            src={printChartSrc}
+          />
+        ) : null}
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-border">
+      <div className="cm-three-test-table-wrap overflow-x-auto rounded-lg border border-border">
         <Table className="text-xs">
           <TableHeader>
             <TableRow>
               <TableHead className="sticky left-0 z-10 w-24 whitespace-nowrap bg-card">{t('项目 / 时点', 'Metric / Slot')}</TableHead>
               {days.map(day => (
-                <TableHead key={day} className="border-l text-center font-semibold tabular-nums" colSpan={6}>
+                <TableHead key={day} className="border-l text-center font-semibold tabular-nums" colSpan={6} data-day-boundary="true">
                   {day}
                 </TableHead>
               ))}
@@ -1557,6 +1648,7 @@ export function InpatientThreeTestSheet({
                 <TableHead
                   key={col.key}
                   className={cn('px-1.5 text-center font-mono text-[10px]', idx % 6 === 0 && 'border-l')}
+                  data-day-boundary={idx % 6 === 0 ? 'true' : undefined}
                 >
                   {col.hour}
                 </TableHead>
@@ -1567,7 +1659,11 @@ export function InpatientThreeTestSheet({
             <TableRow>
               <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('体温 (°C)', 'Temp')}</TableCell>
               {slotColumns.map((col, idx) => (
-                <TableCell key={col.key} className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}>
+                <TableCell
+                  key={col.key}
+                  className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}
+                  data-day-boundary={idx % 6 === 0 ? 'true' : undefined}
+                >
                   {col.reading ? col.reading.temperatureC.toFixed(1) : '—'}
                 </TableCell>
               ))}
@@ -1582,6 +1678,7 @@ export function InpatientThreeTestSheet({
                     idx % 6 === 0 && 'border-l',
                     col.reading && (col.reading.pulseBpm < 55 || col.reading.pulseBpm >= 110) && 'font-semibold text-warning',
                   )}
+                  data-day-boundary={idx % 6 === 0 ? 'true' : undefined}
                 >
                   {col.reading ? col.reading.pulseBpm : '—'}
                 </TableCell>
@@ -1590,16 +1687,25 @@ export function InpatientThreeTestSheet({
             <TableRow>
               <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('呼吸 (/min)', 'Resp')}</TableCell>
               {slotColumns.map((col, idx) => (
-                <TableCell key={col.key} className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}>
+                <TableCell
+                  key={col.key}
+                  className={cn('px-1.5 text-center tabular-nums', idx % 6 === 0 && 'border-l')}
+                  data-day-boundary={idx % 6 === 0 ? 'true' : undefined}
+                >
                   {col.reading ? col.reading.respirationBpm : '—'}
                 </TableCell>
               ))}
             </TableRow>
             <TableRow>
-              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('血压 (mmHg)', 'BP')}</TableCell>
-              {slotColumns.map((col, idx) => (
-                <TableCell key={col.key} className={cn('px-1 text-center text-[10px] tabular-nums', idx % 6 === 0 && 'border-l')}>
-                  {col.reading ? `${col.reading.bloodPressure.systolicMmHg}/${col.reading.bloodPressure.diastolicMmHg}` : '—'}
+              <TableCell className="sticky left-0 z-10 bg-card font-medium">{t('血压 (上/下午)', 'BP (AM/PM)')}</TableCell>
+              {bpHalfDayCells.map(cell => (
+                <TableCell
+                  key={cell.key}
+                  className={cn('px-1 text-center text-[10px] tabular-nums', cell.isDayStart && 'border-l')}
+                  colSpan={3}
+                  data-day-boundary={cell.isDayStart ? 'true' : undefined}
+                >
+                  {cell.reading ? `${cell.reading.bloodPressure.systolicMmHg}/${cell.reading.bloodPressure.diastolicMmHg}` : '—'}
                 </TableCell>
               ))}
             </TableRow>
@@ -1613,6 +1719,7 @@ export function InpatientThreeTestSheet({
                     idx % 6 === 0 && 'border-l',
                     col.reading && col.reading.oxygenSaturationPct < 94 && 'font-semibold text-destructive',
                   )}
+                  data-day-boundary={idx % 6 === 0 ? 'true' : undefined}
                 >
                   {col.reading ? `${col.reading.oxygenSaturationPct}%` : '—'}
                 </TableCell>
@@ -1623,13 +1730,21 @@ export function InpatientThreeTestSheet({
               {days.map((day) => {
                 const bal = fluidByDay.get(day)
                 return (
-                  <TableCell key={day} className="border-l text-center text-[11px] tabular-nums" colSpan={6}>
-                    {bal
-                      ? t(
-                          `入 ${bal.totalIntakeMl} / 出 ${bal.totalOutputMl} / 尿 ${bal.urineMl} mL（净 ${bal.netBalanceMl >= 0 ? '+' : ''}${bal.netBalanceMl}）`,
-                          `In ${bal.totalIntakeMl} / Out ${bal.totalOutputMl} / Urine ${bal.urineMl} mL (Net ${bal.netBalanceMl >= 0 ? '+' : ''}${bal.netBalanceMl})`,
-                        )
-                      : '—'}
+                  <TableCell
+                    key={day}
+                    className="border-l text-center text-[11px] tabular-nums"
+                    colSpan={6}
+                    data-day-boundary="true"
+                    data-three-test-io-cell="true"
+                  >
+                    {bal ? (
+                      <>
+                        <span>{t(`入 ${bal.totalIntakeMl} / 出 ${bal.totalOutputMl} / 尿 ${bal.urineMl}`, `In ${bal.totalIntakeMl} / Out ${bal.totalOutputMl} / U ${bal.urineMl}`)}</span>{' '}
+                        <span className="inline-block whitespace-nowrap">
+                          {t(`（净 ${bal.netBalanceMl >= 0 ? '+' : ''}${bal.netBalanceMl}）`, `(Net ${bal.netBalanceMl >= 0 ? '+' : ''}${bal.netBalanceMl})`)}
+                        </span>
+                      </>
+                    ) : '—'}
                   </TableCell>
                 )
               })}
@@ -1637,6 +1752,16 @@ export function InpatientThreeTestSheet({
           </TableBody>
         </Table>
       </div>
+
+      {/* Print-only signature footer */}
+      <footer className="cm-three-test-print-only cm-three-test-print-footer">
+        <span>{t('责任护士签名：____________________', 'Nurse signature: ____________________')}</span>
+        <span>{t('管床医生签名：____________________', 'Doctor signature: ____________________')}</span>
+        <span>
+          {t('制表时间：', 'Printed: ')}
+          {printMeta?.printedAt ? formatShanghaiMinute(printMeta.printedAt) : (days.at(-1) ?? '—')}
+        </span>
+      </footer>
     </div>
   )
 }

@@ -848,12 +848,18 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     await user.click(screen.getByTestId('monitoring-tracks-reset'))
     expect(screen.getByTestId('monitoring-track-pain-nrs')).toBeDefined()
 
-    // 3. 标准三测单支持 7 日/页跨周翻页（10 天分 2 周：第 2 周 08-22 ~ 08-24，点上一周看第 1 周 08-15 ~ 08-21）
+    // 3. 标准三测单支持 7 日/页跨周翻页与清洁打印隔离（10 天分 2 周：第 2 周 08-22 ~ 08-24，点上一周看第 1 周 08-15 ~ 08-21）
     await user.click(screen.getByRole('button', { name: '标准三测单' }))
+    const sheet = screen.getByTestId('inpatient-three-test-sheet')
+    expect(sheet.getAttribute('data-three-test-sheet')).toBe('printable')
     expect(screen.getByTestId('three-test-week-label').textContent).toContain('第 2 / 2 周')
     await user.click(screen.getByTestId('three-test-prev-week'))
     expect(screen.getByTestId('three-test-week-label').textContent).toContain('第 1 / 2 周')
-    expect(screen.getByTestId('inpatient-three-test-sheet').textContent).toContain('2026-08-15')
+    expect(sheet.textContent).toContain('2026-08-15')
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => undefined)
+    await user.click(screen.getByRole('button', { name: '打印三测单' }))
+    expect(printSpy).toHaveBeenCalledTimes(1)
+    printSpy.mockRestore()
 
     // 4. 录体征弹窗复用 DatePickerField + 时刻输入，修改补录日期与时刻后携带 +08:00 ISO measuredAt 提交
     await user.click(screen.getByRole('button', { name: '录体征' }))
