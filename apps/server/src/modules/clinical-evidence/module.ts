@@ -1,3 +1,5 @@
+import { createVisitFactsPort } from './infra/visit-facts.ts'
+import { visitFactRoutes } from './http/visit-facts.ts'
 import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
 import { PackSelection } from './application/pack-selection.ts'
@@ -85,6 +87,7 @@ import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
 import { createPrevisitClinicalContextAdapter } from './application/previsit-clinical-context.ts'
 import {
   CLINICAL_REPORTED_FACTS_PORT,
+  VISIT_FACTS_PORT,
   LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
@@ -283,7 +286,7 @@ export function createClinicalEvidenceModule(
     providesPorts: isInjectedClinicalEvidenceOptions(options) && options.clinicalEvidence.reportedFacts === undefined
       ? CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts
       : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT,
-          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT, PREVISIT_CLINICAL_CONTEXT_PORT])],
+          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT, PREVISIT_CLINICAL_CONTEXT_PORT, VISIT_FACTS_PORT])],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -320,9 +323,16 @@ export function createClinicalEvidenceModule(
           throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
         }
         const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        documentStore = new PatientDocumentStore(database)
+        const visitFacts = createVisitFactsPort(context.unitOfWork)
+        context.ports.register(VISIT_FACTS_PORT, visitFacts, { providerModuleId: 'clinical-evidence' })
+        context.mountRoutes('/', visitFactRoutes(context.unitOfWork, identity, visitFacts, documentStore, (actor, caseId) => {
+          if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
+          outpatientContextRef.assertCaseResponsibility(actor, caseId)
+          return outpatientResolverRef
+        }))
         const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
         if (channel) {
-          documentStore = new PatientDocumentStore(database)
           context.mountRoutes('/', doctorDocumentRoutes(context.unitOfWork, identity, documentStore, () => clinicalFactLedger, (actor, caseId) => {
             if (!outpatientContextRef?.isActiveResponsibleCase?.(actor, caseId)) return undefined
             outpatientContextRef.assertCaseResponsibility(actor, caseId)
@@ -764,6 +774,7 @@ export function createClinicalEvidenceModule(
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
         clinicalEvidence,
+        ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
         diseasePackTrustStore: options.diseasePackTrustStore,
         packInstall,
         patientPackBindings,
@@ -894,6 +905,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,
       clinicalEvidence,
+      ...(context.demoProfile === undefined ? {} : { demoProfile: context.demoProfile }),
     }))
 
     return {

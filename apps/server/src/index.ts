@@ -47,6 +47,7 @@ async function main(): Promise<void> {
     guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,
     guidelineLocalEvaluation: config.guidelineLocalEvaluation,
     ...(config.demoPassword === undefined ? {} : { demoPassword: config.demoPassword }),
+    ...(config.demoProfile === undefined ? {} : { demoProfile: config.demoProfile }),
     ...(config.drgRulesDirectory === undefined ? {} : {
       drgRulesDirectory: resolve(config.drgRulesDirectory),
       drgRulesReviewPath: resolve(config.drgRulesReviewPath!),

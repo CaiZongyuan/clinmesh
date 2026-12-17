@@ -53,7 +53,7 @@ it('0182 建立 care_outreach_attempt STRICT 权威表并守卫归属、表级�
       seedPatientChannelPrincipals(database)
     }
 
-    expect(applyMigrations(legacy).applied).toEqual(['0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_business-clock.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql'])
     expect(applyMigrations(legacy).applied).toEqual([])
 
     const seedAttempt = (database: ReturnType<typeof open>) => {

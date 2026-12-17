@@ -17,9 +17,9 @@ import { WorkItemError, endOfHospitalDayIso, isTerminalWorkItemStatus } from '..
 import type { ClosureChangesets } from '../ports.ts'
 import type { WorkItemService } from './work-item-service.ts'
 
-const AI_DISCLOSURE = {
-  assistantName: 'ClinMesh AI 随访助手',
-  summary: '本次院后随访由 AI 随访助手协助收集您的恢复情况与自测信息，不替代医生面诊或诊断；您的回复将提交医护团队复核。您可随时点击“转人工”或通过右上角菜单退出本专病随访／关闭全部自动随访通知。',
+const FOLLOWUP_DISCLOSURE = {
+  assistantName: 'ClinMesh 院后随访登记',
+  summary: '本次院后随访按医院随访规则收集您的恢复情况与自测信息，由医护团队人工复核跟进，不替代医生面诊或诊断。您可随时点击“转人工”或通过右上角菜单退出本专病随访／关闭全部自动随访通知。',
 } as const
 
 const readCommandDataSchema = z.strictObject({
@@ -224,7 +224,7 @@ export function createPatientFollowupService(
       workItemStatus: item.status,
       workItemTier: item.tier,
       consentStatus: consent.status,
-      aiDisclosure: { ...AI_DISCLOSURE },
+      aiDisclosure: { ...FOLLOWUP_DISCLOSURE },
       goals: showCard ? [...(planState?.goals ?? item.followupCard.goals)] : [],
       card: showCard
         ? {
@@ -313,7 +313,7 @@ export function createPatientFollowupService(
         throw new WorkItemError('PATIENT_CHANNEL_OPTED_OUT', 409, '您已关闭全部自动随访通知，如需恢复请先重新同意')
       }
       if (consent.status !== 'consented') {
-        throw new WorkItemError('CARE_PLAN_CONSENT_REQUIRED', 409, '请先确认并同意 AI 随访说明后再提交问答')
+        throw new WorkItemError('CARE_PLAN_CONSENT_REQUIRED', 409, '请先确认并同意院后随访说明后再提交问答')
       }
       if (isTerminalWorkItemStatus(current.status)) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '该随访任务已结束，无法继续提交')

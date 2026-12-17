@@ -16,7 +16,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   'isDevelopmentMode' | 'patientRoot' | 'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
-  | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy' | 'voice' | 'onPremSpeechEndpoints'
+  | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy' | 'demoProfile' | 'voice' | 'onPremSpeechEndpoints'
 >> & {
   readonly extraEnabledModules?: readonly ClinMeshModuleId[] | undefined
 } = {}) {
@@ -140,6 +140,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
       cursorSecret: randomUUID() + randomUUID(),
       databasePath: join(directory, 'clinmesh.sqlite'),
       demoPassword: password,
+      demoProfile: passThroughOptions.demoProfile ?? 'full-hospital',
       imagingAssetDirectory: options.imagingAssetDirectory ?? join(directory, 'imaging-assets'),
       imagingCatalogDirectory: options.imagingCatalogDirectory ?? join(directory, 'imaging-catalog'),
       pathologyAssetDirectory: options.pathologyAssetDirectory ?? join(directory, 'pathology-assets'),

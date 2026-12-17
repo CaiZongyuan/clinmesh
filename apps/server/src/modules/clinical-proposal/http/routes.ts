@@ -14,15 +14,19 @@ import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import {
   apiErrorBody,
+  demoProfileCapabilityErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import {
   CommandConflictError,
   CommandNotPreviewableError,
+  DemoProfileCapabilityError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  assertDemoProfileCapabilityAllowed,
+  type DemoProfileId,
 } from '../../../kernel/index.ts'
 import { ClinicalQualityError } from '../../cds/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
@@ -32,6 +36,20 @@ import { ClinicalProposalError, type ClinicalProposalPort } from '../ports.ts'
 export interface ClinicalProposalRouterDeps {
   readonly identity: IdentityPort
   readonly clinicalProposal: ClinicalProposalPort
+  readonly demoProfile?: DemoProfileId | undefined
+}
+
+function assertChangesetSubjectAllowed(
+  demoProfile: DemoProfileId | undefined,
+  subjectKind: string,
+  detail: string,
+): void {
+  if (subjectKind === 'inpatient') {
+    assertDemoProfileCapabilityAllowed(demoProfile, 'inpatient', detail)
+  }
+  if (subjectKind === 'care-plan' || subjectKind === 'patient') {
+    assertDemoProfileCapabilityAllowed(demoProfile, 'care-plan', detail)
+  }
 }
 
 interface CodedHttpErrorLike {
@@ -67,6 +85,9 @@ function clinicalProposalErrorResponse(
 ) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
     return invalidInputResponse(context, invalidInputMessage)
+  }
+  if (error instanceof DemoProfileCapabilityError) {
+    return demoProfileCapabilityErrorResponse(context, error)
   }
   if (error instanceof ClinicalProposalError) {
     return context.json(
@@ -158,6 +179,13 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = proposeClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.propose:${input.subjectKind}`)
+      if (input.subjectKind !== 'diagnostic-closure' && input.proposals.some(item => item.groupKind === 'longitudinal-action')) {
+        assertDemoProfileCapabilityAllowed(deps.demoProfile, 'care-plan', 'changeset.propose:longitudinal-action')
+      }
+      if (input.proposals.some(item => item.investigationKind === 'pathology')) {
+        assertDemoProfileCapabilityAllowed(deps.demoProfile, 'pathology-consultation', 'changeset.propose:pathology')
+      }
       return c.json(deps.clinicalProposal.propose({
         context: actorContext,
         body: input,
@@ -175,6 +203,13 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = editClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.edit:${input.subjectKind}`)
+      if (input.subjectKind !== 'diagnostic-closure' && input.edits.some(item => item.groupKind === 'longitudinal-action')) {
+        assertDemoProfileCapabilityAllowed(deps.demoProfile, 'care-plan', 'changeset.edit:longitudinal-action')
+      }
+      if (input.edits.some(item => 'investigationKind' in item && item.investigationKind === 'pathology')) {
+        assertDemoProfileCapabilityAllowed(deps.demoProfile, 'pathology-consultation', 'changeset.edit:pathology')
+      }
       return c.json(deps.clinicalProposal.edit({
         context: actorContext,
         body: input,
@@ -192,6 +227,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = adoptClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.adopt:${input.subjectKind}`)
       return c.json(deps.clinicalProposal.adopt({
         context: actorContext,
         body: input,
@@ -209,6 +245,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = dismissClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.dismiss:${input.subjectKind}`)
       return c.json(deps.clinicalProposal.dismiss({
         context: actorContext,
         body: input,
@@ -225,6 +262,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       deps.identity.assertTrustedMutation(c.req.raw.headers)
       const actorContext = await actor(c)
       const { input } = previewClinicalChangesetSignRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.preview-sign:${input.subjectKind}`)
       return c.json(await deps.clinicalProposal.previewSign({
         context: actorContext,
         body: input,
@@ -241,6 +279,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = signClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.sign:${input.subjectKind}`)
       return c.json(await deps.clinicalProposal.sign({
         context: actorContext,
         body: input,
@@ -258,6 +297,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       const actorContext = await actor(c)
       const idempotencyKey = requestIdempotencyKey(c)
       const { input } = recoverClinicalChangesetRequestSchema.parse(await c.req.json())
+      assertChangesetSubjectAllowed(deps.demoProfile, input.subjectKind, `changeset.recover:${input.subjectKind}`)
       return c.json(await deps.clinicalProposal.recover({
         context: actorContext,
         body: input,

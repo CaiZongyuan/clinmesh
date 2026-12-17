@@ -155,6 +155,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       'local_ingestion_record',
       'patient_document',
       'patient_pack_binding',
+      'visit_fact_snapshot',
     ])
 
     const cdsTables = getTablesByOwner('cds')

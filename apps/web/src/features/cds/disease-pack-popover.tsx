@@ -1,5 +1,6 @@
 import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { DiseasePackTarget } from '../../shell/api-client.ts'
 import { useClinicalPrompts, useDiseasePacks, useToggleDiseasePack } from './disease-pack-queries.ts'
 import { PatientPackManagement } from './patient-pack-management.tsx'
+import { useActiveDemoProfile } from '../../shell/module-availability.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -209,6 +211,8 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
   target: DiseasePackTarget
 }): React.JSX.Element | null {
   const canWrite = writable && asOf === undefined
+  const activeDemoProfile = useActiveDemoProfile()
+  const longitudinalEnrollmentDisabled = isDemoProfileCapabilityDisabled(activeDemoProfile, 'longitudinal-enrollment-and-multi-pack')
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => zh ? cn : en
   const { buttonRef, dialogRef, open, rootRef, style, syncPosition, toggle: toggleOpen } = useAnchoredPopover()
@@ -329,7 +333,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
             <li className="list-none text-muted-foreground">{t(`其余 ${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} 条未变`, `${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} unchanged`)}</li>
           </ul> : null}
           {!canWrite ? null : closing === entry.packId ? <div className="flex flex-col gap-1.5">
-            <span className="text-muted-foreground">{t('本次停用不改变长期入组。', 'Disabling for this visit keeps long-term enrollment unchanged.')}</span>
+            {longitudinalEnrollmentDisabled ? null : <span className="text-muted-foreground">{t('本次停用不改变长期入组。', 'Disabling for this visit keeps long-term enrollment unchanged.')}</span>}
             <Textarea aria-label={t('关闭说明（选填）', 'Closing note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setCloseNote(event.currentTarget.value)}
               placeholder={t('关闭说明（选填，记入审计）', 'Closing note (optional, audited)')} value={closeNote} />
             <div className="flex justify-end gap-1.5">
@@ -350,11 +354,11 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
           </div>}
         </section>
       })}
-      {canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement caseId={target.caseId} patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
+      {!longitudinalEnrollmentDisabled && canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement caseId={target.caseId} patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
       {asOf === undefined ? null : <div className="flex items-center justify-end">
         <Button onClick={() => setRelook(!relook)} size="sm" type="button" variant="ghost">{relook ? t('回到当时', 'Back to the visit') : t('用最新知识重看', 'Re-read with latest knowledge')}</Button>
       </div>}
-      {!canWrite || candidates.length === 0 ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
+      {!canWrite || candidates.length === 0 || (longitudinalEnrollmentDisabled && activeCount > 0) ? null : adding ? <fieldset className="flex flex-col gap-1.5 border-t pt-2">
         <legend className="text-muted-foreground">{t('手动启用（条件没命中、但你判断需要时）', 'Enable manually')}</legend>
         <PackChoices entries={candidates.map(([entry]) => entry)} onChange={setAddPick} value={addPick ?? ''} />
         <Textarea aria-label={t('启用说明（选填）', 'Enable note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setAddNote(event.currentTarget.value)}

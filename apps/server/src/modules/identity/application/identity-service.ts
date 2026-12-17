@@ -1,7 +1,13 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import {
+  isDemoProfileCapabilityDisabled,
+  resolveDemoProfile,
+  type ContractModuleId,
+  type DemoProfileCapabilityKey,
+  type DemoProfileId,
+} from '@clinmesh/contracts/runtime-assembly'
 import {
   launchRoleSelectionResponseSchema,
   type LaunchSignatureMode,
@@ -53,6 +59,7 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  assertDemoProfileCapabilityAllowed,
   getInProcessDelegatedSessionRequest,
   getInProcessProposalDispatchContext,
   readFromDatabaseFileReadOnly,
@@ -369,6 +376,7 @@ function defaultDepartmentWorkspaceLocationId(departmentId: string): string {
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   #bootedModules: readonly ContractModuleId[] | undefined = undefined
+  #demoProfile: DemoProfileId = 'full-hospital'
   readonly #authBaseUrl: string
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
@@ -1347,6 +1355,7 @@ export class IdentityService implements IdentityPort {
     })
     const candidates = this.#repository.listMembershipRolesForUser(authSession.user.id, practitionerRoleId)
     let matchedMembershipId: string | undefined
+    let matchedRoleCode: RoleCode | undefined
     for (const candidate of candidates) {
       const workspace = this.#workspaces.getWorkspaceState(candidate.workspace_id)
       if (workspace?.activeEpoch === null || workspace === undefined) continue
@@ -1357,11 +1366,16 @@ export class IdentityService implements IdentityPort {
       )
       if (currentRole !== undefined) {
         matchedMembershipId = candidate.membership_id
+        matchedRoleCode = candidate.role_code
         break
       }
     }
     if (matchedMembershipId === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The Practitioner Role is not granted to this account')
+    }
+    const blockedCapability = this.#disabledRoleCapability(matchedRoleCode)
+    if (blockedCapability !== undefined) {
+      assertDemoProfileCapabilityAllowed(this.#demoProfile, blockedCapability, `role:${matchedRoleCode}`)
     }
     this.#repository.upsertAuthSessionContext(
       authSession.session.id,
@@ -1492,6 +1506,8 @@ export class IdentityService implements IdentityPort {
         workspaceId: selectedRole.workspaceId,
       },
       availableRoles: workspaceRoles
+        .filter(role => role.practitionerRoleId === selectedRole.practitionerRoleId
+          || this.#disabledRoleCapability(role.roleCode) === undefined)
         .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
         .map(role => ({
           code: role.roleCode,
@@ -1502,6 +1518,7 @@ export class IdentityService implements IdentityPort {
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
         })),
+      demoProfile: this.#demoProfile,
       ...(this.#bootedModules === undefined ? {} : { enabledModules: [...this.#bootedModules] }),
       user: {
         email: authSession.user.email,
@@ -1514,6 +1531,24 @@ export class IdentityService implements IdentityPort {
 
   setBootedModules(modules: readonly ContractModuleId[]): void {
     this.#bootedModules = [...modules]
+  }
+
+  setDemoProfile(demoProfile: DemoProfileId): void {
+    this.#demoProfile = resolveDemoProfile(demoProfile)
+  }
+
+  #disabledRoleCapability(roleCode: RoleCode | undefined): DemoProfileCapabilityKey | undefined {
+    if (roleCode === undefined) return undefined
+    if (roleCode === 'followup-nurse' && isDemoProfileCapabilityDisabled(this.#demoProfile, 'followup-nurse')) {
+      return 'followup-nurse'
+    }
+    if (
+      (roleCode === 'inpatient-doctor' || roleCode === 'ward-nurse' || roleCode === 'medical-records' || roleCode === 'medical-insurance')
+      && isDemoProfileCapabilityDisabled(this.#demoProfile, 'inpatient')
+    ) {
+      return 'inpatient'
+    }
+    return undefined
   }
 
   hasActiveAdministrator(workspaceId: string): boolean {

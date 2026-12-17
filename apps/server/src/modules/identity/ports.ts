@@ -12,7 +12,7 @@ import type {
   TransferCareTeamInput,
   TransferCareTeamResponse,
 } from '@clinmesh/contracts/care-team'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import type { ContractModuleId, DemoProfileId } from '@clinmesh/contracts/runtime-assembly'
 import type {
   CreateStaffAccountInput,
   CreateStaffAccountResponse,
@@ -279,6 +279,7 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  setDemoProfile?(demoProfile: DemoProfileId): void
   responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null): ActorContext | undefined
   activeStaffRoles(workspaceId: string, actorId: string): readonly {
     practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string

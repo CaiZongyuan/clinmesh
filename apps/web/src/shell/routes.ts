@@ -1,5 +1,9 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
-import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import {
+  isDemoProfileCapabilityDisabled,
+  type ContractModuleId,
+  type DemoProfileId,
+} from '@clinmesh/contracts/runtime-assembly'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import {
   ActivityIcon,
@@ -125,11 +129,18 @@ export function isWorkspaceSectionAllowedForRole(
   section: WorkspaceSection,
   enabledModules?: readonly ContractModuleId[],
   runtimeDisabled: readonly ContractModuleId[] = [],
+  demoProfile?: DemoProfileId,
 ): boolean {
   if (!roleWorkspaceAccess[roleCode].allowedSections.includes(section)) return false
   if (section === 'careOperations') {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'followup-work-items')) return false
     if (runtimeDisabled.includes('longitudinal-care')) return false
     if (enabledModules !== undefined && !enabledModules.includes('longitudinal-care')) return false
+  }
+  if (section === 'inpatient') {
+    if (isDemoProfileCapabilityDisabled(demoProfile, 'inpatient')) return false
+    if (runtimeDisabled.includes('inpatient')) return false
+    if (enabledModules !== undefined && !enabledModules.includes('inpatient')) return false
   }
   return true
 }
@@ -138,9 +149,10 @@ export function getAllowedWorkspaceRoutesForRole(
   roleCode: SessionContext['actor']['roleCode'],
   enabledModules?: readonly ContractModuleId[],
   runtimeDisabled: readonly ContractModuleId[] = [],
+  demoProfile?: DemoProfileId,
 ): ReadonlyArray<(typeof workspaceRoutes)[number]> {
   return roleWorkspaceAccess[roleCode].allowedSections
-    .filter(section => isWorkspaceSectionAllowedForRole(roleCode, section, enabledModules, runtimeDisabled))
+    .filter(section => isWorkspaceSectionAllowedForRole(roleCode, section, enabledModules, runtimeDisabled, demoProfile))
     .map(section => workspaceRoutes.find(route => route.key === section))
     .filter((route): route is (typeof workspaceRoutes)[number] => route !== undefined)
 }

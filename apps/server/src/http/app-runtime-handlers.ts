@@ -6,14 +6,17 @@ import {
   AgentActionProposalError,
   CommandConflictError,
   CommandReceiptNotFoundError,
+  DemoProfileCapabilityError,
   ModuleDisabledError,
   TELEMETRY_LOG_EVENTS,
   WorkspaceContextError,
+  isDemoProfileCapabilityDisabled,
   readHisCommandReceipt,
   safeTelemetryErrorCode,
   safeTelemetryErrorType,
   type ClinMeshTelemetry,
   type CommandExecutor,
+  type DemoProfileId,
 } from '../kernel/index.ts'
 import { IdentityError, bindHttpRequestMeta } from '../modules/identity/index.ts'
 import type { IdentityPort } from '../modules/identity/ports.ts'
@@ -21,6 +24,7 @@ import { reportRuntimeError } from '../runtime-error-reporting.ts'
 import {
   apiErrorBody,
   applyWidgetRuntimeSecurityHeaders,
+  demoProfileCapabilityErrorResponse,
   ensureRequestCorrelationId,
   invalidInputResponse,
   requestCorrelationId,
@@ -94,6 +98,10 @@ export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): M
 export function createAppErrorHandler(telemetry?: ClinMeshTelemetry) {
   return function handleAppError(error: unknown, context: Context) {
     const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
+    if (error instanceof DemoProfileCapabilityError) {
+      context.header('X-Correlation-Id', correlationId)
+      return demoProfileCapabilityErrorResponse(context, error)
+    }
     if (error instanceof ModuleDisabledError || error instanceof AgentActionProposalError) {
       context.header('X-Correlation-Id', correlationId)
       return context.json(apiErrorBody(context, error.code, error.message), error.status)
@@ -209,9 +217,15 @@ export function mountStaticWebAssets(
   })
 }
 
-export function mountPatientAssets(app: Hono, root?: string, allowRoleplay = false): void {
+export function mountPatientAssets(
+  app: Hono,
+  root?: string,
+  allowRoleplay = false,
+  demoProfile?: DemoProfileId,
+): void {
   const assets = root && serveStatic({ root, rewriteRequestPath: path => path.slice(2) })
   const page = root && serveStatic({ root, path: 'index.html' })
+  const followupAndResultsDisabled = isDemoProfileCapabilityDisabled(demoProfile, 'patient-followup-and-results')
   app.all('/p/*', async context => {
     context.header('Cache-Control', 'no-store')
     context.header('Referrer-Policy', 'no-referrer')
@@ -220,6 +234,17 @@ export function mountPatientAssets(app: Hono, root?: string, allowRoleplay = fal
     if (!assets || !page || !['GET', 'HEAD'].includes(context.req.method)) return context.notFound()
     const path = context.req.path
     if (!allowRoleplay && path === '/p/roleplay') return context.notFound()
+    if (
+      followupAndResultsDisabled
+      && (
+        path === '/p/followup'
+        || path.startsWith('/p/followup/')
+        || path === '/p/results'
+        || path.startsWith('/p/results/')
+      )
+    ) {
+      return context.notFound()
+    }
     const serve = path.startsWith('/p/assets/') || extname(path) ? assets : page
     return await serve(context, async () => {}) ?? context.notFound()
   })

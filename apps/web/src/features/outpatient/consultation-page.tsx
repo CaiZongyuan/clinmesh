@@ -1,4 +1,5 @@
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicianParticipationInput } from '@clinmesh/contracts/patient-channel-issue'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Bubble, BubbleContent } from '@clinmesh/ui/components/bubble'
 import { Button } from '@clinmesh/ui/components/button'
@@ -24,7 +25,11 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 
-import { ConsultationParticipation, type Participate } from './consultation-participation.tsx'
+export type Participate = (
+  mode: ClinicianParticipationInput['mode'],
+  version: number,
+  answer: ClinicianParticipationInput['answer'],
+) => Promise<void>
 
 export interface ConsultationPageAction {
   participate?: Participate
@@ -71,7 +76,6 @@ export function ConsultationPage({
   compact = false,
   consultation,
   draft,
-  hideParticipationBar = false,
   locale,
   messages,
   onDraftChange,
@@ -87,7 +91,6 @@ export function ConsultationPage({
   compact?: boolean | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   draft?: string | undefined
-  hideParticipationBar?: boolean | undefined
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDraftChange?: ((next: string) => void) | undefined
@@ -137,8 +140,6 @@ export function ConsultationPage({
 
   return (
     <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-1' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
-      {!readOnly && !hideParticipationBar && action.participate && <ConsultationParticipation key={caseId + ':' + consultation.version} consultation={consultation}
-        participate={action.participate} interrupt={speech.interrupt} />}
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
         <ConsultationScrollToBottomController followBottomNonce={followBottomNonce} />
         <MessageScroller data-agent-consultation="" className="min-h-0 flex-1">

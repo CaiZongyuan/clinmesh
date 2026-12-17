@@ -348,6 +348,11 @@ export function getWorkspaceErrorMessage(
       ? '患者入口签发或核对过于频繁，请稍后重试。'
       : 'Too many patient channel requests. Wait a moment and try again.'
   }
+  if (error.code === 'DEMO_PROFILE_CAPABILITY_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前首期演示配置已关闭此能力；如需使用请切换至完整医院配置。'
+      : 'This capability is disabled in the current M1 outpatient demo profile; switch to the full-hospital profile to use it.'
+  }
   if (error.status === 409 || error.code === 'WORKFLOW_CONFLICT') {
     return messages.operationConflictDescription
   }

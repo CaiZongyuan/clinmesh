@@ -1,4 +1,5 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import { closureCommandResponseSchema, type closureListResponseSchema, type closureActionsSchema } from '@clinmesh/contracts/longitudinal-care'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
@@ -64,8 +65,9 @@ export default function ClosureApprovalEditor({ row, reports, session, zh, refre
       {zh ? '恢复原回执' : 'Recover original receipt'}</Button>}
   </>
   const disabled = blocked || stale || unavailable
+  const resultEntryAllowed = !isDemoProfileCapabilityDisabled(session.demoProfile, 'patient-followup-and-results')
   const releases = <>
-    {!!row.releases?.length && !unavailable && session.actor.practitionerRoleId &&
+    {resultEntryAllowed && !!row.releases?.length && !unavailable && session.actor.practitionerRoleId &&
       <ResultEntry key={revision} role={session.actor.practitionerRoleId} closureId={closureId} zh={zh} />}
     {row.releases?.map(item => <section key={item.releaseId} className="grid gap-1 border-t pt-2">
       <strong>{item.reports.map(reportKey).join('、')}</strong>

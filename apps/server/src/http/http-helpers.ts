@@ -61,6 +61,27 @@ export function deploymentPolicyErrorResponse(
   )
 }
 
+export interface DemoProfileCapabilityErrorLike {
+  readonly code: string
+  readonly message: string
+  readonly status: 403
+  readonly demoProfile: string
+  readonly capability: string
+}
+
+export function demoProfileCapabilityErrorResponse(
+  context: Context,
+  error: DemoProfileCapabilityErrorLike,
+) {
+  return context.json(
+    apiErrorBody(context, error.code, error.message, undefined, undefined, undefined, {
+      capability: error.capability,
+      demoProfile: error.demoProfile,
+    }),
+    error.status,
+  )
+}
+
 export function invalidInputResponse(context: Context, message = 'The request is invalid') {
   return context.json(apiErrorBody(context, 'INVALID_INPUT', message), 400)
 }

@@ -34,6 +34,8 @@ cp .env.example .env
 
 显式配置 `sandbox` 时，`CLINMESH_DEMO_PASSWORD` 用于初始化全部合成岗位账号，`.env.example` 提供的默认值为 `ClinMesh-demo-password-2026!`。绕过开发自举启动 `sandbox` 时，须通过 `.env` 或 shell 环境变量设置此变量。
 
+在 `sandbox × full-hospital` 下，可通过环境变量 `CLINMESH_DEMO_PROFILE` 或 `runtime-assembly.json` 的 `demoProfile` 字段切换演示配置（`CLINMESH_DEMO_PROFILE` 优先级更高）：`m1-outpatient`（本地源码开发启动默认）统一收口首期门诊演示范围，关闭照护计划、随访工作项与运营台、随访护士岗、患者随访与结果页、长期入组与多包并行、病理会诊与住院能力；设为 `full-hospital` 则开放完整医院全能力。`m1-outpatient` 仅允许用于 `sandbox × full-hospital`，在 `live` 或其他预设组合下启动将直接拒绝。详见[首期门诊演示配置决策](../decisions/implemented/architecture/2026-12-17-m1-demo-profile-configuration.md)。
+
 ## 3. 参考目录、DRG 与指南同步
 
 `pnpm dev`、`pnpm dev:server` 与 `pnpm dev:lan` 共用开发数据库准备。配置了 `CLINMESH_REFERENCE_DATABASE_PATH` 时，首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期以 `readonly: true` 只读挂载该库、不联网调用 `cn-health`，默认在启动期执行 `CLINMESH_REFERENCE_VERIFY_MODE=metadata` 轻量校验（核验迁移版本/校验和、离线清单登记哈希与发布元数据）。需要启动期强制复核全库 `PRAGMA integrity_check`、`foreign_key_check` 与全量流式 `contentHash` 时，可在 `.env` 或命令行设置 `CLINMESH_REFERENCE_VERIFY_MODE=full`，维护者也可随时显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：

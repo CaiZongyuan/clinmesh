@@ -2,6 +2,7 @@ import { loadInpatientPharmacy, loadPharmacyWorkspace } from '../features/pharma
 import { loadInpatientWorkspace } from '../features/inpatient/index.ts'
 import { loadCareOperationsWorkspace } from '../features/longitudinal-care/index.ts'
 import type { SessionContext } from '@clinmesh/contracts/his'
+import { isDemoProfileCapabilityDisabled } from '@clinmesh/contracts/runtime-assembly'
 import type { WorkspaceSection } from './workspace-shell.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 import { loadDoctorWorkspace, loadRegistrarWorkspace, loadTriageWorkspace } from '../features/outpatient/index.ts'
@@ -29,17 +30,18 @@ interface RoleWorkspaceProps {
 
 export function RoleWorkspace({ activeSection, locale, onNavigate, session }: RoleWorkspaceProps): React.JSX.Element {
   const role = session.actor.roleCode
+  const inpatientAllowed = !isDemoProfileCapabilityDisabled(session.demoProfile, 'inpatient')
   if (role === 'registrar' || role === 'cashier' || role === 'pharmacist') {
     const section = role === 'registrar' ? 'registration' : role === 'cashier' ? 'billing' : 'pharmacy'
     if (activeSection === section) {
       const Outpatient = role === 'registrar' ? RegistrarWorkspace : role === 'cashier' ? BillingWorkspace : PharmacyWorkspace
       const Inpatient = role === 'pharmacist' ? InpatientPharmacy : InpatientWorkspace
-      return <WorkspaceModeProvider locale={locale} presentation={role === 'registrar' ? 'tabs' : 'select'} scope={workspaceModeScope(session)}>
-        {mode => mode === 'outpatient' ? <Outpatient locale={locale} session={session} /> : <Inpatient locale={locale} session={session} />}
+      return <WorkspaceModeProvider allowInpatient={inpatientAllowed} locale={locale} presentation={role === 'registrar' ? 'tabs' : 'select'} scope={workspaceModeScope(session)}>
+        {mode => mode === 'outpatient' || !inpatientAllowed ? <Outpatient locale={locale} session={session} /> : <Inpatient locale={locale} session={session} />}
       </WorkspaceModeProvider>
     }
   }
-  if (['inpatient-doctor', 'ward-nurse', 'medical-records', 'medical-insurance'].includes(session.actor.roleCode) && activeSection === 'inpatient') {
+  if (inpatientAllowed && ['inpatient-doctor', 'ward-nurse', 'medical-records', 'medical-insurance'].includes(session.actor.roleCode) && activeSection === 'inpatient') {
     return <InpatientWorkspace session={session} locale={locale} />
   }
   if (session.actor.roleCode === 'administrator' && activeSection === 'scenarioData') {
@@ -61,7 +63,8 @@ export function RoleWorkspace({ activeSection, locale, onNavigate, session }: Ro
     return <DoctorWorkspace locale={locale} session={session} />
   }
   if (
-    (session.actor.roleCode === 'followup-nurse' || session.actor.roleCode === 'outpatient-doctor')
+    !isDemoProfileCapabilityDisabled(session.demoProfile, 'followup-work-items')
+    && (session.actor.roleCode === 'followup-nurse' || session.actor.roleCode === 'outpatient-doctor')
     && activeSection === 'careOperations'
   ) {
     return (

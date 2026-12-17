@@ -16,8 +16,8 @@ function buildFollowupPayload(overrides: Partial<PatientFollowup> = {}): Patient
     workItemTier: 'routine',
     consentStatus: 'consented',
     aiDisclosure: {
-      assistantName: 'ClinMesh AI 随访助手',
-      summary: '本次随访由 AI 随访助手协助收集信息。',
+      assistantName: 'ClinMesh 院后随访登记',
+      summary: '本次随访按医院随访规则收集信息并由医护团队人工复核。',
     },
     goals: ['HbA1c < 7.0%'],
     card: {
