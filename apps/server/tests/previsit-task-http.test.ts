@@ -438,10 +438,10 @@ async function cardPage(context: TestContext, generate: (payload: unknown) => ob
   const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: registrar }))
   const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
   const visitDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(runtime.businessClock.now(actor)))
-  async function create(id: string, more: import("@clinmesh/contracts/patient-channel").PrevisitRecord[] = [], department = '心血管内科', slotLabel = '普通门诊') {
+  async function create(id: string, more: import("@clinmesh/contracts/patient-channel").PrevisitRecord[] = [], department = '心血管内科', slotLabel = '普通门诊', intake?: import('../src/modules/previsit/intake.ts').PrevisitIntake) {
     const scope = { visitId: randomUUID(), patientId: randomUUID() }
     runtime.fhir.create(actor, { resourceType: 'Patient', id: scope.patientId, active: true, name: [{ text: '合成患者' }] })
-    tasks.create(actor, { ...scope, visitDate, registration: { hospital: '合成医院', department, slotLabel, visitDate }, records: [{ ...metric, id }, ...more] })
+    tasks.create(actor, { ...scope, visitDate, ...(intake && { intake }), registration: { hospital: '合成医院', department, slotLabel, visitDate }, records: [{ ...metric, id }, ...more] })
     const { request } = await openPage(runtime.app, registrar, scope.visitId)
     let revision = 0
     return async (text: string) => {
@@ -554,4 +554,23 @@ it('全院患者通道仅将本次已提交的结构化资料与医院明确授�
     { visitId: visit.registration.registrationId, patientId: visit.patient.id }, [rx])
   await answer('上次开的药')
   expect(payloads.at(-1)).toMatchObject({ records: expect.arrayContaining([rx, doc]) })
+})
+
+it('授权前置记录按就诊日还原日期，药品分类取词表，指标保留原值与参考范围', async context => {
+  const cards = [{ kind: 'prescription', recordIds: ['dose'] }, { kind: 'metric', recordIds: ['result'] }]
+  let visitDate = ''
+  const { create } = await cardPage(context, payload => {
+    visitDate = (payload as { registration: { visitDate: string } }).registration.visitDate
+    return { card: cards.shift() }
+  })
+  const answer = await create('extra', [], '心内科', '普通门诊', {
+    respondent: 'self', visit: 'return', visible: {
+      prescriptions: [{ id: 'dose', name: '合成片', class: 'med.antihypertensive', dose: '每天一次', daysBeforeVisit: 1, dept: '内科' }],
+      results: [{ id: 'result', name: '合成指标', value: 5.2, ref: '< 6', source: '体检', unit: 'U', daysBeforeVisit: 0 }],
+    },
+  })
+  const prescription = await answer('想开药')
+  const previous = new Date(Date.parse(visitDate) - 86400000).toISOString().slice(0, 10)
+  expect(prescription.latestTurn.card).toMatchObject({ items: [{ id: 'dose', alias: '降压药', date: previous, dose: '每天一次' }] })
+  expect((await answer('这个结果呢')).latestTurn.card).toMatchObject({ items: [{ id: 'result', date: visitDate, value: '5.2', ref: '< 6' }] })
 })

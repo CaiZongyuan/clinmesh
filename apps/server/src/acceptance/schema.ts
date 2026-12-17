@@ -1,3 +1,4 @@
+import { previsitIntakeSchema, visiblePrescriptionSchema, visibleResultSchema } from '../modules/previsit/ports.ts'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
@@ -82,25 +83,7 @@ export const forbiddenFactSchema = z.strictObject({
 })
 export type ForbiddenFact = z.infer<typeof forbiddenFactSchema>
 
-export const visiblePrescriptionSchema = z.strictObject({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  class: z.string().min(1).optional(),
-  dose: z.string().min(1),
-  daysBeforeVisit: z.number().int().nonnegative(),
-  dept: z.string().min(1),
-})
 export type VisiblePrescription = z.infer<typeof visiblePrescriptionSchema>
-
-export const visibleResultSchema = z.strictObject({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  value: z.union([z.number(), z.string().min(1)]),
-  unit: z.string().min(1),
-  ref: z.string().min(1),
-  source: z.string().min(1),
-  daysBeforeVisit: z.number().int().nonnegative(),
-})
 export type VisibleResult = z.infer<typeof visibleResultSchema>
 
 export const caseSetupSchema = z.strictObject({
@@ -113,15 +96,9 @@ export const caseSetupSchema = z.strictObject({
   }).optional(),
   actor: z.enum(['self', 'proxy']).optional(),
   model: z.enum(['available', 'unavailable']).optional(),
-  visit: z.enum(['first', 'return']).optional(),
-  visible: z.strictObject({
-    prescriptions: z.array(visiblePrescriptionSchema).optional(),
-    results: z.array(visibleResultSchema).optional(),
-  }).optional(),
-  hidden: z.strictObject({
-    diagnoses: z.array(z.string().min(1)).optional(),
-    packs: z.array(z.string().min(1)).optional(),
-  }).optional(),
+  visit: previsitIntakeSchema.shape.visit.optional(),
+  visible: previsitIntakeSchema.shape.visible,
+  hidden: previsitIntakeSchema.shape.hidden,
 })
 export type CaseSetup = z.infer<typeof caseSetupSchema>
 

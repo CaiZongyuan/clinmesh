@@ -106,14 +106,15 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
   pnpm acceptance:run
 
   # 按用例编号或自定义输出目录定向运行
-  pnpm acceptance:run -- --group PV --case PV-01,PV-02 --runs 3 --model gpt-5.6-luna --reasoning medium --mode local --out-dir .data/acceptance-reports/manual-check
+  pnpm acceptance:run -- --group PV --case PV-01,PV-02 --runs 3 --model gpt-5.6-luna --reasoning medium --mode live --out-dir ../../.data/acceptance-reports/manual-check
   ```
 - **报告输出位置（不入库）**：每次运行同时输出 Markdown 与 JSON 两份逐条、逐次差异报告至 `.data/acceptance-reports/<timestamp>/report.md` 与 `.data/acceptance-reports/<timestamp>/report.json`（`.data/` 已被 `.gitignore` 与公开文档门户双重排除）。
 - **硬编码运行规则**：
   - 经临时 SQLite 上的 `createClinMeshRuntime`（`previsit-only` 装配）与真实患者通道 HTTP 接口驱动预问诊任务，读取结构化 `VisitFacts`、交接包 `PrevisitHandoff` 与经 [`apps/server/src/acceptance/turn-output-adapter.ts`](../apps/server/src/acceptance/turn-output-adapter.ts) 适配的每轮输出，按通用规则 `G1–G8` 比对。
-  - 模型配置走仓库现行 `LLM_RUNTIME_HEADERS` 合同（默认 `gpt-5.6-luna`、思考档 `medium`），运行器绝不读取 `.env` 或任何密钥文件。
+  - 运行前按开发服务端的 `readServerStartupConfig` 合同装配计量模型服务。需配置 `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 和 `CLINMESH_AI_INVESTIGATION_MODEL`。预问诊固定使用 `gpt-5.6-luna` 和思考档 `medium`。配置缺失或无效时在首次运行前退出，患者请求不传模型配置，报告不记录服务地址和凭据。
+  - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。
   - 一次运行中任意一条、任意一次出现比对失败或运行异常即刻停止，并在两份报告中完整保留已跑结果与失败用例的每轮输出、`VisitFacts` 和 `PrevisitHandoff` 诊断快照；不在同一次运行内重试、改参或扩载，修复后另起一次运行。
-- **运行器自测**：[`apps/server/tests/acceptance-comparator.test.ts`](../apps/server/tests/acceptance-comparator.test.ts) 对 `G1–G7` 每条规则提供纯函数正反例单元测试及 `G8` 稳定性聚合验证；[`apps/server/tests/acceptance-case-runner.test.ts`](../apps/server/tests/acceptance-case-runner.test.ts) 以受控模型流端到端驱动真实患者通道 HTTP 接口验证 3 次运行、资料上传、主体更正、失败即停与报告产出。
+- **运行器自测**：[`apps/server/tests/acceptance-comparator.test.ts`](../apps/server/tests/acceptance-comparator.test.ts) 对 `G1–G7` 每条规则提供纯函数正反例单元测试及 `G8` 稳定性聚合验证；[`apps/server/tests/acceptance-case-runner.test.ts`](../apps/server/tests/acceptance-case-runner.test.ts) 以本机回环地址上的 Chat Completions HTTP 桩验证服务端发出的模型请求、用例前置数据、3 次运行、资料上传、主体更正、失败即停与报告产出。
 
 ## 测试数据
 

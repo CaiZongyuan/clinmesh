@@ -1,4 +1,6 @@
+import type { RegistrationKnowledge } from './knowledge.ts'
 import { presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
+import { intakeRecords, type PrevisitIntake } from './intake.ts'
 import { unsafe } from './output-guard.ts'
 import { cardSchema } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
@@ -37,10 +39,10 @@ const envelope = modelSchema.extend({
   reply: z.string(), clues: z.array(z.unknown()).optional(),
 })
 
-import type { RegistrationKnowledge } from './knowledge.ts'
-export interface TurnContext extends RegistrationKnowledge {
+export interface TurnContext extends RegistrationKnowledge, Partial<Pick<PrevisitIntake, 'doctor' | 'visit' | 'visible'>> {
   forbiddenTerms?: readonly string[]
   records?: readonly PrevisitRecord[]
+  visitDate?: string
   layers?: readonly string[]
 }
 
@@ -64,7 +66,7 @@ const framework = [
   '优先使用词表键及限定，确无对应才创建带中文 conceptName 的新键。吸烟史存在与目前 current 分开，用药以实际在服为准，停药记 absent 和 stoppedAgo。带了资料只记 clues，上传不等于采信。时长用 min/max/unit，频率用 min/max/per，约数标 approx，记不清不填具体数字。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。新发不适优先于续方，单纯续方核对实际用药。',
   '5. reply 简短通俗，先回应担忧、说明记下或改了什么，再问一个问题。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。card 只引用授权记录，不编数值。',
-  '按需呈现 card，默认 null，只给 kind 和 recordIds。records 是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。只有说不清部位时才考虑 location，recordIds 为空，已说清则跳过。',
+  '按需呈现 card，默认 null，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。只有说不清部位时才考虑 location，recordIds 为空，已说清则跳过。',
   '6. 关键问题已清楚 clear、继续收益低 low-yield、不愿继续 declined、即将叫号 calling 时用 closure 收束，不再提问，gap 为 null。否则 closure 为 null。',
   JSON.stringify(vocabulary),
 ].join('\n')
@@ -80,9 +82,12 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const taskKey = hash([workspaceId, epoch, scopeId, patientId])
   const requestId = hash([taskKey, result, session.sessionId, text])
   const systemPrompt = [framework, ...(context.layers ?? [])].join('\n')
+  const registration = context.registration ?? view.registration
   const userPayload = {
     records: context.records ?? [],
-    respondent, registration: context.registration ?? view.registration, visitFacts: view.visitFacts, text,
+    respondent, visit: context.visit, visible: context.visible,
+    registration: registration && { ...registration, doctor: context.doctor },
+    visitFacts: view.visitFacts, text,
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
     last: view.latestTurn,
   }
@@ -108,7 +113,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       else reject('guide')
     }
     const ref = previsitReferenceSchema.safeParse(raw.card)
-    const presentation = ref.success && resolveCard(ref.data, context.records ?? [], view)
+    const presentation = ref.success && resolveCard(ref.data, [...context.records ?? [], ...context.visitDate ? intakeRecords(context.visible, context.visitDate) : []], view)
     const card = ref.success && presentation ? ref.data : null
     if (raw.card && !card) reject('reference')
     const changes = raw.changes.slice(0, 64).flatMap(entry => {

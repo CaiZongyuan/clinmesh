@@ -6,7 +6,7 @@ Status: implemented
 
 1. 既有预问诊与门诊验证脚本多由实现者同轮编写，容易与实现假设耦合，缺少独立于实现者的冻结验收基线与防篡改门禁（`SYS-04`）。
 2. 里程碑一的 30 条确定性验收用例（`PF`、`DR`、`SYS`）分布在多张并行执行票中依次交付：若 `SYS-06` 在首张票合入时即对全部 30 条编号做无豁免阻断，并行票将无法合入；若彻底推迟 `SYS-06` 上线，则已交付票新增或改动的测试编号在合入期间失去自动守护。
-3. 需要真实模型的预问诊验收用例（`PV-01` 至 `PV-35`）既需要在本地按 `gpt-5.6-luna`（思考档 `medium`）每条连跑 3 次并按通用判定规则 `G1–G8` 产出结构化差异报告，又必须严守“CI 零实模调用、一次运行失败即停、不在同次运行内重试/改参/扩载、不读取密钥文件”的工程底线；同时预问诊智能体的每轮输出合同（`T09`）与运行器（`T11`）并行开发，需要集中隔离适配点。
+3. 需要真实模型的预问诊验收用例（`PV-01` 至 `PV-35`）既需要在本地按 `gpt-5.6-luna`（思考档 `medium`）每条连跑 3 次并按通用判定规则 `G1–G8` 产出结构化差异报告，又必须严守“CI 零实模调用、一次运行失败即停、不在同次运行内重试/改参/扩载、凭据仅由服务端管理”的工程底线。患者请求无法指定服务端模型，缺少服务端配置时智能体会保留原话，可能导致验收误判。
 
 ## Decision
 
@@ -21,7 +21,8 @@ Status: implemented
    - 在 [.github/workflows/ci.yml](../../../../.github/workflows/ci.yml) 新增独立无实模 CI 作业 `acceptance-cases`（运行 `pnpm verify:acceptance-cases`），并纳入 [ci.ts](../../../../scripts/ci/ci.ts) `verifyResults` 的全计划必跑汇总，与 `pnpm check` 保持一致。
 3. **冻结用例运行器、单点每轮输出适配层与失败即停规则**：
    - [comparator.ts](../../../../apps/server/src/acceptance/comparator.ts) 以零 I/O 纯函数实现 `G1–G7` 与 `G8`（3 次稳定性聚合），直接复用 [visit-facts.ts](../../../../packages/contracts/src/visit-facts.ts) 的 `latestVisitFacts` 与 `visitFactDisplayName`。
-   - [turn-output-adapter.ts](../../../../apps/server/src/acceptance/turn-output-adapter.ts) 单点集中适配父 spec `#1035` 决策 12（`R5-9`）定义的每轮输出字段与 `LLM_RUNTIME_HEADERS` 模型配置合同（默认 `gpt-5.6-luna` / `medium`，绝不读取 `.env` 或任何密钥文件），便于 `T09` 合入后单文件对齐最终字段名。
+   - [turn-output-adapter.ts](../../../../apps/server/src/acceptance/turn-output-adapter.ts) 按预问诊任务合同读取开场、已持久化的逐轮输出和交接包。验收使用开发服务端的启动配置和计量服务。启动时先校验配置，意外降级立即停止，自测只在提供方 HTTP 边界使用本地桩。
+   - [预问诊任务端口](../../../../apps/server/src/modules/previsit/ports.ts)接收创建方提供的就诊上下文，和挂号卡一起保存在任务内。回答人、初复诊及可见记录进入本任务的模型输入，引用按类型和记录标识校验。隐藏诊断与专病包仅用于服务端守卫，患者视图不返回私有上下文。比对器独立使用冻结用例核对授权范围。
    - [driver.ts](../../../../apps/server/src/acceptance/driver.ts)、[runner.ts](../../../../apps/server/src/acceptance/runner.ts)、[report.ts](../../../../apps/server/src/acceptance/report.ts) 与 [acceptance-runner-cli.ts](../../../../apps/server/src/acceptance-runner-cli.ts) 在临时 SQLite 上经 `createClinMeshRuntime`（`previsit-only` 装配）与真实患者通道 HTTP 接口驱动预问诊任务，将“单次运行遇首个失败或异常立即停止、保留已跑结果与失败用例完整每轮输出／`VisitFacts`／`PrevisitHandoff` 诊断快照、禁止同次运行内重试／改参／扩载”硬编码进运行器，并输出 Markdown 与 JSON 两份差异报告至被 Git 忽略的 `.data/acceptance-reports/<timestamp>/`。
 
 ## Alternatives considered
@@ -34,4 +35,4 @@ Status: implemented
 
 - 每次 PR 与主线 push 均强制运行 `acceptance-cases` 作业，任何对 [acceptance-cases.json](../../../../data/manifests/acceptance-cases.json) 的改动、已交付确定性测试编号丢失、或未同步清理待交付清单均会在合入前阻断。
 - 后续交付确定性用例的执行票（`T09`、`T10`、`T12`、`T14`–`T19`、`T22`）新增含编号的测试后，必须在同一提交中从 [acceptance-cases-pending.json](../../../../data/manifests/acceptance-cases-pending.json) 删除对应编号，直至清单清空。
-- 统筹会话在 `T09` / `T10` 合入后仅需核对 [turn-output-adapter.ts](../../../../apps/server/src/acceptance/turn-output-adapter.ts) 字段名，即可执行 `pnpm acceptance:run` 产出真实模型验收报告。
+- 运行器经患者通道产生实际就诊事实和交接包。本地桩与真实模型共用同一条服务端执行路径，测试无需自行写入事实。

@@ -1,3 +1,4 @@
+import type { PrevisitIntake } from './intake.ts'
 import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitRecord, PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
@@ -12,9 +13,9 @@ export interface TaskScope {
 
 export interface PrevisitTaskPort {
   create(actor: ActorContext, input: TaskScope & {
-    revisit?: boolean
     records?: readonly PrevisitRecord[]
     visitDate: string
+    intake?: PrevisitIntake
     registration?: PrevisitRegistrationContext | undefined
   }): void
   /** 仅医院端可提供当前任务有权展示的记录快照。 */
@@ -33,3 +34,4 @@ export const PREVISIT_TASK_PORT = createPortToken<PrevisitTaskPort>('previsit.ta
 export { rawTurn, openingReply } from './turn.ts'
 export type { Suggestion } from './turn.ts'
 export { containsForbiddenClinicalDirective, buildPrevisitForbiddenTerms } from './output-guard.ts'
+export { previsitIntakeSchema, visiblePrescriptionSchema, visibleResultSchema } from './intake.ts'
