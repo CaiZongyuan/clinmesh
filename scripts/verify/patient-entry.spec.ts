@@ -15,6 +15,7 @@ it.each([
   'packages/openui/src/validator/index.ts',
   'zod/v4/mini/index.js',
   'packages/contracts/src/patient-channel.ts',
+  'packages/contracts/src/visit-fact-display.ts',
 ])('permits %s', id => {
   expect(patientModule(id)).toBe(true)
 })

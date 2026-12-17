@@ -714,7 +714,7 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
 
     it('适配层按 R5-9 字段规范提取每轮输出', () => {
       const adapted = adaptPrevisitTurnOutput({
-        revision: 1, visitFacts: { version: 0, facts: [], clues: [] },
+        revision: 1, organized: true, visitFacts: { version: 0, facts: [], clues: [] },
         messages: [{ sessionId: SESSION_ID, turn: 1, text: '算高吗？', at: new Date().toISOString() }],
         turns: [{
           mode: 'model', changes: [], reply: '大概每次持续多久？',

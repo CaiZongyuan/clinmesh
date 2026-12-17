@@ -6,9 +6,22 @@ const subject = z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse
 const number = z.int().check(z.gte(0))
 const date = z.iso.datetime({ offset: true })
 const reference = z.object({ sessionId: z.uuid(), turn: number, quote: z.string() })
+const unit = z.enum(['second', 'minute', 'hour', 'day', 'week', 'month', 'year'])
+const amount = z.number().check(z.gte(0))
+const range = { min: amount, max: amount, approx: z.optional(z.boolean()) }
+const uncertain = z.object({ numeric: z.literal(false), text: z.optional(z.string()) })
+const duration = z.union([z.string(), uncertain, z.object({ ...range, unit })])
+const qualifiers = z.partial(z.object({
+  trigger: z.string(), relief: z.string(), onset: duration, episodeDuration: duration,
+  frequency: z.union([z.string(), uncertain, z.object({ ...range, per: unit })]),
+  character: z.string(), severity: z.union([z.string(), amount, uncertain]),
+  context: z.string(), location: z.string(), timing: z.string(), example: z.string(), years: z.union([amount, duration]),
+  source: z.string(), current: z.boolean(), quitAgo: duration, adherence: z.string(), stoppedAgo: duration,
+}))
 const guides = z.array(z.string().check(z.minLength(1))).check(z.maxLength(3))
 export const taskSchema = z.object({
   revision: number,
+  organized: z.boolean(),
   opened: z.optional(z.literal(true)),
   speakingFor: z.optional(subject),
   registration: z.optional(previsitRegistrationContextSchema),
@@ -49,8 +62,12 @@ export const taskSchema = z.object({
       z.object({
         factId: z.uuid(),
         subject,
+        concept: z.string(),
+        conceptName: z.optional(z.string()),
+        q: qualifiers,
+        time: z.nullable(z.string()),
         status: z.enum(['present', 'absent', 'unknown', 'not-asked']),
-        sources: z.array(reference),
+        sources: z.array(reference).check(z.minLength(1)),
         revisions: z.array(z.object({ source: reference })),
       }),
     ),

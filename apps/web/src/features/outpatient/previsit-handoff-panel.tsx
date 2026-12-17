@@ -25,14 +25,13 @@ import {
   type FocusRestoreSnapshot,
 } from './source-window.tsx'
 import {
-  deriveHandoffLeadSummary,
+  formatRespondent,
   formatFactStatus,
   formatFactSubject,
   formatShortDate,
   formatVisitFactLabel,
   groupFactsByStatus,
   hasRenderableHandoff,
-  isDegradedHandoff,
   splitHighlightSegments,
 } from './previsit-handoff-format.ts'
 
@@ -124,9 +123,7 @@ function PrevisitRawDialog({
   }
 
   const timeRange = formatTimeRange(handoff.messages, zh)
-  const speakerMeta = handoff.proxy
-    ? (zh ? `${handoff.proxy}代述` : `Proxy: ${handoff.proxy}`)
-    : (zh ? '本人填写' : 'Self-reported')
+  const speakerMeta = formatRespondent(handoff, zh)
   const metaText = [speakerMeta, timeRange].filter(Boolean).join(' · ')
 
   const quotesForMessage = (sessionId: string, turn: number): string[] => {
@@ -322,10 +319,10 @@ export function PrevisitHandoffPanel({
     return null
   }
 
-  const degraded = isDegradedHandoff(handoff)
+  const degraded = !handoff.organized
   const handedTime = formatClinicalTime(handoff.handedAt, locale)
   const grouped = groupFactsByStatus(handoff.visitFacts.facts)
-  const leadSummary = deriveHandoffLeadSummary(handoff, zh)
+  const respondent = formatRespondent(handoff, zh)
 
   const attachmentsStrip = (activeDocuments.length > 0 || handoff.visitFacts.clues.length > 0) ? (
     <div className="divide-y divide-border/70 border-t border-border/70">
@@ -474,6 +471,19 @@ export function PrevisitHandoffPanel({
     ? (zh ? '接诊时交出' : 'Handed off at consultation')
     : (zh ? '患者提交' : 'Submitted by patient')
 
+  const priority = handoff.priority ? (
+    <div className="flex items-baseline gap-2 px-3.5 pt-2.5 pb-0.5 text-[13.5px]">
+      <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5 text-warning" />
+      <strong className="shrink-0 font-semibold text-warning">{zh ? '优先' : 'Priority'}</strong>
+      <span className="min-w-0 wrap-anywhere text-foreground">
+        <span className="tabular-nums">{formatClinicalTime(handoff.priority.at, locale)}</span>
+        {zh
+          ? ` 自述“${handoff.priority.quote}”，已请其告知现场工作人员`
+          : ` reported "${handoff.priority.quote}"; advised to alert onsite staff`}
+      </span>
+    </div>
+  ) : null
+
   if (degraded) {
     return (
       <>
@@ -493,9 +503,9 @@ export function PrevisitHandoffPanel({
                 {zh ? '患者未核对' : 'Unreviewed'}
               </Badge>
             ) : null}
-            {handoff.proxy ? (
+            {respondent ? (
               <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-                {zh ? `代述 · ${handoff.proxy}` : `Proxy · ${handoff.proxy}`}
+                {respondent}
               </Badge>
             ) : null}
             <div className="ml-auto flex items-center gap-1">
@@ -513,6 +523,7 @@ export function PrevisitHandoffPanel({
             </div>
           </header>
 
+          {priority}
           <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-[13px] text-warning">
             <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
             <span>{zh ? '本次预问诊未经智能整理，以下为患者原话' : 'Not organized by AI. Raw patient messages below.'}</span>
@@ -570,9 +581,9 @@ export function PrevisitHandoffPanel({
               {zh ? '患者未核对' : 'Unreviewed'}
             </Badge>
           ) : null}
-          {handoff.proxy ? (
+          {respondent ? (
             <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-              {zh ? `代述 · ${handoff.proxy}` : `Proxy · ${handoff.proxy}`}
+              {respondent}
             </Badge>
           ) : null}
           <div className="ml-auto flex items-center gap-1">
@@ -604,18 +615,7 @@ export function PrevisitHandoffPanel({
           </div>
         </header>
 
-        {handoff.priority ? (
-          <div className="flex items-baseline gap-2 px-3.5 pt-2.5 pb-0.5 text-[13.5px]">
-            <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0 translate-y-0.5 text-warning" />
-            <strong className="shrink-0 font-semibold text-warning">{zh ? '优先' : 'Priority'}</strong>
-            <span className="min-w-0 wrap-anywhere text-foreground">
-              <span className="tabular-nums">{formatClinicalTime(handoff.priority.at, locale)}</span>
-              {zh
-                ? ` 自述“${handoff.priority.quote}”，已请其告知现场工作人员`
-                : ` reported "${handoff.priority.quote}"; advised to alert onsite staff`}
-            </span>
-          </div>
-        ) : null}
+        {priority}
 
         {handoff.departmentMismatch ? (
           <div className="flex items-baseline gap-2 px-3.5 pt-1.5 text-[13px] text-warning">
@@ -624,20 +624,15 @@ export function PrevisitHandoffPanel({
           </div>
         ) : null}
 
-        {leadSummary ? (
-          <p className={cn(
-            'px-3.5 pt-2.5 text-sm leading-relaxed text-foreground wrap-anywhere',
-            handoff.questions.length > 0 ? 'pb-1' : 'pb-2.5',
-          )}>
-            {leadSummary}
-          </p>
+        <p className="px-3.5 pt-2.5 pb-1 text-sm leading-relaxed text-foreground wrap-anywhere">
+          {zh ? '主诉：' : 'Chief complaint: '}{handoff.chiefComplaint ?? (zh ? '未整理' : 'Not summarized')}
+        </p>
+        {handoff.summary && handoff.summary !== handoff.chiefComplaint ? (
+          <p className="px-3.5 pb-1 text-[13.5px] wrap-anywhere">{handoff.summary}</p>
         ) : null}
 
         {handoff.questions.length > 0 ? (
-          <div className={cn(
-            'px-3.5 pb-2.5 text-[13.5px] text-muted-foreground wrap-anywhere',
-            !leadSummary && 'pt-2.5',
-          )}>
+          <div className="px-3.5 pb-2.5 text-[13.5px] text-muted-foreground wrap-anywhere">
             <span>{zh ? '想问医生：' : 'Questions for doctor: '}</span>
             <span className="font-medium text-foreground">{handoff.questions.join(zh ? '；' : '; ')}</span>
           </div>

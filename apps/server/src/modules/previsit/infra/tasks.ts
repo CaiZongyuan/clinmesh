@@ -12,17 +12,40 @@ import type { PatientChannelSession, PatientChannelTarget } from '../../identity
 import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 
 const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: true, registration: true, turns: true }).extend({
+  organized: z.boolean().optional(),
   simulation: previsitSimulationSchema.optional(),
   collections: z.array(z.string()).optional(),
   records: z.array(previsitRecordSchema).max(256).optional(),
-  organization: previsitOrganizationSchema.optional(), intake: previsitIntakeSchema.optional(),
+  organization: previsitOrganizationSchema.extend({ chiefComplaint: previsitHandoffSchema.shape.chiefComplaint }).optional(),
+  intake: previsitIntakeSchema.optional(),
 })
 const receiptSchema = previsitReceiptSchema.safeExtend({ factsVersion: z.int().nonnegative() })
 const taskSchema = z.object({
   revision: z.int().nonnegative(), patientId: z.string().min(1), visitDate: z.iso.date(),
-  content: z.string().transform(value => contentSchema.parse(JSON.parse(value))),
+  content: z.string().transform(value => readContent(value)),
   receipt: z.string().transform(value => receiptSchema.parse(JSON.parse(value))).nullable(),
 })
+
+function readContent(value: string) {
+  const content = contentSchema.parse(JSON.parse(value))
+  if (content.organized === undefined) {
+    // 旧版只在逐轮记录中保存主诉，还曾将代填对象写成代述人。
+    const last = content.turns.at(-1)
+    content.organized = last?.mode === 'model' && !content.organization?.degraded
+    const organization = content.organization
+    if (organization && last?.mode === 'model') {
+      organization.chiefComplaint ??= last.chiefComplaint
+      organization.summary ??= last.summary
+    }
+    if (organization && content.turns.some(turn => turn.speakingFor)) delete organization.proxy
+  }
+  return content
+}
+
+function organizationState(content: z.infer<typeof contentSchema>) {
+  const speakingFor = content.turns.findLast(turn => turn.speakingFor)?.speakingFor
+  return { organized: content.organized ?? false, ...(speakingFor && { speakingFor }) }
+}
 
 function intakeContext(intake: PrevisitIntake): TurnContext {
   const { hidden, visible, visit, doctor } = intake
@@ -61,7 +84,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
   create: PrevisitTaskPort['create'] = (actor, input) => {
     const { workspaceId, epoch } = actor
     const { visitId, patientId, visitDate, registration } = input
-    const content = contentSchema.parse({ registration, records: input.records, messages: [], intake: input.intake })
+    const content = contentSchema.parse({ organized: false, registration, records: input.records, messages: [], intake: input.intake })
     if (registration && registration.visitDate !== visitDate) throw new CommandConflictError('挂号日期不符')
     this.unit.database.driver.prepare(`INSERT INTO previsit_task
       (workspace_id,epoch,visit_id,patient_id,visit_date,content) VALUES (?,?,?,?,?,?)`)
@@ -83,9 +106,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
         item.turn === source.turn && item.text.includes(source.quote))
     const last = task.content.turns.at(-1)
     const display = this.waitingRoom?.(session)
-    const speakingFor = task.content.turns.findLast(turn => turn.speakingFor)?.speakingFor
     return previsitTaskViewSchema.parse({
-      ...(speakingFor && { speakingFor }),
+      ...organizationState(task.content),
       ...(last && { latestTurn: {
         reply: last.reply, guides: last.guides, nextTarget: last.gap, intents: last.intents, questions: last.questions,
         urgentInPerson: last.needsOnsite, wrapUp: last.closure !== null, wrapUpReason: last.closure,
@@ -175,8 +197,9 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (output && suggestion) {
         const { changes, clues, collections, ...reply } = output
         content.collections = collections ?? []
-        const { questions, departmentMismatch } = reply
-        const subject = reply.speakingFor ?? turns.findLast(turn => turn.speakingFor)?.speakingFor
+        const { questions, departmentMismatch, chiefComplaint, summary } = reply
+        const previousSubject = organizationState(content).speakingFor
+        const subject = reply.speakingFor ?? previousSubject
         const current = this.facts.read(actor, scope)!
         const source = (quote: string) => ({ kind: 'patient' as const, sessionId, turn, quote })
         const updated = new Set<string>()
@@ -200,15 +223,16 @@ export class PrevisitTasks implements PrevisitTaskPort {
             ({ title, status: 'not-uploaded' as const, source: source(quote) }))] }),
         }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
         result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
+        // 更正或切换代填对象后，不能沿用旧主体的主诉和摘要。
+        const reset = updated.size > 0 || subject !== previousSubject
         content.organization = {
           ...(output.needsOnsite && { priority: { sessionId, turn } }),
           ...content.organization, questions: [...new Set([...(content.organization?.questions ?? []), ...(questions ?? [])])].slice(0, 64),
+          chiefComplaint: chiefComplaint ?? (reset ? undefined : content.organization?.chiefComplaint),
+          summary: summary ?? (reset ? undefined : content.organization?.summary),
           ...(departmentMismatch && { departmentMismatch }),
         }
-        if (reply.speakingFor === 'self') delete content.organization.proxy
-        else if (reply.speakingFor) content.organization.proxy = ({
-          mother: '母亲', father: '父亲', brother: '兄弟', sister: '姐妹', spouse: '配偶', child: '子女', relative: '其他亲属',
-        })[reply.speakingFor]
+        delete content.organization.degraded
       }
       if (content.organization?.priority) {
         delete result.presentation
@@ -217,6 +241,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       } else if (result.closure) {
         result = { ...result, gap: null, guides: [] }
       }
+      content.organized = result.mode === 'model'
       turns.push(result)
       content.simulation?.push({
         turn, source: turn === 1 ? 'preset' : 'model', status: result.mode === 'raw' ? 'degraded' : 'success',
@@ -235,7 +260,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (organization.degraded && (this.facts.read(actor, scope)?.facts.length ?? 0) > 0) {
         throw new CommandConflictError('存在就诊事实时不能标记未经智能整理')
       }
-      content.organization = organization
+      content.organization = { ...organization, chiefComplaint: content.organization?.chiefComplaint }
+      content.organized = !organization.degraded && !!content.messages.length
     })
   }
 
@@ -290,7 +316,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
-      ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }), organized: task.content.turns.some(turn => turn.mode === 'model'),
+      ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }),
+      ...organizationState(task.content),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
       }),
@@ -298,6 +325,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       questions: organization?.questions ?? [],
       ...(organization?.departmentMismatch && { departmentMismatch: organization.departmentMismatch }),
       ...(risk && { priority: { quote: risk.text, at: risk.at } }),
+      ...(organization?.chiefComplaint && { chiefComplaint: organization.chiefComplaint }),
       ...(organization?.summary && { summary: organization.summary }),
       ...(organization?.proxy && { proxy: organization.proxy }),
       ...(organization?.degraded && { degraded: organization.degraded }),

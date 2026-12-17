@@ -204,7 +204,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         const id = (concept: string) => first.visitFacts.facts.find((f) => f.concept === concept)!.factId
         await send('周四头晕，周六胃痛', '已按您说的改了这两处。', {
           changes: [
-            fact('symptom.dizziness', '周四头晕', id('symptom.dizziness')),
+            { ...fact('symptom.dizziness', '周四头晕', id('symptom.dizziness')), time: '周四' },
             fact('symptom.abdominal-pain', '周六胃痛', id('symptom.abdominal-pain')),
           ],
         })
@@ -218,7 +218,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         const dialog = page.getByRole('dialog')
         await expect(dialog.getByText('已改')).toHaveCount(2)
         await shot('review')
-        await dialog.getByText('周四头晕', { exact: false }).click()
+        await dialog.getByRole('button', { name: '本人 · 存在 · 头晕（周四） 已改', exact: true }).click()
         await expect(dialog.locator('mark')).toHaveText(['周三头晕', '周四头晕'])
         await shot('source')
         await page.getByLabel('更正内容').fill('周日头晕')
