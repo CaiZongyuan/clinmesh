@@ -34,6 +34,9 @@ export const previsitOrganizationSchema = z.strictObject({
   questions: z.array(z.string().trim().min(1).max(4000)).max(64),
   departmentMismatch: z.string().trim().min(1).max(400).optional(),
   priority: z.strictObject({ sessionId: z.uuid(), turn: z.int().positive() }).optional(),
+  summary: z.string().trim().min(1).max(4000).optional(),
+  proxy: z.string().trim().min(1).max(40).optional(),
+  degraded: z.literal(true).optional(),
 })
 export type PrevisitOrganization = z.infer<typeof previsitOrganizationSchema>
 
@@ -44,9 +47,13 @@ export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
   questions: previsitOrganizationSchema.shape.questions,
   departmentMismatch: previsitOrganizationSchema.shape.departmentMismatch,
   priority: z.strictObject({ at: timestamp, quote: z.string().min(1) }).optional(),
+  summary: previsitOrganizationSchema.shape.summary,
+  proxy: previsitOrganizationSchema.shape.proxy,
+  degraded: previsitOrganizationSchema.shape.degraded,
 }).refine(({ visitFacts, unasked }) => {
   const ids = visitFacts.facts.filter(item => item.status === 'not-asked').map(item => item.factId)
   return ids.length === unasked.length && ids.every((id, index) => id === unasked[index])
 }).refine(({ messages, priority }) => !priority || messages.some(item => item.text === priority.quote && item.at === priority.at))
+  .refine(({ degraded, visitFacts }) => !degraded || visitFacts.facts.length === 0)
 export type PrevisitHandoff = z.infer<typeof previsitHandoffSchema>
 export type PrevisitTaskView = z.infer<typeof previsitTaskViewSchema>

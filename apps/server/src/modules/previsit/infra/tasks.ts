@@ -186,6 +186,9 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (ref && !content.messages.some(item => item.sessionId === ref.sessionId && item.turn === ref.turn)) {
         throw new CommandConflictError('优先风险缺少原话')
       }
+      if (organization.degraded && (this.facts.read(actor, scope)?.facts.length ?? 0) > 0) {
+        throw new CommandConflictError('存在就诊事实时不能标记未经智能整理')
+      }
       content.organization = organization
     })
   }
@@ -202,7 +205,12 @@ export class PrevisitTasks implements PrevisitTaskPort {
   }
 
   private freeze(actor: ActorContext, scope: TaskScope, handedAt: string, method: 'patient' | 'reception', revision?: number) {
-    const factsVersion = this.facts.read(actor, scope)!.version
+    const task = this.find({ ...actor, scopeId: scope.visitId })
+    const currentFacts = this.facts.read(actor, scope)!
+    if (task?.content.organization?.degraded && currentFacts.facts.length > 0) {
+      throw new CommandConflictError('存在就诊事实时不能标记未经智能整理')
+    }
+    const factsVersion = currentFacts.version
     const receipt = receiptSchema.parse({ factsVersion, method, reviewed: method === 'patient', handedAt, version: 1 })
     const result = this.unit.database.driver.prepare(`UPDATE previsit_task SET revision=revision+1,receipt=?
       WHERE workspace_id=? AND epoch=? AND visit_id=? AND patient_id=? AND (revision=? OR ? IS NULL) AND receipt IS NULL`)
@@ -228,6 +236,9 @@ export class PrevisitTasks implements PrevisitTaskPort {
       questions: organization?.questions ?? [],
       ...(organization?.departmentMismatch && { departmentMismatch: organization.departmentMismatch }),
       ...(risk && { priority: { quote: risk.text, at: risk.at } }),
+      ...(organization?.summary && { summary: organization.summary }),
+      ...(organization?.proxy && { proxy: organization.proxy }),
+      ...(organization?.degraded && { degraded: organization.degraded }),
     })
   }
 }

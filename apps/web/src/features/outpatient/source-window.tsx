@@ -58,9 +58,10 @@ export function restoreFocusSnapshot(snapshot: FocusRestoreSnapshot | undefined,
 }
 
 /** 核对资料时保留原工作面与助手上下文，关闭时回到触发控件或先前病历编辑光标位置。 */
-export function SourceWindow({ title, heading, children, close, back, zh = true, wide = false, maximizable = false, restoreTarget }: {
+export function SourceWindow({ title, heading, meta, children, close, back, zh = true, wide = false, maximizable = false, restoreTarget }: {
   title: string
   heading?: string
+  meta?: ReactNode
   children: ReactNode
   close: () => void
   back?: (() => void) | undefined
@@ -84,7 +85,9 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
       top: Math.max(16, Math.min(Math.max(16, innerHeight - node.offsetHeight - 72), y)),
     })
     const reset = () => {
-      const region = document.getElementById('doctor-case-section-record') ?? document.querySelector('[data-changeset-section="record"]')
+      const region = document.querySelector('[data-changeset-section="record"]')
+        ?? document.querySelector('[role="tabpanel"]:not([hidden])')
+        ?? document.getElementById('doctor-case-section-record')
       const rect = region?.getBoundingClientRect()
       const center = rect?.width ? rect.x + rect.width / 2 : innerWidth / 2
       setWindowPos(clampPosition(center - node.offsetWidth / 2, innerHeight * .1))
@@ -110,7 +113,7 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
         : `max-h-[min(82vh,calc(100dvh-4rem))] ${wide ? 'w-[min(94vw,64rem)]' : 'w-[min(94vw,37rem)]'}`
     }`}>
     <div className="bg-background sticky top-0 z-10 flex shrink-0 items-center gap-2 border-b border-border px-4 py-2.5">
-      <h2 className={`flex-1 touch-none select-none font-semibold ${maximized ? '' : 'cursor-move'}`}
+      <div className={`flex flex-1 items-baseline gap-2 touch-none select-none ${maximized ? '' : 'cursor-move'}`}
         onPointerDown={event => {
           if (maximized || !panel.current) return
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -124,7 +127,10 @@ export function SourceWindow({ title, heading, children, close, back, zh = true,
             left: Math.max(16, Math.min(Math.max(16, innerWidth - node.offsetWidth - 16), event.clientX - drag.current.x)),
             top: Math.max(16, Math.min(Math.max(16, innerHeight - node.offsetHeight - 72), event.clientY - drag.current.y)),
           })
-        }}>{heading ?? title}</h2>
+        }}>
+        <h2 className="font-semibold">{heading ?? title}</h2>
+        {meta}
+      </div>
       {back && <Button variant="outline" size="sm" onClick={back}>{zh ? '返回列表' : 'Back'}</Button>}
       {maximizable && (
         <Button

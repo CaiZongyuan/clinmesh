@@ -210,6 +210,8 @@ export interface VisitFactScope {
 
 type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
 
+export class InvalidVisitFactSource extends Error {}
+
 export interface VisitFactsPort {
   read(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, version?: number): VisitFacts | undefined
   writeInCurrentTransaction(actor: ActorContext, scope: VisitFactScope, input: VisitFactWrite,

@@ -340,12 +340,13 @@ type Props = {
   zh?: boolean
   canWrite?: boolean
   restoreTarget?: FocusRestoreSnapshot | undefined
+  initialDocumentId?: string | undefined
 }
 
-export default function ExternalDocuments({ caseId, patientId, scope, close, canWrite = true, zh = true, restoreTarget }: Props) {
+export default function ExternalDocuments({ caseId, patientId, scope, close, canWrite = true, zh = true, restoreTarget, initialDocumentId }: Props) {
   const path = `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/external-documents`
   const client = useQueryClient()
-  const [selected, select] = useState<string>()
+  const [selected, select] = useState<string | undefined>(initialDocumentId)
   const list = useQuery({
     queryKey: ['external-documents', scope, caseId],
     retry: false,
@@ -359,8 +360,8 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
 
   // 切换病例或患者时立即关闭原件展示
   useEffect(() => {
-    select(undefined)
-  }, [caseId, patientId])
+    select(initialDocumentId)
+  }, [caseId, patientId, initialDocumentId])
 
   useEffect(() => {
     const hide = () => select(undefined)
