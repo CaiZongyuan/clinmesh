@@ -2345,6 +2345,7 @@ function isPermittedPatientSpecifier(specifier: string): boolean {
     || specifier === 'lucide-react'
     || specifier === 'zod/mini'
     || specifier === '@clinmesh/contracts/patient-channel'
+    || specifier === '@clinmesh/contracts/visit-fact-display'
     || specifier === '@clinmesh/openui/patient'
     || specifier === '@clinmesh/ui/styles.css'
   ) {
@@ -2361,12 +2362,20 @@ function checkPatientSources(root: string, errors: string[]) {
   const files = globSync('**/*.{ts,tsx,js,jsx,mjs,mts}', { cwd: dir }).map(file => resolve(dir, file))
   const contract = resolve(root, 'packages/contracts/src/patient-channel.ts')
   if (existsSync(contract)) files.push(contract)
+  // 患者端与医生端共用的就诊事实展示文件：只允许对就诊事实合同做类型引用，不得把合同运行时带进患者包
+  const factDisplay = resolve(root, 'packages/contracts/src/visit-fact-display.ts')
+  if (existsSync(factDisplay)) files.push(factDisplay)
   for (const file of files) {
     const source = extractSourceSignals(file, readFileSync(file, 'utf8'))
     const local = file.replaceAll(sep, '/')
     if (source.nonLiteralDynamicImportLines.length) errors.push(local + ': dynamic import must be literal')
-    for (const { specifier } of source.imports) {
+    for (const { specifier, isTypeOnly } of source.imports) {
       if (file === contract && specifier === 'zod/mini') continue
+      if (file === factDisplay) {
+        if (isTypeOnly && specifier === './visit-facts.ts') continue
+        errors.push(local + ': forbidden patient dependency ' + specifier)
+        continue
+      }
       if (file !== contract && (isPermittedPatientSpecifier(specifier) ||
         (specifier.startsWith('.') && resolve(file, '..', specifier).startsWith(dir + sep)))) continue
       errors.push(local + ': forbidden patient dependency ' + specifier)

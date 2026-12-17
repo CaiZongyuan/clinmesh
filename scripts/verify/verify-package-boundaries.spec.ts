@@ -2333,6 +2333,23 @@ export { useState, createRoot, Badge, Sparkles, LazyPatientOpenUiRenderer }
   expect(verifyPackageBoundaries(root).errors.filter(e => e.includes('patient-h5'))).toEqual([])
 })
 
+it('allows the shared visit fact display file in patient-h5 only with type-only contract imports', () => {
+  const entry = "import { factLine } from '@clinmesh/contracts/visit-fact-display'\nexport { factLine }"
+  const allowed = createFixture({
+    'apps/patient-h5/src/main.tsx': entry,
+    'packages/contracts/src/visit-fact-display.ts': "import type { VisitFact } from './visit-facts.ts'\nexport const factLine = (fact: VisitFact) => fact",
+  })
+  expect(verifyPackageBoundaries(allowed).errors.filter(e => e.includes('forbidden patient dependency'))).toEqual([])
+
+  const runtime = createFixture({
+    'apps/patient-h5/src/main.tsx': entry,
+    'packages/contracts/src/visit-fact-display.ts': "import { visitFactVocabulary } from './visit-facts.ts'\nimport { z } from 'zod'\nexport const factLine = () => [visitFactVocabulary, z]",
+  })
+  const errors = verifyPackageBoundaries(runtime).errors.join('\n')
+  expect(errors).toContain('visit-fact-display.ts: forbidden patient dependency ./visit-facts.ts')
+  expect(errors).toContain('visit-fact-display.ts: forbidden patient dependency zod')
+})
+
 it('enforces 3-subpath isolation for packages/openui and server validator-only access', () => {
   const root = createFixture({
     'packages/openui/src/validator/bad.ts': `
