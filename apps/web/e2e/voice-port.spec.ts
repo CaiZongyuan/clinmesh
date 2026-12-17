@@ -90,7 +90,7 @@ test('中立语音在职工问诊、助手输入与设置试听入口完整连�
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('region', { name: '当前患者', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '展开问诊记录', exact: true }).click()
-  const hold = page.locator('[data-consultation-pip]').getByTestId('voice-hold-btn')
+  const hold = page.locator('[data-consultation-pip]').getByTestId('voice-continuous-btn')
   await hold.hover(); await page.mouse.down()
   await expect.poll(() => controls.includes('start')).toBe(true)
   currentSocket!.send(JSON.stringify({ type: 'interim', text: '胸闷两天。未定稿尾句', segments }))

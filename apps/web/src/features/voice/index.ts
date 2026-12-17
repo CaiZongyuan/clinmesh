@@ -18,3 +18,4 @@ export {
 export { interruptClinicalCapture } from './use-voice-capture.ts'
 export { uploadRecording } from './voice-api.ts'
 export { reserveFileTranscription } from './use-voice-capture.ts'
+export { useUnifiedVoiceButton } from './use-unified-voice-button.ts'

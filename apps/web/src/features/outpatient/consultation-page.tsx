@@ -18,11 +18,12 @@ import {
 } from '@clinmesh/ui/components/message-scroller'
 import { CircleAlertIcon, MessagesSquareIcon, RefreshCwIcon, SendIcon, SettingsIcon, SquareIcon, Volume2Icon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { ConsultationVoiceBar, useVoiceConfig, type UseSpeechPlaybackResult } from '../voice/index.ts'
+import { ConsultationVoiceBar, type UseSpeechPlaybackResult } from '../voice/index.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
+import type { useConsultationInput } from './use-consultation-input.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 
 export type Participate = (
@@ -72,13 +73,11 @@ function ConsultationScrollToBottomController({
 
 export function ConsultationPage({
   action,
-  caseId = 'consultation-case',
   compact = false,
   consultation,
-  draft,
+  input,
   locale,
   messages,
-  onDraftChange,
   patientBirthDate,
   patientGender,
   patientName,
@@ -87,13 +86,11 @@ export function ConsultationPage({
   speech,
 }: {
   action: ConsultationPageAction
-  caseId?: string
   compact?: boolean | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
-  draft?: string | undefined
+  input: ReturnType<typeof useConsultationInput>
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
-  onDraftChange?: ((next: string) => void) | undefined
   patientBirthDate?: string | undefined
   patientGender?: string | undefined
   patientName: string
@@ -101,42 +98,14 @@ export function ConsultationPage({
   suppressVoice?: boolean
   speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
-  const [uncontrolledMessage, setUncontrolledMessage] = useState('')
-  const [followBottomNonce, setFollowBottomNonce] = useState(0)
-  const message = draft ?? uncontrolledMessage
-  const setMessage = (updater: string | ((prev: string) => string)) => {
-    const next = typeof updater === 'function' ? updater(message) : updater
-    if (onDraftChange !== undefined) onDraftChange(next)
-    else setUncontrolledMessage(next)
-  }
-  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
-
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
+  const {
+    capture, config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled,
+    draft: message, setDraft: setMessage, followBottomNonce, followBottom, submitDoctorQuestion,
+    lastTextTurn, unanswered, replyStatus, replyExecuting,
+  } = input
   const optimisticMessage = action.pending && action.pendingMessage !== undefined
-    && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
+    && !(unanswered && lastTextTurn?.messageText === action.pendingMessage)
     ? action.pendingMessage : undefined
-
-  const submitDoctorQuestion = (rawText: string) => {
-    const cleaned = rawText.trim()
-    if (cleaned.length === 0 || action.pending || unanswered) return false
-    speech.interrupt()
-    action.onAsk(cleaned)
-    setFollowBottomNonce(current => current + 1)
-    return true
-  }
-
-  const handleVoiceTranscript = (transcript: string) => {
-    const cleaned = transcript.trim()
-    if (cleaned.length === 0) return
-    if (!submitDoctorQuestion(cleaned)) {
-      // Preserve spoken words in composer draft if a reply is currently in flight.
-      setMessage(prev => (prev.trim().length > 0 ? `${prev.trim()} ${cleaned}` : cleaned))
-    }
-  }
 
   return (
     <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-1' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
@@ -227,17 +196,13 @@ export function ConsultationPage({
         <div className="flex shrink-0 flex-col gap-2">
           {voiceModuleDisabled || suppressVoice ? null : (
             <ConsultationVoiceBar
-              caseId={caseId}
+              capture={capture}
               compact={compact}
               disabled={voicePolicyDisabled}
               isSpeaking={speech.isSpeaking}
               locale={locale}
-              onFinalTranscript={handleVoiceTranscript}
               onInterruptSpeech={speech.interrupt}
-              onSpeechStart={speech.interrupt}
-              policyDisabled={voicePolicyDisabled}
               speechError={speech.error}
-              browserFallbackAllowed={voiceConfig.browserFallbackAllowed}
               sttProvider={voiceConfig.sttProvider}
               ttsProvider={voiceConfig.ttsProvider}
             />
@@ -281,7 +246,7 @@ export function ConsultationPage({
                         className="ml-auto"
                         disabled={consultation.awaitingHuman || replyStatus === 'blocked'}
                         onClick={() => {
-                          setFollowBottomNonce(current => current + 1)
+                          followBottom()
                           action.onRetry()
                         }}
                         size="sm"

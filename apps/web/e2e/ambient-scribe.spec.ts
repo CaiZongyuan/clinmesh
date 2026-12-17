@@ -66,6 +66,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
     await expect(panel.getByText('院内口述。', { exact: true })).toBeVisible()
     await expect(page.getByTestId('voice-hold-btn')).toHaveCount(0)
+    await expect(page.getByTestId('voice-continuous-btn')).toHaveCount(0)
     await panelButton('隐私暂停').click()
     await expect(panelButton('恢复录音')).toBeEnabled()
     const frames = voice.audioFrames
@@ -228,5 +229,83 @@ for (const exam of [false, true]) test(exam
       }])
       await expect(physical).toHaveValue(vitals)
     }
+  } finally { await server.close(); await voice.close() }
+})
+
+test('面对面切换说话人及停止时，受控云识别的尾段归切换前的说话人', async ({ page, webRoot }) => {
+  const voice = await startControlledCloudDictation()
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'voice'], syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
+    voice: voice.voice,
+  })
+  try {
+    const { outpatientCaseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const { panel, button } = await openFaceToFaceScribe(page, server)
+    await button('患者同意开启录音').click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await page.locator('[data-consultation-pip-collapse]').click()
+    await expect(page.locator('[data-consultation-pill]')).toHaveAttribute('data-recording', 'true')
+    await button('展开问诊记录').click()
+    await expect(button('隐私暂停')).toBeEnabled()
+    expect(voice.starts).toBe(1)
+    await button('医生发言').click()
+    await expect.poll(() => voice.starts).toBe(2)
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toHaveCount(2)
+    await panel.getByRole('button', { name: '结束', exact: true }).click()
+    await expect(panel.getByText('已结束记录')).toBeVisible()
+    const response = await page.request.get(`${server.origin}/api/his/v1/voice/ambient-scribe?caseId=${outpatientCaseId}`, {
+      headers: await pageRoleHeader(page, server.origin),
+    })
+    expect(response.status()).toBe(200)
+    const { segments } = ambientViewSchema.parse(await response.json())
+    expect(segments.map(({ text, speaker, finalized }) => [text, speaker, finalized])).toEqual([
+      ['院内口述。', 'patient', true], ['未定稿尾句', 'patient', false],
+      ['院内口述。', 'doctor', true], ['未定稿尾句', 'doctor', false],
+    ])
+  } finally { await server.close(); await voice.close() }
+})
+
+test('助手私语立即暂停面诊，私语不写入面诊或问诊，结束后手动返回原说话人', async ({ page, webRoot }) => {
+  const voice = await startControlledCloudDictation()
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'voice'], syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
+    voice: voice.voice,
+  })
+  try {
+    const { outpatientCaseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const { panel, button } = await openFaceToFaceScribe(page, server)
+    const read = async () => {
+      const response = await page.request.get(`${server.origin}/api/his/v1/voice/ambient-scribe?caseId=${outpatientCaseId}`, {
+        headers: await pageRoleHeader(page, server.origin),
+      })
+      expect(response.status()).toBe(200)
+      return ambientViewSchema.parse(await response.json())
+    }
+    await button('医生发言').click()
+    await button('患者同意开启录音').click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await button('助手对话').click()
+    const whisper = page.getByTestId('assistant-voice-dictate-btn')
+    await whisper.click()
+    await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('未定稿尾句')
+    const resume = button('恢复录音')
+    await expect(resume).toBeVisible()
+    await expect(resume).toBeDisabled()
+    await expect.poll(async () => (await read()).segments.map(s => s.speaker)).toEqual(['doctor', 'doctor'])
+    await whisper.click()
+    await expect(page.getByLabel('向临床助手提问', { exact: true })).toHaveValue('院内口述。 未定稿尾句')
+    await expect(resume).toBeEnabled()
+    const paused = await read()
+    expect(paused.session?.status).toBe('paused')
+    expect(paused.segments).toHaveLength(2)
+    expect(voice.starts).toBe(2)
+    await resume.click()
+    await expect(panel.getByText('未定稿尾句', { exact: true })).toHaveCount(2)
+    await panel.getByRole('button', { name: '结束', exact: true }).click()
+    await expect(panel.getByText('已结束记录')).toBeVisible()
+    expect((await read()).segments.map(s => s.speaker)).toEqual(['doctor', 'doctor', 'doctor', 'doctor'])
+    expect(voice.starts).toBe(3)
   } finally { await server.close(); await voice.close() }
 })
