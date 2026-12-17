@@ -339,7 +339,7 @@ describe('doctor imaging page', () => {
     const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
     expect(await pending.findByText('胸部 CT 平扫')).toBeTruthy()
     expect(pending.getByText('助手建议胸部 CT 排查肺结节')).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-img-1', draftId: 'draft-img-1' }])
   })
 

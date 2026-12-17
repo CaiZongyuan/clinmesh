@@ -7,6 +7,8 @@ import {
   type ClinicianFieldEditOperation,
   type DiagnosisGroupItem,
 } from '@clinmesh/contracts/clinical-proposal'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
+import { diagnosisVerificationStatusSchema } from '@clinmesh/contracts/his'
 import type { ClinicalCatalog, DiagnosisDraftEntry, DiagnosisVerificationStatus, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -142,6 +144,14 @@ export function DiagnosisPage({
       })
   ), [safeDrafts])
 
+  const statusSuggestions = adoptedItems.flatMap(item => safeDrafts.flatMap(draft => {
+    if (draft.fieldPath !== `diagnosis.items[${item.rowId}].verificationStatus`) return []
+    const status = diagnosisVerificationStatusSchema.safeParse(draft.value)
+    return status.success ? [{ draft, item, status: status.data }] : []
+  }))
+  const otherFieldsGroup = dxGroup && statusSuggestions.length > 0
+    ? { ...dxGroup, agentDrafts: dxGroup.agentDrafts.filter(entry => !statusSuggestions.some(({ draft }) => draft.draftId === entry.draftId)) }
+    : dxGroup
   const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = useMemo(() => {
     const map = new Map<string, ChangesetAgentDraftEntry>()
@@ -631,53 +641,40 @@ export function DiagnosisPage({
                     <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
                   </div>
                   {entry.note ? <p className="text-xs text-muted-foreground break-words">{entry.note}</p> : null}
-                  <ListRowFieldDrafts group={dxGroup} rowId={entry.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
+                  <ListRowFieldDrafts group={otherFieldsGroup} rowId={entry.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
                 </div>
               </InlineDraftListRow>
             )
           })}
 
-          {agentAddRows.map(({ draft, item }) => {
+          {[...statusSuggestions, ...agentAddRows].map(suggestion => {
+            const { draft, item } = suggestion
             const info = resolveDisplay(item.catalogItemId)
-            const issues = extractRowIssues({
-              rowId: item.rowId,
-              draft,
-              previewGroup,
-            })
+            const status = 'status' in suggestion ? suggestion.status : undefined
             return (
-              <InlineDraftListRow
+              <OutpatientSuggestionRow
+                draft={draft}
+                action={status ? (zh ? '采纳' : 'Adopt') : (zh ? '加入' : 'Add')}
+                issues={extractRowIssues({ rowId: item.rowId, draft, previewGroup })}
                 disabled={readOnly}
-                fieldPath={draft.fieldPath}
-                issues={issues}
                 key={draft.draftId}
                 locale={locale}
-                mode="agent-add"
-                onAdopt={(confirmStale) => {
-                  if (dxGroup === undefined) return
-                  controller?.adoptMutation.mutate({
-                    scope: 'entry',
-                    groupId: dxGroup.groupId,
-                    draftId: draft.draftId,
-                    ...(confirmStale ? { confirmStale: true } : {}),
-                  })
-                }}
-                onDismiss={() => {
-                  if (dxGroup) controller?.dismissDraft(dxGroup.groupId, draft.draftId)
-                }}
+                onAdopt={confirmStale => dxGroup && controller?.adoptMutation.mutate({
+                  scope: 'entry', groupId: dxGroup.groupId, draftId: draft.draftId,
+                  ...(confirmStale ? { confirmStale: true } : {}),
+                })}
+                onDismiss={() => dxGroup && controller?.dismissDraft(dxGroup.groupId, draft.draftId)}
                 pending={mutationPending}
-                stale={draft.stale}
               >
-                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={item.role === 'primary' ? 'default' : 'secondary'}>
-                      {item.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, item.verificationStatus)}
-                    </Badge>
-                    <span className="font-medium text-foreground break-words">{info.display}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
-                  </div>
-                  {item.note ? <p className="text-xs text-muted-foreground break-words">{item.note}</p> : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{info.display}</span>
+                  <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
+                  {status ? <span>{zh ? '改为' : 'Change to'} {diagnosisStatusLabel(locale, status)}</span> : (
+                    <span>{item.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis} · {diagnosisStatusLabel(locale, item.verificationStatus)}</span>
+                  )}
                 </div>
-              </InlineDraftListRow>
+                {!status && item.note ? <p className="text-xs text-muted-foreground">{item.note}</p> : null}
+              </OutpatientSuggestionRow>
             )
           })}
         </div>

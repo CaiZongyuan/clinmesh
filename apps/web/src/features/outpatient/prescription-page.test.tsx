@@ -750,6 +750,24 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(mounted.props.actions.confirmNoMedication.onSubmit).not.toHaveBeenCalled()
   })
 
+  it.each(['采用', '忽略'] as const)('mid-rx 用药结论显示依据，%s后仅采用切换处方模式', async action => {
+    const initialChangeset = makeChangesetWithGroups([makeNoMedicationGroup({}, [{
+      draftId: 'decision', fieldPath: 'medicationConclusion.decision', kind: 'fill', value: 'no-medication',
+      turnId: 'turn-1', proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: NOW,
+      sourceReferences: [], rationale: '合成用药指南第三页', stale: false, staleReason: null, staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: NOW, issues: [] },
+    }])])
+    renderPage({}, { initialChangeset })
+    expect(screen.getByText('建议：无需用药')).toBeTruthy()
+    expect(screen.getByText('依据 合成用药指南第三页')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: '无需用药说明（选填）' })).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: action }))
+    await waitFor(() => expect(screen.queryByText('建议：无需用药')).toBeNull())
+    const reason = screen.queryByRole('textbox', { name: '无需用药说明（选填）' })
+    if (action === '采用') expect(reason).toBeTruthy()
+    else expect(reason).toBeNull()
+  })
+
   it('助手起草的药品行与无需用药说明支持原位采纳、逐条丢弃与区块全部采纳/撤销本轮', async () => {
     const agentDrafts: ClinicalChangesetGroupView['agentDrafts'] = [
       {

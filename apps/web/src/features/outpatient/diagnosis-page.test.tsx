@@ -214,7 +214,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(screen.getByText(concept.code)).toBeTruthy()
     expect(reads).toEqual([concept.id])
     const user = userEvent.setup()
-    if (source === 'agent') await user.click(screen.getByRole('button', { name: '采纳' }))
+    if (source === 'agent') await user.click(screen.getByRole('button', { name: '加入' }))
     await user.click(await screen.findByRole('button', { name: `编辑 ${concept.display}` }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByText(concept.display)).toBeTruthy()
@@ -238,6 +238,35 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(recorder.current!.getChangeset()).toBeNull()
     await user.click(dialog.getByRole('button', { name: '加入诊断' }))
     await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: 'diagnosis-1', note: '医生未保存的备注' })]))
+  })
+
+  it('mid-dx 核实状态与新增诊断展示依据，逐条采纳与忽略互不影响', async () => {
+    const timestamp = '2026-12-09T10:00:00+08:00'
+    const common = {
+      turnId: 'turn-1', proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: timestamp, sourceReferences: [],
+      stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed' as const, cdsEvaluated: false, checkedAt: timestamp, issues: [] },
+    }
+    const initialChangeset = makeDiagnosisChangeset({
+      items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'secondary' }],
+      agentDrafts: [
+        { ...common, draftId: 'status', fieldPath: 'diagnosis.items[dx-1].verificationStatus', kind: 'suggestion', value: 'refuted', rationale: '合成检查结果已排除' },
+        { ...common, draftId: 'add', fieldPath: 'diagnosis.items', kind: 'list-add', rowId: 'dx-2',
+          value: { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary' }, rationale: '合成指南第十页' },
+      ],
+    })
+    render(<DiagnosisPage {...props()} />, { initialChangeset })
+    const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
+    const user = userEvent.setup()
+    expect(pending.getByText(/改为 已排除/)).toBeTruthy()
+    expect(pending.getByText(/依据 合成检查结果已排除/)).toBeTruthy()
+    expect(pending.getByText(/依据 合成指南第十页/)).toBeTruthy()
+    expect(pending.getAllByText(/· 初步/)).toHaveLength(2)
+    await user.click(pending.getByRole('button', { name: '采纳' }))
+    expect(await pending.findByText(/· 已排除/)).toBeTruthy()
+    expect(pending.queryByText(/改为 已排除/)).toBeNull()
+    await user.click(pending.getByRole('button', { name: '忽略' }))
+    await waitFor(() => expect(pending.queryByText('合成诊断2')).toBeNull())
+    expect(pending.getByText(/· 已排除/)).toBeTruthy()
   })
 
   it.each(['替换', '追加', '忽略'] as const)('列表行字段补充建议可查看对比并%s，真实控制器提交后消失', async choice => {

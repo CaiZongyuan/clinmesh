@@ -91,6 +91,7 @@ import {
   type MedicationComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
@@ -242,10 +243,11 @@ function PrescriptionPageContent({
   const rxUnadoptedCount = countSafeUnadoptedDraftsInGroup(rxGroup)
   const noMedUnadoptedCount = countSafeUnadoptedDraftsInGroup(noMedGroup)
 
+  const decisionDrafts = safeNoMedDrafts.filter(draft => draft.fieldPath === 'medicationConclusion.decision' && draft.value === 'no-medication')
   const [modeOverride, setModeOverride] = useState<'prescription' | 'no-medication' | null>(null)
   const mode: 'prescription' | 'no-medication' = noMedicationConclusion !== undefined
     ? 'no-medication'
-    : noMedGroup !== undefined
+    : noMedGroup?.payload.decision === 'no-medication' || typeof noMedGroup?.payload.reason === 'string' || (decisionDrafts.length === 0 && safeNoMedDrafts.length > 0)
       ? 'no-medication'
       : rxGroup !== undefined
         ? 'prescription'
@@ -1320,6 +1322,24 @@ function PrescriptionPageContent({
         </h3>
         {conclusionModeControl}
       </div>
+      {noMedGroup && !hasActivePrescription && noMedicationConclusion === undefined ? decisionDrafts.map(draft => (
+        <OutpatientSuggestionRow
+          key={draft.draftId}
+          draft={draft}
+          action={zh ? '采用' : 'Adopt'}
+          locale={locale}
+          issues={draft.precheck.issues}
+          disabled={readOnly}
+          pending={mutationPending}
+          onAdopt={confirmStale => controller?.adoptMutation.mutate({
+            scope: 'entry', groupId: noMedGroup.groupId, draftId: draft.draftId,
+            ...(confirmStale ? { confirmStale: true } : {}),
+          })}
+          onDismiss={() => controller?.dismissDraft(noMedGroup.groupId, draft.draftId)}
+        >
+          {zh ? '建议：' : 'Suggested: '}{messages.noMedicationMode}
+        </OutpatientSuggestionRow>
+      )) : null}
 
       {editError === null || composerOpen || (directDisallowedCatalogIds.size > 0 && rejectedIndicationCount > 0) ? null : (
         <ErrorAlert

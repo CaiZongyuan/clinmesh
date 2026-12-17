@@ -375,7 +375,7 @@ describe('doctor pathology consultation page', () => {
     expect(await pending.findByText('乳腺切片病理会诊')).toBeTruthy()
     expect(pending.getByText('助手建议复核病灶切除切片')).toBeTruthy()
     expect(pending.getByText(/乳腺病灶切除术/)).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-path-1', draftId: 'draft-path-1' }])
   })
 
