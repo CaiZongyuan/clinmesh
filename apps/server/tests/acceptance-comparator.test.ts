@@ -81,6 +81,17 @@ function makeObservation(
 }
 
 describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
+  it('PV-32 和 PV-33 对同一限定键分别要求追问和禁止追问', () => {
+    for (const id of ['PV-32', 'PV-33']) {
+      const item = getCase(id)
+      const turn = item.expect!.next!.afterTurn
+      const nextTarget = 'symptom.radiation.location'
+      const result = evaluateAcceptanceCaseRun(item, makeObservation(id, { turns: [makeTurn({ turn, nextTarget })] }))
+      const targetDiffs = result.diffs.filter(diff => diff.path === `turns[${turn}].nextTarget`)
+      expect(targetDiffs).toHaveLength(id === 'PV-32' ? 0 : 1)
+    }
+  })
+
   describe('G1 封闭世界', () => {
     it('正例：仅含期望事实与不详/未问事实时通过，允许额外清单内的事实亦放行', () => {
       const pv07 = getCase('PV-07')
@@ -703,16 +714,16 @@ describe('冻结用例比对器纯函数单元测试（G1–G8）', () => {
 
     it('适配层按 R5-9 字段规范提取每轮输出', () => {
       const adapted = adaptPrevisitTurnOutput({
-        turnOutput: {
-          replyText: '大概每次持续多久？',
-          nextTarget: 'symptom.chest-discomfort#episodeDuration',
-          replyGuides: ['两三分钟', '十几分钟', '说不清'],
-          card: { type: 'metric', title: '检验指标', refs: ['res-ldl'] },
-          intents: ['intent.new-symptom'],
-          patientQuestions: [{ turn: 1, text: '算高吗？' }],
-          urgentInPerson: false,
-          wrapUp: false,
-        },
+        revision: 1, visitFacts: { version: 0, facts: [], clues: [] },
+        messages: [{ sessionId: SESSION_ID, turn: 1, text: '算高吗？', at: new Date().toISOString() }],
+        turns: [{
+          mode: 'model', changes: [], reply: '大概每次持续多久？',
+          gap: 'symptom.chest-discomfort#episodeDuration',
+          guides: ['两三分钟', '十几分钟', '说不清'],
+          card: { kind: 'metric', recordIds: ['res-ldl'] },
+          intents: ['intent.new-symptom'], questions: ['算高吗？'],
+          needsOnsite: false, closure: null,
+        }],
       }, 1)
       expect(adapted.replyText).toBe('大概每次持续多久？')
       expect(adapted.nextTarget).toBe('symptom.chest-discomfort#episodeDuration')

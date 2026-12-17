@@ -1,3 +1,4 @@
+import type { PrevisitIntake } from './intake.ts'
 import type { Suggestion, TurnContext } from './turn.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitRegistrationContext } from '@clinmesh/contracts/patient-channel'
@@ -13,6 +14,7 @@ export interface TaskScope {
 export interface PrevisitTaskPort {
   create(actor: ActorContext, input: TaskScope & {
     visitDate: string
+    intake?: PrevisitIntake
     registration?: PrevisitRegistrationContext | undefined
   }): void
   suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
@@ -29,3 +31,4 @@ export const PREVISIT_TASK_PORT = createPortToken<PrevisitTaskPort>('previsit.ta
 export { rawTurn, openingReply } from './turn.ts'
 export type { Suggestion } from './turn.ts'
 export { containsForbiddenClinicalDirective, buildPrevisitForbiddenTerms } from './output-guard.ts'
+export { previsitIntakeSchema, visiblePrescriptionSchema, visibleResultSchema } from './intake.ts'

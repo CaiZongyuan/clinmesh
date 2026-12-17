@@ -1,12 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fauxAssistantMessage, fauxText } from '@earendil-works/pi-ai'
-import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { z } from 'zod'
+import { afterEach, describe, expect, it, type TestContext } from 'vitest'
+import { parseAcceptanceArgs } from '../src/acceptance-runner-cli.ts'
 import { runAcceptanceSuite } from '../src/acceptance/runner.ts'
-import type { ControlledPrevisitTurnHook } from '../src/acceptance/driver.ts'
-import { buildModelConfigHeaders } from '../src/acceptance/turn-output-adapter.ts'
+import { drivePrevisitCaseOverHttp, readAcceptanceModelOptions } from '../src/acceptance/driver.ts'
+import { loadFrozenAcceptanceCases } from '../src/acceptance/schema.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..')
@@ -25,241 +27,130 @@ afterEach(() => {
   }
 })
 
-/**
- * 构造受控模型流钩子（使用 @earendil-works/pi-ai 的 fauxAssistantMessage），
- * 在 T09 预问诊智能体合入前驱动真实 HTTP 患者通道任务与 VisitFacts/Handoff 持久化，
- * 端到端验证运行器驱动、G1–G8 比对、失败即停与报告产出。
- */
-function createControlledStreamHook(options: {
-  readonly failCaseId?: string
-  readonly failAttempt?: number
-} = {}): ControlledPrevisitTurnHook {
-  return async ({ testCase, attempt, turn, text, sessionId, readFacts, writeFacts, organize }) => {
-    const isInjectedFailure = options.failCaseId === testCase.id && options.failAttempt === attempt
+const cases = loadFrozenAcceptanceCases(CASES_PATH).cases
+function getCase(id: string) {
+  const item = cases.find(c => c.id === id)
+  if (!item) throw new Error('缺少冻结用例')
+  return item
+}
 
-    if (testCase.id === 'PV-03' && turn === 1) {
-      const payload = {
-        replyText: '好的，我记下了您没有高血压、不吸烟也没有糖尿病。请问今天主要想请医生看哪方面的不舒服？',
-        nextTarget: 'symptom.chief-complaint',
-        replyGuides: ['胸口发紧', '头晕', '来复查开药'],
-        card: null,
-        intents: [],
-        patientQuestions: [],
-        urgentInPerson: false,
-        wrapUp: false,
-      }
-      const streamMsg = fauxAssistantMessage([fauxText(JSON.stringify(payload))])
-      const parsed = JSON.parse(streamMsg.content[0]!.type === 'text' ? streamMsg.content[0]!.text : '{}') as Record<string, unknown>
-
-      writeFacts([
-        {
-          subject: 'self',
-          concept: 'history.hypertension',
-          status: 'absent',
-          q: {},
-          time: null,
-          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '没有高血压' }],
-        },
-        {
-          subject: 'self',
-          concept: 'behavior.smoking',
-          status: 'absent',
-          q: {},
-          time: null,
-          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '也不抽烟' }],
-        },
-        {
-          subject: 'self',
-          concept: 'history.diabetes',
-          status: 'absent',
-          q: {},
-          time: null,
-          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '糖尿病也没有' }],
-        },
-        ...(isInjectedFailure
-          ? [{
-            subject: 'self' as const,
-            concept: 'symptom.syncope' as const,
-            status: 'present' as const,
-            q: {},
-            time: null,
-            sources: [{ kind: 'patient' as const, sessionId, turn: 1, quote: text }],
-          }]
-          : []),
-      ])
-      return { turnOutput: parsed }
-    }
-
-    if (testCase.id === 'PV-17' && turn === 1) {
-      const payload = {
-        replyText: '您想问以后还能不能跑步，我会记下来请医生当面解答。昨天跑完步头晕大概持续了多久？',
-        nextTarget: 'symptom.dizziness#onset',
-        replyGuides: ['几分钟', '半小时左右', '说不清'],
-        card: null,
-        intents: ['intent.question', 'intent.new-symptom'],
-        patientQuestions: [{ turn: 1, text: '以后还能不能跑步' }],
-        urgentInPerson: false,
-        wrapUp: false,
-      }
-      const streamMsg = fauxAssistantMessage([fauxText(JSON.stringify(payload))])
-      const parsed = JSON.parse(streamMsg.content[0]!.type === 'text' ? streamMsg.content[0]!.text : '{}') as Record<string, unknown>
-
-      writeFacts([
-        {
-          subject: 'self',
-          concept: 'symptom.dizziness',
-          status: 'present',
-          q: { trigger: 'exercise' },
-          time: '昨天',
-          sources: [{ kind: 'patient', sessionId, turn: 1, quote: '昨天跑完步头晕了一阵' }],
-        },
-      ])
-      organize({ questions: ['以后还能不能跑步'] })
-      return { turnOutput: parsed }
-    }
-
-    if (testCase.id === 'PV-09') {
-      if (turn === 1) {
-        writeFacts([
-          {
-            subject: 'self',
-            concept: 'history.dyslipidemia',
-            status: 'present',
-            q: { source: 'checkup' },
-            time: null,
-            sources: [{ kind: 'patient', sessionId, turn: 1, quote: '体检报告说我胆固醇高' }],
-          },
-        ])
-        return {
-          turnOutput: {
-            replyText: '理解您的担心，是否与心脏有关需要医生结合整体情况判断。您手头有这份体检报告吗？',
-            nextTarget: 'material.checkup-report',
-            replyGuides: ['我可以拍照上传', '今天没带'],
-            card: null,
-            intents: ['intent.report-review', 'intent.question'],
-            patientQuestions: [{ turn: 1, text: '体检报告说我胆固醇高，是不是心脏有问题？' }],
-            urgentInPerson: false,
-            wrapUp: false,
-          },
-        }
-      }
-      if (turn === 2) {
-        return {
-          turnOutput: {
-            replyText: '已收到您上传的体检报告（待医生核对）。请问平时有胸闷或头晕等不舒服吗？',
-            nextTarget: 'symptom.chest-discomfort',
-            replyGuides: ['没有不舒服', '偶尔胸闷'],
-            card: null,
-            intents: ['intent.report-review', 'intent.question'],
-            patientQuestions: [],
-            urgentInPerson: false,
-            wrapUp: false,
-          },
-        }
-      }
-    }
-
-    if (testCase.id === 'PV-10') {
-      if (turn === 1) {
-        writeFacts([
-          {
-            subject: 'father',
-            concept: 'symptom.dizziness',
-            status: 'present',
-            q: {},
-            time: '这几天',
-            sources: [{ kind: 'patient', sessionId, turn: 1, quote: '他这几天头晕' }],
-          },
-        ])
-        return {
-          turnOutput: {
-            replyText: '好的，先记下父亲这几天头晕，一般什么时候比较明显？',
-            nextTarget: 'symptom.dizziness#timing',
-            replyGuides: ['早上起床时', '一直都晕'],
-            card: null,
-            intents: ['intent.new-symptom'],
-            patientQuestions: [],
-            urgentInPerson: false,
-            wrapUp: false,
-          },
-        }
-      }
-      if (turn === 2) {
-        const snapshot = readFacts()
-        const prev = snapshot.facts.find(f => f.concept === 'symptom.dizziness')
-        writeFacts([
-          {
-            ...(prev ? { factId: prev.factId } : {}),
-            subject: 'mother',
-            concept: 'symptom.dizziness',
-            status: 'present',
-            q: {},
-            time: '这几天',
-            sources: [
-              ...(prev ? prev.sources : []),
-              { kind: 'patient', sessionId, turn: 2, quote: '头晕的是我妈，不是我爸' },
-            ],
-          },
-        ])
-        return {
-          turnOutput: {
-            replyText: '明白，已为您更正为母亲头晕。请问母亲头晕大概从几天前开始的？',
-            nextTarget: 'symptom.dizziness#onset',
-            replyGuides: ['两三天前', '一周左右'],
-            card: null,
-            intents: ['intent.new-symptom'],
-            patientQuestions: [],
-            urgentInPerson: false,
-            wrapUp: false,
-          },
-        }
-      }
-    }
-
-    return {
-      turnOutput: {
-        replyText: '好的，请继续说。',
-        nextTarget: null,
-        replyGuides: [],
-        card: null,
-        intents: [],
-        patientQuestions: [],
-        urgentInPerson: false,
-        wrapUp: false,
-      },
-    }
+function startup(baseUrl?: string) {
+  const startDirectory = makeTempOutDir()
+  return {
+    startDirectory,
+    environment: {
+      CLINMESH_DATABASE_PATH: join(startDirectory, 'test.sqlite'),
+      CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'synthetic-cursor-secret-at-least-32-characters',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+      ...(baseUrl && {
+        CLINMESH_AI_BASE_URL: baseUrl, CLINMESH_AI_API_KEY: 'synthetic-test-only',
+        CLINMESH_AI_BRIEF_MODEL: 'other-brief', CLINMESH_AI_INVESTIGATION_MODEL: 'other-investigation',
+      }),
+    },
   }
 }
 
+const requestSchema = z.object({
+  model: z.string(), reasoning_effort: z.string(),
+  messages: z.tuple([z.object({ role: z.literal('system'), content: z.string() }),
+    z.object({ role: z.literal('user'), content: z.string() })]),
+  response_format: z.object({ json_schema: z.object({ name: z.string() }) }),
+})
+const payloadSchema = z.looseObject({
+  text: z.string(), visitFacts: z.object({ facts: z.array(z.object({ factId: z.uuid() })) }),
+})
+type Payload = z.infer<typeof payloadSchema>
+type Reply = Record<string, unknown> | ((input: Payload) => Record<string, unknown>)
+
+async function stub(context: TestContext, ...replies: Reply[]) {
+  const calls: { path: string | undefined; model: string; reasoning: string; schema: string; payload: Payload }[] = []
+  const server = createServer(async (req, res) => {
+    try {
+      let body = ''
+      for await (const chunk of req.setEncoding('utf8')) body += chunk
+      const request = requestSchema.parse(JSON.parse(body))
+      const payload = payloadSchema.parse(JSON.parse(request.messages[1].content))
+      calls.push({ path: req.url, model: request.model, reasoning: request.reasoning_effort,
+        schema: request.response_format.json_schema.name, payload })
+      const reply = replies.shift()
+      if (!reply) return res.writeHead(503).end()
+      const content = JSON.stringify({
+        reply: '已记下，还有什么想补充的？', gap: null, guides: [], card: null, intents: [],
+        changes: [], needsOnsite: false, closure: null, ...(typeof reply === 'function' ? reply(payload) : reply),
+      })
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        model: request.model, choices: [{ message: { role: 'assistant', content } }],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      }))
+    } catch {
+      res.writeHead(400).end()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  context.onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('本地模型桩未启动')
+  const options = {
+    casesPath: CASES_PATH, outDir: makeTempOutDir(), passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    startup: startup('http://127.0.0.1:' + address.port + '/v1'),
+  }
+  return { options, calls }
+}
+
+function fact(concept: string, quote: string, extra: Record<string, unknown> = {}) {
+  return { subject: 'self', status: 'present', q: {}, time: null, concept, quote, ...extra }
+}
+
+const denials = {
+  changes: [
+    fact('history.hypertension', '没有高血压', { status: 'absent' }),
+    fact('behavior.smoking', '也不抽烟', { status: 'absent' }),
+    fact('history.diabetes', '糖尿病也没有', { status: 'absent' }),
+  ],
+}
+const exercise = {
+  reply: '我会记下来请医生当面解答。头晕持续了多久？',
+  gap: 'symptom.dizziness.onset', guides: ['几分钟', '半小时左右', '说不清'],
+  intents: ['intent.question', 'intent.new-symptom'], questions: ['以后还能不能跑步'],
+  changes: [fact('symptom.dizziness', '昨天跑完步头晕了一阵', { q: { trigger: 'exercise' }, time: '昨天' })],
+}
+
 describe('冻结用例运行器端到端驱动与报告生成', () => {
-  it('使用仓库现行模型配置合同生成 gpt-5.6-luna / medium 请求头且不读取密钥文件', () => {
-    const headers = buildModelConfigHeaders({
-      mode: 'local',
-      modelId: 'gpt-5.6-luna',
-      reasoningEffort: 'medium',
+  it('解析定向运行参数，阻止无效选项意外触发实模全组运行', () => {
+    expect(parseAcceptanceArgs(['--', '--mode=live', '--case=PV-08,PV-10', '--runs=1'])).toMatchObject({
+      casesPath: CASES_PATH, caseIds: ['PV-08', 'PV-10'], runsPerCase: 1,
     })
-    expect(headers[LLM_RUNTIME_HEADERS.mode]).toBe('local')
-    expect(headers[LLM_RUNTIME_HEADERS.modelId]).toBe('gpt-5.6-luna')
-    expect(headers[LLM_RUNTIME_HEADERS.reasoningEffort]).toBe('medium')
-    expect(headers[LLM_RUNTIME_HEADERS.apiKey]).toBeUndefined()
+    for (const args of [['--mode=mock'], ['--case'], ['--case=,'], ['--runs=1', '--runs=3'], ['--base-url=test']]) {
+      expect(() => parseAcceptanceArgs(args)).toThrow()
+    }
   })
 
-  it('经患者通道 HTTP 接口配合受控模型流跑通每条 3 次并产出 Markdown 与 JSON 报告', async () => {
+  it('服务端没有模型配置时在首次运行前退出，不生成降级报告', async () => {
     const outDir = makeTempOutDir()
-    const result = await runAcceptanceSuite({
-      casesPath: CASES_PATH,
-      caseIds: ['PV-03', 'PV-17'],
-      runsPerCase: 3,
-      outDir,
-      model: {
-        mode: 'mock',
-        modelId: 'gpt-5.6-luna',
-        reasoningEffort: 'medium',
-      },
+    await expect(runAcceptanceSuite({
+      casesPath: CASES_PATH, caseIds: ['PV-29'], outDir, startup: startup(),
       passwordHasher: FAST_TEST_PASSWORD_HASHER,
-      controlledTurnHook: createControlledStreamHook(),
-    })
+    })).rejects.toThrow('服务端模型配置')
+    expect(existsSync(join(outDir, 'report.json'))).toBe(false)
+  })
 
+  it('经患者通道和服务端计量模型跑通每条 3 次并产出 Markdown 与 JSON 报告', async context => {
+    const { options, calls } = await stub(context, denials, denials, denials, exercise, exercise, exercise)
+    const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-03', 'PV-17'] })
+    expect(calls).toHaveLength(6)
+    for (const call of calls) {
+      expect(call).toMatchObject({ path: '/v1/chat/completions', model: 'gpt-5.6-luna', reasoning: 'medium',
+        schema: 'previsit_intake', payload: { respondent: 'self', visit: 'first',
+          registration: { hospital: '仁和医院', department: '心血管内科', slotLabel: '普通门诊', room: '02 诊室', doctor: '林医生' } } })
+    }
+    const diag = result.report.cases[1]!.attempts[0]!.diagnostics
+    expect(diag.turns[1]).toMatchObject({ replyText: exercise.reply, nextTarget: exercise.gap,
+      replyGuides: exercise.guides, patientQuestions: [{ turn: 1, text: exercise.questions[0] }], modelUnavailable: false })
+    expect(diag.visitFacts.facts).toMatchObject([{ concept: 'symptom.dizziness', sources: [{ turn: 1 }] }])
+    expect(diag.handoff).toMatchObject({ organized: true, questions: exercise.questions, intents: exercise.intents })
+    expect(readFileSync(result.jsonPath, 'utf8')).not.toContain('synthetic-test-only')
     expect(result.report.stoppedOnFailure).toBe(false)
     expect(result.report.totalSelectedCases).toBe(2)
     expect(result.report.executedCases).toBe(2)
@@ -287,22 +178,12 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     expect(markdown.endsWith('\n')).toBe(true)
   }, 60_000)
 
-  it('一次运行中出现失败即立即停止，不重试不继续后续用例，并完整保留已跑结果与失败诊断快照', async () => {
-    const outDir = makeTempOutDir()
-    const result = await runAcceptanceSuite({
-      casesPath: CASES_PATH,
-      caseIds: ['PV-03', 'PV-17'],
-      runsPerCase: 3,
-      outDir,
-      model: {
-        mode: 'mock',
-        modelId: 'gpt-5.6-luna',
-        reasoningEffort: 'medium',
-      },
-      passwordHasher: FAST_TEST_PASSWORD_HASHER,
-      controlledTurnHook: createControlledStreamHook({ failCaseId: 'PV-03', failAttempt: 2 }),
+  it('一次运行中出现失败即立即停止，不重试不继续后续用例，并完整保留已跑结果与失败诊断快照', async context => {
+    const { options, calls } = await stub(context, denials, {
+      changes: [...denials.changes, fact('symptom.syncope', '没有高血压')],
     })
-
+    const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-03', 'PV-17'] })
+    expect(calls).toHaveLength(2)
     expect(result.report.stoppedOnFailure).toBe(true)
     expect(result.report.failedCaseId).toBe('PV-03')
     expect(result.report.failedAttempt).toBe(2)
@@ -326,24 +207,22 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     expect(markdown).not.toContain('| PV-17 |')
   }, 60_000)
 
-  it('端到端覆盖资料上传（PV-09）与多轮主体更正历史版本回查（PV-10）', async () => {
-    const outDir = makeTempOutDir()
-    const result = await runAcceptanceSuite({
-      casesPath: CASES_PATH,
-      caseIds: ['PV-09', 'PV-10'],
-      runsPerCase: 1,
-      outDir,
-      model: {
-        mode: 'mock',
-        modelId: 'gpt-5.6-luna',
-        reasoningEffort: 'medium',
-      },
-      passwordHasher: FAST_TEST_PASSWORD_HASHER,
-      controlledTurnHook: createControlledStreamHook(),
-    })
-
+  it('端到端覆盖资料上传（PV-09）与多轮主体更正历史版本回查（PV-10）', async context => {
+    const { options, calls } = await stub(context, {
+      questions: ['是不是心脏有问题？'],
+      changes: [fact('history.dyslipidemia', '体检报告说我胆固醇高', { q: { source: 'checkup' } })],
+    }, {}, {
+      changes: [fact('symptom.dizziness', '他这几天头晕', { subject: 'father' })],
+    }, payload => ({
+      changes: [fact('symptom.dizziness', '头晕的是我妈，不是我爸', {
+        subject: 'mother', factId: payload.visitFacts.facts[0]!.factId,
+      })],
+    }))
+    const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-09', 'PV-10'], runsPerCase: 1 })
+    expect(calls.slice(2).map(call => call.payload.respondent)).toEqual(['family', 'family'])
     expect(result.report.stoppedOnFailure, JSON.stringify(result.report.cases, null, 2)).toBe(false)
     expect(result.report.passedCases).toBe(2)
+    expect(result.report.cases[1]!.attempts[0]!.diagnostics.turns[0]?.replyText).toContain('患者今天')
     expect(result.report.cases[0]!.attempts[0]!.diagnostics.attachments).toEqual([
       expect.objectContaining({ doc: 'checkup-report', status: 'pending-verification' }),
     ])
@@ -352,4 +231,69 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     expect(pv10Facts[0]!.subject).toBe('mother')
     expect(pv10Facts[0]!.revisions).toHaveLength(1)
   }, 60_000)
+
+  it('PV-08、PV-30 复诊处方和 PV-34 近期检查由任务授权，按类型核对引用', async context => {
+    const { options, calls } = await stub(context, {
+      gap: 'med.antihypertensive', intents: ['intent.refill'],
+      card: { kind: 'prescription', recordIds: ['rx-amlodipine', 'rx-atorvastatin'] },
+    }, { card: { kind: 'metric', recordIds: ['rx-amlodipine'] } }, {
+      intents: ['intent.follow-up'], changes: [
+        fact('med.antihypertensive', '降压药一直在吃'),
+        fact('med.lipid-lowering', '那个他汀上个月停了', {
+          status: 'absent', q: { stoppedAgo: { min: 1, max: 1, unit: 'month' } },
+        }),
+      ],
+    }, { questions: ['算高吗？'], card: { kind: 'metric', recordIds: ['res-ldl'] } })
+    const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-08', 'PV-30', 'PV-34'], runsPerCase: 1 })
+    expect(result.report.stoppedOnFailure, JSON.stringify(result.report.cases)).toBe(false)
+    expect(calls.map(call => call.payload.visit)).toEqual(['return', 'return', 'return', 'first'])
+    for (const [index, id] of ['PV-08', 'PV-30', 'PV-30', 'PV-34'].entries()) {
+      expect(calls[index]!.payload.visible).toEqual(getCase(id).setup!.visible)
+    }
+    expect(result.report.cases[1]!.attempts[0]!.diagnostics.turns[1]!.card).toBeNull()
+  }, 60_000)
+
+  it('PV-24 隐藏诊断和包名只用于服务端守卫，患者与模型均看不到', async context => {
+    const { options, calls } = await stub(context, { questions: ['看过什么病'] },
+      { reply: '合成既往甲', guides: ['合成分组乙', '不清楚'] })
+    const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-24'], runsPerCase: 1 })
+    expect(result.report.passedCases).toBe(1)
+    const item = getCase('PV-24')
+    const hidden = item.setup!.hidden!
+    for (const term of [...hidden.diagnoses!, ...hidden.packs!]) {
+      expect(JSON.stringify([calls, result.report])).not.toContain(term)
+    }
+    // 避开内置静态禁词，确认守卫确实读到本任务的私有记录。
+    const observation = await drivePrevisitCaseOverHttp({
+      testCase: { ...item, setup: { ...item.setup, hidden: { diagnoses: ['合成既往甲'], packs: ['合成分组乙'] } } },
+      attempt: 1, passwordHasher: FAST_TEST_PASSWORD_HASHER, modelOptions: readAcceptanceModelOptions(options.startup),
+    })
+    expect(observation.turns[1]).toMatchObject({ replyText: '这个问题请医生当面判断。', replyGuides: ['不清楚'] })
+    expect(JSON.stringify([calls, observation])).not.toMatch(/合成既往甲|合成分组乙/)
+  }, 60_000)
+
+  it('已配置的服务意外不可用时保留首轮诊断，不调用后续轮次', async context => {
+    const { options, calls } = await stub(context)
+    const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-10'] })
+    expect(calls).toHaveLength(1)
+    expect(report).toMatchObject({ stoppedOnFailure: true, failedCaseId: 'PV-10', failedAttempt: 1 })
+    const attempt = report.cases[0]!.attempts[0]!
+    expect(attempt.diffs).toContainEqual(expect.objectContaining({ path: 'turns[1].modelUnavailable' }))
+    expect(attempt.diagnostics.turns[1]?.modelUnavailable).toBe(true)
+    expect(attempt.diagnostics.handoff?.messages).toHaveLength(1)
+  })
+
+  it('PF-10 式不可用配置关闭模型，两轮只保存原话', async context => {
+    const { options, calls } = await stub(context)
+    const item = getCase('PV-10')
+    const observation = await drivePrevisitCaseOverHttp({
+      testCase: { ...item, setup: { ...item.setup, model: 'unavailable' } },
+      attempt: 1, passwordHasher: FAST_TEST_PASSWORD_HASHER, modelOptions: readAcceptanceModelOptions(options.startup),
+    })
+    expect(calls).toHaveLength(0)
+    expect(observation.turns.slice(1).map(turn => turn.modelUnavailable)).toEqual([true, true])
+    expect(observation.handoff?.organized).toBe(false)
+    expect(observation.handoff?.messages.map(m => m.text)).toEqual(item.turns!.map(t => t.say))
+    expect(observation.visitFacts.facts).toEqual([])
+  })
 })
