@@ -7,7 +7,6 @@
     { "id": "PF-05", "tickets": ["T12"] },
     { "id": "PF-06", "tickets": ["T12"] },
     { "id": "PF-07", "tickets": ["T12"] },
-    { "id": "PF-10", "tickets": ["T09", "T14"] },
     { "id": "PF-11", "tickets": ["T12"] },
     { "id": "PF-13", "tickets": ["T10"] },
     { "id": "PF-14", "tickets": ["T12", "T14"] },

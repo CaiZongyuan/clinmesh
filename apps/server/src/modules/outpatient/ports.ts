@@ -477,7 +477,6 @@ export interface OutpatientCasePendingSummary {
   readonly hasPendingDocumentDraft: boolean
   readonly hasPendingDiagnosisDraft: boolean
   readonly hasPendingMedicationDraft: boolean
-  readonly hasPendingPrevisitRisk: boolean
 }
 
 export interface OutpatientPort {

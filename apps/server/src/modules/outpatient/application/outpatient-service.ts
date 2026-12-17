@@ -141,7 +141,6 @@ export class OutpatientService implements OutpatientPort {
       hasPendingDocumentDraft,
       hasPendingDiagnosisDraft,
       hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
-      hasPendingPrevisitRisk: this.context.cases.hasPendingPrevisitRisk(context, caseId),
     }
   }
 

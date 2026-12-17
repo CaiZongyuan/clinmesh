@@ -190,13 +190,6 @@ export class CoronaryHandoff {
       })
     }
 
-    if (outpatientSummary?.hasPendingPrevisitRisk ?? this.outpatient.hasPendingPrevisitRisk?.(actor, outpatientCaseId)) {
-      addPending({
-        kind: 'previsit-risk',
-        title: '诊前风险提示',
-        statusLabel: '待处理',
-      })
-    }
 
     return { reportedCount, pendingItems }
   }
