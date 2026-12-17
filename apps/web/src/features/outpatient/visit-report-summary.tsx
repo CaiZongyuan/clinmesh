@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalFactLedgerQueryOptions } from '../cds/index.ts'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { reportRecords, type ReportRecord } from '../../shell/outpatient-report-records.ts'
+import { reportRecords, reportStatusLabel, type ReportRecord } from '../../shell/outpatient-report-records.ts'
 
 type SummaryProps = {
   detail: DoctorCaseDetail
@@ -41,8 +41,7 @@ function Summary({ detail, locale, onOpen, facts }: SummaryProps & { facts: Clin
     {reports.map(({ kind, id, title, report }) => (
       <div key={id}>
         <Button variant="link" className="h-auto max-w-full justify-start p-0 text-left whitespace-normal" onClick={() => onOpen(kind, id, report.diagnosticReportId)}>
-          {title} · {zh ? '本院' : 'Local'} · {formatClinicalDateTime(report.issuedAt, locale)} · v{report.revisionNumber} · {report.acknowledgement
-            ? (zh ? '已阅' : 'Reviewed') : (zh ? '待复核' : 'Review required')}
+          {title} · {zh ? '本院' : 'Local'} · {formatClinicalDateTime(report.issuedAt, locale)} · v{report.revisionNumber} · {reportStatusLabel(outpatientReportStatus(report, detail.sameVisitReportViews), locale)}
         </Button>
         {'specimenId' in report && 'results' in report && report.results.map(result => 'unit' in result && (
           <div key={result.observationId} className="flex flex-wrap items-baseline gap-x-2 tabular-nums">

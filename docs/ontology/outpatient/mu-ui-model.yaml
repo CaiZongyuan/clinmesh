@@ -187,7 +187,7 @@ screens:
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
       | [btnExternalDocuments] [btnArchiveDocument] [btnReviewDocument]          |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
-      | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
+      | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnReviewAtCompletion] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
       | 底部签批／完诊共用位置 [cmpCompletionChecklist]                         |
       | @tblCareTeamAssignments | [btnTransferCareTeam] |
@@ -368,7 +368,7 @@ screens:
         io: ACTION
         actionType: SUBMIT
         permissionRef: PERM-DOCTOR-CLOSURE
-      - elementId: btnAckLabReport
+      - elementId: btnReviewAtCompletion
         name: 确认已阅最新检验报告
         label: 确认报告已阅
         elementType: BUTTON
@@ -659,8 +659,8 @@ screens:
             stepType: BEHAVIOR_CALL
             refId: BEH-CLOSURE-APPLY
       - eventId: EV-DOC-ACK-LAB-REPORT
-        name: 确认检验报告已阅
-        triggerElementId: btnAckLabReport
+        name: 完诊时一并复核报告
+        triggerElementId: btnReviewAtCompletion
         triggerAction: CLICK
         permissions:
           - PERM-DOCTOR-INVESTIGATION

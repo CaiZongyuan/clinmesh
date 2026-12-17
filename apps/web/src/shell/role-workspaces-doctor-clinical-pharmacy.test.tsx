@@ -805,7 +805,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(within(screen.getByRole('region', { name: '当前患者' })).queryByRole('button', { name: /^完诊核对 \d/ })).toBeNull()
     await user.click(trigger)
     const completion = screen.getByRole('region', { name: '完诊操作' })
-    expect(completion.textContent).toContain('完诊核对 7/7')
+    expect(completion.textContent).toContain('已完成 7 / 7 项')
     await user.click(within(completion).getByRole('button', { name: '签署并完诊' }))
 
     expect(await screen.findByText('已完诊 · 病例只读')).toBeTruthy()

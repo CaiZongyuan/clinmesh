@@ -79,8 +79,10 @@ export function ClinicalAdvice({
   appendHistory,
   history = '',
   onReviewAssessment,
+  onReadReport,
   activeSection,
 }: {
+  onReadReport?: ((reportId: string) => void) | undefined
   onReviewAssessment?: (() => void) | undefined
   caseId: string
   detail?: DoctorCaseDetail
@@ -207,6 +209,7 @@ export function ClinicalAdvice({
         refreshing={isRefreshing}
         hasVersionedAdvice={hasVersionedAdvice}
         onReviewAssessment={onReviewAssessment}
+        onReadReport={onReadReport}
         basis={basis}
         detail={detail}
         catalog={catalog}

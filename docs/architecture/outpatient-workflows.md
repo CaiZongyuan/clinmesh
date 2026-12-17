@@ -20,7 +20,7 @@
 
 ### 已阅报告与同诊修订
 
-冠心病专病号由责任医生主动打开报告全文，按就诊、责任医生、报告与版本记录查看。查看不产生正式复核回执。已有签署病历且当次申请包含静息十二导联心电图和检验时，必要结果均已查看才整理客观检查所见、检验原值和单位到待签草稿。保留手改或已清空的字段，由医生逐项核对。签署预览列明待复核报告，医生明确确认后同次签署并复核，版本冲突或失败不放行。原有普通门诊的报告确认流程保持独立。
+门诊责任医生主动打开报告全文，按就诊、责任医生、报告与版本记录查看。已有签署病历且必要报告均已查看时，将检验原值和单位、功能检查与影像所见、病理报告原文整理到待签草稿。保留手改或已清空的字段，由医生逐项核对。签署预演列明待复核报告，医生明确确认后同次签署并复核，版本冲突或失败不放行。
 
 诊前随挂号提交的合成外院文字报告可由医生核对身份、日期、页码和原件，再单独采信所见。缺页时由责任医生登记人工补件待办。本院回报不会生成外院原件。胸痛建议回顾展示最近 30 个证据版本，当前建议可带入助手对话，旧建议只回放原版本解释及局限，不送入当前会话。
 
@@ -49,7 +49,7 @@
   -> 挂号员选择待挂号病例与科室/号别/诊室 -> Registration + Encounter + Account + 挂号 ChargeItem + Consultation (awaiting-triage)
   -> 分诊录入体征 Observation + Queue Task ready (awaiting-doctor) -> 负责医生接诊绑定责任
   -> 受控问诊 + 12 字段首版病历整理与正式电子签名 -> 确认主次诊断 Condition
-  -> 独立医技申请收齐放行与报告已阅 + 本院/外延处方或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
+  -> 独立医技申请收齐放行与报告查看 + 本院/外延处方或无需用药结论 + 可选签后病历修订草稿与线性 Composition 修订签名
   -> 七项完诊门禁与事中质控通过 -> Encounter completed -> 药房发药与取消检查退款收敛 -> Scenario Run completed
 ```
 
@@ -137,7 +137,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 一个普通门诊 `Encounter` 同时只能有一名主接诊医生，由 `outpatient_case_responsibility` 按 `Workspace`、`Epoch` 与病例唯一记录首次分配的 `Practitioner Role` 与虚拟时间。无责任人的 `awaiting-doctor` 病例须先由接诊 Command 分配责任才开放临床写入，他人抢占接管返回权限冲突，完诊后纠错同样校验该持久责任。
 
-`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已阅；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
+`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已查看（冠心病专病号遵循[同次复核条件](#冠心病门诊首例)。其他号别已出报告均须已查看；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，预览中 `reports` 列出当前报告版本与复核状态，完诊核对展示其中尚未复核的报告。责任医生签署完诊时一并复核，提交失败时复核事实随完诊回滚。通过后更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 

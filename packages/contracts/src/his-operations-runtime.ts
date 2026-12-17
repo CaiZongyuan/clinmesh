@@ -277,8 +277,6 @@ import {
   supportedFhirResourceTypeSchema,
 } from './fhir.ts'
 import {
-  acknowledgeExaminationReportRequestSchema,
-  acknowledgeExaminationReportResponseSchema,
   cancelExaminationRequestRequestSchema,
   deleteExaminationRequestDraftRequestSchema,
   issueExaminationRequestRequestSchema,
@@ -288,10 +286,6 @@ import {
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
   issueExaminationRequestResponseSchema,
-  acknowledgeImagingReportRequestSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgePathologyReportRequestSchema,
-  acknowledgePathologyReportResponseSchema,
   cancelImagingRequestRequestSchema,
   cancelPathologyRequestRequestSchema,
   caseImagingServiceCatalogSchema,
@@ -316,8 +310,6 @@ import {
   retryPathologyRequestRequestSchema,
   saveImagingRequestDraftRequestSchema,
   savePathologyRequestDraftRequestSchema,
-  acknowledgeLaboratoryReportRequestSchema,
-  acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
   consultationQuestionResponseSchema,
   billingQueueSchema,
@@ -688,12 +680,6 @@ const retryLaboratoryResultGenerationOperationInputSchema
     taskVersion: z.string().regex(/^\d+$/),
   }).strict()
 
-const acknowledgeLaboratoryReportOperationInputSchema = acknowledgeLaboratoryReportRequestSchema.shape.input.extend({
-  diagnosticReportId: z.string().min(1),
-  diagnosticReportVersion: z.string().regex(/^\d+$/),
-  requestId: z.string().min(1),
-}).strict()
-
 const correctLaboratoryReportOperationInputSchema = correctLaboratoryReportRequestSchema.shape.input.extend({
   diagnosticReportId: z.string().min(1),
   diagnosticReportVersion: z.string().regex(/^\d+$/),
@@ -734,9 +720,6 @@ const imagingReportVersionInputShape = {
   requestId: z.string().min(1),
 }
 
-const acknowledgeImagingReportOperationInputSchema = acknowledgeImagingReportRequestSchema.shape.input
-  .extend(imagingReportVersionInputShape).strict()
-
 const correctImagingReportOperationInputSchema = correctImagingReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
 
@@ -763,9 +746,6 @@ const retryExaminationRequestOperationInputSchema = retryExaminationRequestReque
   taskVersion: z.string().regex(/^\d+$/),
 }).strict()
 
-const acknowledgeExaminationReportOperationInputSchema = acknowledgeExaminationReportRequestSchema.shape.input
-  .extend(imagingReportVersionInputShape).strict()
-
 const correctExaminationReportOperationInputSchema = correctExaminationReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
 
@@ -791,9 +771,6 @@ const retryPathologyRequestOperationInputSchema = retryPathologyRequestRequestSc
   taskId: z.string().min(1),
   taskVersion: z.string().regex(/^\d+$/),
 }).strict()
-
-const acknowledgePathologyReportOperationInputSchema = acknowledgePathologyReportRequestSchema.shape.input
-  .extend(imagingReportVersionInputShape).strict()
 
 const correctPathologyReportOperationInputSchema = correctPathologyReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
@@ -1118,17 +1095,6 @@ const bodyEncoders = {
     const { closureId: _closureId, ...input } = reviewOperationSchema.parse(rawInput)
     return commandBody({ [`DiagnosticReport/${input.reportId}`]: String(input.reportVersion) }, input)
   },
-  'laboratory-report.acknowledge': (rawInput: unknown) => {
-    const {
-      diagnosticReportId: _diagnosticReportId,
-      diagnosticReportVersion,
-      requestId: _requestId,
-      ...input
-    } = acknowledgeLaboratoryReportOperationInputSchema.parse(rawInput)
-    return commandBody({
-      [`DiagnosticReport/${_diagnosticReportId}`]: diagnosticReportVersion,
-    }, input)
-  },
   'laboratory-report.correct': (rawInput: unknown) => {
     const {
       diagnosticReportId,
@@ -1171,11 +1137,6 @@ const bodyEncoders = {
       = retryImagingRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
-  'imaging-report.acknowledge': (rawInput: unknown) => {
-    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgeImagingReportOperationInputSchema.parse(rawInput)
-    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
-  },
   'imaging-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
       = correctImagingReportOperationInputSchema.parse(rawInput)
@@ -1212,11 +1173,6 @@ const bodyEncoders = {
       = retryExaminationRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
-  'examination-report.acknowledge': (rawInput: unknown) => {
-    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgeExaminationReportOperationInputSchema.parse(rawInput)
-    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
-  },
   'examination-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
       = correctExaminationReportOperationInputSchema.parse(rawInput)
@@ -1252,11 +1208,6 @@ const bodyEncoders = {
     const { requestId: _requestId, taskId, taskVersion, ...input }
       = retryPathologyRequestOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
-  },
-  'pathology-report.acknowledge': (rawInput: unknown) => {
-    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
-      = acknowledgePathologyReportOperationInputSchema.parse(rawInput)
-    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
   },
   'pathology-report.correct': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
@@ -2508,7 +2459,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.laboratory-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/laboratory-request/actions/issue', issueLaboratoryRequestOperationInputSchema, issueLaboratoryRequestResponseSchema),
   hisOp('laboratory-request.cancel', 'POST', '/api/his/v1/laboratory-requests/:requestId/actions/cancel', cancelLaboratoryRequestOperationInputSchema, laboratoryRequestActionResponseSchema),
   hisOp('laboratory-request.retry-generation', 'POST', '/api/his/v1/laboratory-requests/:requestId/actions/retry-generation', retryLaboratoryResultGenerationOperationInputSchema, laboratoryRequestActionResponseSchema),
-  hisOp('laboratory-report.acknowledge', 'POST', '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeLaboratoryReportOperationInputSchema, acknowledgeLaboratoryReportResponseSchema),
   hisOp('laboratory-report.correct', 'POST', '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctLaboratoryReportOperationInputSchema, correctLaboratoryReportResponseSchema),
   hisOp('doctor.case.examination-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/examination-services', caseIdInputSchema, caseExaminationServiceCatalogSchema),
   hisOp('encounter.examination-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/examination-request/draft', saveExaminationRequestDraftOperationInputSchema, examinationRequestDraftResponseSchema),
@@ -2516,7 +2466,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.examination-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/examination-request/actions/issue', issueExaminationRequestOperationInputSchema, issueExaminationRequestResponseSchema),
   hisOp('examination-request.cancel', 'POST', '/api/his/v1/examination-requests/:requestId/actions/cancel', cancelExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
   hisOp('examination-request.retry', 'POST', '/api/his/v1/examination-requests/:requestId/actions/retry', retryExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
-  hisOp('examination-report.acknowledge', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeExaminationReportOperationInputSchema, acknowledgeExaminationReportResponseSchema),
   hisOp('examination-report.correct', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctExaminationReportOperationInputSchema, correctExaminationReportResponseSchema),
   hisOp('doctor.case.imaging-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/imaging-services', caseIdInputSchema, caseImagingServiceCatalogSchema),
   hisOp('encounter.imaging-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/imaging-request/draft', saveImagingRequestDraftOperationInputSchema, imagingRequestDraftResponseSchema),
@@ -2524,7 +2473,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.imaging-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/imaging-request/actions/issue', issueImagingRequestOperationInputSchema, issueImagingRequestResponseSchema),
   hisOp('imaging-request.cancel', 'POST', '/api/his/v1/imaging-requests/:requestId/actions/cancel', cancelImagingRequestOperationInputSchema, imagingRequestActionResponseSchema),
   hisOp('imaging-request.retry', 'POST', '/api/his/v1/imaging-requests/:requestId/actions/retry', retryImagingRequestOperationInputSchema, imagingRequestActionResponseSchema),
-  hisOp('imaging-report.acknowledge', 'POST', '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeImagingReportOperationInputSchema, acknowledgeImagingReportResponseSchema),
   hisOp('imaging-report.correct', 'POST', '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctImagingReportOperationInputSchema, correctImagingReportResponseSchema),
   hisOp('doctor.case.pathology-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/pathology-services', caseIdInputSchema, casePathologyServiceCatalogSchema),
   hisOp('encounter.pathology-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/pathology-request/draft', savePathologyRequestDraftOperationInputSchema, pathologyRequestDraftResponseSchema),
@@ -2532,7 +2480,6 @@ const rawOperationRuntimeDefinitions = [
   hisOp('encounter.pathology-request.issue', 'POST', '/api/his/v1/encounters/:encounterId/pathology-request/actions/issue', issuePathologyRequestOperationInputSchema, issuePathologyRequestResponseSchema),
   hisOp('pathology-request.cancel', 'POST', '/api/his/v1/pathology-requests/:requestId/actions/cancel', cancelPathologyRequestOperationInputSchema, pathologyRequestActionResponseSchema),
   hisOp('pathology-request.retry', 'POST', '/api/his/v1/pathology-requests/:requestId/actions/retry', retryPathologyRequestOperationInputSchema, pathologyRequestActionResponseSchema),
-  hisOp('pathology-report.acknowledge', 'POST', '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgePathologyReportOperationInputSchema, acknowledgePathologyReportResponseSchema),
   hisOp('pathology-report.correct', 'POST', '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctPathologyReportOperationInputSchema, correctPathologyReportResponseSchema),
   hisOp('service.order', 'POST', '/api/his/v1/encounters/:encounterId/services/:serviceId/actions/order', orderHospitalServiceOperationInputSchema, orderHospitalServiceResponseSchema),
   hisOp('service.complete', 'POST', '/api/his/v1/service-requests/:serviceRequestId/actions/complete', completeHospitalServiceOperationInputSchema, completeHospitalServiceResponseSchema),

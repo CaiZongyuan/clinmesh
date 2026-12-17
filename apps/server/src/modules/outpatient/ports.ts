@@ -806,7 +806,7 @@ export interface OutpatientPort {
     encounterId: string
     expectedVersions: Record<string, string>
     idempotencyKey: string
-  }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>
+  }): Promise<CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>>
   saveFirstVisitDraft(input: {
     context: ActorContext
     draft: { assessment: string; expectedDraftVersion: number; historyOfPresentIllness: string }
@@ -1186,7 +1186,7 @@ export interface OutpatientReportClosureEvaluation {
  * - 预留扩展点（`OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT`），用于注入“在途且已建检查结果闭环任务”。
  */
 export interface OutpatientReportClosurePort {
-  evaluate(context: ActorContext, caseId: string): OutpatientReportClosureEvaluation
+  evaluate(context: ActorContext, caseId: string, signing?: boolean): OutpatientReportClosureEvaluation
 }
 
 export interface OutpatientReportClosureExtensionPort {

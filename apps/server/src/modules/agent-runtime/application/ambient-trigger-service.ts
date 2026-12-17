@@ -15,7 +15,7 @@ import {
   type EncounterReviewResponse,
   type EncounterReviewTimelineEntry,
 } from '@clinmesh/contracts/encounter-review'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { AmbientView } from '@clinmesh/contracts/voice'
 import { z } from 'zod'
 import {
@@ -178,6 +178,26 @@ function formatLabResultEntry(result: { readonly display: string; readonly value
     ? String((result.value as { display?: unknown }).display ?? '')
     : String(result.value)
   return `${result.display} ${valText}${unitText ? ` ${unitText}` : ''}`.trim()
+}
+
+function visitInvestigations(detail: DoctorCaseDetail) {
+  const requests = [...(detail.laboratoryRequests?.requests ?? []), ...(detail.examinationRequests?.requests ?? []),
+    ...(detail.imagingRequests?.requests ?? []), ...(detail.pathologyRequests?.requests ?? [])]
+  return requests.map(request => {
+    const report = request.report
+    const summary = !report ? '' : 'diagnosis' in report
+      ? [report.microscopy, report.immunohistochemistry, report.diagnosis, report.note].join('；')
+      : 'findings' in report ? `${report.findings} ${report.impression}`.trim()
+      : `${report.conclusion ?? ''} ${report.results.map(formatLabResultEntry).join('；')}`.trim()
+    return {
+      id: request.id, issuedAt: request.authoredAt, status: request.status,
+      title: 'service' in request ? request.service.name : request.laboratoryService?.nameZh ?? request.referenceConcept?.display ?? request.catalogItemId,
+      report: report && {
+        id: report.diagnosticReportId, version: report.diagnosticReportVersion, revision: report.revisionNumber,
+        issuedAt: report.issuedAt, summary, status: outpatientReportStatus(report, detail.sameVisitReportViews),
+      },
+    }
+  })
 }
 
 function readCurrentFieldValues(
@@ -500,38 +520,9 @@ export class AmbientTriggerService {
       const currentFields = readCurrentFieldValues(detail, changesetResponse.changeset)
       const factLedger = clinicalEvidence?.readPatientClinicalFactLedger(doctorActor, detail.patient.id, {})
 
-      const viewedReportKeys = new Set(
-        (detail.sameVisitReportViews ?? []).map(item => `${item.reportId}@${item.version}`),
-      )
-      const viewedReports = [
-        ...(detail.laboratoryRequests?.requests ?? []).map(req => ({
-          kind: 'laboratory' as const,
-          title: req.laboratoryService?.nameZh ?? '检验报告',
-          status: req.status,
-          report: req.report,
-          summary: req.report
-            ? `${req.report.conclusion ?? ''} ${(req.report.results ?? []).map(formatLabResultEntry).join('；')}`.trim()
-            : '',
-        })),
-        ...(detail.examinationRequests?.requests ?? []).map(req => ({
-          kind: 'examination' as const,
-          title: req.service.name,
-          status: req.status,
-          report: req.report,
-          summary: req.report ? `${req.report.findings} ${req.report.impression}`.trim() : '',
-        })),
-        ...(detail.imagingRequests?.requests ?? []).map(req => ({
-          kind: 'imaging' as const,
-          title: req.service.name,
-          status: req.status,
-          report: req.report,
-          summary: req.report ? `${req.report.findings} ${req.report.impression}`.trim() : '',
-        })),
-      ].filter(item =>
-        item.report !== undefined
-        && (item.status === 'acknowledged'
-          || viewedReportKeys.has(`${item.report.diagnosticReportId}@${item.report.diagnosticReportVersion}`)),
-      )
+      const viewedReports = visitInvestigations(detail).flatMap(({ title, report }) =>
+        report && report.status !== '待查看'
+          ? [{ title, summary: report.summary, reportId: report.id, version: report.version }] : [])
 
       const adoptedExternalFacts = (factLedger?.facts ?? [])
         .filter(fact =>
@@ -602,12 +593,7 @@ export class AmbientTriggerService {
         ambientSpeechSegments,
         ambientExamSegments,
         adoptedExternalFacts,
-        viewedReports: viewedReports.map(item => ({
-          title: item.title,
-          summary: item.summary,
-          reportId: item.report!.diagnosticReportId,
-          version: item.report!.diagnosticReportVersion,
-        })),
+        viewedReports,
         confirmedDiagnoses: detail.diagnosis?.confirmation?.entries.map(entry => ({
           display: entry.display,
           role: entry.role,
@@ -1040,60 +1026,7 @@ export class AmbientTriggerService {
       })
     }
 
-    const viewedSet = new Set((detail.sameVisitReportViews ?? []).map(item => `${item.reportId}@${item.version}`))
-    const allInvestigations = [
-      ...(detail.laboratoryRequests?.requests ?? []).map(req => ({
-        id: req.id,
-        title: req.laboratoryService?.nameZh ?? '检验申请',
-        status: req.status,
-        issuedAt: req.authoredAt,
-        report: req.report
-          ? {
-              id: req.report.diagnosticReportId,
-              version: req.report.diagnosticReportVersion,
-              revision: req.report.revisionNumber,
-              issuedAt: req.report.issuedAt,
-              summary: req.report.conclusion
-                || (req.report.results ?? []).map(formatLabResultEntry).join('；'),
-              acknowledgedAt: req.report.acknowledgement?.acknowledgedAt,
-            }
-          : undefined,
-      })),
-      ...(detail.examinationRequests?.requests ?? []).map(req => ({
-        id: req.id,
-        title: req.service.name,
-        status: req.status,
-        issuedAt: req.authoredAt,
-        report: req.report
-          ? {
-              id: req.report.diagnosticReportId,
-              version: req.report.diagnosticReportVersion,
-              revision: req.report.revisionNumber,
-              issuedAt: req.report.issuedAt,
-              summary: `${req.report.findings} ${req.report.impression}`.trim(),
-              acknowledgedAt: req.report.acknowledgement?.acknowledgedAt,
-            }
-          : undefined,
-      })),
-      ...(detail.imagingRequests?.requests ?? []).map(req => ({
-        id: req.id,
-        title: req.service.name,
-        status: req.status,
-        issuedAt: req.authoredAt,
-        report: req.report
-          ? {
-              id: req.report.diagnosticReportId,
-              version: req.report.diagnosticReportVersion,
-              revision: req.report.revisionNumber,
-              issuedAt: req.report.issuedAt,
-              summary: `${req.report.findings} ${req.report.impression}`.trim(),
-              acknowledgedAt: req.report.acknowledgement?.acknowledgedAt,
-            }
-          : undefined,
-      })),
-    ]
-
-    for (const inv of allInvestigations) {
+    for (const inv of visitInvestigations(detail)) {
       if (inv.issuedAt) timeline.push({
         id: `inv-order:${inv.id}`,
         at: inv.issuedAt,
@@ -1104,7 +1037,6 @@ export class AmbientTriggerService {
         body: `当前状态：${inv.status}`,
       })
       if (inv.report) {
-        const viewed = viewedSet.has(`${inv.report.id}@${inv.report.version}`)
         timeline.push({
           id: `inv-report:${inv.report.id}:v${inv.report.version}`,
           at: inv.report.issuedAt,
@@ -1112,7 +1044,7 @@ export class AmbientTriggerService {
           actorLabel: '医技岗位',
           category: 'investigation',
           title: `${inv.title} 已回报（v${inv.report.revision}）`,
-          body: `${inv.report.summary || '报告已发布'}（${inv.report.acknowledgedAt ? '已随签署复核' : viewed ? '医生已查看全文' : '待医生打开全文'}）`,
+          body: `${inv.report.summary || '报告已发布'}（${inv.report.status}）`,
           sourceRef: `DiagnosticReport/${inv.report.id}`,
           field: 'auxiliaryExamination',
         })

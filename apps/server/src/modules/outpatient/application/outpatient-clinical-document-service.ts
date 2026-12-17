@@ -142,7 +142,7 @@ export class OutpatientClinicalDocumentService {
     return Object.keys(drafts).length === 0 ? undefined : drafts
   }
 
-  encounterCompletionPolicy(context: ActorContext, encounterId: string): EncounterCompletionPreview {
+  encounterCompletionPolicy(context: ActorContext, encounterId: string, signing = true): EncounterCompletionPreview {
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
     const access = this.#context.assertCaseReadable(context, outpatientCase.case_id, outpatientCase.patient_id)
     if (access.source === 'unit-pool') {
@@ -161,7 +161,8 @@ export class OutpatientClinicalDocumentService {
     const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed') === true
     const documents = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const signedDocument = documents.at(-1)
-    const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id)
+    const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id, signing)
+    const reports = this.#context.hasDiagnostics ? this.#context.diagnostics.visitReports(context, outpatientCase.case_id) : []
     const medicationConclusion = this.#context.medicationConclusion.evaluate(
       context,
       outpatientCase.case_id,
@@ -197,6 +198,7 @@ export class OutpatientClinicalDocumentService {
       hasPendingDiagnosisDraft,
       hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
     })
+    if (reports.length) basePolicy.reports = reports
     const extraItems = this.#context.encounterCompletionExtension?.evaluateCompletionConditions(
       context,
       outpatientCase.case_id,
@@ -221,15 +223,15 @@ export class OutpatientClinicalDocumentService {
     return this.encounterCompletionPolicy(context, encounterId)
   }
 
-  completeEncounter(input: {
+  async completeEncounter(input: {
     clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedVersions: Record<string, string>
     idempotencyKey: string
-  }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>> {
+  }): Promise<CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>> {
     const expectedReference = `Encounter/${input.encounterId}`
-    return this.#context.commands.execute({
+    const invocation = {
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -256,9 +258,19 @@ export class OutpatientClinicalDocumentService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'encounter.complete',
-    }, transaction => {
+    }
+    const replay = this.#context.commands.replayIfExists(invocation)
+    if (replay) return replay
+    invocation.authorize()
+    const caseId = this.#context.caseByEncounter(input.context, input.encounterId).case_id
+    const pending = this.#context.hasDiagnostics && this.#context.diagnostics.pendingSameVisitReview(input.context, caseId)
+    const review = pending && pending.length
+      ? await this.#context.diagnostics.prepareSameVisitReview(input.context, caseId, pending)
+      : undefined
+    return this.#context.commands.execute(invocation, transaction => {
       this.#context.assertExpectedVersions(input.expectedVersions, [expectedReference])
-      const policy = this.encounterCompletionPolicy(input.context, input.encounterId)
+      const reviewEffects = review?.(`complete:${input.idempotencyKey}`) ?? []
+      const policy = this.encounterCompletionPolicy(input.context, input.encounterId, false)
       if (!policy.canComplete) {
         const incompleteItems = policy.items.filter(item => item.status === 'incomplete')
         const missing = incompleteItems.map(item => item.statusText)
@@ -365,7 +377,7 @@ export class OutpatientClinicalDocumentService {
           kind: 'updated' as const,
           reference: `Encounter/${input.encounterId}`,
           versionId: completedEncounter.meta.versionId,
-        }, ...handoffEffects, ...quality.effects],
+        }, ...reviewEffects, ...handoffEffects, ...quality.effects],
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })

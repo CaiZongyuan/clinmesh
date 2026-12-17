@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -438,12 +439,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.laboratoryRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status, JSON.stringify(reported.generationError)).toBe('reported')
-    await grantOp('doctor', 'laboratory-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 
@@ -468,12 +465,8 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const updated = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
     const reported = updated.examinationRequests!.requests.find(req => req.id === issued.id)!
     expect(reported.status).toBe('reported')
-    await grantOp('doctor', 'examination-report.acknowledge', {
-      diagnosticReportId: reported.report!.diagnosticReportId,
-      diagnosticReportVersion: reported.report!.diagnosticReportVersion,
-      expectedRequestVersion: reported.version,
-      requestId: reported.id,
-    })
+    await openReport(runtime, cookies.get('doctor')!, encounterId, reported.report!)
+    await resolveReportDraft(runtime, cookies.get('doctor')!, caseId, 'discard')
     return reported
   }
 

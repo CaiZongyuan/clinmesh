@@ -1,7 +1,7 @@
+import { openReport, resolveReportDraft, viewReport } from './fixtures/visit-reports.ts'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  acknowledgeImagingReportResponseSchema,
   apiErrorSchema,
   billingCaseSchema,
   caseImagingServiceCatalogSchema,
@@ -263,40 +263,11 @@ describe('Imaging request HTTP contract', () => {
       .find(item => item.code === 'required-reports-acknowledged')
     expect(gate).toMatchObject({ status: 'incomplete' })
 
-    // 检验操作作用于放射申请时返回稳定冲突。
-    const laboratoryAcknowledge = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${request.id}/reports/${reportedRequest.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedRequest.report!.diagnosticReportId}`]: reportedRequest.report!.diagnosticReportVersion,
-          [`ServiceRequest/${reportedRequest.serviceRequestId}`]: reportedRequest.serviceRequestVersion,
-          [`Task/${reportedRequest.taskId}`]: reportedRequest.taskVersion,
-        },
-        input: { expectedRequestVersion: reportedRequest.version },
-      }),
-    )
-    expect(laboratoryAcknowledge.status).toBe(409)
-
-    const acknowledge = await runtime.app.request(
-      `/api/his/v1/imaging-requests/${request.id}/reports/${reportedRequest.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedRequest.report!.diagnosticReportId}`]: reportedRequest.report!.diagnosticReportVersion,
-          [`ServiceRequest/${reportedRequest.serviceRequestId}`]: reportedRequest.serviceRequestVersion,
-          [`Task/${reportedRequest.taskId}`]: reportedRequest.taskVersion,
-        },
-        input: { expectedRequestVersion: reportedRequest.version },
-      }),
-    )
-    expect(acknowledge.status).toBe(200)
-    expect(acknowledgeImagingReportResponseSchema.parse(await acknowledge.json()).data).toMatchObject({
-      requestId: request.id,
-      status: 'acknowledged',
-    })
-    const acknowledged = await caseDetail(runtime, doctor, outpatientCaseId)
-    expect(acknowledged.imagingRequests!.requests[0]).toMatchObject({
-      report: { acknowledgement: { acknowledgedAt: reportedRequest.report!.issuedAt } },
-      status: 'acknowledged',
+    await openReport(runtime, doctor, encounterId, reportedRequest.report!)
+    const viewed = await caseDetail(runtime, doctor, outpatientCaseId)
+    expect(viewed.imagingRequests!.requests.find(item => item.id === request.id)?.report?.acknowledgement).toBeUndefined()
+    expect(viewed.sameVisitReportViews).toContainEqual({
+      reportId: reportedRequest.report!.diagnosticReportId, version: reportedRequest.report!.diagnosticReportVersion,
     })
     expect((await completionPreview(runtime, doctor, encounterId)).items
       .find(item => item.code === 'required-reports-acknowledged')).toMatchObject({ status: 'complete' })
@@ -497,17 +468,6 @@ describe('Imaging request HTTP contract', () => {
     return projected
   }
 
-  function reportVersions(request: Awaited<ReturnType<typeof reportedRequest>>) {
-    return {
-      expectedVersions: {
-        [`DiagnosticReport/${request.report!.diagnosticReportId}`]: request.report!.diagnosticReportVersion,
-        [`ServiceRequest/${request.serviceRequestId}`]: request.serviceRequestVersion,
-        [`Task/${request.taskId}`]: request.taskVersion,
-      },
-      input: { expectedRequestVersion: request.version },
-    }
-  }
-
   it('corrects a report only from another reviewed revision of the same asset and asks for acknowledgement again', async () => {
     const visit = await consultation(caseBundle({
       gender: 'male',
@@ -519,8 +479,8 @@ describe('Imaging request HTTP contract', () => {
     const reportPath = (request: typeof reported, action: string) => (
       `/api/his/v1/imaging-requests/${request.id}/reports/${request.report!.diagnosticReportId}/actions/${action}`
     )
-    expect((await runtime.app.request(reportPath(reported, 'acknowledge'), mutation(doctor, reportVersions(reported)))).status)
-      .toBe(200)
+    await openReport(runtime, doctor, encounterId, reported.report!)
+    await resolveReportDraft(runtime, doctor, outpatientCaseId, 'sign')
     const acknowledged = (await caseDetail(runtime, doctor, outpatientCaseId)).imagingRequests!.requests[0]!
     const correction = (reportRevision: number, cookie = administrator) => runtime.app.request(
       reportPath(acknowledged, 'correct'),
@@ -594,17 +554,12 @@ describe('Imaging request HTTP contract', () => {
     expect((await completionPreview(runtime, doctor, encounterId)).items
       .find(item => item.code === 'required-reports-acknowledged')).toMatchObject({ status: 'incomplete' })
 
-    // 再次确认旧报告只返回原有确认，不能代替对当前报告的确认。
-    await runtime.app.request(
-      reportPath(acknowledged, 'acknowledge'),
-      mutation(doctor, { ...reportVersions(acknowledged), input: { expectedRequestVersion: current.version } }),
-    )
+    expect((await viewReport(runtime, doctor, encounterId, acknowledged.report!)).status).toBe(409)
     expect((await completionPreview(runtime, doctor, encounterId)).items
       .find(item => item.code === 'required-reports-acknowledged')).toMatchObject({ status: 'incomplete' })
     // 旧报告不能再被更正。
     expect((await correction(1)).status).toBe(409)
-    expect((await runtime.app.request(reportPath(current, 'acknowledge'), mutation(doctor, reportVersions(current)))).status)
-      .toBe(200)
+    await openReport(runtime, doctor, encounterId, current.report!)
     expect((await completionPreview(runtime, doctor, encounterId)).items
       .find(item => item.code === 'required-reports-acknowledged')).toMatchObject({ status: 'complete' })
   })
@@ -617,10 +572,11 @@ describe('Imaging request HTTP contract', () => {
     }))
     const { assetDirectory, catalogDirectory, doctor, outpatientCaseId, runtime } = visit
     const reported = await reportedRequest(visit, ctService)
-    const acknowledge = () => runtime.app.request(
-      `/api/his/v1/imaging-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, reportVersions(reported)),
-    )
+    await openReport(runtime, doctor, visit.encounterId, reported.report!)
+    const { versionId } = (await caseDetail(runtime, doctor, outpatientCaseId)).encounter
+    const acknowledge = () => runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/actions/complete`, mutation(doctor, {
+      expectedVersions: { [`Encounter/${visit.encounterId}`]: versionId }, input: {},
+    }))
 
     // 大小不变的改写同样使影像不可用：核对按安装文件的哈希进行，而不只看文件大小。
     const frames = join(assetDirectory, 'installed', massCt, '0', 'frames.bin')
@@ -645,7 +601,7 @@ describe('Imaging request HTTP contract', () => {
     })
 
     await repairImagingAssets({ assetDirectory, assetIds: [massCt], catalogDirectory })
-    expect((await acknowledge()).status).toBe(200)
+    await resolveReportDraft(runtime, doctor, outpatientCaseId, 'sign')
   })
 
   it('projects the hospital study as a read-only FHIR ImagingStudy without asset or source identity', async () => {

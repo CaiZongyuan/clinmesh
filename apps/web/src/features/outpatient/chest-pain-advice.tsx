@@ -1,4 +1,5 @@
-import { chestPainInvestigations, chestPainReportsReviewed } from './chest-pain-reports.ts'
+import { outpatientReportStatus } from '@clinmesh/contracts/his'
+import { chestPainInvestigations, chestPainReportsViewed } from './chest-pain-reports.ts'
 import type { ChestPainAssessment } from '@clinmesh/contracts/clinical-prompt-cards'
 import { diagnosisGroupItemSchema, serviceIndicationBatchItemSchema, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
 import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
@@ -70,9 +71,11 @@ export function ChestPainAdvice({
   turns,
   refreshing,
   onReviewAssessment,
+  onReadReport,
   hasVersionedAdvice = false,
   activeSection,
 }: {
+  onReadReport?: ((reportId: string) => void) | undefined
   onReviewAssessment: (() => void) | undefined
   refreshing: boolean
   basis: ChestPainAssessment
@@ -135,7 +138,7 @@ export function ChestPainAdvice({
     })
   }
   const reports = [...exams, ...labs].flatMap(item => item.report ?? [])
-  const reviewed = chestPainReportsReviewed(detail)
+  const viewed = chestPainReportsViewed(detail)
 
   // Correction immediately overrides downstream advice actions regardless of tab.
   if (corrected) return <article className={card + ' border-warning/40 bg-warning/5'}>
@@ -210,7 +213,7 @@ export function ChestPainAdvice({
                 className="px-1.5 py-0 text-[11px]"
                 variant={report.acknowledgement ? 'success' : report.revisionNumber > 1 ? 'warning' : 'info'}
               >
-                第 {report.revisionNumber} 版{report.acknowledgement ? '已阅' : report.revisionNumber > 1 ? '已修订，请重新核对' : '待核对'}
+                第 {report.revisionNumber} 版{outpatientReportStatus(report, detail.sameVisitReportViews)}
               </Badge>
             </div>
             {'impression' in report ? (
@@ -222,10 +225,7 @@ export function ChestPainAdvice({
                 </p>
               ))
             )}
-            <SourceLink zh label={'本院报告 · 第 ' + report.revisionNumber + ' 版'} title="本院检查依据">
-              <p>{report.issuedAt} · 第 {report.revisionNumber} 版</p>
-              <p>{'impression' in report ? report.findings + ' · ' + report.impression : report.conclusion}</p>
-            </SourceLink>
+            <Button variant="link" size="sm" onClick={() => onReadReport?.(report.diagnosticReportId)}>阅读</Button>
           </div>
         ))}
       </div>
@@ -233,7 +233,7 @@ export function ChestPainAdvice({
 
     const body = (() => {
       if (contextualTab === 'record') {
-        const showRecordReview = reviewed && !confirmed && !refuted && onReviewAssessment
+        const showRecordReview = viewed && !confirmed && !refuted && onReviewAssessment
         return (
           <div className="space-y-2">
             {showRecordReview ? (
@@ -242,7 +242,7 @@ export function ChestPainAdvice({
                   <h4 className={heading}>病历复核</h4>
                   <Badge variant="info" className="px-1.5 py-0 text-[11px]">待医生判断</Badge>
                 </div>
-                <p className="text-xs text-muted-foreground">本院已回报报告均已阅，可跳转至辅助检查区完善评估。</p>
+                <p className="text-xs text-muted-foreground">本院已回报报告均已查看，可跳转至辅助检查区完善评估。</p>
                 <div className="flex justify-end">
                   <Button size="xs" variant="outline" onClick={onReviewAssessment}>查看病历建议</Button>
                 </div>
@@ -367,9 +367,9 @@ export function ChestPainAdvice({
   }
 
   // Standalone or pre-versioned fallback (preserves unit test & cold-start clinical safety behavior)
-  const stage = reviewed ? '综合评估' : reports.length ? '复核报告' : ordered ? '等待回报'
+  const stage = viewed ? '综合评估' : reports.length ? '复核报告' : ordered ? '等待回报'
     : tests.length ? '核对检查' : '诊断复核'
-  const progress = reports.length ? reports.filter(report => report.acknowledgement).length + ' 份已阅'
+  const progress = reports.length ? reports.filter(report => outpatientReportStatus(report, detail.sameVisitReportViews) === '待查看').length + ' 份待查看'
     : ordered ? '已申请 ' + ordered + ' 项' : '诊前第 ' + basis.complaint.turn + ' 轮'
   return <>
     {!hasVersionedAdvice && <header className="flex items-center justify-between gap-2 rounded-lg bg-info/5 px-3 py-2">
@@ -377,7 +377,7 @@ export function ChestPainAdvice({
         <span className="size-1.5 rounded-full bg-info" />{stage}
       </h3>
       <span role="status" key={progress} className="cm-evidence-arrival rounded-md px-1.5 py-0.5 text-xs font-medium text-info">
-        {reviewed ? '已更新 · ' + progress : progress}
+        {viewed ? '已更新 · ' + progress : progress}
       </span>
     </header>}
     {ordered > reports.length && <p className="text-xs text-muted-foreground">
@@ -390,7 +390,7 @@ export function ChestPainAdvice({
         <p role="status" key={report.revisionNumber + '-' + (report.acknowledgement?.id ?? 'unread')}
           className={'cm-evidence-arrival inline-flex rounded-md px-1.5 py-0.5 text-xs font-medium ' + (report.acknowledgement
             ? 'bg-success/10 text-success' : report.revisionNumber > 1 ? 'bg-warning/10 text-warning' : 'bg-info/10 text-info')}>
-          {'impression' in report ? '心电图' : '血脂'} · 第 {report.revisionNumber} 版{report.acknowledgement ? '已阅' : report.revisionNumber > 1 ? '已修订，请重新核对' : '待核对'}
+          {'impression' in report ? '心电图' : '血脂'} · 第 {report.revisionNumber} 版{outpatientReportStatus(report, detail.sameVisitReportViews)}
         </p>
         {'impression' in report ? (
           <p>静息心电图 · {report.impression}</p>
@@ -400,19 +400,16 @@ export function ChestPainAdvice({
           </p>)
         )}
         <div className="flex flex-wrap gap-3">
-          <SourceLink zh label={'本院报告 · 第 ' + report.revisionNumber + ' 版'} title="本院检查依据">
-            <p>{report.issuedAt} · 第 {report.revisionNumber} 版</p>
-            <p>{'impression' in report ? report.findings + ' · ' + report.impression : report.conclusion}</p>
-          </SourceLink>
+          <Button variant="link" size="sm" onClick={() => onReadReport?.(report.diagnosticReportId)}>阅读</Button>
         </div>
       </div>)}
     </article>}
-    {reviewed && !confirmed && !refuted && <article className={card + ' cm-evidence-arrival border-info/30'}>
+    {viewed && !confirmed && !refuted && <article className={card + ' cm-evidence-arrival border-info/30'}>
       <div className="flex items-center justify-between gap-2">
         <h3 className={heading}>病历复核</h3>
         <span className="rounded-md bg-info/10 px-2 py-0.5 text-xs font-medium text-info">待医生判断</span>
       </div>
-      <p className="text-xs text-muted-foreground">本院已回报报告均已阅，请结合上方最新循证建议与外院核验资料完善病历评估。</p>
+      <p className="text-xs text-muted-foreground">本院已回报报告均已查看，请结合上方最新循证建议与外院核验资料完善病历评估。</p>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {onReviewAssessment && <Button size="sm" variant="outline" onClick={onReviewAssessment}>查看病历建议</Button>}
       </div>

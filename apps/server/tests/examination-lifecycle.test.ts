@@ -345,25 +345,15 @@ it.each([
     status: 'incomplete',
     target: 'examination',
   })
-  for (const kind of ['laboratory', 'imaging', 'pathology']) {
-    const wrong = await s.runtime.app.request(
-      `/api/his/v1/${kind}-requests/${reported.id}/reports/${report.diagnosticReportId}/actions/acknowledge`,
-      mutation(s.visit.doctor, {
-        expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
-        input: { expectedRequestVersion: reported.version },
-      }),
-    )
-    expect(wrong.status, `${kind}: ${await wrong.clone().text()}`).toBe(409)
-  }
   const input = mutation(s.visit.doctor, {
-    expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
-    input: { expectedRequestVersion: reported.version },
+    input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion },
   })
-  const path = `/api/his/v1/examination-requests/${reported.id}/reports/${report.diagnosticReportId}/actions/acknowledge`
+  const path = `/api/his/v1/encounters/${s.visit.encounterId}/reports/actions/view`
   const acknowledged = await s.runtime.app.request(path, input)
   expect(acknowledged.status, await acknowledged.clone().text()).toBe(200)
   expect(await (await s.runtime.app.request(path, input)).json()).toEqual(await acknowledged.json())
-  expect((await s.detail()).examinationRequests?.requests[0]?.status).toBe('acknowledged')
+  expect((await s.detail()).examinationRequests?.requests.find(item => item.id === reported.id)?.status).toBe('reported')
+  expect((await s.completion()).reports).toContainEqual(expect.objectContaining({ reportId: report.diagnosticReportId, status: '已查看待复核' }))
   expect((await s.completion()).items.find((item) => item.code === 'required-reports-acknowledged')).toMatchObject({
     status: 'complete',
   })

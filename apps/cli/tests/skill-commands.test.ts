@@ -1583,7 +1583,6 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['encounter examination-request issue', 'encounter.examination-request.issue'],
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
-    ['examination-report acknowledge', 'examination-report.acknowledge'],
     ['examination-report correct', 'examination-report.correct'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
@@ -1599,7 +1598,6 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
-    ['examination-acknowledgement.json', 'examination-report.acknowledge'],
     ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
@@ -1980,10 +1978,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
   for (const term of [
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
   }
@@ -2013,10 +2007,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
     'registration.create',
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
     'inpatient.investigation.acknowledge',
     'inpatient.vital-signs.record',
     'inpatient.risk-assessment.record',

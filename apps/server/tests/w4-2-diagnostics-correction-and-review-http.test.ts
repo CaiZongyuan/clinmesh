@@ -1,3 +1,5 @@
+import { sameVisitReportViewResponseSchema } from '@clinmesh/contracts/his'
+import { openReport, resolveReportDraft, viewReport } from './fixtures/visit-reports.ts'
 import { personalItemsResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -18,10 +20,6 @@ import {
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeExaminationReportResponseSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   apiErrorSchema,
   correctExaminationReportResponseSchema,
   correctImagingReportResponseSchema,
@@ -725,17 +723,18 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     })
     const lab = (await readCase(outpatientCaseId)).laboratoryRequests!.requests[0]!
     const labReport = lab.report!
+    const initialClosure = closures.find(item => item.originEncounterId === encounterId)!
     const acknowledgeLab = (cookie: string) => runtime.app.request(
-      `/api/his/v1/laboratory-requests/${lab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      `/api/his/v1/longitudinal/closures/${initialClosure.closureId}/actions/review`,
       mutation(cookie, { expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
-        input: { expectedRequestVersion: lab.version } }),
+        input: { patientId: initialClosure.patientId, reportId: labReport.diagnosticReportId, reportVersion: 1 } }),
     )
     const denied = await acknowledgeLab(other.cookie)
     expect(denied.status).toBe(403)
     expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const acknowledged = await acknowledgeLab(doctorCookie)
     expect(acknowledged.status, await acknowledged.clone().text()).toBe(200)
-    acknowledgeLaboratoryReportResponseSchema.parse(await acknowledged.json())
+    expect((await acknowledged.json()).effects).toBeDefined()
     const labClosure = (await list()).find(c => c.originEncounterId === encounterId)!
     expect(labClosure.reports.filter(r => !r.pendingReview).map(r => r.reportId)).toEqual([labReport.diagnosticReportId])
     expect(labClosure.reports.filter(r => r.pendingReview)).toHaveLength(2)
@@ -750,9 +749,10 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     const detail = await runtime.app.request(detailPath, { headers: { cookie: doctorCookie } })
     expect(detail.status, await detail.clone().text()).toBe(200)
     const full = await readCase(outpatientCaseId)
-    expect(await detail.json()).toMatchObject({ closure: { reviewTasks: expect.arrayContaining([
-      expect.objectContaining({ reportId: labReport.diagnosticReportId, reportVersion: 1, findings: expect.any(Array),
-        localReport: full.laboratoryRequests!.requests[0]!.report }),
+    expect(full.laboratoryRequests!.requests.find(item => item.id === lab.id)?.report?.acknowledgement).toBeDefined()
+    const closureDetail = await detail.json()
+    expect(closureDetail.closure.reviewTasks).toHaveLength(2)
+    expect(closureDetail).toMatchObject({ closure: { reviewTasks: expect.arrayContaining([
       expect.objectContaining({ localReport: full.imagingRequests!.requests[0]!.report }),
       expect.objectContaining({ localReport: full.pathologyRequests!.requests[0]!.report }),
     ]) } })
@@ -887,19 +887,17 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       JSON.stringify({ kind: 'disposition', contact: 'not-required', responsibility: 'resolved' }), examClosure.closureId, current.diagnosticReportId,
     )
     expect(check).toThrow(expect.objectContaining({ status: 422, code: 'CLOSURE_RESOLUTION_INVALID' }))
-    const confirm = await runtime.app.request(`${path}/${current.diagnosticReportId}/actions/acknowledge`, mutation(doctorCookie, {
-      expectedVersions: { [`DiagnosticReport/${current.diagnosticReportId}`]: '1' }, input: { expectedRequestVersion: current.requestVersion },
-    }))
-    expect(confirm.status, await confirm.clone().text()).toBe(200)
-    acknowledgeExaminationReportResponseSchema.parse(await confirm.json())
-    expect((await reviews()).filter(r => r.pendingReview)).toEqual([])
-    expect(check).not.toThrow()
-    expect((await review(examClosure, original.diagnosticReportId)).status).toBe(409)
     const evidence = runtime.moduleHost.ports.resolve(CLOSURE_REVIEW_PORT)
     const target = { closureId: examClosure.closureId, patientId: examClosure.patientId,
       reports: [{ reportId: current.diagnosticReportId, reportVersion: 1 }] }
     const proof = (context: typeof actor) => evidence.requireReviewed(context, target)
     expect(() => proof(actor)).toThrow(expect.objectContaining({ status: 409 }))
+    const confirm = await review(examClosure, current.diagnosticReportId)
+    expect(confirm.status, await confirm.clone().text()).toBe(200)
+    expect((await confirm.json()).effects).toBeDefined()
+    expect((await reviews()).filter(r => r.pendingReview)).toEqual([])
+    expect(check).not.toThrow()
+    expect((await review(examClosure, original.diagnosticReportId)).status).toBe(409)
     expect((await review(examClosure, current.diagnosticReportId)).status).toBe(200)
     expect(proof(actor)).toMatchObject({ pendingRequestIds: [], reviews: [{ reviewedByRoleId: actor.practitionerRoleId }] })
     expect(() => proof({ ...actor, epoch: 'stale' })).toThrow()
@@ -1148,12 +1146,6 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       pathology: correctPathologyReportResponseSchema,
       examination: correctExaminationReportResponseSchema,
     }
-    const ackSchemas = {
-      laboratory: acknowledgeLaboratoryReportResponseSchema,
-      imaging: acknowledgeImagingReportResponseSchema,
-      pathology: acknowledgePathologyReportResponseSchema,
-      examination: acknowledgeExaminationReportResponseSchema,
-    }
 
     const assertObservationStatuses = async (
       diagnosticReportId: string,
@@ -1292,15 +1284,7 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     // 2. 读病例详情：四类当前报告均为 corrected (revisionNumber=2)，previousReports 包含 v1 (final)
     const afterRound1 = await readCase(outpatientCaseId)
     const afterRound1Exam = await readCase(examCaseId)
-    const v2AckReplayByKind: Record<
-      'laboratory' | 'imaging' | 'pathology' | 'examination',
-      { body: unknown; idempotencyKey: string }
-    > = {
-      laboratory: { body: null, idempotencyKey: '' },
-      imaging: { body: null, idempotencyKey: '' },
-      pathology: { body: null, idempotencyKey: '' },
-      examination: { body: null, idempotencyKey: '' },
-    }
+    const viewKeys = new Map<string, string>()
     for (const kind of ['laboratory', 'imaging', 'pathology', 'examination'] as const) {
       const req = (kind === 'examination' ? afterRound1Exam : afterRound1)[`${kind}Requests`]!.requests[0]!
       expect(req.report?.status, kind).toBe('corrected')
@@ -1324,38 +1308,24 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         },
       })
 
-      const staleAckRes = await runtime.app.request(
-        `/api/his/v1/${kind}-requests/${req.id}/reports/${v1ReportIds[kind].id}/actions/acknowledge`,
-        mutation(doctorCookie, {
-          expectedVersions: { [`DiagnosticReport/${v1ReportIds[kind].id}`]: v1ReportIds[kind].version },
-          input: { expectedRequestVersion: req.version },
-        }),
-      )
-      expect(staleAckRes.status, `${kind} stale ack`).toBe(409)
-      const staleAckErr = apiErrorSchema.parse(await staleAckRes.json()).error
-      expect(staleAckErr.code, `${kind} stale ack code`).toBe('WORKFLOW_CONFLICT')
-      expect(staleAckErr.message, `${kind} stale ack message`).toMatch(/Only the current signed .* report can be acknowledged/)
-
-      // 对 v2 (corrected) 报告可以已阅，且在 v2 仍为当前报告时同幂等键重放返回首次结果
-      const v2AckKey = `w4-2-v2-ack-${kind}-${randomUUID()}`
-      const v2AckBody = {
-        expectedVersions: { [`DiagnosticReport/${req.report!.diagnosticReportId}`]: req.report!.diagnosticReportVersion },
-        input: { expectedRequestVersion: req.version },
-      }
-      v2AckReplayByKind[kind] = { body: v2AckBody, idempotencyKey: v2AckKey }
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/${kind}-requests/${req.id}/reports/${req.report!.diagnosticReportId}/actions/acknowledge`,
-        mutationWithKey(doctorCookie, v2AckBody, v2AckKey),
-      )
-      expect(ackRes.status, `${kind} v2 ack: ${await ackRes.clone().text()}`).toBe(200)
-      const firstV2Ack = ackSchemas[kind].parse(await ackRes.json())
-
-      const replayV2AckWhileCurrent = await runtime.app.request(
-        `/api/his/v1/${kind}-requests/${req.id}/reports/${req.report!.diagnosticReportId}/actions/acknowledge`,
-        mutationWithKey(doctorCookie, v2AckBody, v2AckKey),
-      )
-      expect(replayV2AckWhileCurrent.status, `${kind} v2 ack same-key replay while current`).toBe(200)
-      expect(ackSchemas[kind].parse(await replayV2AckWhileCurrent.json())).toEqual(firstV2Ack)
+      const encounterId = (kind === 'examination' ? afterRound1Exam : afterRound1).encounter.id
+      const stale = await viewReport(runtime, doctorCookie, encounterId, {
+        diagnosticReportId: v1ReportIds[kind].id, diagnosticReportVersion: v1ReportIds[kind].version,
+      })
+      expect(stale.status).toBe(409)
+      expect(apiErrorSchema.parse(await stale.json()).error).toMatchObject({
+        code: 'WORKFLOW_CONFLICT', message: '请重新打开本次报告的最新版本。',
+      })
+      const key = randomUUID()
+      viewKeys.set(kind, key)
+      const input = { reportId: req.report!.diagnosticReportId, version: req.report!.diagnosticReportVersion }
+      const view = () => runtime.app.request(`/api/his/v1/encounters/${encounterId}/reports/actions/view`,
+        mutationWithKey(doctorCookie, { input }, key))
+      const response = await view()
+      expect(response.status, await response.clone().text()).toBe(200)
+      const receipt = sameVisitReportViewResponseSchema.parse(await response.json())
+      expect(receipt.data).toEqual(input)
+      expect(sameVisitReportViewResponseSchema.parse(await (await view()).json())).toEqual(receipt)
     }
 
     // 3. 连续更正：corrected -> corrected (v3)，且已阅过的 v2 被取代后不能再更正或已阅（含同幂等键重放）
@@ -1378,27 +1348,20 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         await assertObservationStatuses(parsed.data.diagnosticReportId, observationStatuses(kind, 2))
       }
 
-      // 已阅过的 v2 被取代后不能再已阅（新键与同键重放均返回 409 WORKFLOW_CONFLICT），也不能再更正
-      const staleV2Ack = await runtime.app.request(
-        `/api/his/v1/${kind}-requests/${latestReq.id}/reports/${v2Report.diagnosticReportId}/actions/acknowledge`,
-        mutation(doctorCookie, {
-          expectedVersions: { [`DiagnosticReport/${v2Report.diagnosticReportId}`]: v2Report.diagnosticReportVersion },
-          input: { expectedRequestVersion: latestReq.version },
-        }),
-      )
-      expect(staleV2Ack.status, `${kind} superseded v2 ack`).toBe(409)
-      const staleV2AckErr = apiErrorSchema.parse(await staleV2Ack.json()).error
-      expect(staleV2AckErr.code, `${kind} superseded v2 ack code`).toBe('WORKFLOW_CONFLICT')
-      expect(staleV2AckErr.message, `${kind} superseded v2 ack message`).toMatch(/Only the current signed .* report can be acknowledged/)
-
-      const staleV2Replay = await runtime.app.request(
-        `/api/his/v1/${kind}-requests/${latestReq.id}/reports/${v2Report.diagnosticReportId}/actions/acknowledge`,
-        mutationWithKey(doctorCookie, v2AckReplayByKind[kind].body, v2AckReplayByKind[kind].idempotencyKey),
-      )
-      expect(staleV2Replay.status, `${kind} superseded v2 same-key replay`).toBe(409)
-      const staleV2ReplayErr = apiErrorSchema.parse(await staleV2Replay.json()).error
-      expect(staleV2ReplayErr.code, `${kind} superseded v2 same-key replay code`).toBe('WORKFLOW_CONFLICT')
-      expect(staleV2ReplayErr.message, `${kind} superseded v2 same-key replay message`).toMatch(/Only the current signed .* report can be acknowledged/)
+      // 新键拒绝旧版，原键仅重放查看回执，不把旧版查看转移给新版。
+      const stale = await viewReport(runtime, doctorCookie, afterRound2.encounter.id, v2Report)
+      expect(stale.status).toBe(409)
+      expect(apiErrorSchema.parse(await stale.json()).error).toMatchObject({
+        code: 'WORKFLOW_CONFLICT', message: '请重新打开本次报告的最新版本。',
+      })
+      const input = { reportId: v2Report.diagnosticReportId, version: v2Report.diagnosticReportVersion }
+      const replay = await runtime.app.request(`/api/his/v1/encounters/${afterRound2.encounter.id}/reports/actions/view`,
+        mutationWithKey(doctorCookie, { input }, viewKeys.get(kind)!))
+      expect(replay.status).toBe(200)
+      expect(sameVisitReportViewResponseSchema.parse(await replay.json()).data).toEqual(input)
+      expect((await readCase(caseIdForKind(kind))).sameVisitReportViews).not.toContainEqual({
+        reportId: latestReq.report!.diagnosticReportId, version: latestReq.report!.diagnosticReportVersion,
+      })
 
       const staleV2Correct = await correctOnce(kind, {
         id: latestReq.id,
@@ -1447,13 +1410,13 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
   })
 
   it('终态运行仅允许当前 Epoch 迟到更正，普通写入和旧 Epoch 补救不留副作用', async () => {
-    const { adminCookie, doctorCookie, examCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
+    const { adminCookie, doctorCookie, examCaseId, examEncounterId, readCase, runtime } = await setupFourDiagnosticsVisit()
     const request = (await readCase(examCaseId)).examinationRequests!.requests[0]!
     const diagnosticReportId = request.report!.diagnosticReportId
     const path = `/api/his/v1/examination-requests/${request.id}/reports/${diagnosticReportId}/actions/`
     const identity = runtime.moduleHost.ports.resolve(IDENTITY_PORT)
     const admin = await identity.resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', `${path}correct`)
-    const doctor = await identity.resolveRequestActor(new Headers(mutation(doctorCookie, {}).headers), 'POST', `${path}acknowledge`)
+    const doctor = await identity.resolveRequestActor(new Headers(mutation(doctorCookie, {}).headers), 'POST', `/api/his/v1/encounters/${examEncounterId}/reports/actions/view`)
     const diagnostics = runtime.moduleHost.ports.resolve(DIAGNOSTICS_PORT)
     const workspace = new WorkspaceRepository(runtime.database)
     expect(workspace.markScenarioRunCompleted(admin, new Date().toISOString())).toBe(true)
@@ -1468,9 +1431,9 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       AND outcome='failed' ORDER BY sequence DESC LIMIT 1`).get(admin.workspaceId, admin.epoch)
     const before = businessState()
     const inactive = expect.objectContaining({ code: 'CONTEXT_INACTIVE' })
-    expect(() => diagnostics.acknowledgeExaminationReport({ ...target, context: doctor, idempotencyKey: randomUUID() })).toThrow(inactive)
+    expect(() => diagnostics.viewReport(doctor, examEncounterId, { reportId: diagnosticReportId, version: request.report!.diagnosticReportVersion }, randomUUID())).toThrow(inactive)
     expect(businessState()).toEqual(before)
-    expect(failedAudit()).toEqual({ operation: 'examination-report.acknowledge' })
+    expect(failedAudit()).toEqual({ operation: 'same-visit-report.view' })
     const correct = () => diagnostics.correctExaminationReport({ ...target, context: admin, idempotencyKey: randomUUID(),
       conclusion: '复核后更正心率', reason: '核对原始记录', results: [{ code: 'ventricular-rate', display: '心室率',
         interpretation: 'normal', referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
@@ -1589,7 +1552,7 @@ async function createActivatedStaffDoctor(input: {
 }
 
 describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点与重复已阅幂等', () => {
-  it('门诊转交后由当前生效主诊已阅、交班只读原主诊与其他医生返回 403，且任何有权岗位重复已阅返回首次结果', async () => {
+  it('门诊转交后仅当前生效主诊可以记录查看与重放，原主诊只读', async () => {
     const { adminCookie, doctorCookie: doctorACookie, outpatientCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
     const doctorB = await createActivatedStaffDoctor({
       runtime,
@@ -1609,19 +1572,14 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     const detailBefore = await readCase(outpatientCaseId, doctorACookie)
     const labReq = detailBefore.laboratoryRequests!.requests[0]!
     const labReport = labReq.report!
-    const ackLab = (cookie: string, expectedRequestVersion: number) => runtime.app.request(
-      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
-      mutation(cookie, {
-        expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
-        input: { expectedRequestVersion },
-      }),
-    )
+    const openLab = (cookie: string) => viewReport(runtime, cookie, detailBefore.encounter.id, labReport)
+    const viewPath = `/api/his/v1/encounters/${detailBefore.encounter.id}/reports/actions/view`
 
     // 1. 转交前：非当前主诊（医生乙、医生丙）均返回 403 ROLE_NOT_ALLOWED
-    const preTransferB = await ackLab(doctorB.cookie, labReq.version)
+    const preTransferB = await openLab(doctorB.cookie)
     expect(preTransferB.status).toBe(403)
     expect(apiErrorSchema.parse(await preTransferB.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-    const preTransferC = await ackLab(doctorC.cookie, labReq.version)
+    const preTransferC = await openLab(doctorC.cookie)
     expect(preTransferC.status).toBe(403)
     expect(apiErrorSchema.parse(await preTransferC.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
@@ -1646,39 +1604,37 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     const transferredToB = transferCareTeamResponseSchema.parse(await transferAtoB.json()).data
 
     // 3. 转交后：原主诊（交班只读）与医生丙均返回 403 ROLE_NOT_ALLOWED
-    const handoffA = await ackLab(doctorACookie, labReq.version)
+    const handoffA = await openLab(doctorACookie)
     expect(handoffA.status).toBe(403)
     expect(apiErrorSchema.parse(await handoffA.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-    const outsiderC = await ackLab(doctorC.cookie, labReq.version)
+    const outsiderC = await openLab(doctorC.cookie)
     expect(outsiderC.status).toBe(403)
     expect(apiErrorSchema.parse(await outsiderC.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
     // 4. 新主诊（医生乙，非原开单医生甲）可以已阅，同幂等键重放在仍有权时返回首次回执
     const ackByBKey = `w4-2-doc-b-ack-${randomUUID()}`
-    const ackByBBody = {
-      expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
-      input: { expectedRequestVersion: labReq.version },
-    }
+    const ackByBBody = { input: { reportId: labReport.diagnosticReportId, version: labReport.diagnosticReportVersion } }
     const ackByB = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      viewPath,
       mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
     )
     expect(ackByB.status, await ackByB.clone().text()).toBe(200)
-    const firstAck = acknowledgeLaboratoryReportResponseSchema.parse(await ackByB.json())
-    expect(firstAck.data.acknowledgedBy).toBe(doctorB.practitionerId)
-    expect(firstAck.effects).toHaveLength(1)
+    const firstAck = sameVisitReportViewResponseSchema.parse(await ackByB.json())
+    expect(firstAck.data).toEqual(ackByBBody.input)
+    expect(firstAck.effects).toEqual([])
+    expect((await readCase(outpatientCaseId, doctorB.cookie)).sameVisitReportViews).toEqual([firstAck.data])
 
     const sameKeyReplayByB = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      viewPath,
       mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
     )
     expect(sameKeyReplayByB.status).toBe(200)
-    expect(acknowledgeLaboratoryReportResponseSchema.parse(await sameKeyReplayByB.json())).toEqual(firstAck)
+    expect(sameVisitReportViewResponseSchema.parse(await sameKeyReplayByB.json())).toEqual(firstAck)
 
     // 5. 医生乙使用新幂等键重复已阅返回首次结果且不新建记录
-    const repeatByB = await ackLab(doctorB.cookie, firstAck.data.requestVersion)
+    const repeatByB = await openLab(doctorB.cookie)
     expect(repeatByB.status, await repeatByB.clone().text()).toBe(200)
-    const repeatByBBody = acknowledgeLaboratoryReportResponseSchema.parse(await repeatByB.json())
+    const repeatByBBody = sameVisitReportViewResponseSchema.parse(await repeatByB.json())
     expect(repeatByBBody.data).toEqual(firstAck.data)
     expect(repeatByBBody.effects).toEqual([])
 
@@ -1694,34 +1650,32 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     }))
     expect(transferBtoA.status, await transferBtoA.clone().text()).toBe(200)
 
-    const repeatByA = await ackLab(doctorACookie, firstAck.data.requestVersion)
+    const repeatByA = await openLab(doctorACookie)
     expect(repeatByA.status, await repeatByA.clone().text()).toBe(200)
-    const repeatByABody = acknowledgeLaboratoryReportResponseSchema.parse(await repeatByA.json())
+    const repeatByABody = sameVisitReportViewResponseSchema.parse(await repeatByA.json())
     expect(repeatByABody.data).toEqual(firstAck.data)
     expect(repeatByABody.effects).toEqual([])
 
     // 7. 此时无权岗位（交班只读的医生乙、无关医生丙）重复已阅（含原同幂等键重放）均返回 403 ROLE_NOT_ALLOWED
     const unauthorizedSameKeyReplayB = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      viewPath,
       mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
     )
     expect(unauthorizedSameKeyReplayB.status).toBe(403)
     expect(apiErrorSchema.parse(await unauthorizedSameKeyReplayB.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-    const unauthorizedRepeatB = await ackLab(doctorB.cookie, firstAck.data.requestVersion)
+    const unauthorizedRepeatB = await openLab(doctorB.cookie)
     expect(unauthorizedRepeatB.status).toBe(403)
     expect(apiErrorSchema.parse(await unauthorizedRepeatB.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-    const unauthorizedRepeatC = await ackLab(doctorC.cookie, firstAck.data.requestVersion)
+    const unauthorizedRepeatC = await openLab(doctorC.cookie)
     expect(unauthorizedRepeatC.status).toBe(403)
     expect(apiErrorSchema.parse(await unauthorizedRepeatC.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
-    // 确认已阅表仅有一条记录
-    const ackCountRow = runtime.database.driver.prepare(
-      'SELECT COUNT(*) AS cnt FROM laboratory_report_acknowledgement WHERE diagnostic_report_id = ?',
-    ).get(labReport.diagnosticReportId) as { cnt: number }
-    expect(ackCountRow.cnt).toBe(1)
+    const viewed = await readCase(outpatientCaseId, doctorACookie)
+    expect(viewed.sameVisitReportViews).toEqual([firstAck.data])
+    expect(viewed.laboratoryRequests?.requests.find(item => item.id === labReq.id)?.report?.acknowledgement).toBeUndefined()
   })
 
-  it('经复核授权扩展点放行后，门诊完诊后才回来的更正报告可被授权医生已阅；未放行返回 403', async () => {
+  it('完诊后更正回到待查看，原主诊和备班医生不能通过在诊阅读器复核', async () => {
     const {
       adminCookie,
       doctorCookie,
@@ -1744,14 +1698,8 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     const before = await readCase(examCaseId, doctorCookie)
     const examReq = before.examinationRequests!.requests[0]!
     const initialReport = examReq.report!
-    const ack1 = await runtime.app.request(
-      `/api/his/v1/examination-requests/${examReq.id}/reports/${initialReport.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctorCookie, {
-        expectedVersions: { [`DiagnosticReport/${initialReport.diagnosticReportId}`]: initialReport.diagnosticReportVersion },
-        input: { expectedRequestVersion: examReq.version },
-      }),
-    )
-    expect(ack1.status, await ack1.clone().text()).toBe(200)
+    await openReport(runtime, doctorCookie, examEncounterId, initialReport)
+    await resolveReportDraft(runtime, doctorCookie, examCaseId, 'discard')
 
     const encVer = async () => ({ [`Encounter/${examEncounterId}`]: (await readCase(examCaseId, doctorCookie)).encounter.versionId })
     const diagDraft = await runtime.app.request(
@@ -1814,73 +1762,14 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     expect(postCompleteCorrect.status, await postCompleteCorrect.clone().text()).toBe(200)
     const corrected = correctExaminationReportResponseSchema.parse(await postCompleteCorrect.json()).data
 
-    const ackCorrected = (cookie: string, expectedRequestVersion: number) => runtime.app.request(
-      `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
-      mutation(cookie, {
-        expectedVersions: { [`DiagnosticReport/${corrected.diagnosticReportId}`]: '1' },
-        input: { expectedRequestVersion },
-      }),
-    )
-
-    // 3. 未注入复核授权扩展点时：原主诊与备班医生均返回 403 ROLE_NOT_ALLOWED（完诊后不可写）
-    const deniedOriginal = await ackCorrected(doctorCookie, corrected.requestVersion)
-    expect(deniedOriginal.status).toBe(403)
-    expect(apiErrorSchema.parse(await deniedOriginal.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-    const deniedBackup = await ackCorrected(backupDoctor.cookie, corrected.requestVersion)
-    expect(deniedBackup.status).toBe(403)
-    expect(apiErrorSchema.parse(await deniedBackup.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-
-    // 4. 注入报告复核授权扩展点：对目标申请放行备班医生
-    const diagnosticsPort = runtime.moduleHost.ports.resolve(DIAGNOSTICS_PORT)
-    const unregisterAuthorizer = diagnosticsPort.registerReportReviewAuthorizer!((input) => (
-      input.requestKind === 'examination'
-      && input.requestId === examReq.id
-      && input.context.practitionerRoleId === backupDoctor.practitionerRoleId
-    ))
-    const backupAckKey = `w4-2-backup-ack-${randomUUID()}`
-    const backupAckBody = {
-      expectedVersions: { [`DiagnosticReport/${corrected.diagnosticReportId}`]: '1' },
-      input: { expectedRequestVersion: corrected.requestVersion },
+    for (const doctor of [doctorCookie, backupDoctor.cookie]) {
+      const response = await viewReport(runtime, doctor, examEncounterId, { diagnosticReportId: corrected.diagnosticReportId, diagnosticReportVersion: '1' })
+      expect(response.status).toBe(403)
+      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     }
-    try {
-      const allowedBackup = await runtime.app.request(
-        `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
-        mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
-      )
-      expect(allowedBackup.status, await allowedBackup.clone().text()).toBe(200)
-      const ackData = acknowledgeExaminationReportResponseSchema.parse(await allowedBackup.json())
-      expect(ackData.data.acknowledgedBy).toBe(backupDoctor.practitionerId)
-      expect(ackData.effects).toHaveLength(1)
-
-      // 扩展点仍生效时，备班医生同键重放与新键重复已阅均返回首次结果
-      const sameKeyReplayBackup = await runtime.app.request(
-        `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
-        mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
-      )
-      expect(sameKeyReplayBackup.status).toBe(200)
-      expect(acknowledgeExaminationReportResponseSchema.parse(await sameKeyReplayBackup.json())).toEqual(ackData)
-
-      const repeatBackup = await ackCorrected(backupDoctor.cookie, ackData.data.requestVersion)
-      expect(repeatBackup.status).toBe(200)
-      expect(acknowledgeExaminationReportResponseSchema.parse(await repeatBackup.json())).toMatchObject({
-        data: ackData.data,
-        effects: [],
-      })
-    } finally {
-      unregisterAuthorizer()
-    }
-
-    // 5. 注销扩展点后，同幂等键重放与新键调用均返回 403 ROLE_NOT_ALLOWED
-    const deniedSameKeyAfterUnregister = await runtime.app.request(
-      `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
-      mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
-    )
-    expect(deniedSameKeyAfterUnregister.status).toBe(403)
-    expect(apiErrorSchema.parse(await deniedSameKeyAfterUnregister.json()).error.code).toBe('ROLE_NOT_ALLOWED')
-
-    const deniedAfterUnregister = await ackCorrected(backupDoctor.cookie, corrected.requestVersion + 1)
-    expect(deniedAfterUnregister.status).toBe(403)
-    expect(apiErrorSchema.parse(await deniedAfterUnregister.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const revised = (await readCase(examCaseId, doctorCookie)).examinationRequests!.requests.find(item => item.id === examReq.id)!
+    expect(revised.report?.acknowledgement).toBeUndefined()
+    expect(revised.previousReports.find(item => item.diagnosticReportId === initialReport.diagnosticReportId)?.acknowledgement).toBeDefined()
   })
 
   it('住院已阅按病区单元池写权限裁决，同病区其他住院医生可已阅与重复已阅，外病区与护士返回 403', async () => {

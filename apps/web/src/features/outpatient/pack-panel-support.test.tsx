@@ -341,7 +341,7 @@ it('同一患者补问后保留已勾选的心电图与焦点，不自动提交�
   expect((await screen.findByRole('checkbox', { name: '静息 12 导联心电图' })).getAttribute('aria-checked')).toBe('true')
 })
 
-it('单份已阅不生成下一步评估，两份均已阅才可跳到病历，修订后只重开该份', async () => {
+it('单份已复核不生成下一步评估，两份均已复核才可跳到病历，修订后只重开该份', async () => {
   stubChestPain()
   const client = new QueryClient()
   clients.push(client)
@@ -369,15 +369,15 @@ it('单份已阅不生成下一步评估，两份均已阅才可跳到病历，�
   view.rerender(display(1))
   expect(screen.getByText('综合评估')).toBeTruthy()
   expect(screen.getByText('待医生判断')).toBeTruthy()
-  expect(screen.getByText('已更新 · 2 份已阅')).toBeTruthy()
+  expect(screen.getByText('已更新 · 0 份待查看')).toBeTruthy()
   await userEvent.setup().click(screen.getByRole('button', { name: '查看病历建议' }))
   expect(review).toHaveBeenCalledOnce()
   view.rerender(display(2))
   expect(screen.queryByText('下一步评估')).toBeNull()
   expect(screen.queryByText('查看病历建议')).toBeNull()
-  expect(screen.getByText('血脂 · 第 2 版已修订，请重新核对')).toBeTruthy()
-  expect(screen.queryByText('已更新 · 2 份已阅')).toBeNull()
-  expect(screen.getByText('心电图 · 第 1 版已阅')).toBeTruthy()
+  expect(screen.getByText('血脂 · 第 2 版待查看')).toBeTruthy()
+  expect(screen.queryByText('已更新 · 0 份待查看')).toBeNull()
+  expect(screen.getByText('心电图 · 第 1 版已复核')).toBeTruthy()
 })
 
 it('诊间补问入口随时可查阅患者原话，不通过前端正则误判亲属或伴随症状', async () => {

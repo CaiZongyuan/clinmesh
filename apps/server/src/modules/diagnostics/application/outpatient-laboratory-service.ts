@@ -1,6 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   caseLaboratoryCatalogSearchSchema,
   correctLaboratoryReportResponseSchema,
   issueLaboratoryRequestResponseSchema,
@@ -1715,85 +1714,6 @@ export class OutpatientLaboratoryService {
         now: this.#contextPort.virtualTime(input.context),
       },
     )
-  }
-
-  acknowledgeLaboratoryReport(input: {
-    context: ActorContext
-    diagnosticReportId: string
-    expectedRequestVersion: number
-    expectedVersions: Record<string, string>
-    idempotencyKey: string
-    requestId: string
-  }): CommandResponse<{
-    acknowledgementId: string
-    acknowledgedAt: string
-    acknowledgedBy: string
-    diagnosticReportId: string
-    requestId: string
-    requestVersion: number
-    status: 'acknowledged'
-  }> {
-    return this.#commands.execute({
-      authorize: () => {
-        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (request !== undefined) {
-          this.#requests.assertCanAcknowledge(
-            laboratoryRequestPolicy,
-            input.context,
-            request,
-            input.diagnosticReportId,
-          )
-        }
-      },
-      beforeReplay: () => {
-        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
-        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
-        if (request === undefined) {
-          throw createDiagnosticsWorkflowError(
-            this.#contextPort,
-            'WORKFLOW_CONFLICT',
-            'The laboratory request was not found',
-          )
-        }
-        this.#requests.assertCanReplayAcknowledgement(
-          laboratoryRequestPolicy,
-          input.context,
-          request,
-          input.diagnosticReportId,
-        )
-      },
-      context: input.context,
-      dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
-      expectedVersions: input.expectedVersions,
-      idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        requestId: input.requestId,
-      },
-      operation: 'laboratory-report.acknowledge',
-    }, (transaction) => {
-      const acknowledgement = this.applyAcknowledgement(transaction, input)
-      return {
-        data: {
-          acknowledgementId: acknowledgement.acknowledgementId,
-          acknowledgedAt: acknowledgement.acknowledgedAt,
-          acknowledgedBy: acknowledgement.acknowledgedBy,
-          diagnosticReportId: acknowledgement.diagnosticReportId,
-          requestId: acknowledgement.requestId,
-          requestVersion: acknowledgement.requestVersion,
-          status: 'acknowledged' as const,
-        },
-        effects: acknowledgement.created
-          ? [{
-              kind: 'created' as const,
-              reference: `ReportAcknowledgement/${acknowledgement.acknowledgementId}`,
-              versionId: '1',
-            }]
-          : [],
-      }
-    })
   }
 
   correctLaboratoryReport(input: {

@@ -1232,7 +1232,21 @@ export const encounterCompletionItemSchema = z.object({
 const coreEncounterCompletionItemCodes = coreEncounterCompletionItemCodeSchema.options
 const encounterCompletionItemCodes = encounterCompletionItemCodeSchema.options
 
+export function outpatientReportStatus(
+  report: { diagnosticReportId: string; diagnosticReportVersion: string; acknowledgement?: unknown },
+  views: readonly { reportId: string; version: string }[] = [],
+) {
+  if (report.acknowledgement) return '已复核'
+  return views.some(view => view.reportId === report.diagnosticReportId && view.version === report.diagnosticReportVersion)
+    ? '已查看待复核' : '待查看'
+}
+
 export const encounterCompletionPreviewSchema = z.object({
+  reports: z.array(z.object({
+    reportId: z.string().min(1), version: z.string().regex(/^[1-9]\d*$/),
+    name: z.string().min(1), revision: z.number().int().positive(),
+    status: z.enum(['待查看', '已查看待复核', '已复核']),
+  }).strict()).optional(),
   canComplete: z.boolean(),
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
@@ -1812,23 +1826,6 @@ export const laboratoryReportSchema = z.object({
   status: signedDiagnosticReportStatusSchema,
 }).strict().superRefine(validateLaboratoryReportRevision)
 
-export const acknowledgeLaboratoryReportRequestSchema = z.object({
-  expectedVersions: fhirExpectedVersionsSchema,
-  input: z.object({
-    expectedRequestVersion: z.number().int().positive(),
-  }).strict(),
-}).strict()
-
-export const acknowledgeLaboratoryReportResponseSchema = commandResponseSchema(z.object({
-  acknowledgementId: z.string().min(1),
-  acknowledgedAt: z.string().datetime({ offset: true }),
-  acknowledgedBy: z.string().min(1),
-  diagnosticReportId: z.string().min(1),
-  requestId: z.string().min(1),
-  requestVersion: z.number().int().positive(),
-  status: z.literal('acknowledged'),
-}).strict())
-
 const laboratoryReportCorrectionResultSchema = z.object({
   code: z.string().min(1),
   value: z.number().finite(),
@@ -2096,7 +2093,6 @@ export const imagingRequestStateSchema = z.object({
 export const issueImagingRequestRequestSchema = issueLaboratoryRequestRequestSchema
 export const cancelImagingRequestRequestSchema = cancelLaboratoryRequestRequestSchema
 export const retryImagingRequestRequestSchema = retryLaboratoryResultGenerationRequestSchema
-export const acknowledgeImagingReportRequestSchema = acknowledgeLaboratoryReportRequestSchema
 
 export const issueImagingRequestResponseSchema = commandResponseSchema(z.object({
   caseId: z.string().min(1),
@@ -2108,7 +2104,6 @@ export const imagingRequestActionResponseSchema = commandResponseSchema(z.object
   request: imagingRequestSchema,
 }).strict())
 
-export const acknowledgeImagingReportResponseSchema = acknowledgeLaboratoryReportResponseSchema
 
 /** 管理员更正只能从同一素材已核对发布的报告内容修订中选择，不接受自由改写。 */
 export const correctImagingReportRequestSchema = z.object({
@@ -2164,9 +2159,7 @@ export const deleteExaminationRequestDraftRequestSchema = deleteImagingRequestDr
 export const issueExaminationRequestRequestSchema = issueImagingRequestRequestSchema
 export const cancelExaminationRequestRequestSchema = cancelImagingRequestRequestSchema
 export const retryExaminationRequestRequestSchema = retryImagingRequestRequestSchema
-export const acknowledgeExaminationReportRequestSchema = acknowledgeImagingReportRequestSchema
 export const examinationRequestDraftResponseSchema = imagingRequestDraftResponseSchema
-export const acknowledgeExaminationReportResponseSchema = acknowledgeImagingReportResponseSchema
 export const correctExaminationReportRequestSchema = z.object({
   expectedVersions: fhirExpectedVersionsSchema,
   input: z.object({
@@ -2303,7 +2296,6 @@ export const pathologyRequestStateSchema = z.object({
 export const issuePathologyRequestRequestSchema = issueLaboratoryRequestRequestSchema
 export const cancelPathologyRequestRequestSchema = cancelLaboratoryRequestRequestSchema
 export const retryPathologyRequestRequestSchema = retryLaboratoryResultGenerationRequestSchema
-export const acknowledgePathologyReportRequestSchema = acknowledgeLaboratoryReportRequestSchema
 
 export const issuePathologyRequestResponseSchema = commandResponseSchema(z.object({
   caseId: z.string().min(1),
@@ -2315,7 +2307,6 @@ export const pathologyRequestActionResponseSchema = commandResponseSchema(z.obje
   request: pathologyRequestSchema,
 }).strict())
 
-export const acknowledgePathologyReportResponseSchema = acknowledgeLaboratoryReportResponseSchema
 
 /** 管理员更正只能从同一切片素材已核对发布的报告内容修订中选择，不接受自由改写。 */
 export const correctPathologyReportRequestSchema = correctImagingReportRequestSchema

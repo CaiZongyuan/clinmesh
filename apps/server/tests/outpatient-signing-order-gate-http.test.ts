@@ -1,10 +1,7 @@
+import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
 import { previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { rm } from 'node:fs/promises'
 import {
-  acknowledgeExaminationReportResponseSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   apiErrorSchema,
   billingCaseSchema,
   caseImagingServiceCatalogSchema,
@@ -251,14 +248,6 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     async function view(category: 'laboratory' | 'examination') {
       const request = (await detail())[`${category}Requests`]!.requests[0]!
       const report = request.report!
-      const legacy = await runtime.app.request(`/api/his/v1/${category}-requests/${request.id}/reports/${report.diagnosticReportId}/actions/acknowledge`, mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion,
-          [`ServiceRequest/${request.serviceRequestId}`]: request.serviceRequestVersion,
-          [`Task/${request.taskId}`]: request.taskVersion,
-        }, input: { expectedRequestVersion: request.version },
-      }))
-      expect(legacy.status).toBe(409)
       const response = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/reports/actions/view`, mutation(doctor, {
         input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion },
       }))
@@ -485,7 +474,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     }
   })
 
-  it('rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
+  it('DR-08 四类报告按版本查看，草稿阻断时复核回滚，完诊一并复核 · rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
     const visit = await setupBreastAndChestConsultation()
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
     const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local')
@@ -792,56 +781,17 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const reportedDetail = doctorCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/cases/${outpatientCaseId}`, { headers: { cookie: doctor } })).json(),
     )
-    const labReport = reportedDetail.laboratoryRequests!.requests[0]!
-    const examReport = reportedDetail.examinationRequests!.requests[0]!
-    const imagingReport = reportedDetail.imagingRequests!.requests[0]!
-    const pathologyReport = reportedDetail.pathologyRequests!.requests[0]!
-
-    acknowledgeLaboratoryReportResponseSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${labReport.id}/reports/${labReport.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${labReport.report!.diagnosticReportId}`]: labReport.report!.diagnosticReportVersion,
-          [`ServiceRequest/${labReport.serviceRequestId}`]: labReport.serviceRequestVersion,
-          [`Task/${labReport.taskId}`]: labReport.taskVersion,
-        },
-        input: { expectedRequestVersion: labReport.version },
-      }),
-    )).json())
-    acknowledgeExaminationReportResponseSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/examination-requests/${examReport.id}/reports/${examReport.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${examReport.report!.diagnosticReportId}`]: examReport.report!.diagnosticReportVersion,
-          [`ServiceRequest/${examReport.serviceRequestId}`]: examReport.serviceRequestVersion,
-          [`Task/${examReport.taskId}`]: examReport.taskVersion,
-        },
-        input: { expectedRequestVersion: examReport.version },
-      }),
-    )).json())
-    acknowledgeImagingReportResponseSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/imaging-requests/${imagingReport.id}/reports/${imagingReport.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${imagingReport.report!.diagnosticReportId}`]: imagingReport.report!.diagnosticReportVersion,
-          [`ServiceRequest/${imagingReport.serviceRequestId}`]: imagingReport.serviceRequestVersion,
-          [`Task/${imagingReport.taskId}`]: imagingReport.taskVersion,
-        },
-        input: { expectedRequestVersion: imagingReport.version },
-      }),
-    )).json())
-    acknowledgePathologyReportResponseSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/pathology-requests/${pathologyReport.id}/reports/${pathologyReport.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${pathologyReport.report!.diagnosticReportId}`]: pathologyReport.report!.diagnosticReportVersion,
-          [`ServiceRequest/${pathologyReport.serviceRequestId}`]: pathologyReport.serviceRequestVersion,
-          [`Task/${pathologyReport.taskId}`]: pathologyReport.taskVersion,
-        },
-        input: { expectedRequestVersion: pathologyReport.version },
-      }),
-    )).json())
-
+    const reports = (['laboratory', 'examination', 'imaging', 'pathology'] as const).map(category => {
+      const requests = reportedDetail[`${category}Requests`]!.requests
+      expect(requests).toHaveLength(1)
+      return requests.find(request => request.status === 'reported')!.report!
+    })
+    const completion = async () => encounterCompletionPreviewSchema.parse(
+      await (await runtime.app.request(`${encounterPath}/completion`, { headers: { cookie: doctor } })).json(),
+    )
+    expect((await completion()).reports?.map(item => item.status)).toEqual(Array(4).fill('待查看'))
+    const imagingReport = reportedDetail.imagingRequests!.requests.find(request => request.id === issuedImaging.id)!
+    const pathologyReport = reportedDetail.pathologyRequests!.requests.find(request => request.id === issuedPathology.id)!
     // Discard pending diagnosis draft so only the post-sign clinical document revision draft remains pending
     await runtime.app.request(
       `${encounterPath}/diagnosis/draft`,
@@ -926,9 +876,39 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     expect(revised.revisionNumber).toBe(2)
     expect(revised.revisionOfCompositionId).toBe(rootSigned.compositionId)
 
+    for (const report of reports) {
+      const view = await runtime.app.request(`${encounterPath}/reports/actions/view`, mutation(doctor, {
+        input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion },
+      }))
+      expect(view.status, await view.clone().text()).toBe(200)
+    }
+
+    const changeset = readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${outpatientCaseId}`, { headers: { cookie: doctor } },
+    )).json()).changeset!
+    const note = changeset.groups.find(group => group.groupKind === 'clinical-note')!
+    expect(note.reportSummary?.sources.map(source => source.reportId).sort()).toEqual(reports.map(report => report.diagnosticReportId).sort())
+    const review = encounterReviewResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${outpatientCaseId}/encounter-review`, { headers: { cookie: doctor } },
+    )).json())
+    for (const report of reports) {
+      expect(review.timeline.find(item => item.sourceRef === `DiagnosticReport/${report.diagnosticReportId}`)?.body).toContain('已查看待复核')
+    }
+    const blocked = await runtime.app.request(`${encounterPath}/actions/complete`,
+      mutation(doctor, { expectedVersions: expectedAfterConfirm, input: {} }))
+    expect(blocked.status, await blocked.clone().text()).toBe(409)
+    expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('ENCOUNTER_COMPLETION_BLOCKED')
+    expect((await completion()).reports?.map(item => item.status)).toEqual(Array(4).fill('已查看待复核'))
+    // 医生已手写签署第二版，明确放弃重复的自动整理草稿。
+    const discard = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', mutation(doctor, { input: {
+      subjectKind: 'outpatient', subjectId: outpatientCaseId, expectedRev: changeset.rev,
+      edits: [{ action: 'discard-group', groupId: note.groupId, groupKind: note.groupKind }],
+    } }))
+    expect(discard.status, await discard.clone().text()).toBe(200)
     const readyPreview = encounterCompletionPreviewSchema.parse(
       await (await runtime.app.request(`${encounterPath}/completion`, { headers: { cookie: doctor } })).json(),
     )
+    expect(readyPreview.reports?.map(item => item.status)).toEqual(Array(4).fill('已查看待复核'))
     expect(readyPreview.canComplete).toBe(true)
 
     const completedRes = await runtime.app.request(
@@ -936,7 +916,9 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       mutation(doctor, { expectedVersions: expectedAfterConfirm, input: {} }),
     )
     expect(completedRes.status).toBe(200)
-    encounterCompletionResponseSchema.parse(await completedRes.json())
+    const receipt = encounterCompletionResponseSchema.parse(await completedRes.json())
+    expect(receipt.effects.filter(effect => effect.reference.startsWith('ReportAcknowledgement/'))).toHaveLength(4)
+    expect((await completion()).reports?.map(item => item.status)).toEqual(Array(4).fill('已复核'))
 
     const completedDetail = doctorCompletedCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${outpatientCaseId}`, { headers: { cookie: doctor } })).json(),

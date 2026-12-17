@@ -1,10 +1,8 @@
+import { sameVisitReportViewResponseSchema } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   apiErrorSchema,
   doctorCaseDetailSchema,
   imagingRequestDraftResponseSchema,
@@ -29,11 +27,6 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 
 const kinds = ['laboratory', 'imaging', 'pathology'] as const
-const schemas = {
-  laboratory: acknowledgeLaboratoryReportResponseSchema,
-  imaging: acknowledgeImagingReportResponseSchema,
-  pathology: acknowledgePathologyReportResponseSchema,
-}
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
@@ -134,9 +127,8 @@ async function setup() {
     expect(request.status).toBe('reported')
     expect(request.report).toBeDefined()
     const report = request.report!
-    return { kind, request, report, key: randomUUID(), operationId: `${kind}-report.acknowledge`, body: {
-      expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
-      input: { expectedRequestVersion: request.version },
+    return { kind, request, report, key: randomUUID(), operationId: 'same-visit-report.view', body: {
+      input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion },
     } }
   })
   const readResources = async () => Promise.all(attempts.flatMap(({ request, report }) => [
@@ -148,11 +140,11 @@ async function setup() {
   }))
   return {
     attempts, readCase, readResources,
-    acknowledge(attempt: typeof attempts[number]) {
+    view(attempt: typeof attempts[number]) {
       const options = mutation(doctor, attempt.body)
       options.headers['idempotency-key'] = attempt.key
       return runtime.app.request(
-        `/api/his/v1/${attempt.kind}-requests/${attempt.request.id}/reports/${attempt.report.diagnosticReportId}/actions/acknowledge`, options)
+        `/api/his/v1/encounters/${visit.encounterId}/reports/actions/view`, options)
     },
     async lookup(attempt: typeof attempts[number]) {
       const response = await runtime.app.request(`/api/his/v1/command-receipts?${new URLSearchParams({
@@ -161,7 +153,7 @@ async function setup() {
       expect(response.status).toBe(200)
       const receipt = commandReceiptLookupSchema.parse(await response.json())
       expect(receipt).toMatchObject({ operationId: attempt.operationId, idempotencyKey: attempt.key, status: 'completed' })
-      return schemas[attempt.kind].parse(receipt.response)
+      return sameVisitReportViewResponseSchema.parse(receipt.response)
     },
     async restart() {
       await runtime.close()
@@ -171,16 +163,16 @@ async function setup() {
   }
 }
 
-describe('门诊同患者多份报告的独立已阅合同', () => {
-  it('三类报告依次确认，响应丢失经原回执与重启重放恢复唯一事实且不改签发资源', async () => {
+describe('门诊同患者多份报告的按版本查看合同', () => {
+  it('三类报告依次查看，响应丢失经原回执与重启重放恢复唯一事实且不改签发资源', async () => {
     const s = await setup()
     const beforeResources = await s.readResources()
     const [first, lost, unsent] = s.attempts
-    const firstResponse = await s.acknowledge(first!)
+    const firstResponse = await s.view(first!)
     expect(firstResponse.status).toBe(200)
-    const firstReceipt = schemas[first!.kind].parse(await firstResponse.json())
+    const firstReceipt = sameVisitReportViewResponseSchema.parse(await firstResponse.json())
     // 第二项实际提交成功后丢弃响应体；第三项留待恢复完成后明确提交。
-    expect((await s.acknowledge(lost!)).status).toBe(200)
+    expect((await s.view(lost!)).status).toBe(200)
     const recovered = await s.lookup(lost!)
     const pending = await s.readCase()
     expect(pending.pathologyRequests!.requests[0]).toMatchObject({ id: unsent!.request.id, status: 'reported', version: unsent!.request.version })
@@ -189,31 +181,27 @@ describe('门诊同患者多份报告的独立已阅合同', () => {
     expect(await s.lookup(lost!)).toEqual(recovered)
     expect(await s.lookup(first!)).toEqual(firstReceipt)
     for (const [attempt, receipt] of [[first!, firstReceipt], [lost!, recovered]] as const) {
-      const replay = await s.acknowledge(attempt)
+      const replay = await s.view(attempt)
       expect(replay.status).toBe(200)
-      expect(schemas[attempt.kind].parse(await replay.json())).toEqual(receipt)
+      expect(sameVisitReportViewResponseSchema.parse(await replay.json())).toEqual(receipt)
     }
-    const lastResponse = await s.acknowledge(unsent!)
+    const lastResponse = await s.view(unsent!)
     expect(lastResponse.status).toBe(200)
-    const lastReceipt = schemas[unsent!.kind].parse(await lastResponse.json())
+    const lastReceipt = sameVisitReportViewResponseSchema.parse(await lastResponse.json())
     const receipts = [firstReceipt, recovered, lastReceipt]
-    expect(new Set(receipts.map(receipt => receipt.data.acknowledgementId)).size).toBe(3)
+    expect(new Set(receipts.map(receipt => receipt.data.reportId)).size).toBe(3)
     const after = await s.readCase()
     for (const [index, attempt] of s.attempts.entries()) {
       const receipt = receipts[index]!
-      expect(receipt.data).toMatchObject({ requestId: attempt.request.id, diagnosticReportId: attempt.report.diagnosticReportId,
-        requestVersion: attempt.request.version + 1, status: 'acknowledged',
-        acknowledgedBy: expect.any(String), acknowledgedAt: expect.any(String) })
-      expect(receipt.effects).toEqual([{ kind: 'created', reference: `ReportAcknowledgement/${receipt.data.acknowledgementId}`, versionId: '1' }])
+      expect(receipt.data).toEqual(attempt.body.input)
+      expect(receipt.effects).toEqual([])
+      expect(after.sameVisitReportViews).toContainEqual(receipt.data)
       const requests = after[`${attempt.kind}Requests`]!.requests
       expect(requests).toHaveLength(1)
-      expect(requests[0]).toMatchObject({ id: attempt.request.id, status: 'acknowledged', version: attempt.request.version + 1,
-        report: { status: 'final', diagnosticReportId: attempt.report.diagnosticReportId,
-          diagnosticReportVersion: attempt.report.diagnosticReportVersion,
-          acknowledgement: { id: receipt.data.acknowledgementId, acknowledgedAt: receipt.data.acknowledgedAt, acknowledgedBy: receipt.data.acknowledgedBy } } })
-      const duplicate = await s.acknowledge({ ...attempt, key: randomUUID() })
+      expect(requests).toEqual([attempt.request])
+      const duplicate = await s.view({ ...attempt, key: randomUUID() })
       expect(duplicate.status).toBe(200)
-      const duplicateReceipt = schemas[attempt.kind].parse(await duplicate.json())
+      const duplicateReceipt = sameVisitReportViewResponseSchema.parse(await duplicate.json())
       expect(duplicateReceipt.data).toEqual(receipt.data)
       expect(duplicateReceipt.effects).toEqual([])
       expect(await s.lookup(attempt)).toEqual(receipt)
@@ -225,37 +213,29 @@ describe('门诊同患者多份报告的独立已阅合同', () => {
     }
   })
 
-  it.each(kinds)('%s 拒绝旧报告资源版本与旧申请版本且不污染其他报告', async kind => {
+  it.each(kinds)('%s 拒绝两种过期报告版本且不污染其他报告', async kind => {
     const s = await setup()
     const before = await s.readCase()
     const beforeResources = await s.readResources()
     const target = s.attempts.find(attempt => attempt.kind === kind)!
     for (const stale of [
-      { body: { ...target.body, expectedVersions: { [`DiagnosticReport/${target.report.diagnosticReportId}`]: '0' } },
-        code: 'EXPECTED_VERSION_CONFLICT' },
-      { body: { ...target.body, input: { expectedRequestVersion: target.request.version - 1 } },
-        code: `${kind.toUpperCase()}_REQUEST_VERSION_CONFLICT` },
+      { body: { input: { ...target.body.input, version: '999' } }, code: 'EXPECTED_VERSION_CONFLICT' },
+      { body: { input: { ...target.body.input, version: '2' } }, code: 'EXPECTED_VERSION_CONFLICT' },
     ]) {
-      const response = await s.acknowledge({ ...target, key: randomUUID(), body: stale.body })
+      const response = await s.view({ ...target, key: randomUUID(), body: stale.body })
       expect(response.status).toBe(409)
       expect(apiErrorSchema.parse(await response.json()).error.code).toBe(stale.code)
       expect(await s.readCase()).toEqual(before)
       expect(await s.readResources()).toEqual(beforeResources)
     }
     const other = s.attempts.find(attempt => attempt.kind !== kind)!
-    const response = await s.acknowledge(other)
+    const response = await s.view(other)
     expect(response.status).toBe(200)
-    const receipt = schemas[other.kind].parse(await response.json())
+    const receipt = sameVisitReportViewResponseSchema.parse(await response.json())
     const after = await s.readCase()
     for (const attempt of s.attempts) {
-      if (attempt.kind === other.kind) {
-        expect(after[`${attempt.kind}Requests`]!.requests[0]).toMatchObject({
-          id: attempt.request.id, status: 'acknowledged', version: attempt.request.version + 1,
-          report: { acknowledgement: { id: receipt.data.acknowledgementId } },
-        })
-      } else {
-        expect(after[`${attempt.kind}Requests`]).toEqual(before[`${attempt.kind}Requests`])
-      }
+      expect(after[`${attempt.kind}Requests`]).toEqual(before[`${attempt.kind}Requests`])
+      expect(after.sameVisitReportViews).toEqual([receipt.data])
     }
     expect(await s.readResources()).toEqual(beforeResources)
   })

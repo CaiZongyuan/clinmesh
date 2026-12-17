@@ -119,8 +119,8 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     ['issued', '待执行', 'Pending'],
     ['accepted', '待执行', 'Pending'],
     ['in-progress', '检查中', 'In progress'],
-    ['reported', '待阅', 'Unread'],
-    ['acknowledged', '已阅', 'Acknowledged'],
+    ['reported', '待查看', 'Unread'],
+    ['acknowledged', '已复核', 'Acknowledged'],
     ['generation-failed', '未出结果', 'No result'],
     ['cancelled', '已取消', 'Cancelled'],
   ] as const)('完诊回看检验与功能检查统一状态词：%s', async (status, zh, en) => {

@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
@@ -7,7 +8,6 @@ import { fileURLToPath } from 'node:url'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
-  acknowledgeExaminationReportResponseSchema,
   billingCaseSchema,
   completeHospitalServiceResponseSchema,
   confirmNoMedicationResponseSchema,
@@ -994,19 +994,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(reported.status).toBe('reported')
       expect(reported.billing?.status).toBe('paid')
 
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status, await ackRes.clone().text()).toBe(200)
-      expect(acknowledgeExaminationReportResponseSchema.parse(await ackRes.json()).data.status).toBe('acknowledged')
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const noMedRes = await runtime.app.request(
         `/api/his/v1/encounters/${intake.encounterId}/medication-conclusion/actions/confirm-no-medication`,
@@ -1112,18 +1103,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(blockedPreview.items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('incomplete')
 
       // 医生确认已阅报告 -> 关闭药房模块下用药结论端口直接通过，完诊成功！
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status, await ackRes.clone().text()).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const readyPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
         `/api/his/v1/encounters/${intake.encounterId}/completion`,
@@ -1228,18 +1211,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(reported.status).toBe('reported')
       expect(reported.billing).toBeUndefined()
 
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const completeRes = await runtime.app.request(`/api/his/v1/encounters/${intake.encounterId}/actions/complete`, {
         method: 'POST',
@@ -1379,17 +1354,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     )).json())
     const reported = detailAfterReport.examinationRequests!.requests[0]!
     expect(reported.status).toBe('reported')
-    expect((await runtime.app.request(
-      `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-      {
-        method: 'POST',
-        headers: mutationHeaders(doctorCookie),
-        body: JSON.stringify({
-          expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-          input: { expectedRequestVersion: reported.version },
-        }),
-      },
-    )).status).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
     // 3) 收费关闭但药房开启：签发本院药房处方不写收费表，完诊后药师可直接审方
     runtime.database.driver.prepare(`

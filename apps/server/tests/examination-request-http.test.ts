@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { rm } from 'node:fs/promises'
 import { afterEach, expect, it } from 'vitest'
 import { doctorCaseDetailSchema, doctorCompletedCaseDetailSchema } from '@clinmesh/contracts/his'
@@ -82,14 +83,8 @@ it('lists the pixel-free examination services and freezes a normal adult ECG rep
   expect(detail.examinationRequests?.requests[0]?.status).toBe('reported')
   const reported = detail.examinationRequests!.requests[0]!,
     report = reported.report!
-  const ack = await item.runtime.app.request(
-    `/api/his/v1/examination-requests/${reported.id}/reports/${report.diagnosticReportId}/actions/acknowledge`,
-    mutation(visit.doctor, {
-      expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
-      input: { expectedRequestVersion: reported.version },
-    }),
-  )
-  expect(ack.status, await ack.clone().text()).toBe(200)
+  await openReport(item.runtime, visit.doctor, visit.encounterId, report)
+  await resolveReportDraft(item.runtime, visit.doctor, visit.outpatientCaseId, 'discard')
   const readDetail = async () => {
     const res = await item.runtime.app.request(`/api/his/v1/doctor/cases/${visit.outpatientCaseId}`, {
       headers: { cookie: visit.doctor },

@@ -8,7 +8,4 @@ export { outpatientInvestigationErrorMessage, goldenCaseUnprepopulatedErrorMessa
 export { indicationLabel } from './laboratory-indication.ts'
 export type { OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 export { OutpatientInvestigationActions } from './outpatient-investigation-actions.tsx'
-export { reportDraftKey, reportIdentity, type ReportRecord, reportRecords, type ReportRow, reportScope, ReportSelectionLimit, reportSnapshot, sameReport } from './outpatient-report-reader-store.ts'
-export { investigationStatusLabels } from './investigation-status.ts'
-export { OutpatientReportAcknowledgement } from './outpatient-report-acknowledgement.tsx'
-export { useOutpatientReportWriter } from './outpatient-report-writer.ts'
+export { investigationProgress, investigationStatusLabels } from './investigation-status.ts'

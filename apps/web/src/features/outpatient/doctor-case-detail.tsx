@@ -1,5 +1,5 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { chestPainReportsReviewed } from './chest-pain-reports.ts'
+import { chestPainReportsViewed } from './chest-pain-reports.ts'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
@@ -682,7 +682,7 @@ export function CaseDetail({
       target?.scrollIntoView({ block: 'start', behavior: 'instant' })
     })
   }
-  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale' && chestPainReportsReviewed(detail)
+  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale' && chestPainReportsViewed(detail)
     ? showReportReview : undefined
   const attentionGroups = listAttentionGroups(changeset)
   const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
@@ -751,6 +751,11 @@ export function CaseDetail({
 
   return (
     <DoctorCaseLayout>
+      {investigationActionContext?.reading && investigationActionContext.onClose && (
+        <OutpatientReportReader key={`reader:${detail.caseId}`} summary={noteSummary} onReview={showReportReview}
+          initialId={investigationActionContext.reading} onClose={investigationActionContext.onClose}
+          context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />
+      )}
       <ReportTimeNotice key={detail.caseId} detail={detail} />
       {!clinicalReadOnly && detail.consultation !== undefined && usesStructuredClinicalDocument(detail) ? (
         <AdvicePortal>
@@ -764,6 +769,7 @@ export function CaseDetail({
             history={workingClinicalDocument.historyOfPresentIllness}
             locale={locale}
             onReviewAssessment={onReviewAssessment}
+            onReadReport={investigationActionContext?.onRead}
             patientId={detail.patient.id}
             revision={recommendationRevision}
             scope={recommendationScope}
@@ -917,6 +923,7 @@ export function CaseDetail({
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
               {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
+                if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
                 onSelectInvestigation(kind, requestId, reportId)
                 setActiveSection('laboratory')
               }} />}
@@ -1016,9 +1023,8 @@ export function CaseDetail({
           <DoctorCasePanel value="laboratory">
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
               groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === visibleInvestigationCategory)} /> : null}
-            {investigationActionContext === undefined ? null : <OutpatientReportReader summary={noteSummary} onReview={showReportReview} context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly}>
-              {open => <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale} onRead={open} readOnly={clinicalReadOnly} />}
-            </OutpatientReportReader>}
+            {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
+              onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
               <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
@@ -1195,6 +1201,9 @@ export function CaseDetail({
                   const request = requests?.find(item => item.report?.diagnosticReportId === reportId
                     || item.previousReports.some(report => report.diagnosticReportId === reportId))
                   if (request !== undefined) {
+                    if (reportId && request.report?.diagnosticReportId === reportId && investigationActionContext?.onRead) {
+                      return investigationActionContext.onRead(reportId)
+                    }
                     onSelectInvestigation(category, request.id, reportId)
                     setOrderingOpenFor(detail.caseId)
                     break

@@ -571,16 +571,17 @@ operations:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
 
   - ontologyId: BEH-LAB-REPORT-ACK
-    operationId: laboratory-report.acknowledge
+    operationId: encounter.complete
     status: implemented
     visibility: public
     docRef:
       path: docs/architecture/examinations-and-reports.md
       anchor: "门诊与住院连续阅读及集中已阅"
     sourceRefs:
-      - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts
     testRefs:
-      - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+      - apps/server/tests/outpatient-signing-order-gate-http.test.ts
 
   - ontologyId: BEH-QRY-EXTERNAL-DOCUMENTS
     operationId: evidence.document.list

@@ -1,3 +1,4 @@
+import { openReport } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { globSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -6,10 +7,6 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
-  acknowledgeExaminationReportResponseSchema,
-  acknowledgeImagingReportResponseSchema,
-  acknowledgeLaboratoryReportResponseSchema,
-  acknowledgePathologyReportResponseSchema,
   caseExaminationServiceCatalogSchema,
   caseImagingServiceCatalogSchema,
   casePathologyServiceCatalogSchema,
@@ -117,7 +114,7 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     assertDoctorCaseAccessible: unsupported,
     supersededReportId: unsupported,
     readReviewReport: unsupported,
-    pendingSameVisitReview: unsupported, prepareSameVisitReview: unsupported,
+    visitReports: unsupported, pendingSameVisitReview: unsupported, prepareSameVisitReview: unsupported,
     viewReport: unsupported, sameVisitReportViews: unsupported,
     prepareReportAcknowledgement: unsupported,
     isReportAcknowledged: unsupported,
@@ -141,7 +138,6 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     issueLaboratoryRequest: unsupported,
     cancelLaboratoryRequest: unsupported,
     retryLaboratoryResultGeneration: unsupported,
-    acknowledgeLaboratoryReport: unsupported,
     correctLaboratoryReport: unsupported,
     issueLaboratoryOrder: unsupported,
     examinationServiceCatalog: unsupported,
@@ -151,7 +147,6 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     issueExaminationRequest: unsupported,
     cancelExaminationRequest: unsupported,
     retryExaminationRequest: unsupported,
-    acknowledgeExaminationReport: unsupported,
     correctExaminationReport: unsupported,
     imagingServiceCatalog: unsupported,
     imagingServiceCatalogWithReadyCodes: unsupported,
@@ -164,7 +159,6 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     applyIssueImagingRequest: unsupported,
     cancelImagingRequest: unsupported,
     retryImagingRequest: unsupported,
-    acknowledgeImagingReport: unsupported,
     correctImagingReport: unsupported,
     describeStudy: unsupported,
     readStudyBlock: unsupported,
@@ -181,7 +175,6 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     applyIssuePathologyRequest: unsupported,
     cancelPathologyRequest: unsupported,
     retryPathologyRequest: unsupported,
-    acknowledgePathologyReport: unsupported,
     correctPathologyReport: unsupported,
     readStudyTile: unsupported,
     describePathologyAsset: unsupported,
@@ -673,26 +666,13 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(reportedLab.status).toBe('reported')
     const labReport = reportedLab.report!
 
-    const ackKey = randomUUID()
-    const ackInit = mutation(visit.doctor, {
-      expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
-      input: { expectedRequestVersion: reportedLab.version },
-    })
-    const ackHeaders = { ...ackInit.headers, 'idempotency-key': ackKey }
-    const ackRes = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
-      { ...ackInit, headers: ackHeaders },
-    )
-    expect(ackRes.status, await ackRes.clone().text()).toBe(200)
-    const ackBody = acknowledgeLaboratoryReportResponseSchema.parse(await ackRes.json())
-    expect(ackBody.data.status).toBe('acknowledged')
-
-    // Idempotent replay of acknowledgement returns same result
-    const ackReplay = await runtime.app.request(
-      `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
-      { ...ackInit, headers: ackHeaders },
-    )
-    expect(ackReplay.status).toBe(200)
+    const view = mutation(visit.doctor, { input: { reportId: labReport.diagnosticReportId, version: labReport.diagnosticReportVersion } })
+    const path = `/api/his/v1/encounters/${visit.encounterId}/reports/actions/view`
+    const response = await runtime.app.request(path, view)
+    expect(response.status, await response.clone().text()).toBe(200)
+    const replay = await runtime.app.request(path, view)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(await response.json())
 
     // Admin report correction (executes directly under administrator role)
     const correctRes = await runtime.app.request(
@@ -703,7 +683,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
         },
         input: {
           conclusion: '复核后白细胞计数正常。',
-          expectedRequestVersion: ackBody.data.requestVersion,
+          expectedRequestVersion: reportedLab.version,
           reason: '实验室复核更正',
           results: [{ code: '6690-2', value: 7.4 }],
         },
@@ -777,17 +757,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )).json())
     const reportedExam = detailAfterExam.examinationRequests!.requests.find(item => item.id === issuedExam.id)!
     expect(reportedExam.status).toBe('reported')
-    const examAckRes = await runtime.app.request(
-      `/api/his/v1/examination-requests/${reportedExam.id}/reports/${reportedExam.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(visit.doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedExam.report!.diagnosticReportId}`]: reportedExam.report!.diagnosticReportVersion,
-        },
-        input: { expectedRequestVersion: reportedExam.version },
-      }),
-    )
-    expect(examAckRes.status, await examAckRes.clone().text()).toBe(200)
-    acknowledgeExaminationReportResponseSchema.parse(await examAckRes.json())
+    await openReport(runtime, visit.doctor, visit.encounterId, reportedExam.report!)
   })
 
   it('serves imaging (request + study/pixel-block binary + admin preview) and pathology (request + slide/tile binary + admin preview) routes via ModuleHost', async () => {
@@ -904,17 +874,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(ctBlockRes.headers.get('cache-control')).toBe('private, no-store')
     expect((await ctBlockRes.arrayBuffer()).byteLength).toBeGreaterThan(0)
 
-    const imgAckRes = await imgCreated.runtime.app.request(
-      `/api/his/v1/imaging-requests/${reportedImg.id}/reports/${reportedImg.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(imgVisit.doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedImg.report!.diagnosticReportId}`]: reportedImg.report!.diagnosticReportVersion,
-        },
-        input: { expectedRequestVersion: reportedImg.version },
-      }),
-    )
-    expect(imgAckRes.status, await imgAckRes.clone().text()).toBe(200)
-    acknowledgeImagingReportResponseSchema.parse(await imgAckRes.json())
+    await openReport(imgCreated.runtime, imgVisit.doctor, imgVisit.encounterId, reportedImg.report!)
 
     // 2. Pathology request + slide reader fallback on /imaging-studies/:studyId + tile binary + admin preview
     const slideAssetId = 'synthetic-m3-slide-luminal'
@@ -1018,17 +978,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(slideTileRes.headers.get('cache-control')).toBe('private, no-store')
     expect((await slideTileRes.arrayBuffer()).byteLength).toBeGreaterThan(0)
 
-    const pathAckRes = await pathCreated.runtime.app.request(
-      `/api/his/v1/pathology-requests/${reportedPath.id}/reports/${reportedPath.report!.diagnosticReportId}/actions/acknowledge`,
-      mutation(pathVisit.doctor, {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedPath.report!.diagnosticReportId}`]: reportedPath.report!.diagnosticReportVersion,
-        },
-        input: { expectedRequestVersion: reportedPath.version },
-      }),
-    )
-    expect(pathAckRes.status, await pathAckRes.clone().text()).toBe(200)
-    acknowledgePathologyReportResponseSchema.parse(await pathAckRes.json())
+    await openReport(pathCreated.runtime, pathVisit.doctor, pathVisit.encounterId, reportedPath.report!)
   })
 
   it('serves inpatient investigations and coronary angiography HTTP routes via ModuleHost with typed domain events', async () => {

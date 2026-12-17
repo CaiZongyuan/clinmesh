@@ -864,13 +864,9 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 
           for (const labReq of [initialCardiac, repeatCardiac]) {
             await requestJson(
-              `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/acknowledge`,
-              cookies.doctor,
-              'POST',
-              {
-                expectedVersions: { [`DiagnosticReport/${labReq.report!.diagnosticReportId}`]: labReq.report!.diagnosticReportVersion },
-                input: { expectedRequestVersion: labReq.version },
-              },
+              `/api/his/v1/encounters/${started.encounterId}/reports/actions/view`,
+              cookies.doctor, 'POST',
+              { input: { reportId: labReq.report!.diagnosticReportId, version: labReq.report!.diagnosticReportVersion } },
             )
           }
 
