@@ -15,7 +15,7 @@ import { buildAuthoredCaseProfile } from '../domain/authored-case-pack-compiler.
 import { coronaryGoldenCases } from '../domain/coronary-golden-cases.ts'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 import { HandoffRepository, type ActorHandoffRunRow, type Handoff } from '../infra/handoff-repository.ts'
-import { coronaryPack } from './coronary-journey.ts'
+import { coronaryPack, coronaryScope } from './coronary-journey.ts'
 import type { SyntheticCaseVisitService } from './synthetic-case-visit-service.ts'
 
 const investigationDraftLabelByKind = {
@@ -39,8 +39,10 @@ export class CoronaryHandoff {
     readonly clinicalProposal?: ClinicalProposalPort | undefined,
   ) { this.repository = new HandoffRepository(db) }
 
-  matchesActorRoleScope(actor: ActorContext, row: Pick<ActorHandoffRunRow, 'profileId' | 'selection'>): boolean {
-    const pack = coronaryPack(actor, row.selection)
+  matchesActorRoleScope(actor: ActorContext, row: Pick<ActorHandoffRunRow, 'profileId' | 'selection' | 'selectionHash' | 'visitDate'>): boolean {
+    const scope = coronaryScope(actor, row.selection)
+    if (row.selectionHash !== null) return row.selectionHash === scope
+    const pack = coronaryPack(scope, row.visitDate ?? '2026-08-24', row.selection)
     const compiledCase = pack.cases[0]
     if (!compiledCase) return false
     const fixedProfile = buildAuthoredCaseProfile({
@@ -200,7 +202,7 @@ export class CoronaryHandoff {
   }
 
   #buildRunSummary(actor: ActorContext, row: ActorHandoffRunRow, includePending: boolean): CoronaryActiveRun {
-    const golden = coronaryGoldenCases[row.selection.draftId].authoredCase
+    const golden = coronaryGoldenCases(row.visitDate ?? '2026-08-24')[row.selection.draftId].authoredCase
     const patientName = golden.patient.name
     const caseTitle = golden.title.replace(/伴外院资料$/, '')
     const visit = row.outpatientCaseId

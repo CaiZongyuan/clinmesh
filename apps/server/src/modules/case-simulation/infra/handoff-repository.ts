@@ -22,6 +22,8 @@ const actorRunRowSchema = z.object({
   outpatientCaseId: z.string().min(1).nullable(),
   registrationId: z.string().min(1).nullable(),
   encounterId: z.string().min(1).nullable(),
+  selectionHash: z.string().min(1).nullable(),
+  visitDate: z.string().min(1).nullable(),
 })
 
 export interface ActorHandoffRunRow {
@@ -33,6 +35,8 @@ export interface ActorHandoffRunRow {
   readonly outpatientCaseId: string | null
   readonly registrationId: string | null
   readonly encounterId: string | null
+  readonly selectionHash: string | null
+  readonly visitDate: string | null
 }
 
 export class HandoffRepository {
@@ -86,12 +90,16 @@ export class HandoffRepository {
              COALESCE(m.created_at, c.created_at) AS startedAt,
              m.outpatient_case_id AS outpatientCaseId,
              m.registration_id AS registrationId,
-             m.encounter_id AS encounterId
+             m.encounter_id AS encounterId,
+             vd.selection_hash AS selectionHash,
+             vd.visit_date AS visitDate
       FROM coronary_handoff h
       JOIN synthetic_case_instance c USING(workspace_id, case_id)
       JOIN synthetic_patient_profile p ON p.workspace_id = c.workspace_id AND p.profile_id = c.profile_id
       LEFT JOIN synthetic_case_materialization m
         ON m.workspace_id = h.workspace_id AND m.epoch = h.epoch AND m.case_id = h.case_id
+      LEFT JOIN coronary_visit_date vd
+        ON vd.workspace_id = h.workspace_id AND vd.epoch = h.epoch AND vd.case_id = h.case_id
       WHERE h.workspace_id = ? AND h.epoch = ? AND h.scenario_run_id = ? AND h.actor_id = ?
         AND ${stageClause} ${draftClause}
       ORDER BY h.rowid DESC
@@ -117,6 +125,8 @@ export class HandoffRepository {
         outpatientCaseId: row.outpatientCaseId,
         registrationId: row.registrationId,
         encounterId: row.encounterId,
+        selectionHash: row.selectionHash,
+        visitDate: row.visitDate,
       }]
     })
   }
