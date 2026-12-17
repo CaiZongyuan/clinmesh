@@ -41,13 +41,16 @@ for (const ambiguous of [false, true]) test(ambiguous
       await expect(manual).toHaveAttribute('aria-pressed', 'true')
     }
     await entry.getByRole('button', { name: '开始体验', exact: true }).click()
+    // 进度栏会提前显示“等待挂号员”，交接脚本装好每一步的响应监听后才发布具体任务。
+    const status = entry.getByRole('status')
     if (!ambiguous) {
-      await expect(entry).toContainText('等待挂号员')
+      await expect(status.filter({ hasText: '等待挂号员' })).toHaveText('等待挂号员 · 确认挂号')
       await expect(auto).toBeDisabled()
       await registrar.getByRole('button', { name: '确认挂号', exact: true }).click()
+      await expect(status.filter({ hasText: '等待挂号员' })).toHaveText('等待挂号员 · 签发诊前入口')
       await registrar.getByRole('button', { name: '签发诊前入口', exact: true }).click()
     }
-    await expect(entry).toContainText('患者填写')
+    await expect(status.filter({ hasText: '患者填写' })).toHaveText('挂号完成 · 请患者填写预问诊')
     await expect(entry).toContainText('已挂号')
     const triageMode = ambiguous ? manual : auto
     await triageMode.click()
