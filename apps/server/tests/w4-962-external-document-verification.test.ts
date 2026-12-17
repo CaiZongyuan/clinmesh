@@ -50,7 +50,6 @@ async function bootRuntime() {
   const runtime = await createClinMeshRuntime({
     databasePath: join(dir, 'main.sqlite'),
     migrationMode: 'apply',
-    businessNow: () => new Date('2026-08-24T09:00:00+08:00'),
     authBaseUrl: ORIGIN,
     trustedOrigins: [ORIGIN],
     demoPassword: PASSWORD,

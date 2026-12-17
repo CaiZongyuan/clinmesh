@@ -128,7 +128,9 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
     const page = registrar.page
     const url = origin + his + path
     const filter = (target: URL) => target.pathname.startsWith(his)
-    await page.route(filter, async route => {
+    // 与岗位的常驻路由共用上下文，避免移除最后一条页面路由时 Playwright 自动放行在途请求。
+    const context = page.context()
+    await context.route(filter, async route => {
       const request = route.request()
       if (request.method() === 'GET') return route.fallback()
       try {
@@ -149,7 +151,7 @@ export function startHandoff(browser: Browser, staff: Staff[], origin: string, p
       ])
       ensure(result.ok())
       return await result.json()
-    } finally { await page.unroute(filter) }
+    } finally { await context.unroute(filter) }
   }
 
   async function register(response: Response) {
