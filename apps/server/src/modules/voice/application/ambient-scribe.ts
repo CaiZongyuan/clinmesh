@@ -100,7 +100,7 @@ export class AmbientScribeService {
           // 16 kHz mono PCM16: 32 bytes/ms. Never infer missing provider timestamps.
           const exam = finalized && known && timing.endMs > timing.startMs && lanes.some(lane =>
             timing.startMs * 32 >= lane.start && timing.endMs * 32 <= (lane.end ?? bytes))
-          this.repository.saveSegment(scope, streamId, value, exam)
+          this.repository.saveSegment(scope, streamId, value, exam, this.work.businessClock.now(actor))
           if (finalized) finalizedAny = true
         }
         if (finalizedAny) this.emitSegmentSaved(actor, caseId)
@@ -213,7 +213,7 @@ export class AmbientScribeService {
         this.repository.save(actor, session, at)
       }
       const segmentId = randomUUID()
-      this.repository.saveManualSegment([actor.workspaceId, actor.epoch, session.sessionId], segmentId, speaker, text, examLane)
+      this.repository.saveManualSegment([actor.workspaceId, actor.epoch, session.sessionId], segmentId, speaker, text, examLane, now)
       transaction.onCommit(() => {
         this.emitSegmentSaved(actor, caseId)
       })

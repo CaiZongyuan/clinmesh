@@ -1,3 +1,4 @@
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { AuthoredCasePackError } from '../domain/errors.ts'
 import type { CoronarySelection } from '@clinmesh/contracts/inpatient-pci-data'
@@ -38,7 +39,7 @@ import type { ScenarioGenerationJobRepository } from '../infra/scenario-generati
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
 import { compiledDsapExtraGoldenCasePack } from '../domain/dsap-golden-case-pack.ts'
-import { coronaryPack } from './coronary-journey.ts'
+import { coronaryPack, coronaryScope } from './coronary-journey.ts'
 import { AuthoredCasePackService } from './authored-case-pack-service.ts'
 import {
   CasePackMaterializerService,
@@ -149,13 +150,20 @@ export class ScenarioDataService {
     return new AuthoredCasePackService(this.#commands, this.#profiles, this.#cases, this.#personas).prepare(...args)
   }
 
+  #calendar(context: ActorContext, selection?: CoronarySelection) {
+    const scope = coronaryScope(context, selection)
+    const date = this.#cases.visitDate(context.workspaceId, context.epoch, scope)
+      ?? shanghaiBusinessDate(this.#commands.businessClock.now(context))
+    return { scope, date, pack: coronaryPack(scope, date, selection) }
+  }
+
   readGoldenCasePack(context: ActorContext, selection?: CoronarySelection) {
     const summary = new AuthoredCasePackService(
       this.#commands,
       this.#profiles,
       this.#cases,
       this.#personas,
-      selection ? coronaryPack(context, selection) : compiledDsapExtraGoldenCasePack,
+      selection ? this.#calendar(context, selection).pack : compiledDsapExtraGoldenCasePack,
       { allowDoctorSelection: !!selection && this.#allowCoronaryJourney,
         readAuditOperation: selection ? 'coronary-case.selection.read' : 'admin.golden-case-pack.read' },
     ).read(context)
@@ -201,7 +209,8 @@ export class ScenarioDataService {
   }
 
   prepareGoldenCasePack(context: ActorContext, input: z.infer<typeof goldenCasePackPrepareRequestSchema>['input'], idempotencyKey: string) {
-    const pack = input.journey ? coronaryPack(context, input.selection) : compiledDsapExtraGoldenCasePack
+    const calendar = input.journey ? this.#calendar(context, input.selection) : undefined
+    const pack = calendar?.pack ?? compiledDsapExtraGoldenCasePack
     let previsitEntryPath: string | undefined
     const result = new AuthoredCasePackService(
       this.#commands,
@@ -212,6 +221,7 @@ export class ScenarioDataService {
       {
         allowDoctorSelection: !!input.journey && !!input.selection && this.#allowCoronaryJourney,
         selected: current => {
+          if (calendar) this.#cases.saveVisitDate(context.workspaceId, context.epoch, calendar.scope, current.caseId, calendar.date)
           if (input.selection?.handoff && input.journey) {
             if (!this.handoff || !this.#allowCoronaryJourney || (context.actorKind ?? 'human') !== 'human') {
               throw new ScenarioDataError('ROLE_NOT_ALLOWED', '当前模式无法自动交接')

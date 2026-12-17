@@ -115,6 +115,7 @@ describe('W2-6: 关闭可选模块（drg-cn / fhir-interop / voice）、耗材�
   it('关闭 drg-cn 时住院手术与耗材预留四条 billing 路由全流程正常，DRG 路由返回 503 MODULE_DISABLED', async () => {
     const dbPath = await makeTempDbPath('clinmesh-w2-6-no-drg-')
     const slice = await createClinMeshRuntime({
+      businessNow: () => new Date('2026-08-24T01:00:00Z'),
       ...baseSliceOptions(dbPath),
       assembly: {
         capabilityScope: 'full-hospital',

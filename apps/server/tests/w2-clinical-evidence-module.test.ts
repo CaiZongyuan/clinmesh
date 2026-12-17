@@ -128,7 +128,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     }
   })
 
-  it('registers clinical-evidence ownership, consolidates prompt cards in cds (8 tables), verifies case-simulation (22 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
+  it('registers clinical-evidence ownership, consolidates prompt cards in cds (8 tables), verifies case-simulation (24 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
     const ceCatalog = CLINMESH_MODULE_CATALOG_BY_ID['clinical-evidence']
     expect(ceCatalog).toEqual({
       id: 'clinical-evidence',
@@ -170,7 +170,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     ])
 
     const simTables = getTablesByOwner('case-simulation')
-    expect(simTables).toHaveLength(22)
+    expect(simTables).toHaveLength(24)
     expect(simTables).toContain('coronary_handoff')
     for (const moved of [...ceTables, 'clinical_prompt_card_snapshot', 'clinical_prompt_card_dismissal', 'clinical_prompt_safety_block_audit']) {
       expect(simTables).not.toContain(moved)
@@ -243,7 +243,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
 
     const nowIso = '2026-08-24T10:00:00+08:00'
     const fixedNow = () => new Date(nowIso)
-    const businessClock = createBusinessClock({ mode: 'virtual', database })
+    const businessClock = createBusinessClock({ mode: 'virtual', database, now: () => new Date(0) })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, { cursorSecret: TEST_SECRET, now: fixedNow })
     const commands = new CommandExecutor(database, fhir, { businessClock, inTransactionHooks, now: fixedNow })

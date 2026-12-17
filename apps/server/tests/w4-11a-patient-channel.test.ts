@@ -42,6 +42,7 @@ afterEach(async () => {
 async function boot(path?: string, limit?: number, browserOrigin?: string) {
   if (!path) roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     databasePath: path ?? join(roots.at(-1)!, 'main.sqlite'), migrationMode: 'apply',
     ...(limit && { deploymentPolicy: { ...createDefaultDeploymentPolicy('sandbox'), patientDocuments: { fileBytes: limit, sessionBytes: limit, retentionDays: 1 } } }),
     authBaseUrl: origin, trustedOrigins: browserOrigin ? [origin, browserOrigin] : [origin], demoPassword: password,
@@ -289,6 +290,7 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
 it('外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
   roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     databasePath: join(roots.at(-1)!, 'main.sqlite'), migrationMode: 'apply',
     authBaseUrl: origin, trustedOrigins: [origin], demoPassword: password,
     authSecret: 'test-auth-secret-with-at-least-32-characters',
@@ -525,6 +527,7 @@ async function liveSetup() {
   const initialized = await initializeLiveWorld({ databasePath, adminEmail, adminPassword: password, adminDisplayName: '合成管理员', passwordHasher })
   async function open(path: string) {
     const runtime = await createClinMeshRuntime({
+      businessNow: () => new Date('2026-08-24T01:00:00Z'),
       databasePath: path, migrationMode: 'verify', passwordHasher, patientRoot: root,
       assembly: { preset: 'p-01', enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-01' }) },
       authBaseUrl: origin, trustedOrigins: [origin], authSecret: 'synthetic-auth-secret-898-at-least-32',

@@ -8,7 +8,7 @@ const flag = z.union([z.literal(1), z.literal(0)]).transform(Boolean)
 const storedSession = ambientSessionSchema.extend({ examActive: flag })
 const storedSegments = z.array(z.looseObject({
   timing: z.enum(['unknown', 'known']), start_ms: z.int().nullable(), end_ms: z.int().nullable(),
-  exam_lane: flag, finalized: flag,
+  exam_lane: flag, finalized: flag, recorded_at: z.iso.datetime({ offset: true }).nullable(),
 }))
 
 export class AmbientRepository {
@@ -48,26 +48,26 @@ export class AmbientRepository {
 
   read(actor: ActorContext, caseId: string) {
     const rows = this.sql.prepare(`SELECT s.session_id sessionId, seq, stream_id streamId, segment_id id,
-      transcript text, speaker_hint speaker, finalized, timing, start_ms, end_ms, exam_lane
+      transcript text, speaker_hint speaker, finalized, timing, start_ms, end_ms, exam_lane, recorded_at
       FROM ambient_scribe_segment JOIN ambient_scribe_session s USING(workspace_id,epoch,session_id)
       WHERE s.workspace_id=? AND s.epoch=? AND case_id=? ORDER BY s.rowid,seq`).all(actor.workspaceId, actor.epoch, caseId)
-    return ambientViewSchema.parse({ session: this.latest(actor, caseId), segments: storedSegments.parse(rows).map(({ timing, start_ms, end_ms, exam_lane, ...row }) => ({
-      ...row, examLane: exam_lane,
+    return ambientViewSchema.parse({ session: this.latest(actor, caseId), segments: storedSegments.parse(rows).map(({ timing, start_ms, end_ms, exam_lane, recorded_at, ...row }) => ({
+      ...row, examLane: exam_lane, ...(recorded_at && { recordedAt: recorded_at }),
       timing: timing === 'known' ? { status: timing, startMs: start_ms, endMs: end_ms } : { status: timing },
     })) })
   }
 
-  saveSegment(scope: string[], streamId: string, { id, text, finalized, timing }: VoiceSegment, exam: boolean) {
+  saveSegment(scope: string[], streamId: string, { id, text, finalized, timing }: VoiceSegment, exam: boolean, recordedAt: string) {
     const known = timing.status === 'known'
     this.sql.prepare(`INSERT INTO ambient_scribe_segment
-      (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,finalized,timing,start_ms,end_ms,exam_lane)
-      SELECT ?,?,?,coalesce(max(seq)+1,0),?,?,?,?,?,?,?,? FROM ambient_scribe_segment
+      (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,finalized,timing,start_ms,end_ms,exam_lane,recorded_at)
+      SELECT ?,?,?,coalesce(max(seq)+1,0),?,?,?,?,?,?,?,?,? FROM ambient_scribe_segment
       WHERE workspace_id=? AND epoch=? AND session_id=?
       ON CONFLICT(workspace_id,epoch,session_id,stream_id,segment_id) DO UPDATE SET
         transcript=excluded.transcript,finalized=excluded.finalized,timing=excluded.timing,
-        start_ms=excluded.start_ms,end_ms=excluded.end_ms,exam_lane=excluded.exam_lane WHERE finalized=0`)
+        start_ms=excluded.start_ms,end_ms=excluded.end_ms,exam_lane=excluded.exam_lane,recorded_at=excluded.recorded_at WHERE finalized=0`)
       .run(...scope, streamId, id, text, Number(finalized), timing.status, known ? timing.startMs : null,
-        known ? timing.endMs : null, Number(exam), ...scope)
+        known ? timing.endMs : null, Number(exam), recordedAt, ...scope)
   }
 
   saveManualSegment(
@@ -76,12 +76,13 @@ export class AmbientRepository {
     speaker: 'doctor' | 'patient' | 'other',
     text: string,
     exam: boolean,
+    recordedAt: string,
   ) {
     this.sql.prepare(`INSERT INTO ambient_scribe_segment
-      (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,speaker_hint,finalized,timing,start_ms,end_ms,exam_lane)
-      SELECT ?,?,?,coalesce(max(seq)+1,0),'manual',?,?,?,1,'known',coalesce(max(end_ms),0),coalesce(max(end_ms),0)+1,? FROM ambient_scribe_segment
+      (workspace_id,epoch,session_id,seq,stream_id,segment_id,transcript,speaker_hint,finalized,timing,start_ms,end_ms,exam_lane,recorded_at)
+      SELECT ?,?,?,coalesce(max(seq)+1,0),'manual',?,?,?,1,'known',coalesce(max(end_ms),0),coalesce(max(end_ms),0)+1,?,? FROM ambient_scribe_segment
       WHERE workspace_id=? AND epoch=? AND session_id=?`)
-      .run(...scope, segmentId, text, speaker, Number(exam), ...scope)
+      .run(...scope, segmentId, text, speaker, Number(exam), recordedAt, ...scope)
   }
 
   markSpeaker({ workspaceId, epoch }: ActorContext, input: Extract<AmbientInput, { seq: number }>) {

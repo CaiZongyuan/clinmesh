@@ -14,6 +14,7 @@ const password = 'Synthetic-Test-123!'
 it('streams committed ticks, resumes only within the same staff session and closes on logout', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workspace-events-'))
   const runtime = await createClinMeshRuntime({
+    businessNow: () => new Date('2026-08-24T01:00:00Z'),
     authBaseUrl: origin, authSecret: 'test-auth-secret-with-at-least-32-characters',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters', databasePath: join(dir, 'test.sqlite'),
     demoPassword: password, migrationMode: 'apply', trustedOrigins: [origin],

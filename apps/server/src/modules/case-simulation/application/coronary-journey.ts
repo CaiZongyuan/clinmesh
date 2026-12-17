@@ -28,19 +28,22 @@ export function isSimulatedPrevisitCoronaryPackage(packageId: string | undefined
   return packageId === packagesByMode['ai:ai'] || packageId === packagesByMode['ai:human']
 }
 
-export function coronaryMaterial(source?: { packageId: string; packageVersion: string; draftId: string }) {
+export function coronaryMaterial(source?: { visitDate: string; packageId: string; packageVersion: string; draftId: string }) {
   if (!source || !allCoronaryPackageIds.includes(source.packageId) || source.packageVersion !== coronaryVersion) return undefined
   const draft = coronarySelectionSchema.shape.draftId.parse(source.draftId)
-  return { ...coronaryGoldenCases[draft].outsideMaterial }
+  return { ...coronaryGoldenCases(source.visitDate)[draft].outsideMaterial }
 }
 
-export function coronaryPack(actor: ActorContext, selection?: CoronarySelection) {
+export function coronaryScope(actor: ActorContext, selection?: CoronarySelection) {
+  return canonicalJsonHash([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId, selection]).slice(0, 32)
+}
+
+export function coronaryPack(scope: string, date: string, selection?: CoronarySelection) {
   const draftId = selection?.draftId ?? coronarySelectionSchema.shape.draftId.options[0]!
   const participation = selection?.participation ?? 'human'
   const previsitMode = selection?.previsitMode ?? participation
   const packageId = packagesByMode[`${previsitMode}:${participation}`]
-  const scope = canonicalJsonHash([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId, selection]).slice(0, 32)
-  const definition = coronaryGoldenCases[draftId].authoredCase
+  const definition = coronaryGoldenCases(date)[draftId].authoredCase
   return compileAuthoredCasePack({
     id: packageId,
     version: coronaryVersion,

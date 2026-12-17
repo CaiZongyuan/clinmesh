@@ -1,3 +1,6 @@
+import { issueExaminationRequestResponseSchema, examinationRequestDraftResponseSchema, doctorCaseDetailSchema as clockDetailSchema } from '@clinmesh/contracts/his'
+import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
+import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -14,13 +17,14 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const mode of ['offline', 'model', 'invalid', 'correction']) {
+for (const mode of ['manual', 'offline', 'model', 'invalid', 'correction']) {
 const changeSubject = mode === 'correction'
-it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开场' : mode === 'model' ? 'AI 患者只根据自知内容补答，模型不可读取报告或隐藏事实' : changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
+it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开场' : mode === 'model' ? 'AI 患者只根据自知内容补答，模型不可读取报告或隐藏事实' : changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
   : '管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const calls: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
+    ...(mode === 'manual' && { autoDispatchIntervalMs: 100 }),
     ...((mode === 'model' || mode === 'invalid') && {
       consultationModel: 'controlled-intake',
       chatCompletionsProvider: {
@@ -64,7 +68,7 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
     headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
-  const selection = { draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'human' }
+  const selection = { ...(mode === 'manual' && { handoff: 'manual', previsitMode: 'human' }), draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'human' }
   const prepare = (cookie: string, choice = selection) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
     input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice },
   })
@@ -78,13 +82,13 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
   const queue = async () => syntheticCaseRegistrationListSchema.parse(await get('/api/his/v1/registration/synthetic-cases'))
   const items = (await queue()).items
   expect(items).toMatchObject([{ caseId: prepared.cases[0]!.case!.caseId, suggestedVisitTypeId: 'visit-specialist-cad' }])
-  const patient = items[0]!
+  const patient = items.find(item => item.caseId === prepared.cases.find(entry => entry.draftId === 'chest-a')?.case?.caseId)!
   const catalog = async () => registrationCatalogSchema.parse(await get('/api/his/v1/catalogs/registration'))
   const choices = await catalog()
   expect(choices.visitTypes.map(item => item.id)).toEqual(['visit-general', 'visit-specialist-cad'])
   const register = (patient: typeof items[number]) => post('/api/his/v1/synthetic-cases/' + patient.caseId + '/actions/start-outpatient-visit', registrar, {
-    activeBriefRevision: patient.activeBriefRevision, departmentId: choices.departments[0]!.id,
-    expectedCaseRevision: patient.caseRevision, locationId: choices.locations[0]!.id,
+    activeBriefRevision: patient.activeBriefRevision, departmentId: choices.departments.find(item => item.id === 'department-cardiology')!.id,
+    expectedCaseRevision: patient.caseRevision, locationId: choices.locations.find(item => item.id === 'location-outpatient-cardiology-302')!.id,
     visitDate: choices.virtualDate, visitTypeId: patient.suggestedVisitTypeId,
   })
   const start = await register(patient)
@@ -130,6 +134,25 @@ it(mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开�
   })
   expect(first.status).toBe(200)
   expect(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId, doctor)).toMatchObject({ consultation: { mode: 'face-to-face', awaitingHuman: true } })
+  if (mode === 'manual') {
+    const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctor, visit.outpatientCaseId, { diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease' })
+    const path = '/api/his/v1/encounters/' + visit.encounterId + '/examination-request'
+    const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }
+    const draft = await runtime.app.request(path + '/draft', {
+      method: 'PUT', headers: { cookie: doctor, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, indication: '胸闷排查心肌缺血', serviceId: 'examination-ecg-12-lead' } }),
+    })
+    const expectedDraftVersion = examinationRequestDraftResponseSchema.parse(await draft.json()).data.draftVersion
+    const issued = await post(path + '/actions/issue', doctor, { expectedVersions, input: { expectedDraftVersion } })
+    const request = issueExaminationRequestResponseSchema.parse(await issued.json()).data.request
+    await payOutpatientInvestigation(runtime, { caseId: visit.outpatientCaseId, category: 'examination', chargeItemId: request.billing!.chargeItemId })
+    const detail = async () => clockDetailSchema.parse(await get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId, doctor))
+    await expect.poll(async () => (await detail()).examinationRequests?.requests.find(item => item.id === request.id)?.report?.issuedAt)
+      .toBe(scenario.virtualTime)
+    expect((await detail()).timeAdvances).toEqual([])
+    expect(scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin)).virtualTime).toBe(scenario.virtualTime)
+    return
+  }
   if (changeSubject) {
     const base = '/api/sim/v1/synthetic-cases/golden-pack'
     expect((await runtime.app.request(base, { headers: { cookie: doctor } })).status).toBe(403)
@@ -412,7 +435,7 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
     workspaceId: scenario.workspaceId, epoch: scenario.epoch, registrationId: preparedB.handoff!.registrationId!,
   })
   expect(matA?.institution).not.toBe(matB?.institution)
-  expect(matA?.date).not.toBe(matB?.date)
+  expect([matA?.date, matB?.date]).toEqual(['2026-08-21', '2026-08-21'])
   expect(matA?.finding).toContain('重度狭窄')
   expect(matB?.finding).toContain('未见明显狭窄')
 
