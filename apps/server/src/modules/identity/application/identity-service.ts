@@ -1011,6 +1011,15 @@ export class IdentityService implements IdentityPort {
           currentWorld: session.worldMode,
         })
       }
+      if (canonicalTargetOperationId === 'same-visit-report.view') {
+        if (session.actor.roleCode !== 'outpatient-doctor') {
+          throw new IdentityError(
+            'ROLE_NOT_ALLOWED',
+            `Operation ${canonicalTargetOperationId} is not available to Practitioner Role ${session.actor.roleCode}`,
+          )
+        }
+        return session.actor
+      }
       this.#assertHumanOperationAllowed(session.actor, canonicalTargetOperationId, {
         auditDeniedRead: false,
         currentWorld: session.worldMode,

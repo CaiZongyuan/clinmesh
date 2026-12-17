@@ -1,7 +1,9 @@
 import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { sameVisitReportViewResponseSchema, type DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { z } from 'zod'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -12,7 +14,7 @@ import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ApiClientError, apiMutation, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
+import { ApiClientError, apiGet, apiMutation, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import {
   ImagingViewerSlot,
@@ -44,35 +46,173 @@ export function OutpatientReportReader(props: ReaderProps) {
   if (props.detail.sameVisitReportViews) return <SameVisitReader key={reportDraftKey(reportScope(props.context))} {...props} />
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
+const SAME_VISIT_VIEW_OPERATION_ID = 'same-visit-report.view'
+const sameVisitViewIntentSchema = z.object({
+  identity: z.string().min(1),
+  reportId: z.string().min(1),
+  version: z.string().min(1),
+  key: z.string().min(8),
+}).strict()
+type SameVisitViewIntent = z.infer<typeof sameVisitViewIntentSchema>
+
+function readSameVisitViewIntent(storageKey: string): SameVisitViewIntent | null {
+  try {
+    const raw = window.sessionStorage.getItem(storageKey)
+    if (!raw) return null
+    const parsed = sameVisitViewIntentSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+function writeSameVisitViewIntent(storageKey: string, intent: SameVisitViewIntent | null): void {
+  try {
+    if (intent === null) window.sessionStorage.removeItem(storageKey)
+    else window.sessionStorage.setItem(storageKey, JSON.stringify(intent))
+  } catch {
+    // 遵循私稿存储异常不阻断主流程原则
+  }
+}
+
+function isDefiniteViewRejection(error: unknown): boolean {
+  return error instanceof ApiClientError
+    && error.status >= 400
+    && error.status < 500
+    && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED'].includes(error.code)
+}
+
 function SameVisitReader({ children, context, detail, locale, readOnly, summary, onReview }: ReaderProps) {
   const zh = locale === 'zh-CN'
   const records = reportRecords(detail, locale).filter(record => record.request.report)
+  const intentStorageKey = `same-visit-view-intent:${reportDraftKey(reportScope(context))}`
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string>()
   const [failed, setFailed] = useState<string>()
+  const [pendingIntent, setPendingIntent] = useState<SameVisitViewIntent | null>(() => readSameVisitViewIntent(intentStorageKey))
+  const [recovering, setRecovering] = useState(false)
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null)
   const attempted = useRef<string | undefined>(undefined)
   const identity = (record: ReportRecord) => reportIdentity(reportSnapshot(record)!)
   const current = records.find(record => identity(record) === selected)
   const viewed = (record: ReportRecord) => detail.sameVisitReportViews?.some(view =>
     view.reportId === record.request.report?.diagnosticReportId && view.version === record.request.report.diagnosticReportVersion)
   const pending = records.filter(record => record.request.status === 'reported' && !viewed(record))
+
+  const clearPendingIntent = useCallback(() => {
+    writeSameVisitViewIntent(intentStorageKey, null)
+    setPendingIntent(null)
+  }, [intentStorageKey])
+
+  const sendView = useCallback((intent: SameVisitViewIntent) => (
+    apiMutation(
+      `/api/his/v1/encounters/${encodeURIComponent(context.encounterId)}/reports/actions/view`,
+      sameVisitReportViewResponseSchema,
+      { input: { reportId: intent.reportId, version: intent.version } },
+      { idempotencyKey: intent.key },
+    )
+  ), [context.encounterId])
+
+  const recoverOriginalView = useCallback(async () => {
+    const intent = pendingIntent ?? readSameVisitViewIntent(intentStorageKey)
+    if (!intent || recovering) return
+    setRecovering(true)
+    setRecoveryNotice(null)
+    try {
+      let receipt
+      try {
+        receipt = await apiGet(
+          `/api/his/v1/command-receipts?${new URLSearchParams({ operationId: SAME_VISIT_VIEW_OPERATION_ID, idempotencyKey: intent.key })}`,
+          commandReceiptLookupSchema,
+        )
+      } catch (error) {
+        if (!(error instanceof ApiClientError && error.status === 404 && error.code === 'COMMAND_RECEIPT_NOT_FOUND')) {
+          setRecoveryNotice(zh ? '原查看回执查询失败，请稍后重试恢复。' : 'Failed to look up the original view receipt. Try again.')
+          return
+        }
+      }
+      if (receipt) {
+        if (receipt.operationId !== SAME_VISIT_VIEW_OPERATION_ID || receipt.idempotencyKey !== intent.key || receipt.status !== 'completed') {
+          setRecoveryNotice(zh ? '原查看记录仍在处理中，请稍后重试恢复。' : 'Original view record is still pending. Try again shortly.')
+          return
+        }
+        const proof = sameVisitReportViewResponseSchema.parse(receipt.response)
+        if (proof.data.reportId !== intent.reportId || proof.data.version !== intent.version) {
+          setRecoveryNotice(zh ? '原查看回执与目标报告不一致，已停止写入。' : 'Original view receipt mismatch; write stopped.')
+          return
+        }
+      } else {
+        if (readOnly) {
+          setRecoveryNotice(zh ? '当前就诊只读，未查到原回执。' : 'Encounter is read-only and original receipt was not found.')
+          return
+        }
+        try {
+          await sendView(intent)
+        } catch (error) {
+          if (isDefiniteViewRejection(error)) {
+            clearPendingIntent()
+            setFailed(intent.identity)
+            await context.onChanged()
+            return
+          }
+          setRecoveryNotice(zh ? '原查看记录结果仍待查明，请重新恢复。' : 'Original view result is still unknown. Please recover again.')
+          return
+        }
+      }
+      clearPendingIntent()
+      attempted.current = undefined
+      setFailed(undefined)
+      await context.onChanged()
+    } catch {
+      setRecoveryNotice(zh ? '原查看回执校验失败，请重试恢复。' : 'Original view receipt verification failed. Try again.')
+    } finally {
+      setRecovering(false)
+    }
+  }, [clearPendingIntent, context, intentStorageKey, pendingIntent, readOnly, recovering, sendView, zh])
+
   const onReady = useCallback((ready: boolean) => {
     if (!ready || readOnly || !open || !selected || !current || current.request.status !== 'reported'
-      || attempted.current === selected || viewed(current)) return
+      || attempted.current === selected || viewed(current) || pendingIntent !== null || recovering) return
+    const existing = readSameVisitViewIntent(intentStorageKey)
+    if (existing !== null) {
+      setPendingIntent(existing)
+      return
+    }
     attempted.current = selected
     const report = current.request.report!
-    void apiMutation(`/api/his/v1/encounters/${encodeURIComponent(context.encounterId)}/reports/actions/view`,
-      sameVisitReportViewResponseSchema, { input: { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion } },
-      { idempotencyKey: newIdempotencyKey() }).then(() => context.onChanged()).catch(() => setFailed(selected))
-  }, [context, open, readOnly, selected, current, viewed])
+    const intent: SameVisitViewIntent = {
+      identity: selected,
+      reportId: report.diagnosticReportId,
+      version: report.diagnosticReportVersion,
+      key: newIdempotencyKey(),
+    }
+    writeSameVisitViewIntent(intentStorageKey, intent)
+    void sendView(intent)
+      .then(() => {
+        clearPendingIntent()
+        void context.onChanged()
+      })
+      .catch((error: unknown) => {
+        if (isDefiniteViewRejection(error)) {
+          clearPendingIntent()
+          setFailed(selected)
+          return
+        }
+        setPendingIntent(intent)
+        setRecoveryNotice(zh ? '查看记录响应丢失，已停止后续写入，请凭原回执恢复。' : 'View response was lost. Subsequent writes are paused; recover using the original receipt.')
+      })
+  }, [clearPendingIntent, context, current, intentStorageKey, open, pendingIntent, readOnly, recovering, selected, sendView, viewed, zh])
   if (records.length === 0 && !children) return null
   const label = records.length > 1 ? zh ? '连续阅读报告' : 'Read reports continuously' : zh ? '查看报告' : 'View reports'
   const close = () => { setOpen(false); setSelected(undefined) }
   const openReader = (id?: string) => {
     attempted.current = undefined
     setFailed(undefined)
+    setRecoveryNotice(null)
+    const savedIntent = readSameVisitViewIntent(intentStorageKey)
+    setPendingIntent(savedIntent)
     const target = id ? records.find(record => reportRecordId(record) === id) : undefined
-    setSelected(target ? identity(target) : undefined)
+    setSelected(savedIntent ? savedIntent.identity : (target ? identity(target) : undefined))
     setOpen(true)
     void context.onChanged()
   }
@@ -92,6 +232,26 @@ function SameVisitReader({ children, context, detail, locale, readOnly, summary,
           <DialogDescription>{context.patientName} · {zh ? '打开全文记录查看，签署时复核。' : 'Open each report to record a view. Review when signing.'}</DialogDescription>
         </DialogHeader>
         {summary && onReview && !readOnly && <ReportDraftFeedback summary={summary} zh={zh} onReview={() => { close(); onReview() }} />}
+        {pendingIntent !== null ? (
+          <div className="px-4 pt-2">
+            <Alert>
+              <AlertTitle>{zh ? '原查看记录结果待查明' : 'Original view result unknown'}</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center gap-2">
+                <span>{recoveryNotice ?? (zh ? '已暂停新的查看写入，请先查询原回执恢复。' : 'New view writes are paused. Look up the original receipt to recover.')}</span>
+                <Button
+                  data-agent-confirm={zh ? '恢复原查看记录' : 'Recover original view'}
+                  disabled={recovering}
+                  onClick={() => { void recoverOriginalView() }}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {zh ? '恢复原查看记录' : 'Recover original view'}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          </div>
+        ) : null}
         <div className="grid min-h-0 gap-3 overflow-y-auto p-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]">
           <section className="space-y-2">{records.map(record =>
             <Button key={identity(record)} variant={selected === identity(record) ? 'secondary' : 'outline'}

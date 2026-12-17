@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { billingCaseSchema, paymentPreviewResponseSchema, paymentResponseSchema } from '@clinmesh/contracts/his'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { imagingStudyViewSchema } from '@clinmesh/contracts/imaging'
@@ -74,7 +75,7 @@ export async function makeNextOutpatientStudyUnavailable(page: Page) {
   }, { times: 1 })
 }
 
-/** 门诊 SameVisitReader：逐份打开记录同次查看，刷新后保留查看记录，不改写诊断/摘要/报告版本。 */
+/** 门诊 SameVisitReader：逐份打开记录同次查看，第二份写入响应丢失后刷新凭原回执恢复且不重复写入，不改写诊断/摘要/报告版本。 */
 export async function runOutpatientReportReaderJourney(page: Page, subject: ReaderSubject, step = async (_caption: string) => {}) {
   const viewAttempts: Array<{ reportId: string; version: string; key: string }> = []
   await page.route(/\/(?:api|clinmesh-api)\/his\/v1\/encounters\/[^/]+\/reports\/actions\/view$/, async route => {
@@ -86,7 +87,8 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     viewAttempts.push({ reportId: body.input.reportId, version: body.input.version, key: request.headers()['idempotency-key']! })
     const response = await route.fetch({ url: request.url().replace('/clinmesh-api/', '/api/') })
     expect(response.status()).toBe(200)
-    await route.fulfill({ response })
+    if (viewAttempts.length === 2) await route.abort('failed')
+    else await route.fulfill({ response })
   })
   try {
     const trigger = page.getByRole('button', { name: /^(连续阅读报告|查看报告)/ })
@@ -95,19 +97,66 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     await expect(reader).toBeVisible()
     await expect(reader.getByRole('button', { name: /^打开报告：/ })).toHaveCount(3)
     await step('进入同一报告窗口并从第一份待阅报告开始')
-    for (const report of subject.reports) {
-      const reportButton = reader.getByRole('button', { name: `打开报告：${report.name}`, exact: true })
-      await reportButton.click()
-      const full = reader.getByRole('article', { name: '当前报告全文', exact: true })
-      await expect(full.getByRole('table')).toBeVisible()
-      await expect(full.getByText(report.name, { exact: true }).first()).toBeVisible()
-      await expect(reportButton).toContainText('已查看 · 未复核')
-      await step(`连续查看：${report.name}；全文显示后记录查看`)
-    }
+
+    // 第一份报告正常提交并记录查看
+    await expect.poll(() => viewAttempts.length).toBe(1)
+    const firstReport = subject.reports.find(item => item.diagnosticReportId === viewAttempts[0]!.reportId)!
+    await expect(reader.getByRole('button', { name: `打开报告：${firstReport.name}`, exact: true })).toContainText('已查看 · 未复核')
+
+    // 第二份报告已提交但响应丢失：显示原回执恢复入口，暂停后续写入
+    const secondReport = subject.reports.find(item => item.diagnosticReportId !== firstReport.diagnosticReportId)!
+    const secondButton = reader.getByRole('button', { name: `打开报告：${secondReport.name}`, exact: true })
+    await secondButton.click()
+    const full = reader.getByRole('article', { name: '当前报告全文', exact: true })
+    await expect(full.getByRole('table')).toBeVisible()
+    await expect(full.getByText(secondReport.name, { exact: true }).first()).toBeVisible()
+    await expect(reader.getByRole('button', { name: '恢复原查看记录', exact: true })).toBeEnabled()
+    expect(viewAttempts).toHaveLength(2)
+    expect(viewAttempts[1]!.reportId).toBe(secondReport.diagnosticReportId)
+    expect((await readDoctorBillingCase(page, subject.app)).sameVisitReportViews).toHaveLength(2)
+    await step('第一份成功，第二份已提交但响应丢失；等待凭原回执恢复')
+
+    // 未恢复原回执前打开第三份报告不得发起新的写入
+    const thirdReport = subject.reports.find(item => !viewAttempts.some(attempt => attempt.reportId === item.diagnosticReportId))!
+    const thirdButton = reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })
+    await thirdButton.click()
+    await expect(full.getByText(thirdReport.name, { exact: true }).first()).toBeVisible()
+    await expect(thirdButton).toContainText('未查看')
+    expect(viewAttempts).toHaveLength(2)
+
+    // 刷新页面后重新进入阅读窗口，凭原 idempotencyKey 查询回执恢复，不重复写入
+    await page.reload()
+    await openOutpatientReportReaderWorkspace(page, subject, async () => {})
+    await trigger.click()
+    await expect(reader).toBeVisible()
+    const recoverButton = reader.getByRole('button', { name: '恢复原查看记录', exact: true })
+    await expect(recoverButton).toBeEnabled()
+    const recoveryRequest = page.waitForRequest(request => request.url().includes('/command-receipts?'))
+    await recoverButton.click()
+    const lookup = new URL((await recoveryRequest).url())
+    expect(lookup.searchParams.get('operationId')).toBe('same-visit-report.view')
+    expect(lookup.searchParams.get('idempotencyKey')).toBe(viewAttempts[1]!.key)
+    await expect(recoverButton).toHaveCount(0)
+    await expect(reader.getByRole('button', { name: `打开报告：${secondReport.name}`, exact: true })).toContainText('已查看 · 未复核')
+    expect(viewAttempts).toHaveLength(2)
+    const receiptResponse = await page.request.get(`${subject.app.origin}/api/his/v1/command-receipts?${lookup.searchParams}`, {
+      headers: await currentRoleHeader(page, subject.app.origin),
+    })
+    expect(receiptResponse.status()).toBe(200)
+    expect(commandReceiptLookupSchema.parse(await receiptResponse.json()).status).toBe('completed')
+    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('未查看')
+    await step('刷新后只查询原回执，前两份不会重复写入；余下一份仍须打开记录查看')
+
+    // 打开余下第三份报告，仅发一次新写入且使用独立幂等键
+    await reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true }).click()
+    await expect(full.getByRole('table')).toBeVisible()
+    await expect(full.getByText(thirdReport.name, { exact: true }).first()).toBeVisible()
+    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('已查看 · 未复核')
     await reader.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
     await expect(reader).toBeHidden()
+    expect(viewAttempts).toHaveLength(3)
     expect(new Set(viewAttempts.map(item => item.reportId))).toEqual(new Set(subject.reports.map(item => item.diagnosticReportId)))
-    expect(new Set(viewAttempts.map(item => item.key)).size).toBe(viewAttempts.length)
+    expect(new Set(viewAttempts.map(item => item.key)).size).toBe(3)
 
     await page.reload()
     await openOutpatientReportReaderWorkspace(page, subject, async () => {})
@@ -139,7 +188,7 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
       expect(response.status()).toBe(200)
       expect(fhirResourceSchema.parse(await response.json()).meta?.versionId).toBe(report.fhirVersion)
     }
-    await step('三份报告逐项查看完成；刷新保留查看记录且没有改写收费、诊断、摘要或报告版本')
+    await step('三份报告逐项查看与丢响应回执恢复完成；刷新保留查看记录且没有改写收费、诊断、摘要或报告版本')
     return { posts: viewAttempts.length, independentKeys: viewAttempts.map(item => item.key), reportIds: subject.reports.map(item => item.diagnosticReportId) }
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' })

@@ -20,13 +20,14 @@ import {
   SquareIcon,
   StethoscopeIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { quoteAmbientSegment } from '../assistant/index.ts'
 import { isWebSpeechSttSupported, useVoiceCapture, useVoiceConfig } from '../voice/index.ts'
 import { encounterReviewQueryKey } from './encounter-review-store.ts'
+import { bindFocusedField } from './field-dictation.ts'
 import { pauseRecording } from './privacy-pause.ts'
 
 const AMBIENT_PATH = '/api/his/v1/voice/ambient-scribe'
@@ -93,11 +94,17 @@ export function FaceToFaceScribePanel({
   const generationRef = useRef(0)
 
   const [busy, setBusy] = useState(false)
+  const [holdDictation, setHoldDictation] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [quoteFailed, setQuoteFailed] = useState(false)
   const [manualSpeaker, setManualSpeaker] = useState<'doctor' | 'patient'>('patient')
   const [manualExamLane, setManualExamLane] = useState(false)
   const [manualText, setManualText] = useState('')
+  const fieldRef = useRef<ReturnType<typeof bindFocusedField>>(undefined)
+  const releaseField = useCallback(() => {
+    fieldRef.current?.dispose()
+    fieldRef.current = undefined
+  }, [])
 
   const view = useQuery({
     queryKey: ['ambient-scribe', caseId],
@@ -113,17 +120,32 @@ export function FaceToFaceScribePanel({
   const capture = useVoiceCapture({
     ...voiceConfig,
     disabled: !micSupported,
-    destination: 'ambient-scribe',
     locale,
     resetKey: caseId,
     onPrivacyPause: () => { void controlRef.current('pause') },
     onResumeAfterWhisper: () => { void controlRef.current('resume') },
-    onFinal: () => {
+    onFinal: text => {
+      if (fieldRef.current) {
+        fieldRef.current.commit(text)
+        releaseField()
+        return
+      }
       void queryClient.invalidateQueries({ queryKey: ['ambient-scribe', caseId] })
       void queryClient.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
     },
   })
   const recording = capture.activeMode === 'continuous' && capture.isListening
+
+  useEffect(() => {
+    if (capture.activeMode !== 'hold') releaseField()
+  }, [capture.activeMode, releaseField])
+
+  useEffect(() => {
+    if (status === 'declined') {
+      setHoldDictation(false)
+      releaseField()
+    }
+  }, [releaseField, status])
 
   useEffect(() => {
     if (!recording) return
@@ -135,14 +157,16 @@ export function FaceToFaceScribePanel({
 
   useEffect(() => {
     setBusy(false)
+    setHoldDictation(false)
     setErrorText(null)
     setQuoteFailed(false)
     return () => {
       generationRef.current += 1
+      releaseField()
       pendingActionRef.current = undefined
       activeSessionRef.current = undefined
     }
-  }, [caseId])
+  }, [caseId, releaseField])
 
   const control = async (action: AmbientAction, extra: Record<string, unknown> = {}) => {
     if (readOnly) return
@@ -203,6 +227,40 @@ export function FaceToFaceScribePanel({
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [recording])
+
+  // Alt + Space hold-to-dictate directly into the currently focused clinical record field (authorized state only)
+  useEffect(() => {
+    if (!holdDictation || !micSupported || status === 'declined') return
+    const cancel = () => {
+      releaseField()
+      capture.cancelHold()
+    }
+    const down = (event: KeyboardEvent) => {
+      if (!event.isTrusted || event.isComposing || event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey) return
+      if (event.key === 'Escape' && fieldRef.current) {
+        cancel()
+        return
+      }
+      if (event.code !== 'Space' || !event.altKey || capture.isListening || busy) return
+      releaseField()
+      fieldRef.current = bindFocusedField(caseId, cancel)
+      if (fieldRef.current) {
+        event.preventDefault()
+        void capture.beginHold()
+      }
+    }
+    const up = (event: KeyboardEvent) => {
+      if (event.isTrusted && event.code === 'Space' && fieldRef.current) capture.commitHold()
+    }
+    window.addEventListener('keydown', down, true)
+    window.addEventListener('keyup', up, true)
+    window.addEventListener('blur', cancel)
+    return () => {
+      window.removeEventListener('keydown', down, true)
+      window.removeEventListener('keyup', up, true)
+      window.removeEventListener('blur', cancel)
+    }
+  }, [busy, capture, caseId, holdDictation, micSupported, releaseField, status])
 
   const manualSegmentMutation = useMutation({
     mutationFn: (payload: { speaker: 'doctor' | 'patient'; text: string; examLane: boolean }) =>
@@ -369,6 +427,26 @@ export function FaceToFaceScribePanel({
                     <span>{zh ? '患者同意开启录音' : 'Start with consent'}</span>
                   </Button>
                 )}
+                <Button
+                  agentResponsibility
+                  type="button"
+                  size="xs"
+                  aria-pressed={holdDictation}
+                  variant={holdDictation ? 'secondary' : 'outline'}
+                  disabled={busy || !micSupported}
+                  title={zh ? '按住 Alt + Space 向当前焦点病历字段口述' : 'Hold Alt + Space to dictate into focused record field'}
+                  onClick={event => {
+                    if (!event.nativeEvent.isTrusted) return
+                    if (!holdDictation) {
+                      if (recording) void control('pause')
+                      else capture.cancel()
+                      releaseField()
+                    }
+                    setHoldDictation(current => !current)
+                  }}
+                >
+                  {zh ? '按住口述' : 'Hold to dictate'}
+                </Button>
                 {status !== 'ended' && session ? (
                   <Button agentResponsibility type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { void control('end') }}>
                     <SquareIcon aria-hidden="true" className="size-3" />

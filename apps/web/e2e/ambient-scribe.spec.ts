@@ -78,14 +78,46 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await openFaceToFaceScribe(page)
     await expect(panelButton('撤回拒绝')).toBeEnabled()
     await expect(panelButton('患者同意开启录音')).toHaveCount(0)
+    await expect(panelButton('按住口述')).toHaveCount(0)
     expect(voice.starts).toBe(1)
-    // 患者拒绝录音后，仍可通过面对面双说话人快捷录入记录医生口述查体
+    // 患者拒绝录音后，不重启录音，仍可通过面对面双说话人快捷录入记录医生口述查体
     await panelButton('医生发言').click()
     await panel.getByRole('checkbox', { name: '标记为医生口述查体', exact: true }).check()
     await panel.getByRole('textbox', { name: '输入面对面原话', exact: true }).fill('听诊双肺呼吸音清。')
     await panelButton('记录').click()
     await expect(panel.getByText('听诊双肺呼吸音清。', { exact: true })).toBeVisible()
     expect(voice.starts).toBe(1)
+
+    // 撤回拒绝回到授权状态后，启用面对面「按住口述」：语音帧转写落到目标病历字段，切换焦点字段不串写。
+    await panelButton('撤回拒绝').click()
+    await expect(panelButton('按住口述')).toBeEnabled()
+    await panelButton('按住口述').click()
+    await expect(panelButton('按住口述')).toHaveAttribute('aria-pressed', 'true')
+    const field = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
+    await expect(field).toHaveValue('分诊生命体征：T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。')
+    await field.selectText()
+    await page.keyboard.down('Alt')
+    await page.keyboard.down('Space')
+    await expect.poll(() => voice.audioFrames).toBeGreaterThan(frames)
+    await page.waitForTimeout(900)
+    await page.keyboard.up('Space')
+    await page.keyboard.up('Alt')
+    await expect(field).toHaveValue('院内口述。未定稿尾句')
+    expect(voice.starts).toBe(2)
+
+    const other = page.getByLabel('家族史', { exact: true })
+    const prior = await other.inputValue()
+    const before = voice.audioFrames
+    await field.focus()
+    await page.keyboard.down('Alt')
+    await page.keyboard.down('Space')
+    await expect.poll(() => voice.audioFrames).toBeGreaterThan(before + 3)
+    await other.focus()
+    await page.keyboard.up('Space')
+    await page.keyboard.up('Alt')
+    await page.waitForTimeout(700)
+    await expect(field).toHaveValue('院内口述。未定稿尾句')
+    await expect(other).toHaveValue(prior)
   } finally { await server.close(); await voice.close() }
 })
 
