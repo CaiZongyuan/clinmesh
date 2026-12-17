@@ -11,7 +11,7 @@ const labels: Record<string, string> = {
   trigger: '诱因', relief: '缓解因素', report: '自述检查', complaint: '主诉', site: '不适部位', radiation: '放射部位',
   intent: '就诊目的', now: '目前症状', onset: '起病时间', duration: '持续时间', frequency: '发作频次',
   severity: '程度', medication: '近期用药', allergy: '过敏史', associated: '伴随症状',
-  pastHistory: '既往病史', familyHistory: '家族史', smoking: '个人史', riskFactors: '病史与危险因素',
+  pastHistory: '既往病史', familyHistory: '家族史', smoking: '个人史', 'risk-factors': '病史与危险因素', riskFactors: '病史与危险因素',
   correction: '患者更正', review: '补充说明',
 }
 const RELATIVE_HISTORY_RE = /我爸|我妈|家人|家属|父|母|爸爸|妈妈|兄长|哥哥|姐姐|兄弟|亲属|家族/
@@ -81,7 +81,7 @@ export function remainingQuestions(respondent: 'self' | 'family', packs: string[
       /每天|每日|每周|一周.{0,4}次|发作.{0,4}次|好几次|频次/,
     )
     add(
-      prompt('riskFactors', who + '平时有高血压、糖尿病、血脂偏高、吸烟或直系亲属早发心脏病等情况吗？', 'text', ['以上都没有', '记不清']),
+      prompt('risk-factors', who + '平时有高血压、糖尿病、血脂偏高、吸烟或直系亲属早发心脏病等情况吗？', 'text', ['以上都没有', '记不清']),
       /(?:高血压|糖尿病|高血脂|血脂偏高).*(?:抽烟|吸烟)|(?:抽烟|吸烟).*(?:高血压|糖尿病|高血脂|血脂偏高)|以上都没有/,
     )
   }

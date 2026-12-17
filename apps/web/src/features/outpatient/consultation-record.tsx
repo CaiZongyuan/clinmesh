@@ -1,7 +1,7 @@
 import type { ClinicalDocumentContent } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { HistoryIcon, PauseIcon, PlayIcon, RefreshCwIcon, SparklesIcon } from 'lucide-react'
+import { PauseIcon, PlayIcon, RefreshCwIcon, SparklesIcon } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { CLINICAL_DOCUMENT_TO_NOTE_FIELD } from '../clinical-proposal/index.ts'
 import {
@@ -15,8 +15,9 @@ import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './sourc
 type DocumentField = keyof ClinicalDocumentContent
 
 /**
- * 真实后台 Ambient 病历整理控制条与字段级「回看依据」入口：
+ * 真实后台 Ambient 病历整理控制条与字段级「回看依据」直达入口：
  * 完全由后端 L4 `AmbientTriggerService` 与 L3 `clinical-proposal` 驱动，零前端正则投影。
+ * 诊疗回顾主入口已收拢至页面头部，不再在病历标题行重复放置「病历变化」按钮，同时保留字段直达与暂停/恢复控制。
  */
 export function useAmbientRecordControls(caseId: string, options: {
   enabled: boolean
@@ -82,23 +83,6 @@ export function useAmbientRecordControls(caseId: string, options: {
       >
         {paused ? <PlayIcon aria-hidden="true" className="size-3.5" /> : <PauseIcon aria-hidden="true" className="size-3.5" />}
         <span>{paused ? (zh ? '恢复整理' : 'Resume drafts') : (zh ? '暂停整理' : 'Pause drafts')}</span>
-      </Button>
-
-      <Button
-        className="gap-1 text-muted-foreground hover:text-foreground"
-        onMouseDown={captureFocusBeforeClick}
-        onPointerDown={captureFocusBeforeClick}
-        onClick={() => openReview({
-          caseId,
-          tab: 'record-changes',
-          restoreTarget: consumeFocusSnapshot(),
-        })}
-        size="xs"
-        type="button"
-        variant="ghost"
-      >
-        <HistoryIcon aria-hidden="true" className="size-3.5" />
-        <span>{zh ? '病历变化' : 'Record changes'}</span>
       </Button>
     </div>
   ) : null

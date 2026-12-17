@@ -24,6 +24,7 @@ import type { CompletedCaseCorrectionTarget } from './doctor-completed-cases.tsx
 import { type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export interface DoctorWorkspaceProps {
+  demoPresetNoiseReduction?: boolean | undefined
   locale: WorkspaceLocale
   session: SessionContext
 }

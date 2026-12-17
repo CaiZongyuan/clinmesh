@@ -63,6 +63,8 @@ export function PatientBanner({
   patientActions,
   assistant,
   detail,
+  liveChiefComplaint,
+  liveChiefComplaintPending,
   messages,
   statusText,
   workingDocument,
@@ -71,6 +73,8 @@ export function PatientBanner({
   patientActions?: React.ReactNode
   assistant?: React.ReactNode
   detail: DoctorCaseDetail
+  liveChiefComplaint?: string | undefined
+  liveChiefComplaintPending?: boolean | undefined
   messages: WorkspaceMessages
   statusText: string
   workingDocument?: ClinicalDocumentContent | undefined
@@ -78,9 +82,13 @@ export function PatientBanner({
   const signed = detail.clinicalDocument?.signed
     .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]
   const savedChiefComplaint = createWorkingClinicalDocument(detail).chiefComplaint
-  const chiefComplaint = signed?.content.chiefComplaint ?? workingDocument?.chiefComplaint ?? savedChiefComplaint
-  const unsavedChiefComplaint = signed === undefined && workingDocument !== undefined
-    && workingDocument.chiefComplaint !== savedChiefComplaint
+  const chiefComplaint = liveChiefComplaint !== undefined
+    ? liveChiefComplaint
+    : signed?.content.chiefComplaint ?? workingDocument?.chiefComplaint ?? savedChiefComplaint
+  const unsavedChiefComplaint = signed === undefined && !liveChiefComplaintPending
+    && (liveChiefComplaint !== undefined
+      ? liveChiefComplaint !== savedChiefComplaint
+      : workingDocument !== undefined && workingDocument.chiefComplaint !== savedChiefComplaint)
   const handoffReadonly = detail.careTeamAccess?.handoffReadonly === true
   const claimableAwaitingDoctor = detail.status === 'awaiting-doctor'
     && !handoffReadonly
@@ -137,7 +145,11 @@ export function PatientBanner({
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <RegistrationNumber key={detail.caseId} messages={messages} registrationNumber={detail.registrationNumber} />
           <span className="min-w-0 flex-1 basis-36 truncate" title={chiefComplaint?.trim() ? chiefComplaint : messages.clinicalHistoryNotRecorded}>{messages.chiefComplaint}：{chiefComplaint?.trim() ? chiefComplaint : messages.clinicalHistoryNotRecorded}</span>
-          {unsavedChiefComplaint ? <Badge title={messages.clinicalDocumentDraftUnsaved} variant="outline">{messages.clinicalDocumentDraftUnsavedShort}</Badge> : null}
+          {liveChiefComplaintPending ? (
+            <Badge variant="outline">{messages.patient === '患者' ? '待核对' : 'Pending review'}</Badge>
+          ) : unsavedChiefComplaint ? (
+            <Badge title={messages.clinicalDocumentDraftUnsaved} variant="outline">{messages.clinicalDocumentDraftUnsavedShort}</Badge>
+          ) : null}
         </div>
       </div>
       {assistant}

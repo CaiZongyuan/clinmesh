@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, HistoryIcon, Loader2Icon, MessageSquareIcon, RefreshCwIcon, ShieldAlertIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, HistoryIcon, Loader2Icon, MessageSquareIcon, RefreshCwIcon, ShieldAlertIcon } from 'lucide-react'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
 import { useEncounterReviewStore } from './encounter-review-store.ts'
@@ -259,17 +259,6 @@ export function AdviceReview({
             <span>正在核对…</span>
           </span>
         ) : null}
-        <Button
-          size="xs"
-          variant="ghost"
-          className="h-6 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-          onMouseDown={captureFocus}
-          onPointerDown={captureFocus}
-          onClick={() => openAdviceRevision(current.revision)}
-        >
-          <span>诊疗回顾</span>
-          <ChevronRightIcon aria-hidden="true" className="size-3" />
-        </Button>
       </div>
     </div>
 
@@ -411,7 +400,7 @@ export function AdviceReview({
       </div>
     ) : null}
 
-    {/* L4: Single calm action row (0 expanded historical cards in the rail!) */}
+    {/* L4: Single calm action row (keeps single-revision verification & multi-revision evolution; header duplicate removed) */}
     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
       <Button variant="outline" size="xs" className="gap-1" onClick={askCurrent}>
         <MessageSquareIcon aria-hidden="true" className="size-3" />

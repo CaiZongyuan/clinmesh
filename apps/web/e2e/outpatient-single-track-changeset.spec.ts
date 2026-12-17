@@ -629,9 +629,12 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect(propose2.status(), await propose2.text()).toBe(200)
 
   await refreshed
+  const suggestionStrip = page.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')
+  await expect(suggestionStrip).toBeVisible({ timeout: 10_000 })
+  await expect(suggestionStrip).toContainText('手改保护 · 增量建议')
+  await expect(suggestionStrip).toContainText('咳嗽发热伴咽痛两天')
   const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
-  await expect(suggestionTrigger).toBeVisible({ timeout: 10_000 })
-  await expect(suggestionTrigger).toHaveText('有补充建议 · 查看')
+  await expect(suggestionTrigger).toHaveText('对比')
   await expect(chiefInput).toBeFocused()
   expect(await scrollOffsets()).toEqual(beforeRefresh)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')

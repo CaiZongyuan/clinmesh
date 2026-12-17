@@ -55,6 +55,7 @@ import {
   type AdoptClinicalChangesetInput,
   type AdoptClinicalChangesetResponse,
   type AdoptedDraftAuditEntry,
+  type ChangesetFieldOriginsMap,
   type ChangesetAgentDraftEntry,
   type ChangesetSignGroupError,
   type ChangesetSignGroupOutcome,
@@ -1755,6 +1756,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         let lockedPaths = parseLockedFieldPathsJson(targetGroup.locked_field_paths_json)
         let agentDrafts = addressableDrafts(targetGroup, new Set((editItem.operations ?? []).flatMap(op =>
           'adoptedFromDraftId' in op && op.adoptedFromDraftId ? [op.adoptedFromDraftId] : [])))
+        const fieldOrigins: ChangesetFieldOriginsMap = { ...targetGroup.field_origins }
 
         for (const op of editItem.operations ?? []) {
           const parsedPath = parseChangesetFieldPath(groupKind, op.fieldPath, {
@@ -1772,9 +1774,28 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           if (op.kind === 'set') {
             payload = applyFieldSet(payload, parsedPath, op.value)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
+            if (groupKind === 'clinical-note' && op.adoptedFromDraftId === undefined) {
+              const priorOrigin = fieldOrigins[parsedPath.canonicalPath]
+              if (priorOrigin && (priorOrigin.adoptionMode === 'ai-adopted' || priorOrigin.adoptionMode === 'ai-edited')) {
+                fieldOrigins[parsedPath.canonicalPath] = {
+                  ...priorOrigin,
+                  adoptionMode: 'ai-edited',
+                  updatedAt: now,
+                  actorId: input.context.actorId,
+                }
+              } else {
+                fieldOrigins[parsedPath.canonicalPath] = {
+                  sourceKind: 'doctor-edit',
+                  adoptionMode: 'manual',
+                  updatedAt: now,
+                  actorId: input.context.actorId,
+                }
+              }
+            }
           } else if (op.kind === 'clear') {
             payload = applyFieldClear(payload, parsedPath)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
+            delete fieldOrigins[parsedPath.canonicalPath]
           } else if (op.kind === 'upsert-row') {
             payload = applyRowUpsert(payload, parsedPath, op.rowId, op.value)
             const listField = parsedPath.kind === 'list' || parsedPath.kind === 'list-row'
@@ -1812,6 +1833,17 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             const confirmed = op.confirmStale === true
             this.#assertStaleConfirmation(draft, confirmed)
             adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale && confirmed))
+            if (groupKind === 'clinical-note' && op.kind === 'set') {
+              const exactVerbatim = typeof op.value === 'string' && typeof draft.value === 'string' && op.value.trim() === draft.value.trim()
+              fieldOrigins[parsedPath.canonicalPath] = {
+                sourceKind: draft.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
+                adoptionMode: exactVerbatim ? 'ai-adopted' : 'ai-edited',
+                updatedAt: now,
+                actorId: draft.proposedByActorId,
+                turnId: draft.turnId,
+                ...(draft.rationale ? { rationale: draft.rationale.slice(0, 600) } : {}),
+              }
+            }
             agentDrafts = agentDrafts.filter(entry => entry.draftId !== draft.draftId)
           }
         }
@@ -1842,6 +1874,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           changesetId,
           groupId: targetGroup.group_id,
           ...(summary && { reportSummary: summary }),
+          ...(groupKind === 'clinical-note' ? { fieldOrigins } : {}),
           payloadJson: JSON.stringify(validation.data),
           lockedFieldPathsJson: JSON.stringify(lockedPaths),
           agentDraftJson: JSON.stringify(agentDrafts),
@@ -2027,6 +2060,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
         let payload = parseGroupPayloadJson(group.payload_json)
         let lockedPaths = parseLockedFieldPathsJson(group.locked_field_paths_json)
+        const fieldOrigins: ChangesetFieldOriginsMap = { ...group.field_origins }
         let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
 
@@ -2065,6 +2099,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           })
           payload = applied.payload
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
+          if (groupKind === 'clinical-note') {
+            fieldOrigins[entry.fieldPath] = {
+              sourceKind: entry.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
+              adoptionMode: 'ai-adopted',
+              updatedAt: now,
+              actorId: entry.proposedByActorId,
+              turnId: entry.turnId,
+              ...(entry.rationale ? { rationale: entry.rationale.slice(0, 600) } : {}),
+            }
+          }
           adoptedIndices.add(idx)
           adoptedEntries.push(
             this.#toAdoptedAuditEntry(input.context, subject, group.group_id, entry, 'explicit-adopt', entry.stale && parsed.confirmStale === true),
@@ -2087,6 +2131,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           this.#repository.updateDraftGroup(input.context, {
             changesetId: changeset.changeset_id,
             groupId: group.group_id,
+            ...(groupKind === 'clinical-note' ? { fieldOrigins } : {}),
             payloadJson: JSON.stringify(validation.data),
             lockedFieldPathsJson: JSON.stringify(lockedPaths),
             agentDraftJson: JSON.stringify(remainingDrafts),
@@ -3071,6 +3116,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         agentDrafts: transformDrafts(addressableDrafts(group)),
         ...(group.report_summary && { reportSummary: group.status === 'draft' && this.#reportSummaryStale(context, row.subject_id, group)
           ? { ...group.report_summary, status: 'stale' as const } : group.report_summary }),
+        ...(group.field_origins && Object.keys(group.field_origins).length > 0 ? { fieldOrigins: group.field_origins } : {}),
         executionBinding: group.execution_binding,
         executionIdempotencyKey: group.execution_idempotency_key,
         attemptActorId: group.attempt_actor_id,

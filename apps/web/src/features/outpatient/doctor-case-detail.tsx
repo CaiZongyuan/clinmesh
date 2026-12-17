@@ -44,7 +44,9 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import {
   ClinicalDocumentPage,
-  type ClinicalDocumentPageActions
+  resolveVisibleClinicalNoteChiefComplaint,
+  type ClinicalDocumentPageActions,
+  type VisibleChiefComplaintState,
 } from './clinical-document-page.tsx'
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
@@ -102,6 +104,7 @@ const PathologyPage = lazyWorkspace(loadPathology)
 const OutpatientReportReader = lazyWorkspace(loadReportReader)
 
 export function CaseDetail({
+  demoPresetNoiseReduction = false,
   investigationActionContext,
   patientActions,
   previsit,
@@ -162,6 +165,7 @@ export function CaseDetail({
   startRevisitPending: _startRevisitPending,
   workingClinicalDocument,
 }: {
+  demoPresetNoiseReduction?: boolean | undefined
   investigationActionContext?: OutpatientInvestigationActionContext | undefined
   previsit?: ReactNode
   patientActions: ReactNode
@@ -617,8 +621,31 @@ export function CaseDetail({
     previousReports.current = reportVersion
     if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
   }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
-  const noteSummary = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
-    ? findOpenDraftGroup(changeset, 'clinical-note')?.reportSummary : undefined
+  const openNoteGroup = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
+    ? findOpenDraftGroup(changeset, 'clinical-note')
+    : undefined
+  const [editorChiefComplaint, setEditorChiefComplaint] = useState<(VisibleChiefComplaintState & { readonly caseId: string }) | undefined>(undefined)
+  const handleVisibleChiefComplaintChange = useCallback((next: VisibleChiefComplaintState) => {
+    setEditorChiefComplaint(prev => (
+      prev !== undefined
+      && prev.caseId === detail.caseId
+      && prev.value === next.value
+      && prev.pendingReview === next.pendingReview
+        ? prev
+        : { caseId: detail.caseId, ...next }
+    ))
+  }, [detail.caseId])
+  const structuredEditorActive = !visitNotStarted && usesStructuredClinicalDocument(detail)
+  const bannerChiefComplaintState: VisibleChiefComplaintState | undefined = structuredEditorActive
+    ? (editorChiefComplaint?.caseId === detail.caseId
+        ? editorChiefComplaint
+        : resolveVisibleClinicalNoteChiefComplaint({
+            detail,
+            noteGroup: openNoteGroup,
+            workingDocument: workingClinicalDocument,
+          }))
+    : undefined
+  const noteSummary = openNoteGroup?.reportSummary
   const showReportReview = () => {
     setActiveSection('record')
     const host = detailRoot.current
@@ -733,6 +760,7 @@ export function CaseDetail({
                   type="button"
                   size="sm"
                   variant="outline"
+                  aria-label={locale === 'zh-CN' ? '诊疗回顾' : 'Review'}
                   className="gap-1"
                   onMouseDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
                   onPointerDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
@@ -744,6 +772,11 @@ export function CaseDetail({
                 >
                   <HistoryIcon aria-hidden="true" className="size-3.5" />
                   <span>{locale === 'zh-CN' ? '诊疗回顾' : 'Review'}</span>
+                  {openNoteGroup && countSafeUnadoptedDraftsInGroup(openNoteGroup) > 0 ? (
+                    <Badge aria-hidden="true" className="ml-0.5 px-1 py-0 text-xs tabular-nums" variant="secondary">
+                      {countSafeUnadoptedDraftsInGroup(openNoteGroup)}
+                    </Badge>
+                  ) : null}
                 </Button>
               ) : null}
               {railControls !== null && !railControls.open ? (
@@ -761,7 +794,9 @@ export function CaseDetail({
               ) : null}
             </>
           )}
-          patientActions={handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
+          patientActions={demoPresetNoiseReduction || handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
+          liveChiefComplaint={bannerChiefComplaintState?.value}
+          liveChiefComplaintPending={bannerChiefComplaintState?.pendingReview}
           workingDocument={workingClinicalDocument}
           detail={detail}
           messages={messages}
@@ -786,13 +821,15 @@ export function CaseDetail({
 
         {!clinicalReadOnly && clinicalProposalEnabled && changesetController !== undefined ? (
           <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
-            <LegacyDraftMigrationBanner
-              caseId={detail.caseId}
-              changeset={changeset}
-              encounterId={detail.encounter.id}
-              locale={locale}
-              onMigrate={edits => changesetController.enqueueEdit(edits)}
-            />
+            {demoPresetNoiseReduction ? null : (
+              <LegacyDraftMigrationBanner
+                caseId={detail.caseId}
+                changeset={changeset}
+                encounterId={detail.encounter.id}
+                locale={locale}
+                onMigrate={edits => changesetController.enqueueEdit(edits)}
+              />
+            )}
             <ChangesetRecoveryPanel
               currentActorId={currentActorId}
               errorMessage={recoverError}
@@ -874,6 +911,7 @@ export function CaseDetail({
                     actions={clinicalDocumentActions}
                     allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
                     defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
+                    demoPresetNoiseReduction={demoPresetNoiseReduction}
                     formalCorrectionMode={correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
@@ -884,6 +922,7 @@ export function CaseDetail({
                     locale={locale}
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
+                    onVisibleChiefComplaintChange={handleVisibleChiefComplaintChange}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

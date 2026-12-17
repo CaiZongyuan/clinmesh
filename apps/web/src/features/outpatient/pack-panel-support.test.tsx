@@ -503,11 +503,13 @@ it('版本化建议展示本地指南溯源、完整版本演化与变化原因�
   expect(container.innerHTML).not.toContain('nice.org.uk')
 
   // Default rail view stays concise: 0 expanded historical version cards; evolution opens cleanly in review window
-  expect(screen.getByRole('button', { name: /查看演变（共 2 版）/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /诊疗回顾/ })).toBeNull()
+  const evolutionButton = screen.getByRole('button', { name: /查看演变（共 2 版）/ })
+  expect(evolutionButton).toBeTruthy()
   expect(screen.queryByRole('button', { name: /查看第 1 版依据/ })).toBeNull()
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
 
-  await user.click(screen.getByRole('button', { name: /诊疗回顾/ }))
+  await user.click(evolutionButton)
   const panel = screen.getByRole('dialog', { name: '诊疗回顾' })
   expect(panel.innerHTML).not.toContain('nice.org.uk')
   expect(panel.textContent).toContain('左前降支近中段重度狭窄')
@@ -621,4 +623,30 @@ it('降级建议诚实标注降级状态而非伪造固定冠心病结论', asyn
   wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
   expect(await screen.findByText(/降级模式/)).toBeTruthy()
   expect(screen.getByText(/模型服务未配置或暂不可用/)).toBeTruthy()
+})
+
+it('单版建议移除顶部重复「诊疗回顾」按钮，但保留底部「查证完整快照」入口', async () => {
+  const onlyOne = {
+    ...chestPainAssessment,
+    revision: 1,
+    recordedAt: '2026-11-20T08:30:00Z',
+    evidence: [],
+    guidance: {
+      title: '完善静息心电图与血脂评估',
+      clause: '稳定性冠心病诊断与治疗指南（2018）· 第 7 页',
+      explanation: '仅基于首版预问诊主诉，建议完善基础客观检查。',
+      limitation: '尚缺本院检查结果。',
+      generationMode: 'llm' as const,
+      previousVersion: null,
+      changeReason: '首版建议。',
+    },
+  }
+  stubChestPain(chestPainAssessment, [onlyOne])
+  const user = userEvent.setup()
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
+  expect(await screen.findByRole('heading', { name: '完善静息心电图与血脂评估' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /诊疗回顾/ })).toBeNull()
+  const inspectButton = screen.getByRole('button', { name: '查证完整快照' })
+  await user.click(inspectButton)
+  expect(screen.getByRole('dialog', { name: '诊疗回顾' })).toBeTruthy()
 })

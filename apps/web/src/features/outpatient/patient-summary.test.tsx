@@ -283,4 +283,47 @@ describe('PatientBanner 紧凑布局', () => {
     expect(screen.queryByText(messages.handoffReadOnly)).toBeNull()
     expect(screen.queryByRole('button', { name: '开具住院证' })).toBeNull()
   })
+
+  it('顶部主诉支持传入编辑器当前可见值，待核对时标「待核对」，编辑与清空实时同步', () => {
+    const detail = bannerDetail()
+    const view = render(
+      <PatientBanner
+        detail={detail}
+        liveChiefComplaint="活动后胸闷 3 周"
+        liveChiefComplaintPending
+        messages={messages}
+        statusText={messages.status_firstVisit}
+        workingDocument={document}
+      />,
+    )
+    expect(screen.getByText('主诉：活动后胸闷 3 周')).toBeTruthy()
+    expect(screen.getByText('待核对')).toBeTruthy()
+    expect(screen.queryByText(messages.clinicalDocumentDraftUnsavedShort)).toBeNull()
+
+    view.rerender(
+      <PatientBanner
+        detail={detail}
+        liveChiefComplaint="医生手写新主诉"
+        liveChiefComplaintPending={false}
+        messages={messages}
+        statusText={messages.status_firstVisit}
+        workingDocument={document}
+      />,
+    )
+    expect(screen.getByText('主诉：医生手写新主诉')).toBeTruthy()
+    expect(screen.queryByText('待核对')).toBeNull()
+    expect(screen.getByText(messages.clinicalDocumentDraftUnsavedShort)).toBeTruthy()
+
+    view.rerender(
+      <PatientBanner
+        detail={detail}
+        liveChiefComplaint=""
+        liveChiefComplaintPending={false}
+        messages={messages}
+        statusText={messages.status_firstVisit}
+        workingDocument={document}
+      />,
+    )
+    expect(screen.getByText(`主诉：${messages.clinicalHistoryNotRecorded}`)).toBeTruthy()
+  })
 })

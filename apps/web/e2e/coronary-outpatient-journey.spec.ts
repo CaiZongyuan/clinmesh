@@ -446,7 +446,8 @@ async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt') {
 async function reviewCtaHistory(doctor: Page) {
   const advice = doctor.getByRole('region', { name: '诊疗建议' })
   await expect(advice).toBeVisible()
-  await advice.getByRole('button', { name: '诊疗回顾' }).click()
+  await expect(advice.getByRole('button', { name: '诊疗回顾' })).toHaveCount(0)
+  await advice.getByRole('button', { name: /查看演变（共 \d+ 版）/ }).click()
   const history = doctor.getByRole('dialog', { name: '诊疗回顾' })
   await expect(history).toContainText('左前降支近中段钙化伴非钙化混合斑块')
   await history.getByRole('button', { name: /第 1 版/ }).click()
@@ -537,8 +538,11 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await expect(doctor.getByRole('region', { name: '诊前小结' })).toContainText('5分')
     await verifyCta(doctor, 'ignore')
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
-    await advice.getByRole('button', { name: '诊疗回顾' }).click()
-    await expect(doctor.getByRole('dialog', { name: '诊疗回顾' })).toContainText('尚无已采信的外院资料')
+    await expect(advice.getByRole('button', { name: '诊疗回顾' })).toHaveCount(0)
+    await doctor.getByRole('button', { name: '诊疗回顾', exact: true }).click()
+    const reviewDialog = doctor.getByRole('dialog', { name: '诊疗回顾' })
+    await reviewDialog.getByRole('tab', { name: /建议与依据/ }).click()
+    await expect(reviewDialog).toContainText('尚无已采信的外院资料')
   } finally {
     await Promise.all([phone.close(), doctor.close()])
     await app.close()

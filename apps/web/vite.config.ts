@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, posix, relative, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type UserConfig } from 'vite'
 
 const VIRTUAL_CHART_UMD_ID = 'virtual:clinmesh-chart-umd-raw'
 const RESOLVED_VIRTUAL_CHART_UMD_ID = `\0${VIRTUAL_CHART_UMD_ID}`
@@ -206,6 +206,28 @@ const declarationOnlyModules = new Set([
   'src/shell/inpatient-write-intent.ts',
 ].map(path => resolve(import.meta.dirname, path).replaceAll('\\', '/')))
 
+export const PATIENT_DEV_PROXY_PATH_PATTERN = '^/p(?:/|\\?|$)'
+
+export function resolveDevProxyTarget(env: Record<string, string | undefined> = process.env): string {
+  const explicitOrigin = env.CLINMESH_DEV_API_ORIGIN?.trim()
+  if (explicitOrigin) return explicitOrigin.replace(/\/+$/, '')
+  const port = env.CLINMESH_PORT?.trim() || '51868'
+  return `http://127.0.0.1:${port}`
+}
+
+export function createWebDevProxy(
+  target = resolveDevProxyTarget(),
+): NonNullable<NonNullable<UserConfig['server']>['proxy']> {
+  return {
+    '/api': {
+      target,
+      ws: true,
+    },
+    '/fhir': target,
+    [PATIENT_DEV_PROXY_PATH_PATTERN]: target,
+  }
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), retryFailedImports(), staffModuleManifest()],
   build: {
@@ -221,12 +243,6 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:51868',
-        ws: true,
-      },
-      '/fhir': 'http://127.0.0.1:51868',
-    },
+    proxy: createWebDevProxy(),
   },
 })

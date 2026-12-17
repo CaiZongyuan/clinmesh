@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, type TestContext } from 'vitest'
-import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
+import { cardSchema, intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { OPENUI_LIBRARY_VERSION } from '@clinmesh/contracts/openui'
+import { buildControlledPrevisitOpenUi } from '../src/modules/outpatient/application/previsit-openui.ts'
+import { remainingQuestions } from '../src/modules/outpatient/domain/previsit-plan.ts'
 import { PREVISIT_CLINICAL_CONTEXT_PORT } from '../src/modules/outpatient/ports.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
@@ -317,4 +319,106 @@ it('患者纯提问首述不误抽为主诉', async context => {
   const summary = await (await readSummary()).json() as { sessions: Array<{ summary: string }> }
   expect(summary.sessions[0]!.summary).not.toContain('主诉 大夫')
   expect(summary.sessions[0]!.summary).not.toMatch(/主诉\s+.*严重吗/)
+})
+
+it('所有预问诊候选题均通过卡片合同校验，risk-factors 改名后不新增固定 trigger 卡或改写危险因素标签', () => {
+  const chestTurn = [{
+    answerId: 'a-1',
+    card: {
+      id: 'complaint',
+      item: 'complaint',
+      version: 1,
+      question: '您这次主要哪里不舒服？',
+      kind: 'text' as const,
+      allowText: true,
+      groups: [],
+      options: [],
+    },
+    answer: {
+      action: 'answer' as const,
+      revision: 1,
+      cardId: 'complaint',
+      version: 1,
+      value: '我的胸口有点痛',
+    },
+    extracted: [{ code: 'complaint', label: '主诉', presence: 'present' as const, quote: '我的胸口有点痛' }],
+    at: '2026-10-20T09:00:00+08:00',
+  }]
+  const candidates = remainingQuestions('self', ['conversation'], chestTurn)
+  expect(candidates.length).toBeGreaterThan(0)
+  for (const card of candidates) {
+    expect(() => cardSchema.parse(card)).not.toThrow()
+  }
+  const ids = candidates.map(card => card.id)
+  expect(ids).toContain('risk-factors')
+  expect(ids).not.toContain('riskFactors')
+  expect(ids).not.toContain('trigger')
+
+  const riskCard = candidates.find(card => card.id === 'risk-factors')!
+  const riskOpenUi = buildControlledPrevisitOpenUi(riskCard, chestTurn)
+  expect(riskOpenUi?.openuiProgram).toContain('ChoiceCards')
+  expect(riskOpenUi?.openuiProgram).toContain('高血压')
+  expect(riskOpenUi?.openuiProgram).toContain('糖尿病')
+  expect(buildControlledPrevisitOpenUi({ ...riskCard, id: 'trigger', item: 'trigger' }, chestTurn)).toBeUndefined()
+})
+
+it('连续十轮对话落到 risk-factors 卡片时 HTTP 返回 200 不再报 500，且主诉不做口语正则改写', async context => {
+  const { request, startVisit, readSummary } = await setupPrevisitWithContext(context)
+
+  const started = intakeViewSchema.parse(await (await request({
+    action: 'start',
+    revision: 0,
+    respondent: 'self',
+    conversation: true,
+  })).json())
+  expect(started.status).toBe('active')
+  if (started.status !== 'active') throw new Error('expected active')
+
+  // 依次回答前序卡片直到自然推进到 risk-factors（复现审计 C-card.ts 的第十张卡 500）
+  const scriptedAnswers: Record<string, string> = {
+    complaint: '我的胸口有点痛',
+    now: '现在没有不舒服',
+    onset: '大约一周前',
+    duration: '三五分钟',
+    severity: '5分',
+    medication: '没有长期吃药',
+    allergy: '没有药物过敏',
+    site: '胸口正中',
+    associated: '没有其他不适',
+    radiation: '没有牵扯到其他位置',
+    frequency: '每周2次',
+  }
+
+  let current = started
+  const seenCardIds: string[] = [current.card.id]
+  for (let step = 0; step < 12; step += 1) {
+    if (current.card.id === 'risk-factors') break
+    const answer = scriptedAnswers[current.card.id] ?? '记不清'
+    const res = await request({
+      action: 'answer',
+      revision: current.revision,
+      cardId: current.card.id,
+      version: current.card.version,
+      value: answer,
+    })
+    expect(res.status, `turn ${step + 1} (${current.card.id}): ${await res.clone().text()}`).toBe(200)
+    const next = intakeViewSchema.parse(await res.json())
+    expect(next.status).toBe('active')
+    if (next.status !== 'active') throw new Error('expected active')
+    current = next
+    seenCardIds.push(current.card.id)
+  }
+
+  expect(current.card.id).toBe('risk-factors')
+  expect(current.card.item).toBe('risk-factors')
+  expect(current.openuiProgram).toContain('ChoiceCards')
+  expect(seenCardIds).not.toContain('trigger')
+
+  await request({ action: 'submit', revision: current.revision })
+  expect((await startVisit()).status).toBe(200)
+  const summary = await (await readSummary()).json() as {
+    sessions: Array<{ summary: string; chiefComplaint?: string; sources: Array<{ quote: string }> }>
+  }
+  expect(summary.sessions[0]!.chiefComplaint).toBe('我的胸口有点痛')
+  expect(summary.sessions[0]!.sources.some(source => source.quote.includes('我的胸口有点痛'))).toBe(true)
 })

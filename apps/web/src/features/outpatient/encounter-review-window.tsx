@@ -671,7 +671,12 @@ export function EncounterReviewWindow({
                       <Badge variant={changeStatusMeta(activeChange.status, zh).variant}>
                         {changeStatusMeta(activeChange.status, zh).label}
                       </Badge>
-                      <Badge variant="outline">{sourceKindLabel(activeChange.sourceKind, zh)}</Badge>
+                      {sourceKindLabel(activeChange.sourceKind, zh) !== changeStatusMeta(activeChange.status, zh).label ? (
+                        <Badge variant="outline">{sourceKindLabel(activeChange.sourceKind, zh)}</Badge>
+                      ) : null}
+                      {activeChange.actorLabel && activeChange.actorLabel !== changeStatusMeta(activeChange.status, zh).label ? (
+                        <span className="text-xs text-muted-foreground">{activeChange.actorLabel}</span>
+                      ) : null}
                     </div>
                     <time className="text-xs text-muted-foreground tabular-nums">{formatClinicalDateTime(activeChange.at, locale)}</time>
                   </div>

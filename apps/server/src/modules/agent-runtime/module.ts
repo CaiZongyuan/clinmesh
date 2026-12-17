@@ -597,7 +597,10 @@ export function createAgentRuntimeModule(
 
       const ambientTrigger = new AmbientTriggerService({
         modelExecution: kernelModelExecutionPort,
-        now: () => new Date(),
+        now: scope => {
+          const clockIso = scope ? businessClock.tryNow(scope) : undefined
+          return clockIso ? new Date(clockIso) : new Date()
+        },
         resolveOutpatient: () => outpatientPortRef,
         resolveClinicalProposal: () => clinicalProposalPortRef,
         resolveClinicalEvidence: () => clinicalEvidencePortRef,
@@ -718,7 +721,7 @@ export function createAgentRuntimeModule(
               }
             }
           }
-          if (unitOfWork.inTransactionHooks) {
+          if (unitOfWork.inTransactionHooks && linkContext.bootedModules.includes('diagnostics')) {
             ambientUnsubscribers.push(
               unitOfWork.inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
                 subscriberModuleId: 'agent-runtime',

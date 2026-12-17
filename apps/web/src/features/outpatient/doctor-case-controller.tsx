@@ -115,6 +115,7 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
 }
 
 function DoctorWorkspaceScope({
+  demoPresetNoiseReduction = false,
   launchCaseId,
   locale,
   session,
@@ -261,6 +262,7 @@ function DoctorWorkspaceScope({
           queueView={activeTab}
           onQueueViewChange={setActiveTab}
           correctionNavigation={correctionNavigation}
+          demoPresetNoiseReduction={demoPresetNoiseReduction}
           key={`${session.actor.workspaceId}:${session.actor.epoch}`}
           locale={locale}
           onCorrectionNavigationHandled={() => setCorrectionNavigation(current => (
@@ -287,7 +289,7 @@ function DoctorWorkspaceScope({
   )
 }
 
-function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
+function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
   returnTarget: PersonalReturn['target'] | undefined
   onLocated: () => void
   onActiveCaseChange: (caseId: string | undefined) => void
@@ -612,12 +614,13 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <CaseDetail
+              demoPresetNoiseReduction={demoPresetNoiseReduction}
               previsit={consulting ? <PrevisitSummary key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} showDocumentEntry={false} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
-              patientActions={!canWrite ? null : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
+              patientActions={!canWrite || demoPresetNoiseReduction ? undefined : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
                 requests={[...detail.data.laboratoryRequests?.requests ?? [], ...detail.data.examinationRequests?.requests ?? [],
                   ...detail.data.imagingRequests?.requests ?? [], ...detail.data.pathologyRequests?.requests ?? []]} />
                 <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />

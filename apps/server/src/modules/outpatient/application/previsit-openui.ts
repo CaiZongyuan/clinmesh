@@ -70,6 +70,7 @@ export function buildControlledPrevisitOpenUi(
       program = `root = Col([w])\nw = ChoiceCards(${prompt}, ${options}, true, "确认伴随症状")`
       break
     }
+    case 'risk-factors':
     case 'riskFactors': {
       const options = formatOptions([
         { id: 'hypertension', label: '高血压' },

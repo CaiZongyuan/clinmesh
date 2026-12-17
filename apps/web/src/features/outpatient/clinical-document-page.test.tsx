@@ -9,7 +9,8 @@ import type { ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contra
 import { checkClinicalDocumentQualityRequestSchema, clinicalDocumentQualityControlStateSchema, type ClinicalDocumentQualityControlState } from '@clinmesh/contracts/his'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
-import { ClinicalDocumentPage, type ClinicalDocumentPageActions } from './clinical-document-page.tsx'
+import { ClinicalDocumentPage, resolveVisibleClinicalNoteChiefComplaint, type ClinicalDocumentPageActions } from './clinical-document-page.tsx'
+import { useEncounterReviewStore } from './encounter-review-store.ts'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
@@ -33,6 +34,7 @@ function render(element: ReactElement, options?: { initialChangeset?: ClinicalCh
 }
 afterEach(() => {
   cleanup()
+  useEncounterReviewStore.getState().reset()
   for (const client of clients.splice(0)) client.clear()
   vi.unstubAllGlobals()
 })
@@ -454,7 +456,6 @@ it('过期补充建议须本人核对并追加，写入单条确认', async () =
   initialChangeset.groups[0]!.agentDrafts.find(entry => entry.draftId === 'd-suggest-cc')!.stale = true
   render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
     { initialChangeset, recorder })
-  await userEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
   const action = '核对并追加'
   expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: action, action: 'press' }] })).result.ok).toBe(false)
   expect(recorder.current!.edits).toEqual([])
@@ -470,8 +471,9 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
   render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
     { initialChangeset: assistantNoteChangeset(), recorder })
   if (['替换', '追加', '忽略'].includes(action)) {
-    expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '有补充建议 · 查看', action: 'press' }] })).result.ok).toBe(true)
     expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
+    expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '对比', action: 'press' }] })).result.ok).toBe(true)
+    expect(screen.getByTestId('draft-suggestion-compare-clinicalNote.chiefComplaint')).toBeTruthy()
   }
   const button = screen.getByRole('button', { name: action })
   const before = structuredClone(recorder.current!.getChangeset())
@@ -568,9 +570,9 @@ it('writes in-progress single-track edits to clinical-note changeset, handles as
   expect(hpiField.value).toBe('助手起草现病史。')
   expect(screen.queryByText(/助手建议/)).toBeNull()
 
-  // B1: 医生锁定字段不被覆盖，底部出现单行「有补充建议 · 查看」并支持追加/替换/忽略
+  // B1: 医生锁定字段不被覆盖，底部直接展示内联轻量差异条并支持追加/替换/忽略与完整对比
   expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('医生已写主诉。')
-  await user.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+  expect(screen.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')).toBeTruthy()
   expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '替换' }))
   expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('补充主诉建议：发热伴咳嗽 2 天。')
@@ -758,7 +760,7 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
   }
 })
 
-it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，后台整理暂停/恢复与回看依据由真实后端接口驱动', async () => {
+it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，保留字段直达与暂停/恢复并移除重复「病历变化」按钮', async () => {
   const user = userEvent.setup()
   const { props } = setup()
   let paused = false
@@ -817,10 +819,152 @@ it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病�
   expect((screen.getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('否认青霉素过敏')
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
 
-  // 真实后端 recordChanges 渲染字段级「回看依据」并支持暂停/恢复后台整理
-  expect(await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })).toBeTruthy()
+  // 重复的「病历变化」按钮已移除，但字段直达「回看依据」与「暂停整理/恢复整理」保留可用
+  expect(screen.queryByRole('button', { name: '病历变化' })).toBeNull()
+  const fieldJump = await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })
+  await user.click(fieldJump)
+  expect(useEncounterReviewStore.getState()).toMatchObject({
+    open: true,
+    caseId: 'synthetic-case',
+    tab: 'record-changes',
+    focusField: 'familyHistory',
+  })
   await user.click(screen.getByRole('button', { name: '暂停整理' }))
   await waitFor(() => expect(pauseCalls).toEqual([true]))
   await user.click(await screen.findByRole('button', { name: '恢复整理' }))
   await waitFor(() => expect(pauseCalls).toEqual([true, false]))
+})
+
+it('此前由后台 AI 采纳并锁定的字段不按来源绕过手改保护，后续草稿以 inlineDiffStrip 增量建议呈现而不覆盖原值', () => {
+  const { props } = setup()
+  const base = assistantNoteChangeset()
+  const group = base.groups[0]!
+  const aiLockedChangeset = {
+    ...base,
+    groups: [{
+      ...group,
+      payload: {
+        presentIllness: '第 1 轮整理：快走时胸闷 3 周。',
+      },
+      lockedFieldPaths: ['clinicalNote.presentIllness'],
+      fieldOrigins: {
+        'clinicalNote.presentIllness': {
+          sourceKind: 'ambient-trigger' as const,
+          adoptionMode: 'ai-adopted' as const,
+          updatedAt: '2026-12-16T15:30:00+08:00',
+        },
+      },
+      agentDrafts: [{
+        ...group.agentDrafts[0]!,
+        draftId: 'd-ambient-turn-2',
+        turnId: 'ambient-trigger:run-2',
+        fieldPath: 'clinicalNote.presentIllness',
+        kind: 'suggestion' as const,
+        value: '第 2 轮增量更新：快走或上坡时胸骨后发紧 3 周，休息 5 分钟缓解，无放射痛。',
+      }],
+    }],
+  }
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={blankDocument}
+    />,
+    { initialChangeset: aiLockedChangeset },
+  )
+  const hpi = screen.getByLabelText('现病史') as HTMLTextAreaElement
+  expect(hpi.value).toBe('第 1 轮整理：快走时胸闷 3 周。')
+  expect(hpi.closest('[data-changeset-field]')?.getAttribute('data-changeset-draft-mode')).toBe('suggestion')
+  const strip = screen.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness')
+  expect(strip.textContent).toContain('手改保护 · 增量建议')
+  expect(strip.textContent).toContain('第 2 轮增量更新：快走或上坡时胸骨后发紧 3 周')
+})
+
+it('顶部主诉与编辑器同源读取：未采纳 fill 标待核对，本地编辑与清空立即同步而不被旧草稿覆盖', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const base = assistantNoteChangeset()
+  const group = base.groups[0]!
+  const fillChangeset = {
+    ...base,
+    groups: [{
+      ...group,
+      payload: {},
+      lockedFieldPaths: [],
+      agentDrafts: [{
+        ...group.agentDrafts[0]!,
+        draftId: 'd-fill-cc',
+        fieldPath: 'clinicalNote.chiefComplaint',
+        kind: 'fill' as const,
+        value: '快走时胸闷 3 周',
+      }],
+    }],
+  }
+
+  // 纯函数同源解析校验
+  expect(resolveVisibleClinicalNoteChiefComplaint({
+    detail: { ...inProgressDetail, clinicalDocument: { signed: [] } },
+    noteGroup: fillChangeset.groups[0],
+    workingDocument: blankDocument,
+  })).toEqual({ value: '快走时胸闷 3 周', pendingReview: true })
+
+  const reported: Array<{ value: string; pendingReview: boolean }> = []
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      onVisibleChiefComplaintChange={state => reported.push(state)}
+      workingDocument={blankDocument}
+    />,
+    { initialChangeset: fillChangeset },
+  )
+  await waitFor(() => expect(reported.at(-1)).toEqual({ value: '快走时胸闷 3 周', pendingReview: true }))
+
+  const chiefInput = screen.getByLabelText('主诉') as HTMLTextAreaElement
+  await user.clear(chiefInput)
+  await waitFor(() => expect(reported.at(-1)).toEqual({ value: '', pendingReview: false }))
+  await user.type(chiefInput, '医生手改主诉')
+  await waitFor(() => expect(reported.at(-1)).toEqual({ value: '医生手改主诉', pendingReview: false }))
+})
+
+it('演示预设局部降噪按开关生效：完整医院配置保留初复诊分类控件，演示预设开启时隐藏', () => {
+  const { props } = setup()
+  const detailWithVisitKind: DoctorCaseDetail = {
+    ...inProgressDetail,
+    clinicalDocument: { signed: [] },
+    clinicalHistory: {
+      policyVersion: 'outpatient-history-v2',
+      requiredFields: [],
+      reason: 'context-incomplete',
+      showByDefault: true,
+      visitKind: 'unknown',
+      classificationEditable: true,
+    },
+  }
+  const actionsWithVisitKind: ClinicalDocumentPageActions = {
+    ...props.actions,
+    confirmVisitKind: { error: null, pending: false, onSubmit: vi.fn(async () => ({})) },
+  }
+
+  const view = render(
+    <ClinicalDocumentPage
+      {...props}
+      actions={actionsWithVisitKind}
+      demoPresetNoiseReduction={false}
+      detail={detailWithVisitKind}
+      workingDocument={blankDocument}
+    />,
+  )
+  expect(screen.getByRole('button', { name: props.messages.clinicalVisitConfirm })).toBeTruthy()
+
+  view.rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={actionsWithVisitKind}
+      demoPresetNoiseReduction
+      detail={detailWithVisitKind}
+      workingDocument={blankDocument}
+    />,
+  )
+  expect(screen.queryByRole('button', { name: props.messages.clinicalVisitConfirm })).toBeNull()
 })

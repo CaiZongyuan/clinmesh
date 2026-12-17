@@ -529,4 +529,31 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       selectedGroupIds: ['grp-note-paper'],
     })))
   })
+
+  it('病历变化详情去重同名状态/来源标签，并展示具名 actorLabel', async () => {
+    const user = userEvent.setup()
+    const review: EncounterReviewResponse = {
+      ...sampleEncounterReview(),
+      recordChanges: [
+        {
+          id: 'chg-manual-1',
+          field: 'assessment',
+          fieldLabel: '评估',
+          at: '2026-12-15T09:08:00+08:00',
+          actorLabel: '医生签署 · 第 1 版',
+          sourceKind: 'doctor-edit',
+          status: 'manual',
+          currentValue: '劳力性胸闷待查。',
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(review)))
+    useEncounterReviewStore.getState().openReview({ caseId: 'case-1013', tab: 'record-changes' })
+    wrap(<EncounterReviewWindow caseId="case-1013" locale="zh-CN" patientName="沈明辉" />)
+    const detail = await screen.findByTestId('encounter-review-change-detail')
+    await waitFor(() => expect(within(detail).getByText('医生签署 · 第 1 版')).toBeTruthy())
+    // status='manual' 与 sourceKind='doctor-edit' 中文标签均为「医生手写」，详情头只渲染一次
+    expect(within(detail).getAllByText('医生手写')).toHaveLength(1)
+    await user.keyboard('{Escape}')
+  })
 })

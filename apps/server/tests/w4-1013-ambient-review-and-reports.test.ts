@@ -21,6 +21,8 @@ import {
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { ambientViewSchema } from '@clinmesh/contracts/voice'
 import { afterEach, describe, expect, it } from 'vitest'
+import { getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
 import { useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import {
   createImagingRuntime,
@@ -563,5 +565,501 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )
     expect(deferredReview.agentWorkLog[0]!.status).toBe('completed')
     expect(deferredReview.agentWorkLog[0]!.summary).toContain('暂缓')
+  }, 60_000)
+
+  it('字段来源元数据区分未改 AI / 改过 AI / 医生手写，清空最后一项不回填旧来源，锁定字段不绕过手改保护，且签署后不按提交组顺序错配', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1013-provenance-'))
+    let ambientRound = 0
+    const runtime = await createTestClinMeshRuntime({
+      consultationModel: 'controlled-provenance',
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          if (input.schemaName === 'background_draft') {
+            ambientRound += 1
+            if (ambientRound === 1) {
+              return {
+                model: input.model,
+                content: JSON.stringify({
+                  summaryZh: '首轮后台整理现病史与家族史',
+                  proposals: [
+                    {
+                      field: 'presentIllness',
+                      value: '快步走后胸口发紧3周，每次约3-5分钟。',
+                      rationale: '整合首轮问诊信息',
+                      sourceQuote: '快步走后胸口发紧大概三周。',
+                      sourceKind: 'consultation',
+                    },
+                    {
+                      field: 'familyHistory',
+                      value: '父亲54岁有冠心病史。',
+                      rationale: '整合首轮家族史陈述',
+                      sourceQuote: '我父亲54岁有心脏病。',
+                      sourceKind: 'consultation',
+                    },
+                  ],
+                }),
+              }
+            }
+            return {
+              model: input.model,
+              content: JSON.stringify({
+                summaryZh: '第二轮补充现病史阴性症状与家族史支架细节',
+                proposals: [
+                  {
+                    field: 'presentIllness',
+                    value: '快步走或上坡时胸骨后发紧3周，休息3-5分钟缓解，无放射痛及大汗。',
+                    rationale: '增量整合患者补充的阴性症状',
+                    sourceQuote: '没有放射到肩膀，也没有出冷汗。',
+                    sourceKind: 'consultation',
+                  },
+                  {
+                    field: 'familyHistory',
+                    value: '父亲54岁曾行冠脉支架植入术。',
+                    rationale: '补充父亲支架治疗细节',
+                    sourceQuote: '父亲当年放过支架。',
+                    sourceKind: 'consultation',
+                  },
+                ],
+              }),
+            }
+          }
+          if (input.schemaName === 'outpatient_advice') {
+            return {
+              model: input.model,
+              content: JSON.stringify({
+                title: '评估劳力性胸闷',
+                explanation: '劳力性胸闷持续数分钟，休息缓解。',
+                limitation: '仍需结合本院检验检查综合判断。',
+                changeReason: '首版生成',
+                guidelineClauses: [],
+              }),
+            }
+          }
+          return {
+            model: input.model,
+            content: JSON.stringify({ reply: '没有放射到肩膀，也没有出冷汗。' }),
+          }
+        },
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'synthetic-auth-key-at-least-32-characters',
+      cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+      databasePath: join(root, 'test.sqlite'),
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    })
+
+    const admin = await signIn(runtime)
+    const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const scenario = scenarioStateSchema.parse(
+      await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: admin } })).json(),
+    )
+
+    const prep = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', post(doctor, {
+      input: {
+        expectedEpoch: scenario.epoch,
+        journey: 'coronary-outpatient',
+        selection: {
+          draftId: 'chest-a',
+          version: '2026-12-15.r1',
+          runId: randomUUID(),
+          previsitMode: 'human',
+          participation: 'human',
+          handoff: 'automatic',
+        },
+      },
+    }))
+    expect(prep.status, await prep.clone().text()).toBe(200)
+
+    const waiting = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie: doctor } })).json(),
+    )
+    const visit = waiting.items[0]!
+    expect((await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/ambient-trigger/pause`, post(doctor, { paused: true }))).status).toBe(200)
+    expect((await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/actions/start-first-visit`,
+      post(doctor, {
+        expectedVersions: {
+          [`Encounter/${visit.encounterId}`]: visit.encounterVersion,
+          [`Task/${visit.taskId}`]: visit.taskVersion,
+        },
+        input: {},
+      }),
+    )).status).toBe(200)
+    expect((await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/ambient-trigger/pause`, post(doctor, { paused: false }))).status).toBe(200)
+
+    // 先验证清空最后一项字段来源后，SQL 不会回填旧来源
+    const seedManualRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: 0,
+        edits: [{
+          groupKind: 'clinical-note',
+          operations: [{ kind: 'set', fieldPath: 'clinicalNote.assessment', value: '临时评估草稿' }],
+        }],
+      },
+    }))
+    expect(seedManualRes.status, await seedManualRes.clone().text()).toBe(200)
+    const csSeeded = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    expect(csSeeded.groups.find(g => g.groupKind === 'clinical-note')?.fieldOrigins?.['clinicalNote.assessment']?.adoptionMode).toBe('manual')
+    const clearLastRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: csSeeded.rev,
+        edits: [{
+          groupKind: 'clinical-note',
+          operations: [{ kind: 'clear', fieldPath: 'clinicalNote.assessment' }],
+        }],
+      },
+    }))
+    expect(clearLastRes.status, await clearLastRes.clone().text()).toBe(200)
+    const csCleared = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    expect(csCleared.groups.find(g => g.groupKind === 'clinical-note')?.fieldOrigins).toBeUndefined()
+
+    // Round 1 ambient trigger
+    expect((await runtime.app.request(
+      '/api/his/v1/voice/ambient-scribe/manual-segment',
+      post(doctor, { input: { caseId: visit.caseId, speaker: 'patient', text: '快步走后胸口发紧大概三周，我父亲54岁有心脏病。' } }),
+    )).status).toBe(200)
+    await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
+
+    const cs1 = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    const group1 = cs1.groups.find(g => g.groupKind === 'clinical-note')!
+    const hpiDraft1 = group1.agentDrafts.find(d => d.fieldPath === 'clinicalNote.presentIllness')!
+    const famDraft1 = group1.agentDrafts.find(d => d.fieldPath === 'clinicalNote.familyHistory')!
+    expect(hpiDraft1.kind).toBe('fill')
+    expect(famDraft1.kind).toBe('fill')
+
+    // Adopt both AI drafts verbatim -> fieldOrigins = ai-adopted
+    const adoptRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: cs1.rev,
+        scope: 'section',
+        groupId: group1.groupId,
+      },
+    }))
+    expect(adoptRes.status, await adoptRes.clone().text()).toBe(200)
+
+    const csAfterAdopt = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    const adoptedGroup = csAfterAdopt.groups.find(g => g.groupKind === 'clinical-note')!
+    expect(adoptedGroup.fieldOrigins?.['clinicalNote.presentIllness']?.adoptionMode).toBe('ai-adopted')
+    expect(adoptedGroup.fieldOrigins?.['clinicalNote.familyHistory']?.adoptionMode).toBe('ai-adopted')
+
+    // Doctor manually edits ONLY familyHistory (turns into ai-edited) + writes manual assessment
+    const editRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: csAfterAdopt.rev,
+        edits: [{
+          groupKind: 'clinical-note',
+          operations: [
+            { kind: 'set', fieldPath: 'clinicalNote.familyHistory', value: '父亲54岁曾患心梗，母亲有高血压病史。' },
+            { kind: 'set', fieldPath: 'clinicalNote.assessment', value: '劳力性胸闷待查，拟排除稳定性冠心病。' },
+          ],
+        }],
+      },
+    }))
+    expect(editRes.status, await editRes.clone().text()).toBe(200)
+
+    const csAfterEdit = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    const editedGroup = csAfterEdit.groups.find(g => g.groupKind === 'clinical-note')!
+    expect(editedGroup.fieldOrigins?.['clinicalNote.presentIllness']?.adoptionMode).toBe('ai-adopted')
+    expect(editedGroup.fieldOrigins?.['clinicalNote.familyHistory']?.adoptionMode).toBe('ai-edited')
+    expect(editedGroup.fieldOrigins?.['clinicalNote.assessment']?.adoptionMode).toBe('manual')
+
+    // Active draft encounter-review attributes ai-adopted / ai-edited / manual accurately
+    const draftReview = encounterReviewResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
+    )
+    expect(draftReview.recordChanges.find(item => item.field === 'presentIllness')).toMatchObject({
+      status: 'adopted',
+      sourceKind: 'ambient-trigger',
+      actorLabel: '采纳后台整理',
+    })
+    expect(draftReview.recordChanges.find(item => item.field === 'familyHistory')).toMatchObject({
+      status: 'adopted',
+      sourceKind: 'ambient-trigger',
+      actorLabel: '基于助手建议修改',
+    })
+    expect(draftReview.recordChanges.find(item => item.field === 'assessment')).toMatchObject({
+      status: 'manual',
+      sourceKind: 'doctor-edit',
+      actorLabel: '医生手写',
+    })
+
+    // Unified businessClock injection: ambient work log timestamps match virtual clock (not wall clock)
+    expect(draftReview.agentWorkLog.length).toBeGreaterThanOrEqual(1)
+    expect(Date.parse(draftReview.agentWorkLog[0]!.startedAt)).toBe(Date.parse(scenario.virtualTime))
+
+    // Round 2 ambient trigger -> locked fields MUST BOTH emit kind: 'suggestion' (no origin-based lock bypass)
+    expect((await runtime.app.request(
+      '/api/his/v1/voice/ambient-scribe/manual-segment',
+      post(doctor, { input: { caseId: visit.caseId, speaker: 'patient', text: '没有放射到肩膀，也没有出冷汗，父亲当年放过支架。' } }),
+    )).status).toBe(200)
+    await runtime.agentRuntime.ambientTrigger?.waitForIdle({ workspaceId: 'workspace-demo', epoch: scenario.epoch }, visit.caseId)
+
+    const cs2 = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    const group2 = cs2.groups.find(g => g.groupKind === 'clinical-note')!
+    const hpiDraft2 = group2.agentDrafts.find(d => d.fieldPath === 'clinicalNote.presentIllness')!
+    const famDraft2 = group2.agentDrafts.find(d => d.fieldPath === 'clinicalNote.familyHistory')!
+    expect(hpiDraft2.kind).toBe('suggestion')
+    expect(famDraft2.kind).toBe('suggestion')
+    expect(group2.payload.presentIllness).toBe('快步走后胸口发紧3周，每次约3-5分钟。')
+    expect(group2.payload.familyHistory).toBe('父亲54岁曾患心梗，母亲有高血压病史。')
+
+    // Fill remaining required fields and sign -> signed revision diff does NOT pair by committed group index
+    expect((await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: cs2.rev,
+        edits: [{
+          groupKind: 'clinical-note',
+          operations: [
+            { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: '劳力性胸闷3周' },
+            { kind: 'set', fieldPath: 'clinicalNote.physicalExamination', value: '双肺呼吸音清，心律齐。' },
+            { kind: 'set', fieldPath: 'clinicalNote.disposition', value: '完善心电图及血脂评估。' },
+            { kind: 'set', fieldPath: 'clinicalNote.followUp', value: '静息胸痛立即急诊。' },
+          ],
+        }],
+      },
+    }))).status).toBe(200)
+
+    const csReady = readClinicalChangesetResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${visit.caseId}`, { headers: { cookie: doctor } })).json(),
+    ).changeset!
+    const readyNote = csReady.groups.find(g => g.groupKind === 'clinical-note')!
+    const previewRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: csReady.rev,
+        selectedGroupIds: [readyNote.groupId],
+      },
+    }))
+    expect(previewRes.status, await previewRes.clone().text()).toBe(200)
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await previewRes.json())
+    const signRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', post(doctor, {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: visit.caseId,
+        expectedRev: csReady.rev,
+        selectedGroupIds: [readyNote.groupId],
+        previewDigest: preview.payloadDigest,
+      },
+    }))
+    expect(signRes.status, await signRes.clone().text()).toBe(200)
+
+    const review = encounterReviewResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
+    )
+    const signedHpi = review.recordChanges.find(item => item.field === 'presentIllness' && item.id.startsWith('signed:'))
+    expect(signedHpi).toMatchObject({
+      status: 'manual',
+      sourceKind: 'doctor-edit',
+      actorLabel: '医生签署 · 第 1 版',
+    })
+
+    // Timeline timestamps must be monotonically non-decreasing numerically
+    const timelineMs = review.timeline.map(entry => Date.parse(entry.at))
+    for (let i = 1; i < timelineMs.length; i += 1) {
+      expect(timelineMs[i]).toBeGreaterThanOrEqual(timelineMs[i - 1]!)
+    }
+  }, 60_000)
+
+  it('诊疗回顾时间线按数值时间戳排序，跨时区偏移（+08:00 与 Z）不按字典序错排', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1013-tz-sort-'))
+    const runtime = await createTestClinMeshRuntime({
+      consultationModel: 'controlled-tz',
+      chatCompletionsProvider: {
+        supportsUsageAccounting: true,
+        async completeJson(input) {
+          return {
+            model: input.model,
+            content: JSON.stringify({ reply: '合成患者回复。' }),
+          }
+        },
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'synthetic-auth-key-at-least-32-characters',
+      cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+      databasePath: join(root, 'test.sqlite'),
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    })
+
+    const admin = await signIn(runtime)
+    const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const scenario = scenarioStateSchema.parse(
+      await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: admin } })).json(),
+    )
+    const prep = await runtime.app.request('/api/sim/v1/synthetic-cases/golden-pack/prepare', post(doctor, {
+      input: {
+        expectedEpoch: scenario.epoch,
+        journey: 'coronary-outpatient',
+        selection: {
+          draftId: 'chest-a',
+          version: '2026-12-15.r1',
+          runId: randomUUID(),
+          previsitMode: 'human',
+          participation: 'ai',
+          handoff: 'automatic',
+        },
+      },
+    }))
+    expect(prep.status, await prep.clone().text()).toBe(200)
+    const waiting = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?view=waiting', { headers: { cookie: doctor } })).json(),
+    )
+    const visit = waiting.items[0]!
+    expect((await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/actions/start-first-visit`,
+      post(doctor, {
+        expectedVersions: {
+          [`Encounter/${visit.encounterId}`]: visit.encounterVersion,
+          [`Task/${visit.taskId}`]: visit.taskVersion,
+        },
+        input: {},
+      }),
+    )).status).toBe(200)
+    const caseId = visit.caseId
+    const detail1 = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, { headers: { cookie: doctor } })).json(),
+    )
+
+    // 先推进到 +08:00 时刻写入第一条文本问诊（此时时间戳形如 ...T09:05:00+08:00）
+    const baseMs = Date.parse(scenario.virtualTime)
+    const earlierSh = new Date(baseMs + 5 * 60_000 + 8 * 60 * 60_000).toISOString().replace('Z', '+08:00')
+    const laterUtc = new Date(baseMs + 30 * 60_000).toISOString() // UTC Z 字典序早于 +08:00，但绝对时间更晚 25 分钟
+    expect(laterUtc.localeCompare(earlierSh)).toBeLessThan(0)
+    expect(Date.parse(laterUtc)).toBeGreaterThan(Date.parse(earlierSh))
+
+    const adv1 = await runtime.app.request(`/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, post(admin, {
+      input: {
+        expectedVirtualTime: scenario.virtualTime,
+        targetVirtualTime: earlierSh,
+      },
+    }))
+    expect(adv1.status, await adv1.clone().text()).toBe(200)
+    const ask1 = await runtime.app.request(`/api/his/v1/encounters/${detail1.encounter.id}/actions/ask-consultation-question`, post(doctor, {
+      expectedVersions: {
+        [`Encounter/${detail1.encounter.id}`]: detail1.encounter.versionId,
+        [`Task/${detail1.taskId}`]: detail1.taskVersion,
+      },
+      input: {
+        expectedConsultationVersion: detail1.consultation?.version ?? 1,
+        message: '第一问（+08:00 较早时刻）',
+      },
+    }))
+    expect(ask1.status, await ask1.clone().text()).toBe(200)
+
+    // 再推进到更晚的 UTC Z 时刻写入第二条文本问诊
+    const adv2 = await runtime.app.request(`/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, post(admin, {
+      input: {
+        expectedVirtualTime: earlierSh,
+        targetVirtualTime: laterUtc,
+      },
+    }))
+    expect(adv2.status, await adv2.clone().text()).toBe(200)
+    const detail2 = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, { headers: { cookie: doctor } })).json(),
+    )
+    const ask2 = await runtime.app.request(`/api/his/v1/encounters/${detail2.encounter.id}/actions/ask-consultation-question`, post(doctor, {
+      expectedVersions: {
+        [`Encounter/${detail2.encounter.id}`]: detail2.encounter.versionId,
+        [`Task/${detail2.taskId}`]: detail2.taskVersion,
+      },
+      input: {
+        expectedConsultationVersion: detail2.consultation?.version ?? 1,
+        message: '第二问（UTC Z 较晚时刻）',
+      },
+    }))
+    expect(ask2.status, await ask2.clone().text()).toBe(200)
+
+    const review = encounterReviewResponseSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/encounter-review`, { headers: { cookie: doctor } })).json(),
+    )
+    const doctorQuestions = review.timeline
+      .filter(entry => entry.body.startsWith('第一问') || entry.body.startsWith('第二问'))
+      .map(entry => entry.body)
+    expect(doctorQuestions).toEqual(['第一问（+08:00 较早时刻）', '第二问（UTC Z 较晚时刻）'])
+    // 验证时间线全量按数值时间戳单调非递减
+    const timelineMs = review.timeline.map(entry => Date.parse(entry.at))
+    for (let i = 1; i < timelineMs.length; i += 1) {
+      expect(timelineMs[i]).toBeGreaterThanOrEqual(timelineMs[i - 1]!)
+    }
+  }, 60_000)
+
+  it('裁剪装配未启用 diagnostics 模块时，agent-runtime 不注册报告已阅钩子且正常启动', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'clinmesh-trimmed-no-diag-'))
+    const enabledModules = getPresetDefaultEnabledModuleIds({ preset: 'specialist-lite' })
+    expect(enabledModules).toContain('agent-runtime')
+    expect(enabledModules).not.toContain('diagnostics')
+
+    const runtime = await createClinMeshRuntime({
+      assembly: {
+        preset: 'specialist-lite',
+        enabledModules,
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'synthetic-auth-key-at-least-32-characters',
+      cursorSecret: 'synthetic-cursor-key-at-least-32-characters',
+      databasePath: join(root, 'trimmed.sqlite'),
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })
+    cleanups.push(async () => {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    })
+
+    expect(runtime.moduleHost.bootedModules).toContain('agent-runtime')
+    expect(runtime.moduleHost.bootedModules).not.toContain('diagnostics')
+    const signInRes = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        email: 'admin@demo.clinmesh.local',
+        password: 'Synthetic-Demo-Password-2026!',
+      }),
+    })
+    expect(signInRes.status).toBe(200)
+    const admin = (signInRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    const scenario = scenarioStateSchema.parse(
+      await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: admin } })).json(),
+    )
+    expect(scenario.virtualTime).toBeTruthy()
   }, 60_000)
 })

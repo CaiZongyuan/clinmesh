@@ -146,7 +146,7 @@ interface StoredExternalEvent {
 
 export interface AmbientTriggerServiceOptions {
   readonly modelExecution: KernelModelExecutionPort
-  readonly now?: (() => Date) | undefined
+  readonly now?: ((scope?: { readonly workspaceId: string; readonly epoch: string; readonly scenarioRunId?: string }) => Date) | undefined
   readonly resolveOutpatient: () => OutpatientPort | undefined
   readonly resolveClinicalProposal: () => ClinicalProposalPort | undefined
   readonly resolveClinicalEvidence: () => ClinicalEvidencePort | undefined
@@ -203,14 +203,17 @@ function readCurrentFieldValues(
 function readPrevisitText(outpatient: OutpatientPort, actor: ActorContext, caseId: string): {
   summary: string
   quotes: Array<{ turn: number; quote: string }>
+  latestAt?: string | undefined
 } | undefined {
   try {
     const previsit = outpatient.previsitSummary(actor, caseId)
     const latest = previsit.sessions[0]
     if (!latest) return undefined
+    const latestAt = latest.sources.at(-1)?.at
     return {
       summary: latest.summary,
       quotes: latest.sources.slice(0, 12).map(item => ({ turn: item.turn, quote: item.quote })),
+      ...(latestAt ? { latestAt } : {}),
     }
   } catch {
     return undefined
@@ -243,8 +246,8 @@ export class AmbientTriggerService {
     }
   }
 
-  #nowIso(): string {
-    return (this.#options.now?.() ?? new Date()).toISOString()
+  #nowIso(scope?: { readonly workspaceId: string; readonly epoch: string; readonly scenarioRunId?: string }): string {
+    return (this.#options.now?.(scope) ?? new Date()).toISOString()
   }
 
   #rememberDoctorActor(actor: ActorContext, caseId: string): void {
@@ -357,7 +360,7 @@ export class AmbientTriggerService {
         ? {
             ...existing,
             status: 'superseded',
-            finishedAt: this.#nowIso(),
+            finishedAt: this.#nowIso(doctorActor),
             summary: `${existing.triggerLabel}已被更新的临床事件替代`,
           }
         : existing)
@@ -367,7 +370,7 @@ export class AmbientTriggerService {
     this.#generationByCase.set(key, generation)
     const runId = randomUUID()
     const abort = new AbortController()
-    const startedAt = this.#nowIso()
+    const startedAt = this.#nowIso(doctorActor)
     const initialRun: AmbientTriggerRun = {
       runId,
       caseId,
@@ -441,7 +444,7 @@ export class AmbientTriggerService {
       this.#updateRun(key, runId, run => ({
         ...run,
         status: 'failed',
-        finishedAt: this.#nowIso(),
+        finishedAt: this.#nowIso(doctorActor),
         summary: '门诊或待签批变更服务暂未就绪，已跳过后台整理',
         errorMessage: 'CLINICAL_PROPOSAL_UNAVAILABLE',
         canRetry: true,
@@ -456,7 +459,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'completed',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           summary: '本次门诊已完诊，停止自动病历整理',
           canRetry: false,
         }))
@@ -483,7 +486,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'failed',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           toolCalls,
           summary: '后台病历整理模型未就绪，不影响人工正常书写病历',
           errorMessage: 'MODEL_UNAVAILABLE',
@@ -653,7 +656,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'failed',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           toolCalls,
           summary: '后台病历整理输出格式未通过校验，请重试或人工编辑',
           errorMessage: 'AMBIENT_OUTPUT_INVALID',
@@ -723,7 +726,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'completed',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           toolCalls,
           affectedFields: [],
           summary: parsed.data.summaryZh || '核对完毕，当前病历已涵盖最新临床信息',
@@ -756,7 +759,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'completed',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           toolCalls,
           affectedFields: [],
           summary: initialDefer === 'preview'
@@ -803,7 +806,7 @@ export class AmbientTriggerService {
             this.#updateRun(key, runId, run => ({
               ...run,
               status: 'completed',
-              finishedAt: this.#nowIso(),
+              finishedAt: this.#nowIso(doctorActor),
               toolCalls,
               affectedFields: [],
               summary: retryDefer === 'preview'
@@ -829,7 +832,7 @@ export class AmbientTriggerService {
       this.#updateRun(key, runId, run => ({
         ...run,
         status: 'needs-review',
-        finishedAt: this.#nowIso(),
+        finishedAt: this.#nowIso(doctorActor),
         toolCalls,
         affectedFields: uniqueFields,
         summary: parsed.data.summaryZh || `已提出 ${uniqueFields.map(fieldLabel).join('、')} 待审病历建议`,
@@ -841,7 +844,7 @@ export class AmbientTriggerService {
           ? {
               ...run,
               status: 'superseded',
-              finishedAt: this.#nowIso(),
+              finishedAt: this.#nowIso(doctorActor),
               toolCalls,
               summary: '已被更新的临床事件替代',
               canRetry: false,
@@ -863,7 +866,7 @@ export class AmbientTriggerService {
         this.#updateRun(key, runId, run => ({
           ...run,
           status: 'superseded',
-          finishedAt: this.#nowIso(),
+          finishedAt: this.#nowIso(doctorActor),
           toolCalls,
           summary: '草稿已被医生或更新的临床事件修订，本次后台整理已让位',
           canRetry: false,
@@ -879,7 +882,7 @@ export class AmbientTriggerService {
       this.#updateRun(key, runId, run => ({
         ...run,
         status: 'failed',
-        finishedAt: this.#nowIso(),
+        finishedAt: this.#nowIso(doctorActor),
         toolCalls,
         summary: '后台病历整理暂未完成，可继续手动编辑或点击重试',
         errorMessage: message.slice(0, 480),
@@ -920,12 +923,12 @@ export class AmbientTriggerService {
     }
 
     const timeline: EncounterReviewTimelineEntry[] = []
-    const fallbackAt = this.#nowIso()
+    const fallbackAt = this.#nowIso(actor)
 
     if (previsit) {
       timeline.push({
         id: `previsit-summary:${caseId}`,
-        at: fallbackAt,
+        at: previsit.latestAt ?? fallbackAt,
         actorKind: 'patient',
         actorLabel: '患者 · 诊前预问诊',
         category: 'previsit',
@@ -977,7 +980,7 @@ export class AmbientTriggerService {
             : '待标说话人'
       timeline.push({
         id: `ambient-segment:${segment.sessionId}:${segment.seq}`,
-        at: ambientView?.session?.businessDate ? `${ambientView.session.businessDate}T00:00:00.000Z` : fallbackAt,
+        at: fallbackAt,
         actorKind: segment.speaker === 'patient' ? 'patient' : 'doctor',
         actorLabel: segment.examLane ? `${speakerLabel} · 口述查体专道` : `${speakerLabel} · 面对面诊间记录`,
         category: 'ambient-scribe',
@@ -1167,15 +1170,69 @@ export class AmbientTriggerService {
       })
     }
 
-    timeline.sort((left, right) => left.at.localeCompare(right.at))
+    timeline.sort((left, right) => {
+      const leftMs = Date.parse(left.at)
+      const rightMs = Date.parse(right.at)
+      if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+        return leftMs - rightMs
+      }
+      return left.at.localeCompare(right.at)
+    })
 
     const recordChanges: EncounterReviewFieldChange[] = []
     const currentFields = readCurrentFieldValues(detail, changeset)
     const noteGroup = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
 
+    const resolveOriginMeta = (
+      field: ClinicalNoteField,
+      value: string,
+      origins: ClinicalChangesetView['groups'][number]['fieldOrigins'] | undefined,
+      reportSummaryText: string | undefined,
+    ): {
+      readonly sourceKind: EncounterReviewFieldChange['sourceKind']
+      readonly status: EncounterReviewFieldChange['status']
+      readonly actorLabel: string
+      readonly rationale?: string | undefined
+    } => {
+      const fieldPath = `clinicalNote.${field}`
+      const origin = origins?.[fieldPath]
+      if (origin?.adoptionMode === 'ai-adopted') {
+        return {
+          sourceKind: origin.sourceKind,
+          status: 'adopted',
+          actorLabel: origin.sourceKind === 'ambient-trigger'
+            ? '采纳后台整理'
+            : '采纳助手建议',
+          ...(origin.rationale ? { rationale: origin.rationale } : {}),
+        }
+      }
+      if (origin?.adoptionMode === 'ai-edited') {
+        return {
+          sourceKind: origin.sourceKind,
+          status: 'adopted',
+          actorLabel: '基于助手建议修改',
+          ...(origin.rationale ? { rationale: origin.rationale } : {}),
+        }
+      }
+      if (field === 'auxiliaryExamination' && reportSummaryText && normalizeText(reportSummaryText) === value) {
+        return {
+          sourceKind: 'report-summary',
+          status: 'auto-applied',
+          actorLabel: '已阅报告摘要',
+        }
+      }
+      return {
+        sourceKind: 'doctor-edit',
+        status: 'manual',
+        actorLabel: '医生手写',
+      }
+    }
+
     if (noteGroup) {
+      const pendingDraftFields = new Set<string>()
       for (const draft of noteGroup.agentDrafts) {
         const field = parseFieldFromPath(draft.fieldPath)
+        pendingDraftFields.add(field)
         const proposedValue = typeof draft.value === 'string'
           ? draft.value
           : JSON.stringify(draft.value ?? '')
@@ -1195,6 +1252,26 @@ export class AmbientTriggerService {
           groupId: noteGroup.groupId,
           changesetRev: changeset!.rev,
           stale: draft.stale,
+        })
+      }
+
+      for (const field of CLINICAL_NOTE_FIELDS) {
+        if (pendingDraftFields.has(field)) continue
+        const payloadVal = normalizeText(noteGroup.payload[field])
+        if (!payloadVal) continue
+        const origin = noteGroup.fieldOrigins?.[`clinicalNote.${field}`]
+        if (!origin) continue
+        const meta = resolveOriginMeta(field, payloadVal, noteGroup.fieldOrigins, noteGroup.reportSummary?.text)
+        recordChanges.push({
+          id: `adopted:${noteGroup.groupId}:${field}`,
+          field,
+          fieldLabel: fieldLabel(field),
+          at: origin.updatedAt,
+          actorLabel: meta.actorLabel,
+          sourceKind: meta.sourceKind,
+          status: meta.status,
+          currentValue: payloadVal,
+          ...(meta.rationale ? { rationale: meta.rationale } : {}),
         })
       }
 

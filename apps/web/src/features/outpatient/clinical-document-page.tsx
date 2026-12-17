@@ -150,6 +150,48 @@ interface LocalFieldEdit extends PendingFieldEdit {
   readonly savedRevision?: number
 }
 
+export interface VisibleChiefComplaintState {
+  readonly value: string
+  readonly pendingReview: boolean
+}
+
+export function resolveVisibleClinicalNoteChiefComplaint(input: {
+  readonly detail: DoctorCaseDetail
+  readonly noteGroup: ClinicalChangesetGroupView | undefined
+  readonly workingDocument: ClinicalDocumentContent
+  readonly localValue?: string | undefined
+  readonly previewGroup?: ChangesetSignPreviewGroupResult | undefined
+}): VisibleChiefComplaintState {
+  const signedDocuments = (input.detail.clinicalDocument?.signed ?? [])
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)
+  const latestSignedDocument = signedDocuments[0]
+  const baseDocument = latestSignedDocument?.content ?? createWorkingClinicalDocument(input.detail)
+  const serverValue = input.noteGroup !== undefined && typeof input.noteGroup.payload.chiefComplaint === 'string'
+    ? input.noteGroup.payload.chiefComplaint
+    : undefined
+  const baseline = input.workingDocument.chiefComplaint ?? baseDocument.chiefComplaint ?? ''
+  const triagePrefill = latestSignedDocument === undefined
+    && input.detail.clinicalDocument?.draft === undefined
+    && baseline === baseDocument.chiefComplaint
+  const fieldPath = clinicalDocumentFieldToChangesetPath('chiefComplaint')
+  const resolution = resolveScalarFieldDraftState({
+    group: input.noteGroup,
+    fieldPath,
+    doctorHasWritten: serverValue !== undefined || input.localValue !== undefined || (!triagePrefill && baseline.trim() !== ''),
+    previewGroup: input.previewGroup,
+  })
+  if (input.localValue !== undefined) {
+    return { value: input.localValue, pendingReview: false }
+  }
+  if (serverValue !== undefined) {
+    return { value: serverValue, pendingReview: false }
+  }
+  if (resolution.mode === 'fill') {
+    return { value: resolution.draftValue, pendingReview: true }
+  }
+  return { value: baseline, pendingReview: false }
+}
+
 export function ClinicalDocumentPage(props: Parameters<typeof ClinicalDocumentPageContent>[0]) {
   return <ClinicalDocumentPageContent key={props.detail.caseId} {...props} />
 }
@@ -159,12 +201,14 @@ function ClinicalDocumentPageContent({
   advice,
   allowRevision,
   changesetController: propChangesetController,
+  demoPresetNoiseReduction = false,
   detail,
   updates,
   elementId,
   locale,
   messages,
   onDocumentChange,
+  onVisibleChiefComplaintChange,
   previewResult: propPreviewResult,
   workingDocument,
   defaultRevisionOpen = true,
@@ -175,12 +219,14 @@ function ClinicalDocumentPageContent({
   advice?: { scope: string; revision: string; catalog?: ClinicalCatalog | undefined; onReviewAssessment?: (() => void) | undefined } | undefined
   allowRevision: boolean
   changesetController?: ClinicalChangesetController | undefined
+  demoPresetNoiseReduction?: boolean | undefined
   detail: DoctorCaseDetail
   updates?: ClinicalDocumentUpdates | undefined
   elementId: string
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDocumentChange: (document: ClinicalDocumentContent) => void
+  onVisibleChiefComplaintChange?: ((next: VisibleChiefComplaintState) => void) | undefined
   previewResult?: ClinicalChangesetSignPreviewResult | null | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
@@ -285,6 +331,15 @@ function ClinicalDocumentPageContent({
     }
     return { mergedDocument: next, resolutions }
   }, [baseDocument, detail.clinicalDocument?.draft, latestSignedDocument, localEdits, noteGroup, previewGroup, workingDocument])
+
+  const visibleChiefComplaint = mergedDocument.chiefComplaint
+  const visibleChiefComplaintPending = resolutions.get('chiefComplaint')?.mode === 'fill'
+  useEffect(() => {
+    onVisibleChiefComplaintChange?.({
+      value: visibleChiefComplaint,
+      pendingReview: visibleChiefComplaintPending,
+    })
+  }, [onVisibleChiefComplaintChange, visibleChiefComplaint, visibleChiefComplaintPending])
 
   const latestMergedRef = useRef(mergedDocument)
   const latestNoteGroupRef = useRef(noteGroup)
@@ -640,7 +695,9 @@ function ClinicalDocumentPageContent({
           appendHistory={readOnly || mutationPending || latestSignedDocument || resolutions.get('historyOfPresentIllness')?.mode === 'fill'
             ? undefined : value => handleFieldChange('historyOfPresentIllness', value)} />
       </AdvicePortal>}
-      <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
+      {demoPresetNoiseReduction ? null : (
+        <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>
         {ambient.toolbar}
@@ -1097,6 +1154,7 @@ function ClinicalRecordEditor({
           currentDoctorValue={value}
           disabled={disabled}
           fieldPath={fieldPath}
+          inlineDiffStrip
           locale={locale}
           onAdoptFill={onAdoptFill}
           onAppendSuggestion={(draft, nextValue, confirmStale) => onApplySuggestion(field, draft, nextValue, confirmStale)}

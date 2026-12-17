@@ -141,6 +141,7 @@ export function InlineDraftFieldWrapper({
   onReplaceWithSuggestion,
   onAppendSuggestion,
   allowAppend = true,
+  inlineDiffStrip = false,
   children,
 }: {
   readonly fieldPath: string
@@ -153,6 +154,7 @@ export function InlineDraftFieldWrapper({
   readonly onDismissDraft: (draftId: string) => void
   readonly onReplaceWithSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string, confirmStale?: true) => void
   readonly allowAppend?: boolean | undefined
+  readonly inlineDiffStrip?: boolean | undefined
   readonly onAppendSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string, confirmStale?: true) => void
   readonly children: ReactNode
 }): React.JSX.Element {
@@ -223,24 +225,99 @@ export function InlineDraftFieldWrapper({
       {isSuggestion && !disabled ? (
         <div className="flex flex-col gap-1.5">
           {!comparisonOpen ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                className="h-auto self-start px-1 py-0.5 text-xs font-normal text-info hover:text-info"
-                data-testid={`draft-suggestion-trigger-${fieldPath}`}
-                disabled={pending}
-                onClick={() => setComparisonOpen(true)}
-                size="xs"
-                type="button"
-                variant="ghost"
+            inlineDiffStrip ? (
+              <div
+                className="flex flex-col gap-1.5 rounded-md border border-info/30 border-l-2 border-l-info bg-info/5 px-2.5 py-1.5 text-xs"
+                data-testid={`draft-suggestion-strip-${fieldPath}`}
               >
-                {zh ? '有补充建议 · 查看' : 'Additional suggestion · View'}
-              </Button>
-              {resolution.stale ? (
-                <span className="text-xs text-warning" data-changeset-stale="true">
-                  {staleDraftLabel(locale)}
-                </span>
-              ) : null}
-            </div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-info">{zh ? '手改保护 · 增量建议' : 'Suggested update'}</span>
+                      {resolution.stale ? (
+                        <span className="text-warning" data-changeset-stale="true">
+                          {staleDraftLabel(locale)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
+                      {resolution.suggestionText}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                    <Button agentResponsibility
+                      disabled={pending}
+                      onClick={() => {
+                        lastAppend.current = null
+                        if (resolution.stale) onReplaceWithSuggestion(resolution.draft, resolution.suggestionText, true)
+                        else onReplaceWithSuggestion(resolution.draft, resolution.suggestionText)
+                      }}
+                      size="xs"
+                      type="button"
+                      variant="outline"
+                    >
+                      {resolution.stale ? (zh ? '核对并替换' : 'Verify and replace') : (zh ? '替换' : 'Replace')}
+                    </Button>
+                    {allowAppend ? <Button agentResponsibility
+                      disabled={pending}
+                      onClick={() => {
+                        const draftId = resolution.draft.draftId
+                        const retry = lastAppend.current?.draftId === draftId && lastAppend.current.value === currentDoctorValue
+                        const value = retry ? currentDoctorValue : appendedText
+                        lastAppend.current = { draftId, value }
+                        if (resolution.stale) onAppendSuggestion(resolution.draft, value, true)
+                        else onAppendSuggestion(resolution.draft, value)
+                      }}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {resolution.stale ? (zh ? '核对并追加' : 'Verify and append') : (zh ? '追加' : 'Append')}
+                    </Button> : null}
+                    <Button
+                      className="text-muted-foreground hover:text-foreground"
+                      data-testid={`draft-suggestion-trigger-${fieldPath}`}
+                      disabled={pending}
+                      onClick={() => setComparisonOpen(true)}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {zh ? '对比' : 'Compare'}
+                    </Button>
+                    <Button agentResponsibility
+                      className="text-muted-foreground hover:text-foreground"
+                      disabled={pending}
+                      onClick={() => onDismissDraft(resolution.draft.draftId)}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {zh ? '忽略' : 'Ignore'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  className="h-auto self-start px-1 py-0.5 text-xs font-normal text-info hover:text-info"
+                  data-testid={`draft-suggestion-trigger-${fieldPath}`}
+                  disabled={pending}
+                  onClick={() => setComparisonOpen(true)}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '有补充建议 · 查看' : 'Additional suggestion · View'}
+                </Button>
+                {resolution.stale ? (
+                  <span className="text-xs text-warning" data-changeset-stale="true">
+                    {staleDraftLabel(locale)}
+                  </span>
+                ) : null}
+              </div>
+            )
           ) : (
             <div
               className="flex flex-col gap-2 rounded-md border border-info/40 border-l-2 border-l-info bg-info/8 p-2.5 text-xs"

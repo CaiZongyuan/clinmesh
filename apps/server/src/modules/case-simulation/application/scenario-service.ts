@@ -689,9 +689,7 @@ export class ScenarioService {
       scenarioRunId: epochState.scenarioRunId,
       seed: epochState.deterministicSeed,
       status,
-      virtualTime: this.#businessClock.mode === 'virtual'
-        ? epochState.virtualTime
-        : this.#businessClock.now(context),
+      virtualTime: this.#businessClock.now(context),
       workspaceId: epochState.workspaceId,
     }
   }
