@@ -559,6 +559,16 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(input.validate?.(result)).toBe(true)
   expect(input.validate?.({ ...result, departmentMismatch: '' })).toBe(false)
   expect(input.validate?.({ ...result, intents: null })).toBe(false)
+  expect(input.systemPrompt).toContain('运动训练期间或结束后统一用 exercise')
+  for (const [concept, schema] of Object.entries(visitFactVocabulary.shape)) {
+    if (!('trigger' in schema.shape)) continue
+    expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
+      concept: expect.objectContaining({ enum: [concept] }),
+      q: expect.objectContaining({ properties: expect.objectContaining({
+        trigger: expect.objectContaining({ description: expect.stringContaining('运动训练期间或结束后统一用 exercise') }),
+      }) }),
+    }) }))
+  }
   expect(input.systemPrompt).toContain('当前的否认不能抹去过去发作的性质或诱因')
   expect(input.systemPrompt).toContain('已戒除仍记 present，另填 current=false')
   expect(input.systemPrompt).toContain('估计的单值、相邻数字连读或估计范围都标 approx=true')
