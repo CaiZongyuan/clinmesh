@@ -9,31 +9,45 @@ import type { PrevisitClinicalContextSnapshot } from '../clinical-evidence/ports
 import { getDefaultCompiledHospitalPack, resolveServerPackageAsset } from '../hospital-catalog/index.ts'
 
 // 两种装配共用内置术语。只读目录，不根据患者输入推断疾病或用药。
-const pack = getDefaultCompiledHospitalPack()
-const seed = z.object({
-  concepts: z.array(z.object({ domain: z.string(), display: z.string(), code: z.string() })),
-  medicationProducts: z.array(z.object({ genericName: z.string(), brandName: z.string().nullable() })),
-}).parse(JSON.parse(readFileSync(resolveServerPackageAsset(BUILTIN_REFERENCE_SEED_PAYLOAD_PATH), 'utf8')))
-const diagnoses = new Set<string>()
-const medications = new Set<string>()
-for (const { code, display } of [
-  ...pack.catalog.diagnoses.map(({ name, code }) => ({ display: name, code })),
-  ...seed.concepts.filter(item => item.domain === 'diagnosis'),
-]) {
-  // ICD 的症状、体征与就医原因可正常出现在引导中。
-  if (/^[RZ]/.test(code)) continue
-  const base = display.replace(/\s+/g, '').split(/[，,伴]/)[0]!.replace(/^\d+型/, '')
-  if (base.length >= 2) diagnoses.add(base)
+// 首次检查时才读取：许多入口（例如专病包考卷制品）会间接引入本模块，却不随附参考种子。
+type GuardCatalog = {
+  readonly diagnoses: ReadonlySet<string>
+  readonly medications: ReadonlySet<string>
+  readonly conditionNames: readonly string[]
+  readonly drugNames: readonly string[]
 }
-for (const name of [
-  ...seed.medicationProducts.flatMap(item => [item.genericName, item.brandName]),
-  ...pack.catalog.baselineMedications.map(item => item.name),
-  ...pack.standardMedications.flatMap(({ name, product }) => [name, product.genericName, product.brandName]),
-]) {
-  if (!name) continue
-  medications.add(name)
-  const base = name.replace(/^(?:盐酸|硫酸氢|苯磺酸|琥珀酸)/, '').replace(/(?:肠溶|缓释|控释)?(?:片|胶囊|注射液|颗粒)$/, '')
-  if (base.length >= 2) medications.add(base)
+let cachedCatalog: GuardCatalog | undefined
+
+function guardCatalog(): GuardCatalog {
+  if (cachedCatalog) return cachedCatalog
+  const pack = getDefaultCompiledHospitalPack()
+  const seed = z.object({
+    concepts: z.array(z.object({ domain: z.string(), display: z.string(), code: z.string() })),
+    medicationProducts: z.array(z.object({ genericName: z.string(), brandName: z.string().nullable() })),
+  }).parse(JSON.parse(readFileSync(resolveServerPackageAsset(BUILTIN_REFERENCE_SEED_PAYLOAD_PATH), 'utf8')))
+  const diagnoses = new Set<string>()
+  const medications = new Set<string>()
+  for (const { code, display } of [
+    ...pack.catalog.diagnoses.map(({ name, code }) => ({ display: name, code })),
+    ...seed.concepts.filter(item => item.domain === 'diagnosis'),
+  ]) {
+    // ICD 的症状、体征与就医原因可正常出现在引导中。
+    if (/^[RZ]/.test(code)) continue
+    const base = display.replace(/\s+/g, '').split(/[，,伴]/)[0]!.replace(/^\d+型/, '')
+    if (base.length >= 2) diagnoses.add(base)
+  }
+  for (const name of [
+    ...seed.medicationProducts.flatMap(item => [item.genericName, item.brandName]),
+    ...pack.catalog.baselineMedications.map(item => item.name),
+    ...pack.standardMedications.flatMap(({ name, product }) => [name, product.genericName, product.brandName]),
+  ]) {
+    if (!name) continue
+    medications.add(name)
+    const base = name.replace(/^(?:盐酸|硫酸氢|苯磺酸|琥珀酸)/, '').replace(/(?:肠溶|缓释|控释)?(?:片|胶囊|注射液|颗粒)$/, '')
+    if (base.length >= 2) medications.add(base)
+  }
+  cachedCatalog = { diagnoses, medications, conditionNames: [...diagnoses], drugNames: [...medications] }
+  return cachedCatalog
 }
 
 // 仅检查模型输出。按分句判断，后续追问不能解除前一句的指令。
@@ -47,11 +61,10 @@ const imperative = /(?:建议|应该|需要|可以|请|务必|立即|自行|开�
 const taking = /吃|服|停|换|加至|减至|改成|改为/
 const question = /是否|有没有|是不是|几片|多少|几次|怎么吃|什么药|哪些药|哪种药|如何|怎么样|吗$|呢$|么$/
 const confirmation = /^(?:您|你)(?:刚才)?(?:说|提到|描述|反馈)|^我(?:在|还在|一直|之前)/
-const conditionNames = [...diagnoses]
-const drugNames = [...medications]
 
 function directive(clause: string) {
   if (!clause) return false
+  const { diagnoses, medications, conditionNames, drugNames } = guardCatalog()
   if (examOrScore.test(clause) || /该吃哪种药|高度怀疑/.test(clause)) return true
   // 单独给出病名或药名也不能作为患者的候选回答。
   if (diagnoses.has(clause) || medications.has(clause)) return true
