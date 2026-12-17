@@ -27,6 +27,7 @@ import {
   type ActorContext,
   type ClinMeshTelemetryOptions,
 } from '../kernel/index.ts'
+import { AGENT_RUNTIME_PORT } from '../modules/agent-runtime/index.ts'
 import { ACCESS_JUDGMENT_PORT } from '../modules/identity/index.ts'
 import { OutpatientCaseRepository } from '../modules/outpatient/index.ts'
 import type { CustomMockResponder } from '../infrastructure/agents/byok-provider-resolver.ts'
@@ -837,13 +838,18 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
         name: '热路径预算患者',
       },
     }).data.patient
+    const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+    const location = catalog.locations.find(item => item.id === 'location-outpatient')
+    if (department === undefined || location === undefined) {
+      throw new Error('Performance hot-path requires department-general-medicine and location-outpatient')
+    }
     const registered = runtime.workflow.register({
       context: registrarContext,
       expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
       idempotencyKey: 'performance-hotpath-register',
       registration: {
-        departmentId: catalog.departments[0]!.id,
-        locationId: catalog.locations[0]!.id,
+        departmentId: department.id,
+        locationId: location.id,
         patientId: patient.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
@@ -1042,6 +1048,9 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       `/api/his/v1/longitudinal/work-items/${encodedWorkItemId}`,
     ] as const
 
+    const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+    await ambientTrigger?.waitForIdle(doctorContext, matchedCase.caseId)
+
     const beforeTrace = readActionTraceMetrics(runtime.database)
     const beforeModelUsageAttempts = countModelUsageAttempts()
     const beforeBytes = await databaseBytes(databasePath)
@@ -1130,10 +1139,16 @@ async function seedOutpatientAccessCases(
     new Headers({ cookie: doctorCookie }),
   )).actor
   const catalog = runtime.workflow.registrationCatalog(registrarContext)
-  const departmentId = catalog.departments[0]!.id
-  const locationId = catalog.locations[0]!.id
+  const department = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const location = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (department === undefined || location === undefined) {
+    throw new Error('Performance access seed requires department-general-medicine and location-outpatient')
+  }
+  const departmentId = department.id
+  const locationId = location.id
   const visitTypeId = catalog.visitTypes[0]!.id
   const searchQuery = '性能访问检索患者'
+  const startedEncounterIds: string[] = []
 
   for (let index = 0; index < 8; index += 1) {
     const patient = runtime.workflow.createPatient({
@@ -1187,6 +1202,21 @@ async function seedOutpatientAccessCases(
         },
         idempotencyKey: `perf-access-start-${index}`,
       })
+      startedEncounterIds.push(registered.encounterId)
+    }
+  }
+  const ambientTrigger = runtime.moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)?.ambientTrigger
+  if (ambientTrigger !== undefined && startedEncounterIds.length > 0) {
+    const queueResponse = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&view=active', {
+      headers: { cookie: doctorCookie },
+    })
+    if (queueResponse.ok) {
+      const queue = doctorQueueSchema.parse(await queueResponse.json())
+      for (const item of queue.items) {
+        if (startedEncounterIds.includes(item.encounterId)) {
+          await ambientTrigger.waitForIdle(doctorContext, item.caseId)
+        }
+      }
     }
   }
   return { departmentId, doctorContext, doctorCookie, searchQuery }

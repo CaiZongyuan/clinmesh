@@ -241,8 +241,17 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 
   it('keeps main push full even when the candidate diff contains only documentation', async () => {
     const fixture = pullRequest([{ 'README.md': '# Changed documentation\n' }])
-    expect(readPlan(await run(fixture.directory, ['plan'], { ...fixture.env, GITHUB_EVENT_NAME: 'push' })))
-      .toMatchObject({ mode: 'full', tests: [], docs: true })
+    const pushOutput = join(fixture.directory, 'push-plan-output.txt')
+    expect(readPlan(await run(fixture.directory, ['plan'], {
+      ...fixture.env, GITHUB_EVENT_NAME: 'push', GITHUB_OUTPUT: pushOutput,
+    }))).toMatchObject({ mode: 'full', tests: [], docs: true })
+    expect(readFileSync(pushOutput, 'utf8')).toContain('release_artifacts=true\n')
+
+    const docsOutput = join(fixture.directory, 'docs-plan-output.txt')
+    expect(readPlan(await run(fixture.directory, ['plan'], {
+      ...fixture.env, GITHUB_OUTPUT: docsOutput,
+    }))).toMatchObject({ mode: 'docs' })
+    expect(readFileSync(docsOutput, 'utf8')).toContain('release_artifacts=false\n')
   })
 
   it('falls back to full when the PR event cannot be read', async () => {
@@ -284,7 +293,8 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
-      browser: { result: 'skipped' }, e2e: { result: 'skipped' }, 'offline-smoke': { result: 'skipped' } }
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+      'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' } }
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify(results),
     }, script)).code).toBe(0)
@@ -347,7 +357,7 @@ describe('CI command execution boundary', () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
   })
 
@@ -358,7 +368,7 @@ describe('CI command execution boundary', () => {
       ...checksFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
     })).code).toBe(0)
     expect(checksFixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'],
       ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology'],
       ['verify:prod-artifacts'],
     ])
@@ -552,7 +562,8 @@ describe('CI result aggregation through the CLI', () => {
   const passing = {
     plan: { result: 'success' }, checks: { result: 'success' },
     'unit-server': { result: 'success' }, unit: { result: 'skipped' },
-    browser: { result: 'skipped' }, e2e: { result: 'skipped' }, 'offline-smoke': { result: 'skipped' },
+    browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    'offline-smoke': { result: 'skipped' }, 'release-artifacts': { result: 'skipped' },
   }
 
   it.each(['skipped', 'success'])('accepts an explicitly unneeded group with result %s when required groups passed', async status => {

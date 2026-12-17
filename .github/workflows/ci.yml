@@ -23,6 +23,7 @@ jobs:
       browser: ${{ steps.plan.outputs.browser }}
       e2e: ${{ steps.plan.outputs.e2e }}
       offline_smoke: ${{ steps.plan.outputs.offline_smoke }}
+      release_artifacts: ${{ steps.plan.outputs.release_artifacts }}
       unit_server_shards: ${{ steps.plan.outputs.unit_server_shards }}
       unit_shards: ${{ steps.plan.outputs.unit_shards }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
@@ -179,9 +180,27 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  release-artifacts:
+    needs: plan
+    if: needs.plan.outputs.release_artifacts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - name: 构建服务端生产制品
+        run: pnpm exec turbo run build --filter=@clinmesh/server
+      - name: 验证隔离专病包考场与隔离语音适配器
+        run: pnpm verify:release-artifacts
+
   verify:
     if: always()
-    needs: [plan, checks, unit-server, unit, browser, e2e, offline-smoke]
+    needs: [plan, checks, unit-server, unit, browser, e2e, offline-smoke, release-artifacts]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}

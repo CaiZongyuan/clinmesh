@@ -34,6 +34,7 @@ export const DOCS_PORTAL_TRIGGER_PATHS = [
   'apps/docs/**',
   'apps/docs/scripts/**',
   'apps/web/package.json',
+  'apps/web/src/features/outpatient/**',
   'apps/web/src/shell/workspace-i18n.ts',
   'package.json',
   'pnpm-lock.yaml',
@@ -288,7 +289,7 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
     const buildCommand = plan.docsPortal
       ? ['build']
       : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
-    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
+    return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
   }
   if (stage === 'unit-server') {
@@ -408,8 +409,11 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
     throw new Error('检查计划没有成功完成')
   }
   const requiredJobs = new Set<string>(requiredStages(plan))
-  if (plan.mode === 'full') requiredJobs.add('offline-smoke')
-  for (const stage of [...stages, 'offline-smoke']) {
+  if (plan.mode === 'full') {
+    requiredJobs.add('offline-smoke')
+    requiredJobs.add('release-artifacts')
+  }
+  for (const stage of [...stages, 'offline-smoke', 'release-artifacts']) {
     const job = results[stage]
     const allowed = requiredJobs.has(stage) ? ['success'] : ['success', 'skipped']
     if (!isObject(job) || typeof job.result !== 'string' || !allowed.includes(job.result)) {
@@ -841,6 +845,7 @@ async function main(): Promise<void> {
       `selection=${JSON.stringify(plan)}\n` + stages
         .map(name => `${name.replace('-', '_')}=${requiredStages(plan).includes(name)}\n`).join('')
         + `offline_smoke=${plan.mode === 'full'}\n`
+        + `release_artifacts=${plan.mode === 'full'}\n`
         + `unit_server_shards=${JSON.stringify(stageShards(plan, 'unit-server'))}\n`
         + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\n`
         + `browser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`
