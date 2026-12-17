@@ -35,6 +35,7 @@ const httpUrlSchema = z.url().refine((value) => {
 }, 'URL must use HTTP or HTTPS')
 
 const serverEnvironmentSchema = z.object({
+  CLINMESH_PREVISIT_TRIAL_ENTRY: z.enum(['true', 'false']).optional(),
   CLINMESH_PREVISIT_WORKBENCH_ONLY: z.enum(['true', 'false']).optional(),
   CLINMESH_PREVISIT_VISION_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
@@ -184,6 +185,7 @@ const serverEnvironmentSchema = z.object({
 export interface ServerConfig {
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
+  previsitTrialEntry?: boolean
   previsitWorkbenchOnly?: boolean
   previsitVision?: PrevisitVisionConfig
   ai?: {
@@ -367,6 +369,9 @@ export function readServerConfig(
     }),
     ...(parsed.CLINMESH_MODEL_CONTROL_PATH === undefined ? {} : {
       modelUsageControl: modelUsagePolicyConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_CONTROL_PATH), 'utf8'))),
+    }),
+    ...(parsed.CLINMESH_PREVISIT_TRIAL_ENTRY === undefined ? {} : {
+      previsitTrialEntry: parsed.CLINMESH_PREVISIT_TRIAL_ENTRY === 'true',
     }),
     ...(parsed.CLINMESH_PREVISIT_WORKBENCH_ONLY === 'true' ? { previsitWorkbenchOnly: true } : {}),
     ...(previsitVision === undefined ? {} : { previsitVision }),

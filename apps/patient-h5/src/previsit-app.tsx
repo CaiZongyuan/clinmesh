@@ -8,14 +8,18 @@ import {
   previsitIntakeViewSchema,
   previsitRecognitionInputSchema,
   previsitRecognitionResultSchema,
+  previsitTrialIssueResponseSchema,
+  previsitTrialProfileIdSchema,
   type PrevisitAssistInput,
   type PrevisitAssistResponse,
   type PrevisitAttachmentKind,
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
+  type PrevisitTrialProfileId,
 } from '@clinmesh/contracts/patient-channel'
 import { EyeOffIcon } from './icons.tsx'
 import { PhoneMockupFrame } from './phone-mockup.tsx'
+import { PrevisitHome } from './previsit-home.tsx'
 import type { RecognizeAttachment } from './previsit-recognition.tsx'
 import { PrevisitContent } from './previsit-content.tsx'
 
@@ -27,12 +31,31 @@ const restoredBindingSchema = z.strictObject({
 })
 
 type ExchangeOutcome =
-  | { readonly ok: true; readonly pageId: string }
+  | { readonly ok: true; readonly pageId: string; readonly isTrial: boolean }
   | { readonly ok: false; readonly retryable: boolean }
+
+type TrialIssueOutcome =
+  | { readonly ok: true; readonly entryToken: string }
+  | { readonly ok: false; readonly disabled: boolean; readonly retryable: boolean }
 
 // Deduplicates one-time token exchange across React StrictMode double-effects so the
 // single-use entry token is never aborted mid-flight and consumed twice.
 const inFlightExchanges = new Map<string, Promise<ExchangeOutcome>>()
+const inFlightTrialBoots = new Map<string, Promise<TrialIssueOutcome>>()
+
+function readProfileFromSearch(): PrevisitTrialProfileId | undefined {
+  const raw = new URLSearchParams(location.search).get('profile')
+  if (!raw) return undefined
+  const parsed = previsitTrialProfileIdSchema.safeParse(raw)
+  return parsed.success ? parsed.data : undefined
+}
+
+function cleanCurrentUrl(profile?: PrevisitTrialProfileId): string {
+  if (profile !== undefined && profile !== 'ent') {
+    return `${location.pathname}?profile=${profile}`
+  }
+  return location.pathname
+}
 
 function readRestoredPage(): string {
   const parsed = restoredBindingSchema.safeParse(history.state)
@@ -45,23 +68,24 @@ function readRestoredPage(): string {
 }
 
 function persistPageBinding(page: string): void {
+  const nextUrl = cleanCurrentUrl(readProfileFromSearch())
   const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
   try {
     sessionStorage.setItem(RESTORE_KEY, nonce)
   } catch {
-    history.replaceState(null, '', location.pathname)
+    history.replaceState(null, '', nextUrl)
     return
   }
-  history.replaceState({ page, nonce }, '', location.pathname)
+  history.replaceState({ page, nonce }, '', nextUrl)
 }
 
-function clearPageBinding(): void {
+function clearPageBinding(profile?: PrevisitTrialProfileId): void {
   try {
     sessionStorage.removeItem(RESTORE_KEY)
   } catch {
     // Ignore storage errors in restricted environments.
   }
-  history.replaceState(null, '', location.pathname)
+  history.replaceState(null, '', cleanCurrentUrl(profile ?? readProfileFromSearch()))
 }
 
 function consumeFragmentToken(): string {
@@ -96,8 +120,14 @@ function performSingleExchange(token: string): Promise<ExchangeOutcome> {
         return { ok: false, retryable: false }
       }
       const pageId = z.uuid().parse(response.headers.get('x-patient-page'))
-      persistPageBinding(pageId)
-      return { ok: true, pageId }
+      const isTrial = session.scopeId.startsWith('trial:')
+      if (isTrial) {
+        // Trial sessions intentionally skip sessionStorage restore so refreshing /p/previsit always mints a fresh code.
+        clearPageBinding()
+      } else {
+        persistPageBinding(pageId)
+      }
+      return { ok: true, pageId, isTrial }
     } catch {
       return { ok: false, retryable: true }
     } finally {
@@ -110,6 +140,51 @@ function performSingleExchange(token: string): Promise<ExchangeOutcome> {
   return promise
 }
 
+function performTrialIssue(
+  profile: PrevisitTrialProfileId | undefined,
+  dedupe: boolean,
+): Promise<TrialIssueOutcome> {
+  const key = profile ?? 'ent'
+  if (dedupe) {
+    const existing = inFlightTrialBoots.get(key)
+    if (existing !== undefined) return existing
+  }
+
+  const promise = (async (): Promise<TrialIssueOutcome> => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const response = await fetch('/api/patient-channel/previsit/trial', {
+        method: 'POST',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile === undefined ? {} : { profile }),
+      })
+      if (response.status === 403 || response.status === 404) {
+        return { ok: false, disabled: true, retryable: false }
+      }
+      if (!response.ok) {
+        return { ok: false, disabled: false, retryable: true }
+      }
+      const issued = previsitTrialIssueResponseSchema.parse(await response.json())
+      return { ok: true, entryToken: issued.entryToken }
+    } catch {
+      return { ok: false, disabled: false, retryable: true }
+    } finally {
+      clearTimeout(timeout)
+      if (dedupe) {
+        inFlightTrialBoots.delete(key)
+      }
+    }
+  })()
+
+  if (dedupe) {
+    inFlightTrialBoots.set(key, promise)
+  }
+  return promise
+}
+
 export function PrevisitApp() {
   const mountedRef = useRef(true)
   const entryTokenRef = useRef<string>('')
@@ -117,21 +192,56 @@ export function PrevisitApp() {
   const viewRef = useRef<PrevisitIntakeView | undefined>(undefined)
   const requestRef = useRef<AbortController | undefined>(undefined)
   const assistRequestRef = useRef<AbortController | undefined>(undefined)
+  const wasTrialSessionRef = useRef(false)
+  const trialDisabledRef = useRef(false)
+  const startingTrialRef = useRef(false)
+  const sessionEndedRef = useRef(false)
+  const keepPrevisitOnRestartRef = useRef(false)
 
   const [voicePage, setVoicePage] = useState('')
   const [view, setView] = useState<PrevisitIntakeView | undefined>(undefined)
+  const [entryScreen, setEntryScreen] = useState<'home' | 'previsit'>('home')
+  const [hasOpenedPrevisit, setHasOpenedPrevisit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [contentError, setContentError] = useState('')
   const [canRetryExchange, setCanRetryExchange] = useState(false)
   const [canRetryLoad, setCanRetryLoad] = useState(false)
+  const [canRetryTrial, setCanRetryTrial] = useState(false)
+  const [canRestartEvictedTrial, setCanRestartEvictedTrial] = useState(false)
   const [privacyHidden, setPrivacyHidden] = useState(() => document.hidden)
 
   const updateView = useCallback((next: PrevisitIntakeView | undefined) => {
+    if (next?.trial !== undefined) {
+      wasTrialSessionRef.current = true
+    }
+    if (next !== undefined) {
+      keepPrevisitOnRestartRef.current = false
+      if (next.status === 'submitted') {
+        setHasOpenedPrevisit(true)
+        setEntryScreen('previsit')
+      }
+    } else if (!keepPrevisitOnRestartRef.current) {
+      setHasOpenedPrevisit(false)
+      setEntryScreen('home')
+    }
     setVoicePage(next ? pageRef.current : '')
     viewRef.current = next
     setView(next)
   }, [])
+
+  const handleSessionExpired = useCallback(() => {
+    sessionEndedRef.current = true
+    pageRef.current = ''
+    clearPageBinding()
+    updateView(undefined)
+    if (wasTrialSessionRef.current) {
+      setCanRestartEvictedTrial(true)
+      setStatusMessage('当前试诊码已失效或已被新试诊覆盖，点击下方按钮可立即生成新码。')
+    } else {
+      setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+    }
+  }, [updateView])
 
   const abortPageRequests = useCallback(() => {
     requestRef.current?.abort()
@@ -162,15 +272,13 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current || controller !== requestRef.current) return
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return
       }
       if (!response.ok) throw new Error('Failed to load previsit intake')
       const nextView = previsitIntakeViewSchema.parse(await response.json())
       if (!mountedRef.current || controller !== requestRef.current) return
+      setCanRestartEvictedTrial(false)
       updateView(nextView)
       setContentError('')
     } catch {
@@ -184,7 +292,7 @@ export function PrevisitApp() {
         if (mountedRef.current) setBusy(false)
       }
     }
-  }, [abortInFlight, updateView])
+  }, [abortInFlight, handleSessionExpired, updateView])
 
   const exchangeToken = useCallback(async () => {
     const token = entryTokenRef.current
@@ -193,25 +301,79 @@ export function PrevisitApp() {
     setBusy(true)
     setStatusMessage('')
     setCanRetryExchange(false)
+    setCanRetryTrial(false)
+    setCanRestartEvictedTrial(false)
     const outcome = await performSingleExchange(token)
     if (!mountedRef.current) return
     if (!outcome.ok) {
       if (!outcome.retryable) {
         entryTokenRef.current = ''
+        sessionEndedRef.current = true
       }
       setCanRetryExchange(outcome.retryable)
       setStatusMessage(
         outcome.retryable
           ? '暂时无法完成进入，请检查网络后重试。'
-          : '链接已失效或已过期，请联系医院重新获取。',
+          : (wasTrialSessionRef.current
+              ? '当前试诊码已失效或已被新试诊覆盖，点击下方按钮可立即生成新码。'
+              : '链接已失效或已过期，请联系医院重新获取。'),
       )
+      if (!outcome.retryable && wasTrialSessionRef.current) {
+        setCanRestartEvictedTrial(true)
+      }
       setBusy(false)
       return
+    }
+    if (outcome.isTrial) {
+      wasTrialSessionRef.current = true
     }
     entryTokenRef.current = ''
     pageRef.current = outcome.pageId
     await loadView()
   }, [abortInFlight, loadView])
+
+  const startTrialSession = useCallback(async (
+    profile?: PrevisitTrialProfileId,
+    options?: { readonly dedupe?: boolean },
+  ) => {
+    if (document.hidden || startingTrialRef.current) return
+    startingTrialRef.current = true
+    sessionEndedRef.current = false
+    abortInFlight()
+    pageRef.current = ''
+    entryTokenRef.current = ''
+    wasTrialSessionRef.current = true
+    clearPageBinding(profile)
+    updateView(undefined)
+    setBusy(true)
+    setStatusMessage('')
+    setContentError('')
+    setCanRetryExchange(false)
+    setCanRetryLoad(false)
+    setCanRetryTrial(false)
+    setCanRestartEvictedTrial(false)
+    try {
+      const outcome = await performTrialIssue(profile, options?.dedupe === true)
+      if (!mountedRef.current) return
+      if (!outcome.ok) {
+        keepPrevisitOnRestartRef.current = false
+        if (outcome.disabled) {
+          trialDisabledRef.current = true
+          wasTrialSessionRef.current = false
+          setStatusMessage('请使用医院提供的有效二维码或链接进入诊前预问诊。')
+        } else {
+          setCanRetryTrial(outcome.retryable)
+          setStatusMessage('暂时无法自动生成试诊入口，请稍后重试。')
+        }
+        setBusy(false)
+        return
+      }
+      entryTokenRef.current = outcome.entryToken
+      await exchangeToken()
+    } finally {
+      startingTrialRef.current = false
+    }
+  }, [abortInFlight, exchangeToken, updateView])
 
   const submitPrevisit = useCallback(async (input: PrevisitIntakeSubmitInput): Promise<boolean> => {
     const page = pageRef.current
@@ -236,10 +398,7 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current || controller !== requestRef.current) return false
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return false
       }
       if (response.status === 409) {
@@ -269,7 +428,7 @@ export function PrevisitApp() {
         if (mountedRef.current) setBusy(false)
       }
     }
-  }, [abortInFlight, loadView, updateView])
+  }, [abortInFlight, handleSessionExpired, loadView, updateView])
 
   const assistPrevisit = useCallback(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse | undefined> => {
     const page = pageRef.current
@@ -292,10 +451,7 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current || controller !== assistRequestRef.current) return undefined
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return undefined
       }
       if (!response.ok) return undefined
@@ -308,7 +464,7 @@ export function PrevisitApp() {
         assistRequestRef.current = undefined
       }
     }
-  }, [updateView])
+  }, [handleSessionExpired])
 
   const refreshQueueOnly = useCallback(async () => {
     const page = pageRef.current
@@ -323,10 +479,7 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current) return
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return
       }
       if (!response.ok) return
@@ -343,7 +496,7 @@ export function PrevisitApp() {
     } finally {
       clearTimeout(timeout)
     }
-  }, [updateView])
+  }, [handleSessionExpired, updateView])
 
   const uploadAttachment = useCallback(async (input: {
     readonly file: File
@@ -371,10 +524,7 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current) return false
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return false
       }
       if (response.status === 413) {
@@ -398,7 +548,7 @@ export function PrevisitApp() {
     } finally {
       clearTimeout(timeout)
     }
-  }, [updateView])
+  }, [handleSessionExpired, updateView])
 
   const deleteAttachment = useCallback(async (attachmentId: string): Promise<boolean> => {
     const page = pageRef.current
@@ -415,10 +565,7 @@ export function PrevisitApp() {
       })
       if (!mountedRef.current) return false
       if (response.status === 401 || response.status === 403) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
         return false
       }
       if (!response.ok) {
@@ -436,7 +583,7 @@ export function PrevisitApp() {
     } finally {
       clearTimeout(timeout)
     }
-  }, [updateView])
+  }, [handleSessionExpired, updateView])
 
   const recognizeAttachment = useCallback<RecognizeAttachment>(async (input, signal) => {
     const page = pageRef.current
@@ -450,16 +597,13 @@ export function PrevisitApp() {
     })
     if (response.status === 401 || response.status === 403) {
       if (mountedRef.current) {
-        pageRef.current = ''
-        clearPageBinding()
-        updateView(undefined)
-        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+        handleSessionExpired()
       }
       return { status: 'unavailable', reason: 'provider' }
     }
     if (!response.ok || page !== pageRef.current) return { status: 'unavailable', reason: 'provider' }
     return previsitRecognitionResultSchema.parse(await response.json())
-  }, [updateView])
+  }, [handleSessionExpired])
 
   const loadAttachmentPreview = useCallback(async (attachmentId: string) => {
     const page = pageRef.current
@@ -490,6 +634,7 @@ export function PrevisitApp() {
     mountedRef.current = true
     const token = consumeFragmentToken()
     if (token) {
+      sessionEndedRef.current = false
       entryTokenRef.current = token
       pageRef.current = ''
     } else if (!entryTokenRef.current) {
@@ -506,6 +651,7 @@ export function PrevisitApp() {
         return
       }
       setPrivacyHidden(false)
+      if (startingTrialRef.current || sessionEndedRef.current) return
       if (entryTokenRef.current) {
         void exchangeToken()
         return
@@ -514,6 +660,10 @@ export function PrevisitApp() {
         if (viewRef.current === undefined) {
           void loadView()
         }
+        return
+      }
+      if (!trialDisabledRef.current) {
+        void startTrialSession(readProfileFromSearch(), { dedupe: true })
         return
       }
       setStatusMessage('请使用医院提供的有效二维码或链接进入诊前预问诊。')
@@ -534,10 +684,12 @@ export function PrevisitApp() {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('pageshow', handlePageShow)
     }
-  }, [abortInFlight, abortPageRequests, exchangeToken, loadView])
+  }, [abortInFlight, abortPageRequests, exchangeToken, loadView, startTrialSession])
+
+  const showingHome = !privacyHidden && view !== undefined && entryScreen === 'home'
 
   return (
-    <PhoneMockupFrame>
+    <PhoneMockupFrame statusBarTone={showingHome ? 'hero' : 'light'}>
       {privacyHidden && (
         <section className="cm-shell-card cm-privacy-shield" aria-label="隐私保护遮罩">
           <div className="cm-shield-icon">
@@ -549,19 +701,41 @@ export function PrevisitApp() {
       )}
       <div className="cm-device-stage" hidden={privacyHidden}>
         {view !== undefined ? (
-          <PrevisitContent
-            voicePage={voicePage}
-            view={view}
-            busy={busy}
-            error={contentError}
-            onSubmit={submitPrevisit}
-            onAssist={assistPrevisit}
-            onRefreshQueue={refreshQueueOnly}
-            onUploadAttachment={uploadAttachment}
-            onDeleteAttachment={deleteAttachment}
-            onLoadAttachmentPreview={loadAttachmentPreview}
-            onRecognizeAttachment={recognizeAttachment}
-          />
+          <>
+            <div className="cm-entry-panel" hidden={entryScreen !== 'home'}>
+              <PrevisitHome
+                onEnterPrevisit={() => {
+                  setHasOpenedPrevisit(true)
+                  setEntryScreen('previsit')
+                }}
+              />
+            </div>
+            {(hasOpenedPrevisit || entryScreen === 'previsit') && (
+              <div className="cm-entry-panel" hidden={entryScreen !== 'previsit'}>
+                <PrevisitContent
+                  key={voicePage}
+                  voicePage={voicePage}
+                  view={view}
+                  busy={busy}
+                  error={contentError}
+                  onBackToHome={() => setEntryScreen('home')}
+                  onSubmit={submitPrevisit}
+                  onAssist={assistPrevisit}
+                  onRefreshQueue={refreshQueueOnly}
+                  onRestartTrial={view.trial === undefined ? undefined : (nextProfile => {
+                    keepPrevisitOnRestartRef.current = true
+                    setHasOpenedPrevisit(true)
+                    setEntryScreen('previsit')
+                    return startTrialSession(nextProfile ?? view.trial?.profile, { dedupe: false })
+                  })}
+                  onUploadAttachment={uploadAttachment}
+                  onDeleteAttachment={deleteAttachment}
+                  onLoadAttachmentPreview={loadAttachmentPreview}
+                  onRecognizeAttachment={recognizeAttachment}
+                />
+              </div>
+            )}
+          </>
         ) : (
           <section className="cm-shell-card cm-loading-card" aria-label="诊前预问诊">
             <div className="cm-loading-bar" aria-hidden="true" />
@@ -569,20 +743,27 @@ export function PrevisitApp() {
             <p className="cm-hint" role={statusMessage ? 'alert' : 'status'}>
               {busy ? '正在核验安全入口…' : statusMessage || '正在准备诊前预问诊…'}
             </p>
-            {(canRetryExchange || canRetryLoad) && !busy && (
+            {(canRetryExchange || canRetryLoad || canRetryTrial || canRestartEvictedTrial) && !busy && (
               <div className="cm-actions">
                 <button
                   type="button"
                   className="cm-btn cm-btn-primary"
                   onClick={() => {
-                    if (canRetryExchange) {
+                    if (canRetryTrial || canRestartEvictedTrial) {
+                      if (canRestartEvictedTrial) {
+                        keepPrevisitOnRestartRef.current = true
+                        setHasOpenedPrevisit(true)
+                        setEntryScreen('previsit')
+                      }
+                      void startTrialSession(readProfileFromSearch(), { dedupe: false })
+                    } else if (canRetryExchange) {
                       void exchangeToken()
                     } else {
                       void loadView()
                     }
                   }}
                 >
-                  重新尝试
+                  {canRestartEvictedTrial ? '生成新试诊码' : '重新尝试'}
                 </button>
               </div>
             )}

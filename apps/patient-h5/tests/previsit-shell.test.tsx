@@ -66,6 +66,11 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(location.hash).toBe('')
 
     await waitFor(() => {
+      expect(screen.getByText('中山医院院内助手')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+
+    await waitFor(() => {
       expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     })
     expect(screen.getByText('耳科')).toBeTruthy()
@@ -207,6 +212,10 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
 
     render(<PrevisitApp />)
     await waitFor(() => {
+      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    await waitFor(() => {
       expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
     })
 
@@ -225,5 +234,257 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect((submittedPayload?.content as Record<string, unknown>)?.kind).toBe('visual-v1')
     expect((submittedPayload?.content as Record<string, unknown>)?.submittedEarly).toBe(true)
+  })
+
+  it('裸访问 /p/previsit 自动签发试诊码并直进、切换科室/点击换新码重开会话、刷新不恢复旧码', async () => {
+    history.replaceState(null, '', '/p/previsit')
+    let trialSeq = 0
+    const CARDIO_UUID = '01950000-0000-7000-8000-000000000002'
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === '/api/patient-channel/previsit/trial' && method === 'POST') {
+        trialSeq += 1
+        const body = JSON.parse(String(init?.body ?? '{}')) as { profile?: string }
+        const profile = body.profile ?? 'ent'
+        const isCardio = profile === 'cardiology'
+        return Response.json({
+          entryToken: `trial-token-${trialSeq}`,
+          entryPath: `/p/previsit#trial-token-${trialSeq}`,
+          sessionId: isCardio ? CARDIO_UUID : PAGE_UUID,
+          expiresAt: '2026-08-25T16:00:00.000Z',
+          slotNumber: trialSeq,
+          activeCount: trialSeq,
+          maxSlots: 5,
+          profile,
+          departmentNameZh: isCardio ? '心血管内科' : '耳科',
+        })
+      }
+      if (url === '/api/patient-channel/exchange' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { entryToken: string }
+        const isSecondOrCardio = body.entryToken !== 'trial-token-1'
+        const pageId = isSecondOrCardio ? CARDIO_UUID : PAGE_UUID
+        return new Response(JSON.stringify({
+          scopeKind: 'previsit',
+          scopeId: `trial:slot-${trialSeq}:${pageId}`,
+          expiresAt: '2026-08-25T16:00:00.000Z',
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-patient-page': pageId },
+        })
+      }
+      if (url === '/api/patient-channel/previsit' && method === 'GET') {
+        const headers = new Headers(init?.headers)
+        const isCardio = headers.get('X-Patient-Page') === CARDIO_UUID
+        return Response.json({
+          context: isCardio
+            ? BASE_CONTEXT
+            : { ...BASE_CONTEXT, departmentId: 'department-ent', departmentNameZh: '耳科', departmentNameEn: 'Otology' },
+          trial: {
+            slotNumber: trialSeq,
+            activeCount: trialSeq,
+            maxSlots: 5,
+            profile: isCardio ? 'cardiology' : 'ent',
+          },
+          status: 'active',
+          revision: 0,
+          respondent: null,
+          content: null,
+          summary: '',
+          redFlags: [],
+          attachments: [],
+          submittedAt: null,
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    const firstRender = render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    await waitFor(() => {
+      expect(screen.getByText('试诊 1/5')).toBeTruthy()
+    })
+    expect(screen.getByLabelText('切换试诊科室')).toBeTruthy()
+    expect(sessionStorage.getItem('clinmesh-previsit-page')).toBeNull()
+
+    // 切换试诊科室到心血管内科 -> 自动生成新码并重置为心内科快捷主诉
+    fireEvent.change(screen.getByLabelText('切换试诊科室'), { target: { value: 'cardiology' } })
+    await waitFor(() => {
+      expect(screen.getByText('试诊 2/5')).toBeTruthy()
+      expect(screen.getByText('心血管内科', { selector: '.cm-badge' })).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: '胸痛 / 胸口发紧' })).toBeTruthy()
+
+    // 模拟刷新页面（卸载重挂且 sessionStorage 无绑定）-> 自动重新生成新码，回到首页且不恢复旧对话
+    firstRender.unmount()
+    render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    await waitFor(() => {
+      expect(screen.getByText('试诊 3/5')).toBeTruthy()
+    })
+    expect(fetchMock.mock.calls.filter(([req]) => req === '/api/patient-channel/previsit/trial')).toHaveLength(3)
+  })
+
+  it('试诊开关关闭返回 403 时退回院端二维码提示；试诊槽位被覆盖报 401 时显示「生成新试诊码」', async () => {
+    history.replaceState(null, '', '/p/previsit')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url === '/api/patient-channel/previsit/trial') {
+        return Response.json({ error: { code: 'PATIENT_CHANNEL_SCOPE_DENIED', message: 'disabled' } }, { status: 403 })
+      }
+      return new Response(null, { status: 404 })
+    })
+    const closedView = render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByText('请使用医院提供的有效二维码或链接进入诊前预问诊。')).toBeTruthy()
+    })
+    closedView.unmount()
+    vi.restoreAllMocks()
+
+    // 槽位被新试诊覆盖失效（401）后，展示一键「生成新试诊码」恢复按钮
+    let failGetWith401 = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === '/api/patient-channel/previsit/trial') {
+        return Response.json({
+          entryToken: 'trial-token-evict',
+          entryPath: '/p/previsit#trial-token-evict',
+          sessionId: PAGE_UUID,
+          expiresAt: '2026-08-25T16:00:00.000Z',
+          slotNumber: 1,
+          activeCount: 1,
+          maxSlots: 5,
+          profile: 'ent',
+          departmentNameZh: '耳科',
+        })
+      }
+      if (url === '/api/patient-channel/exchange') {
+        return new Response(JSON.stringify({
+          scopeKind: 'previsit',
+          scopeId: `trial:slot-1:${PAGE_UUID}`,
+          expiresAt: '2026-08-25T16:00:00.000Z',
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-patient-page': PAGE_UUID },
+        })
+      }
+      if (url === '/api/patient-channel/previsit' && method === 'POST') {
+        failGetWith401 = true
+        return Response.json({ error: { code: 'PATIENT_CHANNEL_ENTRY_INVALID', message: 'expired' } }, { status: 401 })
+      }
+      if (url === '/api/patient-channel/previsit' && method === 'GET') {
+        if (failGetWith401) {
+          return Response.json({ error: { code: 'PATIENT_CHANNEL_ENTRY_INVALID', message: 'expired' } }, { status: 401 })
+        }
+        return Response.json({
+          context: { ...BASE_CONTEXT, departmentId: 'department-ent', departmentNameZh: '耳科', departmentNameEn: 'Otology' },
+          trial: { slotNumber: 1, activeCount: 1, maxSlots: 5, profile: 'ent' },
+          status: 'active',
+          revision: 0,
+          respondent: null,
+          content: null,
+          summary: '',
+          redFlags: [],
+          attachments: [],
+          submittedAt: null,
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '先提交，进诊室当面说' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '先提交，进诊室当面说' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '生成新试诊码' })).toBeTruthy()
+    })
+  })
+
+  it('院内助手首页展示零隐私问候与双场景入口（无底部输入框），支持专家解答占位提示、返回保态及已提交直达回执', async () => {
+    let viewStatus: 'active' | 'submitted' = 'active'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url === '/api/patient-channel/exchange') {
+        return new Response(JSON.stringify({
+          scopeKind: 'previsit',
+          scopeId: 'reg-home-1',
+          expiresAt: '2026-08-25T16:00:00.000Z',
+        }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-patient-page': PAGE_UUID },
+        })
+      }
+      if (url === '/api/patient-channel/previsit') {
+        return Response.json({
+          context: BASE_CONTEXT,
+          status: viewStatus,
+          revision: viewStatus === 'submitted' ? 1 : 0,
+          respondent: viewStatus === 'submitted' ? 'self' : null,
+          content: null,
+          summary: viewStatus === 'submitted' ? '本人填写 · 心血管内科' : '',
+          redFlags: [],
+          attachments: [],
+          submittedAt: viewStatus === 'submitted' ? '2026-08-25T10:00:00.000Z' : null,
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    const { container, unmount } = render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByText('中山医院院内助手')).toBeTruthy()
+    })
+    expect(screen.getByText('您好！')).toBeTruthy()
+    expect(screen.getByText('有什么想问的，有哪里不舒服，都可以直接说。')).toBeTruthy()
+    expect(screen.getByText('常见场景')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /专家解答/ })).toBeTruthy()
+    expect(screen.getByText('敬请期待')).toBeTruthy()
+    // 首页绝不渲染底部输入栏
+    expect(screen.queryByLabelText('向医助补充病情或提问')).toBeNull()
+    expect(container.querySelector('.cm-composer')).toBeNull()
+    expect(container.querySelector('.cm-device-status-bar')?.getAttribute('data-status-tone')).toBe('hero')
+
+    // 点击「专家解答」显示敬请期待占位提示，不离开首页
+    fireEvent.click(screen.getByRole('button', { name: /专家解答/ }))
+    expect(screen.getByText(/「专家解答」功能建设中，敬请期待/)).toBeTruthy()
+    expect(container.querySelector('.cm-composer')).toBeNull()
+
+    // 点击「诊前助手」进入预问诊并切回亮色状态栏
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
+    })
+    expect(container.querySelector('.cm-device-status-bar')?.getAttribute('data-status-tone')).toBe('light')
+    fireEvent.change(screen.getByLabelText('向医助补充病情或提问'), { target: { value: '反复胸闷两天' } })
+
+    // 返回首页再重新进入，不丢失已输入草稿
+    fireEvent.click(screen.getByRole('button', { name: '返回院内助手首页' }))
+    expect(screen.getByRole('button', { name: /诊前助手/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /诊前助手/ }))
+    expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('反复胸闷两天')
+
+    // 已提交状态的会话重开时自动直达提交回执页，不被首页拦截
+    unmount()
+    viewStatus = 'submitted'
+    sessionStorage.clear()
+    history.replaceState(null, '', '/p/previsit#test-entry-token-submitted')
+    render(<PrevisitApp />)
+    await waitFor(() => {
+      expect(screen.getByText('已提交给接诊医生', { selector: 'h1' })).toBeTruthy()
+    })
   })
 })

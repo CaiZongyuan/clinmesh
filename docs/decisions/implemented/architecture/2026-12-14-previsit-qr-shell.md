@@ -30,3 +30,4 @@ Status: implemented
 - 后续接入极简可视化 AI 预问诊（6 类交互组件、动态追问与拍照／语音上传）时，只需扩展 `previsitContentSchema` 新 `kind` 与替换 `PrevisitContent`，无需改动一次性二维码通道、红旗队列置顶或医生端七项白名单导入逻辑。
 - 若未来页面需在手机端回显患者姓名或院内既往病史，必须在 `PatientChannelService.exchange` 中补齐患者身份二次核验（如出生日期校验与失败锁定），当前零回显外壳不承担患者历史档案读路径。
 - 本外壳路由暂以人类会话专属方式登记于 `excludedHisRoutes`；若后续允许内置临床助手只读参考诊前小结，应作为显式受审计的只读操作补入操作目录并保持「采信前不进确定性评分与临床红线」隔离。
+- 面向本地/演示直访试用的可选 5 槽位内存 FIFO 试诊池（由 `CLINMESH_PREVISIT_TRIAL_ENTRY` 控制、服务端 `index.ts` 默认启用，单测运行时默认关闭）：裸访问 `/p/previsit` 无 `#token` 且无既有真实会话绑定时，前端调用 `POST /api/patient-channel/previsit/trial` 自动签发一次性入口令牌并兑换分槽位 Cookie（`cm_patient_t_1`–`cm_patient_t_5`），实现同浏览器多标签页隔离并发、F5 刷新自动生成新会话与第 6 槽覆盖最老槽位（同步清理临时附件与模型/语音内存绑定）；试诊态纯内存运行，不写 `registration`、`outpatient_case`、`patient_channel_session`、`previsit_intake_session` 或 `audit_log`，不同步至医生端 `consultation` 队列；`profile` 入参仍受 `FORBIDDEN_SCOPE_OVERRIDE_KEYS` 严格约束。

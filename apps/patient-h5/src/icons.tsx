@@ -218,6 +218,44 @@ export function ChevronDownIcon({ className = 'cm-icon-xs' }: IconProps) {
   )
 }
 
+export function ChevronLeftIcon({ className = 'cm-icon-xs' }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="15 18 9 12 15 6" />
+    </svg>
+  )
+}
+
+export function ChevronRightIcon({ className = 'cm-icon-xs' }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="9 6 15 12 9 18" />
+    </svg>
+  )
+}
+
+export function PrevisitCardIcon({ className = 'cm-icon' }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 4h6" />
+      <rect x="5" y="4" width="14" height="16" rx="2.5" />
+      <path d="M9 9h6M9 13h3.5" />
+      <circle cx="15.5" cy="15.5" r="2.5" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function SpecialistGroupIcon({ className = 'cm-icon' }: IconProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15.5 20v-1.5a3.5 3.5 0 0 0-3.5-3.5H7.5A3.5 3.5 0 0 0 4 18.5V20" />
+      <circle cx="9.75" cy="9.5" r="3" />
+      <path d="M20 20v-1.3a3 3 0 0 0-2.3-2.9" />
+      <path d="M14.5 6.6a3 3 0 0 1 0 5.8" />
+    </svg>
+  )
+}
+
 const SEVERITY_MOUTH_PATHS: Readonly<Record<PrevisitSeverityTier, string>> = {
   none: 'M11 21 Q18 27 25 21',
   mild: 'M12 22 Q18 24.5 24 22',

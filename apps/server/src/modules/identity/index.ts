@@ -29,6 +29,7 @@ export {
   type PatientChannelResolver,
   type PatientChannelSession,
   type PatientChannelTarget,
+  type PatientChannelTrialMeta,
   type PreviewChiefPhysicianRole,
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,

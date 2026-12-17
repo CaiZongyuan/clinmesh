@@ -26,6 +26,7 @@ const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
 const runtime = await createClinMeshRuntime({
   ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
   ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
+  previsitTrialEntry: config.previsitTrialEntry ?? true,
   previsitWorkbenchOnly: config.previsitWorkbenchOnly === true,
   ...(config.previsitVision === undefined ? {} : { previsitVision: config.previsitVision }),
   ...(config.ai === undefined ? {} : { ai: config.ai }),

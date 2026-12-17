@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { crc32, deflateSync } from 'node:zlib'
@@ -61,6 +62,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     previewMode?: boolean
     patientRoot?: string
     patientPublicOrigin?: string
+    previsitTrialEntry?: boolean
     trustedOrigins?: string[]
     ai?: Parameters<typeof createClinMeshRuntime>[0]['ai']
     previsitVision?: Parameters<typeof createClinMeshRuntime>[0]['previsitVision']
@@ -86,6 +88,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       trustedOrigins: options.trustedOrigins ?? ['http://localhost'],
       ...(options.patientPublicOrigin !== undefined ? { patientPublicOrigin: options.patientPublicOrigin } : {}),
       ...(options.patientRoot !== undefined ? { patientRoot: options.patientRoot } : {}),
+      ...(options.previsitTrialEntry !== undefined ? { previsitTrialEntry: options.previsitTrialEntry } : {}),
       ...(options.previsitVision === undefined ? {} : { previsitVision: options.previsitVision }),
       ...(options.ai === undefined ? {} : { ai: options.ai }),
       ...(options.chatCompletionsProvider !== undefined ? { chatCompletionsProvider: options.chatCompletionsProvider } : {}),
@@ -2298,4 +2301,208 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
     }
   }, 30_000)
+
+  it('免挂号 5 槽位 FIFO 试诊池：关闭时拒绝，开启后同浏览器 5 槽位并发隔离、第 6 次覆盖最早槽位并清理附件、零写入业务库与候诊队列', async () => {
+    // 1. 默认运行时关闭试诊入口
+    const { runtime: disabledRuntime } = await createPrevisitRuntime()
+    const disabledRes = await disabledRuntime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(disabledRes.status).toBe(403)
+
+    // 2. 开启 previsitTrialEntry 后，允许签发最多 5 个并发试诊槽位
+    const { dir, databasePath, password, runtime } = await createPrevisitRuntime({
+      previsitTrialEntry: true,
+    })
+
+    const countDbRows = () => {
+      const sqlite = new Database(databasePath, { readonly: true })
+      try {
+        const regCount = (sqlite.prepare('SELECT COUNT(*) AS cnt FROM registration').get() as { cnt: number }).cnt
+        const caseCount = (sqlite.prepare('SELECT COUNT(*) AS cnt FROM outpatient_case').get() as { cnt: number }).cnt
+        const channelCount = (sqlite.prepare('SELECT COUNT(*) AS cnt FROM patient_channel_session').get() as { cnt: number }).cnt
+        const intakeCount = (sqlite.prepare('SELECT COUNT(*) AS cnt FROM previsit_intake_session').get() as { cnt: number }).cnt
+        const auditCount = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM audit_log WHERE operation LIKE 'outpatient.previsit.%' OR operation LIKE 'identity.patient-channel.%'").get() as { cnt: number }).cnt
+        return { regCount, caseCount, channelCount, intakeCount, auditCount }
+      } finally {
+        sqlite.close()
+      }
+    }
+    const baselineCounts = countDbRows()
+
+    // 拒绝非法 scope override 字段与未知科室 profile
+    expect((await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ departmentId: 'department-cardiology' }),
+    })).status).toBe(403)
+    expect((await runtime.app.request('/api/patient-channel/previsit/trial?workspaceId=other', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })).status).toBe(403)
+    expect((await runtime.app.request('/api/patient-channel/previsit/trial', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ profile: 'unknown-dept' }),
+    })).status).toBe(400)
+
+    interface ActiveTrialSlot {
+      readonly slotNumber: number
+      readonly cookiePair: string
+      readonly pageId: string
+      readonly sessionId: string
+    }
+    const profiles = ['ent', 'cardiology', 'general', 'gastroenterology', 'endocrinology'] as const
+    const activeSlots: ActiveTrialSlot[] = []
+
+    const issueAndExchangeTrial = async (profile?: (typeof profiles)[number]): Promise<ActiveTrialSlot> => {
+      const issueRes = await runtime.app.request('/api/patient-channel/previsit/trial', {
+        method: 'POST',
+        headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+        body: JSON.stringify(profile === undefined ? {} : { profile }),
+      })
+      expect(issueRes.status).toBe(200)
+      const issued = await issueRes.json() as {
+        entryToken: string
+        slotNumber: number
+        activeCount: number
+        maxSlots: number
+        sessionId: string
+      }
+      expect(issued.maxSlots).toBe(5)
+      const exRes = await exchangeEntry(runtime, issued.entryToken)
+      expect(exRes.status).toBe(200)
+      const setCookie = exRes.headers.get('set-cookie') ?? ''
+      expect(setCookie).toContain('HttpOnly')
+      expect(setCookie).toContain('SameSite=Strict')
+      const cookieMatch = setCookie.match(/(cm_patient_t_\d+=[^;]+)/)
+      expect(cookieMatch?.[1]).toBeTruthy()
+      const pageId = exRes.headers.get('x-patient-page') ?? ''
+      expect(pageId).toBe(issued.sessionId)
+      return { slotNumber: issued.slotNumber, cookiePair: cookieMatch![1]!, pageId, sessionId: issued.sessionId }
+    }
+
+    for (const profile of profiles) {
+      activeSlots.push(await issueAndExchangeTrial(profile))
+    }
+    expect(activeSlots.map(s => s.slotNumber)).toEqual([1, 2, 3, 4, 5])
+
+    // 上传临时附件到槽位 1，验证淘汰时自动清理；同时校验组合 Cookie 头的同浏览器 5 槽并发读取与真实院内 QR 会话共存
+    const combinedTrialCookieHeader = activeSlots.map(s => s.cookiePair).join('; ')
+    const form = new FormData()
+    form.append('file', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])], { type: 'image/png' }), 'trial-report.png')
+    form.append('kind', 'lab-report')
+    const uploadSlot1Res = await runtime.app.request('/api/patient-channel/previsit/attachments', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost',
+        cookie: combinedTrialCookieHeader,
+        'x-patient-page': activeSlots[0]!.pageId,
+      },
+      body: form,
+    })
+    expect(uploadSlot1Res.status).toBe(200)
+    const slot1UploadedView = previsitIntakeViewSchema.parse(await uploadSlot1Res.json())
+    expect(slot1UploadedView.attachments).toHaveLength(1)
+    const slot1AttachmentId = slot1UploadedView.attachments[0]!.attachmentId
+    const slot1AttachmentFile = join(dir, 'previsit-attachments', activeSlots[0]!.sessionId, `${slot1AttachmentId}.png`)
+    expect(existsSync(slot1AttachmentFile)).toBe(true)
+    expect((await runtime.app.request(`/api/patient-channel/previsit/attachments/${slot1AttachmentId}`, {
+      headers: { cookie: combinedTrialCookieHeader, 'x-patient-page': activeSlots[0]!.pageId },
+    })).status).toBe(200)
+
+    // 槽位 2 走 AI turn 与保存提交全流程
+    const turn2Res = await runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost',
+        'content-type': 'application/json',
+        cookie: combinedTrialCookieHeader,
+        'x-patient-page': activeSlots[1]!.pageId,
+      },
+      body: JSON.stringify({
+        mode: 'turn',
+        respondent: 'self',
+        selectedComplaints: ['chest_pain'],
+        turnNumber: 1,
+        latestUserMessage: '胸痛半天',
+      }),
+    })
+    expect(turn2Res.status).toBe(200)
+    const submit2Res = await runtime.app.request('/api/patient-channel/previsit', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost',
+        'content-type': 'application/json',
+        cookie: combinedTrialCookieHeader,
+        'x-patient-page': activeSlots[1]!.pageId,
+      },
+      body: JSON.stringify({
+        action: 'submit',
+        expectedRevision: 0,
+        respondent: 'self',
+        content: { kind: 'visual-v1', selectedComplaints: ['chest_pain'], freeNote: '胸骨后压榨感' },
+      }),
+    })
+    expect(submit2Res.status).toBe(200)
+    const submittedView2 = previsitIntakeViewSchema.parse(await submit2Res.json())
+    expect(submittedView2.status).toBe('submitted')
+    expect(submittedView2.trial).toMatchObject({ slotNumber: 2, activeCount: 5, maxSlots: 5, profile: 'cardiology' })
+
+    // 真实挂号单二维码与 5 个试诊槽位在同一 Cookie 头中共存互不干扰
+    const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const triaged = await createTriagedCase(runtime, password)
+    const realIssued = issueEntryResponseSchema.parse(
+      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+    )
+    const realEx = await exchangeEntry(runtime, realIssued.entryToken!)
+    const realCookie = extractPatientCookie(realEx)
+    const realPageId = realEx.headers.get('x-patient-page') ?? ''
+    const allSixCookies = `${combinedTrialCookieHeader}; ${realCookie}`
+    expect((await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: allSixCookies, 'x-patient-page': realPageId },
+    })).status).toBe(200)
+    for (const slot of activeSlots) {
+      const slotRes = await runtime.app.request('/api/patient-channel/previsit', {
+        headers: { cookie: allSixCookies, 'x-patient-page': slot.pageId },
+      })
+      expect(slotRes.status).toBe(200)
+    }
+
+    // 第 6 次试诊签发：按 FIFO 自动回收槽位 1 并立即吊销原槽位 1 会话，清理其附件，同时槽位 2~5 保持存活
+    const sixth = await issueAndExchangeTrial('ent')
+    expect(sixth.slotNumber).toBe(1)
+    expect(existsSync(slot1AttachmentFile)).toBe(false)
+    const trialOnlyNextCookieHeader = `${sixth.cookiePair}; ${activeSlots.slice(1).map(s => s.cookiePair).join('; ')}`
+    const nextCookieHeader = `${trialOnlyNextCookieHeader}; ${realCookie}`
+    expect((await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: trialOnlyNextCookieHeader, 'x-patient-page': activeSlots[0]!.pageId },
+    })).status).toBe(401)
+    expect((await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: nextCookieHeader, 'x-patient-page': activeSlots[0]!.pageId },
+    })).status).toBe(403)
+    expect((await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: nextCookieHeader, 'x-patient-page': sixth.pageId },
+    })).status).toBe(200)
+    for (const surviving of activeSlots.slice(1)) {
+      expect((await runtime.app.request('/api/patient-channel/previsit', {
+        headers: { cookie: nextCookieHeader, 'x-patient-page': surviving.pageId },
+      })).status).toBe(200)
+    }
+    expect((await runtime.app.request('/api/patient-channel/previsit', {
+      headers: { cookie: nextCookieHeader, 'x-patient-page': realPageId },
+    })).status).toBe(200)
+
+    // 第 6 次前，除 `createTriagedCase` + 真实 QR 之外，不应多出任何试诊写入；校验前后库表增量完全归因于那 1 条真实挂号单
+    const afterCounts = countDbRows()
+    expect(afterCounts.regCount - baselineCounts.regCount).toBe(1)
+    expect(afterCounts.caseCount - baselineCounts.caseCount).toBe(1)
+    expect(afterCounts.channelCount - baselineCounts.channelCount).toBe(1)
+    expect(afterCounts.intakeCount - baselineCounts.intakeCount).toBe(0)
+    // 只有真实挂号单的 issue + exchange 各写 1 条 audit，6 个试诊槽位零审计入库
+    expect(afterCounts.auditCount - baselineCounts.auditCount).toBe(2)
+  })
 })

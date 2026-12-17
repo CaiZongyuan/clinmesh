@@ -3,8 +3,11 @@ import {
   previsitAssistInputSchema,
   previsitIntakeSubmitInputSchema,
   previsitRecognitionInputSchema,
+  previsitTrialIssueInputSchema,
+  previsitTrialIssueResponseSchema,
   previsitUploadableAttachmentKindSchema,
 } from '@clinmesh/contracts/patient-channel'
+import { getConnInfo } from '@hono/node-server/conninfo'
 import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
@@ -46,16 +49,23 @@ function previsitHttpErrorResponse(context: Context, error: unknown) {
   throw error
 }
 
+function safeRemoteAddress(context: Context): string {
+  try {
+    return context.env ? (getConnInfo(context).remote.address ?? 'unknown') : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 function authenticatePrevisitSession(
   context: Context,
   channel: PatientChannelPort,
   mode?: 'write',
 ): PatientChannelSession {
-  const session = channel.authenticate(
-    getCookie(context, 'cm_patient') ?? '',
-    context.req.header('x-patient-page') ?? '',
-    mode,
-  )
+  const pageId = context.req.header('x-patient-page') ?? ''
+  const session = channel.authenticateCookieHeader !== undefined
+    ? channel.authenticateCookieHeader(context.req.header('cookie') ?? '', pageId, mode)
+    : channel.authenticate(getCookie(context, 'cm_patient') ?? '', pageId, mode)
   if (session.scopeKind !== 'previsit') {
     throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
   }
@@ -89,6 +99,30 @@ export function createPrevisitRouter(deps: {
       return previsitHttpErrorResponse(context, error)
     }
   }
+
+  router.post('/api/patient-channel/previsit/trial', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
+      assertNoScopeOverride(context.req.query())
+      const rawText = await context.req.text()
+      const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
+      assertNoScopeOverride(rawBody)
+      const parsed = previsitTrialIssueInputSchema.safeParse(rawBody)
+      if (!parsed.success) return invalidInputResponse(context, undefined, parsed.error)
+      if (channel.issueTrial === undefined) {
+        throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '当前环境未启用免挂号预问诊试用入口')
+      }
+      return context.json(previsitTrialIssueResponseSchema.parse(
+        channel.issueTrial({
+          ...(parsed.data.profile === undefined ? {} : { profile: parsed.data.profile }),
+          source: safeRemoteAddress(context),
+        }),
+      ))
+    } catch (error) {
+      return previsitHttpErrorResponse(context, error)
+    }
+  })
 
   router.get('/api/patient-channel/previsit', (context) => {
     context.header('Cache-Control', 'no-store')

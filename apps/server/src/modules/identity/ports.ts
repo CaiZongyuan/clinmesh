@@ -12,6 +12,8 @@ import type {
   PatientChannelScope,
   PatientChannelScopeKind,
   PatientSession,
+  PrevisitTrialIssueResponse,
+  PrevisitTrialProfileId,
 } from '@clinmesh/contracts/patient-channel'
 import type { IssueEntryResponse } from '@clinmesh/contracts/patient-channel-issue'
 import type { z } from 'zod'
@@ -105,6 +107,15 @@ export type PatientChannelResolver = (
   issuer?: ActorContext,
 ) => PatientChannelResolvedSubject | undefined
 
+export interface PatientChannelTrialMeta {
+  readonly slotNumber: number
+  readonly activeCount: number
+  readonly maxSlots: number
+  readonly profile: PrevisitTrialProfileId
+  readonly departmentNameZh: string
+  readonly departmentNameEn: string
+}
+
 export interface PatientChannelSession {
   readonly workspaceId: string
   readonly epoch: string
@@ -117,10 +128,12 @@ export interface PatientChannelSession {
   readonly departmentId: string
   readonly visitDate: string
   readonly now: string
+  readonly trial?: PatientChannelTrialMeta | undefined
 }
 
 export interface PatientChannelExchangeResult {
   readonly cookie: string
+  readonly cookieName?: string | undefined
   readonly pageId: string
   readonly data: PatientSession
 }
@@ -149,6 +162,13 @@ export interface PatientChannelPort {
   issue(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string): IssueEntryResponse
   exchange(entryToken: string, source: string): PatientChannelExchangeResult
   authenticate(cookie: string, pageId: string, usage?: 'write'): PatientChannelSession
+  issueTrial?(input: {
+    readonly profile?: PrevisitTrialProfileId | undefined
+    readonly source: string
+  }): PrevisitTrialIssueResponse
+  authenticateCookieHeader?(cookieHeader: string, pageId: string, usage?: 'write'): PatientChannelSession
+  onTrialSessionEvicted?(listener: (sessionId: string) => void): () => void
+  clearTrialSessions?(): void
 }
 
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {

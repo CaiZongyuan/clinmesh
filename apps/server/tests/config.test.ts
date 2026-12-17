@@ -384,4 +384,28 @@ describe('Node.js server configuration', () => {
       })).toThrow(/in-memory SQLite|:memory:/i)
     }
   })
+
+  it('parses CLINMESH_PREVISIT_TRIAL_ENTRY when explicitly specified and rejects invalid booleans', () => {
+    const baseEnvironment = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    expect(readServerConfig(baseEnvironment, '/clinmesh-config-test-isolated')).not.toHaveProperty('previsitTrialEntry')
+    expect(readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_PREVISIT_TRIAL_ENTRY: 'true',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({ previsitTrialEntry: true })
+    expect(readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_PREVISIT_TRIAL_ENTRY: 'false',
+    }, '/clinmesh-config-test-isolated')).toMatchObject({ previsitTrialEntry: false })
+    for (const invalidValue of ['', '1', 'yes', 'TRUE']) {
+      expect(() => readServerConfig({
+        ...baseEnvironment,
+        CLINMESH_PREVISIT_TRIAL_ENTRY: invalidValue,
+      }, '/clinmesh-config-test-isolated')).toThrow()
+    }
+  })
 })
