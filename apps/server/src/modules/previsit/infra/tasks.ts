@@ -1,3 +1,4 @@
+import { emptyProcessing, processingSchema } from '../diagnostics.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { fallbackReasonSchema } from '../fallback.ts'
 import { previsitRecordSchema } from '@clinmesh/contracts/patient-channel'
@@ -16,12 +17,21 @@ import type { PrevisitTaskPort, TaskScope } from '../ports.ts'
 const contentSchema = previsitTaskViewSchema.pick({ opening: true, messages: true, registration: true, turns: true }).extend({
   organized: z.boolean().optional(),
   simulation: previsitSimulationSchema.optional(),
+  processing: z.array(z.strictObject({ turn: z.int().nonnegative(), stats: processingSchema })).optional(),
   fallbacks: z.array(z.strictObject({ turn: z.int().nonnegative(), reason: fallbackReasonSchema })).optional(),
   collections: z.array(z.string()).optional(),
   records: z.array(previsitRecordSchema).max(256).optional(),
   organization: previsitOrganizationSchema.extend({ chiefComplaint: previsitHandoffSchema.shape.chiefComplaint }).optional(),
   intake: previsitIntakeSchema.optional(),
 })
+function recordProcessing(content: z.infer<typeof contentSchema>, turn: number, suggestion?: Suggestion) {
+  const stats = suggestion?.processing ? processingSchema.parse(suggestion.processing) : emptyProcessing()
+  if (turn === 0 && suggestion?.output?.changes.length) stats.rejected.push('opening')
+  content.processing ??= []
+  content.processing.push({ turn, stats })
+  return stats
+}
+
 function recordFallback(content: z.infer<typeof contentSchema>, turn: number, suggestion?: Suggestion) {
   const reason = fallbackReasonSchema.parse(suggestion?.fallbackReason ?? { category: 'unconfigured' })
   content.fallbacks ??= []
@@ -93,6 +103,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     this.update(session, { visitId: session.scopeId, patientId: session.patientId }, content => {
       if (content.opening || content.messages.length) throw new CommandConflictError('已开场')
       this.auditRejections(actor, session.sessionId, 0, suggestion)
+      recordProcessing(content, 0, suggestion)
       if (!suggestion?.output) recordFallback(content, 0, suggestion)
       content.opening = {
         mode: !suggestion?.output ? 'degraded' : suggestion.rejected.includes('reply') ? 'fixed' : 'model',
@@ -225,6 +236,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       const turn = 1 + messages.filter(item => item.sessionId === sessionId).length
       messages.push({ text, at, sessionId, turn, ...(sourceKind && { source: sourceKind }) })
       const reject = this.auditRejections(actor, sessionId, turn, suggestion)
+      const stats = recordProcessing(content, turns.length + 1, suggestion)
       const output = suggestion?.output
       if (output && suggestion) {
         const { changes, clues, collections, ...reply } = output
@@ -241,14 +253,17 @@ export class PrevisitTasks implements PrevisitTaskPort {
             ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
           })
           if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
-            console.info('[previsit] 候选未采纳 ' + (value.success ? 'fact-id' : 'write-schema'))
+            stats.rejected.push(value.success ? 'fact-id' : 'write-schema')
             reject('change')
             return []
           }
           // 模型可能复述旧事实。没有实际修订时，不能把本轮无关的原话追加为新出处。
           if (old && old.subject === value.data.subject && old.concept === value.data.concept
             && old.conceptName === value.data.conceptName && old.status === value.data.status
-            && old.time === value.data.time && isDeepStrictEqual(old.q, value.data.q)) return []
+            && old.time === value.data.time && isDeepStrictEqual(old.q, value.data.q)) {
+            stats.rejected.push('unchanged')
+            return []
+          }
           if (fact.factId) updated.add(fact.factId)
           return [value.data]
         })
@@ -260,6 +275,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
             ({ title, status: 'not-uploaded' as const, source: source(quote) }))] }),
         }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
         result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
+        stats.accepted = result.changes.length
         // 更正或切换代填对象后，不能沿用旧主体的主诉和摘要。
         const reset = updated.size > 0 || subject !== previousSubject
         content.organization = {
@@ -336,10 +352,13 @@ export class PrevisitTasks implements PrevisitTaskPort {
     if (!result.changes) throw new CommandConflictError('预问诊已更新或交出')
   }
 
-  fallbackReasons(actor: ActorContext, scope: TaskScope) {
+  turnDiagnostics(actor: ActorContext, scope: TaskScope) {
     const task = this.find({ ...actor, scopeId: scope.visitId })
     if (!task?.receipt || task.patientId !== scope.patientId) throw new CommandConflictError('预问诊未交出')
-    return new Map(task.content.fallbacks?.map(({ turn, reason }) => [turn, reason]))
+    return {
+      fallbacks: new Map(task.content.fallbacks?.map(({ turn, reason }) => [turn, reason] as const)),
+      processing: new Map(task.content.processing?.map(({ turn, stats }) => [turn, stats] as const)),
+    }
   }
 
   simulationTurns(actor: ActorContext, scope: TaskScope) {

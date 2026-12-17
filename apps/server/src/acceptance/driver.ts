@@ -280,7 +280,7 @@ export async function drivePrevisitCaseOverHttp(
     const rawHandoff = tasks.handoff(actor, scope)
     if (!rawHandoff) throw new Error('提交后缺少预问诊交接包')
     const handoff = adaptPrevisitHandoff(rawHandoff, turns)
-    const reasons = tasks.fallbackReasons(actor, scope)
+    const { fallbacks, processing } = tasks.turnDiagnostics(actor, scope)
 
     const materials = visitFacts.clues.map(clue => ({
       title: clue.title,
@@ -294,7 +294,7 @@ export async function drivePrevisitCaseOverHttp(
     })
 
     return {
-      turns: turns.map(turn => ({ ...turn, fallbackReason: reasons.get(turn.turn) })),
+      turns: turns.map(turn => ({ ...turn, fallbackReason: fallbacks.get(turn.turn), processing: processing.get(turn.turn) })),
       visitDate,
       patientUtterances,
       documentFindings,
@@ -342,9 +342,9 @@ async function driveGoldenPrevisit(runtime: ClinMeshSliceRuntime, id: string, co
   const handoff = tasks.handoff(actor, scope)
   if (!handoff) throw new Error('自动预问诊未交出')
   const outputs = tasks.simulationTurns(actor, scope)
-  const reasons = tasks.fallbackReasons(actor, scope)
+  const { fallbacks, processing } = tasks.turnDiagnostics(actor, scope)
   const turns = outputs.map((output, index) => ({
-    ...adaptRecordedTurn(output, index + 1), fallbackReason: reasons.get(index + 1),
+    ...adaptRecordedTurn(output, index + 1), fallbackReason: fallbacks.get(index + 1), processing: processing.get(index + 1),
   }))
   return {
     turns, visitFacts: handoff.visitFacts, handoff: adaptPrevisitHandoff(handoff, turns),

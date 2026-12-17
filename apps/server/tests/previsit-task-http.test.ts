@@ -457,6 +457,37 @@ it('连接中断仅补一次，外部取消不补发，重启后原话与成功�
   })
 })
 
+it('按事件独立记录发作史与当下否认，未涉及不写，按可见下标只更正目标时段', async context => {
+  const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null }
+  const history = { status: 'present', quote: 1, time: '昨夜', q: { character: 'pressure' }, factId: null }
+  const now = { status: 'absent', quote: 2, time: '此刻', q: {}, factId: null }
+  const outputs = [
+    [{ ...event, history, now }, { ...event, concept: 'symptom.dizziness', history: null, now: null }],
+    [{ ...event, history: null, now: { ...now, factId: 1, status: 'present', quote: 0 } }],
+    [{ ...event, history: { ...history, factId: 0, quote: 0 }, now: { ...now, factId: 9, quote: 0 } }],
+  ]
+  const { calls, answer, request } = await controlledPage(context, () => ({ ...controlled, changes: outputs.shift() }))
+  await answer('昨夜胸前像压了块石头。此刻没事了。')
+  const first = previsitTaskViewSchema.parse(await request())
+  expect(first.turns[0]!.changes).toEqual(first.visitFacts.facts)
+  expect(first.visitFacts.facts).toMatchObject([
+    { concept: event.concept, status: 'present', q: history.q, sources: [{ quote: '昨夜胸前像压了块石头。' }] },
+    { concept: event.concept + '.now', status: 'absent', sources: [{ quote: '此刻没事了。' }] },
+  ])
+  const correction = '口误，此刻还有些不舒服。'
+  await answer(correction)
+  expect(calls[1]!.userPayload).toMatchObject({ visitFacts: { facts: first.visitFacts.facts.map((fact, index) => ({ ...fact, index })) } })
+  const second = previsitTaskViewSchema.parse(await request())
+  expect(second.visitFacts.facts[0]).toEqual(first.visitFacts.facts[0])
+  expect(second.turns[1]!.changes).toEqual([second.visitFacts.facts[1]])
+  expect(second.visitFacts.facts[1]).toMatchObject({
+    factId: first.visitFacts.facts[1]!.factId, status: 'present', sources: [{ turn: 1 }, { turn: 2, quote: correction }],
+  })
+  await answer('还是昨夜的事。')
+  expect(previsitTaskViewSchema.parse(await request()).visitFacts).toEqual(second.visitFacts)
+  expect(calls).toHaveLength(3)
+})
+
 it('重复提交未改变的事实不增加版本与出处，实际补充仍按原编号修订', async context => {
   const { answer, request, calls } = await controlledPage(context, payload => {
     const view = payload as { visitFacts: { facts: { factId: string }[] }; text: string }
@@ -510,9 +541,11 @@ it('活动示例按类别选编码，未覆盖的活动保留其他取值，出�
   expect(calls[0]!.jsonSchema).toMatchObject({ properties: { changes: { items: { anyOf: expect.arrayContaining([
     expect.objectContaining({ properties: expect.objectContaining({
       concept: expect.objectContaining({ enum: ['symptom.exercise-intolerance'] }),
-      q: expect.objectContaining({ properties: { example: expect.objectContaining({
+      history: expect.objectContaining({ anyOf: [expect.objectContaining({ properties: expect.objectContaining({
+        q: expect.objectContaining({ properties: { example: expect.objectContaining({
         anyOf: [{ anyOf: [{ type: 'string', enum: ['stairs'] }, expect.objectContaining({ required: ['other'] })] }, { type: 'null' }],
-      }) } }),
+        }) } }),
+      }) }), { type: 'null' }] }),
     }) }),
   ]) } } } })
 })
@@ -568,19 +601,32 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
     departmentMismatch: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
     changes: { maxItems: 64, description: expect.stringContaining('既往发作与明确的当下状态各占一项') },
   } })
-  const properties = input.jsonSchema.properties as { changes: { items: { anyOf: unknown[] } } }
+  type Slot = { anyOf: [{ properties: { q: { properties: Record<string, unknown> } } }, unknown] }
+  const properties = input.jsonSchema.properties as { changes: { items: { anyOf: {
+    properties: { concept: { enum?: string[] }, history: Slot, now: Slot }
+  }[] } } }
   const variants = properties.changes.items.anyOf
-  expect(variants).toHaveLength(Object.keys(visitFactVocabulary.shape).length + 1)
+  const keys = Object.keys(visitFactVocabulary.shape)
+  expect(variants).toHaveLength(keys.filter(key => !key.endsWith('.now')).length + 1)
+  const currentState = '仅当原话明确指向说话当下才记录 .now'
+  expect(input.systemPrompt).toContain(currentState)
   for (const [concept, schema] of Object.entries(visitFactVocabulary.shape)) {
-    expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
-      concept: expect.objectContaining({ enum: [concept] }), conceptName: expect.objectContaining({ type: 'null' }),
-      q: expect.objectContaining({ required: Object.keys(schema.shape) }),
-      factId: expect.objectContaining({ description: expect.stringContaining('新增必须为 null') }),
-      quote: expect.objectContaining({ type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') }),
-    }) }))
+    const base = concept.endsWith('.now') ? concept.slice(0, -4) : concept
+    const variant = variants.find(item => item.properties.concept.enum?.[0] === base)
+    expect(variant).toMatchObject({ properties: {
+      concept: { enum: [base] }, conceptName: { type: 'null' },
+      now: { description: expect.stringContaining(currentState) },
+    } })
+    const slot = concept === base ? 'history' : 'now'
+    expect(variant!.properties[slot]).toMatchObject({ anyOf: [{ properties: {
+      q: { required: Object.keys(schema.shape) },
+      factId: { description: expect.stringContaining('新增必须为 null') },
+      quote: { type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') },
+      status: { enum: ['present', 'absent', 'unknown', 'not-asked'] },
+    } }, { type: 'null' }] })
   }
-  for (const variant of variants) {
-    const { q } = (variant as { properties: { q: { properties: Record<string, unknown> } } }).properties
+  for (const { properties: { history, now } } of variants) for (const slot of [history, now]) {
+    const { q } = slot.anyOf[0].properties
     for (const key of ['onset', 'episodeDuration', 'quitAgo', 'stoppedAgo', 'frequency']) {
       if (!(key in q.properties)) continue
       expect(q.properties[key]).toMatchObject({ anyOf: [{ anyOf: [
@@ -589,22 +635,15 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       ] }, { type: 'null' }] })
     }
   }
-  const currentState = '仅当原话明确指向说话当下才记录 .now'
-  expect(input.systemPrompt).toContain(currentState)
-  for (const key of Object.keys(visitFactVocabulary.shape).filter(key => key.endsWith('.now'))) {
-    expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
-      concept: expect.objectContaining({ enum: [key], description: expect.stringContaining(currentState) }),
-    }) }))
-  }
-  expect(variants.at(-1)).toMatchObject({ properties: {
-    conceptName: { pattern: expect.any(String) },
+  expect(variants.at(-1)).toMatchObject({ properties: { conceptName: { pattern: expect.any(String) } } })
+  expect(variants.at(-1)!.properties.history.anyOf[0].properties).toMatchObject({
     q: { properties: {
       current: { description: expect.stringContaining('已戒除时填 false，行为史 status 仍为 present') },
       relief: { description: expect.stringContaining('rest') },
       trigger: { description: expect.stringContaining('日常出行或生活用力统一用 exertion') },
       character: { description: expect.stringContaining('既往发作也必须保留已描述的性质') },
     } },
-  } })
+  })
   expect(input.validate?.(result)).toBe(true)
   expect(input.validate?.({ ...result, departmentMismatch: '' })).toBe(false)
   expect(input.validate?.({ ...result, intents: null })).toBe(false)
@@ -613,6 +652,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
     if (!('trigger' in schema.shape)) continue
     expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
       concept: expect.objectContaining({ enum: [concept] }),
+      history: expect.objectContaining({ anyOf: [expect.objectContaining({ properties: expect.objectContaining({
       q: expect.objectContaining({ properties: expect.objectContaining({
         trigger: expect.objectContaining({
           description: expect.stringContaining('运动训练期间或结束后统一用 exercise'),
@@ -620,6 +660,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
             expect.objectContaining({ required: ['other'] })] }, { type: 'null' }],
         }),
       }) }),
+      }) }), { type: 'null' }] }),
     }) }))
   }
   expect(input.systemPrompt).toContain('当前的否认不能抹去过去发作的性质或诱因')

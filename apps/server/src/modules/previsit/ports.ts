@@ -1,3 +1,5 @@
+import type { TurnProcessing } from './diagnostics.ts'
+export type { TurnProcessing } from './diagnostics.ts'
 import type { FallbackReason } from './fallback.ts'
 export type { FallbackReason } from './fallback.ts'
 import type { PrevisitIntake } from './intake.ts'
@@ -31,7 +33,10 @@ export interface PrevisitTaskPort {
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void
   submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; patientFailed?: boolean }): void
   receive(actor: ActorContext, scope: TaskScope, now: string): PrevisitHandoff | undefined
-  fallbackReasons(actor: ActorContext, scope: TaskScope): ReadonlyMap<number, FallbackReason>
+  turnDiagnostics(actor: ActorContext, scope: TaskScope): {
+    fallbacks: ReadonlyMap<number, FallbackReason>
+    processing: ReadonlyMap<number, TurnProcessing>
+  }
   simulationTurns(actor: ActorContext, scope: TaskScope): PrevisitTurn[]
   handoff(actor: ActorContext, scope: TaskScope): PrevisitHandoff | undefined
 }

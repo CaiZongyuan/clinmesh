@@ -2,7 +2,8 @@ import { failureReason, schemaFailure, transient, type FallbackReason } from './
 import type { RegistrationKnowledge } from './knowledge.ts'
 import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
-import { unsafe } from './output-guard.ts'
+import { emptyProcessing, type TurnProcessing } from './diagnostics.ts'
+import { unsafe, guardRule } from './output-guard.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 
 import { createHash } from 'node:crypto'
@@ -84,15 +85,46 @@ const currentState = '仅当原话明确指向说话当下才记录 .now。一�
 const quoteIndex = z.int().nonnegative().max(64)
 const factIndex = z.int().nonnegative()
 const references = { quote: quoteIndex, factId: factIndex.nullable() }
-const knownChanges = Object.entries(visitFactVocabulary.shape).map(([concept, q]) =>
-  change.extend({
-    ...references,
-    concept: concept.endsWith('.now') ? z.enum([concept]).describe(currentState) : z.enum([concept]),
-    conceptName: z.null(), q,
+const vocabularyByKey = new Map(Object.entries(visitFactVocabulary.shape))
+const eventHeader = change.pick({ concept: true, conceptName: true, subject: true })
+const observation = change.pick({ status: true, time: true, q: true }).extend(references)
+
+function eventPeriods(q: z.ZodType, nowQ = q) {
+  return {
+    history: observation.extend({ q }).nullable().describe('发作史或事件本身，含已知限定。本轮无新增或更正填 null。'),
+    now: observation.extend({ q: nowQ }).nullable().describe(currentState + '明确提及此刻有无症状时独立填写。本轮未涉及或未变填 null。'),
+  }
+}
+
+const knownEvents = [...vocabularyByKey].filter(([key]) => !key.endsWith('.now')).map(([concept, q]) =>
+  eventHeader.extend({
+    concept: z.enum([concept]), conceptName: z.null(),
+    ...eventPeriods(q, vocabularyByKey.get(concept + '.now')),
   }))
-const customChange = change.extend({ ...references, conceptName: change.shape.conceptName.unwrap() })
+const customEvent = eventHeader.extend({ conceptName: change.shape.conceptName.unwrap(), ...eventPeriods(change.shape.q) })
+const eventEnvelope = eventHeader.extend({
+  conceptName: change.shape.conceptName.nullable(), subject: change.shape.subject.nullable(),
+  history: z.json(), now: z.json(),
+})
+const periodEnvelope = observation.extend({ q: z.unknown() })
+
+// 旧工具直接返回单条事实。新请求只给事件分支，独立检查两个时段，绝不从一个时段推演另一个。
+function expandEvent(entry: unknown): unknown[] {
+  if (!entry || typeof entry !== 'object' || !('history' in entry || 'now' in entry)) return [entry]
+  const parsed = eventEnvelope.safeParse(entry)
+  if (!parsed.success || parsed.data.concept.endsWith('.now')) return [undefined]
+  const { history, now, concept, ...header } = parsed.data
+  return [history, now].flatMap((value, index): unknown[] => {
+    if (value === null) return []
+    const period = periodEnvelope.safeParse(value)
+    if (!period.success) return [undefined]
+    const key = index === 1 && vocabularyByKey.has(concept + '.now') ? concept + '.now' : concept
+    return [{ ...header, concept: key, ...period.data }]
+  })
+}
+
 const wireSchema = z.strictObject({
-  changes: z.array(z.union([...knownChanges, customChange])).max(64).describe('逐项提交新增和更正。既往发作与明确的当下状态各占一项，不能只提交其中一项。再基于这些事实组织摘要与回复。'),
+  changes: z.array(z.union([...knownEvents, customEvent])).max(64).describe('按主体和事件提交。既往发作与明确的当下状态各占一项，分别在同一事件的 history 和 now 中选择状态与引文或填 null。再基于这些事实组织摘要与回复。'),
   ...modelSchema.omit({ changes: true }).shape,
   gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一事实目标。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
   card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
@@ -119,7 +151,7 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
     node.required = Object.keys(node.properties)
     const approx = node.properties.approx
     if (typeof approx === 'object') approx.description = '每个数值独立判断是否估计。约数即使上下限相等也填 true，明确精确值才填 false。'
-    if ('factId' in node.properties) {
+    if ('factId' in node.properties || 'conceptName' in node.properties) {
       const { factId, conceptName, quote } = node.properties
       if (typeof factId === 'object') factId.description = '新增必须为 null。修订时填 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
       if (typeof conceptName === 'object') conceptName.description = '已有词表键一律为 null，仅自建键填中文名。'
@@ -172,6 +204,7 @@ export interface TurnContext extends RegistrationKnowledge, Partial<Pick<Previsi
 export interface Suggestion {
   presentation?: Presentation
   rejected: string[]
+  processing?: TurnProcessing
   fallbackReason?: FallbackReason
 
   revision: number
@@ -196,7 +229,7 @@ const framework = [
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
   '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
-  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，不重复已答。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
+  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。没有值得追问的新缺口就收束。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
   '5. 先确定 gap 再写 reply，卡片不能替代问题。除开场、现场求助和收束外 gap 必填。reply 简短通俗，先回应担忧或更正，再问一个问题。核对卡片时直接提问，省去对上文的复述。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
   '按需呈现 card，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。患者明确难以用语言定位时，给 location 示意辅助指认，recordIds 为空，gap 保持在对应概念的 location。部位已清楚则跳过。伴随主症状同时出现的其他部位不适用 symptom.radiation 表达，没有部位名称也先保留事实，不推断病因。',
   '卡片和回复互补。处方卡只说明上次开过，配文只问患者卡中各项与实际情况是否一致，用指代指向卡片，避免重述任何用药动作或指令。指标卡正文用文字解释报告范围的用途，不照抄比较符号，不对个人下结论。已授权展示的记录不自动成为患者自述。',
@@ -204,7 +237,7 @@ const framework = [
   JSON.stringify(vocabulary),
   '提交前逐分句检查 changes。更正中被否定的是旧说法，只修订原事实，不把旧主体、旧限定另记为 absent，回复和摘要也只陈述更正后的内容。对独立表达的肯定或否认逐项记录。',
   currentState,
-  '两者均有依据时，发作史与此刻状态分两项记录。先写发作本身和全部限定，再写 .now。仅明确此刻已无不适才记 .now absent，部分缓解仍有不适记 present，未明确当前状态不得推断。语序不影响记录。不能只在回复、summary 或 time 里提及。仅限患者说出的范围，不从沉默推断。',
+  'changes 按主体与事件组织，concept 用基础键，不带 .now。逐事件独立决定 history（发作史或事件本身）与 now（说话此刻）的状态、引文和修订目标。本轮未涉及或无变化的时段填 null，不能填 not-asked 或 unknown 来占位。两者均有依据时同一事件的两个字段都要填，先写发作本身和全部限定，再写此刻状态。词表中有 .now 时由系统映射 now，其他概念沿用基础键。病史、行为和用药等单一事实写 history，当前行为用其限定表达。仅明确此刻已无不适才记 .now absent，部分缓解仍有不适记 present，未明确当前状态不得推断。语序不影响记录。不能只在回复、summary 或 time 里提及。仅限患者说出的范围，不从沉默推断。',
 ].join('\n')
 
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -289,16 +322,27 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     const presentation = ref.success && resolveCard(ref.data, [...context.records ?? [], ...prior], view)
     const card = ref.success && presentation ? ref.data : null
     if (raw.card && !card) reject('reference')
-    const changes = raw.changes.slice(0, 64).flatMap(entry => {
+    const processing = emptyProcessing()
+    const candidates = raw.changes.flatMap(expandEvent)
+    processing.candidates = candidates.length
+    const changes = candidates.slice(0, 64).flatMap(entry => {
       // 严格请求按编号引用。兼容已有工具逐字返回的引文，两条路径都必须通过同一出处校验。
       if (entry && typeof entry === 'object' && 'quote' in entry) {
         const index = quoteIndex.safeParse(entry.quote)
-        if (index.success) entry = { ...entry, quote: quotes[index.data] }
+        if (index.success) {
+          if (!quotes[index.data]) {
+            processing.rejected.push('quote')
+            reject('source')
+            return []
+          }
+          entry = { ...entry, quote: quotes[index.data] }
+        }
       }
       if (entry && typeof entry === 'object' && 'factId' in entry && typeof entry.factId === 'number') {
         const index = factIndex.safeParse(entry.factId)
         const fact = index.success && view.visitFacts.facts[index.data]
         if (!fact) {
+          processing.rejected.push('fact-index')
           reject('change')
           return []
         }
@@ -306,11 +350,14 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       }
       const parsed = decodedChange.safeParse(entry)
       if (parsed.success && text.includes(parsed.data.quote)) return [parsed.data]
-      console.info('[previsit] 候选未采纳 ' + (parsed.success ? 'quote' : 'change-schema'))
+      processing.rejected.push(parsed.success ? 'quote' : 'change-schema')
       reject('source')
       return []
     })
-    if (raw.changes.length > 64) reject('limit')
+    if (candidates.length > 64) {
+      reject('limit')
+      processing.rejected.push('limit')
+    }
     const clues = raw.clues?.flatMap(entry => {
       const parsed = modelSchema.shape.clues.unwrap().element.safeParse(entry)
       if (parsed.success && text.includes(parsed.data.quote) && !unsafe(parsed.data.title, terms)) return [parsed.data]
@@ -318,8 +365,10 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       return []
     })
     const questions = raw.questions?.filter(question => text.includes(question) || reject('question'))
-    const validReply = cardSchema.safeParse({ id: 'conversation', item: 'conversation', version: 1,
-      kind: 'text', question: raw.reply, options: [], groups: [] }).success && !unsafe(raw.reply, terms)
+    const validText = cardSchema.safeParse({ id: 'conversation', item: 'conversation', version: 1,
+      kind: 'text', question: raw.reply, options: [], groups: [] }).success
+    processing.replyGuard = guardRule(raw.reply, terms) ?? (validText ? undefined : 'text-schema')
+    const validReply = !processing.replyGuard
     if (!validReply) reject('reply')
     const safeField = (value: string | undefined) => {
       if (!value || !unsafe(value, terms)) return value
@@ -331,7 +380,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       changes, clues, questions, card, guides, reply: validReply ? raw.reply : '这个问题请医生当面判断。',
       gap: raw.gap && unsafe(raw.gap, terms) ? null : raw.gap,
     })
-    return { ...result, output, ...(presentation && { presentation }) }
+    return { ...result, processing, output, ...(presentation && { presentation }) }
   } catch (error) {
     rejected.push('unavailable')
     const fallbackReason = failure ?? (signal.aborted ? failureReason(error, signal)

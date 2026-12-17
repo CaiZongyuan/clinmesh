@@ -467,11 +467,35 @@ describe('真实患者入口的受控驱动', () => {
       .toMatchObject([{ turn: 0, openingMode: 'degraded', modelUnavailable: true, fallbackReason: { category: 'http', httpStatus: 503 } }])
   })
 
+  it('逐轮记录展开候选、采纳数、拒绝类别和守卫分类，不泄露被拒内容', async context => {
+    const state = { status: 'present', quote: 0, time: null, q: {}, factId: null }
+    const { options } = await stub(context, {
+      ...exercise, reply: '您这是肺炎。', changes: [
+        { subject: 'self', concept: 'symptom.chest-discomfort', conceptName: null,
+          history: state, now: { ...state, factId: 42 } },
+        { ...state, concept: 'symptom.dizziness', quote: '伪造模型引文' },
+      ],
+    })
+    const { report, jsonPath, markdownPath } = await runAcceptanceSuite({ ...options, caseIds: ['PV-17'], runsPerCase: 1 })
+    const turns = report.cases[0]!.attempts[0]!.diagnostics.turns
+    expect(turns).toMatchObject([
+      { processing: { candidates: 0, accepted: 0, rejected: [] } },
+      { processing: { candidates: 3, accepted: 1, rejected: ['fact-index', 'quote'], replyGuard: 'diagnosis' } },
+    ])
+    expect(JSON.stringify(turns[1]!.raw)).not.toContain('processing')
+    for (const path of [jsonPath, markdownPath]) {
+      const text = readFileSync(path, 'utf8')
+      expect(text).toContain('replyGuard')
+      expect(text).not.toMatch(/伪造模型引文|您这是肺炎/)
+    }
+  })
+
   it('PV-29 开场触发守卫换成固定句也不能判为模型开场', async context => {
     const { options, calls, openings } = await stub(context)
     openings.push({ reply: '建议服用阿司匹林。' })
     const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-29'], runsPerCase: 1 })
     expect(calls).toHaveLength(1)
+    expect(report.cases[0]!.attempts[0]!.diagnostics.turns[0]).toMatchObject({ processing: { replyGuard: 'medication' } })
     expect(report.cases[0]!.attempts[0]).toMatchObject({
       passed: false, diagnostics: { turns: [{ openingMode: 'fixed', replyText: '这个问题请医生当面判断。' }] },
     })
