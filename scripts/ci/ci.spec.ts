@@ -623,6 +623,34 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(turboJson.tasks.test?.dependsOn).toBeUndefined()
     expect(turboJson.tasks.test?.cache).toBe(false)
     expect(turboJson.tasks['@clinmesh/docs#build']?.cache).toBe(false)
+
+    const rootPkg = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> }
+    expect(rootPkg.scripts.typecheck).toContain('turbo run typecheck --concurrency=2')
+
+    const serverPkg = JSON.parse(readFileSync('apps/server/package.json', 'utf8')) as { scripts: Record<string, string> }
+    expect(serverPkg.scripts['typecheck:src']).toContain('tsconfig.src.json')
+    expect(serverPkg.scripts['typecheck:tests']).toContain('tsconfig.tests.json')
+    expect(serverPkg.scripts.typecheck).toBe('pnpm run typecheck:src && pnpm run typecheck:tests')
+
+    const serverSrcTsconfig = JSON.parse(readFileSync('apps/server/tsconfig.src.json', 'utf8')) as {
+      compilerOptions?: { composite?: boolean; declaration?: boolean; emitDeclarationOnly?: boolean }
+      include?: string[]
+    }
+    expect(serverSrcTsconfig.compilerOptions).toMatchObject({
+      composite: true,
+      declaration: true,
+      emitDeclarationOnly: true,
+    })
+    expect(serverSrcTsconfig.include).toEqual(expect.arrayContaining(['src/**/*.ts', 'src/**/*.json']))
+
+    const serverTestsTsconfig = JSON.parse(readFileSync('apps/server/tsconfig.tests.json', 'utf8')) as {
+      compilerOptions?: { noEmit?: boolean }
+      references?: Array<{ path: string }>
+      include?: string[]
+    }
+    expect(serverTestsTsconfig.compilerOptions?.noEmit).toBe(true)
+    expect(serverTestsTsconfig.references).toEqual([{ path: './tsconfig.src.json' }])
+    expect(serverTestsTsconfig.include).toEqual(expect.arrayContaining(['src/**/*.d.ts', 'tests/**/*.ts']))
   })
 })
 

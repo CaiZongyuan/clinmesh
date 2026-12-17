@@ -41,7 +41,7 @@
     "init:reference-data": "pnpm --filter @clinmesh/server init:reference-data",
     "credentials:reencrypt": "pnpm --filter @clinmesh/server credentials:reencrypt",
     "build": "turbo run build",
-    "typecheck": "turbo run typecheck && tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.ci.json",
+    "typecheck": "turbo run typecheck --concurrency=2 && tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.ci.json",
     "clinmesh": "pnpm --filter @clinmesh/cli clinmesh",
     "lint": "oxlint apps packages scripts --deny-warnings",
     "lint:ui-consistency": "tsx scripts/verify/lint-ui-consistency.ts",
