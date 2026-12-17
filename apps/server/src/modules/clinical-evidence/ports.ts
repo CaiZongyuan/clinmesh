@@ -1,3 +1,4 @@
+import type { VisitFacts, VisitFactSource, VisitFactWrite } from '@clinmesh/contracts/visit-facts'
 import type { SubjectPackBinding, SubjectPackKey, SubjectPackWriteInput, PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
 import type { packBindingPlanInventorySchema, packBindingPlanSnapshotSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
@@ -202,6 +203,23 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
   'clinical-evidence.reported-facts', { owner: 'clinical-evidence', description: 'Trusted in-process registration and clinician verification in the caller command transaction' },
 )
 
+export interface VisitFactScope {
+  readonly patientId: string
+  readonly visitId: string
+}
+
+type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
+
+export interface VisitFactsPort {
+  read(actor: ActorContext, scope: VisitFactScope, version?: number): VisitFacts | undefined
+  writeInCurrentTransaction(actor: ActorContext, scope: VisitFactScope, input: VisitFactWrite,
+    resolveSource: (source: SourceLocator<VisitFactSource>) => string | undefined): VisitFacts
+}
+
+export const VISIT_FACTS_PORT = createPortToken<VisitFactsPort>(
+  'clinical-evidence.visit-facts', { owner: 'clinical-evidence', description: '按就诊版本读取，在调用方命令事务中核对出处并写入' },
+)
+
 export interface OutpatientSubjectResolution {
   readonly triage?: { id: string; version: number; chiefComplaint: string } | undefined
   readonly registrationId?: string | undefined
@@ -216,6 +234,7 @@ export interface OutpatientSubjectResolution {
 }
 
 export interface OutpatientSubjectResolverPort {
+  readPatientTurn?(actor: ActorContext, visit: OutpatientSubjectResolution, sessionId: string, turn: number): string | undefined
   listOpenVisits?(scope: DiseasePackDeclarationContext, patientId?: string): PackVisit[]
   resolveOutpatientSubject(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,

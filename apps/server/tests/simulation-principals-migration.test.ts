@@ -32,7 +32,7 @@ it('0188 仅保留 sandbox 仿真主体，新库与从 0187 升级的工作区�
       SELECT workspace_id, actor_id FROM workspace_actor WHERE actor_id LIKE 'system:simulation-%' ORDER BY actor_id
     `).all()
     expect(simulationActors(legacy)).toHaveLength(6)
-    expect(applyMigrations(legacy).applied).toEqual(['0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql'])
     for (const db of [legacy, fresh]) {
       for (const workspaceId of ['s', 'l']) provisionWorkspaceSystemActors(db, { workspaceId })
       expect(simulationActors(db)).toEqual([

@@ -157,6 +157,13 @@ function createOutpatientSubjectResolver(
 ): OutpatientSubjectResolverPort {
   return {
     listOpenVisits: (scope, patientId) => cases?.listOpenPackVisits(scope, patientId).map(row => ({ ...row, kind: 'outpatient' as const })) ?? [],
+    readPatientTurn(actor, visit, sessionId, turn) {
+      const session = cases?.boundPrevisit(actor, visit.caseId, visit.patientId)
+        .map(row => rowSchema.parse(row))
+        .find(row => row.session_id === sessionId && row.visit_id === visit.registrationId)
+      const answer = session?.turns_json[turn - 1]?.answer.value
+      return typeof answer === 'string' ? answer : undefined
+    },
     resolveOutpatientSubject(scope, caseId) {
       if (cases === undefined) return undefined
       const row = cases.findSubjectBinding(scope, caseId)
