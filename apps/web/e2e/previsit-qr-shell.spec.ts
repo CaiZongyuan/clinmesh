@@ -78,7 +78,16 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   })
   await mobilePage.goto(entryUrl)
 
-  // 确认 URL 令牌已立即擦除、展示脱敏科室标签与实时候诊排队卡片，且零回显患者姓名；顶部不包含冗余「零档案回显」
+  // 确认 URL 令牌已立即擦除、先展示「中山医院院内助手」双场景首页（零姓名、无底部输入框），验证「专家解答」占位后点击「诊前助手」进入预问诊
+  await expect(mobilePage.getByText('中山医院院内助手', { exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(mobilePage.locator('body')).not.toContainText('周明远')
+  await expect(mobilePage.locator('.cm-composer')).toHaveCount(0)
+  expect(mobilePage.url()).not.toContain('#')
+  await mobilePage.getByRole('button', { name: /专家解答/ }).click()
+  await expect(mobilePage.getByText(/「专家解答」功能建设中，敬请期待/)).toBeVisible()
+  await mobilePage.getByRole('button', { name: /诊前助手/ }).click()
+
+  // 确认进入「中山医院诊前助手」、展示脱敏科室标签与实时候诊排队卡片，且零回显患者姓名；顶部不包含冗余「零档案回显」
   await expect(mobilePage.getByText('中山医院诊前助手', { exact: true })).toBeVisible({ timeout: 10_000 })
   await expect(mobilePage.getByText('耳科', { exact: true })).toBeVisible()
   const queueCard = mobilePage.getByLabel('实时候诊排队卡片')

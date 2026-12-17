@@ -7,6 +7,8 @@ import { usePrevisitVoiceButton } from './use-previsit-voice-button.ts'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   PREVISIT_MAX_ATTACHMENTS,
+  PREVISIT_TRIAL_PROFILES,
+  previsitTrialProfileIdSchema,
   type PrevisitAgentFinding,
   type PrevisitAllergyStatus,
   type PrevisitAssistInput,
@@ -21,6 +23,7 @@ import {
   type PrevisitRespondent,
   type PrevisitReport,
   type PrevisitTranscriptEntry,
+  type PrevisitTrialProfileId,
   type PrevisitVisualContent,
   type PrevisitWidget,
   type PrevisitWidgetKind,
@@ -43,6 +46,7 @@ import {
   CameraIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   FileTextIcon,
   KeyboardIcon,
   MicIcon,
@@ -72,6 +76,8 @@ export interface PrevisitContentProps {
   readonly onSubmit: (input: PrevisitIntakeSubmitInput) => Promise<boolean>
   readonly onAssist?: (input: PrevisitAssistInput) => Promise<PrevisitAssistResponse | undefined>
   readonly onRefreshQueue?: () => Promise<void>
+  readonly onBackToHome?: (() => void) | undefined
+  readonly onRestartTrial?: ((profile?: PrevisitTrialProfileId) => Promise<void>) | undefined
   readonly onUploadAttachment?: (input: {
     readonly file: File
     readonly kind: PrevisitAttachmentKind
@@ -242,6 +248,8 @@ export function PrevisitContent({
   onSubmit,
   onAssist,
   onRefreshQueue,
+  onBackToHome,
+  onRestartTrial,
   onUploadAttachment,
   onDeleteAttachment,
   onLoadAttachmentPreview,
@@ -250,6 +258,14 @@ export function PrevisitContent({
   const blueprint = useMemo(
     () => resolvePrevisitDepartmentBlueprint(view.context.departmentId, view.context.departmentNameZh),
     [view.context.departmentId, view.context.departmentNameZh],
+  )
+  const starterComplaints = useMemo(
+    () => (
+      view.trial !== undefined && view.context.departmentId !== 'department-ent'
+        ? blueprint.complaints.slice(0, 4)
+        : STARTER_COMPLAINTS
+    ),
+    [blueprint, view.context.departmentId, view.trial],
   )
   const isRevisit = view.context.visitKind === 'revisit'
 
@@ -1266,11 +1282,26 @@ export function PrevisitContent({
       </div>
       <div className="cm-head-bar">
         <div className="cm-brand-strip">
-          <span className="cm-brand-ai-mark" aria-hidden="true">
-            <SparklesIcon />
-          </span>
+          {onBackToHome !== undefined ? (
+            <button
+              type="button"
+              className="cm-head-back-btn"
+              aria-label="返回院内助手首页"
+              title="返回院内助手首页"
+              disabled={busy || agentThinking}
+              onClick={onBackToHome}
+            >
+              <ChevronLeftIcon />
+            </button>
+          ) : (
+            <span className="cm-brand-ai-mark" aria-hidden="true">
+              <SparklesIcon />
+            </span>
+          )}
           <span className="cm-brand-title">{PREVISIT_BRAND_TITLE}</span>
-          <span className="cm-badge cm-badge-info">{PREVISIT_DEPARTMENT_BADGE}</span>
+          <span className="cm-badge cm-badge-info">
+            {view.trial !== undefined ? view.context.departmentNameZh : PREVISIT_DEPARTMENT_BADGE}
+          </span>
         </div>
         <div className="cm-head-tools">
           {!showReceipt && (
@@ -1307,6 +1338,38 @@ export function PrevisitContent({
           )}
         </div>
       </div>
+      {view.trial !== undefined && onRestartTrial !== undefined && (
+        <div className="cm-trial-bar" role="region" aria-label="试诊快捷控制栏">
+          <span className="cm-trial-pill">
+            试诊 {view.trial.slotNumber}/{view.trial.maxSlots}
+          </span>
+          <select
+            className="cm-trial-select"
+            aria-label="切换试诊科室"
+            disabled={busy || agentThinking}
+            value={view.trial.profile}
+            onChange={(event) => {
+              const parsed = previsitTrialProfileIdSchema.safeParse(event.target.value)
+              if (parsed.success) void onRestartTrial(parsed.data)
+            }}
+          >
+            {PREVISIT_TRIAL_PROFILES.map(item => (
+              <option key={item.profile} value={item.profile}>
+                {item.nameZh}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="cm-trial-refresh-btn"
+            disabled={busy || agentThinking}
+            onClick={() => { void onRestartTrial(view.trial?.profile) }}
+          >
+            <RefreshIcon />
+            <span>换新码</span>
+          </button>
+        </div>
+      )}
     </header>
   )
 
@@ -1586,6 +1649,16 @@ export function PrevisitContent({
           {error && <p className="cm-alert-error" role="alert">{error}</p>}
 
           <div className="cm-actions">
+            {view.trial !== undefined && onRestartTrial !== undefined && (
+              <button
+                type="button"
+                className="cm-btn cm-btn-primary"
+                disabled={busy}
+                onClick={() => { void onRestartTrial(view.trial?.profile) }}
+              >
+                再试一轮
+              </button>
+            )}
             <button
               type="button"
               className="cm-btn cm-btn-secondary"
@@ -1672,7 +1745,7 @@ export function PrevisitContent({
               </div>
             ) : (
               <div className="cm-quick-replies">
-                {STARTER_COMPLAINTS.map(option => (
+                {starterComplaints.map(option => (
                   <button
                     key={option.id}
                     type="button"

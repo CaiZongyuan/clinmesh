@@ -98,6 +98,14 @@ function readPriorPatientSignals(
   readonly priorCorpus: string
   readonly priorSignalTags: readonly string[]
 } {
+  if (input.patientId.startsWith('trial-patient:')) {
+    return {
+      priorVisitCount: 0,
+      priorConditionCodes: [],
+      priorCorpus: '',
+      priorSignalTags: [],
+    }
+  }
   const completedVisits = z.object({ cnt: z.number().int().nonnegative() }).parse(
     database.driver.prepare(`
       SELECT COUNT(*) AS cnt

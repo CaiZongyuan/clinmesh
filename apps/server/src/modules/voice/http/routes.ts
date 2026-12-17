@@ -49,8 +49,11 @@ function voiceErrorResponse(
 const previsitVoicePath = '/api/patient-channel/previsit/voice'
 
 function requirePrevisit(channel: PatientChannelPort, headers: Headers, page: string, write = false) {
-  const cookie = parseCookies(headers.get('cookie') ?? '', 'cm_patient').cm_patient ?? ''
-  const session = channel.authenticate(cookie, page, write ? 'write' : undefined)
+  const usage = write ? 'write' : undefined
+  const cookieHeader = headers.get('cookie') ?? ''
+  const session = channel.authenticateCookieHeader !== undefined
+    ? channel.authenticateCookieHeader(cookieHeader, page, usage)
+    : channel.authenticate(parseCookies(cookieHeader, 'cm_patient').cm_patient ?? '', page, usage)
   if (session.scopeKind !== 'previsit') {
     throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '无权处理该事项')
   }

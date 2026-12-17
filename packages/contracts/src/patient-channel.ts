@@ -46,6 +46,65 @@ export const patientSessionSchema = z.strictObject({
 })
 export type PatientSession = z.infer<typeof patientSessionSchema>
 
+// ── Opt-In 5-Slot FIFO Trial Pool Schemas (Zero Consultation Queue Sync) ─────
+
+export const PREVISIT_TRIAL_MAX_SLOTS = 5
+
+export const previsitTrialProfileIdSchema = z.enum([
+  'ent',
+  'cardiology',
+  'general',
+  'gastroenterology',
+  'endocrinology',
+])
+export type PrevisitTrialProfileId = z.infer<typeof previsitTrialProfileIdSchema>
+
+export interface PrevisitTrialProfileSpec {
+  readonly profile: PrevisitTrialProfileId
+  readonly departmentId: string
+  readonly nameZh: string
+  readonly nameEn: string
+}
+
+export const PREVISIT_TRIAL_PROFILES: readonly PrevisitTrialProfileSpec[] = [
+  { profile: 'ent', departmentId: 'department-ent', nameZh: '耳科', nameEn: 'Otology' },
+  { profile: 'cardiology', departmentId: 'department-cardiology', nameZh: '心血管内科', nameEn: 'Cardiology' },
+  { profile: 'general', departmentId: 'department-general-medicine', nameZh: '全科医学科', nameEn: 'General Medicine' },
+  { profile: 'gastroenterology', departmentId: 'department-gastroenterology', nameZh: '消化内科', nameEn: 'Gastroenterology' },
+  { profile: 'endocrinology', departmentId: 'department-endocrinology', nameZh: '内分泌科', nameEn: 'Endocrinology' },
+] as const
+
+/** Resolves a previsit trial department profile, defaulting to Otology (`'ent'`). */
+export function resolvePrevisitTrialProfile(profile?: PrevisitTrialProfileId): PrevisitTrialProfileSpec {
+  return PREVISIT_TRIAL_PROFILES.find(item => item.profile === (profile ?? 'ent')) ?? PREVISIT_TRIAL_PROFILES[0]!
+}
+
+export const previsitTrialIssueInputSchema = z.strictObject({
+  profile: previsitTrialProfileIdSchema.optional(),
+})
+export type PrevisitTrialIssueInput = z.infer<typeof previsitTrialIssueInputSchema>
+
+export const previsitTrialIssueResponseSchema = z.strictObject({
+  entryToken: z.string().min(1).max(256),
+  entryPath: z.string().min(1).max(512),
+  sessionId: z.uuid(),
+  expiresAt: z.iso.datetime({ offset: true }),
+  slotNumber: z.int().min(1).max(PREVISIT_TRIAL_MAX_SLOTS),
+  activeCount: z.int().min(1).max(PREVISIT_TRIAL_MAX_SLOTS),
+  maxSlots: z.literal(PREVISIT_TRIAL_MAX_SLOTS),
+  profile: previsitTrialProfileIdSchema,
+  departmentNameZh: z.string().min(1).max(128),
+})
+export type PrevisitTrialIssueResponse = z.infer<typeof previsitTrialIssueResponseSchema>
+
+export const previsitTrialViewSchema = z.strictObject({
+  slotNumber: z.int().min(1).max(PREVISIT_TRIAL_MAX_SLOTS),
+  activeCount: z.int().min(1).max(PREVISIT_TRIAL_MAX_SLOTS),
+  maxSlots: z.literal(PREVISIT_TRIAL_MAX_SLOTS),
+  profile: previsitTrialProfileIdSchema,
+})
+export type PrevisitTrialView = z.infer<typeof previsitTrialViewSchema>
+
 // ── Desensitized Context & Extension Sockets (Zero PHI Leakage) ──────────────
 
 export const previsitAgeBandSchema = z.enum(['child', 'adolescent', 'adult', 'older-adult', 'unknown'])
@@ -546,6 +605,7 @@ export type PrevisitQueueStatus = z.infer<typeof previsitQueueStatusSchema>
 export const previsitIntakeViewSchema = z.strictObject({
   context: previsitIntakeContextSchema,
   queue: previsitQueueStatusSchema.optional(),
+  trial: previsitTrialViewSchema.optional(),
   status: z.enum(['active', 'submitted']),
   revision: z.int().nonnegative(),
   respondent: previsitRespondentSchema.nullable(),

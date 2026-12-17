@@ -1008,6 +1008,7 @@ export interface OutpatientPrevisitChannelPort {
   uploadAttachment(session: PatientChannelSession, input: PrevisitAttachmentUploadInput): PrevisitIntakeView
   readAttachment(session: PatientChannelSession, attachmentId: string): PrevisitAttachmentBinary
   deleteAttachment(session: PatientChannelSession, attachmentId: string): PrevisitIntakeView
+  cleanupTrialSession?(sessionId: string): void
 }
 
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {

@@ -181,6 +181,7 @@ export interface CreateClinMeshRuntimeOptions {
   llmProxyHosts?: readonly string[]
   llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
+  previsitTrialEntry?: boolean
   previsitWorkbenchOnly?: boolean
   previsitVision?: PrevisitVisionConfig
   ai?: {
@@ -1460,6 +1461,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const patientChannel = new PatientChannelService({
       unit: unitOfWork,
       ...(resolvedPatientPublicOrigin === undefined ? {} : { publicOrigin: resolvedPatientPublicOrigin }),
+      trialEntryEnabled: options.previsitTrialEntry === true,
       ...clockOptions,
       virtualTimeForEpoch: (scope) => {
         try {
@@ -1468,6 +1470,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           return undefined
         }
       },
+    })
+    patientChannel.onTrialSessionEvicted((sessionId) => {
+      workflow.outpatientService.previsit?.cleanupTrialSession?.(sessionId)
+      providerRegistry?.clearPrevisitSession(sessionId)
+      voice?.clearPrevisitVoiceSession?.(sessionId)
     })
 
     moduleHost = await ModuleHost.boot({
@@ -1719,6 +1726,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         generationAbort.abort()
         unsubscribeModelRecovery?.()
         unsubscribeModelRecovery = undefined
+        patientChannel.clearTrialSessions()
         closePromise = (async () => {
           try {
             await Promise.allSettled([

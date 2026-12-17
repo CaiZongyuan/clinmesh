@@ -102,9 +102,9 @@ export function createIdentityRouter(deps: {
       identity.assertTrustedMutation(new Headers({ origin }))
       const parsed = exchangeEntrySchema.safeParse(await context.req.json())
       if (!parsed.success) return invalidInputResponse(context, undefined, parsed.error)
-      const { cookie, pageId, data } = channel().exchange(parsed.data.entryToken, safeRemoteAddress(context))
+      const { cookie, cookieName, pageId, data } = channel().exchange(parsed.data.entryToken, safeRemoteAddress(context))
       context.header('X-Patient-Page', pageId)
-      setCookie(context, 'cm_patient', cookie, {
+      setCookie(context, cookieName ?? 'cm_patient', cookie, {
         path: '/api/patient-channel',
         httpOnly: true,
         sameSite: 'Strict',

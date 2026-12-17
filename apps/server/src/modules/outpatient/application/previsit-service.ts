@@ -167,6 +167,7 @@ export class PrevisitService {
   readonly #repository: PrevisitRepository
   readonly #aiTimeoutMs: number
   readonly #turnAiTimeoutMs: number
+  readonly #trialIntakes = new Map<string, PrevisitIntakeRow>()
   #ai: PrevisitAiPort | undefined
   #vision: PrevisitVisionPort | undefined
   #clinicalContext: PrevisitClinicalContextPort | undefined
@@ -207,6 +208,47 @@ export class PrevisitService {
     this.#onSessionClosed = onClose
   }
 
+  cleanupTrialSession(sessionId: string): void {
+    const existing = this.#trialIntakes.get(sessionId)
+    this.#trialIntakes.delete(sessionId)
+    if (existing !== undefined && this.#attachmentStore !== undefined) {
+      try {
+        const attachments = parsePrevisitAttachmentsJson(existing.attachments_json)
+        for (const ref of attachments) {
+          if (ref.mimeType !== undefined) {
+            this.#attachmentStore.remove({
+              sessionId,
+              attachmentId: ref.attachmentId,
+              mimeType: ref.mimeType,
+            })
+          }
+        }
+      } catch {
+        // Best-effort temp attachment cleanup when FIFO pool recycles a slot.
+      }
+    }
+    if (this.#onSessionClosed !== undefined) {
+      try {
+        this.#onSessionClosed(sessionId)
+      } catch {
+        // Best-effort RAM cleanup must never block eviction.
+      }
+    }
+  }
+
+  #assertOpenVisit(session: PatientChannelSession) {
+    if (session.trial !== undefined) {
+      return {
+        caseId: `trial-case:${session.sessionId}`,
+        patientId: session.patientId,
+        departmentId: session.departmentId,
+        visitDate: session.visitDate,
+        registrationId: session.scopeId,
+      }
+    }
+    return this.#assertOpenRegistration(session)
+  }
+
   #assertOpenRegistration(session: PatientChannelSession) {
     const visit = this.#cases.findPrevisitRegistration(session)
     if (visit === undefined || visit.patientId !== session.patientId) {
@@ -219,6 +261,16 @@ export class PrevisitService {
     session: PatientChannelSession,
     visit: { readonly caseId: string; readonly departmentId: string; readonly visitDate: string },
   ): PrevisitIntakeContext {
+    if (session.trial !== undefined) {
+      return previsitIntakeContextSchema.parse({
+        departmentId: session.departmentId,
+        departmentNameZh: session.trial.departmentNameZh,
+        departmentNameEn: session.trial.departmentNameEn,
+        visitKind: 'initial',
+        ageBand: 'adult',
+        sex: 'unknown',
+      })
+    }
     const departments = this.#catalog.listOutpatientItemsByKindAndIds(
       session,
       'department',
@@ -239,6 +291,20 @@ export class PrevisitService {
   }
 
   #buildQueueStatus(session: PatientChannelSession): PrevisitQueueStatus | undefined {
+    if (session.trial !== undefined) {
+      return previsitQueueStatusSchema.parse({
+        stage: 'awaiting-doctor',
+        queueNumber: `试${String(session.trial.slotNumber).padStart(2, '0')} 号`,
+        clinicRoomZh: `${session.trial.departmentNameZh}（免挂号试诊）`,
+        aheadCount: 0,
+        inConsultationCount: 0,
+        totalWaitingCount: session.trial.activeCount,
+        estimatedWaitMinutes: 0,
+        priorityElevated: false,
+        acuityLabelZh: `试诊池 ${session.trial.slotNumber}/${session.trial.maxSlots}`,
+        updatedAt: session.now,
+      })
+    }
     const queueCtx = this.#cases.readPrevisitQueueContext(session, session.scopeId)
     if (queueCtx === undefined) return undefined
 
@@ -297,6 +363,7 @@ export class PrevisitService {
       departmentId: visit.departmentId,
       complaintText,
     })
+    if (session.trial !== undefined) return base
     const queueCtx = this.#cases.readPrevisitQueueContext(session, session.scopeId)
     const triageComplaint = queueCtx?.triageChiefComplaint?.trim()
     if (base === undefined) {
@@ -316,10 +383,21 @@ export class PrevisitService {
     }
   }
 
+  #toTrialView(session: PatientChannelSession) {
+    if (session.trial === undefined) return undefined
+    return {
+      slotNumber: session.trial.slotNumber,
+      activeCount: session.trial.activeCount,
+      maxSlots: session.trial.maxSlots,
+      profile: session.trial.profile,
+    }
+  }
+
   #toIntakeView(
     row: PrevisitIntakeRow,
     context: PrevisitIntakeContext,
     queue?: PrevisitQueueStatus,
+    session?: PatientChannelSession,
   ): PrevisitIntakeView {
     const parsed = previsitContentSchema.safeParse(parsePrevisitContentJson(row.content_json))
     // Privacy red line: never echo server-inferred prior-history disease pack names back to unverified phone views.
@@ -328,9 +406,11 @@ export class PrevisitService {
           ? { ...parsed.data, matchedDiseasePacks: [] }
           : parsed.data)
       : null
+    const trialView = session === undefined ? undefined : this.#toTrialView(session)
     return previsitIntakeViewSchema.parse({
       context,
       ...(queue === undefined ? {} : { queue }),
+      ...(trialView === undefined ? {} : { trial: trialView }),
       status: row.status === 'submitted' ? 'submitted' : 'active',
       revision: row.revision,
       respondent: row.respondent,
@@ -342,15 +422,86 @@ export class PrevisitService {
     })
   }
 
+  #upsertTrialIntakeRow(
+    session: PatientChannelSession,
+    input: {
+      readonly expectedRevision: number
+      readonly respondent: PrevisitIntakeSubmitInput['respondent']
+      readonly content: PrevisitIntakeSubmitInput['content']
+      readonly artifacts: ReturnType<typeof buildPrevisitArtifacts>
+      readonly status: 'active' | 'submitted'
+    },
+  ): PrevisitIntakeRow | undefined {
+    const submittedAt = input.status === 'submitted' ? session.now : null
+    const existing = this.#trialIntakes.get(session.sessionId)
+    if (input.expectedRevision === 0) {
+      if (existing !== undefined) return undefined
+      const created: PrevisitIntakeRow = {
+        workspace_id: session.workspaceId,
+        epoch: session.epoch,
+        session_id: session.sessionId,
+        patient_id: session.patientId,
+        registration_id: session.scopeId,
+        case_id: null,
+        department_id: session.departmentId,
+        visit_date: session.visitDate,
+        status: input.status,
+        respondent: input.respondent,
+        content_json: JSON.stringify(input.content),
+        summary: input.artifacts.summary,
+        opening_prompt: input.artifacts.openingPrompt,
+        red_flags_json: JSON.stringify(input.artifacts.redFlags),
+        pending_follow_ups_json: JSON.stringify(input.artifacts.pendingFollowUps),
+        clinical_draft_json: JSON.stringify(input.artifacts.clinicalDraft),
+        attachments_json: '[]',
+        revision: 1,
+        submitted_at: submittedAt,
+        bound_at: null,
+        updated_at: session.now,
+      }
+      this.#trialIntakes.set(session.sessionId, created)
+      return created
+    }
+    if (
+      existing === undefined
+      || existing.patient_id !== session.patientId
+      || existing.registration_id !== session.scopeId
+      || existing.revision !== input.expectedRevision
+      || (existing.status !== 'active' && existing.status !== 'submitted')
+    ) {
+      return undefined
+    }
+    const updated: PrevisitIntakeRow = {
+      ...existing,
+      respondent: input.respondent,
+      content_json: JSON.stringify(input.content),
+      summary: input.artifacts.summary,
+      opening_prompt: input.artifacts.openingPrompt,
+      red_flags_json: JSON.stringify(input.artifacts.redFlags),
+      pending_follow_ups_json: JSON.stringify(input.artifacts.pendingFollowUps),
+      clinical_draft_json: JSON.stringify(input.artifacts.clinicalDraft),
+      status: input.status,
+      submitted_at: submittedAt ?? existing.submitted_at,
+      revision: existing.revision + 1,
+      updated_at: session.now,
+    }
+    this.#trialIntakes.set(session.sessionId, updated)
+    return updated
+  }
+
   read(session: PatientChannelSession): PrevisitIntakeView {
-    const visit = this.#assertOpenRegistration(session)
+    const visit = this.#assertOpenVisit(session)
     const context = this.#buildDesensitizedContext(session, visit)
     const queue = this.#buildQueueStatus(session)
-    const row = this.#repository.findBySessionId(session, session.sessionId)
+    const row = session.trial !== undefined
+      ? this.#trialIntakes.get(session.sessionId)
+      : this.#repository.findBySessionId(session, session.sessionId)
     if (row === undefined) {
+      const trialView = this.#toTrialView(session)
       return previsitIntakeViewSchema.parse({
         context,
         ...(queue === undefined ? {} : { queue }),
+        ...(trialView === undefined ? {} : { trial: trialView }),
         status: 'active',
         revision: 0,
         respondent: null,
@@ -369,33 +520,59 @@ export class PrevisitService {
     ) {
       throw new IdentityError('PATIENT_CHANNEL_ENTRY_INVALID', '患者入口无效或已过期')
     }
-    return this.#toIntakeView(row, context, queue)
+    return this.#toIntakeView(row, context, queue, session)
+  }
+
+  #prepareContentAndArtifacts(
+    session: PatientChannelSession,
+    visit: { readonly caseId: string; readonly departmentId: string; readonly visitDate: string },
+    context: PrevisitIntakeContext,
+    input: PrevisitIntakeSubmitInput,
+  ) {
+    let contentToStore = input.content
+    if (input.content.kind === 'visual-v1') {
+      const blueprint = resolvePrevisitDepartmentBlueprint(context.departmentId, context.departmentNameZh)
+      const complaintText = [
+        ...resolvePrevisitComplaintLabels(input.content.selectedComplaints, blueprint),
+        input.content.freeNote ?? '',
+        ...input.content.agentFindings.map(item => `${item.label} ${item.value}`),
+        ...input.content.dynamicFollowUpAnswers.map(item => item.label),
+      ].join(' ')
+      const clinicalCtx = this.#resolveClinicalContext(session, visit, complaintText)
+      const serverPacks: PrevisitMatchedDiseasePack[] = (clinicalCtx?.activePacks ?? []).map(pack => ({
+        packId: pack.packId,
+        titleZh: pack.titleZh,
+        matchSource: pack.matchSource,
+      }))
+      // Match metadata is server-owned. Never trust a patient-supplied pack id.
+      contentToStore = { ...input.content, matchedDiseasePacks: serverPacks.slice(0, 6) }
+    }
+    const artifacts = buildPrevisitArtifacts(input.respondent, contentToStore, context)
+    const status: 'active' | 'submitted' = input.action === 'save' ? 'active' : 'submitted'
+    return { contentToStore, artifacts, status }
   }
 
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView {
+    if (session.trial !== undefined) {
+      const visit = this.#assertOpenVisit(session)
+      const context = this.#buildDesensitizedContext(session, visit)
+      const { contentToStore, artifacts, status } = this.#prepareContentAndArtifacts(session, visit, context, input)
+      const saved = this.#upsertTrialIntakeRow(session, {
+        expectedRevision: input.expectedRevision,
+        respondent: input.respondent,
+        content: contentToStore,
+        artifacts,
+        status,
+      })
+      if (saved === undefined) {
+        throw new PrevisitConflictError('预问诊内容已更新，请刷新后重试')
+      }
+      return this.#toIntakeView(saved, context, this.#buildQueueStatus(session), session)
+    }
     return this.#unit.runInTransaction(() => {
       const visit = this.#assertOpenRegistration(session)
       const context = this.#buildDesensitizedContext(session, visit)
-      let contentToStore = input.content
-      if (input.content.kind === 'visual-v1') {
-        const blueprint = resolvePrevisitDepartmentBlueprint(context.departmentId, context.departmentNameZh)
-        const complaintText = [
-          ...resolvePrevisitComplaintLabels(input.content.selectedComplaints, blueprint),
-          input.content.freeNote ?? '',
-          ...input.content.agentFindings.map(item => `${item.label} ${item.value}`),
-          ...input.content.dynamicFollowUpAnswers.map(item => item.label),
-        ].join(' ')
-        const clinicalCtx = this.#resolveClinicalContext(session, visit, complaintText)
-        const serverPacks: PrevisitMatchedDiseasePack[] = (clinicalCtx?.activePacks ?? []).map(pack => ({
-          packId: pack.packId,
-          titleZh: pack.titleZh,
-          matchSource: pack.matchSource,
-        }))
-        // Match metadata is server-owned. Never trust a patient-supplied pack id.
-        contentToStore = { ...input.content, matchedDiseasePacks: serverPacks.slice(0, 6) }
-      }
-      const artifacts = buildPrevisitArtifacts(input.respondent, contentToStore, context)
-      const status = input.action === 'save' ? 'active' : 'submitted'
+      const { contentToStore, artifacts, status } = this.#prepareContentAndArtifacts(session, visit, context, input)
       const saved = this.#repository.upsertPlaceholder(session, {
         expectedRevision: input.expectedRevision,
         respondent: input.respondent,
@@ -430,7 +607,7 @@ export class PrevisitService {
         },
       )
       const updatedQueue = this.#buildQueueStatus(session)
-      return this.#toIntakeView(saved, context, updatedQueue)
+      return this.#toIntakeView(saved, context, updatedQueue, session)
     })
   }
 
@@ -438,7 +615,7 @@ export class PrevisitService {
     session: PatientChannelSession,
     input: PrevisitAssistInput,
   ): Promise<PrevisitAssistResponse> {
-    const visit = this.#assertOpenRegistration(session)
+    const visit = this.#assertOpenVisit(session)
     const context = this.#buildDesensitizedContext(session, visit)
     const isTurn = input.mode === 'turn'
     const blueprint = resolvePrevisitDepartmentBlueprint(context.departmentId, context.departmentNameZh)
@@ -543,25 +720,27 @@ export class PrevisitService {
       }
     }
 
-    this.#commands?.recordAuditEvent(
-      createPatientChannelAuditActor(session),
-      'outpatient.previsit.assist',
-      {
-        sessionId: session.sessionId,
-        registrationId: session.scopeId,
-        mode: input.mode,
-        source: result.source,
-        ...(result.action === undefined ? {} : { action: result.action }),
-        ...(result.widgets === undefined ? {} : { widgetCount: result.widgets.length }),
-        redFlagCount: result.redFlags.length,
-      },
-      'success',
-      {
-        action: 'R',
-        entityReference: `PrevisitIntakeSession/${session.sessionId}`,
-        entityRole: 'previsit-intake',
-      },
-    )
+    if (session.trial === undefined) {
+      this.#commands?.recordAuditEvent(
+        createPatientChannelAuditActor(session),
+        'outpatient.previsit.assist',
+        {
+          sessionId: session.sessionId,
+          registrationId: session.scopeId,
+          mode: input.mode,
+          source: result.source,
+          ...(result.action === undefined ? {} : { action: result.action }),
+          ...(result.widgets === undefined ? {} : { widgetCount: result.widgets.length }),
+          redFlagCount: result.redFlags.length,
+        },
+        'success',
+        {
+          action: 'R',
+          entityReference: `PrevisitIntakeSession/${session.sessionId}`,
+          entityRole: 'previsit-intake',
+        },
+      )
+    }
     return result
   }
 
@@ -673,6 +852,60 @@ export class PrevisitService {
     })
 
     try {
+      if (session.trial !== undefined) {
+        const visit = this.#assertOpenVisit(session)
+        const context = this.#buildDesensitizedContext(session, visit)
+        const existing = this.#trialIntakes.get(session.sessionId)
+        let saved: PrevisitIntakeRow
+        if (existing === undefined) {
+          saved = {
+            workspace_id: session.workspaceId,
+            epoch: session.epoch,
+            session_id: session.sessionId,
+            patient_id: session.patientId,
+            registration_id: session.scopeId,
+            case_id: null,
+            department_id: session.departmentId,
+            visit_date: session.visitDate,
+            status: 'active',
+            respondent: 'self',
+            content_json: JSON.stringify({ kind: 'visual-v1' }),
+            summary: '',
+            opening_prompt: '',
+            red_flags_json: '[]',
+            pending_follow_ups_json: '[]',
+            clinical_draft_json: '{}',
+            attachments_json: JSON.stringify([attachmentRef]),
+            revision: 1,
+            submitted_at: null,
+            bound_at: null,
+            updated_at: session.now,
+          }
+        } else {
+          if (
+            existing.patient_id !== session.patientId
+            || existing.registration_id !== session.scopeId
+            || (existing.status !== 'active' && existing.status !== 'submitted')
+          ) {
+            throw new PrevisitConflictError('预问诊会话状态已变化，请刷新后重试')
+          }
+          const current = parsePrevisitAttachmentsJson(existing.attachments_json)
+          if (current.length >= PREVISIT_MAX_ATTACHMENTS) {
+            throw new PrevisitAttachmentError(
+              'INVALID_INPUT',
+              `单次预问诊最多上传 ${PREVISIT_MAX_ATTACHMENTS} 份资料`,
+            )
+          }
+          saved = {
+            ...existing,
+            attachments_json: JSON.stringify([...current, attachmentRef]),
+            revision: existing.revision + 1,
+            updated_at: session.now,
+          }
+        }
+        this.#trialIntakes.set(session.sessionId, saved)
+        return this.#toIntakeView(saved, context, this.#buildQueueStatus(session), session)
+      }
       return this.#unit.runInTransaction(() => {
         const visit = this.#assertOpenRegistration(session)
         const context = this.#buildDesensitizedContext(session, visit)
@@ -710,7 +943,7 @@ export class PrevisitService {
           },
         )
         const queue = this.#buildQueueStatus(session)
-        return this.#toIntakeView(saved, context, queue)
+        return this.#toIntakeView(saved, context, queue, session)
       })
     } catch (error) {
       this.#attachmentStore.remove({
@@ -723,11 +956,13 @@ export class PrevisitService {
   }
 
   readAttachment(session: PatientChannelSession, attachmentId: string): PrevisitAttachmentBinary {
-    this.#assertOpenRegistration(session)
+    this.#assertOpenVisit(session)
     if (this.#attachmentStore === undefined) {
       throw new PrevisitAttachmentError('NOT_FOUND', '附件不存在')
     }
-    const row = this.#repository.findBySessionId(session, session.sessionId)
+    const row = session.trial !== undefined
+      ? this.#trialIntakes.get(session.sessionId)
+      : this.#repository.findBySessionId(session, session.sessionId)
     if (
       row === undefined
       || row.patient_id !== session.patientId
@@ -766,11 +1001,13 @@ export class PrevisitService {
     }
     const assertCurrent = () => {
       const current = reauthenticate()
-      const row = this.#repository.findBySessionId(current, current.sessionId)
+      const row = current.trial !== undefined
+        ? this.#trialIntakes.get(current.sessionId)
+        : this.#repository.findBySessionId(current, current.sessionId)
       if (current.sessionId !== session.sessionId || row?.status !== 'active' || row.revision !== input.expectedRevision) {
         throw new PrevisitConflictError('资料已变化，请关闭预览后重新打开')
       }
-      return this.#assertOpenRegistration(current)
+      return this.#assertOpenVisit(current)
     }
     const visit = assertCurrent()
     const attachment = this.readAttachment(session, input.attachmentId)
@@ -800,45 +1037,77 @@ export class PrevisitService {
       delivered = result.status === 'recognized'
       return result
     } finally {
-      this.#commands?.recordAuditEvent(
-        createPatientChannelAuditActor(session), 'outpatient.previsit.attachment.recognize',
-        { sessionId: session.sessionId, attachmentId: input.attachmentId, kind: attachment.ref.kind },
-        delivered ? 'success' : 'failed',
-        { action: 'R', entityReference: `PrevisitIntakeSession/${session.sessionId}`, entityRole: 'previsit-intake' },
-      )
+      if (session.trial === undefined) {
+        this.#commands?.recordAuditEvent(
+          createPatientChannelAuditActor(session), 'outpatient.previsit.attachment.recognize',
+          { sessionId: session.sessionId, attachmentId: input.attachmentId, kind: attachment.ref.kind },
+          delivered ? 'success' : 'failed',
+          { action: 'R', entityReference: `PrevisitIntakeSession/${session.sessionId}`, entityRole: 'previsit-intake' },
+        )
+      }
     }
   }
 
   deleteAttachment(session: PatientChannelSession, attachmentId: string): PrevisitIntakeView {
-    const result = this.#unit.runInTransaction(() => {
-      const visit = this.#assertOpenRegistration(session)
-      const context = this.#buildDesensitizedContext(session, visit)
-      const removed = this.#repository.removeAttachment(session, attachmentId, session.now)
-      if (removed === undefined) {
-        throw new PrevisitAttachmentError('NOT_FOUND', '未找到可删除的附件')
-      }
-      this.#commands?.recordAuditEvent(
-        createPatientChannelAuditActor(session),
-        'outpatient.previsit.attachment.delete',
-        {
-          sessionId: session.sessionId,
-          registrationId: session.scopeId,
-          attachmentId,
-          kind: removed.removed.kind,
-        },
-        'success',
-        {
-          action: 'E',
-          entityReference: `PrevisitIntakeSession/${session.sessionId}`,
-          entityRole: 'previsit-intake',
-        },
-      )
-      const queue = this.#buildQueueStatus(session)
-      return {
-        view: this.#toIntakeView(removed.row, context, queue),
-        removedRef: removed.removed,
-      }
-    })
+    const result = session.trial !== undefined
+      ? (() => {
+          const visit = this.#assertOpenVisit(session)
+          const context = this.#buildDesensitizedContext(session, visit)
+          const existing = this.#trialIntakes.get(session.sessionId)
+          if (
+            existing === undefined
+            || existing.patient_id !== session.patientId
+            || existing.registration_id !== session.scopeId
+            || (existing.status !== 'active' && existing.status !== 'submitted')
+          ) {
+            throw new PrevisitAttachmentError('NOT_FOUND', '未找到可删除的附件')
+          }
+          const current = parsePrevisitAttachmentsJson(existing.attachments_json)
+          const removed = current.find(item => item.attachmentId === attachmentId)
+          if (removed === undefined) {
+            throw new PrevisitAttachmentError('NOT_FOUND', '未找到可删除的附件')
+          }
+          const updated: PrevisitIntakeRow = {
+            ...existing,
+            attachments_json: JSON.stringify(current.filter(item => item.attachmentId !== attachmentId)),
+            revision: existing.revision + 1,
+            updated_at: session.now,
+          }
+          this.#trialIntakes.set(session.sessionId, updated)
+          return {
+            view: this.#toIntakeView(updated, context, this.#buildQueueStatus(session), session),
+            removedRef: removed,
+          }
+        })()
+      : this.#unit.runInTransaction(() => {
+          const visit = this.#assertOpenRegistration(session)
+          const context = this.#buildDesensitizedContext(session, visit)
+          const removed = this.#repository.removeAttachment(session, attachmentId, session.now)
+          if (removed === undefined) {
+            throw new PrevisitAttachmentError('NOT_FOUND', '未找到可删除的附件')
+          }
+          this.#commands?.recordAuditEvent(
+            createPatientChannelAuditActor(session),
+            'outpatient.previsit.attachment.delete',
+            {
+              sessionId: session.sessionId,
+              registrationId: session.scopeId,
+              attachmentId,
+              kind: removed.removed.kind,
+            },
+            'success',
+            {
+              action: 'E',
+              entityReference: `PrevisitIntakeSession/${session.sessionId}`,
+              entityRole: 'previsit-intake',
+            },
+          )
+          const queue = this.#buildQueueStatus(session)
+          return {
+            view: this.#toIntakeView(removed.row, context, queue, session),
+            removedRef: removed.removed,
+          }
+        })
     if (result.removedRef.mimeType !== undefined) {
       this.#attachmentStore?.remove({
         sessionId: session.sessionId,
