@@ -52,7 +52,7 @@ function codedQualifier(codes: Record<string, string>) {
 const codedFields = new Map<string, ReturnType<typeof codedQualifier>>(Object.entries({
   trigger: codedQualifier({ 日常活动或体力负荷: 'exertion', 明确的体育项目或锻炼: 'exercise', 情绪变化: 'emotion' }),
   relief: codedQualifier({ rest: 'rest' }),
-  character: codedQualifier({ pain: 'pain', pressure: 'pressure', tightness: 'tightness' }),
+  character: codedQualifier({ 疼痛: 'pain', 压迫感: 'pressure', 发闷或发紧: 'tightness' }),
   context: codedQualifier({ sitting: 'sitting' }),
   timing: codedQualifier({ morning: 'morning' }),
   location: codedQualifier({ 'left-shoulder': 'left-shoulder', 'right-lower-abdomen': 'right-lower-abdomen' }),
@@ -69,7 +69,7 @@ const qualifierCodes = {
   frequency: '每个时间单位发作次数。保留上下限和约数标记，用 per 表示时间单位。',
   trigger: '诱因按活动性质选中文枚举，仅其余诱因用 other。明确的体育项目、运动训练期间或结束后统一用 exercise。日常出行或生活用力统一用 exertion，无论强度。情绪用 emotion。日常步行、地形变化和负重归入日常活动。只有原话明确具体体育项目或锻炼才选体育类。仅有活动诱因不推断活动耐量下降。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
-  character: '性质编码。既往发作也必须保留已描述的性质。发紧或闷用 tightness，压迫感用 pressure，疼痛用 pain。',
+  character: '既往发作也必须保留已描述的性质。症状本身的感觉就是性质，疼痛本身足以选择疼痛，无需描述更细的痛感。否认持续性并不否认性质。',
   context: '情境编码。坐位用 sitting。',
   timing: '时段编码。晨起用 morning。',
   location: '部位不明确时留空，保留原事实。部位编码。左肩用 left-shoulder，右下腹用 right-lower-abdomen。',
@@ -91,8 +91,8 @@ const observation = change.pick({ status: true, time: true, q: true }).extend(re
 
 function eventPeriods(q: z.ZodType, nowQ = q) {
   return {
-    history: observation.extend({ q }).nullable().describe('发作史或事件本身，含已知限定。本轮无新增或更正填 null。'),
-    now: observation.extend({ q: nowQ }).nullable().describe(currentState + '明确提及此刻有无症状时独立填写。本轮未涉及或未变填 null。'),
+    history: observation.extend({ q }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
+    now: observation.extend({ q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
   }
 }
 
@@ -129,6 +129,7 @@ const wireSchema = z.strictObject({
   gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一事实目标。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
   card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
   reply: modelSchema.shape.reply.describe('一句回应、一个问题，使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
+  clues: modelSchema.shape.clues.unwrap().describe('患者提到持有的资料。title 仅摘取原话中的资料名称，不附加时间、持有人、来源或携带状态。quote 保留完整语境。'),
   collections: modelSchema.shape.collections.unwrap(),
 })
 const jsonSchema = z.toJSONSchema(wireSchema, {
@@ -227,9 +228,9 @@ const framework = [
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。只有明确排除了其他部位不适时才记 symptom.radiation absent，排除可以通过明确限定唯一部位表达。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。summary 用日常用语复述最新有效事实，不添加推断。',
   '每项事实独立核实。处方记录不能证明在用，先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
-  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
+  '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 和 character 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
-  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。没有值得追问的新缺口就收束。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
+  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。即使患者答非所问或暂时无法回答，也不要连续追问同一目标。按 messages 中已问过的 gap 换一个有价值的新方向，或收束。只有提供新的辅助表达方式时才继续同一目标。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
   '5. 先确定 gap 再写 reply，卡片不能替代问题。除开场、现场求助和收束外 gap 必填。reply 简短通俗，先回应担忧或更正，再问一个问题。核对卡片时直接提问，省去对上文的复述。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
   '按需呈现 card，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。患者明确难以用语言定位时，给 location 示意辅助指认，recordIds 为空，gap 保持在对应概念的 location。部位已清楚则跳过。伴随主症状同时出现的其他部位不适用 symptom.radiation 表达，没有部位名称也先保留事实，不推断病因。',
   '卡片和回复互补。处方卡只说明上次开过，配文只问患者卡中各项与实际情况是否一致，用指代指向卡片，避免重述任何用药动作或指令。指标卡正文用文字解释报告范围的用途，不照抄比较符号，不对个人下结论。已授权展示的记录不自动成为患者自述。',
@@ -269,7 +270,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       ...view.visitFacts,
       facts: view.visitFacts.facts.map((fact, index) => ({ index, ...fact })),
     }, text,
-    messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
+    messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply, gap: view.turns[index]?.gap })),
     last: view.latestTurn,
   }
   const budget = 2 * (runtime.aiTimeoutMs ?? DEFAULT_AI_TIMEOUT_MS)

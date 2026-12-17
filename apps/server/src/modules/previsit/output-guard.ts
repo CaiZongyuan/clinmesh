@@ -91,9 +91,25 @@ function directive(clause: string): TurnProcessing['replyGuard'] {
 }
 
 function clinicalRule(text: string) {
-  for (const clause of text.split(/[。!?;,、]/)) {
-    const rule = directive(clause)
-    if (rule) return rule
+  for (const sentence of text.split(/[。!?;]/)) {
+    const clauses = sentence.split(',')
+    for (const [index, clause] of clauses.entries()) {
+      // 顿号连接的药名共用复述或疑问语境。仅裸药名可继承，剂量和指令仍逐项检查。
+      const list = clause.split('、')
+      const checking = list.length > 1 && (confirmation.test(clause) || question.test(clause))
+      for (const part of list) {
+        const rule = directive(part)
+        if (!rule) continue
+        if (rule === 'medication') {
+          if (checking && guardCatalog().medications.has(part)) continue
+          // 前置话题和后面的问句属于同一核对问题，完整指令不能借后续问句放行。
+          if (list.length === 1 && (part.startsWith('您') || part.startsWith('你'))
+            && (part.endsWith('的药') || part.endsWith('的药物')) && !imperative.test(part)
+            && !dose.test(part) && question.test(clauses[index + 1] ?? '')) continue
+        }
+        return rule
+      }
+    }
   }
 }
 

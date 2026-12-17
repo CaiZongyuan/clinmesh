@@ -459,7 +459,7 @@ it('连接中断仅补一次，外部取消不补发，重启后原话与成功�
 
 it('按事件独立记录发作史与当下否认，未涉及不写，按可见下标只更正目标时段', async context => {
   const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null }
-  const history = { status: 'present', quote: 1, time: '昨夜', q: { character: 'pressure' }, factId: null }
+  const history = { status: 'present', quote: 1, time: '昨夜', q: { character: '压迫感' }, factId: null }
   const now = { status: 'absent', quote: 2, time: '此刻', q: {}, factId: null }
   const outputs = [
     [{ ...event, history, now }, { ...event, concept: 'symptom.dizziness', history: null, now: null }],
@@ -471,7 +471,7 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
   const first = previsitTaskViewSchema.parse(await request())
   expect(first.turns[0]!.changes).toEqual(first.visitFacts.facts)
   expect(first.visitFacts.facts).toMatchObject([
-    { concept: event.concept, status: 'present', q: history.q, sources: [{ quote: '昨夜胸前像压了块石头。' }] },
+    { concept: event.concept, status: 'present', q: { character: 'pressure' }, sources: [{ quote: '昨夜胸前像压了块石头。' }] },
     { concept: event.concept + '.now', status: 'absent', sources: [{ quote: '此刻没事了。' }] },
   ])
   const correction = '口误，此刻还有些不舒服。'
@@ -794,6 +794,7 @@ it('输出守卫对正文与引导分别拦截诊断断言、给药和调药指�
     '您这是肺炎。', '每天吃一片布洛芬。', '你患的是甲状腺功能亢进。',
     '判断为血脂异常。', '您这是肺栓塞。', '您可能有心力衰竭。', '请服用阿司匹林。',
     '把缬沙坦停了。', '拜阿司匹灵每日一次。', '呋塞米改成半片。',
+    '请服用阿司匹林，和清单一致吗？', '您说在吃阿司匹林、缬沙坦改成半片。',
     '继续吃达格列净。', '阿司匹林每天两片，可以吗？',
   ]
   let index = 0
@@ -812,6 +813,7 @@ it('输出守卫对正文与引导分别拦截诊断断言、给药和调药指�
 
 it('输出守卫放行患者用药复述、核对问题与转交医生判断', async context => {
   const allowed = [
+    '您目前服用的药，和清单一致吗？', '您说在吃阿司匹林、缬沙坦。', '阿司匹林、缬沙坦都还在吃吗？',
     '您现在还在吃阿司匹林吗？', '您说每天吃一片阿司匹林，我记下了。',
     '之前服用过缬沙坦吗？', '医生会看您的用药情况。', '您在服用哪些药？', '医生会看您的报告，判断是否有肺炎。',
     '医生会看具体情况决定是否需要停药。', '阿司匹林每天吃几片？',
