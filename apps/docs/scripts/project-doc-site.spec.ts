@@ -11,7 +11,12 @@ import {
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
 } from '../public-manifest.ts'
-import { extractAllPortalProjections } from './extractors/index.ts'
+import { extractBenchmarksProjection } from './extractors/extract-benchmarks.ts'
+import { extractDecisionsProjection } from './extractors/extract-decisions.ts'
+import { extractDocSources } from './extractors/extract-doc-sources.ts'
+import { extractGlossariesProjection } from './extractors/extract-glossaries.ts'
+import { extractSystemMapHomeProjection } from './extractors/extract-home.ts'
+import { extractLandingSummaryProjection } from './extractors/extract-landing-summary.ts'
 import {
   deriveAgentSurfaceStats,
   deriveArchitectureProjection,
@@ -177,8 +182,23 @@ describe('project-doc-site deterministic projection & allowlist', () => {
       loaded.actionFixtures,
     )
     const agentSurface = deriveAgentSurfaceStats()
-    const first = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
-    const second = extractAllPortalProjections({ rootDir: repoRoot, ontology, agentSurface }).landingSummary
+    // 架构确定性由独立用例覆盖。两次摘要共用真实系统地图，分别提取基准与决策。
+    const homeMap = extractSystemMapHomeProjection({
+      docSources: extractDocSources(repoRoot),
+      architecture: deriveArchitectureProjection(repoRoot),
+      ontology,
+      glossaries: extractGlossariesProjection(repoRoot, ontology),
+      totalOperations: agentSurface.totalOperations,
+      byRisk: agentSurface.byRisk,
+    })
+    const deriveSummary = () => extractLandingSummaryProjection({
+      benchmarks: extractBenchmarksProjection(repoRoot),
+      decisions: extractDecisionsProjection(repoRoot),
+      homeMap,
+      agentSurface,
+    })
+    const first = deriveSummary()
+    const second = deriveSummary()
 
     const serialized = JSON.stringify(first)
     expect(serialized).toBe(JSON.stringify(second))
