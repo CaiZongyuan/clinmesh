@@ -122,6 +122,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '可选模块：不需要中国 DRG 场景时可关闭 → 保存 → 重启以精简运行面；关闭后住院核心流程不受影响。',
     howToUseEn: 'Optional module: toggle OFF -> Save -> Restart when DRG grouping is not needed; inpatient core stays intact.',
   },
+  previsit: {
+    titleZh: '预问诊（L2 Domain）',
+    titleEn: 'Previsit (L2 Domain)',
+    summaryZh: '患者填写后可交给医生。接诊时尚未提交的内容标记为患者未核对。',
+    summaryEn: 'Patients can submit their answers. Intake marks any unsubmitted answers as unreviewed by the patient.',
+    exampleLabelZh: '任务流程',
+    exampleLabelEn: 'Workflow',
+    exampleCodeZh: '创建任务 -> 患者填写 -> 生成交接包',
+    exampleCodeEn: 'Create task -> Collect answers -> Generate handoff',
+    howToUseZh: '全院挂号时创建任务。独立装配由创建方提供就诊信息。',
+    howToUseEn: 'Hospital registration creates a task. In standalone mode the creator supplies the visit details.',
+  },
   outpatient: {
     titleZh: '门诊全流程工作台（L2 Domain）',
     titleEn: 'Outpatient Clinical Workflows (L2 Domain)',

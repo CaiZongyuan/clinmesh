@@ -118,6 +118,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   billing: { zh: '计费、收费与医保结算', en: 'Billing & Insurance Ledger' },
   'drg-cn': { zh: 'CHS-DRG 3.0 分组与支付测算', en: 'CHS-DRG 3.0 Grouping' },
   'remote-distribution': { zh: '远端分发仓库（Local / S3 / HF）', en: 'Remote Distribution (Local / S3 / HF)' },
+  previsit: { zh: '预问诊', en: 'Previsit' },
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
   'longitudinal-care': { zh: '纵向照护', en: 'Longitudinal Care' },

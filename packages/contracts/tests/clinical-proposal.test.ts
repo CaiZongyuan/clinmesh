@@ -25,6 +25,7 @@ describe('clinical-proposal contracts', () => {
     expect(Object.values(ASSEMBLY_PRESET_DEFINITIONS).map(preset => [
       preset.id, preset.defaultEnabledModules.filter(id => id === 'clinical-proposal'),
     ])).toEqual([
+      ['previsit-only', []],
       ['full-hospital', ['clinical-proposal']],
       ['specialist-lite', ['clinical-proposal']],
       ['p-01', ['clinical-proposal']],
