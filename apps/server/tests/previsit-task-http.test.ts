@@ -623,7 +623,7 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       q: { required: Object.keys(schema.shape) },
       factId: { description: expect.stringContaining('新增必须为 null') },
       quote: { type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') },
-      status: { enum: ['present', 'absent', 'unknown', 'not-asked'] },
+      status: { enum: concept.startsWith('med.') ? ['目前在用', '已停用或明确未用', '不详', '未问'] : ['present', 'absent', 'unknown', 'not-asked'] },
     } }, { type: 'null' }] })
   }
   for (const { properties: { history, now } } of variants) for (const slot of [history, now]) {
@@ -677,6 +677,22 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
   expect(visitFacts.facts[0].q).toEqual({ onset: { min: 2, max: 2, unit: 'day' } })
   expect(visitFacts.facts[0].time).toBeNull()
   expect(turns[0]).not.toHaveProperty('departmentMismatch')
+})
+
+it('用药状态按当前是否使用解码，停用时长仍保留在原用药事件', async context => {
+  const stoppedAgo = { min: 2, max: 2, unit: 'week' }
+  const { answer, request } = await controlledPage(context, () => ({
+    ...controlled,
+    changes: ['目前在用', '已停用或明确未用', '不详', '未问'].map((status, index) => ({
+      concept: 'med.antihypertensive', subject: 'self', conceptName: null, now: null,
+      history: { status, factId: null, quote: 0, time: null, q: index === 1 ? { stoppedAgo } : {} },
+    })),
+  }))
+  await answer('我有四种降压药，其中一种停了两周。')
+  const view = previsitTaskViewSchema.parse(await request())
+  expect(view.visitFacts.facts).toMatchObject([
+    { status: 'present' }, { status: 'absent', q: { stoppedAgo } }, { status: 'unknown' }, { status: 'not-asked' },
+  ])
 })
 
 it('续开指定类别的用药以患者原话为出处，停用更正保留原出处', async context => {

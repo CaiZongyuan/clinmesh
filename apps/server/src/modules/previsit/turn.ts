@@ -65,7 +65,7 @@ const qualifierCodes = {
   onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
   episodeDuration: '一次发作持续多久。患者说经过多久才缓解、多久就好，均把该时长写在此处，无论语序。相邻数字连读给出上下限和 approx=true。',
   quitAgo: '戒除至今的时长，持续年限另记。',
-  stoppedAgo: '停止使用至今的时长。相对日历表达按相差的单位数填写范围，保留原始单位，不足以精确到日时标为估计。',
+  stoppedAgo: '仅已停用才填，状态选已停用或明确未用。停止使用至今的时长。相对日历表达按相差的单位数填写范围，保留原始单位，不足以精确到日时标为估计。',
   frequency: '每个时间单位发作次数。保留上下限和约数标记，用 per 表示时间单位。',
   trigger: '诱因按活动性质选中文枚举，仅其余诱因用 other。明确的体育项目、运动训练期间或结束后统一用 exercise。日常出行或生活用力统一用 exertion，无论强度。情绪用 emotion。日常步行、地形变化和负重归入日常活动。只有原话明确具体体育项目或锻炼才选体育类。仅有活动诱因不推断活动耐量下降。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
@@ -93,17 +93,23 @@ const nowBasis = z.enum(['患者明确描述说话时刻的状态', '患者直�
   .describe('患者只补充其他维度时，即使上一问针对当前状态也没有时间依据，整个 now 填 null。')
 const observation = change.pick({ status: true, time: true, q: true }).extend(references)
 
-function eventPeriods(q: z.ZodType, nowQ = q) {
+const medicationStates = {
+  目前在用: 'present', 已停用或明确未用: 'absent', 不详: 'unknown', 未问: 'not-asked',
+} as const
+const medicationStatus = z.enum(['目前在用', '已停用或明确未用', '不详', '未问'])
+
+function eventPeriods(q: z.ZodType, nowQ = q, medication = false) {
+  const status = medication ? medicationStatus : observation.shape.status
   return {
-    history: observation.extend({ q }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
-    now: z.strictObject({ basis: nowBasis, ...observation.shape, q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
+    history: observation.extend({ status, q }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
+    now: z.strictObject({ basis: nowBasis, ...observation.shape, status, q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
   }
 }
 
 const knownEvents = [...vocabularyByKey].filter(([key]) => !key.endsWith('.now')).map(([concept, q]) =>
   eventHeader.extend({
     concept: z.enum([concept]), conceptName: z.null(),
-    ...eventPeriods(q, vocabularyByKey.get(concept + '.now')),
+    ...eventPeriods(q, vocabularyByKey.get(concept + '.now'), concept.startsWith('med.')),
   }))
 const customEvent = eventHeader.extend({ conceptName: change.shape.conceptName.unwrap(), ...eventPeriods(change.shape.q) })
 const eventEnvelope = eventHeader.extend({
@@ -121,7 +127,12 @@ function expandEvent(entry: unknown): unknown[] {
   const { history, now, concept, ...header } = parsed.data
   return [history, now].flatMap((value, index): unknown[] => {
     if (value === null) return []
-    const period = (index === 1 ? nowEnvelope : periodEnvelope).safeParse(value)
+    let input = value
+    if (concept.startsWith('med.') && typeof value === 'object' && !Array.isArray(value)) {
+      const state = medicationStatus.safeParse(value.status)
+      if (state.success) input = { ...value, status: medicationStates[state.data] }
+    }
+    const period = (index === 1 ? nowEnvelope : periodEnvelope).safeParse(input)
     if (!period.success) return [undefined]
     const key = index === 1 && vocabularyByKey.has(concept + '.now') ? concept + '.now' : concept
     return [{ ...header, concept: key, ...period.data }]
@@ -131,9 +142,9 @@ function expandEvent(entry: unknown): unknown[] {
 const wireSchema = z.strictObject({
   changes: z.array(z.union([...knownEvents, customEvent])).max(64).describe('先处理更正，再提交独立新信息。更换主体由一个事件完成。患者主动补充的信息即使与上轮问题无关也要记录。核对有无排他描述，明确局限一处也表达了对其他部位的否认。既往发作与明确的当下状态各占一项，分别在同一事件的 history 和 now 中选择状态与引文或填 null。再基于这些事实组织摘要与回复。'),
   ...modelSchema.omit({ changes: true, gap: true, reply: true }).shape,
-  gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一新目标。避开 messages 已问过的目标，包括同义或上下级键。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
+  gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一新目标。一般避开 messages 已问过的目标。改用辅助方式帮助患者表达时必须沿用对应目标，位置示意时必须是所指概念的 location。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
   card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
-  reply: modelSchema.shape.reply.describe('围绕 gap 只问一个新问题。不要复述已知内容，也不要把之前的问题再问一遍。使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
+  reply: modelSchema.shape.reply.describe('围绕 gap 只问一个新问题。使用位置示意时只邀请指认。不要复述已知内容，也不要把之前的问题再问一遍。使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
   clues: modelSchema.shape.clues.unwrap().describe('患者提到持有的资料。title 仅摘取原话中的资料名称，不附加时间、持有人、来源或携带状态。quote 保留完整语境。'),
   collections: modelSchema.shape.collections.unwrap(),
 })
@@ -260,6 +271,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const requestId = hash([taskKey, result, session.sessionId, text])
   const followUp = view.messages.length ? [
     '续轮先按患者本轮实际表达理解，允许答非所问。逐一核对更正、范围限定和独立补充，再作下一问。更正主体时改原事实的 subject，沿用其 index，不拆成一否一肯。明确排他范围时要记录其否认的内容。',
+    '当患者表达困难且可借助卡片表达时，优先提供辅助，gap 与卡片用途必须一致，邀请指认后再换话题。',
     '同一信息只说一次。检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
   ] : []
   const systemPrompt = [framework, ...(context.layers ?? []), ...followUp].join('\n')
