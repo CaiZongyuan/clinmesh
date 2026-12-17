@@ -154,7 +154,7 @@ test('W4-24a 随访护士在 /care-operations 完成认领、签发/换领随访
     await expect(timeline.getByText('已交付', { exact: true })).toBeVisible()
     await expect(detail.getByText('等待患者回复')).toBeVisible()
 
-    // 4d. 患者在独立浏览器上下文打开 /p/followup 完成出生日期核对、AI 同意与提交随访回复
+    // 4d. 患者在独立浏览器上下文打开 /p/followup 完成出生日期核对、随访说明同意与提交随访回复
     const patientContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
     try {
       const patientPage = await patientContext.newPage()
@@ -166,7 +166,7 @@ test('W4-24a 随访护士在 /care-operations 完成认领、签发/换领随访
 
       await patientPage.getByLabel('出生日期').fill(birthDate)
       await patientPage.getByRole('button', { name: '核对并查看', exact: true }).click()
-      await expect(patientPage.getByRole('heading', { name: 'ClinMesh AI 随访助手' })).toBeVisible()
+      await expect(patientPage.getByRole('heading', { name: 'ClinMesh 院后随访登记' })).toBeVisible()
       await patientPage.getByRole('button', { name: '同意并开始随访', exact: true }).click()
       await expect(patientPage.getByText('冠心病二级预防规律服药与血脂达标')).toBeVisible()
 

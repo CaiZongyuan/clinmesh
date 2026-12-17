@@ -599,7 +599,6 @@ export function FloatingConsultationWidget({
                 compact
                 consultation={consultation}
                 draft={draft}
-                hideParticipationBar={Boolean(action.participate)}
                 key={`consultation:${caseId}`}
                 locale={locale}
                 messages={messages}

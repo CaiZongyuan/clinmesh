@@ -1099,7 +1099,7 @@ export async function step6AdvanceClockAndGenerateDueWorkItem(
 /**
  * 第 7 段：护士交付随访入口与患者 H5 回复
  * 随访护士以合成账号登录 `/care-operations`，在 `待联系` 队列认领工作项、签发 `/p/followup#<token>`、
- * 登记人工通知与入口交付（启动回复窗）-> 患者移动端上下文（360×740）核对出生日期、确认 AI 身份并同意、
+ * 登记人工通知与入口交付（启动回复窗）-> 患者移动端上下文（360×740）核对出生日期、确认院后随访说明并同意、
  * 提交结构化随访卡回复；断言令牌立即从地址栏擦除且不落本地存储。
  */
 export async function step7NurseDeliverEntryAndPatientReply(
@@ -1198,7 +1198,7 @@ export async function step7NurseDeliverEntryAndPatientReply(
   await expect(timeline.getByText('已交付', { exact: true })).toBeVisible()
   await expect(detail.getByText('等待患者回复', { exact: true })).toBeVisible()
 
-  // 4) 患者移动端上下文（360×740）核对出生日期 -> 确认 AI 身份并同意 -> 提交结构化随访卡回复
+  // 4) 患者移动端上下文（360×740）核对出生日期 -> 确认院后随访说明并同意 -> 提交结构化随访卡回复
   const patientContext = await browser.newContext({
     viewport: { width: 360, height: 740 },
     hasTouch: true,
@@ -1220,8 +1220,8 @@ export async function step7NurseDeliverEntryAndPatientReply(
     await patientPage.getByLabel('出生日期', { exact: true }).fill(step1.birthDate)
     await patientPage.getByRole('button', { name: '核对并查看', exact: true }).click()
 
-    // 未同意前展示 AI 随访助手身份，不展示随访提交按钮
-    await expect(patientPage.getByRole('heading', { name: 'ClinMesh AI 随访助手' })).toBeVisible()
+    // 未同意前展示院后随访登记说明，不展示随访提交按钮
+    await expect(patientPage.getByRole('heading', { name: 'ClinMesh 院后随访登记' })).toBeVisible()
     await expect(patientPage.getByRole('button', { name: '提交随访回复', exact: true })).toHaveCount(0)
 
     await patientPage.getByRole('button', { name: '同意并开始随访', exact: true }).click()
