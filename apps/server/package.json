@@ -37,6 +37,7 @@
     "guidelines:local-sync": "tsx src/guideline-local-sync.ts",
     "init:reference-data": "node dist/drg-reference-sync.js && node dist/guideline-prepare.js",
     "performance": "tsx src/performance-cli.ts",
+    "acceptance:run": "tsx src/acceptance-runner-cli.ts",
     "start": "node dist/index.js",
     "typecheck:src": "node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -p tsconfig.src.json",
     "typecheck:tests": "node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.tests.json",
