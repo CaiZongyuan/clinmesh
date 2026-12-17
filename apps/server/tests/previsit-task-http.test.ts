@@ -479,6 +479,20 @@ it('重复提交未改变的事实不增加版本与出处，实际补充仍按�
   })
 })
 
+it('各诱因枚举只按模型选择转码，保留其他诱因与原工具编码', async context => {
+  const triggers = ['日常活动或体力负荷', '明确的体育项目或锻炼', '情绪变化', { other: 'cold' }, 'custom']
+  const { answer, request, calls } = await controlledPage(context, () => ({
+    ...controlled,
+    changes: triggers.map(trigger => ({
+      concept: 'symptom.dizziness', subject: 'self', status: 'present', time: null, q: { trigger }, quote: 0,
+    })),
+  }))
+  await answer('我头晕')
+  checkStrictSchema(calls[0]!.jsonSchema)
+  const view = previsitTaskViewSchema.parse(await request())
+  expect(view.visitFacts.facts.map(fact => fact.q.trigger)).toEqual(['exertion', 'exercise', 'emotion', 'cold', 'custom'])
+})
+
 it('引文编号限于本轮连续原话，超出本轮、伪造原文和非整数都拒绝', async context => {
   const text = '我胸闷头晕。昨天开始的。'
   const { answer, calls, request } = await controlledPage(context, () => ({
@@ -575,7 +589,11 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
     expect(variants).toContainEqual(expect.objectContaining({ properties: expect.objectContaining({
       concept: expect.objectContaining({ enum: [concept] }),
       q: expect.objectContaining({ properties: expect.objectContaining({
-        trigger: expect.objectContaining({ description: expect.stringContaining('运动训练期间或结束后统一用 exercise') }),
+        trigger: expect.objectContaining({
+          description: expect.stringContaining('运动训练期间或结束后统一用 exercise'),
+          anyOf: [{ anyOf: [{ enum: ['日常活动或体力负荷', '明确的体育项目或锻炼', '情绪变化'], type: 'string' },
+            expect.objectContaining({ required: ['other'] })] }, { type: 'null' }],
+        }),
       }) }),
     }) }))
   }
