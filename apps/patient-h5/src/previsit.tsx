@@ -1,6 +1,5 @@
 import { AlertTriangleIcon, ArrowLeftIcon } from 'lucide-react'
-import { useState } from 'react'
-import { intakeInputSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+import { intakeInputSchema, intakeViewSchema, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Conversation, type PendingTurn, type ReplyDraft } from './conversation.tsx'
 import { RegistrationCard } from './registration-header.tsx'
@@ -19,41 +18,6 @@ export async function previsitRequest(page: string, signal: AbortSignal, input?:
 }
 
 type Send = (input: IntakeInput) => void
-function Question({ card, revision, send, busy }: { card: Card; revision: number; send: Send; busy: boolean }) {
-  const [answers, setAnswers] = useState<Record<string, string[]>>({})
-  const history = card.kind === 'history'
-  const groups = history ? card.groups : card.kind === 'multiple' ? [{ id: card.id, label: '可多选', options: card.options }] : []
-  const exclusive = (id: string) => ['none', 'unsure', 'unchecked'].includes(id)
-  function choose(group: string, id: string) {
-    const values = answers[group] ?? []
-    const next = values.includes(id) ? values.filter(value => value !== id)
-      : exclusive(id) ? [id] : [...values.filter(value => !exclusive(value)), id]
-    setAnswers({ ...answers, [group]: next })
-  }
-  function answer(value: string | number | string[] | Record<string, string[]>) {
-    send({ action: 'answer', revision, cardId: card.id, version: card.version, value })
-  }
-  return <form autoComplete="off" onSubmit={event => {
-    event.preventDefault()
-    if (groups.length) return answer(history ? answers : answers[card.id]!)
-    const field = event.currentTarget.querySelector('input')
-    if (field) answer(card.kind === 'number' ? field.valueAsNumber : field.value)
-  }}>
-    <h2>{card.question}</h2>
-    {groups.map(group => <fieldset key={group.id} disabled={busy}>
-      <legend>{group.label}</legend>
-      {group.options.map(option => <label key={option.id}><input type="checkbox" checked={answers[group.id]?.includes(option.id) ?? false}
-        onChange={() => choose(group.id, option.id)} />{option.label}</label>)}
-    </fieldset>)}
-    {!groups.length && card.kind !== 'single' && <label>{card.unit ? `程度（${card.unit}）` : card.kind === 'time' ? '起病时间' : '请用自己的话描述'}
-      <input required disabled={busy} autoComplete="off" type={card.kind === 'time' ? 'datetime-local' : card.kind === 'number' ? 'number' : 'text'}
-        {...(card.kind === 'number' ? { min: 0, max: 10, step: 'any' } : { maxLength: 500 })} /></label>}
-    {card.kind !== 'single' && <button disabled={busy || groups.some(group => !answers[group.id]?.length)}>{history ? '提交' : '下一题'}</button>}
-    {!groups.length && card.options.map(option => <button key={option.id} type="button" disabled={busy}
-      className={exclusive(option.id) ? 'secondary' : ''} onClick={() => answer(option.id)}>{option.label}</button>)}
-    <button type="button" className="secondary" disabled={busy} onClick={() => send({ action: 'submit', revision })}>先提交，进诊室当面说</button>
-  </form>
-}
 
 export function Previsit({ view, send, busy, reply, upload, isSandbox = false, pendingTurn, sendError, restoreGeneration, onClearSendError }: {
   view: IntakeView
@@ -107,21 +71,18 @@ export function Previsit({ view, send, busy, reply, upload, isSandbox = false, p
       <button className="secondary" disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family', conversation: true })}>家属代填</button>
     </div>
   </div>
-  if (view.history) {
-    return (
-      <Conversation
-        busy={busy}
-        key={view.revision}
-        onClearSendError={onClearSendError}
-        pendingTurn={pendingTurn}
-        reply={reply}
-        restoreGeneration={restoreGeneration}
-        send={send}
-        sendError={sendError}
-        upload={upload}
-        view={view}
-      />
-    )
-  }
-  return <Question key={view.revision} card={view.card} revision={view.revision} busy={busy} send={send} />
+  return (
+    <Conversation
+      busy={busy}
+      key={view.revision}
+      onClearSendError={onClearSendError}
+      pendingTurn={pendingTurn}
+      reply={reply}
+      restoreGeneration={restoreGeneration}
+      send={send}
+      sendError={sendError}
+      upload={upload}
+      view={view}
+    />
+  )
 }

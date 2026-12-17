@@ -2285,7 +2285,7 @@ export class ClinicalPromptCardService {
     if (!pack) return
     const patient = this.#fhir.read(context, 'Patient', subject.patientId)
     if (typeof patient.birthDate !== 'string' || resolvePatientGuidelinePopulation(patient.birthDate, asOf) !== 'adult') return
-    const evidence = this.#readPort.readBoundChestComplaint?.(context, subject.id)
+    const evidence = this.#readPort.readBoundComplaint?.(context, subject.id, 'symptom.chest-discomfort')
     if (!evidence) return
     return {
       pack,

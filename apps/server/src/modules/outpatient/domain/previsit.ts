@@ -30,10 +30,10 @@ export type Turn = z.output<typeof turnSchema>
 export function conversation(turns: readonly Turn[]) {
   return turns.map(({ card, answer }) => {
     const value = answer.value
-    if (Array.isArray(value)) return { item: card.item, question: card.question,
+    if (Array.isArray(value)) return { ...(card.presentation && { presentation: card.presentation }), item: card.item, question: card.question,
       answer: card.options.filter(option => value.includes(option.id)).map(option => option.label).join('、') }
     if (typeof value !== 'string' && typeof value !== 'number') throw new InvalidAnswer()
-    return { item: card.item, question: card.question, answer: card.options.find(option => option.id === value)?.label
+    return { ...(card.presentation && { presentation: card.presentation }), item: card.item, question: card.question, answer: card.options.find(option => option.id === value)?.label
       ?? (typeof value === 'number' ? `${value}${card.unit ?? ''}` : value) }
   })
 }

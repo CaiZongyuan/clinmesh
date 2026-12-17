@@ -734,6 +734,7 @@ export function createClinicalEvidenceModule(
         if (materials) {
           selfAssembledService.attachPatientMaterialReader = materials.attach
           selfAssembledService.submitMaterial = materials.submit
+          selfAssembledService.submittedMaterials = materials.submitted
         }
         selfAssembledService.onExternalDocumentChanged = (listener) => {
           externalDocumentChangeListeners.add(listener)

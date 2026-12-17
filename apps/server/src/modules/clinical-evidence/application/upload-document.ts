@@ -50,7 +50,29 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
       target: null, valid: true, origin: { institution: original.institution, date: original.date }, title: original.title,
     }, authenticate)
   }
-  return { read, submit, attach: (provider: typeof reader) => { reader = provider } }
+  const metadata = z.object({
+    status: z.literal('current'),
+    subject: z.object({ reference: z.string() }),
+    extension: z.array(z.object({ url: z.string(), valueString: z.string().optional() })),
+    content: z.tuple([z.object({ attachment: z.object({ title: z.string().min(1).max(120), creation: z.iso.date() }) })]),
+  })
+  function submitted(session: PatientChannelSession) {
+    if (session.scopeKind !== 'previsit') return []
+    const fhir = unit.fhir.forModule('clinical-evidence')
+    const rows = store.list(session, session.scopeId)
+    const superseded = new Set(rows.map(row => row.supplements))
+    return rows.flatMap(row => {
+      if (row.media_type !== 'application/json' || row.version !== 1 || row.expires_at <= Date.now() || superseded.has(row.document_id)) return []
+      const data = metadata.safeParse(fhir.tryRead(session, 'DocumentReference', row.document_id)).data
+      if (!data || data.subject.reference !== `Patient/${session.patientId}`) return []
+      const source = data.extension.find(entry => entry.url === documentInstitutionUrl)?.valueString
+      if (!source) return []
+      const [{ attachment }] = data.content
+      return [{ type: 'document' as const, id: row.document_id, origin: 'external' as const,
+        name: attachment.title, date: attachment.creation, source }]
+    })
+  }
+  return { read, submit, submitted, attach: (provider: typeof reader) => { reader = provider } }
 }
 
 function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
