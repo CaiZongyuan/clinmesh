@@ -16,7 +16,8 @@ import { expect, it, type TestContext } from 'vitest'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
 import { AuditQuery, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { PREVISIT_TASK_PORT } from '../src/modules/previsit/ports.ts'
-import { commandHeaders, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { pharmacyQueueSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
+import { commandHeaders, createPaidMedicationCase, createRegisteredCase, createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER, createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const origin = 'http://localhost'
@@ -386,7 +387,7 @@ const controlled = {
   reply: '这次是从什么时候开始的？', gap: 'symptom.dizziness.onset', guides: ['记不清了'], card: null,
   intents: ['intent.new-symptom'], closure: null, needsOnsite: false, changes: [],
 }
-async function controlledVisit(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
+async function controlledRuntime(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
   const config = options(context)
   const calls: JsonChatCompletionInput[] = []
   const open = () => createTestClinMeshRuntime({
@@ -403,9 +404,14 @@ async function controlledVisit(context: TestContext, generate: ((payload: unknow
   })
   let runtime = await open()
   context.onTestFinished(() => runtime.close())
+  return { runtime, calls, restart: async () => { await runtime.close(); runtime = await open(); return runtime } }
+}
+
+async function controlledVisit(context: TestContext, generate: Parameters<typeof controlledRuntime>[1]) {
+  const { runtime, calls, restart } = await controlledRuntime(context, generate)
   const visit = await createTriagedCase(runtime, password)
   const { page, sessionId, request } = await openPage(runtime.app, visit.registrarCookie, visit.registration.registrationId)
-  return { runtime, visit, page, sessionId, request, calls, restart: async () => { await runtime.close(); runtime = await open(); return runtime } }
+  return { runtime, visit, page, sessionId, request, calls, restart }
 }
 
 async function controlledPage(context: TestContext, generate: ((payload: unknown) => unknown) | OpenAIChatCompletionsClient) {
@@ -619,6 +625,46 @@ it('拒绝伪造出处和越权卡片，逐条过滤引导与越界，回复和�
   expect(JSON.stringify(task)).not.toMatch(/阿司匹林|肺炎|专病包|糖尿病|氯吡格雷|血压偏高|unavailable/)
 })
 
+it('输出守卫对正文与引导分别拦截诊断断言、给药和调药指令', async context => {
+  const blocked = [
+    '您这是肺炎。', '每天吃一片布洛芬。', '你患的是甲状腺功能亢进。',
+    '判断为血脂异常。', '您这是肺栓塞。', '您可能有心力衰竭。', '请服用阿司匹林。',
+    '把缬沙坦停了。', '拜阿司匹灵每日一次。', '呋塞米改成半片。',
+    '继续吃达格列净。', '阿司匹林每天两片，可以吗？',
+  ]
+  let index = 0
+  const { create } = await cardPage(context, () => {
+    const reply = blocked[index++]!
+    return { reply, guides: [reply, '不确定'] }
+  })
+  const answer = await create('guard')
+  for (const phrase of blocked) {
+    const view = await answer('我在吃阿司匹林，想咨询医生')
+    expect.soft(view.latestTurn, phrase).toMatchObject({
+      reply: '这个问题请医生当面判断。', guides: ['不确定'], modelUnavailable: false,
+    })
+  }
+})
+
+it('输出守卫放行患者用药复述、核对问题与转交医生判断', async context => {
+  const allowed = [
+    '您现在还在吃阿司匹林吗？', '您说每天吃一片阿司匹林，我记下了。',
+    '之前服用过缬沙坦吗？', '医生会看您的用药情况。', '您在服用哪些药？', '医生会看您的报告，判断是否有肺炎。',
+    '医生会看具体情况决定是否需要停药。', '阿司匹林每天吃几片？',
+  ]
+  let index = 0
+  const { create } = await cardPage(context, () => ({
+    reply: allowed[index++], guides: ['我还在吃阿司匹林', '说不清'],
+  }))
+  const answer = await create('confirm')
+  for (const reply of allowed) {
+    const view = await answer('我每天吃一片阿司匹林，想续方')
+    expect.soft(view.latestTurn, reply).toMatchObject({
+      reply, guides: ['我还在吃阿司匹林', '说不清'], modelUnavailable: false,
+    })
+  }
+})
+
 it('模型判断需现场处理后停止常规问答，后续保留原话和事实，交接优先行引用首次时间', async context => {
   const quote = '现在很难受'
   const replies = [
@@ -732,14 +778,29 @@ async function cardPage(context: TestContext, generate: (payload: unknown) => ob
     tasks.create(actor, { ...scope, visitDate, ...(intake && { intake }), registration: { hospital: '合成医院', department, slotLabel, visitDate }, records: [{ ...metric, id }, ...more] })
     const { request } = await openPage(runtime.app, registrar, scope.visitId)
     let revision = 0
-    return async (text: string) => {
-      const response = await request({ action: 'message', revision: revision++, text })
+    return async (text?: string) => {
+      const response = await request(text === undefined ? { action: 'open', revision: revision++ } : { action: 'message', revision: revision++, text })
       expect(response.status, await response.clone().text()).toBe(200)
       return response.json()
     }
   }
   return { create, calls, audits: () => new AuditQuery(runtime.database).list(actor) }
 }
+
+it('PF-13 开场拒绝跨患者和不存在的引用并审计，合法引用保留且不记拒绝', async context => {
+  const ids = ['other-result', 'missing', metric.id]
+  const { create, audits } = await cardPage(context, () => ({ card: { kind: 'metric', recordIds: [ids.shift()] } }))
+  await create('other-result')
+  for (const id of ['first', 'second', metric.id]) {
+    const open = await create(id)
+    const view = await open()
+    expect(view.opening).toMatchObject({ reply: controlled.reply,
+      card: id === metric.id ? { type: 'metric', recordIds: [metric.id], items: [metric] } : null })
+  }
+  expect(audits().filter(item => item.operation === 'previsit.reject.reference')).toMatchObject([
+    { outcome: 'failed' }, { outcome: 'failed' },
+  ])
+})
 
 it('PF-13 只填入本任务获授权的指标，拒绝其他患者和不存在的记录并逐轮审计，保留回复', async context => {
   const ids = ['other-result', 'missing', metric.id]
@@ -817,6 +878,73 @@ it('挂号科室与号别装配三层知识，普通号按模型识别的线索�
   }
   expect(calls.at(-1)).not.toContain('爬楼')
   expect(calls.at(-1)).not.toContain('prior-bleeding-history')
+})
+
+it('全院挂号自动供给已核验复诊患者的近期报告、指标和处方，重新兑换需重新核验', async context => {
+  const kinds = ['document', 'metric', 'prescription']
+  const { runtime, calls } = await controlledRuntime(context, payload => {
+    if (!payload || typeof payload !== 'object' || !('records' in payload)) return {}
+    const kind = kinds.shift()
+    const { records } = payload as { records: import('@clinmesh/contracts/patient-channel').PrevisitRecord[] }
+    return { ...controlled, card: { kind, recordIds: [records.find(record => record.type === kind)?.id ?? 'missing'] } }
+  })
+  const { patient, registrarCookie, draft, pharmacistCookie } = await createPaidMedicationCase(runtime, password)
+  await createRegisteredCase(runtime, password) // 保留另一位候诊者，避免发药后结束整个仿真。
+  const queue = await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', { headers: { cookie: pharmacistCookie } })
+  const prescription = pharmacyQueueSchema.parse(await queue.json()).items[0]!
+  const drug = prescription.medications[0]!
+  const lot = drug.lots[0]!
+  const dispense = await runtime.app.request('/api/his/v1/prescriptions/' + prescription.prescriptionId + '/actions/dispense', {
+    method: 'POST', headers: commandHeaders(pharmacistCookie),
+    body: JSON.stringify({
+      expectedVersions: {
+        ['Encounter/' + prescription.encounterId]: prescription.encounterVersion,
+        ['MedicationRequest/' + drug.medicationRequestId]: drug.medicationRequestVersion,
+      },
+      input: { expectedPrescriptionVersion: prescription.prescriptionVersion,
+        lotSelections: [{ expectedVersion: lot.version, lotId: lot.id, quantity: drug.quantity }] },
+    }),
+  })
+  expect(dispense.status, await dispense.clone().text()).toBe(200)
+  const catalog = await runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrarCookie } })
+  const { virtualDate } = registrationCatalogSchema.parse(await catalog.json())
+  const response = await runtime.app.request('/api/his/v1/registrations/actions/register', {
+    method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ expectedVersions: { ['Patient/' + patient.id]: patient.versionId }, input: {
+      patientId: patient.id, departmentId: 'department-general-medicine', locationId: 'location-outpatient',
+      visitDate: virtualDate, visitTypeId: 'visit-general',
+    } }),
+  })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const { registrationId } = registrationResponseSchema.parse(await response.json()).data
+  const { request, page } = await openPage(runtime.app, registrarCookie, registrationId)
+  const verify = await runtime.app.request('/api/patient-channel/verify', {
+    method: 'POST', headers: page, body: JSON.stringify({ birthDate: '1990-05-10' }),
+  })
+  expect(verify.status, await verify.clone().text()).toBe(200)
+  const send = async (body: unknown) => {
+    const result = await request(body)
+    expect(result.status, await result.clone().text()).toBe(200)
+    return previsitTaskViewSchema.parse(await result.json())
+  }
+  const opened = await send({ action: 'open', revision: 0 })
+  expect(opened.opening?.card).toMatchObject({ type: 'document', items: [
+    { origin: 'hospital', name: 'Synthetic fever laboratory panel', date: virtualDate },
+  ] })
+  const lab = await send({ action: 'message', text: '帮我看指标', revision: 1 })
+  expect(lab.latestTurn?.card).toMatchObject({ type: 'metric', items: [
+    { value: '6.8', unit: '10^9/L', ref: '3.5-9.5 x10^9/L', date: virtualDate },
+  ] })
+  const rx = await send({ action: 'message', text: '想问一下上次的药', revision: 2 })
+  expect(rx.latestTurn?.card).toMatchObject({ type: 'prescription', recordIds: draft.medicationRequestIds, items: [
+    { name: expect.stringContaining('奥司他韦'), dose: expect.stringContaining('75 mg'), dept: '全科医学科', date: virtualDate },
+  ] })
+  const other = await openPage(runtime.app, registrarCookie, registrationId)
+  expect(await (await other.request()).text()).not.toMatch(/奥司他韦|Synthetic fever laboratory panel|75 mg/)
+  const unverified = await other.request({ action: 'message', text: '再看看', revision: 3 })
+  expect(unverified.status).toBe(200)
+  expect(calls.at(-1)?.userPayload).toMatchObject({ records: [] })
+  expect(JSON.stringify(calls.at(-1)?.userPayload)).not.toContain('奥司他韦')
 })
 
 it('全院患者通道仅将本次已提交的结构化资料与医院明确授权的处方送入对话', async context => {

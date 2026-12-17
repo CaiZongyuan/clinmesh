@@ -1,3 +1,6 @@
+import type { JsonValue } from '@earendil-works/chord/json'
+import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { toAgentHisToolName } from '@clinmesh/contracts/agent-capabilities'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -87,6 +90,7 @@ class PersonaOnlyProvider implements JsonChatCompletionsProvider {
 }
 
 async function createTestRuntime(options: {
+  performanceObserver?: Parameters<typeof createClinMeshRuntime>[0]['performanceObserver']
   databasePath?: string
   mockResponder?: CustomMockResponder
   mockTokensPerSecond?: number
@@ -103,6 +107,7 @@ async function createTestRuntime(options: {
     authSecret: 'test-auth-secret-with-at-least-32-characters',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: dbPath,
+    ...(options.performanceObserver && { performanceObserver: options.performanceObserver }),
     demoPassword: 'Synthetic-Demo-Password-2026!',
     migrationMode: 'apply',
     outboxRetryDelayMs: 0,
@@ -537,6 +542,109 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       headers: { cookie: doctorCookie },
     })
     expect(afterDeleteRes.status).toBe(404)
+  })
+
+  it('临床助手全部基础工具、门诊宏和岗位 HIS 工具执行 SQL 均不读取病例真相，覆盖预编译语句', async () => {
+    const statements: string[] = []
+    const calls = [
+      fauxToolCall('read_visible_case_summary', {}),
+      fauxToolCall('read_lab_results', {}),
+      fauxToolCall('read_imaging_reports', {}),
+      fauxToolCall('read_medication_orders', {}),
+      fauxToolCall('read_vital_trends', {}),
+      fauxToolCall('macro_clinical_briefing', {}),
+      fauxToolCall('macro_safety_completion_audit', {}),
+      fauxToolCall('macro_outpatient_write_preflight', {}),
+      fauxToolCall('macro_search_clinical_catalog', { kind: 'diagnosis', queries: ['发热'] }),
+      fauxToolCall('read_clinical_playbook', { name: 'outpatient-briefing' }),
+      fauxToolCall('list_agent_capabilities', {}),
+      fauxToolCall('propose_clinician_preference', { preference: '按时间顺序列出检查' }),
+    ]
+    const batches = calls.map(call => [call])
+    let index = 0
+    const { runtime } = await createTestRuntime({
+      withPersonaProvider: true, mockTokensPerSecond: 10000,
+      performanceObserver: { observeStatement: ({ sql }) => statements.push(sql), observeTransaction: () => {} },
+      mockResponder: () => index < batches.length
+        ? fauxAssistantMessage(batches[index++]!, { stopReason: 'toolUse' })
+        : fauxAssistantMessage([fauxText('已核对。')]),
+    })
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const { encounterId, encounterVersion, doctorTaskId, outpatientCaseId: caseId, patientId } = await startConsultationCase(runtime)
+    const headers = { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }
+    const start = await runtime.app.request('/api/his/v1/encounters/' + encounterId + '/actions/start-first-visit', {
+      method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: {}, expectedVersions: { ['Encounter/' + encounterId]: encounterVersion, ['Task/' + doctorTaskId]: '1' } }),
+    })
+    expect(start.status, await start.clone().text()).toBe(200)
+    const names = runtime.agentSessions.getRoleAllowedHisToolNames?.('outpatient-doctor') ?? []
+    // 从本次装配实际投影取工具，按操作合同补足必填字段。未建档的对象使用合成标识。
+    const fields: Record<string, JsonValue> = {
+      caseId, encounterId, patientId, query: '合成', subjectKind: 'outpatient', subjectId: caseId,
+      source: 'visible-source', gate: 'outpatient-completion', resourceType: 'Patient', resourceId: patientId, versionId: '1',
+      operationId: 'doctor.case.get', input: { caseId }, rationale: '合成核对', expectedRev: 0,
+      items: [{ domain: 'diagnosis', effectiveDate: '2026-08-24', relation: 'exact', sourceCode: 'demo',
+        sourceDisplay: '合成', sourceSystem: 'urn:test', targetConceptCode: 'test' }],
+      proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value: '合成' }] }],
+    }
+    const hisCalls = names.map(name => {
+      const op = hisOperationCatalog.find(item => toAgentHisToolName(item.id) === name)!
+      const empty = op.input.safeParse({})
+      const args = empty.success ? {} : Object.fromEntries(empty.error.issues.map(issue => {
+        const key = String(issue.path[0])
+        return [key, fields[key] ?? randomUUID()]
+      }))
+      expect(op.input.safeParse(args).success, name).toBe(true)
+      return fauxToolCall(name, args)
+    })
+    expect(names).toContain('outpatient_previsit_read')
+    for (let i = 0; i < hisCalls.length; i += 8) {
+      const batch = hisCalls.slice(i, i + 8)
+      batches.splice(-1, 0, batch.map(call => fauxToolCall('tool_search', { query: call.name })), batch)
+    }
+    const probe = runtime.database.driver.prepare('SELECT 1 AS precompiled_probe')
+    statements.length = 0
+    probe.get()
+    expect(statements).toEqual(['SELECT 1 AS precompiled_probe'])
+    const created = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers, body: JSON.stringify({ encounterId, caseId, patientId }),
+    })
+    const { session: { sessionId } } = agentSessionDetailSchema.parse(await created.json())
+    const path = '/api/agents/sessions/' + sessionId
+    const sent = await runtime.app.request(path + '/messages', {
+      method: 'POST', headers, body: JSON.stringify({ content: '核对当前接诊可见信息，并提议显示偏好。' }),
+    })
+    expect(sent.ok).toBe(true)
+    let approvalId: string | undefined
+    await vi.waitFor(async () => {
+      const detail = agentSessionDetailSchema.parse(await (await runtime.app.request(path, { headers })).json())
+      approvalId = detail.pendingApprovals?.[0]?.approvalId
+      expect(approvalId, '已调用 ' + index + ' 个工具').toBeDefined()
+    }, { timeout: 30000 })
+    const decision = await runtime.app.request(path + '/approvals/' + approvalId, {
+      method: 'POST', headers, body: JSON.stringify({ approved: true }),
+    })
+    expect(decision.status).toBe(200)
+    const detail = await waitForSessionIdle(runtime, cookie, sessionId)
+    const completed = detail.messages.flatMap(message => message.blocks.flatMap(block =>
+      block.type === 'tool-call' && block.status === 'done' ? [block.name] : []))
+    const his = detail.messages.flatMap(message => message.blocks.flatMap(block =>
+      block.type === 'tool-call' && names.includes(block.name) ? [block] : []))
+    expect(his.map(block => block.name).sort()).toEqual([...names].sort())
+    // 单患者会话禁止跨人查询，缺少专病、随访对象等也会被业务端拒绝。
+    // 不把未加载、参数错误、工具崩溃或未知错误算作执行证据。
+    for (const block of his) {
+      if (block.status === 'done') continue
+      expect(block.status).toBe('error')
+      expect(block.output, block.name).toMatch(/^(?:AGENT_SCOPE_CONFLICT:|\{"status":(?:40[01349]|422),"error":\{"code":"(?:AUTHENTICATION_REQUIRED|CONCEPT_VOCABULARY_INVALID|ROLE_NOT_ALLOWED|PHYSICAL_EXAM_SOURCE_NOT_ALLOWED|WORKFLOW_CONFLICT|DISEASE_PACK_NOT_FOUND|OPERATION_NOT_PROPOSABLE)")/)
+    }
+    expect(completed).toEqual(expect.arrayContaining(['doctor_case_get', 'outpatient_previsit_read', 'doctor_case_pathology_services_list',
+      'doctor_case_clinical_fact_ledger_read', 'fhir_resource_read', 'fhir_resource_history']))
+    expect(completed.filter(name => name === 'tool_search')).toHaveLength(names.length)
+    expect(completed.filter(name => !names.includes(name) && name !== 'tool_search')).toEqual(calls.map(call => call.name))
+    expect(statements.some(sql => /FROM outpatient_case/i.test(sql))).toBe(true)
+    expect(statements.some(sql => /FROM fhir_resource/i.test(sql))).toBe(true)
+    expect(statements.filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
   })
 
   it('isolates Patient Agent context from Case Truth and enforces hidden-diagnosis leak guard through pi-durable', async () => {

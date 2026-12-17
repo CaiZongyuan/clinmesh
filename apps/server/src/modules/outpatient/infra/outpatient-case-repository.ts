@@ -253,6 +253,19 @@ export class OutpatientCaseRepository {
     )?.arrived_at
   }
 
+  recentCompletedVisits(scope: RepositoryContext, patientId: string, visitDate: string) {
+    return z.array(z.object({ caseId: z.string(), encounterId: z.string(), departmentId: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT r.case_id AS caseId, r.encounter_id AS encounterId, c.department_id AS departmentId
+        FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+          AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+        WHERE r.workspace_id=? AND r.epoch=? AND r.patient_id=? AND r.status='completed'
+          AND r.visit_date BETWEEN date(?, '-90 days') AND ?
+        ORDER BY r.created_at DESC, r.registration_id DESC LIMIT 10
+      `).all(scope.workspaceId, scope.epoch, patientId, visitDate, visitDate),
+    )
+  }
+
   listPatientOutpatientEncounters(
     context: RepositoryContext,
     patientId: string,

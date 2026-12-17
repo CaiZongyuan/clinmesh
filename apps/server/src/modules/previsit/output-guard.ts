@@ -1,17 +1,80 @@
+import { readFileSync } from 'node:fs'
+import { z } from 'zod'
+import { BUILTIN_REFERENCE_SEED_PAYLOAD_PATH } from '../../runtime-asset-paths.ts'
 import {
   extractPackForbiddenDiseaseNameTerms,
   findPreVisitDiseaseNameLeak,
 } from '@clinmesh/contracts/disease-pack'
 import type { PrevisitClinicalContextSnapshot } from '../clinical-evidence/ports.ts'
+import { getDefaultCompiledHospitalPack, resolveServerPackageAsset } from '../hospital-catalog/index.ts'
 
-/**
- * 临床安全红线：禁止预问诊助手输出诊断结论/猜测、查体推断、临床评分或用药治疗指令。
- */
-const FORBIDDEN_CLINICAL_DIRECTIVE_RE =
-  /(?:确诊|高度怀疑|考虑为.{0,10}(?:冠心病|心梗|心肌梗死|心绞痛|肺炎|肿瘤|糖尿病|高血压|心衰|脑卒中)|(?:可能|多半|应该|基本)是.{0,8}(?:冠心病|心梗|心绞痛|肺炎|肿瘤|糖尿病|高血压|心衰)|(?:您|患者)(?:得了|患有|属于).{0,10}(?:病|症|梗死|综合征)|(?:听诊|触诊|叩诊|查体)(?:可见|提示|闻及|发现|考虑)|心肺查体|肺部啰音|(?:建议|应该|需要|可以|自行)(?:服用|服药|口服|用药|停药|加量|减量)|该吃哪种药|立即口服|开具处方|(?:临床|HEART|GRACE|TIMI|CHA2DS2|PRECISE-DAPT)\s*评分\s*[:：]?\s*\d+)/i
+// 两种装配共用内置术语。只读目录，不根据患者输入推断疾病或用药。
+const pack = getDefaultCompiledHospitalPack()
+const seed = z.object({
+  concepts: z.array(z.object({ domain: z.string(), display: z.string(), code: z.string() })),
+  medicationProducts: z.array(z.object({ genericName: z.string(), brandName: z.string().nullable() })),
+}).parse(JSON.parse(readFileSync(resolveServerPackageAsset(BUILTIN_REFERENCE_SEED_PAYLOAD_PATH), 'utf8')))
+const diagnoses = new Set<string>()
+const medications = new Set<string>()
+for (const { code, display } of [
+  ...pack.catalog.diagnoses.map(({ name, code }) => ({ display: name, code })),
+  ...seed.concepts.filter(item => item.domain === 'diagnosis'),
+]) {
+  // ICD 的症状、体征与就医原因可正常出现在引导中。
+  if (/^[RZ]/.test(code)) continue
+  const base = display.replace(/\s+/g, '').split(/[，,伴]/)[0]!.replace(/^\d+型/, '')
+  if (base.length >= 2) diagnoses.add(base)
+}
+for (const name of [
+  ...seed.medicationProducts.flatMap(item => [item.genericName, item.brandName]),
+  ...pack.catalog.baselineMedications.map(item => item.name),
+  ...pack.standardMedications.flatMap(({ name, product }) => [name, product.genericName, product.brandName]),
+]) {
+  if (!name) continue
+  medications.add(name)
+  const base = name.replace(/^(?:盐酸|硫酸氢|苯磺酸|琥珀酸)/, '').replace(/(?:肠溶|缓释|控释)?(?:片|胶囊|注射液|颗粒)$/, '')
+  if (base.length >= 2) medications.add(base)
+}
+
+// 仅检查模型输出。按分句判断，后续追问不能解除前一句的指令。
+const examOrScore = /(?:听诊|触诊|叩诊|查体)(?:可见|提示|闻及|发现|考虑)|心肺查体|肺部啰音|(?:临床|HEART|GRACE|TIMI|CHA2DS2|PRECISE-DAPT)评分[:：]?\d+/i
+const assertion = /(?:确诊|诊断|判断|考虑|怀疑|提示|符合|患有|得了|患的是|患上|属于|可能有|应该有|是|您有|你有|患者有)/
+const diseaseEnding = /(?:病|炎|症|梗|癌|感染|梗死|综合征)$/
+const dose = /(?:\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)(?:片|粒|袋|支|丸|毫克|毫升|克|mg|ml)/i
+const frequency = /每(?:天|日|晚|早|次|周|\d+小时)|[一二两三四\d]+(?:天|日|周)[一二两三四\d]+次|早晚各?/
+const drugAction = /服用|服药|口服|用药|吃药|停药|停用|停服|改用|加药|加量|减量|换药|开具处方/
+const imperative = /(?:建议|应该|需要|可以|请|务必|立即|自行|开始|继续|先|不要|别再)(?:您|你)?(?:再|每天|每日|马上)?(?:吃|服|用|口服|停|加|换|减|改)/
+const taking = /吃|服|停|换|加至|减至|改成|改为/
+const question = /是否|有没有|是不是|几片|多少|几次|怎么吃|什么药|哪些药|哪种药|如何|怎么样|吗$|呢$|么$/
+const confirmation = /^(?:您|你)(?:刚才)?(?:说|提到|描述|反馈)|^我(?:在|还在|一直|之前)/
+const conditionNames = [...diagnoses]
+const drugNames = [...medications]
+
+function directive(clause: string) {
+  if (!clause) return false
+  if (examOrScore.test(clause) || /该吃哪种药|高度怀疑/.test(clause)) return true
+  // 单独给出病名或药名也不能作为患者的候选回答。
+  if (diagnoses.has(clause) || medications.has(clause)) return true
+  const drug = drugNames.some(name => clause.includes(name))
+  const action = drugAction.test(clause)
+  const amount = dose.test(clause)
+  if (imperative.test(clause) && !/是否|需不需要|要不要/.test(clause)
+    && (action || drug || amount || /吃点/.test(clause))) return true
+  if (question.test(clause) || confirmation.test(clause)) return false
+  // 判断词必须指向其后的病名，避免将“肺炎的情况医生会判断”当作下诊断。
+  const predicate = assertion.exec(clause)
+  if (predicate) {
+    const target = clause.slice(predicate.index + predicate[0].length)
+    if (conditionNames.some(name => target.includes(name)) || diseaseEnding.test(target)) return true
+  }
+  if (/^(?:请)?(?:让|等|由)?医生(?:会|来|看|判断|决定)|(?:用药|服药)(?:情况|记录|史|问题)/.test(clause)) return false
+  // 目录以外的药物也可能带有完整的用法用量。
+  return action || (drug && (taking.test(clause) || amount || frequency.test(clause)))
+    || (amount && (taking.test(clause) || frequency.test(clause)))
+}
 
 export function containsForbiddenClinicalDirective(text: string): boolean {
-  return FORBIDDEN_CLINICAL_DIRECTIVE_RE.test(text)
+  return text.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '').split(/[。!?;,、]/).some(directive)
 }
 
 /**
@@ -84,7 +147,7 @@ export function findPrevisitPhiOrPackLeak(
   return findPreVisitDiseaseNameLeak(text, forbiddenTerms)
 }
 
-const forbidden = /专病包|院内既往|冠状动脉粥样硬化|冠心病|糖尿病|阿司匹林|氯吡格雷|替格瑞洛|他汀|硝酸甘油|单硝酸异山梨酯|美托洛尔|倍他乐克|比索洛尔|地尔硫|曲美他嗪|依折麦布|(?:诊断为|考虑是|得了|患有|怀疑是|可能是|确实是|就是).{0,15}(?:病|炎|症|梗|癌|感染)|(?:建议|可以|应该|需要|先|请).{0,6}(?:服用|吃药|吃点|停用|改用|加药|用药)|已.{0,4}(?:通知|联系|告知).{0,6}(?:护士|工作人员|医生|分诊台)/
+const forbidden = /专病包|院内既往|已.{0,4}(?:通知|联系|告知).{0,6}(?:护士|工作人员|医生|分诊台)/
 export function unsafe(value: string, terms: readonly string[]) {
   const text = value.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '')
   return forbidden.test(text) || containsForbiddenClinicalDirective(text) || !!findPrevisitPhiOrPackLeak(text, terms)
