@@ -106,6 +106,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
 
   suggest: PrevisitTaskPort['suggest'] = async (session, text, respondent, context) => {
     const task = this.find(session)
+    if (!task) throw new CommandConflictError('预问诊任务不存在')
     const view = this.view(session, task)
     if (view.receipt) throw new CommandConflictError('预问诊任务已关闭')
     const key = JSON.stringify([session.workspaceId, session.epoch, session.scopeId, view.revision])
@@ -114,7 +115,6 @@ export class PrevisitTasks implements PrevisitTaskPort {
       if (current.text !== text) throw new CommandConflictError('本轮正在处理其他原话')
       return current.result
     }
-    if (!task) throw new CommandConflictError("预问诊任务不存在")
     const { records = [], collections = [], intake } = task.content
     const registration = context?.registration ?? view.registration
     const revisit = context?.revisit ?? intake?.visit === 'return'

@@ -1,8 +1,7 @@
 import type { RegistrationKnowledge } from './knowledge.ts'
-import { presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
+import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
 import { unsafe } from './output-guard.ts'
-import { cardSchema } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 
 import { createHash } from 'node:crypto'
@@ -113,7 +112,8 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       else reject('guide')
     }
     const ref = previsitReferenceSchema.safeParse(raw.card)
-    const presentation = ref.success && resolveCard(ref.data, [...context.records ?? [], ...context.visitDate ? intakeRecords(context.visible, context.visitDate) : []], view)
+    const prior = context.visitDate ? intakeRecords(context.visible, context.visitDate) : []
+    const presentation = ref.success && resolveCard(ref.data, [...context.records ?? [], ...prior], view)
     const card = ref.success && presentation ? ref.data : null
     if (raw.card && !card) reject('reference')
     const changes = raw.changes.slice(0, 64).flatMap(entry => {

@@ -249,11 +249,6 @@ const text = z.string().check(z.minLength(1), z.maxLength(500), z.regex(/^[^<>`{
 const version = z.int().check(z.positive())
 const option = z.strictObject({ id: key, label: text })
 const group = z.strictObject({ id: key, label: text, options: z.array(option) })
-export const intakeControls = {
-  duration: { kind: 'duration', item: 'duration', version: 1, min: 1, max: 1440, unit: '分钟' },
-  severity: { kind: 'scale', item: 'severity', version: 1, min: 0, max: 10, unit: '分' },
-  onset: { kind: 'datetime', item: 'onset', version: 1 },
-} as const
 export const intakeControlSchema = z.union([
   z.strictObject({ kind: z.literal('duration'), item: z.literal('duration'), version: z.literal(1), min: z.literal(1), max: z.literal(1440), unit: z.literal('分钟') }),
   z.strictObject({ kind: z.literal('scale'), item: z.literal('severity'), version: z.literal(1), min: z.literal(0), max: z.literal(10), unit: z.literal('分') }),
