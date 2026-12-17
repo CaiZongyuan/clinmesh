@@ -281,12 +281,16 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
 
   async function startOutpatientByGrant(caseId: string, revision: number, activeBriefRevision: number, chiefComplaint: string) {
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const started = (await grantOp('registrar', 'registration.synthetic-case.start', {
       activeBriefRevision,
       caseId,
-      departmentId: regCatalog.departments[0]!.id,
+      departmentId: generalDepartment!.id,
       expectedCaseRevision: revision,
-      locationId: regCatalog.locations[0]!.id,
+      locationId: generalLocation!.id,
       visitDate: regCatalog.virtualDate,
       visitTypeId: regCatalog.visitTypes[0]!.id,
     }, z.object({ data: startSyntheticCaseResultSchema }).passthrough())).data
@@ -774,9 +778,13 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const patients = await grantOp('registrar', 'patient.search', { query: patientName }, patientSearchSchema)
     const patient = patients.items.find(item => item.id === patientId)!
     const regCatalog = await grantOp('registrar', 'catalog.registration.read', {}, registrationCatalogSchema)
+    const generalDepartment = regCatalog.departments.find(item => item.id === 'department-general-medicine')
+    const generalLocation = regCatalog.locations.find(item => item.id === 'location-outpatient')
+    expect(generalDepartment).toBeDefined()
+    expect(generalLocation).toBeDefined()
     const reg = (await grantOp('registrar', 'registration.create', {
-      departmentId: regCatalog.departments[0]!.id,
-      locationId: regCatalog.locations[0]!.id,
+      departmentId: generalDepartment!.id,
+      locationId: generalLocation!.id,
       patientId,
       patientVersion: patient.versionId,
       visitDate: regCatalog.virtualDate,

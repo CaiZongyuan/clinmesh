@@ -378,13 +378,18 @@ export async function startSyntheticPatientConsultation(runtime: TestRuntime, pa
   )
   expect(caseResponse.status).toBe(200)
   const syntheticCase = await caseResponse.json() as { activeBriefRevision: number; revision: number }
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  if (!generalDepartment || !generalLocation) {
+    throw new Error('Expected department-general-medicine and location-outpatient in registration catalog')
+  }
   const startResponse = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(syntheticCaseId)}/actions/start-outpatient-visit`, {
       body: JSON.stringify({
         activeBriefRevision: syntheticCase.activeBriefRevision,
-        departmentId: catalog.departments[0]!.id,
+        departmentId: generalDepartment.id,
         expectedCaseRevision: syntheticCase.revision,
-        locationId: catalog.locations[0]!.id,
+        locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
       }),

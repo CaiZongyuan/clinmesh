@@ -176,14 +176,18 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
   const catalog = registrationCatalogSchema.parse(await (await runtime.app.request(
     '/api/his/v1/catalogs/registration', { headers: { cookie: registrar } },
   )).json())
+  const generalDepartment = catalog.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
+  assert.ok(generalDepartment, 'Expected department-general-medicine in registration catalog')
+  assert.ok(generalLocation, 'Expected location-outpatient in registration catalog')
   const startedResponse = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(caseId)}/actions/start-outpatient-visit`,
     {
       body: JSON.stringify({
         activeBriefRevision: 1,
-        departmentId: catalog.departments[0]!.id,
+        departmentId: generalDepartment.id,
         expectedCaseRevision: 2,
-        locationId: catalog.locations[0]!.id,
+        locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
       }),

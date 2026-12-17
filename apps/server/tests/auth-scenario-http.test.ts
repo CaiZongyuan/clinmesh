@@ -922,7 +922,7 @@ describe('trusted session and Scenario HTTP contract', () => {
 
     for (const [resourceType, total] of [
       ['Organization', 2],
-      ['Location', 20],
+      ['Location', 21],
       ['Practitioner', 13],
       ['PractitionerRole', 11],
       ['Medication', 24],

@@ -314,13 +314,17 @@ export async function startOutpatientVisit(runtime: Runtime, administrator: stri
     '/api/his/v1/catalogs/registration',
     { headers: { cookie: registrar } },
   )).json())
+  const generalDepartment = registration.departments.find(item => item.id === 'department-general-medicine')
+  const generalLocation = registration.locations.find(item => item.id === 'location-outpatient')
+  expect(generalDepartment, 'Expected department-general-medicine in registration catalog').toBeDefined()
+  expect(generalLocation, 'Expected location-outpatient in registration catalog').toBeDefined()
   const start = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(caseId)}/actions/start-outpatient-visit`,
     mutation(registrar, {
       activeBriefRevision: readyCase.activeBriefRevision,
-      departmentId: registration.departments[0]!.id,
+      departmentId: generalDepartment!.id,
       expectedCaseRevision: readyCase.revision,
-      locationId: registration.locations[0]!.id,
+      locationId: generalLocation!.id,
       visitDate: registration.virtualDate,
       visitTypeId: visitTypeId ?? registration.visitTypes[0]!.id,
     }),

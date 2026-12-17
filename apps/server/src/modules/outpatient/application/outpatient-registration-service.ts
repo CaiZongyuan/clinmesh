@@ -100,7 +100,9 @@ export class OutpatientRegistrationService {
       context,
       'Location',
       new URLSearchParams({ _count: '100' }),
-    ).resources.filter(location => isRegistrationLocation(location))
+    ).resources
+      .filter(location => isRegistrationLocation(location))
+      .toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
     return {
       departments: rows.filter(row => row.kind === 'department').map(row => ({
         id: row.item_id,

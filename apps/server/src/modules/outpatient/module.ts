@@ -1131,8 +1131,45 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
               const departments = catalogPort.listActiveRegistrationItems(scope).filter(item => item.kind === 'department')
               const claims = [input.departmentId, input.encounterSnapshot?.departmentCode].filter((value): value is string => !!value)
-              const matched = departments.filter(item => claims.every(code => item.item_id === code || catalogPort.findOutpatientDepartmentCode(scope, item.item_id) === code))
-              const resolvedDepartmentId = matched.length === 1 ? matched[0]?.item_id : undefined
+              const matchesDepartmentCode = (item: (typeof departments)[number], code: string) =>
+                item.item_id === code || catalogPort.findOutpatientDepartmentCode(scope, item.item_id) === code
+              let resolvedDepartmentId: string | undefined
+              if (claims.length > 0) {
+                const matched = departments.filter(item => claims.every(code => matchesDepartmentCode(item, code)))
+                resolvedDepartmentId = matched.length === 1 ? matched[0]?.item_id : undefined
+              } else {
+                const actorOrgId = input.actor.organizationId?.trim()
+                const byRoleDepartment = actorOrgId
+                  ? departments.filter(item => matchesDepartmentCode(item, actorOrgId))
+                  : []
+                if (byRoleDepartment.length === 1) {
+                  resolvedDepartmentId = byRoleDepartment[0]?.item_id
+                } else if (departments.length === 1) {
+                  resolvedDepartmentId = departments[0]?.item_id
+                } else if (actorOrgId) {
+                  const actorOrg = fhir.tryRead(scope, 'Organization', actorOrgId)
+                  const isHospitalRoot = actorOrg === undefined
+                    ? actorOrgId === 'organization-clinmesh'
+                    : actorOrg.active !== false && actorOrg.partOf === undefined
+                  if (isHospitalRoot) {
+                    const packDepartments = context.ports
+                      .tryResolve(HOSPITAL_CATALOG_PORT)
+                      ?.getEpochBoundPack(scope.workspaceId, scope.epoch)
+                      ?.organization.departments ?? []
+                    const displayOrderById = new Map(packDepartments.map(dept => [dept.id, dept.displayOrder]))
+                    const ranked = departments
+                      .map(item => ({ id: item.item_id, order: displayOrderById.get(item.item_id) }))
+                      .filter((entry): entry is { id: string; order: number } => typeof entry.order === 'number')
+                      .toSorted((left, right) => left.order - right.order)
+                    if (
+                      ranked.length > 0
+                      && (ranked.length === 1 || ranked[0]!.order < ranked[1]!.order)
+                    ) {
+                      resolvedDepartmentId = ranked[0]!.id
+                    }
+                  }
+                }
+              }
               if (resolvedDepartmentId === undefined) {
                 return undefined
               }

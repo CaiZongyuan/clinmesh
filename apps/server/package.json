@@ -38,7 +38,9 @@
     "init:reference-data": "node dist/drg-reference-sync.js && node dist/guideline-prepare.js",
     "performance": "tsx src/performance-cli.ts",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck:src": "node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc -p tsconfig.src.json",
+    "typecheck:tests": "node --max-old-space-size=6144 ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.tests.json",
+    "typecheck": "pnpm run typecheck:src && pnpm run typecheck:tests",
     "test": "vitest run",
     "clean": "rm -rf dist coverage"
   },
