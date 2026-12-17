@@ -130,6 +130,11 @@ export interface OutpatientCatalogPort {
     kind: 'department' | 'visit-type',
     ids: readonly string[],
   ): Map<string, { item_id: string; name_en: string; name_zh: string }>
+  listActiveOutpatientItemsByKindAndIds(
+    context: RepositoryContext,
+    kind: 'department' | 'laboratory' | 'medication' | 'visit-type',
+    ids: readonly string[],
+  ): Map<string, OutpatientCatalogItemRow>
   listActiveClinicalItems(context: RepositoryContext): Array<{
     code: string
     config_json: string

@@ -933,13 +933,6 @@ export class OutpatientCaseRepository {
       whereSql += ' AND outpatient_case.case_id IN (SELECT value FROM json_each(?))'
       params.push(JSON.stringify(input.caseIds))
     }
-    const total = z.object({ count: z.number().int().nonnegative() }).parse(
-      this.#database.driver.prepare(`
-        SELECT COUNT(*) AS count
-        FROM outpatient_case
-        ${whereSql}
-      `).get(...params),
-    ).count
     const rows = z.array(doctorCaseJoinRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
@@ -961,6 +954,15 @@ export class OutpatientCaseRepository {
         LIMIT ? OFFSET ?
       `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
     )
+    const total = input.page === 1 && rows.length < input.pageSize
+      ? rows.length
+      : z.object({ count: z.number().int().nonnegative() }).parse(
+          this.#database.driver.prepare(`
+            SELECT COUNT(*) AS count
+            FROM outpatient_case
+            ${whereSql}
+          `).get(...params),
+        ).count
     return { total, rows }
   }
 

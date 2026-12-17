@@ -85,6 +85,7 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
         findOutpatientDepartmentCode: (s, deptId) => hospitalCatalog.findOutpatientDepartmentCode(s.workspaceId, s.epoch, deptId),
         listActiveRegistrationItems: s => hospitalCatalog.listActiveRegistrationCatalogItems(s.workspaceId, s.epoch),
         listOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
+        listActiveOutpatientItemsByKindAndIds: (s, kind, ids) => hospitalCatalog.listActiveOutpatientCatalogItemsByKindAndIds(s.workspaceId, s.epoch, kind, ids),
         listActiveClinicalItems: s => hospitalCatalog.listActiveClinicalCatalogItems(s.workspaceId, s.epoch),
         listActiveDiagnoses: s => hospitalCatalog.listActiveDiagnosesFull(s.workspaceId, s.epoch),
         findActiveDiagnosisById: (s, itemId) => hospitalCatalog.findActiveDiagnosisById(s.workspaceId, s.epoch, itemId),

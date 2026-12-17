@@ -443,22 +443,41 @@ export class OutpatientConsultationService {
       page,
       pageSize,
     })
+    if (paged.length === 0) {
+      return { items: [], page, pageSize, total }
+    }
     const progress = filtered ?? this.#queueProgress(context, paged.map(row => row.case_id))
-    const encounters = this.#context.fhir.readBatch(context, 'Encounter', paged.map(row => row.encounter_id))
-    const patients = this.#context.fhir.readBatch(context, 'Patient', paged.map(row => row.patient_id))
+    const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
+    const fhirBatch = this.#context.fhir.readMultiTypeBatch(context, {
+      resources: [
+        { resourceType: 'Encounter', ids: paged.map(row => row.encounter_id) },
+        { resourceType: 'Patient', ids: paged.map(row => row.patient_id) },
+      ],
+      versionIds: [
+        { resourceType: 'Task', ids: taskIds },
+      ],
+    })
+    const encounters = fhirBatch.resources.get('Encounter') ?? new Map()
+    const patients = fhirBatch.resources.get('Patient') ?? new Map()
+    const taskVersions = fhirBatch.versionIds.get('Task') ?? new Map()
     const intakeByCase = new Map<string, ReturnType<typeof rowSchema.parse> | null>()
     if (context.agentGrantId === undefined) {
       const started = paged.filter(row => encounters.get(row.encounter_id)?.status === 'in-progress')
-      for (const raw of this.#context.cases.boundPrevisitBatch(context, started.map(row => row.case_id))) {
-        const intake = rowSchema.parse(raw)
-        if (intake.case_id) intakeByCase.set(intake.case_id, intakeByCase.has(intake.case_id) ? null : intake)
+      if (started.length > 0) {
+        for (const raw of this.#context.cases.boundPrevisitBatch(context, started.map(row => row.case_id))) {
+          const intake = rowSchema.parse(raw)
+          if (intake.case_id) intakeByCase.set(intake.case_id, intakeByCase.has(intake.case_id) ? null : intake)
+        }
       }
     }
-    const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
-    const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', taskIds)
     const insuredPatientIds = this.#context.hasBilling
       ? this.#context.billing.listInsuredPatientIds(context, paged.map(row => row.patient_id))
       : new Set<string>()
+    const departments = this.#context.catalog.listActiveOutpatientItemsByKindAndIds(
+      context,
+      'department',
+      paged.map(row => row.department_id),
+    )
     return {
       items: paged.flatMap(row => {
         const encounter = encounters.get(row.encounter_id)
@@ -477,7 +496,7 @@ export class OutpatientConsultationService {
         const payerType = insuredPatientIds.has(row.patient_id)
           ? 'social-insurance' as const
           : readPatientPayerTypeExtension(patient)
-        const departmentRow = this.#context.catalog.findActiveOutpatientItem(context, row.department_id, 'department')
+        const departmentRow = departments.get(row.department_id)
         return [{
           arrivedAt: row.arrived_at,
           investigationProgress: progress.get(row.case_id),

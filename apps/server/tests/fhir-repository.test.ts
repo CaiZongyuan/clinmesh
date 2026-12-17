@@ -847,4 +847,70 @@ describe('FHIR Resource Store', () => {
       database.close()
     }
   })
+
+  it('reads multiple FHIR resource types and versionIds in a single query via readMultiTypeBatch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-multitype-batch-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(database)
+      const context = { epoch: 'epoch-mtb', workspaceId: 'workspace-mtb' }
+      new WorkspaceRepository(database).install({
+        ...context,
+        scenarioId: 'mtb-contract',
+        scenarioRunId: 'run-mtb',
+        workspaceName: '多类型批量读取测试工作区',
+      })
+      const repository = new FhirRepository(database)
+      repository.create(context, {
+        resourceType: 'Patient',
+        id: 'pat-1',
+        name: [{ text: '批量患者一' }],
+      })
+      repository.create(context, {
+        resourceType: 'Encounter',
+        id: 'enc-1',
+        status: 'in-progress',
+        subject: { reference: 'Patient/pat-1' },
+      })
+      repository.create(context, {
+        resourceType: 'Task',
+        id: 'task-1',
+        status: 'requested',
+        intent: 'order',
+        for: { reference: 'Patient/pat-1' },
+      })
+      repository.update(context, {
+        resourceType: 'Task',
+        id: 'task-1',
+        status: 'in-progress',
+        intent: 'order',
+        for: { reference: 'Patient/pat-1' },
+      }, '1')
+
+      const batch = repository.readMultiTypeBatch(context, {
+        resources: [
+          { resourceType: 'Patient', ids: ['pat-1', 'pat-1', 'missing-pat'] },
+          { resourceType: 'Encounter', ids: ['enc-1'] },
+        ],
+        versionIds: [
+          { resourceType: 'Task', ids: ['task-1', 'missing-task'] },
+        ],
+      })
+      expect(batch.resources.get('Patient')?.get('pat-1')?.resourceType).toBe('Patient')
+      expect(batch.resources.get('Patient')?.has('missing-pat')).toBe(false)
+      expect(batch.resources.get('Encounter')?.get('enc-1')?.status).toBe('in-progress')
+      expect(batch.versionIds.get('Task')?.get('task-1')).toBe('2')
+      expect(batch.versionIds.get('Task')?.has('missing-task')).toBe(false)
+
+      const empty = repository.readMultiTypeBatch(context, {
+        resources: [{ resourceType: 'Patient', ids: [] }],
+        versionIds: [{ resourceType: 'Task', ids: [] }],
+      })
+      expect(empty.resources.get('Patient')?.size).toBe(0)
+      expect(empty.versionIds.get('Task')?.size).toBe(0)
+    } finally {
+      database.close()
+    }
+  })
 })

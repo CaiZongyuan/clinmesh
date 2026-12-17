@@ -403,6 +403,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         listOutpatientItemsByKindAndIds(scope, kind, ids) {
           return hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(scope.workspaceId, scope.epoch, kind, ids)
         },
+        listActiveOutpatientItemsByKindAndIds(scope, kind, ids) {
+          return hospitalCatalog.listActiveOutpatientCatalogItemsByKindAndIds(scope.workspaceId, scope.epoch, kind, ids)
+        },
         listActiveClinicalItems(scope) {
           return hospitalCatalog.listActiveClinicalCatalogItems(scope.workspaceId, scope.epoch)
         },
