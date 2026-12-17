@@ -1,0 +1,203 @@
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { SourceLink } from './source-window.tsx'
+import type { OutpatientAdviceCandidate, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
+import { Button } from '@clinmesh/ui/components/button'
+import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { askAdvice } from '../assistant/index.ts'
+import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
+import { useEncounterReviewStore } from './encounter-review-store.ts'
+
+function AdviceCard({ title, update, children }: { title: string; update?: string | undefined; children: ReactNode }) {
+  return <section className="cm-advice-card has-[>div:empty]:hidden relative shrink-0 overflow-hidden rounded-lg border bg-card px-3 pt-2.5 pb-[11px]"
+    data-updated={update ? '' : undefined}>
+    <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">{title}
+      {update && <span className="inline-flex items-center gap-1 text-info"><span className="size-1.5 rounded-full bg-info" />{update}</span>}
+    </h3>
+    {children}
+  </section>
+}
+
+function Candidate({ item, zh, disabled, citation }: { citation: string; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
+  const context = useOutpatientChangeset()
+  const controller = context?.clinicalProposalEnabled ? context.controller : undefined
+  const group = controller?.changeset?.groups.find(group => group.groupId === item.groupId)
+  const draft = group?.agentDrafts.find(entry => entry.draftId === item.draftId)
+  const added = item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
+    || (item.rowId && Array.isArray(group?.payload.items) && group.payload.items.some(row => row?.rowId === item.rowId)))
+  if (group && item.draftId && !draft && !added) return null
+  const pending = disabled || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending || controller?.editMutation.isPending
+  const action = draft?.value === 'refuted' ? (zh ? '标为已排除' : 'Rule out') : (zh ? '加入' : 'Add')
+  return <article className="group py-[7px] first:pt-0.5">
+    <div className="flex items-baseline gap-2 text-[13.5px] leading-[1.55]">
+      <span>{item.label}</span>
+      {added ? <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><CheckIcon className="size-3" />{zh ? '已加入' : 'Added'}</span>
+        : controller && group?.status === 'draft' && draft && !draft.stale && <div className="ml-auto flex shrink-0 items-center">
+          <Button agentResponsibility size="xs" variant="ghost" disabled={pending}
+            onClick={() => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId })}>
+            {action}
+          </Button>
+          <Button agentResponsibility size="xs" variant="ghost" className="px-1 text-muted-foreground opacity-0 group-hover:opacity-100 focus:opacity-100"
+            disabled={pending} aria-label={zh ? '本次忽略' : 'Ignore this time'} title={zh ? '本次忽略' : 'Ignore this time'}
+            onClick={() => controller.dismissDraft(group.groupId, draft.draftId)}><XIcon aria-hidden="true" /></Button>
+        </div>}
+    </div>
+    <div className="mt-[3px] flex items-baseline gap-1 text-xs text-muted-foreground">
+      <BookOpenIcon className="size-3 shrink-0" />
+      <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={<><span className="sr-only">{item.source}</span><span aria-hidden="true" title={item.source}>{citation}</span></>}>
+        <p>{item.source}</p>
+        {item.quote && <blockquote className="border-l-2 pl-2">{item.quote}</blockquote>}
+      </SourceLink>
+    </div>
+  </article>
+}
+
+export interface NewAdviceDocument { title: string; version: number; verify: () => void }
+
+export function AdviceCards({ newDocument, caseId, scope, revision, locale, revisions, updating, refreshError, onRetry }: {
+  newDocument?: NewAdviceDocument | undefined
+  caseId: string
+  scope: string
+  revision: string
+  locale: WorkspaceLocale
+  revisions: OutpatientAdviceRevision[]
+  updating: boolean
+  refreshError: boolean
+  onRetry: () => void
+}) {
+  const zh = locale === 'zh-CN'
+  const target = { kind: 'outpatient', caseId } as const
+  const packs = useDiseasePacks(target, scope, { revision })
+  const toggle = useToggleDiseasePack(target, scope)
+  const entries = packs.data?.subjectKind === 'outpatient' && packs.data.subjectId === caseId ? packs.data.packs : []
+
+  const current = revisions[0]
+  const general = current?.general
+  const context = useOutpatientChangeset()
+  const refresh = context?.clinicalProposalEnabled ? context.controller?.refreshChangeset : undefined
+  useEffect(() => {
+    if (current?.candidates?.some(item => item.draftId)) void refresh?.().catch(() => {})
+  }, [current?.revision, current?.candidates, refresh])
+  const eligible = entries.filter(entry => entry.status === 'active' && !entry.exited && !entry.reviewReason && entry.activationStatus !== 'inapplicable')
+  const adopted = eligible.filter(entry => entry.activationStatus === 'active' && entry.manualOverride !== 'disabled')
+  const active = adopted.find(entry => entry.manualOverride === 'enabled' || entry.bindingSource === 'clinician-confirm')
+    ?? adopted.find(entry => entry.bindingSource === 'specialist-visit' && entry.bindingStatus === 'adopted')
+  const matching = active && current && active.packId === current.packId && active.version === current.packVersion
+  const [change, setChange] = useState(false)
+  const suggestions = eligible.filter(entry => entry.bindingStatus !== 'disabled' && entry.manualOverride !== 'disabled')
+  const recommendation = current?.suggestedPack
+  const primary = recommendation
+    ? suggestions.find(entry => entry.packId === recommendation.packId && entry.version === recommendation.packVersion)
+    : suggestions.find(entry => entry.bindingStatus === 'suggested') ?? (eligible.length === 1 ? suggestions[0] : undefined)
+  const choices = change ? eligible.filter(entry => entry !== active) : !active && primary ? [primary] : []
+  const togglePack = async (entry: typeof eligible[number], enable: boolean) => {
+    if (toggle.isPending) return
+    const disable = (pack: typeof entry) => toggle.mutateAsync({
+      packId: pack.packId, expectedVersion: pack.manualOverrideVersion, overrideMode: 'disabled',
+    })
+    if (active && enable) await disable(active)
+    if (enable) await toggle.mutateAsync({
+      packId: entry.packId, expectedVersion: entry.manualOverrideVersion, overrideMode: 'enabled',
+    })
+    else await disable(entry)
+    setChange(false)
+    await refresh?.()
+  }
+  const headings = zh ? { differential: '鉴别', investigation: '检查', management: '处置' }
+    : { differential: 'Differential', investigation: 'Investigations', management: 'Management' }
+  const time = current && formatClinicalTime(current.recordedAt, locale)
+  const rail = useAssistantRailControls()
+  const openReview = useEncounterReviewStore(state => state.openReview)
+  const [askFailed, setAskFailed] = useState(false)
+  const changed = zh ? '有更新' : 'Updated'
+  return <div className="flex h-full min-h-0 flex-col text-sm wrap-anywhere" data-advice-rail-scope={caseId}
+    data-advice-revision={current?.revision} data-advice-updating={updating ? 'true' : undefined}>
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-t bg-muted px-2.5 pt-2.5 pb-3.5">
+      <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="flex shrink-0 items-center gap-1.5 px-0.5 text-xs text-muted-foreground">
+        {updating ? <>
+          <span className="text-info">{zh ? '正在更新' : 'Updating'}</span>
+          <span className="cm-advice-progress relative ml-1 h-0.5 flex-1 overflow-hidden rounded bg-info/15" />
+        </> : refreshError ? <>
+          <TriangleAlertIcon className="size-3 text-destructive" />
+          <span className="text-destructive">{zh ? (time ? `更新未完成，以下为 ${time} 的建议` : '更新未完成') : (time ? `Update failed. Showing advice from ${time}` : 'Update failed')}</span>
+          <Button className="ml-auto" size="xs" variant="ghost" onClick={onRetry}><RefreshCwIcon />{zh ? '重试' : 'Retry'}</Button>
+        </> : current && <Button variant="ghost" size="xs" className="h-auto px-0 font-normal text-muted-foreground tabular-nums"
+          aria-label={zh ? (revisions.length > 1 ? `查看演变（共 ${revisions.length} 版）` : '查证完整快照') : 'Review advice'}
+          title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}
+          onClick={() => openReview({ caseId, tab: 'advice', focusAdviceRevision: current.revision })}>
+          <ClockIcon aria-hidden="true" />{time} {zh ? '更新' : 'Updated'}
+        </Button>}
+      </div>
+      {newDocument && <div className="flex shrink-0 items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12.5px] text-warning">
+        <FileTextIcon className="size-3.5 shrink-0" />
+        <span><b>{zh ? '有新资料' : 'New document'}</b> · {newDocument.title} {zh ? `第 ${newDocument.version} 版待核验` : `v${newDocument.version} pending`}</span>
+        <Button className="ml-auto shrink-0 text-warning" size="xs" variant="link" onClick={newDocument.verify}>{zh ? '去核验' : 'Verify'}</Button>
+      </div>}
+      {general && <>
+        <AdviceCard title={zh ? '当前判断' : 'Current assessment'} update={current.updatedSections?.includes('judgment') ? changed : undefined}>
+          <p className="leading-[1.7]">{general.judgment}</p>
+        </AdviceCard>
+        {(['questions', 'missing'] as const).map(kind => <AdviceCard key={kind}
+          title={kind === 'questions' ? (zh ? '建议补问' : 'Follow-up questions') : (zh ? '缺失信息' : 'Missing information')}
+          update={current.updatedSections?.includes(kind) ? changed : undefined}>
+          <ul className="list-disc pl-3 text-[13.5px] leading-[1.55] marker:text-muted-foreground">
+            {general[kind].map(item => <li className="py-[3px]" key={item}>{item}</li>)}
+          </ul>
+        </AdviceCard>)}
+      </>}
+      {active && <div className="flex shrink-0 items-center gap-1.5 px-0.5 pt-1.5 text-[12.5px]">
+        <BookOpenIcon className="size-3.5" /><b className="font-semibold">{zh ? active.titleZh : active.titleEn}</b>
+        <span className="text-muted-foreground">· {(active.manualOverride !== 'enabled' && active.bindingSource === 'specialist-visit')
+          ? (zh ? '按号别启用' : 'By registration') : (zh ? '手动启用' : 'Manual')}</span>
+        <Button className="ml-auto" variant="ghost" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>{zh ? '更换' : 'Change'}</Button>
+      </div>}
+      {!active && !primary && eligible.length > 0 && <Button variant="outline" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>
+        {zh ? '选择专病包' : 'Choose pack'}
+      </Button>}
+      {active && change && <Button variant="outline" size="xs" disabled={toggle.isPending} data-agent-confirm={zh ? '停用' : 'Disable'}
+        onClick={() => { void togglePack(active, false).catch(() => {}) }}>
+        {zh ? '停用' : 'Disable'}
+      </Button>}
+      {choices.map(entry => <div key={entry.packId} className="group flex shrink-0 items-center gap-2 rounded-lg border border-dashed bg-card px-3 py-2 text-[13px] text-muted-foreground">
+        <BookOpenIcon className="size-3.5 shrink-0" />
+        <span title={recommendation?.packId === entry.packId
+          ? [entry.packId + '@' + entry.version, 'v' + recommendation.factVersion, recommendation.quote].filter(Boolean).join(' · ') : entry.version}>
+          {zh ? '可启用：' + entry.titleZh : 'Available: ' + entry.titleEn}
+        </span>
+        <Button className="ml-auto" size="xs" variant="outline" disabled={toggle.isPending}
+          data-agent-confirm={zh ? '启用' : 'Enable'}
+          onClick={() => { void togglePack(entry, true).catch(() => {}) }}>{zh ? '启用' : 'Enable'}</Button>
+        {!change && <Button className="px-1 opacity-0 group-hover:opacity-100 focus:opacity-100" size="xs" variant="ghost"
+          data-agent-confirm={zh ? '本次忽略' : 'Ignore this time'} disabled={toggle.isPending}
+          aria-label={zh ? '本次忽略' : 'Ignore this time'} title={zh ? '本次忽略' : 'Ignore this time'}
+          onClick={() => { void togglePack(entry, false).catch(() => {}) }}><XIcon /></Button>}
+      </div>)}
+      {matching && (['differential', 'investigation', 'management'] as const).map(kind => {
+        const items = current.candidates?.filter(item => item.kind === kind && !current.ignoredCandidateSources?.includes(item.source))
+        if (!items?.length) return null
+        const update = current.updatedSections?.includes(kind)
+          ? revisions[1]?.candidates?.some(item => item.kind === kind) ? changed : (zh ? '新增' : 'New')
+          : undefined
+        return <AdviceCard key={kind} title={headings[kind]} update={update}>
+          <div className="divide-y">{items.map(item => <Candidate key={item.id} item={item} zh={zh}
+            citation={`${zh ? active.titleZh : active.titleEn} · ${active.version} · ${headings[kind]} · ${item.id.split('/').at(-1)}`}
+            disabled={updating || refreshError || toggle.isPending} />)}</div>
+        </AdviceCard>
+      })}
+      {toggle.isError && <p role="alert" className="text-xs text-destructive">{zh ? '专病包更新失败' : 'Pack update failed'}</p>}
+    </div>
+    <div className="shrink-0 border-t px-3 py-2">
+      <Button variant="ghost" size="sm" className="w-full justify-between text-[13px] text-info" disabled={!current}
+        onClick={() => {
+          rail?.openRail('chat')
+          if (current) setAskFailed(!askAdvice(caseId, current))
+        }}>
+        {zh ? '为什么这样建议' : 'Why this advice?'}<ChevronRightIcon aria-hidden="true" />
+      </Button>
+      {askFailed && <p role="status" className="text-xs text-warning">{zh ? '当前助手会话不可用' : 'Assistant unavailable'}</p>}
+    </div>
+  </div>
+}

@@ -1,11 +1,11 @@
 import { AdviceReview } from './advice-review.tsx'
-import { ChestPainAdvice, chestPainReviewState } from './chest-pain-advice.tsx'
+import { AdviceCards, type NewAdviceDocument } from './advice-cards.tsx'
 import { SourceLink } from './source-window.tsx'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
-import type { ClinicalPromptCard, ChestPainAssessment, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
+import type { ClinicalPromptCard, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
-import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { useEffect, useRef, useState } from 'react'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { findOpenDraftGroup } from '../clinical-proposal/index.ts'
@@ -15,7 +15,8 @@ import { packSuggestionRows } from './pack-suggestion-model.ts'
 import { Button } from '@clinmesh/ui/components/button'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { clinicalFactLedgerQueryOptions, useClinicalPrompts } from '../cds/index.ts'
+import { getClinicalPrompts } from '../../shell/api-client.ts'
+import { clinicalFactLedgerQueryOptions, diseasePackKeys, useClinicalPrompts } from '../cds/index.ts'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 
 type Turns = NonNullable<DoctorCaseDetail['consultation']>['turns']
@@ -63,13 +64,12 @@ function supportsOrder(claim: ClinicalPromptCard, checklist: ClinicalPromptCard,
 
 interface StableAdviceSnapshot {
   scopeKey: string
-  basis: ChestPainAssessment | undefined
   adviceRevisions: OutpatientAdviceRevision[]
 }
 
 export function ClinicalAdvice({
   detail,
-  catalog,
+  newDocument,
   caseId,
   patientId,
   locale,
@@ -78,13 +78,10 @@ export function ClinicalAdvice({
   turns,
   appendHistory,
   history = '',
-  onReviewAssessment,
-  activeSection,
 }: {
-  onReviewAssessment?: (() => void) | undefined
   caseId: string
+  newDocument?: NewAdviceDocument | undefined
   detail?: DoctorCaseDetail
-  catalog?: ClinicalCatalog | undefined
   patientId?: string
   locale: WorkspaceLocale
   scope: string
@@ -96,7 +93,18 @@ export function ClinicalAdvice({
 }) {
   const zh = locale === 'zh-CN'
   const target = { kind: 'outpatient', caseId } as const
-  const open = useClinicalPrompts(target, scope, { timing: 'encounter-open', includeDismissed: true }, { revision })
+  const prompt = { timing: 'encounter-open', includeDismissed: true } as const
+  const open = useClinicalPrompts(target, scope, prompt, { revision })
+  const client = useQueryClient()
+  const retry = useMutation({
+    mutationFn: () => getClinicalPrompts(target, { ...prompt, retryAdvice: true }),
+    retry: false,
+    onSuccess: data => {
+      if (data.subjectKind === 'outpatient' && data.subjectId === caseId) {
+        client.setQueryData(diseasePackKeys.prompts(scope, target, prompt, revision), data)
+      }
+    },
+  })
   const report = useClinicalPrompts(target, scope, { timing: 'report-arrived' }, { revision })
   const cards = new Map([...currentCards(open, caseId), ...currentCards(report, caseId)].map(card => [card.cardId, card]))
   const options = clinicalFactLedgerQueryOptions(scope, target)
@@ -163,70 +171,23 @@ export function ClinicalAdvice({
   }
 
   const selectionScope = JSON.stringify([scope, caseId, patientId, detail?.encounter.id])
-  const stableRef = useRef<StableAdviceSnapshot>({ scopeKey: selectionScope, basis: undefined, adviceRevisions: [] })
-  if (stableRef.current.scopeKey !== selectionScope) {
-    stableRef.current = { scopeKey: selectionScope, basis: undefined, adviceRevisions: [] }
+  const stableRef = useRef<StableAdviceSnapshot>({ scopeKey: selectionScope, adviceRevisions: [] })
+  const bundle = open.data?.subjectKind === 'outpatient' && open.data.subjectId === caseId
+    && detail?.caseId === caseId && detail.patient.id === patientId ? open.data : undefined
+  const revisions = bundle?.adviceHistory?.filter(entry => entry.patientId === patientId && entry.encounterId === detail?.encounter.id) ?? []
+  if (open.isSuccess && !open.isPlaceholderData) stableRef.current = { scopeKey: selectionScope, adviceRevisions: revisions }
+  const adviceRevisions = revisions.length || stableRef.current.scopeKey !== selectionScope ? revisions : stableRef.current.adviceRevisions
+  if (adviceRevisions[0]?.general || bundle?.adviceRun || (detail && (open.isPending || open.isError) && !adviceRevisions.length)) {
+    return <AdviceCards newDocument={newDocument} key={selectionScope} caseId={caseId} locale={locale} revision={revision} scope={scope}
+      revisions={adviceRevisions} updating={retry.isPending || open.isFetching || bundle?.adviceRun?.status === 'running'}
+      refreshError={open.isError || bundle?.adviceRun?.status === 'failed'} onRetry={() => retry.mutate()} />
   }
-
-  const liveBasis = open.isSuccess && open.data.subjectKind === 'outpatient'
-    && open.data.subjectId === caseId ? open.data.chestPainAssessment : undefined
-  const liveRevisions = liveBasis && open.data?.adviceHistory
-    ? open.data.adviceHistory.filter(item =>
-      item.patientId === patientId && item.encounterId === liveBasis.encounterId && item.sessionId === liveBasis.sessionId
-      && item.packId === liveBasis.packId)
-    : []
-
-  if (open.isSuccess && open.data.subjectKind === 'outpatient' && open.data.subjectId === caseId) {
-    if (!open.isPlaceholderData) {
-      stableRef.current = { scopeKey: selectionScope, basis: liveBasis, adviceRevisions: liveRevisions }
-    } else {
-      // Preserve existing valid snapshot across same-encounter placeholder refreshes
-      if (liveBasis && !stableRef.current.basis) stableRef.current.basis = liveBasis
-      if (liveRevisions.length > 0 && stableRef.current.adviceRevisions.length === 0) {
-        stableRef.current.adviceRevisions = liveRevisions
-      }
-    }
-  }
-
-  const basis = liveBasis ?? stableRef.current.basis
-  const adviceRevisions = liveRevisions.length > 0
-    ? liveRevisions
-    : stableRef.current.adviceRevisions
-
-  const validSpecialist = basis && detail && detail.patient.id === patientId && basis.patientId === patientId
-    && detail.caseId === caseId && basis.encounterId === detail.encounter.id
-  const complaintCorrected = validSpecialist
-    ? chestPainReviewState(detail, turns, catalog, undefined, basis).corrected
-    : false
-  const hasVersionedAdvice = Boolean(validSpecialist && !complaintCorrected && adviceRevisions.length > 0)
-
-  const specialist = validSpecialist
-    ? <ChestPainAdvice
-        key={`chest-pain-advice:${selectionScope}`}
-        activeSection={activeSection}
-        refreshing={isRefreshing}
-        hasVersionedAdvice={hasVersionedAdvice}
-        onReviewAssessment={onReviewAssessment}
-        basis={basis}
-        detail={detail}
-        catalog={catalog}
-        turns={turns}
-      />
-    : null
-
+  if (adviceRevisions.length) return <div className="space-y-3 p-3" data-advice-rail-scope={caseId}>
+    <AdviceReview key={selectionScope} caseId={caseId} revisions={adviceRevisions}
+      updating={showUpdating} refreshError={open.isError} onRetry={() => { void open.refetch() }} />
+  </div>
   return <div className="flex flex-col gap-3 p-3 text-sm wrap-anywhere" data-advice-rail-scope={caseId}>
-    {hasVersionedAdvice && (
-      <AdviceReview
-        key={`advice-review:${selectionScope}`}
-        caseId={caseId}
-        revisions={adviceRevisions}
-        updating={showUpdating}
-        refreshError={open.isError}
-        onRetry={() => { void open.refetch() }}
-      />
-    )}
-    {specialist}
-    {!specialist && <section className="space-y-2">
+    <section className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="font-semibold">{zh ? '问诊依据' : 'Interview evidence'}</h3>
         <Button size="xs" variant="outline" onClick={() => expand(true)}>{zh ? '询问患者' : 'Ask patient'}</Button>
@@ -238,8 +199,8 @@ export function ClinicalAdvice({
           {turn.messageText}{turn.speaker === 'patient' && append(turn)}
         </p>)}
       </SourceLink>}
-    </section>}
-    {!hasVersionedAdvice && <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="text-xs text-muted-foreground">
+    </section>
+    <div role="status" aria-label={zh ? '建议生成' : 'Advice generation'} className="text-xs text-muted-foreground">
       {open.isError || report.isError ? <>
         {zh ? '部分建议暂不可用' : 'Some advice is unavailable'}
         <Button type="button" size="xs" variant="ghost" onClick={() => {
@@ -247,10 +208,10 @@ export function ClinicalAdvice({
           if (report.isError) void report.refetch()
         }}>{zh ? '重试' : 'Retry'}</Button>
       </> : isRefreshing ? (zh ? '正在核对最新证据…' : 'Checking current evidence…')
-        : cards.size > 0 || specialist ? (zh ? '已完成' : 'Completed')
+        : cards.size > 0 ? (zh ? '已完成' : 'Completed')
           : (zh ? '当前证据不足，请补充问诊或查阅报告。' : 'More history or results are needed.')}
-    </div>}
-    {!specialist && !open.isFetching && !report.isFetching && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
+    </div>
+    {!open.isFetching && !report.isFetching && cards.size > 0 && !Array.from(cards.values()).some(card => evidence.get(card) && card.source.citation) &&
       <p className="text-xs text-muted-foreground">{zh ? '缺少病例依据或已核对的指南条款，暂无可用建议。' : 'No advice with verified case evidence and citations.'}</p>}
     {Array.from(cards.values(), card => {
       const cardBasis = evidence.get(card)

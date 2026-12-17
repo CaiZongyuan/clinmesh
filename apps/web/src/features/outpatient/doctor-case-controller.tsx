@@ -675,7 +675,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           ) : (
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
-              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
+              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,

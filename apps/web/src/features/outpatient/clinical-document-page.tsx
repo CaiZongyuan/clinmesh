@@ -11,7 +11,7 @@ import type {
   ClinicalChangesetSignPreviewResult,
   ClinicianFieldEditOperation,
 } from '@clinmesh/contracts/clinical-proposal'
-import type { ClinicalCatalog, ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -217,7 +217,7 @@ function ClinicalDocumentPageContent({
   openRevisionRequest = 0,
 }: {
   actions: ClinicalDocumentPageActions
-  advice?: { scope: string; revision: string; catalog?: ClinicalCatalog | undefined; onReviewAssessment?: (() => void) | undefined } | undefined
+  advice?: { scope: string; revision: string } | undefined
   allowRevision: boolean
   changesetController?: ClinicalChangesetController | undefined
   demoPresetNoiseReduction?: boolean | undefined

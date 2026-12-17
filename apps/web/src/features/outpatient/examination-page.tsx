@@ -114,14 +114,14 @@ export function ExaminationPage({
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(examGroup)
 
-  const [serviceId, setServiceId] = useState('examination-ecg-12-lead')
+  const [selectedServiceId, setServiceId] = useState('')
   const [indication, setIndication] = useState('')
   const [editError, setEditError] = useState<string | null>(null)
   const previousCaseIdRef = useRef(detail.caseId)
   useEffect(() => {
     if (previousCaseIdRef.current !== detail.caseId) {
       previousCaseIdRef.current = detail.caseId
-      setServiceId('examination-ecg-12-lead')
+      setServiceId('')
       setIndication('')
       setEditError(null)
     }
@@ -129,6 +129,7 @@ export function ExaminationPage({
 
   const catalog = useExaminationServices(detail.caseId, active)
 
+  const serviceId = selectedServiceId || catalog.data?.items.find(item => item.available)?.service.id || ''
   const serviceById = useMemo(
     () => new Map((catalog.data?.items ?? []).map(item => [item.service.id, item.service])),
     [catalog.data?.items],

@@ -108,13 +108,6 @@ function formatSourceRefLabel(ref: string, zh: boolean): string {
   return zh ? '本次就诊关联依据' : 'Linked visit evidence'
 }
 
-function formatAdvicePackLabel(packId: string, zh: boolean): string {
-  if (packId.includes('coronary') || packId.includes('chest')) {
-    return zh ? '心血管内科循证建议' : 'Cardiology clinical guidance'
-  }
-  return zh ? '专病循证建议' : 'Clinical guidance'
-}
-
 function changeStatusMeta(status: EncounterReviewFieldChange['status'], zh: boolean): {
   label: string
   variant: 'warning' | 'info' | 'success' | 'outline' | 'secondary'
@@ -839,7 +832,7 @@ export function EncounterReviewWindow({
                     <Badge variant="info">{zh ? `第 ${activeAdvice.revision} 版` : `v${activeAdvice.revision}`}</Badge>
                     <span>{formatClinicalDateTime(activeAdvice.recordedAt, locale)}</span>
                     <span>·</span>
-                    <span>{formatAdvicePackLabel(activeAdvice.packId, zh)}</span>
+                    <span>{activeAdvice.packId ? [activeAdvice.packId, activeAdvice.packVersion].join(' · ') : (zh ? '通用建议' : 'General advice')}</span>
                     {activeAdvice.guidance.generationMode === 'degraded' ? (
                       <Badge variant="warning">{zh ? '降级模式' : 'Degraded'}</Badge>
                     ) : null}
@@ -858,7 +851,7 @@ export function EncounterReviewWindow({
 
                   <section className="space-y-1.5">
                     <h4 className="text-xs font-semibold text-muted-foreground">{zh ? '当时支持证据' : 'Evidence snapshot'}</h4>
-                    {(activeAdvice.complaint.facts?.length ? activeAdvice.complaint.facts : [activeAdvice.complaint]).map((fact, idx) => (
+                    {activeAdvice.complaint && (activeAdvice.complaint.facts?.length ? activeAdvice.complaint.facts : [activeAdvice.complaint]).map((fact, idx) => (
                       <p key={idx} className="text-xs text-foreground">
                         {zh ? `诊前第 ${fact.turn} 轮 · v${fact.version}　${fact.quote}` : `Previsit #${fact.turn} · v${fact.version}: ${fact.quote}`}
                       </p>
