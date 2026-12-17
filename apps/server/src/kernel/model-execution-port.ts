@@ -41,7 +41,7 @@ export interface KernelModelBoundRuntime {
 }
 
 export interface KernelModelExecutionPort {
-  executePrevisitTurn?(input: { taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
+  executePrevisitTurn?(input: { agent?: 'patient' | 'assistant'; taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
   /** Returns whether `model_task_step` has an in-flight/unknown step for `taskId`. */
   hasPendingModelTaskStep(workspaceId: string, taskId: string, epoch?: string): boolean
   /** Returns whether `model_reply_wait` has a pending reply wait for `attemptId`. */

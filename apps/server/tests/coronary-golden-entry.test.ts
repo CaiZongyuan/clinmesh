@@ -48,7 +48,7 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
           }
           if (input.schemaName !== 'previsit_patient') throw new Error('仅测试模拟患者或诊疗建议')
           calls.push(input.userPayload)
-          return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { answers: ['symptomExperience', 'medicationMemory'] }) }
+          return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }) }
         },
       },
     authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
@@ -236,8 +236,9 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     const prepared = authoredCasePackPrepareResponseSchema.parse(await (await prepare(admin, next)).json()).data
     const resumed = await get('/api/sim/v1/synthetic-cases/golden-pack?' + new URLSearchParams(next), admin)
     expect(resumed.cases).toEqual(prepared.cases)
-    const [candidate] = (await queue()).items
-    expect(candidate?.caseId).toBe(prepared.cases[0]!.case!.caseId)
+    const expectedCaseId = prepared.cases.find(entry => entry.draftId === draftId)!.case!.caseId
+    const candidate = (await queue()).items.find(item => item.caseId === expectedCaseId)
+    expect(candidate?.caseId).toBe(expectedCaseId)
     const current = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await register(candidate!)).json()).data
     expect(patients.has(current.patientId)).toBe(false)
     patients.add(current.patientId)
@@ -246,8 +247,11 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     expect(material(visit.registrationId)?.finding).toContain('混合斑块')
   }
   const ai = { ...selection, participation: 'ai', runId: randomUUID() }
-  expect((await prepare(admin, ai)).status).toBe(200)
-  const aiReceipt = await register((await queue()).items[0]!)
+  const aiResponse = await prepare(admin, ai)
+  expect(aiResponse.status).toBe(200)
+  const aiPack = authoredCasePackPrepareResponseSchema.parse(await aiResponse.json()).data
+  const aiCaseId = aiPack.cases.find(entry => entry.draftId === ai.draftId)!.case!.caseId
+  const aiReceipt = await register((await queue()).items.find(item => item.caseId === aiCaseId)!)
   expect(aiReceipt.status, await aiReceipt.clone().text()).toBe(200)
   const simulated = commandResponseSchema(startSyntheticCaseResultSchema).parse(await aiReceipt.json()).data
   const assigned = await post('/api/his/v1/encounters/' + simulated.encounterId + '/actions/record-triage',
@@ -266,6 +270,14 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
   else expect.soft(prompts.chestPainAssessment?.complaint.quote).toContain('快步走')
   const intake = await get('/api/his/v1/doctor/cases/' + simulated.outpatientCaseId + '/previsit', doctor)
   expect(calls).toHaveLength(mode === 'offline' ? 0 : 1)
+  if (mode === 'invalid') {
+    expect(intake.handoff.simulation).toEqual([
+      { turn: 1, source: 'preset', status: 'success' },
+      { turn: 2, source: 'model', status: 'degraded' },
+    ])
+    expect(intake.handoff.messages).toHaveLength(1)
+  }
+  if (mode === 'offline') expect(intake.handoff.simulation).toEqual([{ turn: 1, source: 'preset', status: 'degraded' }])
   if (mode === 'model') {
     expect(JSON.stringify(calls)).not.toMatch(/混合斑块|重度狭窄|未见明显狭窄|hidden|caseTruth|answerPoints|I25|E78|scenarioRunId|patientId/i)
     expect(intake.sessions[0].sources[1].quote).toContain('胸骨中上段压迫发闷约五分钟')
@@ -287,9 +299,10 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
+        if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
         if (input.schemaName === 'previsit_patient') {
           previsitCalls.push(input.userPayload)
-          return { model: input.model, content: JSON.stringify({ answers: ['symptomExperience'] }) }
+          return { model: input.model, content: JSON.stringify({ reply: '活动的时候有点闷。', done: true }) }
         }
         return {
           model: input.model,

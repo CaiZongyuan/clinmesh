@@ -1023,6 +1023,11 @@ export function evaluateAcceptanceCaseRun(
 ): CaseRunEvaluation {
   const latestFacts = latestVisitFacts(observation.visitFacts.facts)
   const diffs: CaseDiffItem[] = [
+    ...(testCase.group === 'E2E' && (!observation.handoff?.simulation?.some(turn => turn.source === 'model')
+      || observation.handoff.simulation.some(turn => turn.status !== 'success')) ? [{
+      rule: 'EXPECT' as const, path: 'handoff.simulation', message: '自动预问诊未完成模型补答或存在降级、中止轮次',
+      actual: observation.handoff?.simulation,
+    }] : []),
     ...observation.turns.filter(turn => turn.turn > 0
       && turn.modelUnavailable !== (testCase.setup?.model === 'unavailable')).map(turn => ({
       rule: 'EXPECT' as const, path: `turns[${turn.turn}].modelUnavailable`,

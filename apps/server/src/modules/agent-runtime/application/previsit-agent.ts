@@ -10,9 +10,8 @@ const index = defineDoc<{ tasks: Record<string, ConversationId> }>({
 })
 
 // 单次工具调用把本轮事实与回复作为一个候选批次交还给患者命令。工具自身没有数据库写权限。
-const submit = defineTool({
-  name: 'submit_previsit_turn',
-  description: '提交当前任务的患者原话事实、更正和本轮回复',
+const resultTool = (name: string, description: string) => defineTool({
+  name, description,
   callers: ['model'],
   parameters: { type: 'object', properties: { result: { type: 'string' } }, required: ['result'], additionalProperties: false } as const,
   execute: async args => ({
@@ -20,18 +19,25 @@ const submit = defineTool({
     control: { terminate: true },
   }),
 })
+const submit = resultTool('submit_previsit_turn', '提交当前任务的患者原话事实、更正和本轮回复')
+const answer = resultTool('answer_as_patient', '只返回本人的口语回答与是否说完，不修改就诊事实')
+export const patientPrevisitExtension = defineExtension({ name: 'clinmesh-previsit-patient', tools: [answer] })
 export const previsitExtension = defineExtension({ name: 'clinmesh-previsit', tools: [submit] })
 
 type Execute = NonNullable<KernelModelExecutionPort['executePrevisitTurn']>
 
 export async function runPrevisitTurn(harness: Harness, providers: ClinMeshProviderRegistry,
   providerId: (conversation: Conversation) => Promise<string>, input: Parameters<Execute>[0]) {
-  const { taskKey, requestId, signal } = input
+  const { requestId, signal } = input
+  const patient = input.agent === 'patient'
+  const taskKey = patient ? 'patient:' + input.taskKey : input.taskKey
+  const tool = patient ? answer : submit
+  const agent = { extensions: [patient ? patientPrevisitExtension : previsitExtension], tools: [tool] }
   const ctx = BACKGROUND_CONTEXT
   const current = (await harness.snapshot(index, ctx))?.tasks[taskKey]
   const conversation = current ? await harness.conversation(current, ctx) : await harness.createConversation({
     ownership: { kind: 'ownerless' },
-    agent: { extensions: [previsitExtension], tools: [submit] },
+    agent,
     init: async (tx, id) => {
       const doc = await tx.doc(index)
       if (doc.tasks[taskKey]) throw new Error('该预问诊任务已有会话')
@@ -47,13 +53,13 @@ export async function runPrevisitTurn(harness: Harness, providers: ClinMeshProvi
     [LLM_RUNTIME_HEADERS.reasoningEffort]: 'medium',
   }, { injectedInvocation: () => pending ??= input.invoke() })
   if (!config?.isInjected) throw new Error('预问诊模型未绑定')
-  const token = providers.bindTurn(providerSessionId, { ...config, injectedTool: { name: submit.name, id: requestId } })
+  const token = providers.bindTurn(providerSessionId, { ...config, injectedTool: { name: tool.name, id: requestId } })
   const abort = () => { void conversation.abort(ctx).catch(() => undefined) }
   try {
     await conversation.configure({
       model: { provider: config.internalProviderId, modelId: config.modelId },
       thinkingLevel: config.thinkingLevel, instructions: input.instructions,
-      extensions: [previsitExtension], tools: [submit],
+      ...agent,
     }, ctx)
     signal.throwIfAborted()
     const submission = await conversation.submit({ type: 'input', content: input.payload, requestId, whenBusy: 'reject' }, ctx)

@@ -23,10 +23,12 @@ export interface PrevisitTaskPort {
   /** 仅医院端可提供当前任务有权展示的记录快照。 */
   authorizeRecords(actor: ActorContext, scope: TaskScope, records: readonly PrevisitRecord[]): void
   suggest(session: PatientChannelSession, text: string, respondent: 'self' | 'family', context?: TurnContext): Promise<Suggestion>
-  record(actor: ActorContext, session: PatientChannelSession, at: string, text?: string, suggestion?: Suggestion): PrevisitTurn
+  begin(session: PatientChannelSession, simulated: boolean): void
+  record(actor: ActorContext, session: PatientChannelSession, at: string, text: string, suggestion?: Suggestion, revision?: number): PrevisitTurn
   organize(actor: ActorContext, scope: TaskScope, input: PrevisitOrganization): void
-  submit(actor: ActorContext, scope: TaskScope, handedAt: string, revision?: number): void
+  submit(actor: ActorContext, scope: TaskScope, handedAt: string, options?: { revision?: number; patientFailed?: boolean }): void
   receive(actor: ActorContext, scope: TaskScope, now: string): PrevisitHandoff | undefined
+  simulationTurns(actor: ActorContext, scope: TaskScope): PrevisitTurn[]
   handoff(actor: ActorContext, scope: TaskScope): PrevisitHandoff | undefined
 }
 

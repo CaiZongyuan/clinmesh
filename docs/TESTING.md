@@ -105,12 +105,16 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
   # 默认按冻结配置（gpt-5.6-luna、思考档 medium、每条 3 次）驱动全部 PV 组用例
   pnpm acceptance:run
 
+  # E2E-01、E2E-02 各 3 次，仅验收自动预问诊。全院沙盒按黄金案例挂号，等待两方对话交出后比对交接事实
+  pnpm acceptance:run -- --group E2E
+
   # 按用例编号或自定义输出目录定向运行
   pnpm acceptance:run -- --group PV --case PV-01,PV-02 --runs 3 --model gpt-5.6-luna --reasoning medium --mode live --out-dir ../../.data/acceptance-reports/manual-check
   ```
 - **报告输出位置（不入库）**：每次运行同时输出 Markdown 与 JSON 两份逐条、逐次差异报告至 `.data/acceptance-reports/<timestamp>/report.md` 与 `.data/acceptance-reports/<timestamp>/report.json`（`.data/` 已被 `.gitignore` 与公开文档门户双重排除）。
 - **硬编码运行规则**：
-  - 经临时 SQLite 上的 `createClinMeshRuntime`（`previsit-only` 装配）与真实患者通道 HTTP 接口驱动预问诊任务，读取结构化 `VisitFacts`、交接包 `PrevisitHandoff` 与经 [`apps/server/src/acceptance/turn-output-adapter.ts`](../apps/server/src/acceptance/turn-output-adapter.ts) 适配的每轮输出，按通用规则 `G1–G8` 比对。
+  - PV 组经临时 SQLite 上的 `createClinMeshRuntime`（`previsit-only` 装配）与真实患者通道 HTTP 接口驱动预问诊任务，读取结构化 `VisitFacts`、交接包 `PrevisitHandoff` 与经 [`apps/server/src/acceptance/turn-output-adapter.ts`](../apps/server/src/acceptance/turn-output-adapter.ts) 适配的每轮输出，按通用规则 `G1–G8` 比对。
+  - E2E 组经黄金案例 HTTP 入口启动 `chest-a` 和 `chest-b`。按冻结清单检查交接包中的期望与禁止事实、限定及原话出处。缺少患者模型补答、出现降级或中止均判失败。报告范围止于预问诊交出，诊中与完诊另行验收。
   - 运行前按开发服务端的 `readServerStartupConfig` 合同装配计量模型服务。需配置 `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 和 `CLINMESH_AI_INVESTIGATION_MODEL`。预问诊固定使用 `gpt-5.6-luna` 和思考档 `medium`。配置缺失或无效时在首次运行前退出，患者请求不传模型配置，报告不记录服务地址和凭据。
   - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。
   - 一次运行中任意一条、任意一次出现比对失败或运行异常即刻停止，并在两份报告中完整保留已跑结果与失败用例的每轮输出、`VisitFacts` 和 `PrevisitHandoff` 诊断快照；不在同一次运行内重试、改参或扩载，修复后另起一次运行。

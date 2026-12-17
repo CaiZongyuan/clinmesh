@@ -23,7 +23,7 @@ export function parseAcceptanceArgs(argv: string[]): RunAcceptanceSuiteOptions {
     seen.add(token.name)
   }
   const group = values.group ?? 'PV'
-  if (group !== 'PV' && group !== 'all') throw new Error('--group 仅支持 PV 或 all')
+  if (group !== 'PV' && group !== 'E2E' && group !== 'all') throw new Error('--group 仅支持 PV、E2E 或 all')
   const caseIds = values.case?.flatMap(list => list.split(',').map(id => id.trim()))
   if (caseIds?.includes('')) throw new Error('用例编号不能为空')
   if ((values.mode ?? 'live') !== 'live'

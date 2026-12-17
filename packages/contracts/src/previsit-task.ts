@@ -50,7 +50,14 @@ export const previsitOrganizationSchema = z.strictObject({
 })
 export type PrevisitOrganization = z.infer<typeof previsitOrganizationSchema>
 
+export const previsitSimulationSchema = z.array(z.strictObject({
+  turn: z.int().positive(),
+  source: z.enum(['preset', 'model']),
+  status: z.enum(['success', 'degraded', 'aborted']),
+}))
+
 export const previsitHandoffSchema = previsitReceiptSchema.safeExtend({
+  simulation: previsitSimulationSchema.optional(),
   intents: previsitTurnSchema.shape.intents.optional(),
   organized: z.boolean().optional(), visitFacts: visitFactsSchema, messages: z.array(message),
   unasked: z.array(z.uuid()),

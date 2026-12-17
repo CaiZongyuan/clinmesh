@@ -143,7 +143,7 @@ function clinicServer(webRoot: string, patientRoot?: string) {
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
-        if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ answers: ['symptomExperience', 'medicationMemory'] }), model: input.model }
+        if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
           const payload = z.object({ text:z.string(), messages:z.array(z.unknown()) }).parse(input.userPayload)

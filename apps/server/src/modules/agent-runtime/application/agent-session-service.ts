@@ -1,4 +1,4 @@
-import { previsitExtension, runPrevisitTurn } from './previsit-agent.ts'
+import { patientPrevisitExtension, previsitExtension, runPrevisitTurn } from './previsit-agent.ts'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { isNonClinicalApproval } from '@clinmesh/contracts/agent-capabilities'
 import { randomUUID } from 'node:crypto'
@@ -2063,6 +2063,7 @@ export class AgentSessionService {
     }
 
     registry.install(previsitExtension)
+    registry.install(patientPrevisitExtension)
     const recoveryGuard = live ? await guardLiveRecoveryStorage(storage) : undefined
     const openHarness = () => Harness.open(
       recoveryGuard?.storage ?? storage,
