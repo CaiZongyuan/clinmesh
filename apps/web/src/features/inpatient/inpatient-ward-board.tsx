@@ -183,68 +183,6 @@ function riskBorderClass(tier: InpatientWardBedRiskTier): string {
   }
 }
 
-function sparklineStrokeClass(tier: InpatientWardBedRiskTier): string {
-  switch (tier) {
-    case 'high':
-      return 'stroke-destructive'
-    case 'medium':
-    case 'watch':
-      return 'stroke-warning'
-    default:
-      return 'stroke-info'
-  }
-}
-
-function BedHrSparkline({
-  points,
-  riskTier,
-  locale,
-}: {
-  points: readonly { readonly pulseBpm: number }[]
-  riskTier: InpatientWardBedRiskTier
-  locale: WorkspaceLocale
-}): React.JSX.Element | null {
-  if (points.length < 2) return null
-  const values = points.map(p => p.pulseBpm)
-  const minVal = Math.min(...values, 50)
-  const maxVal = Math.max(...values, 100)
-  const span = Math.max(10, maxVal - minVal)
-  const width = 92
-  const height = 26
-  const padX = 3
-  const padY = 3
-  const coords = values.map((v, idx) => {
-    const x = padX + (idx / (values.length - 1)) * (width - padX * 2)
-    const y = padY + (1 - (v - minVal) / span) * (height - padY * 2)
-    return `${x.toFixed(1)},${y.toFixed(1)}`
-  })
-  const lastCoord = coords.at(-1)!.split(',')
-  return (
-    <svg
-      aria-label={locale === 'zh-CN' ? '近期心率趋势微图' : 'Recent heart rate sparkline'}
-      className="h-6 w-[92px] shrink-0 overflow-visible"
-      role="img"
-      viewBox={`0 0 ${width} ${height}`}
-    >
-      <polyline
-        className={cn('fill-none', sparklineStrokeClass(riskTier))}
-        points={coords.join(' ')}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={1.75}
-      />
-      <circle
-        className={cn(
-          riskTier === 'high' ? 'fill-destructive' : riskTier === 'medium' || riskTier === 'watch' ? 'fill-warning' : 'fill-info',
-        )}
-        cx={Number(lastCoord[0])}
-        cy={Number(lastCoord[1])}
-        r={2.5}
-      />
-    </svg>
-  )
-}
-
 function formatDelta(current: number | undefined, baseline: number | undefined, unit = ''): string | null {
   if (current === undefined || baseline === undefined) return null
   const diff = Math.round(current - baseline)
@@ -598,13 +536,10 @@ export function InpatientWardBoard({
                   </div>
                 </div>
 
-                {/* Primary Diagnosis + Sparkline Row */}
-                <div className="flex items-center justify-between gap-2">
-                  <p className="min-w-0 truncate text-xs font-medium text-foreground/90" title={bed.primaryDiagnosisDisplay ?? undefined}>
-                    {bed.primaryDiagnosisDisplay ?? t('待确认住院主诊断', 'Primary diagnosis pending')}
-                  </p>
-                  <BedHrSparkline locale={locale} points={bed.recentVitals} riskTier={bed.riskTier} />
-                </div>
+                {/* Primary Diagnosis Row */}
+                <p className="min-w-0 truncate text-xs font-medium text-foreground/90" title={bed.primaryDiagnosisDisplay ?? undefined}>
+                  {bed.primaryDiagnosisDisplay ?? t('待确认住院主诊断', 'Primary diagnosis pending')}
+                </p>
 
                 {/* 4-Metric Telemetry Strip */}
                 <div className="grid grid-cols-4 gap-1.5 rounded-md border border-border/80 bg-muted/25 p-2 text-xs">
