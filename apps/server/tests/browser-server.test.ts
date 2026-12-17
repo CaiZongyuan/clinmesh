@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
+import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { startServer } from '../src/server.ts'
 import { startBrowserServer } from './browser-server.ts'
@@ -44,6 +45,80 @@ describe('HTTP keep-alive and browser-server shutdown lifecycle', () => {
       })
     }
   })
+
+  it('closes startServer promptly on direct server.close() when an in-flight keep-alive response completes after headers or before headers', async () => {
+    for (const mode of ['before-headers', 'after-headers'] as const) {
+      let entered!: () => void
+      let release!: () => void
+      const requestEntered = new Promise<void>(resolve => { entered = resolve })
+      const allowFinish = new Promise<void>(resolve => { release = resolve })
+
+      const app = new Hono()
+      app.get('/slow', async () => {
+        if (mode === 'before-headers') {
+          entered()
+          await allowFinish
+          return new Response('before-headers-ok', { headers: { 'content-type': 'text/plain' } })
+        }
+        const encoder = new TextEncoder()
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode('part-1:'))
+            entered()
+            await allowFinish
+            controller.enqueue(encoder.encode('part-2'))
+            controller.close()
+          },
+        })
+        return new Response(stream, { headers: { 'content-type': 'text/plain' } })
+      })
+
+      const server = startServer({ app, hostname: '127.0.0.1', port: 0 })
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+      try {
+        await once(server, 'listening')
+        const address = server.address()
+        if (address === null || typeof address === 'string') throw new Error('Missing server address')
+        const origin = `http://127.0.0.1:${address.port}`
+
+        const responsePromise = requestWithAgent(`${origin}/slow`, agent)
+        await requestEntered
+        if (mode === 'after-headers') {
+          // Ensure initial response headers (`Connection: keep-alive`, `Keep-Alive: timeout=65`) have flushed.
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+
+        const closeResult = new Promise<'closed' | 'timeout'>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if ('closeAllConnections' in server) server.closeAllConnections()
+            resolve('timeout')
+          }, 2_000)
+          server.close((error) => {
+            clearTimeout(timer)
+            if (error !== undefined) reject(error)
+            else resolve('closed')
+          })
+        })
+
+        release()
+        const response = await responsePromise
+        expect(response.statusCode).toBe(200)
+        expect(response.body).toBe(mode === 'before-headers' ? 'before-headers-ok' : 'part-1:part-2')
+        if (mode === 'before-headers') {
+          expect(response.headers.connection).toBe('close')
+        }
+        expect(await closeResult).toBe('closed')
+      } finally {
+        agent.destroy()
+        if (server.listening) {
+          await new Promise<void>((resolve) => {
+            server.close(() => resolve())
+            if ('closeAllConnections' in server) server.closeAllConnections()
+          })
+        }
+      }
+    }
+  }, 15_000)
 
   it('keeps browser-server HTTP keep-alive sockets open past Node default 6s cutoff without ECONNRESET', async () => {
     const webRoot = await mkdtemp(join(tmpdir(), 'clinmesh-browser-server-web-'))
