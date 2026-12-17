@@ -1,71 +1,46 @@
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import {
-  llmModeSchema,
-  llmProviderKindSchema,
-  llmReasoningEffortSchema,
-} from '@clinmesh/contracts/agent-sessions'
-import { runAcceptanceSuite } from './acceptance/runner.ts'
+import { runAcceptanceSuite, type RunAcceptanceSuiteOptions } from './acceptance/runner.ts'
 
-function readOption(argv: readonly string[], name: string): string | undefined {
-  const index = argv.indexOf(name)
-  if (index < 0) return undefined
-  const value = argv[index + 1]
-  return value === undefined || value.startsWith('--') ? undefined : value
-}
-
-function readMultiOption(argv: readonly string[], name: string): string[] {
-  const values: string[] = []
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] !== name) continue
-    const next = argv[i + 1]
-    if (next !== undefined && !next.startsWith('--')) {
-      values.push(...next.split(',').map(item => item.trim()).filter(Boolean))
+export function parseAcceptanceArgs(argv: string[]): RunAcceptanceSuiteOptions {
+  const single = { type: 'string' } as const
+  const { values, tokens } = parseArgs({
+    args: argv[0] === '--' ? argv.slice(1) : argv,
+    tokens: true,
+    options: {
+      case: { type: 'string', multiple: true },
+      cases: single, group: single, runs: single, 'out-dir': single,
+      mode: single, model: single, reasoning: single,
+    },
+  })
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue
+    if (!token.value?.trim() || (token.name !== 'case' && seen.has(token.name))) {
+      throw new Error('验收参数缺值或重复')
     }
+    seen.add(token.name)
   }
-  return values
+  const group = values.group ?? 'PV'
+  if (group !== 'PV' && group !== 'all') throw new Error('--group 仅支持 PV 或 all')
+  const caseIds = values.case?.flatMap(list => list.split(',').map(id => id.trim()))
+  if (caseIds?.includes('')) throw new Error('用例编号不能为空')
+  if ((values.mode ?? 'live') !== 'live'
+    || (values.model ?? 'gpt-5.6-luna') !== 'gpt-5.6-luna'
+    || (values.reasoning ?? 'medium') !== 'medium') {
+    throw new Error('冻结验收仅支持服务端模型配置与 gpt-5.6-luna / medium（--mode live）')
+  }
+  return {
+    casesPath: resolve(values.cases ?? resolve(import.meta.dirname, '../../../data/manifests/acceptance-cases.json')),
+    group, caseIds,
+    runsPerCase: values.runs === undefined ? undefined : Number(values.runs),
+    outDir: values['out-dir'] && resolve(values['out-dir']),
+  }
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2)
-  const repoRoot = resolve(import.meta.dirname, '../../..')
-  const casesPath = resolve(readOption(argv, '--cases') ?? resolve(repoRoot, 'data/manifests/acceptance-cases.json'))
-  const rawGroup = readOption(argv, '--group') ?? 'PV'
-  if (rawGroup !== 'PV' && rawGroup !== 'all') {
-    throw new Error(`--group 仅支持 PV 或 all，收到 ${rawGroup}`)
-  }
-
-  const caseIds = readMultiOption(argv, '--case')
-  const rawRuns = readOption(argv, '--runs')
-  const runsPerCase = rawRuns === undefined ? undefined : Number(rawRuns)
-  const outDir = readOption(argv, '--out-dir')
-
-  const rawMode = readOption(argv, '--mode')
-  const rawReasoning = readOption(argv, '--reasoning')
-  const rawProvider = readOption(argv, '--provider')
-  const modelId = readOption(argv, '--model')
-  const localProviderId = readOption(argv, '--local-provider')
-  const baseUrl = readOption(argv, '--base-url')
-
-  const mode = rawMode === undefined ? undefined : llmModeSchema.parse(rawMode)
-  const reasoningEffort = rawReasoning === undefined ? undefined : llmReasoningEffortSchema.parse(rawReasoning)
-  const provider = rawProvider === undefined ? undefined : llmProviderKindSchema.parse(rawProvider)
-
-  const { report, jsonPath, markdownPath } = await runAcceptanceSuite({
-    casesPath,
-    group: rawGroup,
-    ...(caseIds.length > 0 ? { caseIds } : {}),
-    ...(runsPerCase !== undefined ? { runsPerCase } : {}),
-    ...(outDir !== undefined ? { outDir: resolve(outDir) } : {}),
-    model: {
-      ...(mode !== undefined ? { mode } : {}),
-      ...(modelId !== undefined ? { modelId } : {}),
-      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-      ...(provider !== undefined ? { provider } : {}),
-      ...(localProviderId !== undefined ? { localProviderId } : {}),
-      ...(baseUrl !== undefined ? { baseUrl } : {}),
-    },
-  })
+  const { report, jsonPath, markdownPath } = await runAcceptanceSuite(parseAcceptanceArgs(process.argv.slice(2)))
 
   if (report.stoppedOnFailure) {
     console.error(

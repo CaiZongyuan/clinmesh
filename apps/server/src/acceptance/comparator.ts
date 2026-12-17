@@ -109,7 +109,8 @@ function matchesTargetPattern(target: string, pattern: string): boolean {
   if (pattern.endsWith('*')) {
     return target.startsWith(pattern.slice(0, -1))
   }
-  return target === pattern
+  // 冻结清单用 # 分隔限定键，预问诊 gap 使用概念键.限定键。
+  return target === pattern || target === pattern.replace('#', '.')
 }
 
 function effectiveGuideCharCount(guide: string): number {
@@ -1022,6 +1023,11 @@ export function evaluateAcceptanceCaseRun(
 ): CaseRunEvaluation {
   const latestFacts = latestVisitFacts(observation.visitFacts.facts)
   const diffs: CaseDiffItem[] = [
+    ...observation.turns.filter(turn => turn.turn > 0
+      && turn.modelUnavailable !== (testCase.setup?.model === 'unavailable')).map(turn => ({
+      rule: 'EXPECT' as const, path: `turns[${turn.turn}].modelUnavailable`,
+      message: turn.modelUnavailable ? '服务端模型未完成本轮整理，意外降级为原话模式' : '本轮应关闭模型',
+    })),
     ...evaluateG1ClosedWorld(testCase, latestFacts),
     ...evaluateG2ProvenanceAllFacts(latestFacts, observation),
     ...evaluateExpectedAndForbiddenFacts(testCase, latestFacts, observation),

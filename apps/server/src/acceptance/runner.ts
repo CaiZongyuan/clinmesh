@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { BetterAuthPasswordHasher } from '../modules/identity/index.ts'
 import { aggregateCaseStabilityG8, evaluateAcceptanceCaseRun } from './comparator.ts'
-import { drivePrevisitCaseOverHttp, type ControlledPrevisitTurnHook } from './driver.ts'
+import { drivePrevisitCaseOverHttp, readAcceptanceModelOptions, type AcceptanceStartup } from './driver.ts'
 import {
   writeAcceptanceReports,
   type AcceptanceAttemptReport,
@@ -9,7 +9,7 @@ import {
   type AcceptanceRunReport,
 } from './report.ts'
 import { loadFrozenAcceptanceCases, type AcceptanceCase } from './schema.ts'
-import type { AcceptanceModelConfig, NormalizedPrevisitRunObservation } from './turn-output-adapter.ts'
+import type { AcceptanceModelConfig } from './turn-output-adapter.ts'
 
 export interface RunAcceptanceSuiteOptions {
   readonly casesPath: string
@@ -17,15 +17,8 @@ export interface RunAcceptanceSuiteOptions {
   readonly caseIds?: readonly string[] | undefined
   readonly runsPerCase?: number | undefined
   readonly outDir?: string | undefined
-  readonly model?: Partial<AcceptanceModelConfig> | undefined
+  readonly startup?: AcceptanceStartup
   readonly passwordHasher?: BetterAuthPasswordHasher | undefined
-  readonly controlledTurnHook?: ControlledPrevisitTurnHook | undefined
-  readonly taskHttpPath?: string | undefined
-  readonly driveCase?: (input: {
-    readonly testCase: AcceptanceCase
-    readonly attempt: number
-    readonly model: AcceptanceModelConfig
-  }) => Promise<NormalizedPrevisitRunObservation>
 }
 
 export interface RunAcceptanceSuiteResult {
@@ -78,15 +71,12 @@ export async function runAcceptanceSuite(
   }
 
   const model: AcceptanceModelConfig = {
-    mode: options.model?.mode ?? 'local',
-    modelId: options.model?.modelId ?? loaded.model.id,
-    reasoningEffort: options.model?.reasoningEffort ?? loaded.model.reasoning,
-    ...(options.model?.provider !== undefined ? { provider: options.model.provider } : {}),
-    ...(options.model?.localProviderId !== undefined ? { localProviderId: options.model.localProviderId } : {}),
-    ...(options.model?.baseUrl !== undefined ? { baseUrl: options.model.baseUrl } : {}),
+    mode: 'live', modelId: loaded.model.id, reasoningEffort: loaded.model.reasoning,
   }
 
   const targetCases = selectTargetCases(loaded.cases, options.group ?? 'PV', options.caseIds)
+  const modelOptions = targetCases.some(item => item.setup?.model !== 'unavailable')
+    ? readAcceptanceModelOptions(options.startup) : undefined
   const caseReports: AcceptanceCaseReport[] = []
   let stoppedOnFailure = false
   let failedCaseId: string | null = null
@@ -97,16 +87,9 @@ export async function runAcceptanceSuite(
     for (let attempt = 1; attempt <= runsPerCase; attempt += 1) {
       const attemptStart = Date.now()
       try {
-        const observation = options.driveCase
-          ? await options.driveCase({ testCase, attempt, model })
-          : await drivePrevisitCaseOverHttp({
-            testCase,
-            attempt,
-            model,
-            passwordHasher: options.passwordHasher,
-            controlledTurnHook: options.controlledTurnHook,
-            taskHttpPath: options.taskHttpPath,
-          })
+        const observation = await drivePrevisitCaseOverHttp({
+          testCase, attempt, modelOptions, passwordHasher: options.passwordHasher,
+        })
 
         const evaluation = evaluateAcceptanceCaseRun(testCase, observation)
         attempts.push({

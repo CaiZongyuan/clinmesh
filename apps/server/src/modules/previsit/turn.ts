@@ -1,3 +1,4 @@
+import type { PrevisitIntake } from './intake.ts'
 import { unsafe } from './output-guard.ts'
 import { cardSchema } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
@@ -35,7 +36,7 @@ const envelope = modelSchema.extend({
   reply: z.string(), clues: z.array(z.unknown()).optional(),
 })
 
-export interface TurnContext {
+export interface TurnContext extends Partial<Pick<PrevisitIntake, 'doctor' | 'visit' | 'visible'>> {
   forbiddenTerms?: readonly string[]
   canReference?: (reference: PrevisitReference) => boolean
   layers?: readonly string[]
@@ -75,7 +76,9 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const requestId = hash([taskKey, result, session.sessionId, text])
   const systemPrompt = [framework, ...(context.layers ?? [])].join('\n')
   const userPayload = {
-    respondent, registration: view.registration, visitFacts: view.visitFacts, text,
+    respondent, visit: context.visit, visible: context.visible,
+    registration: view.registration && { ...view.registration, doctor: context.doctor },
+    visitFacts: view.visitFacts, text,
     messages: view.messages.map(({ text }, index) => ({ text, reply: view.turns[index]?.reply })),
     last: view.latestTurn,
   }
