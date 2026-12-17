@@ -9,6 +9,7 @@ import {
 } from './bailian-voice-config.ts'
 
 const MAX_PRE_START_BUFFER_BYTES = 512 * 1024 // ~16 seconds of 16 kHz mono PCM16
+const START_WAIT_TIMEOUT_MS = 10_000
 const FINISH_WAIT_TIMEOUT_MS = 5_000
 const PARAFORMER_MODEL = 'paraformer-realtime-v2'
 
@@ -26,6 +27,7 @@ export interface ParaformerSessionOptions {
   mode: VoiceCaptureMode
   languageHints?: readonly ('zh' | 'en')[] | undefined
   callbacks: ParaformerSessionCallbacks
+  startTimeoutMs?: number | undefined
   finishTimeoutMs?: number | undefined
 }
 
@@ -65,6 +67,7 @@ export async function createParaformerSession(
 ): Promise<ParaformerSession> {
   const socket: VoiceUpstreamSocket = await options.connectUpstream(options.credentials)
   const taskId = randomUUID().replaceAll('-', '')
+  const startTimeoutMs = options.startTimeoutMs ?? START_WAIT_TIMEOUT_MS
   const finishTimeoutMs = options.finishTimeoutMs ?? FINISH_WAIT_TIMEOUT_MS
 
   let started = false
@@ -72,6 +75,7 @@ export async function createParaformerSession(
   let committing = false
   let cancelled = false
   let continuousPendingPartial = ''
+  let startTimer: ReturnType<typeof setTimeout> | undefined
   let finishTimer: ReturnType<typeof setTimeout> | undefined
 
   const pendingAudio: Uint8Array[] = []
@@ -82,6 +86,10 @@ export async function createParaformerSession(
   let holdCurrentPartial = ''
 
   const clearTimers = () => {
+    if (startTimer !== undefined) {
+      clearTimeout(startTimer)
+      startTimer = undefined
+    }
     if (finishTimer !== undefined) {
       clearTimeout(finishTimer)
       finishTimer = undefined
@@ -146,6 +154,10 @@ export async function createParaformerSession(
 
     if (eventName === 'task-started') {
       started = true
+      if (startTimer !== undefined) {
+        clearTimeout(startTimer)
+        startTimer = undefined
+      }
       for (const chunk of pendingAudio) {
         socket.sendBinary(chunk)
       }
@@ -230,7 +242,7 @@ export async function createParaformerSession(
     }
     closed = true
     clearTimers()
-    if (!cancelled && code !== 1000) {
+    if (!cancelled && (!started || code !== 1000)) {
       options.callbacks.onError(
         'VOICE_UPSTREAM_FAILED',
         `Paraformer upstream closed unexpectedly (code ${code}${reason ? `: ${reason}` : ''})`,
@@ -284,6 +296,12 @@ export async function createParaformerSession(
       },
     },
   }))
+
+  startTimer = setTimeout(() => {
+    if (started || closed || cancelled) return
+    shutdown('start-timeout')
+    options.callbacks.onError('VOICE_UPSTREAM_TIMEOUT', 'Timed out waiting for Paraformer task-started')
+  }, startTimeoutMs)
 
   return {
     feedAudio: (pcm16Chunk) => {

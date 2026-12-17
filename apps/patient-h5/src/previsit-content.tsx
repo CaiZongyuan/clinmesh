@@ -1,3 +1,9 @@
+import {
+  startPrevisitVoice,
+  supportsPrevisitVoice,
+  type Dictation,
+} from './previsit-voice.ts'
+import { usePrevisitVoiceButton } from './use-previsit-voice-button.ts'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   PREVISIT_MAX_ATTACHMENTS,
@@ -13,6 +19,7 @@ import {
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
   type PrevisitRespondent,
+  type PrevisitReport,
   type PrevisitTranscriptEntry,
   type PrevisitVisualContent,
   type PrevisitWidget,
@@ -21,9 +28,11 @@ import {
 import {
   PREVISIT_REVISIT_CHANGES,
   explainPrevisitUserQuestion,
+  findPrevisitComplaintOption,
   resolvePrevisitBodyPartLabels,
   resolvePrevisitComplaintLabels,
   resolvePrevisitDepartmentBlueprint,
+  type PrevisitOptionCard,
 } from '@clinmesh/contracts/previsit-visual-catalog'
 import {
   PREVISIT_ATTACHMENT_KIND_META,
@@ -31,24 +40,32 @@ import {
   preparePrevisitAttachmentFile,
 } from './attachment-utils.ts'
 import {
-  ArrowRightIcon,
   CameraIcon,
   CheckIcon,
   ChevronDownIcon,
   FileTextIcon,
+  KeyboardIcon,
   MicIcon,
   PaperclipIcon,
   RefreshIcon,
   SendIcon,
   ShieldCheckIcon,
   SparklesIcon,
-  UserIcon,
-  UsersIcon,
   XIcon,
 } from './icons.tsx'
+import { canRecognize, useAttachmentPreviews, type AttachmentPreview, type RecognizeAttachment } from './previsit-recognition.tsx'
+import { PrevisitReportCard } from './previsit-report.tsx'
 import { PrevisitWidgetDeck, type PrevisitWidgetTurnSubmission } from './previsit-widgets.tsx'
 
+const PREVISIT_BRAND_TITLE = '中山医院诊前助手'
+const PREVISIT_DEPARTMENT_BADGE = '耳科'
+const STARTER_COMPLAINT_IDS = ['ear_hearing', 'gen_chest_pain'] as const
+const STARTER_COMPLAINTS: readonly PrevisitOptionCard[] = STARTER_COMPLAINT_IDS
+  .map(id => findPrevisitComplaintOption(id))
+  .filter((option): option is PrevisitOptionCard => option !== undefined)
+
 export interface PrevisitContentProps {
+  readonly voicePage?: string
   readonly view: PrevisitIntakeView
   readonly busy: boolean
   readonly error: string
@@ -61,13 +78,17 @@ export interface PrevisitContentProps {
     readonly label?: string
   }) => Promise<boolean>
   readonly onDeleteAttachment?: (attachmentId: string) => Promise<boolean>
-  readonly onLoadAttachmentPreview?: (attachmentId: string) => Promise<string | undefined>
+  readonly onLoadAttachmentPreview?: (attachmentId: string) => Promise<AttachmentPreview | undefined>
+  readonly onRecognizeAttachment?: RecognizeAttachment
 }
 
 interface StreamMessage {
   readonly id: string
   readonly role: 'ai' | 'user'
   readonly text: string
+  readonly attachments?: readonly PrevisitAttachmentRef[]
+  readonly sourceAttachment?: string
+  readonly report?: PrevisitReport
   readonly badge?: string
   readonly capturedNote?: boolean
 }
@@ -79,22 +100,30 @@ interface SpeechRecognitionAlternativeLike {
 }
 
 interface SpeechRecognitionResultLike {
+  readonly isFinal?: boolean
   readonly [index: number]: SpeechRecognitionAlternativeLike | undefined
 }
 
 interface SpeechRecognitionEventLike {
+  readonly resultIndex?: number
   readonly results: ArrayLike<SpeechRecognitionResultLike>
+}
+
+interface SpeechRecognitionErrorEventLike {
+  readonly error?: string
 }
 
 interface SpeechRecognitionLike {
   lang: string
+  continuous: boolean
   interimResults: boolean
   maxAlternatives: number
   onresult: ((event: SpeechRecognitionEventLike) => void) | null
-  onerror: (() => void) | null
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null
   onend: (() => void) | null
   start: () => void
   stop: () => void
+  abort?: () => void
 }
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
@@ -105,10 +134,6 @@ function resolveSpeechRecognitionConstructor(): SpeechRecognitionConstructor | u
     webkitSpeechRecognition?: SpeechRecognitionConstructor
   }
   return host.SpeechRecognition ?? host.webkitSpeechRecognition
-}
-
-function toggleArrayItem(list: readonly string[], value: string): string[] {
-  return list.includes(value) ? list.filter(item => item !== value) : [...list, value]
 }
 
 interface VisualDraftState {
@@ -210,6 +235,7 @@ function hydrateDraftFromContent(
 }
 
 export function PrevisitContent({
+  voicePage,
   view,
   busy,
   error,
@@ -219,6 +245,7 @@ export function PrevisitContent({
   onUploadAttachment,
   onDeleteAttachment,
   onLoadAttachmentPreview,
+  onRecognizeAttachment,
 }: PrevisitContentProps) {
   const blueprint = useMemo(
     () => resolvePrevisitDepartmentBlueprint(view.context.departmentId, view.context.departmentNameZh),
@@ -237,26 +264,80 @@ export function PrevisitContent({
   const [attachSheetOpen, setAttachSheetOpen] = useState(false)
   const [uploadingAttachment, setUploadingAttachment] = useState(false)
   const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null)
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({})
+  const { previews, reloadPreview } = useAttachmentPreviews(view.attachments, onLoadAttachmentPreview)
+  const visionRequest = useRef<AbortController | null>(null)
+  const [recognizing, setRecognizing] = useState(false)
   const [previewModalRef, setPreviewModalRef] = useState<PrevisitAttachmentRef | null>(null)
   const pendingAttachKindRef = useRef<PrevisitAttachmentKind>('lab-report')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const previewUrlsRef = useRef<Record<string, string>>({})
 
   // Dynamic Agent Conversation State (zero hardcoded 5-step sequence)
   const [phase, setPhase] = useState<AgentPhase>('opening')
   const [turnNumber, setTurnNumber] = useState(0)
-  const [messages, setMessages] = useState<readonly StreamMessage[]>([])
+  // Reopening a session must never send earlier uploads with the next message.
+  const [messages, setMessages] = useState<readonly StreamMessage[]>(() =>
+    view.attachments.length ? [{ id: 'restored', role: 'user', text: '', attachments: view.attachments }] : [],
+  )
   const [activeWidgets, setActiveWidgets] = useState<readonly PrevisitWidget[]>([])
   const [deckKey, setDeckKey] = useState('deck-0')
   const [askedWidgetKinds, setAskedWidgetKinds] = useState<readonly PrevisitWidgetKind[]>([])
   const [agentThinking, setAgentThinking] = useState(false)
+  const [hidingDeckForTurn, setHidingDeckForTurn] = useState(false)
   const [chatInput, setChatInput] = useState('')
 
-  // Optional browser-native Web Speech dictation (rendered only when browser supports it)
-  const speechCtor = useMemo(() => resolveSpeechRecognitionConstructor(), [])
+  const [serverVoice, setServerVoice] = useState(false)
+  const [voiceInputMode, setVoiceInputMode] = useState(false)
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const [voiceMode, setVoiceMode] = useState<'click' | 'hold' | null>(null)
+  const [interimTranscript, setInterimTranscript] = useState('')
+  const [voiceNotice, setVoiceNotice] = useState('')
+  const composerInputRef = useRef<HTMLInputElement | null>(null)
+  const dictationRef = useRef<Dictation | undefined>(undefined)
   const recognitionRef = useRef<SpeechRecognitionLike | undefined>(undefined)
-  const [listening, setListening] = useState(false)
+  const voiceStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const voiceModeRef = useRef<'click' | 'hold' | null>(null)
+  const voiceSessionTokenRef = useRef(0)
+  const voiceProbe = useRef<AbortController | null>(null)
+  const webSpeechFinalsRef = useRef<string[]>([])
+  const webSpeechInterimRef = useRef('')
+  const webSpeechCancelledRef = useRef(false)
+  const webSpeechStopTimerRef = useRef<number | null>(null)
+
+  voiceStatusRef.current = voiceStatus
+  voiceModeRef.current = voiceMode
+
+  useEffect(() => {
+    setServerVoice(false)
+    if (!voicePage) return
+    let controller: AbortController | undefined
+    const refresh = () => {
+      if (document.hidden || voiceStatusRef.current !== 'idle') return
+      controller?.abort()
+      const probe = new AbortController()
+      controller = probe
+      void supportsPrevisitVoice(voicePage, probe.signal)
+        .then(available => {
+          if (!probe.signal.aborted && voiceStatusRef.current === 'idle') setServerVoice(available)
+        })
+        .catch(() => { /* The next microphone gesture rechecks current availability. */ })
+    }
+    refresh()
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      controller?.abort()
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [voicePage])
+  const speechCtor = useMemo(() => resolveSpeechRecognitionConstructor(), [])
+  const voiceAvailable = serverVoice || speechCtor !== undefined
+
+  useEffect(() => {
+    if (!voiceAvailable) setVoiceInputMode(false)
+  }, [voiceAvailable])
 
   const streamEndRef = useRef<HTMLDivElement | null>(null)
   const msgSeqRef = useRef(0)
@@ -273,18 +354,47 @@ export function PrevisitContent({
     }
   }, [messages.length, agentThinking, activeWidgets, phase, showReceipt])
 
-  useEffect(() => () => {
-    recognitionRef.current?.stop()
-    for (const url of Object.values(previewUrlsRef.current)) {
-      URL.revokeObjectURL(url)
+  useEffect(() => {
+    const cancel = () => {
+      cancelActiveVoice()
     }
+    const hide = () => { if (document.hidden) cancel() }
+    if (showReceipt || agentThinking || busy) cancel()
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', cancel)
+    return () => {
+      document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('pagehide', cancel)
+      cancel()
+    }
+  }, [voicePage, showReceipt, agentThinking, busy])
+
+  useEffect(() => {
+    const onWindowBlur = () => {
+      if (voiceModeRef.current === 'hold' && voiceStatusRef.current !== 'idle' && voiceStatusRef.current !== 'committing') {
+        cancelActiveVoice('页面失去焦点，已取消按住说话。')
+      }
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
   }, [])
+
+  useEffect(() => () => visionRequest.current?.abort(), [voicePage, view.revision])
+
+  const sentIds = new Set(messages.flatMap(message => message.attachments?.map(item => item.attachmentId) ?? []))
+  const pending = view.attachments.filter(item => !sentIds.has(item.attachmentId))
+  const checkVision = (item: PrevisitAttachmentRef) => view.status === 'active' && onRecognizeAttachment
+    && onLoadAttachmentPreview && canRecognize(item)
+  const checking = pending.some(item => checkVision(item) && previews[item.attachmentId] === undefined)
+  const allowed = pending.filter(item => checkVision(item) && previews[item.attachmentId]?.visionAllowed)
+  const canSend = !busy && !agentThinking && !uploadingAttachment && !checking && !deletingAttachmentId
+    && voiceStatus === 'idle' && (chatInput.trim().length > 0 || pending.length > 0)
 
   function buildWireVisualContent(submittedEarly: boolean): PrevisitVisualContent {
     const trimmedNote = draft.freeNote.trim()
     const trimmedMenstrual = draft.menstrualNote.trim()
     const trimmedObstetric = draft.obstetricNote.trim()
-    const clampedStep = Math.max(1, Math.min(5, turnNumber || 1)) as 1 | 2 | 3 | 4 | 5
+    const clampedStep = Math.max(1, Math.min(5, Math.ceil(((turnNumber || 1) * 5) / 8))) as 1 | 2 | 3 | 4 | 5
     // Hard clinical invariant: NEVER coerce unanswered allergy/chronic into negative.
     return {
       kind: 'visual-v1',
@@ -330,7 +440,7 @@ export function PrevisitContent({
         || Boolean(content.freeNote)
       )
       if (!hasSignal) {
-        setLocalError(`请先点选或告诉 AI 医助${subjectPronoun}的主要不适，也可以点右上角「先提交」。`)
+        setLocalError(`请先点选或告诉医助${subjectPronoun}的主要不适，也可以点右上角「先提交」。`)
         return
       }
     }
@@ -347,6 +457,7 @@ export function PrevisitContent({
   }
 
   async function dispatchAgentTurn(params: {
+    readonly fromComposer?: boolean
     readonly userBubbleText: string
     readonly latestMessageForAgent: string
     readonly nextDraft: VisualDraftState
@@ -354,26 +465,84 @@ export function PrevisitContent({
     readonly currentAskedKinds: readonly PrevisitWidgetKind[]
   }) {
     const nextTurnNumber = params.isInterjection
-      ? Math.max(1, Math.min(6, turnNumber || 1))
-      : Math.min(6, turnNumber + 1)
+      ? Math.max(1, Math.min(8, turnNumber || 1))
+      : Math.min(8, turnNumber + 1)
 
+    const files = params.fromComposer ? pending : []
     const userMsg: StreamMessage = {
       id: `m-${++msgSeqRef.current}`,
       role: 'user',
       text: params.userBubbleText,
+      ...(files.length ? { attachments: files } : {}),
     }
     const nextMessages = [...messages, userMsg]
-    setMessages(nextMessages)
+    setMessages([...nextMessages])
+    const shouldHideDeck = !params.isInterjection && params.latestMessageForAgent.length > 0
     setLocalError('')
-    if (!params.isInterjection) {
-      setActiveWidgets([])
-      setPhase('active')
-      setTurnNumber(nextTurnNumber)
-    }
     setAgentThinking(true)
+    if (shouldHideDeck) setHidingDeckForTurn(true)
+    if (files.length) {
+      const controller = new AbortController()
+      visionRequest.current = controller
+      setRecognizing(allowed.length > 0)
+      try {
+        for (const [index, file] of files.entries()) {
+          if (controller.signal.aborted) return
+          const title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
+          let text = canRecognize(file)
+            ? '当前未开启图片识别，附件仅供接诊医生查看。'
+            : '该附件仅供接诊医生查看，不参与 AI 识别。'
+          let recognized = false
+          let report: PrevisitReport | undefined
+          if (allowed.includes(file) && onRecognizeAttachment) {
+            const result = await onRecognizeAttachment({
+              attachmentId: file.attachmentId, expectedRevision: view.revision, consent: true,
+            }, controller.signal).catch(() => undefined)
+            if (controller.signal.aborted) return
+            if (result?.status === 'recognized') {
+              recognized = true
+              report = result.report
+              text = `${result.text}。请对照原图核对，如有出入可直接告诉我。`
+            } else if (result?.reason === 'no-model') {
+              text = '暂未连接可用的视觉模型，图片未发给 AI。附件已保留，可请工作人员检查模型设置。'
+            } else if (result?.reason === 'model-not-found') {
+              text = '模型服务商找不到所选模型，请工作人员核对模型设置。附件已保留。'
+            } else if (result?.reason === 'length') {
+              text = '模型回复被截断，未能完成识别。附件已保留，接诊医生可查看。'
+            } else if (result?.reason === 'provider' || !result) {
+              text = '识别服务暂时不可用。附件已保留，接诊医生可查看。'
+            } else {
+              text = '未能可靠识别此图。可裁出清晰的项目、结果和单位列后重新上传，请遮挡个人信息。原附件仍可供接诊医生查看。'
+            }
+          } else if (checkVision(file) && previews[file.attachmentId] === null) {
+            text = '未能加载图片，未发送给 AI。附件已保留，接诊医生可查看。'
+          }
+          const reply: StreamMessage = {
+            id: `m-${++msgSeqRef.current}`, role: 'ai', text,
+            badge: `${title}${files.length > 1 ? ` ${index + 1}` : ''} · ${recognized ? 'AI 摘录待核对' : '未识别'}`,
+            sourceAttachment: file.attachmentId,
+            ...(report ? { report } : {}),
+          }
+          nextMessages.push(reply)
+          setMessages([...nextMessages])
+        }
+      } finally {
+        visionRequest.current = null
+        setRecognizing(false)
+        if (controller.signal.aborted || !params.latestMessageForAgent) {
+          setAgentThinking(false)
+          setHidingDeckForTurn(false)
+        }
+      }
+      if (!params.latestMessageForAgent) return
+    }
+    // Keep the deck mounted while waiting. Its local selections are the editable retry state.
+    if (!params.isInterjection) setPhase('active')
 
     const transcript: PrevisitTranscriptEntry[] = nextMessages
-      .slice(-16)
+      // Recognition replies are unconfirmed and must not be extracted as patient facts.
+      .filter(entry => !entry.sourceAttachment && entry.text.length > 0)
+      .slice(-24)
       .map(entry => ({
         role: entry.role === 'ai' ? 'assistant' : 'user',
         text: entry.text.slice(0, 480),
@@ -382,7 +551,7 @@ export function PrevisitContent({
     try {
       const response = onAssist === undefined
         ? undefined
-        : await onAssist({
+        : await Promise.resolve(onAssist({
           mode: 'turn',
           respondent: params.nextDraft.respondent,
           selectedComplaints: [...params.nextDraft.selectedComplaints],
@@ -401,7 +570,7 @@ export function PrevisitContent({
           ...(params.nextDraft.preVisitMedication ? { preVisitMedication: params.nextDraft.preVisitMedication } : {}),
           latestUserMessage: params.latestMessageForAgent.slice(0, 390),
           ...(params.isInterjection ? { isInterjection: true } : {}),
-        })
+        })).catch(() => undefined)
 
       if (response === undefined) {
         if (params.isInterjection) {
@@ -424,59 +593,37 @@ export function PrevisitContent({
             }))
           }
         } else {
-          // Never auto-finish the intake on a transient network/abort error; keep the chat alive.
-          setMessages(prev => [
-            ...prev,
-            {
-              id: `m-${++msgSeqRef.current}`,
-              role: 'ai',
-              text: `刚才网络开小差，AI 医助没能连上。${subjectPronoun}可以直接再发一次或继续补充不适情况（随时也可以点右上角「先提交」）。`,
-            },
-          ])
-          setTurnNumber(prev => Math.max(0, prev - 1))
-          setPhase(turnNumber === 0 ? 'opening' : 'active')
+          // Image processing is independent. A failed text request must not replay its pictures.
+          setMessages(history => files.length
+            ? history.map(msg => msg.id === userMsg.id ? { ...msg, text: '' } : msg)
+            : history.filter(msg => msg.id !== userMsg.id))
+          setDraft(draft)
+          setPhase(phase)
+          if (params.fromComposer) setChatInput(chatInput)
+          setLocalError(params.fromComposer
+            ? '刚才网络开小差，已恢复输入。请核对后重新发送。'
+            : '刚才网络开小差，已回到上一问。请核对选择后重新发送。')
         }
         return
       }
 
-      const patch = response.factPatch
-      if (patch !== undefined) {
-        const noteToAppend = patch.capturedNote?.trim() ?? ''
-        const inferredDuration = patch.inferredDuration?.trim() ?? ''
-        if (
-          noteToAppend.length > 0
-          || inferredDuration.length > 0
-          || patch.positiveFindings.length > 0
-          || patch.deniedFindings.length > 0
-        ) {
-          setDraft((prev) => {
-            const nextNote = noteToAppend.length > 0
-              ? (prev.freeNote.trim().length > 0
-                  ? (prev.freeNote.includes(noteToAppend) ? prev.freeNote : `${prev.freeNote.trim()}；${noteToAppend}`)
-                  : noteToAppend)
-              : prev.freeNote
-            const nextDynAnswers = [
-              ...prev.dynamicFollowUpAnswers,
-              ...patch.positiveFindings
-                .filter(label => !prev.dynamicFollowUpAnswers.some(item => item.label === label))
-                .map((label, idx) => ({ id: `ai_fact_${nextTurnNumber}_${idx}`, label })),
-            ].slice(0, 12)
-            const nextDenied = [
-              ...new Set([...prev.dynamicDeniedSummaries, ...patch.deniedFindings]),
-            ].slice(0, 6)
-            return {
-              ...prev,
-              freeNote: nextNote,
-              duration: prev.duration || inferredDuration,
-              dynamicFollowUpAnswers: nextDynAnswers,
-              dynamicDeniedSummaries: nextDenied,
-            }
-          })
-        }
+      if (!params.isInterjection) setTurnNumber(nextTurnNumber)
+      // Normal turns already recorded the patient's words or widget selections. The model
+      // can repeat the entire history. Only an interjection can contain an otherwise unsaved note.
+      const note = params.isInterjection ? response.factPatch?.capturedNote?.trim() : undefined
+      const duration = response.factPatch?.inferredDuration?.trim()
+      const appendNote = Boolean(note && !params.nextDraft.freeNote.includes(note))
+      const recordedNote = appendNote || Boolean(params.fromComposer && response.factPatch?.capturedNote && params.nextDraft.freeNote !== draft.freeNote)
+      if (appendNote || (duration && !params.nextDraft.duration)) {
+        setDraft(prev => ({
+          ...prev,
+          freeNote: appendNote ? [prev.freeNote.trim(), note].filter(Boolean).join('；') : prev.freeNote,
+          duration: prev.duration || duration || '',
+        }))
       }
 
       const badgeText = response.clinicalFocus
-        ?? (response.source === 'llm' && !params.isInterjection ? 'AI 动态追问' : undefined)
+        ?? (response.source === 'llm' && !params.isInterjection ? '动态追问' : undefined)
 
       setMessages(prev => [
         ...prev,
@@ -485,7 +632,7 @@ export function PrevisitContent({
           role: 'ai',
           text: response.assistantMessage ?? response.explanation ?? '收到，我们继续。',
           ...(badgeText ? { badge: badgeText } : {}),
-          ...(patch?.capturedNote && patch.capturedNote.trim().length > 0 ? { capturedNote: true } : {}),
+          ...(recordedNote ? { capturedNote: true } : {}),
         },
       ])
 
@@ -512,27 +659,47 @@ export function PrevisitContent({
       }
     } finally {
       setAgentThinking(false)
+      setHidingDeckForTurn(false)
     }
   }
 
-  function handleStartFromStarter() {
+  function handleQuickStarterComplaint(option: PrevisitOptionCard) {
     if (busy || agentThinking) return
-    const complaintLabels = resolvePrevisitComplaintLabels(draft.selectedComplaints, blueprint)
-    const hasStarter = isRevisit
-      ? (draft.revisitChange.length > 0 || draft.freeNote.trim().length > 0)
-      : (complaintLabels.length > 0 || draft.freeNote.trim().length > 0)
-    if (!hasStarter) {
-      setLocalError(`请点选一项${subjectPronoun}的不适，或直接在下方输入框告诉 AI。`)
-      return
+    setLocalError('')
+    const nextDraft: VisualDraftState = {
+      ...draft,
+      selectedComplaints: [option.id],
     }
-    const roleLabel = draft.respondent === 'family' ? '家属代填' : '本人填写'
-    const mainSummary = isRevisit
-      ? (draft.revisitChange || draft.freeNote.trim())
-      : (complaintLabels.length > 0 ? complaintLabels.join('、') : draft.freeNote.trim())
+    setDraft(nextDraft)
+    const roleLabel = nextDraft.respondent === 'family' ? '家属代填' : '本人填写'
+    const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
+      ? `${option.title}，${nextDraft.freeNote.trim()}`
+      : option.title
     void dispatchAgentTurn({
-      userBubbleText: `${roleLabel} · ${mainSummary}`,
-      latestMessageForAgent: mainSummary,
-      nextDraft: draft,
+      userBubbleText: `${roleLabel} · ${option.title}`,
+      latestMessageForAgent,
+      nextDraft,
+      isInterjection: false,
+      currentAskedKinds: askedWidgetKinds,
+    })
+  }
+
+  function handleQuickStarterRevisit(item: string) {
+    if (busy || agentThinking) return
+    setLocalError('')
+    const nextDraft: VisualDraftState = {
+      ...draft,
+      revisitChange: item,
+    }
+    setDraft(nextDraft)
+    const roleLabel = nextDraft.respondent === 'family' ? '家属代填' : '本人填写'
+    const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
+      ? `${item}，${nextDraft.freeNote.trim()}`
+      : item
+    void dispatchAgentTurn({
+      userBubbleText: `${roleLabel} · ${item}`,
+      latestMessageForAgent,
+      nextDraft,
       isInterjection: false,
       currentAskedKinds: askedWidgetKinds,
     })
@@ -550,7 +717,7 @@ export function PrevisitContent({
       dynamicFollowUpAnswers: [
         ...draft.dynamicFollowUpAnswers,
         ...submission.followUpAnswers.filter(
-          item => !draft.dynamicFollowUpAnswers.some(existing => existing.id === item.id),
+          item => !draft.dynamicFollowUpAnswers.some(existing => existing.id === item.id || (existing.label === item.label && Boolean(existing.familyHistory) === Boolean(item.familyHistory))),
         ),
       ].slice(0, 12),
       dynamicDeniedSummaries: [
@@ -569,6 +736,8 @@ export function PrevisitContent({
       ...(submission.preVisitMedication !== undefined ? { preVisitMedication: submission.preVisitMedication } : {}),
       ...(submission.menstrualNote !== undefined ? { menstrualNote: submission.menstrualNote } : {}),
       ...(submission.obstetricNote !== undefined ? { obstetricNote: submission.obstetricNote } : {}),
+      ...(submission.revisitAdherence !== undefined ? { revisitAdherence: submission.revisitAdherence } : {}),
+      ...(submission.revisitNeeds !== undefined ? { revisitNeeds: submission.revisitNeeds } : {}),
     }
     setDraft(nextDraft)
     void dispatchAgentTurn({
@@ -580,11 +749,26 @@ export function PrevisitContent({
     })
   }
 
+  const available = Math.min(300, 1000 - draft.freeNote.trim().length - 1)
+
   function handleSendComposer() {
     const trimmed = chatInput.trim()
-    if (!trimmed || busy || agentThinking) return
+    if (!canSend || visionRequest.current) return
+    if (trimmed && phase !== 'ready' && trimmed.length > available) {
+      setLocalError('自述已接近 1000 字，请精简补充内容，或先提交给医生。')
+      return
+    }
     setChatInput('')
     setLocalError('')
+    setVoiceNotice('')
+
+    if (!trimmed) {
+      void dispatchAgentTurn({
+        fromComposer: true, userBubbleText: '', latestMessageForAgent: '', nextDraft: draft,
+        isInterjection: false, currentAskedKinds: askedWidgetKinds,
+      })
+      return
+    }
 
     const isClarifyingQuestion = /(?:[？?]|什么叫|什么是|啥叫|啥是|有哪些|是什么|什么意思|啥意思|指什么|指啥|算不算|怎么选|怎么填|哪几个)/u.test(trimmed)
 
@@ -593,6 +777,7 @@ export function PrevisitContent({
       // without selecting complaints yet, answer it directly without polluting freeNote or closing starter chips.
       if (isClarifyingQuestion && trimmed.length <= 24 && draft.selectedComplaints.length === 0 && draft.revisitChange.length === 0) {
         void dispatchAgentTurn({
+          fromComposer: true,
           userBubbleText: trimmed,
           latestMessageForAgent: trimmed,
           nextDraft: draft,
@@ -612,6 +797,7 @@ export function PrevisitContent({
         ? `${roleLabel} · ${complaintLabels.join('、')}；${trimmed}`
         : `${roleLabel} · ${trimmed}`
       void dispatchAgentTurn({
+        fromComposer: true,
         userBubbleText: combinedUserText,
         latestMessageForAgent: complaintLabels.length > 0
           ? `${complaintLabels.join('、')}，${trimmed}`
@@ -639,6 +825,7 @@ export function PrevisitContent({
       setDraft(nextDraft)
     }
     void dispatchAgentTurn({
+      fromComposer: true,
       userBubbleText: trimmed,
       latestMessageForAgent: trimmed,
       nextDraft,
@@ -648,7 +835,7 @@ export function PrevisitContent({
   }
 
   function triggerAttachmentPicker(kind: PrevisitAttachmentKind) {
-    if (busy || uploadingAttachment || !onUploadAttachment) return
+    if (busy || agentThinking || uploadingAttachment || !onUploadAttachment) return
     if (view.attachments.length >= PREVISIT_MAX_ATTACHMENTS) {
       setLocalError(`单次预问诊最多上传 ${PREVISIT_MAX_ATTACHMENTS} 份资料。`)
       setAttachSheetOpen(false)
@@ -684,21 +871,11 @@ export function PrevisitContent({
         .trim()
         .slice(0, 60)
       const label = cleanName.length > 0 ? `${kindMeta.shortLabel} · ${cleanName}` : kindMeta.title
-      const ok = await onUploadAttachment({
+      await onUploadAttachment({
         file: prepared.file,
         kind,
         label,
       })
-      if (ok && phase !== 'opening') {
-        setMessages(prev => [
-          ...prev,
-          {
-            id: `m-${++msgSeqRef.current}`,
-            role: 'user',
-            text: `已上传${kindMeta.shortLabel}：${cleanName || kindMeta.title}${prepared.strippedExif ? '（已自动压缩去隐私）' : ''}`,
-          },
-        ])
-      }
     } finally {
       setUploadingAttachment(false)
     }
@@ -710,31 +887,13 @@ export function PrevisitContent({
     try {
       const ok = await onDeleteAttachment(attachmentId)
       if (ok) {
-        const existingUrl = previewUrlsRef.current[attachmentId]
-        if (existingUrl) {
-          URL.revokeObjectURL(existingUrl)
-          const nextMap = { ...previewUrlsRef.current }
-          delete nextMap[attachmentId]
-          previewUrlsRef.current = nextMap
-          setPreviewUrls(nextMap)
-        }
-        if (previewModalRef?.attachmentId === attachmentId) {
-          setPreviewModalRef(null)
-        }
+        if (previewModalRef?.attachmentId === attachmentId) setPreviewModalRef(null)
+        setMessages(history => history.filter(msg => msg.sourceAttachment !== attachmentId)
+          .map(msg => msg.attachments ? { ...msg, attachments: msg.attachments.filter(item => item.attachmentId !== attachmentId) } : msg)
+          .filter(msg => msg.text || msg.attachments?.length))
       }
     } finally {
       setDeletingAttachmentId(null)
-    }
-  }
-
-  async function handleOpenAttachmentPreview(ref: PrevisitAttachmentRef) {
-    setPreviewModalRef(ref)
-    if (previewUrlsRef.current[ref.attachmentId] || !onLoadAttachmentPreview) return
-    const url = await onLoadAttachmentPreview(ref.attachmentId)
-    if (url) {
-      const nextMap = { ...previewUrlsRef.current, [ref.attachmentId]: url }
-      previewUrlsRef.current = nextMap
-      setPreviewUrls(nextMap)
     }
   }
 
@@ -755,43 +914,315 @@ export function PrevisitContent({
     }
   }
 
-  function toggleVoiceDictation() {
-    if (speechCtor === undefined || busy || agentThinking) return
-    if (listening) {
-      recognitionRef.current?.stop()
-      setListening(false)
-      return
+  function appendSpokenText(spoken: string) {
+    const trimmed = spoken.trim()
+    if (!trimmed) return
+    setChatInput(prev => (prev.trim() ? `${prev.trim()}，${trimmed}` : trimmed).slice(0, 300))
+  }
+
+  function recoverDictation(partial: string, source: '院内' | '浏览器') {
+    const text = partial.trim()
+    if (text) {
+      appendSpokenText(text)
+      setVoiceInputMode(false)
     }
-    try {
-      const recognition = new speechCtor()
-      recognition.lang = 'zh-CN'
-      recognition.interimResults = false
-      recognition.maxAlternatives = 1
-      recognition.onresult = (event) => {
-        const parts: string[] = []
-        for (let i = 0; i < event.results.length; i += 1) {
-          const text = event.results[i]?.[0]?.transcript?.trim()
-          if (text) parts.push(text)
-        }
-        if (parts.length > 0) {
-          const spoken = parts.join('，')
-          setChatInput(prev => (prev.trim().length > 0 ? `${prev.trim()}，${spoken}` : spoken))
-          setLocalError('')
-        }
+    setLocalError(text
+      ? `${source}语音连接中断，已保留识别到的文字，请核对后再发送。`
+      : source === '浏览器'
+        ? '浏览器语音连接中断，请检查网络或确认工作台已保存百炼语音密钥，或直接打字。'
+        : '院内语音连接中断，原有输入已保留。请检查网络后再次按住说话或直接打字。')
+  }
+
+  function resetVoiceUi(nextStatus: 'idle' | 'connecting' | 'listening' | 'holding' | 'committing' = 'idle') {
+    voiceStatusRef.current = nextStatus
+    setVoiceStatus(nextStatus)
+    if (nextStatus === 'idle') {
+      voiceModeRef.current = null
+      setVoiceMode(null)
+    }
+    setInterimTranscript('')
+  }
+
+  function cancelActiveVoice(notice?: string) {
+    voiceProbe.current?.abort()
+    voiceProbe.current = null
+    voiceSessionTokenRef.current += 1
+    if (webSpeechStopTimerRef.current !== null) {
+      window.clearTimeout(webSpeechStopTimerRef.current)
+      webSpeechStopTimerRef.current = null
+    }
+    dictationRef.current?.cancel()
+    dictationRef.current = undefined
+    const recognition = recognitionRef.current
+    if (recognition) {
+      recognition.onresult = recognition.onerror = recognition.onend = null
+      try {
+        if (typeof recognition.abort === 'function') recognition.abort()
+        else recognition.stop()
+      } catch {
+        /* ignore */
       }
-      recognition.onerror = () => setListening(false)
-      recognition.onend = () => setListening(false)
-      recognitionRef.current = recognition
-      setListening(true)
-      recognition.start()
-    } catch {
-      setListening(false)
+      recognitionRef.current = undefined
+    }
+    webSpeechFinalsRef.current = []
+    webSpeechInterimRef.current = ''
+    webSpeechCancelledRef.current = true
+    resetVoiceUi('idle')
+    if (notice !== undefined) {
+      setVoiceNotice(notice)
     }
   }
 
+  async function startVoiceCapture(mode: 'click' | 'hold') {
+    if (busy || agentThinking || voiceStatusRef.current !== 'idle' || document.hidden) return
+
+    let useServer = serverVoice
+    if (voicePage) {
+      const probe = new AbortController()
+      voiceProbe.current = probe
+      setLocalError('')
+      setVoiceNotice('')
+      voiceModeRef.current = mode
+      setVoiceMode(mode)
+      voiceStatusRef.current = 'connecting'
+      setVoiceStatus('connecting')
+      try {
+        useServer = await supportsPrevisitVoice(voicePage, probe.signal)
+      } catch {
+        if (!probe.signal.aborted) {
+          resetVoiceUi('idle')
+          setLocalError('无法确认语音服务状态，未开始录音。请检查网络后再试。')
+        }
+        return
+      } finally {
+        if (voiceProbe.current === probe) voiceProbe.current = null
+      }
+      if (probe.signal.aborted || document.hidden) return
+      setServerVoice(useServer)
+    }
+    if (useServer && voicePage) {
+      const token = ++voiceSessionTokenRef.current
+      setLocalError('')
+      setVoiceNotice('')
+      setInterimTranscript('')
+      voiceModeRef.current = mode
+      setVoiceMode(mode)
+      voiceStatusRef.current = 'connecting'
+      setVoiceStatus('connecting')
+
+      let partial = ''
+      dictationRef.current = startPrevisitVoice(voicePage, {
+        onReady: () => {
+          if (token !== voiceSessionTokenRef.current || voiceStatusRef.current === 'committing') return
+          const activeState = mode === 'hold' ? 'holding' : 'listening'
+          voiceStatusRef.current = activeState
+          setVoiceStatus(activeState)
+        },
+        onInterim: (text) => {
+          if (token !== voiceSessionTokenRef.current) return
+          partial = text
+          setInterimTranscript(text)
+        },
+        onResult: (spoken) => {
+          if (token !== voiceSessionTokenRef.current) return
+          dictationRef.current = undefined
+          resetVoiceUi('idle')
+          if (spoken.trim().length > 0) {
+            appendSpokenText(spoken)
+            setVoiceInputMode(false)
+          }
+        },
+        onEmpty: () => {
+          if (token !== voiceSessionTokenRef.current) return
+          dictationRef.current = undefined
+          const wasCommitting = voiceStatusRef.current === 'committing'
+          resetVoiceUi('idle')
+          if (wasCommitting) {
+            setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
+          }
+        },
+        onError: (reason, message) => {
+          if (token !== voiceSessionTokenRef.current) return
+          dictationRef.current = undefined
+          resetVoiceUi('idle')
+          if (reason === 'network') recoverDictation(partial, '院内')
+          else setLocalError(message)
+        },
+      })
+      return
+    }
+
+    if (!speechCtor) {
+      resetVoiceUi('idle')
+      setLocalError('当前语音服务不可用，可使用系统输入法听写或打字。')
+      return
+    }
+    const token = ++voiceSessionTokenRef.current
+    setLocalError('')
+    setVoiceNotice('')
+    setInterimTranscript('')
+    webSpeechFinalsRef.current = []
+    webSpeechInterimRef.current = ''
+    webSpeechCancelledRef.current = false
+    voiceModeRef.current = mode
+    setVoiceMode(mode)
+    const activeState = mode === 'hold' ? 'holding' : 'listening'
+    voiceStatusRef.current = activeState
+    setVoiceStatus(activeState)
+
+    try {
+      const recognition = new speechCtor()
+      recognition.lang = 'zh-CN'
+      recognition.continuous = true
+      recognition.interimResults = true
+      recognition.maxAlternatives = 1
+
+      recognition.onresult = (event) => {
+        if (token !== voiceSessionTokenRef.current) return
+        let latestInterim = ''
+        const startIndex = event.resultIndex ?? 0
+        for (let i = startIndex; i < event.results.length; i += 1) {
+          const result = event.results[i]
+          const text = result?.[0]?.transcript?.trim() ?? ''
+          if (!text) continue
+          if (result?.isFinal !== false) {
+            webSpeechFinalsRef.current.push(text)
+          } else {
+            latestInterim = latestInterim ? `${latestInterim}${text}` : text
+          }
+        }
+        webSpeechInterimRef.current = latestInterim
+        setInterimTranscript([...webSpeechFinalsRef.current, latestInterim].filter(Boolean).join('，'))
+      }
+
+      recognition.onerror = (event) => {
+        if (token !== voiceSessionTokenRef.current) return
+        const code = event?.error ?? 'unknown'
+        if (code === 'aborted' || code === 'no-speech') return
+        if (webSpeechStopTimerRef.current !== null) {
+          window.clearTimeout(webSpeechStopTimerRef.current)
+          webSpeechStopTimerRef.current = null
+        }
+        recognition.onresult = recognition.onerror = recognition.onend = null
+        recognitionRef.current = undefined
+        resetVoiceUi('idle')
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setLocalError('麦克风或语音识别权限未开启，请在浏览器设置中允许后重试，或直接打字输入。')
+        } else if (code === 'audio-capture') {
+          setLocalError('未检测到可用麦克风设备，请检查后重试，或直接打字输入。')
+        } else if (code === 'network') {
+          recoverDictation([...webSpeechFinalsRef.current, webSpeechInterimRef.current].filter(Boolean).join('，'), '浏览器')
+        } else {
+          setLocalError('浏览器语音识别暂不可用，请重试或直接输入文字。')
+        }
+      }
+
+      recognition.onend = () => {
+        if (token !== voiceSessionTokenRef.current) return
+        if (webSpeechStopTimerRef.current !== null) {
+          window.clearTimeout(webSpeechStopTimerRef.current)
+          webSpeechStopTimerRef.current = null
+        }
+        recognitionRef.current = undefined
+        if (webSpeechCancelledRef.current) {
+          resetVoiceUi('idle')
+          return
+        }
+        const combined = [...webSpeechFinalsRef.current, webSpeechInterimRef.current]
+          .map(part => part.trim())
+          .filter(Boolean)
+          .join('，')
+          .trim()
+        resetVoiceUi('idle')
+        if (combined.length > 0) {
+          appendSpokenText(combined)
+          setVoiceInputMode(false)
+        } else {
+          setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
+        }
+      }
+
+      recognitionRef.current = recognition
+      recognition.start()
+    } catch {
+      recognitionRef.current = undefined
+      resetVoiceUi('idle')
+      setLocalError('语音识别启动失败，请检查麦克风后重试，或直接输入文字。')
+    }
+  }
+
+  function stopVoiceCapture() {
+    if (voiceProbe.current) {
+      cancelActiveVoice()
+      return
+    }
+    const status = voiceStatusRef.current
+    if (status !== 'connecting' && status !== 'listening' && status !== 'holding') return
+
+    if (dictationRef.current) {
+      voiceStatusRef.current = 'committing'
+      setVoiceStatus('committing')
+      dictationRef.current.stop()
+      return
+    }
+
+    const recognition = recognitionRef.current
+    if (recognition) {
+      const token = voiceSessionTokenRef.current
+      voiceStatusRef.current = 'committing'
+      setVoiceStatus('committing')
+      webSpeechStopTimerRef.current = window.setTimeout(() => {
+        if (token !== voiceSessionTokenRef.current) return
+        webSpeechStopTimerRef.current = null
+        recognition.onresult = recognition.onerror = recognition.onend = null
+        recognitionRef.current = undefined
+        const combined = [...webSpeechFinalsRef.current, webSpeechInterimRef.current]
+          .map(part => part.trim())
+          .filter(Boolean)
+          .join('，')
+          .trim()
+        resetVoiceUi('idle')
+        if (combined.length > 0) {
+          appendSpokenText(combined)
+          setVoiceInputMode(false)
+        } else {
+          setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
+        }
+      }, 1_500)
+      try {
+        recognition.stop()
+      } catch {
+        if (webSpeechStopTimerRef.current !== null) {
+          window.clearTimeout(webSpeechStopTimerRef.current)
+          webSpeechStopTimerRef.current = null
+        }
+        recognitionRef.current = undefined
+        resetVoiceUi('idle')
+      }
+      return
+    }
+
+    resetVoiceUi('idle')
+  }
+
+  const voiceActive = voiceStatus !== 'idle'
+  const voiceButton = usePrevisitVoiceButton({
+    active: voiceActive,
+    disabled: busy || agentThinking || voiceStatus === 'committing',
+    onBeginHold: () => { void startVoiceCapture('hold') },
+    onCommitHold: stopVoiceCapture,
+    onCancelHold: (reason) => cancelActiveVoice(reason),
+  })
+
   const progressPct: 20 | 40 | 60 | 80 | 100 = showReceipt || phase === 'ready'
     ? 100
-    : ((Math.min(4, Math.max(1, turnNumber + 1)) * 20) as 20 | 40 | 60 | 80)
+    : turnNumber === 0
+      ? 20
+      : turnNumber <= 2
+        ? 40
+        : turnNumber <= 4
+          ? 60
+          : 80
 
   const queue = view.queue
   const queueStageLabel = queue === undefined
@@ -838,10 +1269,22 @@ export function PrevisitContent({
           <span className="cm-brand-ai-mark" aria-hidden="true">
             <SparklesIcon />
           </span>
-          <span className="cm-brand-title">AI 预问诊</span>
-          <span className="cm-badge cm-badge-info">{view.context.departmentNameZh}</span>
+          <span className="cm-brand-title">{PREVISIT_BRAND_TITLE}</span>
+          <span className="cm-badge cm-badge-info">{PREVISIT_DEPARTMENT_BADGE}</span>
         </div>
         <div className="cm-head-tools">
+          {!showReceipt && (
+            <button
+              type="button"
+              className={`cm-role-toggle${draft.respondent === 'family' ? ' is-family' : ''}`}
+              aria-pressed={draft.respondent === 'family'}
+              title="点击切换本人填写或家属代填"
+              disabled={busy || agentThinking}
+              onClick={() => setDraft(prev => ({ ...prev, respondent: prev.respondent === 'self' ? 'family' : 'self' }))}
+            >
+              {draft.respondent === 'family' ? '家属' : '本人'}
+            </button>
+          )}
           <button
             type="button"
             className={`cm-scale-toggle${largeFont ? ' is-active' : ''}`}
@@ -968,11 +1411,11 @@ export function PrevisitContent({
     </section>
   )
 
-  const renderAttachmentChips = (allowDelete: boolean) => {
-    if (view.attachments.length === 0) return null
+  const renderAttachmentChips = (allowDelete: boolean, items: readonly PrevisitAttachmentRef[] = view.attachments, composing = false) => {
+    if (items.length === 0) return null
     return (
       <div className="cm-attach-list" aria-label="已上传外院资料与照片">
-        {view.attachments.map((att) => {
+        {items.map((att) => {
           const kindMeta = PREVISIT_ATTACHMENT_KIND_META[att.kind]
           const isPdf = att.mimeType === 'application/pdf'
           const sizeText = formatAttachmentSize(att.sizeBytes)
@@ -981,7 +1424,11 @@ export function PrevisitContent({
               <button
                 type="button"
                 className="cm-attach-chip-main"
-                onClick={() => { void handleOpenAttachmentPreview(att) }}
+                aria-label={`预览附件 ${att.label}`}
+                onClick={() => {
+                  if (previews[att.attachmentId] === null) reloadPreview(att.attachmentId)
+                  setPreviewModalRef(att)
+                }}
               >
                 <span className={`cm-attach-chip-icon${isPdf ? ' is-pdf' : ''}`} aria-hidden="true">
                   {isPdf ? <FileTextIcon /> : <CameraIcon />}
@@ -990,6 +1437,8 @@ export function PrevisitContent({
                   <span className="cm-attach-chip-title">{att.label}</span>
                   <span className="cm-attach-chip-sub">
                     {kindMeta.shortLabel}{sizeText ? ` · ${sizeText}` : ''}
+                    {composing && (checkVision(att) && previews[att.attachmentId] === undefined
+                      ? ' · 核验中' : allowed.includes(att) ? ' · AI 识别' : ' · 仅医生查看')}
                   </span>
                 </span>
               </button>
@@ -998,7 +1447,7 @@ export function PrevisitContent({
                   type="button"
                   className="cm-attach-chip-del"
                   aria-label={`移除附件 ${att.label}`}
-                  disabled={busy || deletingAttachmentId === att.attachmentId}
+                  disabled={busy || agentThinking || deletingAttachmentId !== null}
                   onClick={() => { void handleRemoveAttachment(att.attachmentId) }}
                 >
                   <XIcon />
@@ -1041,10 +1490,10 @@ export function PrevisitContent({
             <div className="cm-preview-pdf">
               <FileTextIcon className="cm-icon-lg" />
               <p>PDF 文档已安全保存，医生接诊时可直接查阅。</p>
-              {previewUrls[previewModalRef.attachmentId] && (
+              {previews[previewModalRef.attachmentId] && (
                 <a
                   className="cm-btn cm-btn-secondary"
-                  href={previewUrls[previewModalRef.attachmentId]}
+                  href={previews[previewModalRef.attachmentId]?.url}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -1052,14 +1501,14 @@ export function PrevisitContent({
                 </a>
               )}
             </div>
-          ) : previewUrls[previewModalRef.attachmentId] ? (
+          ) : previews[previewModalRef.attachmentId] ? (
             <img
               className="cm-preview-img"
-              src={previewUrls[previewModalRef.attachmentId]}
+              src={previews[previewModalRef.attachmentId]?.url}
               alt={previewModalRef.label}
             />
           ) : (
-            <p className="cm-hint">正在安全加载图片预览…</p>
+            <p className="cm-hint">{previews[previewModalRef.attachmentId] === null ? '图片加载失败' : '正在安全加载图片预览…'}</p>
           )}
         </div>
       </div>
@@ -1079,9 +1528,9 @@ export function PrevisitContent({
     for (const f of draft.agentFindings) {
       rows.push({ label: f.label, value: f.value })
     }
-    if (draft.dynamicFollowUpAnswers.length > 0) {
-      rows.push({ label: '核对肯定项', value: draft.dynamicFollowUpAnswers.map(a => a.label).join('、') })
-    }
+    const displayed = new Set(rows.map(row => row.value))
+    const extra = [...new Set(draft.dynamicFollowUpAnswers.map(item => item.label))].filter(label => !displayed.has(label))
+    if (extra.length > 0) rows.push({ label: '核对肯定项', value: extra.join('、') })
     if (draft.dynamicDeniedSummaries.length > 0) {
       rows.push({ label: '明确否认', value: draft.dynamicDeniedSummaries.join('、') })
     }
@@ -1145,8 +1594,9 @@ export function PrevisitContent({
                 setDraft(hydrateDraftFromContent(view.respondent, view.content))
                 setPhase('opening')
                 setTurnNumber(0)
-                setMessages([])
+                setMessages(view.attachments.length ? [{ id: 'restored', role: 'user', text: '', attachments: view.attachments }] : [])
                 setActiveWidgets([])
+                setHidingDeckForTurn(false)
                 setAskedWidgetKinds([])
                 setLocalError('')
                 setEditing(true)
@@ -1166,8 +1616,8 @@ export function PrevisitContent({
   const composerPlaceholder = phase === 'opening'
     ? '直接说说哪里不舒服，或拍张化验单 / 药盒…'
     : activeWidgets.length === 0 && phase === 'active'
-      ? '直接回复 AI 医助，或语音 / 拍照补充…'
-      : '随时补充细节，或问 AI（如“什么是压榨感？”）…'
+      ? '直接回复医助，或语音 / 拍照补充…'
+      : '随时补充细节，或问医助（如“什么是压榨感？”）…'
 
   return (
     <form
@@ -1191,10 +1641,10 @@ export function PrevisitContent({
             {isRevisit && <span className="cm-ai-tag">复诊极速</span>}
             <div className="cm-ai-text">
               {isRevisit ? (
-                <>你好，我是{view.context.departmentNameZh} AI 医助。看{subjectPronoun}是来复诊的，直接聊聊近期情况，或点下面快捷词、拍张药盒就行。</>
+                <>你好，我是{PREVISIT_BRAND_TITLE}。看{subjectPronoun}是来复诊的，候诊时我陪{subjectPronoun}简单核对近期服药、本次复诊重点和近况变化，提前整理给医生。下方可直接点选，也可以直接打字、按住语音说，或拍张正在吃的药盒省去手打。</>
               ) : (
                 <>
-                  你好，我是{view.context.departmentNameZh} AI 医助。直接说说或拍张外院报告，我会像门诊医助一样轻聊几句帮你整理给医生。
+                  你好，我是{PREVISIT_BRAND_TITLE}。可以直接说说哪里不舒服，也可以发送外院报告或药盒照片。候诊时我会陪{subjectPronoun}用几句大白话理清症状规律、伴随表现和用药过敏史，帮医生接诊更快抓重点；下方常见说法可直接点击，也能打字、按住语音或随时问不懂的名词。
                   <br />
                   <strong>{subjectPronoun}今天最主要哪里不舒服？</strong>
                 </>
@@ -1203,92 +1653,37 @@ export function PrevisitContent({
           </div>
         </div>
 
-        {/* Turn 0 Lightweight Conversational Quick Chips (No heavy 6-card form!) */}
+        {/* Turn 0 Ultra-Compact Tap-to-Send Quick Replies Directly Below Opening Bubble */}
         {phase === 'opening' && (
-          <div className="cm-starter-lite cm-turn-enter">
-            <div className="cm-starter-top">
-              <div className="cm-role-pills" role="group" aria-label="填写人身份">
-                <button
-                  type="button"
-                  className={`cm-role-pill${draft.respondent === 'self' ? ' is-active' : ''}`}
-                  aria-pressed={draft.respondent === 'self'}
-                  disabled={busy || agentThinking}
-                  onClick={() => setDraft(prev => ({ ...prev, respondent: 'self' }))}
-                >
-                  <UserIcon />
-                  <span>本人填写</span>
-                </button>
-                <button
-                  type="button"
-                  className={`cm-role-pill${draft.respondent === 'family' ? ' is-active' : ''}`}
-                  aria-pressed={draft.respondent === 'family'}
-                  disabled={busy || agentThinking}
-                  onClick={() => setDraft(prev => ({ ...prev, respondent: 'family' }))}
-                >
-                  <UsersIcon />
-                  <span>家属代填</span>
-                </button>
-              </div>
-              {onUploadAttachment && (
-                <button
-                  type="button"
-                  className="cm-starter-upload-pill"
-                  disabled={busy || uploadingAttachment}
-                  onClick={() => setAttachSheetOpen(prev => !prev)}
-                >
-                  <CameraIcon />
-                  <span>拍报告 / 药盒</span>
-                </button>
-              )}
-            </div>
-
+          <div className="cm-quick-replies-slot cm-turn-enter" role="group" aria-label={isRevisit ? '复诊近期情况' : '常见主诉快捷选项'}>
             {isRevisit ? (
-              <div className="cm-starter-chips">
-                {PREVISIT_REVISIT_CHANGES.map((item) => {
-                  const selected = draft.revisitChange === item
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      className={`cm-starter-chip${selected ? ' is-selected' : ''}`}
-                      aria-pressed={selected}
-                      disabled={busy || agentThinking}
-                      onClick={() => {
-                        setLocalError('')
-                        setDraft(prev => ({ ...prev, revisitChange: prev.revisitChange === item ? '' : item }))
-                      }}
-                    >
-                      {selected && <CheckIcon />}
-                      <span>{item}</span>
-                    </button>
-                  )
-                })}
+              <div className="cm-quick-replies">
+                {PREVISIT_REVISIT_CHANGES.map(item => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="cm-quick-reply-btn"
+                    disabled={busy || agentThinking}
+                    onClick={() => handleQuickStarterRevisit(item)}
+                  >
+                    {item}
+                  </button>
+                ))}
               </div>
             ) : (
-              <div className="cm-starter-chips">
-                {blueprint.complaints.map((option) => {
-                  const selected = draft.selectedComplaints.includes(option.id)
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      className={`cm-starter-chip${selected ? ' is-selected' : ''}`}
-                      aria-pressed={selected}
-                      disabled={busy || agentThinking}
-                      title={option.desc}
-                      onClick={() => {
-                        setLocalError('')
-                        setDraft(prev => ({
-                          ...prev,
-                          selectedComplaints: toggleArrayItem(prev.selectedComplaints, option.id),
-                        }))
-                      }}
-                    >
-                      {selected && <CheckIcon />}
-                      <span>{option.title}</span>
-                    </button>
-                  )
-                })}
+              <div className="cm-quick-replies">
+                {STARTER_COMPLAINTS.map(option => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className="cm-quick-reply-btn"
+                    disabled={busy || agentThinking}
+                    title={option.desc}
+                    onClick={() => handleQuickStarterComplaint(option)}
+                  >
+                    {option.title}
+                  </button>
+                ))}
               </div>
             )}
 
@@ -1308,18 +1703,6 @@ export function PrevisitContent({
             )}
 
             {displayedError && <p className="cm-alert-error" role="alert">{displayedError}</p>}
-
-            <div className="cm-starter-foot">
-              <button
-                type="button"
-                className="cm-starter-go"
-                disabled={busy || agentThinking}
-                onClick={handleStartFromStarter}
-              >
-                <span>告诉 AI 医助</span>
-                <ArrowRightIcon />
-              </button>
-            </div>
           </div>
         )}
 
@@ -1328,7 +1711,8 @@ export function PrevisitContent({
           msg.role === 'user' ? (
             <div key={msg.id} className="cm-msg-row cm-msg-user cm-turn-enter">
               <div className="cm-user-bubble">
-                <span>{msg.text}</span>
+                {msg.text && <span>{msg.text}</span>}
+                {msg.attachments && renderAttachmentChips(!agentThinking, msg.attachments)}
               </div>
             </div>
           ) : (
@@ -1336,16 +1720,26 @@ export function PrevisitContent({
               <div className="cm-ai-avatar" aria-hidden="true">
                 <SparklesIcon />
               </div>
-              <div className="cm-ai-bubble" role="status">
-                {msg.badge && <span className="cm-ai-tag">{msg.badge}</span>}
-                <div className="cm-ai-text">{msg.text}</div>
-                {msg.capturedNote && (
-                  <div className="cm-captured-pill">
-                    <CheckIcon />
-                    <span>已顺手记入病情摘要</span>
-                  </div>
-                )}
-              </div>
+              {msg.report ? (
+                <PrevisitReportCard
+                  report={msg.report}
+                  onPreview={() => {
+                    const source = view.attachments.find(item => item.attachmentId === msg.sourceAttachment)
+                    if (source) setPreviewModalRef(source)
+                  }}
+                />
+              ) : (
+                <div className="cm-ai-bubble" role="status">
+                  {msg.badge && <span className="cm-ai-tag">{msg.badge}</span>}
+                  <div className="cm-ai-text">{msg.text}</div>
+                  {msg.capturedNote && (
+                    <div className="cm-captured-pill">
+                      <CheckIcon />
+                      <span>已顺手记入病情摘要</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )
         ))}
@@ -1357,7 +1751,7 @@ export function PrevisitContent({
               <SparklesIcon />
             </div>
             <div className="cm-ai-bubble cm-thinking-bubble" role="status">
-              <span>AI 医助正在结合你的情况思考下一问</span>
+              <span>{recognizing ? '正在识别图片…' : '医助正在结合你的情况思考下一问'}</span>
               <span className="cm-dots" aria-hidden="true">
                 <span />
                 <span />
@@ -1367,9 +1761,9 @@ export function PrevisitContent({
           </div>
         )}
 
-        {/* Agent-Chosen Dynamic Widget Deck (0-1 widget, different per patient! Kept mounted across interjections) */}
+        {/* Agent-Chosen Dynamic Widget Deck (0-1 widget, different per patient! Kept mounted for retry & across interjections) */}
         {phase === 'active' && activeWidgets.length > 0 && (
-          <div className="cm-turn-enter">
+          <div className="cm-turn-enter" hidden={hidingDeckForTurn}>
             <PrevisitWidgetDeck
               key={deckKey}
               deckKey={deckKey}
@@ -1470,7 +1864,7 @@ export function PrevisitContent({
                     key={kind}
                     type="button"
                     className="cm-attach-kind-btn"
-                    disabled={busy || uploadingAttachment}
+                    disabled={busy || agentThinking || uploadingAttachment}
                     onClick={() => triggerAttachmentPicker(kind)}
                   >
                     <span className="cm-attach-kind-title">{meta.title}</span>
@@ -1480,14 +1874,17 @@ export function PrevisitContent({
               })}
             </div>
             <p className="cm-attach-sheet-note">
-              图片将自动压缩并抹除定位等隐私信息，支持 JPG/PNG/WebP/PDF（≤5MB），仅同步给接诊医生。
+              仅上传合成或已脱敏资料，支持 JPG/PNG/WebP/PDF（≤5MB）。请先遮挡姓名、病历号、条码和水印。
             </p>
           </div>
         )}
 
-        {view.attachments.length > 0 && (
+        {pending.length > 0 && (
           <div className="cm-attach-tray">
-            {renderAttachmentChips(true)}
+            {renderAttachmentChips(true, pending, true)}
+            {!checking && allowed.length > 0 && (
+              <p className="cm-vision-notice">发送即同意将 {allowed.length} 张标有「AI 识别」的图片交给视觉模型，并确认图片为合成或已脱敏资料。</p>
+            )}
           </div>
         )}
 
@@ -1495,57 +1892,173 @@ export function PrevisitContent({
           <p className="cm-alert-error cm-composer-error" role="alert">{displayedError}</p>
         )}
 
+        {(voiceStatus !== 'idle' || voiceNotice.length > 0) && (() => {
+          const voiceBarText = voiceButton.slideCancelling
+            ? '松开取消本次语音输入'
+            : interimTranscript.length > 0
+              ? interimTranscript
+              : voiceStatus === 'connecting'
+                ? '正在连接语音识别…'
+                : voiceStatus === 'holding'
+                  ? '正在按住说话，松开结束（上滑取消）'
+                  : voiceStatus === 'listening'
+                    ? '正在听写，再次点击麦克风结束'
+                    : voiceStatus === 'committing'
+                      ? '正在整理语音转写…'
+                      : voiceNotice
+          return (
+            <div
+              className={`cm-voice-live-bar${voiceButton.slideCancelling ? ' is-cancelling' : voiceStatus !== 'idle' ? ' is-active' : ''}`}
+              role="status"
+              aria-live="polite"
+            >
+              {voiceStatus !== 'idle' && (
+                <span
+                  className={`cm-voice-dot${voiceStatus === 'committing' ? ' is-committing' : voiceButton.slideCancelling ? ' is-cancelling' : ''}`}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="cm-voice-live-text">{voiceBarText}</span>
+              {voiceMode === 'click' && (voiceStatus === 'connecting' || voiceStatus === 'listening') && (
+                <button
+                  type="button"
+                  className="cm-voice-cancel-btn"
+                  onClick={() => cancelActiveVoice()}
+                >
+                  取消
+                </button>
+              )}
+            </div>
+          )
+        })()}
+
         <div className="cm-composer-inner">
+          {voiceAvailable && (
+            voiceInputMode ? (
+              <button
+                type="button"
+                className="cm-composer-mic is-voice-mode"
+                aria-label="切换回文字输入"
+                aria-pressed="true"
+                title="切回文字输入"
+                disabled={busy || agentThinking || voiceStatus === 'committing'}
+                onClick={() => {
+                  cancelActiveVoice()
+                  setLocalError('')
+                  setVoiceNotice('')
+                  setVoiceInputMode(false)
+                  window.requestAnimationFrame?.(() => {
+                    composerInputRef.current?.focus()
+                  })
+                }}
+              >
+                <KeyboardIcon />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="cm-composer-mic"
+                aria-label="语音输入"
+                aria-pressed="false"
+                title="切换到按住说话"
+                disabled={busy || agentThinking}
+                onClick={() => {
+                  setLocalError('')
+                  setVoiceNotice('')
+                  setVoiceInputMode(true)
+                }}
+              >
+                <MicIcon />
+              </button>
+            )
+          )}
+          {voiceAvailable && voiceInputMode ? (() => {
+            const isHolding = voiceStatus === 'connecting' || voiceStatus === 'holding'
+            const isCommitting = voiceStatus === 'committing'
+            const holdAriaLabel = isCommitting
+              ? '正在转写语音'
+              : voiceButton.slideCancelling
+                ? '松开取消语音输入'
+                : isHolding
+                  ? '松开结束语音输入'
+                  : '按住说话'
+            const holdLabel = isCommitting
+              ? '正在转写…'
+              : voiceButton.slideCancelling
+                ? '松开 取消'
+                : voiceStatus === 'connecting'
+                  ? '正在连接…'
+                  : voiceStatus === 'holding'
+                    ? '松开 结束'
+                    : '按住 说话'
+            const holdBarClassName = [
+              'cm-voice-hold-bar',
+              isHolding ? 'is-holding' : '',
+              voiceButton.slideCancelling ? 'is-cancelling' : '',
+              isCommitting ? 'is-committing' : '',
+            ].filter(Boolean).join(' ')
+            return (
+              <button
+                type="button"
+                className={holdBarClassName}
+                aria-label={holdAriaLabel}
+                aria-pressed={isHolding}
+                title="按住开始说话，松开转文字，上滑取消"
+                disabled={busy || agentThinking || isCommitting}
+                onBlur={voiceButton.onBlur}
+                onContextMenu={voiceButton.onContextMenu}
+                onKeyDown={voiceButton.onKeyDown}
+                onKeyUp={voiceButton.onKeyUp}
+                onPointerCancel={voiceButton.onPointerCancel}
+                onPointerDown={voiceButton.onPointerDown}
+                onPointerMove={voiceButton.onPointerMove}
+                onPointerUp={voiceButton.onPointerUp}
+              >
+                {holdLabel}
+              </button>
+            )
+          })() : (
+            <input
+              ref={composerInputRef}
+              type="text"
+              maxLength={300}
+              className="cm-composer-input"
+              aria-label="向医助补充病情或提问"
+              disabled={busy || agentThinking}
+              placeholder={uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
+              value={chatInput}
+              onChange={(event) => {
+                setChatInput(event.currentTarget.value)
+                if (localError) setLocalError('')
+                if (voiceNotice) setVoiceNotice('')
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                  event.preventDefault()
+                  handleSendComposer()
+                }
+              }}
+            />
+          )}
           {onUploadAttachment && (
             <button
               type="button"
               className={`cm-composer-tool${attachSheetOpen ? ' is-active' : ''}`}
               aria-label="拍照或上传附件"
               aria-expanded={attachSheetOpen}
-              disabled={busy || uploadingAttachment}
+              disabled={busy || agentThinking || uploadingAttachment}
               onClick={() => setAttachSheetOpen(prev => !prev)}
             >
               <PaperclipIcon />
-              {view.attachments.length > 0 && (
-                <span className="cm-composer-badge">{view.attachments.length}</span>
+              {pending.length > 0 && (
+                <span className="cm-composer-badge">{pending.length}</span>
               )}
             </button>
           )}
-          {speechCtor !== undefined && (
-            <button
-              type="button"
-              className={`cm-composer-mic${listening ? ' is-listening' : ''}`}
-              aria-label={listening ? '结束语音输入' : '语音输入'}
-              aria-pressed={listening}
-              disabled={busy || agentThinking}
-              onClick={toggleVoiceDictation}
-            >
-              <MicIcon />
-            </button>
-          )}
-          <input
-            type="text"
-            maxLength={300}
-            className="cm-composer-input"
-            aria-label="向 AI 医助补充病情或提问"
-            disabled={busy || agentThinking}
-            placeholder={uploadingAttachment ? '正在压缩并安全上传资料…' : composerPlaceholder}
-            value={chatInput}
-            onChange={(event) => {
-              setChatInput(event.currentTarget.value)
-              if (localError) setLocalError('')
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                handleSendComposer()
-              }
-            }}
-          />
           <button
             type="button"
             className="cm-composer-send"
-            disabled={busy || agentThinking || uploadingAttachment || chatInput.trim().length === 0}
+            disabled={!canSend}
             onClick={handleSendComposer}
           >
             {agentThinking ? (

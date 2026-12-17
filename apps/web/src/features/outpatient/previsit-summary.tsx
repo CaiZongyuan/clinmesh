@@ -1,4 +1,5 @@
 import {
+  PREVISIT_IMPORTABLE_DOCUMENT_FIELDS,
   previsitVisualContentSchema,
   type PrevisitAttachmentKind,
   type PrevisitFollowUpItem,
@@ -20,6 +21,14 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from '@clinmesh/ui/components/collapsible'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@clinmesh/ui/components/dialog'
 import { useQuery } from '@tanstack/react-query'
 import {
   ChevronDownIcon,
@@ -235,27 +244,40 @@ function renderContentFields(content: PrevisitSummarySession['content'], locale:
 }
 
 export function PrevisitSummary({
+  canApplyDraft,
   canImportDraft = false,
   caseId,
-  importDisabledReason,
+  handledPromptKeys,
   importFeedback,
   locale,
   onImportDraft,
+  onMarkPromptHandled,
   onUndoImport,
   scope,
 }: {
+  canApplyDraft?: ((session: PrevisitSummarySession) => boolean) | undefined
   canImportDraft?: boolean | undefined
   caseId: string
-  importDisabledReason?: string | undefined
+  handledPromptKeys?: ReadonlySet<string> | undefined
   importFeedback?: PrevisitImportFeedback | undefined
   locale: WorkspaceLocale
   onImportDraft?: ((session: PrevisitSummarySession) => void) | undefined
+  onMarkPromptHandled?: ((promptKey: string) => void) | undefined
   onUndoImport?: (() => void) | undefined
   scope: readonly unknown[]
 }): React.JSX.Element | null {
   const text = (zh: string, en: string) => locale === 'zh-CN' ? zh : en
   const fieldLabels = locale === 'zh-CN' ? PREVISIT_FIELD_LABELS_ZH : PREVISIT_FIELD_LABELS_EN
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null)
+  const [localHandledKeys, setLocalHandledKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const effectiveHandledKeys = handledPromptKeys ?? localHandledKeys
+  const markPromptHandled = (promptKey: string) => {
+    if (onMarkPromptHandled !== undefined) {
+      onMarkPromptHandled(promptKey)
+    } else {
+      setLocalHandledKeys(prev => (prev.has(promptKey) ? prev : new Set(prev).add(promptKey)))
+    }
+  }
   const previsitQuery = useQuery({
     queryFn: ({ signal }) => getDoctorCasePrevisit(caseId, signal),
     queryKey: ['doctor-previsit', ...scope, caseId],
@@ -270,42 +292,36 @@ export function PrevisitSummary({
   const timestamp = latest.submittedAt ?? latest.updatedAt
   const availableDraftFields = countAvailablePrevisitDraftFields(latest.clinicalDraft)
   const activeFeedback = importFeedback?.sessionId === latest.sessionId ? importFeedback : undefined
-  const canUndo = activeFeedback !== undefined && activeFeedback.importedFields.length > 0 && onUndoImport !== undefined
+  const promptKey = `${caseId}:${latest.sessionId}`
+  const alreadyImported = activeFeedback !== undefined && activeFeedback.importedFields.length > 0
+  const canUndo = alreadyImported && onUndoImport !== undefined
+  const canPromptImport = onImportDraft !== undefined
+    && canImportDraft
+    && availableDraftFields > 0
+    && !alreadyImported
+    && !effectiveHandledKeys.has(promptKey)
+    && (canApplyDraft?.(latest) ?? true)
   const importConfirmPrompt = text(
     '确认将患者诊前自述（仅 7 项白名单字段）导入当前未签署病历草稿？',
     'Confirm importing patient self-reported previsit draft (7 whitelist fields only) into the unsigned clinical record?',
   )
+  const previewDraftFields = PREVISIT_IMPORTABLE_DOCUMENT_FIELDS.flatMap((field) => {
+    const value = latest.clinicalDraft[field]?.trim()
+    return value !== undefined && value.length > 0
+      ? [{ field, label: fieldLabels[field], value }]
+      : []
+  })
 
-  const importActionsNode = onImportDraft === undefined ? null : (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {canUndo ? (
-        <Button
-          onClick={onUndoImport}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          <Undo2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
-          {text('撤回导入', 'Undo import')}
-        </Button>
-      ) : null}
-      <Button
-        data-agent-confirm={importConfirmPrompt}
-        disabled={!canImportDraft || availableDraftFields === 0 || canUndo}
-        onClick={() => onImportDraft(latest)}
-        size="sm"
-        title={canUndo
-          ? text('本次诊前草稿已导入，如需恢复请点击「撤回导入」', 'Already imported; use Undo import to restore previous draft')
-          : (importDisabledReason ?? (availableDraftFields === 0
-            ? text('本次预问诊暂无可导入的结构化文本字段', 'No importable text fields in this previsit session')
-            : text('仅导入患者白名单 7 项（跳过已手改字段，绝不覆盖临床判断 5 项）', 'Imports only patient whitelist fields without overwriting doctor edits')))}
-        type="button"
-        variant="secondary"
-      >
-        <FilePlus2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
-        {canUndo ? text('已导入病历草稿', 'Imported to draft') : text('一键导入病历草稿', 'Import to record draft')}
-      </Button>
-    </div>
+  const undoActionNode = !canUndo ? null : (
+    <Button
+      onClick={onUndoImport}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
+      <Undo2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+      {text('撤回导入', 'Undo import')}
+    </Button>
   )
 
   return (
@@ -333,7 +349,7 @@ export function PrevisitSummary({
                   className="ml-auto size-4 text-muted-foreground transition-transform group-data-panel-open:rotate-180"
                 />
               </CollapsibleTrigger>
-              {importActionsNode}
+              {undoActionNode}
             </div>
           </CardHeader>
           <CollapsiblePanel>
@@ -478,7 +494,7 @@ export function PrevisitSummary({
 
               <p className="text-xs text-muted-foreground">
                 {text(
-                  '安全提示：以上内容均标注「患者诊前自述」，一键导入仅填写白名单 7 项且跳过医生手改字段，需经您当面核实并签署后生效。',
+                  '安全提示：以上内容均标注「患者诊前自述」，导入仅填写白名单 7 项且跳过医生手改字段，需经您当面核实并签署后生效。',
                   'Safety note: Patient-reported previsit notes only populate the 7 whitelist fields without overwriting doctor edits and require clinician verification before signing.',
                 )}
               </p>
@@ -486,6 +502,78 @@ export function PrevisitSummary({
           </CollapsiblePanel>
         </Card>
       </Collapsible>
+
+      <Dialog
+        onOpenChange={(open) => {
+          if (!open) markPromptHandled(promptKey)
+        }}
+        open={canPromptImport}
+      >
+        <DialogContent className="sm:max-w-lg" data-agent-hidden="">
+          <DialogHeader>
+            <DialogTitle>{text('发现患者诊前预问诊信息', 'Previsit Intake Information Available')}</DialogTitle>
+            <DialogDescription>
+              {text(
+                '当前患者已提交诊前预问诊，是否将以下患者自述导入当前未签署病历草稿？',
+                'This patient has submitted previsit intake notes. Import the self-reported fields below into the unsigned clinical record draft?',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex max-h-[55svh] flex-col gap-3 overflow-y-auto px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{respondentLabel(latest.respondent, locale)}</Badge>
+              <time className="text-xs text-muted-foreground tabular-nums" dateTime={timestamp}>
+                {formatShanghaiMinute(timestamp)}
+              </time>
+              {latest.attachments.length > 0 ? (
+                <Badge variant="secondary">
+                  {text(`外院资料 ${latest.attachments.length} 份`, `${latest.attachments.length} attachments`)}
+                </Badge>
+              ) : null}
+            </div>
+
+            <dl className="flex flex-col gap-2 text-sm">
+              {previewDraftFields.map(item => (
+                <div key={item.field} className="rounded-md border bg-muted/30 px-3 py-2">
+                  <dt className="text-xs text-muted-foreground">{item.label}</dt>
+                  <dd className="mt-1 whitespace-pre-wrap text-foreground">{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+
+            <p className="text-xs text-muted-foreground">
+              {text(
+                '安全提示：仅导入白名单 7 项（主诉、现病史、既往史、过敏史、家族史、月经史、孕产史），自动跳过医生已手改字段，绝不改动体格检查与评估处置，导入后可撤回，签署前仍需您当面核实。',
+                'Safety note: Only the 7 whitelist fields are imported while skipping doctor-edited fields; examination and assessment fields are never modified. Imports can be undone and require verification before signing.',
+              )}
+            </p>
+          </div>
+
+          <DialogFooter>
+            <Button
+              onClick={() => markPromptHandled(promptKey)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {text('暂不导入', 'Skip for now')}
+            </Button>
+            <Button
+              data-agent-confirm={importConfirmPrompt}
+              onClick={() => {
+                markPromptHandled(promptKey)
+                onImportDraft?.(latest)
+              }}
+              size="sm"
+              type="button"
+            >
+              <FilePlus2Icon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
+              {text('确认导入病历草稿', 'Import to record draft')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }

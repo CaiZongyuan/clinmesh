@@ -30,6 +30,7 @@ import { loadDrgRules, loadReviewedDrgRules } from './infrastructure/reference-d
 import {
   applyMigrations,
   applySqliteSynchronousMode,
+  isInMemorySqlitePath,
   openClinMeshDatabase,
   verifyMigrations,
   type SqliteSynchronousMode,
@@ -46,7 +47,11 @@ import {
 } from './infrastructure/sqlite/reference-database.ts'
 import { WorkspaceRepository } from './infrastructure/sqlite/workspace-repository.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
-import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
+import {
+  extractVoiceCredentialOverrides,
+  type ConnectVoiceUpstream,
+  type ServerVoiceConfig,
+} from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
   CommandExecutor,
@@ -165,6 +170,7 @@ import {
   createPharmacyModule,
 } from './modules/pharmacy/index.ts'
 import type { VoicePort } from './modules/voice/ports.ts'
+import { createPrevisitVision, type PrevisitVisionConfig } from './infrastructure/ai/previsit-vision.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export interface CreateClinMeshRuntimeOptions {
@@ -172,9 +178,13 @@ export interface CreateClinMeshRuntimeOptions {
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
   openArtifact?: OpenArtifactServiceOptions
+  llmProxyHosts?: readonly string[]
   llmAllowPrivateHosts?: readonly string[]
   activeReferenceReleaseId?: string
+  previsitWorkbenchOnly?: boolean
+  previsitVision?: PrevisitVisionConfig
   ai?: {
+    previsitVision?: PrevisitVisionConfig
     apiKey: string
     baseUrl: string
     briefModel: string
@@ -380,7 +390,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         : {}),
       ...clockOptions,
     })
-    const isMemoryDb = options.databasePath === ':memory:'
+    const isMemoryDb = isInMemorySqlitePath(options.databasePath)
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
       ephemeralDataDir = mkdtempSync(join(tmpdir(), 'clinmesh-data-gov-'))
     }
@@ -756,6 +766,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
 
     providerRegistry = new ClinMeshProviderRegistry({
+      ...(isMemoryDb ? {} : {
+        previsitStorage: { databasePath: options.databasePath, authSecret: options.authSecret },
+      }),
       ...(options.ai === undefined
         ? {}
         : {
@@ -772,6 +785,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+      ...(options.llmProxyHosts === undefined ? {} : { proxyHosts: options.llmProxyHosts }),
       ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })
     const artifacts = new ArtifactService(new ArtifactRepository(database))
@@ -881,22 +895,56 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         diseasePackRegistry: workflow.diseasePacks.registry,
       }),
     )
-    if (recoverableChatCompletions !== undefined) {
-      const previsitAssistModel = recommendationModel ?? 'default'
-      workflow.outpatientService.previsit?.attachAi({
-        completeJson: input => recoverableChatCompletions.completeJson({
+    // Both requests resolve the current session/workspace selection at dispatch time.
+    const resolvePrevisitModel = (workspaceId: string, sessionId?: string) => {
+      const registry = providerRegistry
+      const config = registry?.resolvePrevisitTurnConfig(workspaceId, sessionId)
+      if (config?.isMock) return undefined
+      if (registry && config) return { kind: 'active', registry, config } as const
+      if (options.previsitWorkbenchOnly || !recoverableChatCompletions) return undefined
+      return { kind: 'server', modelId: recommendationModel ?? 'default', chat: recoverableChatCompletions } as const
+    }
+    const resolvedPrevisitVision = options.previsitVision ?? options.ai?.previsitVision
+    if (resolvedPrevisitVision?.enabled) {
+      workflow.outpatientService.previsit?.attachVision(
+        createPrevisitVision(resolvedPrevisitVision, (workspaceId, sessionId) => {
+          const target = resolvePrevisitModel(workspaceId, sessionId)
+          if (!target) return undefined
+          if (target.kind === 'active') {
+            return {
+              kind: 'active',
+              complete: input => target.registry.completeOneShotVision(target.config, input, modelUsage),
+            }
+          }
+          // An injected text-only provider cannot authorize sending images to a different endpoint.
+          if (!options.ai || options.chatCompletionsProvider) return undefined
+          return { kind: 'server', modelId: target.modelId, ai: options.ai }
+        }, modelUsage),
+      )
+    }
+    workflow.outpatientService.previsit?.attachSessionCleanup((sessionId) => {
+      providerRegistry?.clearPrevisitSession(sessionId)
+      voice?.clearPrevisitVoiceSession?.(sessionId)
+    })
+    workflow.outpatientService.previsit?.attachAi({
+      completeJson: async (input) => {
+        const target = resolvePrevisitModel(input.usageContext.workspaceId, input.sessionId)
+        if (!target) return undefined
+        const request = {
           jsonSchema: input.jsonSchema,
-          maxAttempts: 2,
-          model: previsitAssistModel,
+          maxAttempts: 2 as const,
           schemaName: input.schemaName,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           systemPrompt: input.systemPrompt,
           usageContext: input.usageContext,
           userPayload: input.userPayload,
           validate: input.validate,
-        }),
-      })
-    }
+        }
+        return target.kind === 'active'
+          ? target.registry.completeStructuredJson(target.config, request, modelUsage)
+          : target.chat.completeJson({ ...request, model: target.modelId })
+      },
+    })
 
     const generationAbort = new AbortController()
     generationAbortRef = generationAbort
@@ -965,6 +1013,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           limits: options.voiceLimits,
           connectUpstream: options.voiceConnectUpstream,
           now: options.now,
+          ...(isMemoryDb ? {} : {
+            previsitStorage: { databasePath: options.databasePath, authSecret: options.authSecret },
+          }),
         })
         return createVoiceModule({
           voice: voiceService,
@@ -1421,7 +1472,29 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
 
     moduleHost = await ModuleHost.boot({
       modules: [
-        createIdentityModule({ identity, channel: patientChannel }),
+        createIdentityModule({
+          identity,
+          channel: patientChannel,
+          onPatientChannelEntryIssued: ({ actor, input, result, headers }) => {
+            if (input.scopeKind === 'previsit' && result.data !== undefined) {
+              const virtualNow = scenario.virtualTime(actor)
+              providerRegistry?.bindPrevisitSessionFromHeaders(
+                actor.workspaceId,
+                result.data.sessionId,
+                result.data.expiresAt,
+                headers,
+                virtualNow,
+              )
+              voice?.bindPrevisitVoiceOverrides?.(
+                actor.workspaceId,
+                result.data.sessionId,
+                result.data.expiresAt,
+                extractVoiceCredentialOverrides(headers),
+                virtualNow,
+              )
+            }
+          },
+        }),
         createHospitalCatalogModule({
           hospitalPackService: hospitalCatalog,
           referenceData,

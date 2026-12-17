@@ -1,10 +1,17 @@
 import {
   VOICE_TTS_MAX_TEXT_LENGTH,
+  syncActiveVoiceProviderResponseSchema,
   voiceConfigResponseSchema,
+  type SyncActiveVoiceProviderResponse,
   type VoiceConfigResponse,
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
-import { buildVoiceRequestHeaders, readVoiceSettings, type StoredVoiceSettings } from './voice-settings-storage.ts'
+import {
+  buildVoiceRequestHeaders,
+  readRestorableVoiceSettings,
+  readVoiceSettings,
+  type StoredVoiceSettings,
+} from './voice-settings-storage.ts'
 
 export class VoiceApiError extends Error {
   readonly code: string
@@ -43,6 +50,50 @@ export async function getVoiceConfig(
     throw await parseErrorResponse(response)
   }
   return voiceConfigResponseSchema.parse(await response.json())
+}
+
+export async function syncActiveVoiceProvider(
+  settings: StoredVoiceSettings = readVoiceSettings(),
+  signal?: AbortSignal,
+  options?: { restore?: boolean; restoreUserId?: string; restoreWorkspaceId?: string },
+): Promise<SyncActiveVoiceProviderResponse> {
+  const response = await fetch('/api/voice/active', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildVoiceRequestHeaders(settings),
+      ...(options?.restore === true ? { 'x-clinmesh-voice-restore': '1' } : {}),
+      ...(options?.restoreUserId !== undefined ? { 'x-clinmesh-restore-user': options.restoreUserId } : {}),
+      ...(options?.restoreWorkspaceId !== undefined ? { 'x-clinmesh-restore-workspace': options.restoreWorkspaceId } : {}),
+    },
+    body: '{}',
+    ...(signal === undefined ? {} : { signal }),
+  })
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+  return syncActiveVoiceProviderResponseSchema.parse(await response.json())
+}
+
+export function syncActiveVoiceProviderBestEffort(
+  settings?: StoredVoiceSettings,
+): Promise<void> {
+  return syncActiveVoiceProvider(settings)
+    .then(() => undefined)
+    .catch(() => undefined)
+}
+
+export async function restoreWorkspaceVoice(userId: string, workspaceId: string): Promise<void> {
+  const settings = readRestorableVoiceSettings(userId, workspaceId)
+  if (!settings || settings.apiKey.trim().length === 0) return
+  await syncActiveVoiceProvider(settings, undefined, {
+    restore: true,
+    restoreUserId: userId,
+    restoreWorkspaceId: workspaceId,
+  })
+    .then(() => undefined)
+    .catch(() => undefined)
 }
 
 export async function synthesizeSpeechWav(

@@ -17,17 +17,27 @@ Status: implemented
 
 1. **Agent 驱动的轻量化对话与 6 类按需组件注册表（`@clinmesh/contracts/patient-channel` + `apps/patient-h5`）**：手机端由固定 5 步向导升级为轻量对话流 + 独立「实时候诊排队卡片」（展示候诊号、前方人数、预计等待与一级分诊优先态，支持收起／展开与 30 秒静默刷新）；`apps/patient-h5/src/previsit-widgets.tsx` 实现 6 类可复用通用交互组件（`body_atlas` 融合解剖图谱、`scale_slider`、`swatch_select`、`choice_cards`、`timeline_pills`、`safety_confirm`），SVG 轮廓与坐标私有收口于 `body-atlas-geometry.ts`，全部交互与适老大字（125%）样式零内联 `style`，严格满足 `style-src 'self'`。
 2. **克制出题、精简中途答疑、专病包与既往史静默联动（`outpatient/domain/previsit-agent.ts` + `composition/previsit-clinical-context-adapter.ts`）**：`POST /api/patient-channel/previsit/assist` 的 `mode: 'turn'` 允许 Agent 遵循「对话为主、每轮最多 0～1 个组件、支持纯自然对话追问」动态推进，且在中途提问（`isInterjection: true`）时切换为超轻 3 字段 Schema（`PREVISIT_INTERJECT_TURN_JSON_SCHEMA`，统一记入 `previsit_intake_assist` 账本）直接回答具体问题而不污染病情摘要；服务端适配器纯数据驱动地读取已启用专病包注册表（零硬编码专病包 ID）与患者可见既往记录（严格不读 `synthetic_case_truth`），仅在服务端辅助选题并在医生端展示 `matchedDiseasePacks` 与 `agentFindings`，向未核验手机端响应剥离所有院内历史与专病包名称以守住零 PHI 回显红线。
-3. **显式三态、取消红旗插队与受控 AI 安全护栏（`outpatient/domain/previsit.ts` + `previsit-service.ts`）**：`allergyStatus` / `chronicStatus` 与显式否认数组严格隔离「未问／提前提交」与「患者明确否认」，严禁脑补阴性症状；全链路取消预问诊红旗熔断、警示横幅与红旗队列置顶（队列顺序完全由分诊分级与到达时间决定，医生端诊前小结默认展开，保留库表字段零迁移兼容）；`PrevisitAiPort` 复用 `recoverableChatCompletions.completeJson`（计入 `previsit_intake_assist` 账本，默认 30 秒推理超时、最多 2 次恢复尝试）并施加扁平 strict-mode JSON Schema、禁止诊断／用药建议过滤与 5 轮控时上限，模型不可用或超时时静默回退至确定性规则引擎并诚实返回 `source: 'rules'`。
-4. **外院报告与药盒附件 Zone 2 安全链路（`outpatient/infra/previsit-attachment-store.ts` + `apps/web/src/features/outpatient/previsit-summary.tsx`）**：仅开放外院报告／化验单／PDF 与药盒／处方照片上传（服务端以 `previsitUploadableAttachmentKindSchema` 拒绝 `symptom-photo` 患处／皮疹照片）；浏览器侧经 Canvas 压图去 EXIF，服务端按魔数校验后落盘至运行时目录 `previsit-attachments/`（像素与原件绝不入 SQLite、Git、日志或 LLM），下载端强制 `nosniff` 与 `CSP: sandbox`，医生接诊后可在诊前小结中按分类预览原图或新窗口查阅 PDF，并保持 7 项白名单导入与撤回不覆写医生手改。
+3. **显式三态、取消红旗插队与受控 AI 安全护栏（`outpatient/domain/previsit.ts` + `previsit-service.ts`）**：`allergyStatus` / `chronicStatus` 与显式否认数组严格隔离「未问／提前提交」与「患者明确否认」，严禁脑补阴性症状；全链路取消预问诊红旗熔断、警示横幅与红旗队列置顶（队列顺序完全由分诊分级与到达时间决定，医生端诊前小结默认展开，保留库表字段零迁移兼容）；`PrevisitAiPort` 统一优先走 `ClinMeshProviderRegistry`（随二维码签发绑定及 `POST /api/agents/providers/active` 跟随主临床助手 BYOK / 本地 CLI / 服务端 `.env` 默认配置，Mock 模式干净切回确定性规则引擎）并保留 `recoverableChatCompletions.completeJson` 兼容兜底（统一计入 `previsit_intake_assist` 账本，默认 30 秒推理超时、最多 2 次恢复尝试），同时施加扁平 strict-mode JSON Schema、禁止诊断／用药建议过滤与 8 轮控时上限，模型未配置、不可用或超时时静默回退至确定性规则引擎并诚实返回 `source: 'rules'`。
+4. **外院报告与药盒附件 Zone 2 安全链路（`outpatient/infra/previsit-attachment-store.ts` + `apps/web/src/features/outpatient/previsit-summary.tsx`）**：仅开放外院报告／化验单／PDF 与药盒照片上传（服务端以 `previsitUploadableAttachmentKindSchema` 拒绝 `symptom-photo` 患处／皮疹照片）；尺寸合规且仅含必要图像数据块的 PNG 保留摘要，其他图片在浏览器侧经 Canvas 压图去 EXIF，服务端按魔数校验后落盘至运行时目录 `previsit-attachments/`（原件不入 SQLite、Git、日志或 LLM），下载端强制 `nosniff` 与 `CSP: sandbox`，医生接诊后可在诊前小结中按分类预览原图或新窗口查阅 PDF，识别到未签署且存在可导入白名单字段的预问诊信息时自动弹出确认窗引导导入（不保留常驻一键导入按钮），并保持 7 项白名单导入与撤回不覆写医生手改。
+
+为满足[预问诊图片识别边界](../../../DATA.md#预问诊图片识别)，服务端通过默认关闭的功能开关、附件类别与格式控制识别。手机拍照与压缩会改变文件摘要，故无需预先登记图片。患者在输入区查看逐张用途，通过发送消息确认资料已脱敏或为合成内容并授权本次识别，预览仅查看。对话和图片识别共用工作台模型选择与服务端默认值，避免同一会话的图片因独立配置被发送给另一个模型。只提供文本调用的注入服务不自动授权图片外发。图片经 Pi 的 Photon 处理器重编码清除元数据，关闭重试以免附件在持久化对话中被保留或重复外发。检验检查报告由模型摘录结构化字段，服务端对照原单参考条件与标记生成重点说明，患者端根据数据动态展示可展开的报告卡片。模型不能指定界面代码、补充参考范围或直接生成诊疗判断。药盒只摘录药名与规格。旧附件保留预览能力，上传面板只提供报告与药盒两项。移除元数据不能代替对报告表头、水印等可见身份信息的脱敏。服务端重启时患者可能已离开签发窗口，因此工作区配置和有效签发绑定采用独立加密文件，启动时自动恢复。仅保留显式模型配置及其必要凭据，不序列化完整请求头、CLI 运行时或患者对话。工作台只在同一账号和工作区恢复空缺绑定，清除状态保留以阻止旧标签页重新启用凭据。手动切换会取代同一工作区较早的签发绑定，后续新签发的选择仅作用于对应会话。工作台的独立网络客户端默认直连，在需要代理的环境仅为显式指定的公开模型域名启用受信代理。模型不存在时只向患者返回稳定错误类别，避免泄露服务商响应。推理模型可能在生成正文前耗尽输出预算，识别仅采纳正常结束的完整正文，忽略推理块并明确提示截断。
+
+只用于预问诊的采集包按年龄段和本次主诉匹配，在生成模型输入时并入专病问答上下文。临床专病包已有同一标识时优先使用临床包。所有科室共用模型输出校验与规则降级机制，采集包不约束卡片类型和顺序。
+
+普通轮次的选择和原话已由客户端采集，模型返回的复述不能再作为新增事实累加。插话中的新自述另行提取。检验单摘录逐项校验数值和单位，保留可核对的项目，含身份信息、诊疗建议的结果整体拒绝。
+
+追问等待期间立即隐藏原卡片展示思考提示（仍保持组件挂载以保留断网可恢复勾选态），成功后切入下一轮。断网时撤回临时消息并恢复显示原卡片与草稿，避免重发时重复记录或丢失局部选择。语音中断仅保留已经转出的文字，不重放音频。
+
+患者语音听写与职工端共用语音模块的实时转写服务，但分开验证身份。除服务端 `.env` 凭据外，亦支持复用工作台「语音交互」设置中通过二维码签发与 `POST /api/voice/active` 同步的百炼 BYOK 凭据，并比照 `.previsit-models.enc` 在服务端以 `.previsit-voice.enc`（HKDF + AES-256-GCM）独立加密持久化，服务重启后自动恢复、显式清除同步立即失效并阻断旧标签页后台恢复（绝不写入 SQLite 数据库或下发 `/p/previsit`）；患者通道只开放预问诊用途的听写，仍严格拒绝客户端提供凭据或工作区覆盖。浏览器 WebSocket 升级无法自定义页面请求头，握手使用固定首个子协议和第二个页面绑定标识，服务端通过 `handleProtocols` 显式仅协商固定协议。升级时核对来源、患者通道及页面绑定，录音期间和最终回传前复核会话。患者端浏览器采音将任意设备采样率重采样至 16 kHz PCM16（优先 AudioWorklet，兼容 ScriptProcessorNode 兜底），点击输入框左侧麦克风即切换为「按住 说话」微信式语音条（同时可点键盘图标切回文字输入，按住即采音并支持松开结束、上滑取消与实时字幕展示）；识别完成后自动切回文字框展示待核对内容，只有患者点击发送后，转写内容才会成为预问诊输入，音频不写入预问诊数据库。
 
 ## Alternatives considered
 
 - **在 `apps/patient-h5` 中直接使用内联 `style={{ top }}` 对齐人体引线或进度条**：会违反 `/p/*` 的 `style-src 'self'` 严格 CSP，导致生产构建触发浏览器策略拦截，故改用静态 CSS `data-pin-id` 与 `data-progress` 选择器。
-- **让患者自由上传患处／皮疹照片或将图片 Base64 存入 SQLite**：既增加敏感身体图像隐私暴露风险，也违背「像素与源文件不入 SQLite／日志／模型输入」的数据合规红线，因此仅开放外院报告／PDF 与药盒／处方照片，且原件统一落盘于受控 Zone 2 附件目录。
+- **让患者自由上传患处／皮疹照片或将图片 Base64 存入 SQLite**：既增加敏感身体图像隐私暴露风险，也违背患处照片禁入及原件隔离的数据合规红线，因此仅开放外院报告／PDF 与药盒照片，且原件统一落盘于受控 Zone 2 附件目录。
 - **在每轮固定堆叠多个重型结构化卡片**：会让预问诊退化为千篇一律的表单、压低对话感；因此通过 `maxItems: 1` 与放行 `widgets: []` 纯对话轮次保持交互克制，仅在图谱／色卡／点选确能省去打字时按需下发单个组件。
 
 ## Consequences
 
 - 新增专病包只需按既定格式注册到医院专病包目录即可自动被预问诊服务端上下文适配器感知，无需改动前端页面骨架或硬编码专病包 ID。
-- 预问诊附件文件存放于运行时目录 `previsit-attachments/`，随测试临时目录隔离清理，且绝不污染主 SQLite 库或模型上下文。
-- `PrevisitAiPort` 复用 `recoverableChatCompletions` 与 `model_usage_attempt` 账本，管理员可在设置中心统一监控与限制预问诊模型消耗。
+- 预问诊附件文件存放于运行时目录 `previsit-attachments/`，随测试临时目录隔离清理，原件不进入主 SQLite 库和对话历史。
+- `PrevisitAiPort` 统一接入 `ClinMeshProviderRegistry` 与 `model_usage_attempt` 账本（并保留 `recoverableChatCompletions` 后备兼容），无需额外配置环境变量即可随工作台临床助手所选模型即时生效，管理员亦可在设置中心统一监控与限制预问诊模型消耗。

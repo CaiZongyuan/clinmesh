@@ -35,17 +35,20 @@ import {
   getLlmProviderCatalog,
   getLlmProviderStatus,
   setShowLiveThinkingPreference,
+  syncActiveLlmProvider,
+  syncActiveLlmProviderBestEffort,
   testLlmProvider,
 } from '../assistant/index.ts'
 import {
   DEFAULT_PROVIDER_BASE_URLS,
   DEFAULT_PROVIDER_MODELS,
+  readLlmSettings,
   updateLlmSettings,
   useLlmSettings,
   type LiveLlmProviderKind,
 } from '../../shell/llm-settings-storage.ts'
 import { WorkspaceCard, WorkspaceCardLayout } from '../../shell/workspace-card-layout.tsx'
-import { VoiceSettingsCard } from '../voice/index.ts'
+import { readVoiceSettings, syncActiveVoiceProviderBestEffort, VoiceSettingsCard } from '../voice/index.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
@@ -77,7 +80,12 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const settings = useLlmSettings()
   const [showApiKey, setShowApiKey] = useState(false)
   const [testResult, setTestResult] = useState<TestLlmProviderResponse | null>(null)
-  const [savedNotice, setSavedNotice] = useState(false)
+  const [savedNotice, setSavedNotice] = useState<false | 'saved' | 'failed'>(false)
+  const saveProvider = useMutation({
+    mutationFn: () => syncActiveLlmProvider(readLlmSettings()),
+    onSuccess: result => setSavedNotice(result.synced ? 'saved' : 'failed'),
+    onError: () => setSavedNotice('failed'),
+  })
 
   const serverStatus = useQuery({
     queryKey: agentQueryKeys.llmProviderStatus(),
@@ -167,7 +175,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
   const handleProviderChange = (nextProvider: LiveLlmProviderKind) => {
     setTestResult(null)
     setSavedNotice(false)
-    updateLlmSettings((current) => {
+    const next = updateLlmSettings((current) => {
       const prevDefaultBase = DEFAULT_PROVIDER_BASE_URLS[current.provider]
       const prevDefaultModel = DEFAULT_PROVIDER_MODELS[current.provider]
       const nextDefaultModel = DEFAULT_PROVIDER_MODELS[nextProvider]
@@ -193,6 +201,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
         },
       }
     })
+    void syncActiveLlmProviderBestEffort(next)
   }
 
   const applyLocalProvider = (
@@ -202,7 +211,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
     setTestResult(null)
     setSavedNotice(false)
     const defaultModel = provider.defaultModelId ?? provider.models[0]?.id ?? ''
-    updateLlmSettings(current => ({
+    const next = updateLlmSettings(current => ({
       ...current,
       mockMode: false,
       [target]: {
@@ -214,6 +223,9 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
           : {}),
       },
     }))
+    if (target === 'assistant') {
+      void syncActiveLlmProviderBestEffort(next)
+    }
   }
 
   return (
@@ -250,7 +262,12 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
             className="flex flex-col gap-5"
             onSubmit={(event) => {
               event.preventDefault()
-              setSavedNotice(true)
+              setSavedNotice(false)
+              saveProvider.mutate()
+              const voiceSettings = readVoiceSettings()
+              if (voiceSettings.apiKey.trim().length > 0) {
+                void syncActiveVoiceProviderBestEffort(voiceSettings)
+              }
             }}
           >
             <FieldSet className="rounded-md border bg-muted/20 p-3">
@@ -272,7 +289,8 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   onCheckedChange={(checked) => {
                     setTestResult(null)
                     setSavedNotice(false)
-                    updateLlmSettings(current => ({ ...current, mockMode: checked }))
+                    const next = updateLlmSettings(current => ({ ...current, mockMode: checked }))
+                    void syncActiveLlmProviderBestEffort(next)
                   }}
                 />
               </div>
@@ -418,6 +436,9 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                     autoComplete="off"
                     autoCorrect="off"
                     id="llm-base-url-input"
+                    onBlur={() => {
+                      void syncActiveLlmProviderBestEffort(readLlmSettings())
+                    }}
                     onChange={(event) => {
                       const nextValue = event.currentTarget.value
                       setSavedNotice(false)
@@ -437,7 +458,7 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
 
                 <Field>
                   <FieldLabel htmlFor="llm-api-key-input">
-                    {zh ? 'API Key（仅存本机浏览器）' : 'API Key (Browser Local Only)'}
+                    {zh ? 'API Key（预问诊配置由服务端加密保存）' : 'API Key (encrypted on server for previsit)'}
                   </FieldLabel>
                   <div className="flex items-center gap-2">
                     <Input
@@ -447,6 +468,9 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                       className="flex-1"
                       data-agent-secret=""
                       id="llm-api-key-input"
+                      onBlur={() => {
+                        void syncActiveLlmProviderBestEffort(readLlmSettings())
+                      }}
                       onChange={(event) => {
                         const nextValue = event.currentTarget.value
                         setSavedNotice(false)
@@ -472,8 +496,8 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   </div>
                   <FieldDescription>
                     {zh
-                      ? '密钥仅保存在当前浏览器 localStorage，请求时通过请求头临时透传执行，绝不写入后端 SQLite 或日志。'
-                      : 'Stored exclusively in this browser localStorage and forwarded transiently via request headers. Never written to SQLite or server logs.'}
+                      ? '密钥保存在当前浏览器。同步至预问诊后，服务端将配置和密钥加密保存在本机文件中，不写入 SQLite 或日志。'
+                      : 'Stored in this browser. The server encrypts synced previsit settings and keys in a local file, outside SQLite and logs.'}
                   </FieldDescription>
                 </Field>
               </FieldGroup>
@@ -595,10 +619,11 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                     <Button
                       aria-label={zh ? '临床助手切回 BYOK 配置' : 'Switch Clinician Assistant back to BYOK'}
                       onClick={() => {
-                        updateLlmSettings(current => ({
+                        const next = updateLlmSettings(current => ({
                           ...current,
                           assistant: { ...current.assistant, localProviderId: null },
                         }))
+                        void syncActiveLlmProviderBestEffort(next)
                       }}
                       size="xs"
                       type="button"
@@ -608,6 +633,11 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                     </Button>
                   ) : null}
                 </div>
+                <FieldDescription className="mb-3">
+                  {zh
+                    ? '诊前二维码预问诊的 AI 追问助手自动同步复用此处所选模型配置（Mock 模式下预问诊自动切回确定性规则引擎）。'
+                    : 'The previsit QR intake AI assistant automatically reuses this model configuration (falling back to deterministic rules in Mock Mode).'}
+                </FieldDescription>
                 <FieldGroup className="gap-3">
                   <Field>
                     <FieldLabel htmlFor="llm-assistant-model-input">
@@ -622,10 +652,11 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                         }))}
                         onValueChange={(value) => {
                           if (value !== null) {
-                            updateLlmSettings(current => ({
+                            const next = updateLlmSettings(current => ({
                               ...current,
                               assistant: { ...current.assistant, modelId: value },
                             }))
+                            void syncActiveLlmProviderBestEffort(next)
                           }
                         }}
                         value={settings.assistant.modelId}
@@ -637,6 +668,9 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                         autoCorrect="off"
                         disabled={settings.mockMode}
                         id="llm-assistant-model-input"
+                        onBlur={() => {
+                          void syncActiveLlmProviderBestEffort(readLlmSettings())
+                        }}
                         onChange={(event) => {
                           const nextValue = event.currentTarget.value
                           setSavedNotice(false)
@@ -732,12 +766,19 @@ export function ModelsSettingsPage({ locale }: { locale: WorkspaceLocale }): Rea
                   ? (zh ? '正在测试连接…' : 'Testing connection…')
                   : (zh ? '测试连接' : 'Test connection')}
               </Button>
-              <Button type="submit" variant="default">
+              <Button type="submit" variant="default" disabled={saveProvider.isPending}>
                 {zh ? '保存配置' : 'Save settings'}
               </Button>
-              {savedNotice ? (
+              {savedNotice === 'failed' && (
+                <span className="text-xs text-destructive" role="alert">
+                  {zh ? '服务端未能保存预问诊配置，请检查连接和设置。' : 'Could not save previsit settings on the server.'}
+                </span>
+              )}
+              {savedNotice === 'saved' ? (
                 <span className="text-xs text-muted-foreground" role="status">
-                  {zh ? '已保存至本机浏览器配置。' : 'Saved to browser local settings.'}
+                  {zh
+                    ? '配置已保存，服务重启后预问诊会自动恢复。'
+                    : 'Saved. Previsit settings will be restored after a server restart.'}
                 </span>
               ) : null}
             </div>

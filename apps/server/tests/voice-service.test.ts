@@ -1,12 +1,17 @@
-import type { AddressInfo } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as netConnect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
-import WebSocket from 'ws'
+import WebSocket, { WebSocketServer } from 'ws'
 import {
   VOICE_RUNTIME_HEADERS,
   selectPatientSambertVoice,
+  syncActiveVoiceProviderResponseSchema,
   voiceConfigResponseSchema,
   voiceSttServerMessageSchema,
   type VoiceSttServerMessage,
@@ -16,7 +21,9 @@ import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/t
 import { startServer } from '../src/server.ts'
 import {
   DEFAULT_DASHSCOPE_WS_URL,
+  connectDashScopeWebSocket,
   resolveBailianCredentials,
+  resolveVoiceProxyUrl,
   VoiceServiceError,
   type ConnectVoiceUpstream,
   type ResolvedBailianCredentials,
@@ -32,6 +39,10 @@ import {
   VoiceRateLimiter,
   type VoiceRateLimitConfig,
 } from '../src/infrastructure/voice/voice-rate-limiter.ts'
+import { PrevisitVoiceBindings } from '../src/infrastructure/voice/previsit-voice-bindings.ts'
+import { VoiceService } from '../src/modules/voice/application/voice-service.ts'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { commandHeaders, createRegisteredCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 
 interface FakeUpstreamController {
   socket: VoiceUpstreamSocket
@@ -408,12 +419,194 @@ describe('Sambert TTS & Paraformer STT upstream clients', () => {
     const view = new DataView(repaired.buffer, repaired.byteOffset, repaired.byteLength)
     expect(view.getUint32(40, true)).toBe(320)
   })
+
+  it('resolves HTTPS/HTTP proxy env vars while respecting no_proxy and loopback bypasses', () => {
+    const dashScope = new URL(DEFAULT_DASHSCOPE_WS_URL)
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'http://127.0.0.1:7890' })?.href).toBe('http://127.0.0.1:7890/')
+    expect(resolveVoiceProxyUrl(dashScope, { HTTPS_PROXY: 'http://proxy.local:8443' })?.href).toBe('http://proxy.local:8443/')
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'http://127.0.0.1:7890', no_proxy: 'dashscope.aliyuncs.com' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'http://127.0.0.1:7890', NO_PROXY: '.aliyuncs.com' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'http://127.0.0.1:7890', NO_PROXY: '*.aliyuncs.com' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'http://127.0.0.1:7890', NO_PROXY: '*' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(dashScope, { https_proxy: 'socks5://127.0.0.1:7890' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(new URL('wss://127.0.0.1:9000/ws'), { https_proxy: 'http://127.0.0.1:7890' })).toBeUndefined()
+    expect(resolveVoiceProxyUrl(new URL('wss://localhost:9000/ws'), { https_proxy: 'http://127.0.0.1:7890' })).toBeUndefined()
+  })
+
+  it('tunnels both ws:// and wss:// DashScope WebSockets through HTTP CONNECT proxy and propagates errors', async () => {
+    const certDir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-tls-'))
+    tempDirectories.push(certDir)
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', join(certDir, 'key.pem'),
+      '-out', join(certDir, 'cert.pem'),
+      '-days', '1',
+      '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:proxy-target.test',
+    ], { stdio: 'ignore' })
+    const key = readFileSync(join(certDir, 'key.pem'))
+    const cert = readFileSync(join(certDir, 'cert.pem'))
+
+    const wsServer = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>(resolve => wsServer.once('listening', resolve))
+    wsServer.on('connection', (socket, req) => {
+      socket.on('message', (data) => {
+        socket.send(`plain:${req.headers.authorization}:${data.toString()}`)
+      })
+    })
+
+    const httpsServer = createHttpsServer({ key, cert })
+    const wssServer = new WebSocketServer({ server: httpsServer })
+    await new Promise<void>(resolve => httpsServer.listen(0, '127.0.0.1', resolve))
+    wssServer.on('connection', (socket, req) => {
+      socket.on('message', (data) => {
+        socket.send(`tls:${req.headers.authorization}:${req.headers['x-dashscope-workspace']}:${data.toString()}`)
+      })
+    })
+
+    const seenConnects: string[] = []
+    const proxySockets = new Set<Duplex>()
+    let rejectNextConnect = false
+    const proxyServer = createHttpServer()
+    proxyServer.on('connect', (req, clientSocket, head) => {
+      proxySockets.add(clientSocket)
+      clientSocket.once('close', () => proxySockets.delete(clientSocket))
+      seenConnects.push(req.url ?? '')
+      if (rejectNextConnect) {
+        clientSocket.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n')
+        return
+      }
+      const [host, rawPort] = (req.url ?? '').split(':')
+      const targetHost = host === 'proxy-target.test' ? '127.0.0.1' : host
+      const upstream = netConnect(Number(rawPort), targetHost, () => {
+        proxySockets.add(upstream)
+        upstream.once('close', () => proxySockets.delete(upstream))
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length > 0) upstream.write(head)
+        upstream.pipe(clientSocket)
+        clientSocket.pipe(upstream)
+      })
+      upstream.on('error', () => clientSocket.destroy())
+      upstream.on('close', () => clientSocket.destroy())
+      clientSocket.on('error', () => upstream.destroy())
+      clientSocket.on('close', () => upstream.destroy())
+    })
+    await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', resolve))
+
+    try {
+      const proxyPort = (proxyServer.address() as AddressInfo).port
+      const wsPort = (wsServer.address() as AddressInfo).port
+      const wssPort = (httpsServer.address() as AddressInfo).port
+      const proxyEnv: NodeJS.ProcessEnv = {
+        http_proxy: `http://127.0.0.1:${proxyPort}`,
+        https_proxy: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: '',
+      }
+
+      const plainSocket = await connectDashScopeWebSocket({
+        token: 'sk-proxy-plain-secret',
+        wsUrl: `ws://proxy-target.test:${wsPort}/api-ws/v1/inference`,
+        source: 'byok',
+      }, undefined, 3_000, proxyEnv)
+      const plainReply = await new Promise<string>((resolve) => {
+        plainSocket.onText(resolve)
+        plainSocket.sendText('ping-plain')
+      })
+      expect(plainReply).toBe('plain:Bearer sk-proxy-plain-secret:ping-plain')
+      plainSocket.close()
+
+      const tlsSocket = await connectDashScopeWebSocket({
+        token: 'sk-proxy-tls-secret',
+        wsUrl: `wss://proxy-target.test:${wssPort}/api-ws/v1/inference`,
+        workspace: 'ws-proxy-1',
+        source: 'byok',
+      }, undefined, 3_000, proxyEnv, { ca: cert })
+      const tlsReply = await new Promise<string>((resolve) => {
+        tlsSocket.onText(resolve)
+        tlsSocket.sendText('ping-tls')
+      })
+      expect(tlsReply).toBe('tls:Bearer sk-proxy-tls-secret:ws-proxy-1:ping-tls')
+      tlsSocket.close()
+
+      expect(seenConnects).toEqual([
+        `proxy-target.test:${wsPort}`,
+        `proxy-target.test:${wssPort}`,
+      ])
+
+      rejectNextConnect = true
+      await expect(connectDashScopeWebSocket({
+        token: 'sk-proxy-secret-never-leaks',
+        wsUrl: `wss://proxy-target.test:${wssPort}/api-ws/v1/inference`,
+        source: 'byok',
+      }, undefined, 3_000, proxyEnv, { ca: cert })).rejects.toMatchObject({
+        code: 'VOICE_UPSTREAM_FAILED',
+      })
+    } finally {
+      for (const s of proxySockets) {
+        if (!s.destroyed) s.destroy()
+      }
+      for (const client of wssServer.clients) client.terminate()
+      for (const client of wsServer.clients) client.terminate()
+      proxyServer.closeAllConnections()
+      httpsServer.closeAllConnections()
+      await Promise.all([
+        new Promise<void>(resolve => proxyServer.close(() => resolve())),
+        new Promise<void>(resolve => wssServer.close(() => resolve())),
+        new Promise<void>(resolve => httpsServer.close(() => resolve())),
+        new Promise<void>(resolve => wsServer.close(() => resolve())),
+      ])
+    }
+  })
+
+  it('reports upstream failure on premature close(1000) before task-started and times out stalled handshakes', async () => {
+    const fakePremature = createFakeUpstream()
+    const prematureErrors: Array<{ code: string; message: string }> = []
+    await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakePremature.socket,
+      mode: 'hold',
+      startTimeoutMs: 5_000,
+      callbacks: {
+        onReady: () => {},
+        onInterim: () => {},
+        onFinal: () => {},
+        onEmpty: () => {},
+        onError: (code, message) => { prematureErrors.push({ code, message }) },
+      },
+    })
+    fakePremature.emitClose(1000, 'eof-before-start')
+    expect(prematureErrors).toHaveLength(1)
+    expect(prematureErrors[0]?.code).toBe('VOICE_UPSTREAM_FAILED')
+
+    const fakeStalled = createFakeUpstream()
+    const timeoutErrors: Array<{ code: string; message: string }> = []
+    await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fakeStalled.socket,
+      mode: 'hold',
+      startTimeoutMs: 50,
+      callbacks: {
+        onReady: () => {},
+        onInterim: () => {},
+        onFinal: () => {},
+        onEmpty: () => {},
+        onError: (code, message) => { timeoutErrors.push({ code, message }) },
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(timeoutErrors).toEqual([{
+      code: 'VOICE_UPSTREAM_TIMEOUT',
+      message: 'Timed out waiting for Paraformer task-started',
+    }])
+    expect(fakeStalled.closed).toBe(true)
+  })
 })
 
 describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
   async function createSignedInRuntime(options?: {
     bailianToken?: string
     connectUpstream?: ConnectVoiceUpstream
+    databasePath?: string
   }) {
     const dir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-test-'))
     tempDirectories.push(dir)
@@ -421,7 +614,7 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-32-characters-minimum-0001',
       cursorSecret: 'test-cursor-secret-32-characters-minimum-01',
-      databasePath: join(dir, 'clinmesh.sqlite'),
+      databasePath: options?.databasePath ?? join(dir, 'clinmesh.sqlite'),
       demoPassword: 'ClinMesh-test-password-2026!',
       localProviders: { enabled: false },
       migrationMode: 'apply',
@@ -532,6 +725,372 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     expect(wavView.getUint32(4, true)).toBe(wavBytes.byteLength - 8)
     expect(wavView.getUint32(40, true)).toBe(256)
     expect(seenTokens).toEqual([byokSecret])
+  })
+
+  it('预问诊页面可使用受限的院内语音转写，必须绑定本次患者页面', async () => {
+    const fake = createFakeUpstream()
+    fake.onClientText(raw => {
+      if (raw.includes('"action":"run-task"')) fake.emitText({ header: { event: 'task-started' } })
+      if (raw.includes('"action":"finish-task"')) {
+        fake.emitText({ header: { event: 'result-generated' }, payload: { output: { sentence: { text: '左耳', sentence_end: false } } } })
+        fake.emitText({ header: { event: 'result-generated' }, payload: { output: { sentence: { text: '左耳嗡嗡响', sentence_end: true } } } })
+        fake.emitText({ header: { event: 'task-finished' } })
+      }
+    })
+    const { runtime, cookie: staffCookie } = await createSignedInRuntime({
+      bailianToken: 'synthetic-voice-token', connectUpstream: async () => fake.socket,
+    })
+    const visit = await createRegisteredCase(runtime, 'ClinMesh-test-password-2026!')
+    const issued = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST', headers: commandHeaders(visit.registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+    })
+    const { entryToken } = issueEntryResponseSchema.parse(await issued.json())
+    const exchanged = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ entryToken }),
+    })
+    const cookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+    const page = exchanged.headers.get('x-patient-page')!
+    const path = '/api/patient-channel/previsit/voice'
+    const config = await runtime.app.request(path, { headers: { cookie, 'x-patient-page': page } })
+    expect(config.status).toBe(200)
+    expect(await config.json()).toEqual({ available: true })
+    expect((await runtime.app.request(path, { headers: { cookie: staffCookie } })).ok).toBe(false)
+    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', identity: runtime.identity, port: 0, voice: runtime.voice })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`
+    const open = (binding: string) => new WebSocket(url, ['cm-previsit-v1', binding], { headers: { Origin: 'http://localhost', Cookie: cookie } })
+    try {
+      const invalid = open('wrong-page')
+      const status = await new Promise<number>((resolve, reject) => {
+        invalid.on('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode ?? 0) })
+        invalid.on('error', reject)
+      })
+      expect([401, 403]).toContain(status)
+      const interims: string[] = []
+      const run = (extra: Record<string, unknown>) => new Promise<VoiceSttServerMessage>((resolve, reject) => {
+        const ws = open(page)
+        ws.on('error', reject)
+        ws.on('open', () => {
+          expect(ws.protocol).toBe('cm-previsit-v1')
+          expect(ws.protocol).not.toContain(page)
+          ws.send(JSON.stringify({ type: 'start', mode: 'hold', ...extra }))
+        })
+        ws.on('message', data => {
+          const m = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+          if (m.type === 'ready') {
+            ws.send(new Uint8Array(640))
+            ws.send(JSON.stringify({ type: 'commit' }))
+          } else if (m.type === 'interim') {
+            interims.push(m.text)
+          } else {
+            ws.close()
+            resolve(m)
+          }
+        })
+      })
+      expect(await run({ apiKey: 'unsupported' })).toMatchObject({ type: 'error' })
+      expect(fake.sentText).toEqual([])
+      expect(await run({})).toEqual({ type: 'final', text: '左耳嗡嗡响' })
+      expect(interims).toEqual(['左耳', '左耳嗡嗡响'])
+      expect(fake.sentBinary).toHaveLength(1)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('syncs workbench Bailian BYOK credentials into previsit RAM without .env BAILIAN_TOKEN and preserves clear precedence', async () => {
+    const upstreamCalls: Array<{ apiKey: string; workspace?: string | undefined }> = []
+    let fake = createFakeUpstream()
+    const connectUpstream: ConnectVoiceUpstream = async (credentials) => {
+      upstreamCalls.push({
+        apiKey: credentials.token,
+        ...(credentials.workspace !== undefined ? { workspace: credentials.workspace } : {}),
+      })
+      fake = createFakeUpstream()
+      fake.onClientText((raw) => {
+        if (raw.includes('"action":"run-task"')) {
+          fake.emitText({ header: { event: 'task-started' } })
+          if (raw.includes('"model":"sambert')) {
+            fake.emitBinary(makeSentinelWav(128))
+            fake.emitText({ header: { event: 'task-finished' } })
+          }
+        }
+        if (raw.includes('"action":"finish-task"')) {
+          fake.emitText({ header: { event: 'result-generated' }, payload: { output: { sentence: { text: '耳鸣两天', sentence_end: true } } } })
+          fake.emitText({ header: { event: 'task-finished' } })
+        }
+      })
+      return fake.socket
+    }
+
+    const { runtime, cookie: staffCookie } = await createSignedInRuntime({ connectUpstream })
+    const visit = await createRegisteredCase(runtime, 'ClinMesh-test-password-2026!')
+
+    // 1. 签发预问诊二维码时携带工作台 Bailian BYOK 请求头（不依赖 .env BAILIAN_TOKEN）
+    const issued = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: {
+        ...commandHeaders(visit.registrarCookie),
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-previsit-byok-voice-1',
+        [VOICE_RUNTIME_HEADERS.workspace]: 'ws-previsit-1',
+      },
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+    })
+    expect(issued.status).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await issued.json())
+    const exchanged = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ entryToken }),
+    })
+    expect(exchanged.status).toBe(200)
+    const patientCookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+    const page = exchanged.headers.get('x-patient-page')!
+
+    const voiceConfigPath = '/api/patient-channel/previsit/voice'
+    const config1 = await runtime.app.request(voiceConfigPath, {
+      headers: { cookie: patientCookie, 'x-patient-page': page },
+    })
+    expect(config1.status).toBe(200)
+    expect(await config1.json()).toEqual({ available: true })
+
+    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', identity: runtime.identity, port: 0, voice: runtime.voice })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const wsUrl = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${voiceConfigPath}`
+    const runPrevisitDictation = (extra: Record<string, unknown> = {}) => new Promise<VoiceSttServerMessage>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, ['cm-previsit-v1', page], {
+        headers: { Origin: 'http://localhost', Cookie: patientCookie },
+      })
+      ws.on('error', reject)
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'start', mode: 'hold', ...extra }))
+      })
+      ws.on('message', (data) => {
+        const msg = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+        if (msg.type === 'ready') {
+          ws.send(new Uint8Array(640))
+          ws.send(JSON.stringify({ type: 'commit' }))
+        } else if (msg.type !== 'interim') {
+          ws.close()
+          resolve(msg)
+        }
+      })
+    })
+
+    try {
+      // 患者端自行传入凭据仍被严格拒绝，未传入时使用二维码绑定凭据
+      expect(await runPrevisitDictation({ apiKey: 'sk-client-spoofed' })).toMatchObject({ type: 'error' })
+      expect(await runPrevisitDictation()).toEqual({ type: 'final', text: '耳鸣两天' })
+      expect(upstreamCalls).toEqual([{ apiKey: 'sk-previsit-byok-voice-1', workspace: 'ws-previsit-1' }])
+
+      // 2. 通过 POST /api/voice/active 热切换百炼 Key -> 已签发会话无需重扫立即生效
+      const switchRes = await runtime.app.request('/api/voice/active', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: staffCookie,
+          Origin: 'http://localhost',
+          [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-previsit-byok-voice-2',
+        },
+        body: '{}',
+      })
+      expect(switchRes.status).toBe(200)
+      expect(switchRes.headers.get('cache-control')).toBe('no-store')
+      expect(syncActiveVoiceProviderResponseSchema.parse(await switchRes.json())).toEqual({
+        synced: true,
+        bailianConfigured: true,
+        source: 'workspace-byok',
+      })
+
+      expect(await runPrevisitDictation()).toEqual({ type: 'final', text: '耳鸣两天' })
+      expect(upstreamCalls).toEqual([
+        { apiKey: 'sk-previsit-byok-voice-1', workspace: 'ws-previsit-1' },
+        { apiKey: 'sk-previsit-byok-voice-2' },
+      ])
+
+      // 3. 清空工作台 Key 覆盖更早的 QR 绑定 -> 立即不可用并拒绝 WS 升级
+      const clearRes = await runtime.app.request('/api/voice/active', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: staffCookie,
+          Origin: 'http://localhost',
+        },
+        body: '{}',
+      })
+      expect(clearRes.status).toBe(200)
+      expect(syncActiveVoiceProviderResponseSchema.parse(await clearRes.json())).toEqual({
+        synced: true,
+        bailianConfigured: false,
+        source: 'unconfigured',
+      })
+
+      const configAfterClear = await runtime.app.request(voiceConfigPath, {
+        headers: { cookie: patientCookie, 'x-patient-page': page },
+      })
+      expect(await configAfterClear.json()).toEqual({ available: false })
+
+      const rejectedStatus = await new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl, ['cm-previsit-v1', page], {
+          headers: { Origin: 'http://localhost', Cookie: patientCookie },
+        })
+        ws.on('unexpected-response', (_req, res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        })
+        ws.on('error', reject)
+      })
+      expect(rejectedStatus).toBe(403)
+
+      // 4. 工作台通过 POST /api/voice/tts（试听）成功使用 BYOK Key 后，自动热同步到内存供预问诊使用
+      const ttsWarmRes = await runtime.app.request('/api/voice/tts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: staffCookie,
+          Origin: 'http://localhost',
+          [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-previsit-byok-from-tts',
+        },
+        body: JSON.stringify({ text: '试听一段语音。' }),
+      })
+      expect(ttsWarmRes.status).toBe(200)
+
+      const configAfterTts = await runtime.app.request(voiceConfigPath, {
+        headers: { cookie: patientCookie, 'x-patient-page': page },
+      })
+      expect(await configAfterTts.json()).toEqual({ available: true })
+
+      expect(await runPrevisitDictation()).toEqual({ type: 'final', text: '耳鸣两天' })
+      expect(upstreamCalls.at(-1)).toEqual({ apiKey: 'sk-previsit-byok-from-tts' })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('encrypts workspace & QR voice BYOK bindings in .previsit-voice.enc across restarts while honoring expiry and explicit clear', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clinmesh-voice-bindings-'))
+    tempDirectories.push(dir)
+    const databasePath = join(dir, 'test.sqlite')
+    const encFile = `${databasePath}.previsit-voice.enc`
+    const authSecret = 'test-auth-secret-with-at-least-32-characters'
+    let nowMs = Date.parse('2026-12-17T08:00:00Z')
+    const openService = (secret = authSecret) => new VoiceService({
+      now: () => new Date(nowMs),
+      previsitStorage: { databasePath, authSecret: secret },
+    })
+
+    const first = openService()
+    expect(first.syncWorkspaceVoiceOverrides('ws-a', { apiKey: 'sk-persist-secret-1', workspace: 'dash-a' })).toEqual({
+      synced: true,
+      bailianConfigured: true,
+      source: 'workspace-byok',
+    })
+    expect(first.syncWorkspaceVoiceOverrides('ws-b', { apiKey: 'sk-persist-secret-2' })).toEqual({
+      synced: true,
+      bailianConfigured: true,
+      source: 'workspace-byok',
+    })
+    expect(first.bindPrevisitVoiceOverrides(
+      'ws-a',
+      'sess-active',
+      new Date(nowMs + 5_000).toISOString(),
+      { apiKey: 'sk-persist-session-secret' },
+      new Date(nowMs).toISOString(),
+    )).toBe(true)
+    expect(first.bindPrevisitVoiceOverrides(
+      'ws-a',
+      'sess-removed',
+      new Date(nowMs + 5_000).toISOString(),
+      { apiKey: 'sk-persist-removed-secret' },
+      new Date(nowMs).toISOString(),
+    )).toBe(true)
+    first.clearPrevisitVoiceSession('sess-removed')
+    first.close()
+
+    const rawEncrypted = readFileSync(encFile)
+    expect(rawEncrypted.includes('sk-persist-secret-1')).toBe(false)
+    expect(rawEncrypted.includes('sk-persist-session-secret')).toBe(false)
+    if (process.platform !== 'win32') {
+      expect(statSync(encFile).mode & 0o777).toBe(0o600)
+    }
+
+    // Reopen simulates server / tsx-watch reload: both workspace & valid session keys restore automatically
+    const reopened = openService()
+    expect(reopened.resolvePrevisitVoiceOverrides('ws-a', 'sess-active')).toEqual({ apiKey: 'sk-persist-session-secret' })
+    expect(reopened.resolvePrevisitVoiceOverrides('ws-b', 'sess-active')).toEqual({ apiKey: 'sk-persist-secret-2' })
+    expect(reopened.resolvePrevisitVoiceOverrides('ws-a', 'sess-removed')).toEqual({ apiKey: 'sk-persist-secret-1', workspace: 'dash-a' })
+
+    // Once session expires, ws-a falls back cleanly to workspace binding
+    nowMs += 5_100
+    expect(reopened.resolvePrevisitVoiceOverrides('ws-a', 'sess-active')).toEqual({ apiKey: 'sk-persist-secret-1', workspace: 'dash-a' })
+
+    // Explicit clear persists across restarts and blocks stale background restore tabs
+    expect(reopened.syncWorkspaceVoiceOverrides('ws-a')).toEqual({
+      synced: true,
+      bailianConfigured: false,
+      source: 'unconfigured',
+    })
+    reopened.close()
+
+    const afterClear = openService()
+    expect(afterClear.syncWorkspaceVoiceOverrides('ws-a', { apiKey: 'sk-stale-tab-key' }, { restore: true })).toEqual({
+      synced: false,
+      bailianConfigured: false,
+      source: 'unconfigured',
+    })
+    expect(afterClear.isPrevisitVoiceAvailable('ws-a', 'sess-active')).toBe(false)
+    expect(afterClear.resolvePrevisitVoiceOverrides('ws-b')).toEqual({ apiKey: 'sk-persist-secret-2' })
+    afterClear.close()
+
+    // Wrong authSecret or tampered ciphertext must fail cleanly without exposing secret content
+    expect(() => openService('wrong-auth-secret-with-at-least-32-characters')).toThrow('无法解密')
+    const tampered = readFileSync(encFile)
+    tampered[0] = tampered[0]! ^ 1
+    writeFileSync(encFile, tampered)
+    expect(() => new PrevisitVoiceBindings({ databasePath, authSecret })).toThrow('无法解密')
+  })
+
+  it('never writes .previsit-voice.enc to disk for :memory: databases and blocks mismatched restore scope with 403', async () => {
+    const strayEnc = join(process.cwd(), ':memory:.previsit-voice.enc')
+    expect(existsSync(strayEnc)).toBe(false)
+    const memBindings = new PrevisitVoiceBindings({
+      databasePath: ':memory:',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+    })
+    memBindings.setWorkspace('ws-mem', { apiKey: 'sk-mem-key' })
+    expect(existsSync(strayEnc)).toBe(false)
+
+    const { runtime, cookie } = await createSignedInRuntime({ databasePath: ':memory:' })
+    const okSyncRes = await runtime.app.request('/api/voice/active', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-mem-sync-key',
+      },
+      body: '{}',
+    })
+    expect(okSyncRes.status).toBe(200)
+    expect(existsSync(strayEnc)).toBe(false)
+
+    const mismatchUserRes = await runtime.app.request('/api/voice/active', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: 'http://localhost',
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-cross-account-stale',
+        'x-clinmesh-voice-restore': '1',
+        'x-clinmesh-restore-workspace': 'workspace-demo',
+        'x-clinmesh-restore-user': 'other-user-id',
+      },
+      body: '{}',
+    })
+    expect(mismatchUserRes.status).toBe(403)
+    expect(existsSync(strayEnc)).toBe(false)
   })
 
   it('authenticates /api/voice/stt WebSocket upgrades and streams PCM16 -> Paraformer transcripts', async () => {
@@ -708,6 +1267,7 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
 })
 
 describe('Voice concurrency & tiered rate-limit guardrails (#627)', () => {

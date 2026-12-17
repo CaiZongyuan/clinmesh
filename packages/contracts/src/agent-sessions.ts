@@ -97,6 +97,14 @@ export const llmProviderStatusResponseSchema = z.object({
 }).strict()
 export type LlmProviderStatusResponse = z.infer<typeof llmProviderStatusResponseSchema>
 
+export const syncActiveLlmProviderResponseSchema = z.object({
+  synced: z.boolean(),
+  mode: z.enum(['live', 'local', 'mock', 'server-default', 'unconfigured']),
+  provider: z.string().min(1).nullable(),
+  modelId: z.string().min(1).nullable(),
+}).strict()
+export type SyncActiveLlmProviderResponse = z.infer<typeof syncActiveLlmProviderResponseSchema>
+
 export const llmCatalogModelSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),

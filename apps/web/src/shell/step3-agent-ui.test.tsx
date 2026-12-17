@@ -300,7 +300,8 @@ afterEach(() => {
 describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Context Inspector', () => {
   it('names every ModelsSettingsPage control, redacts API key in agent snapshot, and toggles Mock Mode', async () => {
     const user = userEvent.setup()
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const syncRequests: Array<{ mode: string | null; localProvider: string | null; modelId: string | null }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname === '/api/agents/providers/status') {
         return Response.json({
@@ -322,11 +323,51 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           message: 'Mock 模式连接正常。',
         })
       }
+      if (url.pathname === '/api/agents/providers/active' && init?.method === 'POST') {
+        const reqHeaders = new Headers(init.headers)
+        const modeHeader = reqHeaders.get(LLM_RUNTIME_HEADERS.mode)
+        const localProviderHeader = reqHeaders.get(LLM_RUNTIME_HEADERS.localProvider)
+        const modelHeader = reqHeaders.get(LLM_RUNTIME_HEADERS.modelId)
+        syncRequests.push({
+          mode: modeHeader,
+          localProvider: localProviderHeader,
+          modelId: modelHeader,
+        })
+        if (modeHeader === 'mock') {
+          return Response.json({ synced: true, mode: 'mock', provider: 'mock', modelId: 'mock-clinmesh-v1' })
+        }
+        if (modeHeader === 'local') {
+          return Response.json({ synced: true, mode: 'local', provider: 'anthropic', modelId: modelHeader ?? 'claude-sonnet-4-6' })
+        }
+        if (modeHeader === 'live') {
+          return Response.json({
+            synced: true,
+            mode: 'live',
+            provider: reqHeaders.get(LLM_RUNTIME_HEADERS.provider) ?? 'openai-compatible',
+            modelId: modelHeader ?? 'gpt-4.1-mini',
+          })
+        }
+        return Response.json({ synced: true, mode: 'unconfigured', provider: null, modelId: null })
+      }
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          bailianConfigured: false,
+          serverTokenConfigured: false,
+          defaultVoice: 'sambert-zhida-v1',
+          sampleRate: 16_000,
+          voices: [],
+        })
+      }
+      if (url.pathname === '/api/voice/active' && init?.method === 'POST') {
+        return Response.json({ synced: true, bailianConfigured: false, source: 'unconfigured' })
+      }
       throw new Error(`Unexpected fetch: ${url.pathname}`)
     }))
 
     renderWithRouter(<ModelsSettingsPage locale="zh-CN" />)
-    const apiKeyInput = await screen.findByLabelText('API Key（仅存本机浏览器）')
+    const apiKeyInput = await screen.findByLabelText('API Key（预问诊配置由服务端加密保存）')
     await user.type(apiKeyInput, 'sk-local-secret-value-12345')
 
     const snapshot = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
@@ -339,6 +380,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     const mockSwitch = screen.getByRole('switch', { name: '演示 / Mock 模式' })
     await user.click(mockSwitch)
     expect(readLlmSettings().mockMode).toBe(true)
+    await waitFor(() => {
+      expect(syncRequests.some(req => req.mode === 'mock')).toBe(true)
+    })
 
     await user.click(screen.getByRole('button', { name: '测试连接' }))
     await screen.findByText(/Mock 模式连接正常/)
@@ -349,11 +393,26 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(readLlmSettings().mockMode).toBe(false)
     expect(readLlmSettings().assistant.localProviderId).toBe('claude:local')
     expect(readLlmSettings().assistant.modelId).toBe('claude-sonnet-4-6')
+    await waitFor(() => {
+      expect(syncRequests.some(req => (
+        req.mode === 'local'
+        && req.localProvider === 'claude:local'
+        && req.modelId === 'claude-sonnet-4-6'
+      ))).toBe(true)
+    })
+
+    const countBeforeSave = syncRequests.length
+    await user.click(screen.getByRole('button', { name: '保存配置' }))
+    await screen.findByText('配置已保存，服务重启后预问诊会自动恢复。')
+    await waitFor(() => {
+      expect(syncRequests.length).toBeGreaterThan(countBeforeSave)
+    })
   })
 
   it('renders unified WorkProcessBlock, History Popover, ContextOccupancyRing, ContextInspectorOverlay, /context command, and IME Enter guard', async () => {
     const user = userEvent.setup()
     const sentPayloads: string[] = []
+    const pickerSyncs: Array<{ mode: string | null; localProvider: string | null; modelId: string | null }> = []
     const clipboardSpy = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -442,6 +501,20 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname === '/api/agents/providers/catalog' && (!init?.method || init.method === 'GET')) {
         return Response.json(sampleCatalogResponse)
+      }
+      if (url.pathname === '/api/agents/providers/active' && init?.method === 'POST') {
+        const reqHeaders = new Headers(init.headers)
+        pickerSyncs.push({
+          mode: reqHeaders.get(LLM_RUNTIME_HEADERS.mode),
+          localProvider: reqHeaders.get(LLM_RUNTIME_HEADERS.localProvider),
+          modelId: reqHeaders.get(LLM_RUNTIME_HEADERS.modelId),
+        })
+        return Response.json({
+          synced: true,
+          mode: reqHeaders.get(LLM_RUNTIME_HEADERS.mode) === 'local' ? 'local' : 'live',
+          provider: 'anthropic',
+          modelId: reqHeaders.get(LLM_RUNTIME_HEADERS.modelId) ?? 'claude-sonnet-4-6',
+        })
       }
       if (url.pathname === '/api/agents/sessions' && (!init?.method || init.method === 'GET')) {
         return Response.json({ sessions: [sessionDetail.session] })
@@ -558,6 +631,13 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await user.click(screen.getByTestId('assistant-model-option-claude:local-claude-sonnet-4-6'))
     expect(readLlmSettings().assistant.localProviderId).toBe('claude:local')
     expect(readLlmSettings().assistant.modelId).toBe('claude-sonnet-4-6')
+    await waitFor(() => {
+      expect(pickerSyncs).toContainEqual({
+        mode: 'local',
+        localProvider: 'claude:local',
+        modelId: 'claude-sonnet-4-6',
+      })
+    })
 
     // Inline click-to-switch Thinking Effort + Thinking Mode + Live Thinking toggle
     await user.click(screen.getByTestId('assistant-thinking-picker-trigger'))

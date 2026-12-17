@@ -319,7 +319,9 @@ function buildVisualPrevisitArtifacts(
       ? freeNote.slice(0, 120)
       : ''
 
-  const agentFindingClauses = (content.agentFindings ?? []).map(item => `${item.label}：${item.value}`)
+  const agentFindingClauses = [...new Set((content.agentFindings ?? [])
+    .filter(item => item.label !== '专病核对' || !hpiFollowUpLabels.includes(item.value))
+    .map(item => `${item.label}：${item.value}`))]
 
   const summarySegments: string[] = [`${rolePrefix} · ${context.departmentNameZh}`]
   if (chiefComplaintText.length > 0) {
@@ -332,7 +334,8 @@ function buildVisualPrevisitArtifacts(
   if (content.severityScore !== undefined) summarySegments.push(`自评程度 ${content.severityScore}/10 分`)
   if (qualityLabels.length > 0) summarySegments.push(`性质：${qualityLabels.join('、')}`)
   if (content.timing) summarySegments.push(`规律：${content.timing}`)
-  if (agentFindingClauses.length > 0) summarySegments.push(`专项记录：${agentFindingClauses.join('；')}`)
+  const remainingFindings = chiefComplaintText.length ? agentFindingClauses : agentFindingClauses.slice(1)
+  if (remainingFindings.length) summarySegments.push(`专项记录：${remainingFindings.join('；')}`)
   if ((content.matchedDiseasePacks ?? []).length > 0) {
     summarySegments.push(`协同专病包：${(content.matchedDiseasePacks ?? []).map(p => p.titleZh).join('、')}`)
   }
@@ -408,7 +411,7 @@ function buildVisualPrevisitArtifacts(
   }
   if (earSymptom) {
     const reason = submittedEarly ? 'submitted-early' : 'not-asked'
-    if (!/(?:左耳|右耳|双耳|两耳|两只耳)/u.test(freeNote)) {
+    if (!/(?:左耳|右耳|双耳|两耳|两只耳)/u.test([freeNote, ...agentFindingClauses, ...hpiFollowUpLabels].join(' '))) {
       pendingFollowUps.push({ id: 'ear-side', question: '哪只耳朵（左、右或双侧）', reason })
     }
     pendingFollowUps.push(

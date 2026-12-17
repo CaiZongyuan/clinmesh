@@ -74,7 +74,7 @@ export function extensionForPrevisitAttachmentMime(mimeType: PrevisitAttachmentM
 
 /**
  * Zone 2 local filesystem store for patient previsit attachments.
- * Keeps raw image/PDF binaries completely outside SQLite, Git, audit logs, and LLM inputs.
+ * Originals stay outside SQLite, Git, logs and model requests. Vision uses a re-encoded copy.
  */
 export class DiskPrevisitAttachmentStore implements PrevisitAttachmentStorePort {
   readonly #rootDir: string

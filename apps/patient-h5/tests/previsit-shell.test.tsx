@@ -60,37 +60,73 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
       return new Response(null, { status: 404 })
     })
 
-    render(<PrevisitApp />)
+    const { container } = render(<PrevisitApp />)
 
     // 令牌应在兑换前就被立即擦除
     expect(location.hash).toBe('')
 
     await waitFor(() => {
-      expect(screen.getByText('心血管内科')).toBeTruthy()
+      expect(screen.getByText('中山医院诊前助手')).toBeTruthy()
     })
-    expect(screen.getByText(/心血管内科 AI 医助/)).toBeTruthy()
+    expect(screen.getByText('耳科')).toBeTruthy()
+    expect(screen.getByText(/你好，我是中山医院诊前助手。/)).toBeTruthy()
+    expect(screen.queryByText('AI 预问诊')).toBeNull()
+    expect(screen.queryByText(/AI 医助/)).toBeNull()
+    const starterChipTexts = Array.from(container.querySelectorAll('.cm-quick-reply-btn')).map(el => el.textContent)
+    expect(starterChipTexts).toEqual(['耳鸣 / 听力下降', '胸痛 / 胸闷 / 心慌'])
+    expect(screen.queryByRole('button', { name: '告诉医助' })).toBeNull()
 
-    // 切换为家属代填，称呼切换为“患者”
-    fireEvent.click(screen.getByRole('button', { name: '家属代填' }))
+    // 切换顶栏身份为家属，称呼切换为“患者”
+    fireEvent.click(screen.getByRole('button', { name: '本人' }))
+    expect(screen.getByRole('button', { name: '家属' })).toBeTruthy()
     expect(screen.getByText('患者今天最主要哪里不舒服？')).toBeTruthy()
 
-    // 点选主诉卡片并在底部对话栏输入文字
-    fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    const composerInput = screen.getByLabelText('向 AI 医助补充病情或提问') as HTMLInputElement
+    // 在底部对话栏输入文字（暂不发送，避免触发额外网络请求）
+    const composerInput = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
     fireEvent.change(composerInput, { target: { value: '快走时胸口发紧 3 周' } })
     expect(composerInput.value).toBe('快走时胸口发紧 3 周')
 
-    // 模拟切后台：展示隐私保护遮罩
+    // 模拟切后台：展示隐私保护遮罩并隐藏内容阶段
+    const deviceStage = container.querySelector('.cm-device-stage')
+    expect(deviceStage?.hasAttribute('hidden')).toBe(false)
     setDocumentHidden(true)
     fireEvent(document, new Event('visibilitychange'))
     expect(screen.getByLabelText('隐私保护遮罩')).toBeTruthy()
+    expect(deviceStage?.hasAttribute('hidden')).toBe(true)
 
     // 切回前台：遮罩消失，且未提交输入完整保留
     setDocumentHidden(false)
     fireEvent(document, new Event('visibilitychange'))
     expect(screen.queryByLabelText('隐私保护遮罩')).toBeNull()
-    expect((screen.getByLabelText('向 AI 医助补充病情或提问') as HTMLInputElement).value).toBe('快走时胸口发紧 3 周')
+    expect(deviceStage?.hasAttribute('hidden')).toBe(false)
+    expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('快走时胸口发紧 3 周')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('渲染外围手机模型外壳（侧键、刘海、状态栏与底部指示条）且装饰元素均对无障碍隐藏', () => {
+    const { container } = render(<PrevisitApp />)
+
+    const frame = container.querySelector('.cm-device-frame')
+    const screenEl = frame?.querySelector('.cm-device-screen')
+    const notch = screenEl?.querySelector('.cm-device-notch')
+    const statusBar = screenEl?.querySelector('.cm-device-status-bar')
+    const homeBar = screenEl?.querySelector('.cm-device-home-bar')
+    const sideButtons = frame?.querySelectorAll('.cm-device-btn')
+
+    expect(frame).toBeTruthy()
+    expect(screenEl).toBeTruthy()
+    expect(notch).toBeTruthy()
+    expect(statusBar).toBeTruthy()
+    expect(homeBar).toBeTruthy()
+    expect(sideButtons).toHaveLength(4)
+
+    expect(notch?.getAttribute('aria-hidden')).toBe('true')
+    expect(statusBar?.getAttribute('aria-hidden')).toBe('true')
+    expect(homeBar?.getAttribute('aria-hidden')).toBe('true')
+    for (const btn of sideButtons ?? []) {
+      expect(btn.getAttribute('aria-hidden')).toBe('true')
+    }
+    expect(statusBar?.textContent).toContain('9:41')
   })
 
   it('支持随时点击右上角「先提交」并以 visual-v1 提交，回执不展示红旗警告框', async () => {
@@ -144,7 +180,7 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
           respondent: 'self',
           content: {
             kind: 'visual-v1',
-            selectedComplaints: ['chest_pain'],
+            selectedComplaints: ['gen_chest_pain'],
             selectedBodyParts: [],
             selectedQualities: [],
             selectedFollowUps: [],
@@ -171,11 +207,10 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
 
     render(<PrevisitApp />)
     await waitFor(() => {
-      expect(screen.getByLabelText('向 AI 医助补充病情或提问')).toBeTruthy()
+      expect(screen.getByLabelText('向医助补充病情或提问')).toBeTruthy()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /胸痛 \/ 胸口发紧/ }))
-    fireEvent.change(screen.getByLabelText('向 AI 医助补充病情或提问'), {
+    fireEvent.change(screen.getByLabelText('向医助补充病情或提问'), {
       target: { value: '持续胸痛 1 小时' },
     })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))

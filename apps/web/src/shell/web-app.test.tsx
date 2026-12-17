@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryHistory, type RouterHistory } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_LLM_SETTINGS, readRestorableModelSettings, writeLlmSettings } from './llm-settings-storage.ts'
 import { WebApp, type WebRuntimeOptions } from './web-app.tsx'
 import { getRegistrationQueue } from './api-client.ts'
 import { usageOverview } from '../features/settings/model-usage.test-fixture.ts'
@@ -224,6 +225,18 @@ describe('Web application shell', () => {
       vi.restoreAllMocks()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('已登录工作台恢复配置，不让空设置清除工作区模型', async () => {
+    const calls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/api/agents/providers/active'))
+    await renderWebApp()
+    expect(calls()).toHaveLength(0)
+    writeLlmSettings({ ...DEFAULT_LLM_SETTINGS, assistant: { ...DEFAULT_LLM_SETTINGS.assistant, localProviderId: 'claude:local' } })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(readRestorableModelSettings('other', registrarSession.actor.workspaceId)).toBeUndefined()
+    expect(readRestorableModelSettings(registrarSession.user.id, 'other')).toBeUndefined()
+    expect(calls()).toHaveLength(1)
+    expect(new Headers(calls()[0]?.[1]?.headers).get('x-clinmesh-restore-workspace')).toBe(registrarSession.actor.workspaceId)
   })
 
   it('opens the active role workspace without a duplicate overview entry', async () => {

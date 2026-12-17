@@ -1,3 +1,6 @@
+import { PrevisitModelBindings, type PrevisitModelStorage } from './previsit-model-bindings.ts'
+import type { PrevisitRecognitionResult, PrevisitRecognized } from '@clinmesh/contracts/patient-channel'
+import { readVisionReply } from '../ai/previsit-vision-result.ts'
 import {
   createAssistantMessageEventStream,
   createModels,
@@ -23,6 +26,8 @@ import * as googleGenerativeAiApi from '@earendil-works/pi-ai/api/google-generat
 import * as openaiCodexResponsesApi from '@earendil-works/pi-ai/api/openai-codex-responses'
 import * as openaiCompletionsApi from '@earendil-works/pi-ai/api/openai-completions'
 import * as openaiResponsesApi from '@earendil-works/pi-ai/api/openai-responses'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
+import { fromMarkdown } from 'mdast-util-from-markdown'
 import {
   ambientTriggerMetaSchema,
   LLM_RUNTIME_HEADERS,
@@ -40,10 +45,17 @@ import {
   type LlmProviderStatusResponse,
   type LlmReasoningEffort,
   type LlmThinkingMode,
+  type SyncActiveLlmProviderResponse,
   type TestLlmProviderRequest,
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
-import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
+import {
+  unknownModelTokenUsage,
+  type ModelTokenUsage,
+  type ModelUsageContext,
+  type ModelUsageOutcome,
+} from '@clinmesh/contracts/model-usage'
+import { readBoundedResponse, type JsonChatCompletionInput, type JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
 import { diseasePackPreloadSchema, type ConsultationClueInput } from '@clinmesh/contracts/disease-pack-preload'
 import { z } from 'zod'
 import {
@@ -197,6 +209,103 @@ export function parseLlmHeaders(headers?: Headers | Record<string, string | unde
   }
 }
 
+export function hasExplicitLlmHeaders(headers?: Headers | Record<string, string | undefined>): boolean {
+  const parsed = parseLlmHeaders(headers)
+  return parsed.mode !== undefined
+    || parsed.provider !== undefined
+    || parsed.localProviderId !== undefined
+    || parsed.apiKey !== undefined
+    || parsed.modelId !== undefined
+    || parsed.baseUrl !== undefined
+}
+
+export class LocalCliProviderDisabledError extends Error {
+  readonly code = 'AGENT_SESSION_FORBIDDEN' as const
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'LocalCliProviderDisabledError'
+  }
+}
+
+export interface PrevisitStructuredUsageRecorder {
+  run<T>(workspaceId: string, signal: AbortSignal | undefined, execute: (signal: AbortSignal) => Promise<T>): Promise<T>
+  begin(input: {
+    context: ModelUsageContext
+    feature: 'previsit_intake_assist'
+    kind: 'initial' | 'format-repair'
+    provider: string
+    model: string
+    outputLimit: number | null
+  }): string
+  settle(attemptId: string, outcome: ModelUsageOutcome): void
+}
+
+function extractStructuredJson(rawText: string): string | undefined {
+  const trimmed = rawText.trim()
+  if (trimmed.length === 0) return undefined
+  const tryParse = (candidate: string): string | undefined => {
+    try {
+      JSON.parse(candidate)
+      return candidate
+    } catch {
+      return undefined
+    }
+  }
+  const direct = tryParse(trimmed)
+  if (direct !== undefined) return direct
+  const document = fromMarkdown(trimmed)
+  if (document.children.length === 1) {
+    const node = document.children[0]
+    if (node?.type === 'code' && (node.lang === null || node.lang === 'json')) {
+      const fromBlock = tryParse(node.value.trim())
+      if (fromBlock !== undefined) return fromBlock
+    }
+  }
+  const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const fromFence = tryParse(unfenced)
+  if (fromFence !== undefined) return fromFence
+  const startIdx = trimmed.indexOf('{')
+  const endIdx = trimmed.lastIndexOf('}')
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const sliced = trimmed.slice(startIdx, endIdx + 1)
+    const fromSlice = tryParse(sliced)
+    if (fromSlice !== undefined) return fromSlice
+  }
+  return undefined
+}
+
+function mapAssistantUsageToModelTokenUsage(usage: Usage | undefined): ModelTokenUsage {
+  if (usage === undefined) return unknownModelTokenUsage
+  const uncachedInput = Number.isSafeInteger(usage.input) && usage.input >= 0 ? usage.input : 0
+  const cacheRead = Number.isSafeInteger(usage.cacheRead) && usage.cacheRead >= 0 ? usage.cacheRead : 0
+  const cacheWrite = Number.isSafeInteger(usage.cacheWrite) && usage.cacheWrite >= 0 ? usage.cacheWrite : 0
+  const outputTokens = Number.isSafeInteger(usage.output) && usage.output >= 0 ? usage.output : 0
+  const cachedInputTokens = cacheRead + cacheWrite
+  const inputTokens = uncachedInput + cachedInputTokens
+  const totalTokens = inputTokens + outputTokens
+  if (totalTokens === 0 && (!Number.isSafeInteger(usage.totalTokens) || usage.totalTokens <= 0)) {
+    return unknownModelTokenUsage
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningOutputTokens: null,
+    totalTokens: Number.isSafeInteger(totalTokens) ? totalTokens : null,
+    mapping: 'dsh-v1',
+    raw: {
+      format: 'dsh',
+      uncachedInputTokens: uncachedInput,
+      outputTokens,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      reasoningTokens: null,
+      totalTokens: Number.isSafeInteger(usage.totalTokens) && usage.totalTokens >= 0 ? usage.totalTokens : totalTokens,
+    },
+  }
+}
+
 /**
  * Scrubs any known transient API keys and common bearer/key patterns from text before
  * it can ever be persisted into SQLite, emitted over SSE, or written to logs.
@@ -245,6 +354,7 @@ interface DynamicModelOverrides {
   contextWindow?: number
   maxTokens?: number
   reasoning?: boolean
+  input?: readonly ('text' | 'image')[]
   thinkingMode?: LlmThinkingMode
   supportsAdaptiveThinking?: boolean
   compat?: Record<string, unknown>
@@ -301,7 +411,7 @@ function buildDynamicModel(
     provider,
     baseUrl: resolvedBaseUrl,
     reasoning: overrides.reasoning ?? true,
-    input: ['text'],
+    input: [...(overrides.input ?? ['text'])],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: overrides.contextWindow ?? 128_000,
     maxTokens: overrides.maxTokens ?? 8_192,
@@ -777,9 +887,8 @@ const DEFAULT_EPHEMERAL_BINDING_TTL_MS = 30 * 60 * 1_000
  * Owns dynamic BYOK header resolution, ephemeral in-memory secret binding, explicit Mock Mode
  * (via pi-ai fauxProvider), legacy injected test provider adaptation, and pi-ai Models dispatch.
  *
- * Security invariant: browser-supplied API keys are kept ONLY in `#ephemeralBySession`
- * for the duration of an active turn (bounded by TTL and cleared on delete/close) and are
- * NEVER persisted into SQLite or emitted to logs.
+ * Per-turn credentials stay in memory. Only explicit previsit settings and QR bindings
+ * use the encrypted local store. No keys are written to SQLite or logs.
  */
 export class ClinMeshProviderRegistry {
   readonly #serverDefault: ServerDefaultLlmConfig | undefined
@@ -791,25 +900,30 @@ export class ClinMeshProviderRegistry {
   readonly #selectedTokenBySession = new Map<string, string | null>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
+  readonly #previsitBindings: PrevisitModelBindings
   readonly #faux: ReturnType<typeof fauxProvider>
   readonly #baseModels: Models
   readonly models: Models
   #customMockResponder: CustomMockResponder | undefined
 
   constructor(options: {
+    previsitStorage?: PrevisitModelStorage
     serverDefault?: ServerDefaultLlmConfig
     injectedChatCompletions?: JsonChatCompletionsProvider
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
+    proxyHosts?: readonly string[]
     allowPrivateHosts?: readonly string[]
     ephemeralBindingTtlMs?: number
   } = {}) {
+    this.#previsitBindings = new PrevisitModelBindings(options.previsitStorage)
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
+      proxyHosts: options.proxyHosts,
       allowPrivateHosts: options.allowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     })
     this.#ephemeralBindingTtlMs = options.ephemeralBindingTtlMs ?? DEFAULT_EPHEMERAL_BINDING_TTL_MS
@@ -1209,7 +1323,90 @@ export class ClinMeshProviderRegistry {
     this.#ephemeralBySession.clear()
     this.#selectedTokenBySession.clear()
     this.#lastTtftBySession.clear()
+    this.#previsitBindings.close()
     await this.#ssrfGuard.close()
+  }
+
+  syncWorkspaceActiveConfig(workspaceId: string, headers: Headers): SyncActiveLlmProviderResponse {
+    const restore = headers.get('x-clinmesh-restore-workspace')
+    // A waking tab may only fill an empty workspace after a restart. Never undo a deliberate switch or clear.
+    if (restore !== null && (restore !== workspaceId || !hasExplicitLlmHeaders(headers)
+      || this.#previsitBindings.hasWorkspace(workspaceId))) {
+      return { synced: false, mode: 'unconfigured', provider: null, modelId: null }
+    }
+    if (!hasExplicitLlmHeaders(headers)) {
+      this.clearWorkspaceActiveConfig(workspaceId)
+      return {
+        synced: true,
+        mode: this.#serverDefault ? 'server-default' : 'unconfigured',
+        provider: this.#serverDefault?.provider ?? null,
+        modelId: this.#serverDefault?.defaultModel ?? null,
+      }
+    }
+    const parsed = parseLlmHeaders(headers)
+    if (parsed.mode === 'local' && !this.#localProviders.enabled) {
+      throw new LocalCliProviderDisabledError(
+        '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
+      )
+    }
+    const config = this.resolveTurnConfig('assistant', headers, { allowLocalProviders: true })
+    if (config === null) {
+      this.clearWorkspaceActiveConfig(workspaceId)
+      return {
+        synced: false,
+        mode: 'unconfigured',
+        provider: null,
+        modelId: null,
+      }
+    }
+    this.assertSafeByokConfig(config)
+    this.#previsitBindings.setWorkspace(workspaceId, parsed, restore !== null)
+    return {
+      synced: true,
+      mode: config.isMock ? 'mock' : config.localRuntime !== undefined ? 'local' : 'live',
+      provider: config.publicProvider,
+      modelId: config.modelId,
+    }
+  }
+
+  clearWorkspaceActiveConfig(workspaceId: string): void {
+    this.#previsitBindings.setWorkspace(workspaceId, null)
+  }
+
+  bindPrevisitSessionFromHeaders(
+    workspaceId: string,
+    sessionId: string,
+    expiresAtIso: string,
+    headers: Headers,
+    virtualNow: string,
+  ): boolean {
+    if (!hasExplicitLlmHeaders(headers)) return false
+    const config = this.resolveTurnConfig('assistant', headers, { allowLocalProviders: true })
+    if (config === null) return false
+    try {
+      this.assertSafeByokConfig(config)
+    } catch {
+      return false
+    }
+    // Clinical dates may differ from host time. Never extend the remaining lifetime on restart.
+    const remaining = Date.parse(expiresAtIso) - Date.parse(virtualNow)
+    if (!Number.isFinite(remaining) || remaining <= 0) return false
+    const expiresAtMs = Date.now() + Math.min(remaining, 86_400_000)
+    this.#previsitBindings.setSession(workspaceId, sessionId, expiresAtMs, parseLlmHeaders(headers))
+    return true
+  }
+
+  clearPrevisitSession(sessionId: string): void {
+    this.#previsitBindings.clearSession(sessionId)
+  }
+
+  resolvePrevisitTurnConfig(workspaceId: string, sessionId?: string): ResolvedTurnConfig | null {
+    const headers = this.#previsitBindings.resolve(workspaceId, sessionId)
+    if (!headers) return null
+    const config = this.resolveTurnConfig('assistant', headers, { allowLocalProviders: true })
+    if (!config) throw new Error('预问诊模型暂不可用')
+    this.assertSafeByokConfig(config)
+    return config
   }
 
   peekActiveTurnConfig(providerSessionId: string | undefined): ResolvedTurnConfig | undefined {
@@ -1261,18 +1458,22 @@ export class ClinMeshProviderRegistry {
 
   #collectActiveSecrets(): Set<string> {
     const secrets = new Set<string>()
-    for (const queue of this.#ephemeralBySession.values()) {
-      for (const entry of queue) {
-        if (entry.config.apiKey !== undefined && entry.config.apiKey.length >= 4) {
-          secrets.add(entry.config.apiKey)
-        }
-        if (entry.config.localRuntime !== undefined) {
-          for (const secret of entry.config.localRuntime.secrets) {
-            if (secret.length >= 4) secrets.add(secret)
-          }
+    const collectConfigSecrets = (config: ResolvedTurnConfig) => {
+      if (config.apiKey !== undefined && config.apiKey.length >= 4) {
+        secrets.add(config.apiKey)
+      }
+      if (config.localRuntime !== undefined) {
+        for (const secret of config.localRuntime.secrets) {
+          if (secret.length >= 4) secrets.add(secret)
         }
       }
     }
+    for (const queue of this.#ephemeralBySession.values()) {
+      for (const entry of queue) {
+        collectConfigSecrets(entry.config)
+      }
+    }
+    this.#previsitBindings.collectSecrets(secrets)
     if (this.#serverDefault?.apiKey !== undefined && this.#serverDefault.apiKey.length >= 4) {
       secrets.add(this.#serverDefault.apiKey)
     }
@@ -1674,6 +1875,331 @@ export class ClinMeshProviderRegistry {
     }
   }
 
+  async completeStructuredJson(
+    config: ResolvedTurnConfig,
+    input: {
+      readonly jsonSchema: Record<string, unknown>
+      readonly schemaName: 'previsit_intake_assist'
+      readonly systemPrompt: string
+      readonly userPayload: unknown
+      readonly signal?: AbortSignal | undefined
+      readonly validate?: ((value: unknown) => boolean) | undefined
+      readonly usageContext: ModelUsageContext
+      readonly maxAttempts?: 1 | 2 | undefined
+    },
+    usageRecorder?: PrevisitStructuredUsageRecorder,
+  ): Promise<{ readonly content: string; readonly model: string } | undefined> {
+    if (config.isMock) return undefined
+    this.assertSafeByokConfig(config)
+    const effectiveConfig: ResolvedTurnConfig = {
+      ...config,
+      thinkingLevel: 'off',
+    }
+    const maxAttempts = input.maxAttempts ?? 2
+    const structuredSystemPrompt = [
+      input.systemPrompt,
+      '',
+      '请严格输出一个合法 JSON 对象，完全符合以下 JSON Schema，禁止输出 Markdown 代码块、解释或多余文字：',
+      JSON.stringify(input.jsonSchema),
+    ].join('\n')
+    const serializedUserPayload = typeof input.userPayload === 'string'
+      ? input.userPayload
+      : JSON.stringify(input.userPayload)
+
+    const overrides: DynamicModelOverrides = effectiveConfig.localRuntime !== undefined
+      ? {
+          api: effectiveConfig.localRuntime.api,
+          baseUrl: effectiveConfig.localRuntime.baseUrl,
+          contextWindow: effectiveConfig.localRuntime.model.contextWindow,
+          maxTokens: effectiveConfig.localRuntime.model.maxTokens,
+          reasoning: effectiveConfig.localRuntime.model.reasoning,
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.localRuntime.model.supportsAdaptiveThinking,
+          ...(effectiveConfig.localRuntime.compat === undefined ? {} : { compat: effectiveConfig.localRuntime.compat }),
+          ...(effectiveConfig.localRuntime.thinkingLevelMap === undefined
+            ? {}
+            : { thinkingLevelMap: effectiveConfig.localRuntime.thinkingLevelMap }),
+        }
+      : {
+          ...(effectiveConfig.baseUrl === undefined ? {} : { baseUrl: effectiveConfig.baseUrl }),
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.publicProvider === 'anthropic',
+        }
+    const model = buildDynamicModel(effectiveConfig.internalProviderId, effectiveConfig.modelId, overrides)
+
+    const executeAttempts = async (controlledSignal: AbortSignal | undefined) => {
+      const now = Date.now()
+      const messages: TranscriptContext['messages'] = [
+        { role: 'user', content: serializedUserPayload, timestamp: now },
+      ]
+      let lastError: Error | undefined
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (controlledSignal?.aborted) {
+          throw new Error('Structured completion aborted')
+        }
+        const kind = attempt === 1 ? 'initial' : 'format-repair'
+        const ephemeralSessionId = `previsit:${Date.now()}:${Math.random().toString(36).slice(2)}`
+        const token = this.bindTurn(ephemeralSessionId, effectiveConfig)
+        let attemptId: string | undefined
+        let outcome: ModelUsageOutcome = {
+          status: 'unknown',
+          dispatch: 'unknown',
+          usage: unknownModelTokenUsage,
+        }
+        let assistantReplyText = ''
+        try {
+          attemptId = usageRecorder?.begin({
+            context: input.usageContext,
+            feature: input.schemaName,
+            kind,
+            provider: effectiveConfig.publicProvider,
+            model: effectiveConfig.modelId,
+            outputLimit: null,
+          })
+          const stream = this.#baseModels.streamSimple(model, {
+            systemPrompt: structuredSystemPrompt,
+            messages,
+          }, {
+            sessionId: ephemeralSessionId,
+            ...(controlledSignal === undefined ? {} : { signal: controlledSignal }),
+          })
+          let finalMessage: AssistantMessage | undefined
+          for await (const event of stream) {
+            if (event.type === 'done') finalMessage = event.message
+            if (event.type === 'error') finalMessage = event.error
+          }
+          if (finalMessage === undefined || finalMessage.stopReason === 'error' || finalMessage.stopReason === 'aborted') {
+            const aborted = Boolean(controlledSignal?.aborted || finalMessage?.stopReason === 'aborted')
+            outcome = {
+              status: aborted ? 'cancelled' : 'failed',
+              dispatch: finalMessage === undefined ? 'unknown' : 'dispatched',
+              usage: mapAssistantUsageToModelTokenUsage(finalMessage?.usage),
+              ...(finalMessage?.model ? { actualModel: finalMessage.model } : {}),
+            }
+            const errMsg = this.redact(finalMessage?.errorMessage ?? 'Structured completion failed')
+            lastError = new Error(errMsg)
+            if (aborted) throw lastError
+            continue
+          }
+          assistantReplyText = finalMessage.content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map(part => part.text)
+            .join('\n')
+            .trim()
+          const extracted = extractStructuredJson(assistantReplyText)
+          const parsedValid = extracted !== undefined
+            && (input.validate === undefined || input.validate(JSON.parse(extracted)))
+          const usage = mapAssistantUsageToModelTokenUsage(finalMessage.usage)
+          if (parsedValid && extracted !== undefined) {
+            outcome = {
+              status: 'succeeded',
+              dispatch: 'dispatched',
+              usage,
+              ...(finalMessage.model ? { actualModel: finalMessage.model } : {}),
+            }
+            return {
+              content: extracted,
+              model: finalMessage.model || effectiveConfig.modelId,
+            }
+          }
+          outcome = {
+            status: 'failed',
+            dispatch: 'dispatched',
+            usage,
+            ...(finalMessage.model ? { actualModel: finalMessage.model } : {}),
+          }
+          lastError = new Error('The structured output did not match its schema')
+          if (attempt < maxAttempts) {
+            messages.push(
+              {
+                role: 'assistant',
+                content: [{ type: 'text', text: assistantReplyText || '{}' }],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: finalMessage.usage ?? ZERO_USAGE,
+                stopReason: 'stop',
+                timestamp: Date.now(),
+              },
+              {
+                role: 'user',
+                content: '你的上一条输出未能通过 JSON Schema 校验。请仅输出严格符合上述 JSON Schema 的单个 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。',
+                timestamp: Date.now() + 1,
+              },
+            )
+          }
+        } catch (error) {
+          if (outcome.status === 'unknown') {
+            outcome = {
+              status: controlledSignal?.aborted ? 'cancelled' : 'failed',
+              dispatch: 'unknown',
+              usage: unknownModelTokenUsage,
+            }
+          }
+          const safeMsg = this.redact(error instanceof Error ? error.message : String(error))
+          lastError = new Error(safeMsg)
+          if (controlledSignal?.aborted) throw lastError
+        } finally {
+          if (attemptId !== undefined) {
+            usageRecorder?.settle(attemptId, outcome)
+          }
+          this.releaseTurn(ephemeralSessionId, token)
+        }
+      }
+      throw lastError ?? new Error('Structured completion failed')
+    }
+
+    if (usageRecorder !== undefined) {
+      return await usageRecorder.run(input.usageContext.workspaceId, input.signal, controlledSignal => (
+        executeAttempts(controlledSignal)
+      ))
+    }
+    return await executeAttempts(input.signal)
+  }
+
+  /**
+   * Executes a bounded, non-durable, single-shot multimodal vision request (zero automatic retries,
+   * zero transcript persistence) for approved previsit attachments using ClinMesh's active model config.
+   */
+  async completeOneShotVision(
+    config: ResolvedTurnConfig,
+    input: {
+      readonly systemPrompt: string
+      readonly userText: string
+      readonly image: { readonly type: 'image'; readonly data: string; readonly mimeType: string }
+      readonly maxTokens: number
+      readonly assertCurrent: () => void
+      readonly signal: AbortSignal
+      readonly usageContext: ModelUsageContext
+      readonly parse: (raw: string) => PrevisitRecognized | undefined
+    },
+    usageRecorder?: PrevisitStructuredUsageRecorder,
+  ): Promise<PrevisitRecognitionResult> {
+    if (config.isMock) return { status: 'unavailable', reason: 'no-model' }
+    this.assertSafeByokConfig(config)
+    const effectiveConfig: ResolvedTurnConfig = {
+      ...config,
+      thinkingLevel: 'off',
+    }
+    const overrides: DynamicModelOverrides = effectiveConfig.localRuntime !== undefined
+      ? {
+          api: effectiveConfig.localRuntime.api,
+          baseUrl: effectiveConfig.localRuntime.baseUrl,
+          contextWindow: effectiveConfig.localRuntime.model.contextWindow,
+          maxTokens: Math.min(input.maxTokens, effectiveConfig.localRuntime.model.maxTokens),
+          reasoning: false,
+          input: ['text', 'image'],
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.localRuntime.model.supportsAdaptiveThinking,
+          ...(effectiveConfig.localRuntime.compat === undefined ? {} : { compat: effectiveConfig.localRuntime.compat }),
+          ...(effectiveConfig.localRuntime.thinkingLevelMap === undefined
+            ? {}
+            : { thinkingLevelMap: effectiveConfig.localRuntime.thinkingLevelMap }),
+        }
+      : {
+          ...(effectiveConfig.baseUrl === undefined ? {} : { baseUrl: effectiveConfig.baseUrl }),
+          maxTokens: input.maxTokens,
+          reasoning: false,
+          input: ['text', 'image'],
+          thinkingMode: effectiveConfig.thinkingMode,
+          supportsAdaptiveThinking: effectiveConfig.publicProvider === 'anthropic',
+        }
+    const model = buildDynamicModel(effectiveConfig.internalProviderId, effectiveConfig.modelId, overrides)
+    const transcript = normalizeContext({
+      systemPrompt: input.systemPrompt,
+      messages: [
+        {
+          role: 'user',
+          timestamp: Date.now(),
+          content: [{ type: 'text', text: input.userText }, input.image],
+        },
+      ],
+    })
+
+    const executeOneShot = async (controlledSignal: AbortSignal): Promise<PrevisitRecognitionResult> => {
+      const ephemeralSessionId = `previsit-vision:${Date.now()}:${Math.random().toString(36).slice(2)}`
+      const token = this.bindTurn(ephemeralSessionId, effectiveConfig)
+      let missingModel = false
+      let attemptId: string | undefined
+      const outcome: ModelUsageOutcome = {
+        status: 'unknown',
+        dispatch: 'dispatched',
+        usage: unknownModelTokenUsage,
+      }
+      try {
+        const stream = this.#baseModels.streamSimple(model, transcript, {
+          sessionId: ephemeralSessionId,
+          signal: controlledSignal,
+          maxRetries: 0,
+          temperature: 0,
+          maxTokens: model.maxTokens,
+          cacheRetention: 'none',
+          fetch: async (url, init) => {
+            controlledSignal.throwIfAborted()
+            input.assertCurrent()
+            attemptId = usageRecorder?.begin({
+              context: input.usageContext,
+              feature: 'previsit_intake_assist',
+              kind: 'initial',
+              provider: effectiveConfig.publicProvider,
+              model: effectiveConfig.modelId,
+              outputLimit: input.maxTokens,
+            })
+            const transport = effectiveConfig.localRuntime !== undefined ? globalThis.fetch : this.#ssrfGuard.fetch
+            const response = await transport(url, { ...init, redirect: 'error' })
+            outcome.httpStatus = response.status
+            if (response.status === 400 || response.status === 404) {
+              // Only propagate a stable category. Provider bodies can contain sensitive request data.
+              const raw = await readBoundedResponse(response, 16_384)
+              try {
+                const code = z.object({ error: z.object({
+                  code: z.union([z.literal('1211'), z.literal(1211), z.literal('model_not_found')]),
+                }) }).safeParse(JSON.parse(raw))
+                missingModel = code.success
+              } catch {
+                // Non-JSON errors keep the generic service failure.
+              }
+              return Response.json({ error: { message: 'Model request rejected' } }, { status: response.status })
+            }
+            return response
+          },
+        })
+        let finalMessage: AssistantMessage | undefined
+        for await (const event of stream) {
+          if (event.type === 'done') finalMessage = event.message
+          if (event.type === 'error') finalMessage = event.error
+        }
+        if (missingModel) {
+          outcome.status = 'failed'
+          return { status: 'unavailable', reason: 'model-not-found' }
+        }
+        if (finalMessage !== undefined) {
+          outcome.usage = mapAssistantUsageToModelTokenUsage(finalMessage.usage)
+          if (finalMessage.model) {
+            outcome.actualModel = finalMessage.model
+          }
+          const result = readVisionReply(finalMessage, input.parse)
+          const aborted = Boolean(controlledSignal.aborted || finalMessage.stopReason === 'aborted')
+          outcome.status = aborted ? 'cancelled' : result.status === 'recognized' ? 'succeeded' : 'failed'
+          return result
+        }
+        outcome.status = controlledSignal.aborted ? 'cancelled' : 'failed'
+        return { status: 'unavailable', reason: 'provider' }
+      } catch {
+        outcome.status = controlledSignal.aborted ? 'cancelled' : 'failed'
+        return { status: 'unavailable', reason: missingModel ? 'model-not-found' : 'provider' }
+      } finally {
+        if (attemptId !== undefined) usageRecorder?.settle(attemptId, outcome)
+        this.releaseTurn(ephemeralSessionId, token)
+      }
+    }
+
+    if (usageRecorder !== undefined) {
+      return await usageRecorder.run(input.usageContext.workspaceId, input.signal, executeOneShot)
+    }
+    return await executeOneShot(input.signal)
+  }
+
   #createMockProvider() {
     return createProvider({
       id: INTERNAL_PROVIDER_IDS.mock,
@@ -1770,6 +2296,8 @@ export class ClinMeshProviderRegistry {
 
       const concreteModel = buildDynamicModel(providerId, model.id, {
         baseUrl: resolvedBaseUrl,
+        input: model.input,
+        maxTokens: model.maxTokens,
         ...(binding?.config.thinkingMode === undefined ? {} : { thinkingMode: binding.config.thinkingMode }),
         supportsAdaptiveThinking: publicKind === 'anthropic',
       })
@@ -1820,8 +2348,9 @@ export class ClinMeshProviderRegistry {
         api: runtime.api,
         baseUrl: runtime.baseUrl,
         contextWindow: runtime.model.contextWindow,
-        maxTokens: runtime.model.maxTokens,
+        maxTokens: Math.min(model.maxTokens, runtime.model.maxTokens),
         reasoning: runtime.model.reasoning,
+        input: model.input,
         thinkingMode: binding?.config.thinkingMode ?? 'auto',
         supportsAdaptiveThinking: runtime.model.supportsAdaptiveThinking,
         ...(runtime.compat === undefined ? {} : { compat: runtime.compat }),

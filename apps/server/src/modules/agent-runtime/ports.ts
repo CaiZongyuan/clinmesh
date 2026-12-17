@@ -556,6 +556,7 @@ export interface AgentSessionsRouterPort {
     readonly serverDefaultStatus: unknown
     readonly localProvidersEnabled: boolean
     getCatalog(options?: { force?: boolean; includeLocalProviders?: boolean }): unknown
+    syncWorkspaceActiveConfig(workspaceId: string, headers: Headers): unknown
     testConnection(
       body: unknown,
       headers: Headers,

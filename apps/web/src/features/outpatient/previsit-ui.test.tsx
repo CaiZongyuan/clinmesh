@@ -76,7 +76,7 @@ describe('预问诊院内端 UI 组件', () => {
     expect(screen.queryByText(/当前链接指向本机地址/)).toBeNull()
   })
 
-  it('PrevisitSummary 默认展开展示推荐开场白与待补问清单（无红旗预警），隔离临床助手 DOM 读取，并支持一键导入与撤回', async () => {
+  it('PrevisitSummary 默认展开展示推荐开场白与待补问清单（无红旗预警），识别预问诊后自动弹出导入确认窗（不保留常驻一键导入按钮），隔离临床助手 DOM 读取，并支持确认导入与撤回', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json({
         sessions: [{
@@ -125,23 +125,27 @@ describe('预问诊院内端 UI 组件', () => {
       </QueryClientProvider>,
     )
 
-    await waitFor(() => {
-      expect(screen.getByText(/推荐接诊开场白/)).toBeTruthy()
-    })
+    const dialog = await screen.findByRole('dialog', { name: '发现患者诊前预问诊信息' })
+    expect(dialog.textContent).toContain('患者诊前自述：持续胸痛 2 小时')
+    expect(screen.getByText(/推荐接诊开场白/)).toBeTruthy()
     expect(screen.queryByText(/候诊自述警示线索/)).toBeNull()
     expect(screen.queryByText(/红旗/)).toBeNull()
     expect(screen.getByText(/起病时间、诱因缓解及伴随症状/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '一键导入病历草稿' })).toBeNull()
 
-    // 未核实的诊前预问诊区域必须对 @ui-sdk/react/agent 隐藏
+    // 未核实的诊前预问诊区域及导入弹窗必须对 @ui-sdk/react/agent 隐藏
     const agent = createAgent()
     expect(agent.snapshot()).toEqual([])
 
-    const importButton = screen.getByRole('button', { name: '一键导入病历草稿' })
-    expect(importButton.getAttribute('data-agent-confirm')).toBeTruthy()
-    fireEvent.click(importButton)
+    const confirmButton = screen.getByRole('button', { name: '确认导入病历草稿' })
+    expect(confirmButton.getAttribute('data-agent-confirm')).toBeTruthy()
+    fireEvent.click(confirmButton)
     expect(onImportDraft).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '发现患者诊前预问诊信息' })).toBeNull()
+    })
 
-    // 导入后主按钮置灰防止二次覆写快照，同时展示撤回按钮
+    // 导入后不渲染常驻导入按钮，仅展示导入状态与撤回按钮
     rerender(
       <QueryClientProvider client={client}>
         <PrevisitSummary
@@ -160,10 +164,143 @@ describe('预问诊院内端 UI 组件', () => {
       </QueryClientProvider>,
     )
     expect(screen.getByText(/已导入病历草稿：/)).toBeTruthy()
-    expect((screen.getByRole('button', { name: '已导入病历草稿' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: '已导入病历草稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '一键导入病历草稿' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '撤回导入' }))
     expect(onUndoImport).toHaveBeenCalledTimes(1)
+
+    // 撤回清空反馈后同一病例会话不会再次自动弹窗
+    rerender(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary
+          canImportDraft
+          caseId="case-zhou"
+          locale="zh-CN"
+          onImportDraft={onImportDraft}
+          onUndoImport={onUndoImport}
+          scope={['ws-1', 'ep-1']}
+        />
+      </QueryClientProvider>,
+    )
+    expect(screen.queryByRole('dialog', { name: '发现患者诊前预问诊信息' })).toBeNull()
+  })
+
+  it('PrevisitSummary 弹窗点「暂不导入」后当前病例不再重复弹出，切换新病例再弹出；不可导入时不弹窗', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('case-first')) {
+        return Response.json({
+          sessions: [{
+            sessionId: '01950000-0000-7000-8000-000000000031',
+            registrationId: 'reg-first',
+            status: 'bound',
+            respondent: 'self',
+            summary: '本人填写 · 主诉：咽痛 2 天',
+            openingPrompt: '',
+            redFlags: [],
+            pendingFollowUps: [],
+            clinicalDraft: { chiefComplaint: '患者诊前自述：咽痛 2 天' },
+            attachments: [],
+            content: { kind: 'placeholder-v1', chiefComplaint: '咽痛 2 天' },
+            submittedAt: '2026-08-24T09:05:00.000Z',
+            boundAt: '2026-08-24T09:06:00.000Z',
+            updatedAt: '2026-08-24T09:06:00.000Z',
+          }],
+        })
+      }
+      return Response.json({
+        sessions: [{
+          sessionId: '01950000-0000-7000-8000-000000000032',
+          registrationId: 'reg-next',
+          status: 'bound',
+          respondent: 'family',
+          summary: '家属代填 · 主诉：耳鸣 3 天',
+          openingPrompt: '',
+          redFlags: [],
+          pendingFollowUps: [],
+          clinicalDraft: { chiefComplaint: '患者诊前自述：耳鸣 3 天' },
+          attachments: [],
+          content: { kind: 'placeholder-v1', chiefComplaint: '耳鸣 3 天' },
+          submittedAt: '2026-08-24T09:10:00.000Z',
+          boundAt: '2026-08-24T09:11:00.000Z',
+          updatedAt: '2026-08-24T09:11:00.000Z',
+        }],
+      })
+    })
+
+    const onImportDraft = vi.fn()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary
+          canImportDraft={false}
+          caseId="case-first"
+          locale="zh-CN"
+          onImportDraft={onImportDraft}
+          scope={['ws-1', 'ep-1']}
+        />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('诊前预问诊小结（待核实）')).toBeTruthy()
+    })
+    expect(screen.queryByRole('dialog', { name: '发现患者诊前预问诊信息' })).toBeNull()
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary
+          canApplyDraft={() => false}
+          canImportDraft
+          caseId="case-first"
+          locale="zh-CN"
+          onImportDraft={onImportDraft}
+          scope={['ws-1', 'ep-1']}
+        />
+      </QueryClientProvider>,
+    )
+    expect(screen.queryByRole('dialog', { name: '发现患者诊前预问诊信息' })).toBeNull()
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary
+          canApplyDraft={() => true}
+          canImportDraft
+          caseId="case-first"
+          locale="zh-CN"
+          onImportDraft={onImportDraft}
+          scope={['ws-1', 'ep-1']}
+        />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByRole('dialog', { name: '发现患者诊前预问诊信息' })
+    fireEvent.click(screen.getByRole('button', { name: '暂不导入' }))
+    expect(onImportDraft).not.toHaveBeenCalled()
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '发现患者诊前预问诊信息' })).toBeNull()
+    })
+
+    // 切换至另一位有预问诊信息的患者，弹窗自动出现
+    rerender(
+      <QueryClientProvider client={client}>
+        <PrevisitSummary
+          canApplyDraft={() => true}
+          canImportDraft
+          caseId="case-next"
+          locale="zh-CN"
+          onImportDraft={onImportDraft}
+          scope={['ws-1', 'ep-1']}
+        />
+      </QueryClientProvider>,
+    )
+
+    const nextDialog = await screen.findByRole('dialog', { name: '发现患者诊前预问诊信息' })
+    expect(nextDialog.textContent).toContain('患者诊前自述：耳鸣 3 天')
   })
 
   it('PrevisitSummary 默认展开，支持手动折叠，且切换病例后仍保持默认展开', async () => {

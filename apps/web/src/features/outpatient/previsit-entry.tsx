@@ -16,6 +16,7 @@ import { Spinner } from '@clinmesh/ui/components/spinner'
 import { useMutation } from '@tanstack/react-query'
 import { CheckIcon, CopyIcon, QrCodeIcon, RefreshCwIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { buildVoiceRequestHeaders } from '../voice/index.ts'
 import { issuePatientChannelEntry, newIdempotencyKey } from '../../shell/api-client.ts'
 import { patientEntryQr } from '../../shell/patient-entry-qr.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -161,6 +162,7 @@ export function PrevisitEntry({
     mutationFn: () => issuePatientChannelEntry(
       { scopeKind: 'previsit', scopeId: registrationId },
       newIdempotencyKey(),
+      buildVoiceRequestHeaders(),
     ),
     onSuccess: response => {
       if (response.entryPath === undefined) return

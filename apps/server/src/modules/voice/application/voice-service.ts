@@ -1,4 +1,5 @@
 import type {
+  SyncActiveVoiceProviderResponse,
   VoiceCaptureMode,
   VoiceConfigResponse,
   VoiceSynthesizeRequest,
@@ -17,6 +18,7 @@ import {
   type ParaformerSession,
   type ParaformerSessionCallbacks,
 } from '../../../infrastructure/voice/paraformer-realtime-client.ts'
+import { PrevisitVoiceBindings, type PrevisitVoiceStorage } from '../../../infrastructure/voice/previsit-voice-bindings.ts'
 import { synthesizeSambertWav } from '../../../infrastructure/voice/sambert-tts-client.ts'
 import {
   VoiceRateLimiter,
@@ -32,6 +34,7 @@ export interface VoiceServiceOptions {
   limits?: Partial<VoiceRateLimitConfig> | undefined
   connectUpstream?: ConnectVoiceUpstream | undefined
   now?: (() => Date) | undefined
+  previsitStorage?: PrevisitVoiceStorage | undefined
 }
 
 export class VoiceService implements VoicePort {
@@ -39,11 +42,13 @@ export class VoiceService implements VoicePort {
   readonly #config: ServerVoiceConfig | undefined
   readonly #connectUpstream: ConnectVoiceUpstream
   readonly #now: () => Date
+  readonly #previsitBindings: PrevisitVoiceBindings
 
   constructor(options: VoiceServiceOptions = {}) {
     this.#config = options.config
     this.#connectUpstream = options.connectUpstream ?? connectDashScopeWebSocket
     this.#now = options.now ?? (() => new Date())
+    this.#previsitBindings = new PrevisitVoiceBindings(options.previsitStorage, () => this.#now().getTime())
     this.limiter = new VoiceRateLimiter({
       config: options.limits,
       now: () => this.#now().getTime(),
@@ -58,6 +63,77 @@ export class VoiceService implements VoicePort {
       serverTokenConfigured,
       defaultVoice: defaultSambertVoiceOf(this.#config),
     })
+  }
+
+  syncWorkspaceVoiceOverrides(
+    workspaceId: string,
+    overrides?: VoiceCredentialOverrides,
+    options?: { restore?: boolean },
+  ): SyncActiveVoiceProviderResponse {
+    const apiKey = overrides?.apiKey?.trim() ?? ''
+    const workspace = overrides?.workspace?.trim() ?? ''
+    const restore = options?.restore === true
+    if (restore && (apiKey.length === 0 || this.#previsitBindings.hasWorkspace(workspaceId))) {
+      const resolved = resolveBailianCredentials(this.#config, this.#previsitBindings.resolve(workspaceId))
+      return {
+        synced: false,
+        bailianConfigured: resolved !== null,
+        source: resolved === null ? 'unconfigured' : resolved.source === 'byok' ? 'workspace-byok' : 'server-env',
+      }
+    }
+    if (apiKey.length > 0) {
+      this.#previsitBindings.setWorkspace(
+        workspaceId,
+        { apiKey, ...(workspace.length > 0 ? { workspace } : {}) },
+        restore,
+      )
+      return { synced: true, bailianConfigured: true, source: 'workspace-byok' }
+    }
+    this.#previsitBindings.setWorkspace(workspaceId, null)
+    const serverConfigured = (this.#config?.bailianToken?.trim().length ?? 0) > 0
+    return {
+      synced: true,
+      bailianConfigured: serverConfigured,
+      source: serverConfigured ? 'server-env' : 'unconfigured',
+    }
+  }
+
+  bindPrevisitVoiceOverrides(
+    workspaceId: string,
+    sessionId: string,
+    expiresAtIso: string,
+    overrides?: VoiceCredentialOverrides,
+    virtualNow?: string,
+  ): boolean {
+    const apiKey = overrides?.apiKey?.trim() ?? ''
+    if (apiKey.length === 0) return false
+    const workspace = overrides?.workspace?.trim() ?? ''
+    const nowMs = this.#now().getTime()
+    const expiresMs = Date.parse(expiresAtIso)
+    const anchorMs = virtualNow !== undefined ? Date.parse(virtualNow) : nowMs
+    const remaining = expiresMs - anchorMs
+    if (!Number.isFinite(remaining) || remaining <= 0) return false
+    const expiresAtMs = nowMs + Math.min(remaining, 86_400_000)
+    return this.#previsitBindings.setSession(workspaceId, sessionId, expiresAtMs, {
+      apiKey,
+      ...(workspace.length > 0 ? { workspace } : {}),
+    })
+  }
+
+  clearPrevisitVoiceSession(sessionId: string): void {
+    this.#previsitBindings.clearSession(sessionId)
+  }
+
+  resolvePrevisitVoiceOverrides(workspaceId: string, sessionId?: string): VoiceCredentialOverrides | undefined {
+    return this.#previsitBindings.resolve(workspaceId, sessionId)
+  }
+
+  isPrevisitVoiceAvailable(workspaceId: string, sessionId?: string): boolean {
+    return resolveBailianCredentials(this.#config, this.resolvePrevisitVoiceOverrides(workspaceId, sessionId)) !== null
+  }
+
+  close(): void {
+    this.#previsitBindings.close()
   }
 
   async synthesize(

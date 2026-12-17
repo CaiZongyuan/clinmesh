@@ -1,6 +1,7 @@
 import { extname } from 'node:path'
 import { serveStatic } from '@hono/node-server/serve-static'
 import type { Context, Hono } from 'hono'
+import { applyWidgetRuntimeSecurityHeaders } from './http-helpers.ts'
 
 export const PATIENT_H5_CSP = [
   "default-src 'self'",
@@ -31,4 +32,43 @@ export function mountPatientAssets(app: Hono, root?: string): void {
   }
   app.all('/p', handler)
   app.all('/p/*', handler)
+}
+
+function isServicePath(path: string): boolean {
+  return /^\/(?:api|fhir|p)(?:\/|$)/.test(path)
+}
+
+export function mountWebAssets(app: Hono, root?: string): void {
+  if (root === undefined) return
+  app.use('/assets/*', async (context, next) => {
+    await next()
+    if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+      context.header('Access-Control-Allow-Origin', '*')
+    }
+  })
+  app.use('/widget-runtime/*', async (context, next) => {
+    await next()
+    if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+      applyWidgetRuntimeSecurityHeaders(context)
+    }
+  })
+  app.use('*', async (context, next) => {
+    await next()
+    const path = context.req.path
+    if (
+      (context.req.method === 'GET' || context.req.method === 'HEAD')
+      && !isServicePath(path)
+      && (path === '/' || path === '/index.html' || extname(path) === '')
+      && context.res.headers.get('content-type')?.includes('text/html')
+      && !context.res.headers.has('Cache-Control')
+    ) {
+      context.header('Cache-Control', 'no-cache')
+    }
+  })
+  app.use('*', serveStatic({ root, precompressed: true }))
+  const serveEntryPoint = serveStatic({ root, path: 'index.html' })
+  app.get('*', async (context, next) => {
+    if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
+    return (await serveEntryPoint(context, next)) ?? context.notFound()
+  })
 }

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type {
   PrevisitAgentFinding,
   PrevisitAllergyStatus,
+  PrevisitChoiceOption,
   PrevisitChronicStatus,
   PrevisitDynamicFollowUpAnswer,
   PrevisitWidget,
@@ -50,6 +51,8 @@ export interface PrevisitWidgetTurnSubmission {
   readonly preVisitMedication?: string
   readonly menstrualNote?: string
   readonly obstetricNote?: string
+  readonly revisitAdherence?: string
+  readonly revisitNeeds?: readonly string[]
 }
 
 export interface PrevisitWidgetDeckProps {
@@ -249,6 +252,112 @@ export function PrevisitWidgetDeck({
   }
 
   const hasSafetyOnly = widgets.length === 1 && widgets[0]?.kind === 'safety_confirm'
+  const singleQuickChoice = widgets.length === 1 && widgets[0]?.kind === 'choice_cards' && !widgets[0].multi
+    ? widgets[0]
+    : undefined
+
+  function handleQuickChoiceSelect(opt: PrevisitChoiceOption) {
+    if (!singleQuickChoice || disabled) return
+    const mergedBodyParts = opt.bodyParts !== undefined
+      ? [...new Set([...initialDraft.selectedBodyParts, ...opt.bodyParts])]
+      : undefined
+    const findings: PrevisitAgentFinding[] = []
+    if (opt.findingLabel && opt.findingValue) {
+      findings.push({
+        label: opt.findingLabel,
+        value: opt.findingValue,
+        ...(opt.packCode ? { packCode: opt.packCode } : {}),
+      })
+    } else if (
+      opt.bodyParts === undefined
+      && opt.bodyPartUnsure === undefined
+      && opt.duration === undefined
+      && opt.timing === undefined
+      && opt.allergyStatus === undefined
+      && opt.chronicStatus === undefined
+      && opt.preVisitMedication === undefined
+      && opt.revisitAdherence === undefined
+      && opt.revisitNeeds === undefined
+    ) {
+      const shortLabel = singleQuickChoice.title.replace(/（.*?）|大概在？|是？|？$/gu, '').trim().slice(0, 40) || '选择'
+      findings.push({
+        label: shortLabel,
+        value: opt.title,
+        ...(opt.packCode ? { packCode: opt.packCode } : {}),
+      })
+    } else if (opt.packCode) {
+      findings.push({
+        label: '专病核对',
+        value: opt.title,
+        packCode: opt.packCode,
+      })
+    }
+    const followUpAnswers: PrevisitDynamicFollowUpAnswer[] = opt.familyHistory
+      ? [{ id: opt.id, label: opt.title, familyHistory: true }]
+      : []
+
+    onSubmitTurn({
+      summaryText: opt.title,
+      ...(mergedBodyParts !== undefined ? { selectedBodyParts: mergedBodyParts, bodyPartUnsure: false } : {}),
+      ...(opt.bodyPartUnsure !== undefined ? { bodyPartUnsure: opt.bodyPartUnsure } : {}),
+      ...(opt.duration !== undefined ? { duration: opt.duration } : {}),
+      ...(opt.timing !== undefined ? { timing: opt.timing } : {}),
+      followUpAnswers,
+      deniedSummaries: [],
+      agentFindings: findings,
+      ...(opt.allergyStatus !== undefined ? {
+        allergyStatus: opt.allergyStatus,
+        selectedAllergies: opt.allergyStatus === 'reported' ? [...(opt.allergies ?? [opt.title])] : [],
+      } : {}),
+      ...(opt.chronicStatus !== undefined ? {
+        chronicStatus: opt.chronicStatus,
+        selectedChronic: opt.chronicStatus === 'reported' ? [...(opt.chronicItems ?? [opt.title])] : [],
+      } : {}),
+      ...(opt.preVisitMedication !== undefined ? { preVisitMedication: opt.preVisitMedication } : {}),
+      ...(opt.revisitAdherence !== undefined ? { revisitAdherence: opt.revisitAdherence } : {}),
+      ...(opt.revisitNeeds !== undefined ? { revisitNeeds: opt.revisitNeeds } : {}),
+    })
+  }
+
+  function handleQuickChoiceDeny() {
+    if (!singleQuickChoice?.denyLabel || disabled) return
+    onSubmitTurn({
+      summaryText: singleQuickChoice.denyLabel,
+      followUpAnswers: [],
+      deniedSummaries: singleQuickChoice.deniedSummary ? [singleQuickChoice.deniedSummary] : [],
+      agentFindings: [],
+    })
+  }
+
+  if (singleQuickChoice !== undefined) {
+    return (
+      <div className="cm-quick-replies-slot" role="group" aria-label={singleQuickChoice.title}>
+        <div className="cm-quick-replies">
+          {singleQuickChoice.options.map(opt => (
+            <button
+              key={opt.id}
+              type="button"
+              className="cm-quick-reply-btn"
+              disabled={disabled}
+              onClick={() => handleQuickChoiceSelect(opt)}
+            >
+              {opt.title}
+            </button>
+          ))}
+          {singleQuickChoice.denyLabel && (
+            <button
+              type="button"
+              className="cm-quick-reply-btn is-deny"
+              disabled={disabled}
+              onClick={handleQuickChoiceDeny}
+            >
+              {singleQuickChoice.denyLabel}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="cm-inline-card">
@@ -689,7 +798,7 @@ export function PrevisitWidgetDeck({
           disabled={disabled}
           onClick={handleCompleteDeck}
         >
-          <span>{hasSafetyOnly ? '确认并生成诊前摘要' : '选好了，发给 AI 医助'}</span>
+          <span>{hasSafetyOnly ? '确认并生成诊前摘要' : '选好了，发给医助'}</span>
           <ArrowRightIcon />
         </button>
       </div>

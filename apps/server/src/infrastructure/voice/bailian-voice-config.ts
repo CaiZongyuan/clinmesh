@@ -1,3 +1,8 @@
+import { Agent as HttpAgent, request as httpRequest } from 'node:http'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+import { isIP } from 'node:net'
+import type { Duplex } from 'node:stream'
+import { connect as tlsConnect } from 'node:tls'
 import WebSocket from 'ws'
 import {
   DEFAULT_SAMBERT_VOICE,
@@ -17,8 +22,9 @@ export type VoiceServiceErrorCode =
   | 'VOICE_SESSION_ABORTED'
   | 'VOICE_RATE_LIMITED'
   | 'VOICE_CONCURRENCY_LIMIT'
+  | 'VOICE_FORBIDDEN'
 
-export type VoiceServiceErrorStatus = 400 | 401 | 429 | 502 | 503 | 504
+export type VoiceServiceErrorStatus = 400 | 401 | 403 | 429 | 502 | 503 | 504
 
 export class VoiceServiceError extends Error {
   readonly code: VoiceServiceErrorCode
@@ -45,7 +51,9 @@ export class VoiceServiceError extends Error {
               ? 504
               : code === 'VOICE_SESSION_ABORTED'
                 ? 400
-                : 502
+                : code === 'VOICE_FORBIDDEN'
+                  ? 403
+                  : 502
     )
     if (retryAfterSec !== undefined) {
       this.retryAfterSec = Math.max(1, Math.ceil(retryAfterSec))
@@ -179,17 +187,225 @@ function toUint8Array(data: WebSocket.RawData): Uint8Array {
 }
 
 /**
+ * Resolves an HTTP/HTTPS proxy URL from environment variables, respecting `no_proxy` / `NO_PROXY`
+ * and always bypassing loopback hosts so local tests and endpoints never hit external proxies.
+ */
+export function resolveVoiceProxyUrl(
+  targetUrl: URL,
+  env: NodeJS.ProcessEnv = process.env,
+): URL | undefined {
+  const bareHost = targetUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (bareHost === '' || bareHost === 'localhost' || bareHost === '127.0.0.1' || bareHost === '::1' || bareHost.startsWith('127.')) {
+    return undefined
+  }
+
+  const isSecure = targetUrl.protocol === 'wss:' || targetUrl.protocol === 'https:'
+  const effectivePort = targetUrl.port || (isSecure ? '443' : '80')
+
+  const noProxyRaw = env.no_proxy ?? env.NO_PROXY ?? ''
+  for (const rawEntry of noProxyRaw.split(',')) {
+    const entry = rawEntry.trim().toLowerCase()
+    if (entry === '') continue
+    if (entry === '*') return undefined
+
+    let ruleHost = entry
+    let rulePort: string | undefined
+    if (entry.startsWith('[')) {
+      const closeBracket = entry.indexOf(']')
+      if (closeBracket !== -1) {
+        ruleHost = entry.slice(1, closeBracket)
+        if (entry[closeBracket + 1] === ':') {
+          rulePort = entry.slice(closeBracket + 2)
+        }
+      }
+    } else {
+      const colonIdx = entry.indexOf(':')
+      if (colonIdx !== -1 && entry.indexOf(':', colonIdx + 1) === -1) {
+        ruleHost = entry.slice(0, colonIdx)
+        rulePort = entry.slice(colonIdx + 1)
+      }
+    }
+    if (rulePort !== undefined && rulePort !== '' && rulePort !== effectivePort) {
+      continue
+    }
+
+    if (ruleHost.endsWith('.*')) {
+      if (bareHost.startsWith(ruleHost.slice(0, -1))) return undefined
+      continue
+    }
+    if (ruleHost.startsWith('*.')) {
+      const domain = ruleHost.slice(2)
+      if (bareHost === domain || bareHost.endsWith(`.${domain}`)) return undefined
+      continue
+    }
+    if (ruleHost.startsWith('*')) {
+      const suffix = ruleHost.slice(1)
+      if (suffix.length > 0 && bareHost.endsWith(suffix)) return undefined
+      continue
+    }
+    if (ruleHost.startsWith('.')) {
+      const domain = ruleHost.slice(1)
+      if (bareHost === domain || bareHost.endsWith(ruleHost)) return undefined
+      continue
+    }
+    if (bareHost === ruleHost || bareHost.endsWith(`.${ruleHost}`)) {
+      return undefined
+    }
+  }
+
+  const rawProxy = isSecure
+    ? (env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY)
+    : (env.http_proxy || env.HTTP_PROXY)
+  const trimmedProxy = rawProxy?.trim()
+  if (!trimmedProxy) return undefined
+
+  try {
+    const parsedProxy = new URL(trimmedProxy)
+    if (parsedProxy.protocol !== 'http:' && parsedProxy.protocol !== 'https:') {
+      return undefined
+    }
+    return parsedProxy
+  } catch {
+    return undefined
+  }
+}
+
+function createVoiceProxyAgent(
+  proxyUrl: URL,
+  targetUrl: URL,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  tlsOptions?: { ca?: string | Buffer | undefined },
+): HttpAgent {
+  const isSecureTarget = targetUrl.protocol === 'wss:' || targetUrl.protocol === 'https:'
+  const bareTargetHost = targetUrl.hostname.replace(/^\[|\]$/g, '')
+  const targetPort = targetUrl.port || (isSecureTarget ? '443' : '80')
+  const authority = isIP(bareTargetHost) === 6
+    ? `[${bareTargetHost}]:${targetPort}`
+    : `${bareTargetHost}:${targetPort}`
+
+  const isSecureProxy = proxyUrl.protocol === 'https:'
+  const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
+  const proxyPort = Number(proxyUrl.port) || (isSecureProxy ? 443 : 80)
+  const proxyHeaders: Record<string, string> = { Host: authority }
+  if (proxyUrl.username !== '' || proxyUrl.password !== '') {
+    const user = decodeURIComponent(proxyUrl.username)
+    const pass = decodeURIComponent(proxyUrl.password)
+    proxyHeaders['Proxy-Authorization'] = `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
+  }
+
+  const agent = isSecureTarget
+    ? new HttpsAgent({ keepAlive: false })
+    : new HttpAgent({ keepAlive: false })
+
+  agent.createConnection = (_options, callback) => {
+    const notify = callback as ((err: Error | null, stream?: Duplex) => void) | undefined
+    let settled = false
+    let connectReq: ReturnType<typeof httpRequest> | undefined
+
+    const cleanupSignal = () => {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const finish = (err: Error | null, stream?: Duplex) => {
+      if (settled) {
+        if (stream && !stream.destroyed) {
+          stream.destroy()
+        }
+        return
+      }
+      settled = true
+      cleanupSignal()
+      if (err !== null) {
+        notify?.(err)
+      } else if (stream !== undefined) {
+        notify?.(null, stream)
+      }
+    }
+
+    const onAbort = () => {
+      connectReq?.destroy()
+      finish(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
+    }
+
+    if (signal?.aborted) {
+      finish(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
+      return undefined
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    const requestFn = isSecureProxy ? httpsRequest : httpRequest
+    connectReq = requestFn({
+      host: proxyHost,
+      port: proxyPort,
+      method: 'CONNECT',
+      path: authority,
+      headers: proxyHeaders,
+      agent: false,
+      timeout: timeoutMs,
+    })
+
+    connectReq.once('connect', (res, tunnelSocket, head) => {
+      if (res.statusCode !== 200) {
+        res.resume()
+        tunnelSocket.destroy()
+        finish(new Error(`Voice proxy CONNECT rejected with HTTP ${res.statusCode ?? 0}`))
+        return
+      }
+      if (head.length > 0) {
+        tunnelSocket.unshift(head)
+      }
+      if (!isSecureTarget) {
+        finish(null, tunnelSocket)
+        return
+      }
+      const tlsSocket = tlsConnect({
+        socket: tunnelSocket,
+        ...(isIP(bareTargetHost) === 0 ? { servername: bareTargetHost } : {}),
+        ...(tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}),
+      })
+      finish(null, tlsSocket)
+    })
+
+    connectReq.once('timeout', () => {
+      connectReq?.destroy()
+      finish(new Error('Timed out establishing HTTP CONNECT tunnel for Bailian voice service'))
+    })
+
+    connectReq.once('error', (error) => {
+      finish(error instanceof Error ? error : new Error('Voice proxy CONNECT failed'))
+    })
+
+    connectReq.end()
+    return undefined
+  }
+
+  return agent
+}
+
+/**
  * Opens an authenticated DashScope inference WebSocket using Node `ws`.
- * Never leaks the Bearer token into error messages or URLs.
+ * Automatically tunnels through HTTP(S) proxy (`https_proxy` / `http_proxy`) when configured
+ * and never leaks the Bearer token or proxy credentials into error messages or URLs.
  */
 export function connectDashScopeWebSocket(
   credentials: ResolvedBailianCredentials,
   signal?: AbortSignal,
   handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  env: NodeJS.ProcessEnv = process.env,
+  tlsOptions?: { ca?: string | Buffer | undefined },
 ): Promise<VoiceUpstreamSocket> {
   return new Promise<VoiceUpstreamSocket>((resolvePromise, rejectPromise) => {
     if (signal?.aborted) {
       rejectPromise(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
+      return
+    }
+
+    let targetUrl: URL
+    try {
+      targetUrl = new URL(credentials.wsUrl)
+    } catch {
+      rejectPromise(new VoiceServiceError('VOICE_UPSTREAM_FAILED', 'Invalid Bailian voice WebSocket URL'))
       return
     }
 
@@ -200,9 +416,15 @@ export function connectDashScopeWebSocket(
       headers['X-DashScope-WorkSpace'] = credentials.workspace
     }
 
+    const proxyUrl = resolveVoiceProxyUrl(targetUrl, env)
+    const proxyAgent = proxyUrl !== undefined
+      ? createVoiceProxyAgent(proxyUrl, targetUrl, handshakeTimeoutMs, signal, tlsOptions)
+      : undefined
+
     const ws = new WebSocket(credentials.wsUrl, {
       headers,
       handshakeTimeout: handshakeTimeoutMs,
+      ...(proxyAgent !== undefined ? { agent: proxyAgent } : {}),
     })
 
     let settled = false
@@ -210,6 +432,7 @@ export function connectDashScopeWebSocket(
       if (settled) return
       settled = true
       try { ws.terminate() } catch { /* ignore */ }
+      proxyAgent?.destroy()
       rejectPromise(new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled'))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -219,6 +442,7 @@ export function connectDashScopeWebSocket(
       settled = true
       signal?.removeEventListener('abort', onAbort)
       try { ws.terminate() } catch { /* ignore */ }
+      proxyAgent?.destroy()
       const statusCode = res.statusCode ?? 502
       if (statusCode === 401 || statusCode === 403) {
         rejectPromise(new VoiceServiceError(
@@ -239,6 +463,7 @@ export function connectDashScopeWebSocket(
       if (settled) return
       settled = true
       signal?.removeEventListener('abort', onAbort)
+      proxyAgent?.destroy()
       const message = error.message || 'DashScope voice connection failed'
       const isTimeout = /timeout|timed out/i.test(message)
       rejectPromise(new VoiceServiceError(
@@ -252,6 +477,7 @@ export function connectDashScopeWebSocket(
     ws.once('open', () => {
       if (settled) {
         try { ws.close() } catch { /* ignore */ }
+        proxyAgent?.destroy()
         return
       }
       settled = true
@@ -278,10 +504,12 @@ export function connectDashScopeWebSocket(
 
       ws.on('close', (code, reasonBuffer) => {
         const reason = reasonBuffer.toString('utf8')
+        proxyAgent?.destroy()
         for (const handler of closeHandlers) handler(code, reason)
       })
 
       ws.on('error', (error) => {
+        proxyAgent?.destroy()
         for (const handler of errorHandlers) handler(error)
       })
 

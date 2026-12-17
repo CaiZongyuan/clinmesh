@@ -88,7 +88,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(page.getByTestId('local-provider-card-codex:e2e-codex')).toBeVisible()
     const settingsHtml = await page.content()
     expect(settingsHtml).not.toContain(localSentinel)
-    const apiKeyInput = page.getByLabel('API Key（仅存本机浏览器）')
+    const apiKeyInput = page.getByLabel('API Key（预问诊配置由服务端加密保存）')
     await expect(apiKeyInput).toHaveAttribute('data-agent-secret', '')
     await apiKeyInput.fill('sk-browser-only-e2e-test-999')
     await page.getByRole('button', { name: '显示 API Key', exact: true }).click()

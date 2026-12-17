@@ -126,6 +126,13 @@ export const voiceConfigResponseSchema = z.object({
 })
 export type VoiceConfigResponse = z.infer<typeof voiceConfigResponseSchema>
 
+export const syncActiveVoiceProviderResponseSchema = z.object({
+  synced: z.boolean(),
+  bailianConfigured: z.boolean(),
+  source: z.enum(['server-env', 'workspace-byok', 'unconfigured']),
+}).strict()
+export type SyncActiveVoiceProviderResponse = z.infer<typeof syncActiveVoiceProviderResponseSchema>
+
 export const voiceSynthesizeRequestSchema = z.object({
   text: z.string().trim().min(1).max(VOICE_TTS_MAX_TEXT_LENGTH),
   voice: sambertVoiceIdSchema.optional(),

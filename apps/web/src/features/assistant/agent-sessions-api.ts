@@ -20,6 +20,7 @@ import {
   searchAgentSessionsResponseSchema,
   sessionContextResponseSchema,
   sideChatResponseSchema,
+  syncActiveLlmProviderResponseSchema,
   testLlmProviderResponseSchema,
   triggerAmbientConsultationResponseSchema,
   type AgentSessionDetail,
@@ -36,6 +37,7 @@ import {
   type SendAgentMessageRequest,
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
+  type SyncActiveLlmProviderResponse,
   type TestLlmProviderRequest,
   type TriggerAmbientConsultationRequest,
   type UpdateAgentDevReflectionSettingsRequest,
@@ -43,7 +45,7 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
 import { apiGet, apiMutation, resolveApiPath } from '../../shell/api-client.ts'
-import { buildLlmRequestHeaders } from '../../shell/llm-settings-storage.ts'
+import { buildLlmRequestHeaders, readRestorableModelSettings, type StoredLlmSettings } from '../../shell/llm-settings-storage.ts'
 
 const renameResponseSchema = z.object({ session: agentSessionSummarySchema }).strict()
 const deleteResponseSchema = z.object({ deleted: z.literal(true) }).strict()
@@ -83,6 +85,37 @@ export function testLlmProvider(
       ...(signal === undefined ? {} : { signal }),
     },
   )
+}
+
+export function syncActiveLlmProvider(
+  settings?: StoredLlmSettings,
+  signal?: AbortSignal,
+): Promise<SyncActiveLlmProviderResponse> {
+  return apiMutation(
+    '/api/agents/providers/active',
+    syncActiveLlmProviderResponseSchema,
+    {},
+    {
+      extraHeaders: buildLlmRequestHeaders('assistant', settings),
+      ...(signal === undefined ? {} : { signal }),
+    },
+  )
+}
+
+export async function restoreWorkspaceModel(userId: string, workspaceId: string): Promise<void> {
+  const settings = readRestorableModelSettings(userId, workspaceId)
+  if (!settings) return
+  const headers = buildLlmRequestHeaders('assistant', settings)
+  if (Object.keys(headers).length === 0) return
+  await apiMutation('/api/agents/providers/active', syncActiveLlmProviderResponseSchema, {}, {
+    extraHeaders: { ...headers, 'x-clinmesh-restore-workspace': workspaceId, 'x-clinmesh-restore-user': userId },
+  }).catch(() => undefined)
+}
+
+export function syncActiveLlmProviderBestEffort(settings?: StoredLlmSettings): Promise<void> {
+  return syncActiveLlmProvider(settings)
+    .then(() => undefined)
+    .catch(() => undefined)
 }
 
 export function listAgentSessions(encounterId?: string | null, signal?: AbortSignal) {

@@ -6,6 +6,8 @@ import {
   previsitAssistResponseSchema,
   previsitIntakeSubmitInputSchema,
   previsitIntakeViewSchema,
+  previsitRecognitionInputSchema,
+  previsitRecognitionResultSchema,
   type PrevisitAssistInput,
   type PrevisitAssistResponse,
   type PrevisitAttachmentKind,
@@ -13,6 +15,8 @@ import {
   type PrevisitIntakeView,
 } from '@clinmesh/contracts/patient-channel'
 import { EyeOffIcon } from './icons.tsx'
+import { PhoneMockupFrame } from './phone-mockup.tsx'
+import type { RecognizeAttachment } from './previsit-recognition.tsx'
 import { PrevisitContent } from './previsit-content.tsx'
 
 const RESTORE_KEY = 'clinmesh-previsit-page'
@@ -114,6 +118,7 @@ export function PrevisitApp() {
   const requestRef = useRef<AbortController | undefined>(undefined)
   const assistRequestRef = useRef<AbortController | undefined>(undefined)
 
+  const [voicePage, setVoicePage] = useState('')
   const [view, setView] = useState<PrevisitIntakeView | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
@@ -123,6 +128,7 @@ export function PrevisitApp() {
   const [privacyHidden, setPrivacyHidden] = useState(() => document.hidden)
 
   const updateView = useCallback((next: PrevisitIntakeView | undefined) => {
+    setVoicePage(next ? pageRef.current : '')
     viewRef.current = next
     setView(next)
   }, [])
@@ -432,17 +438,41 @@ export function PrevisitApp() {
     }
   }, [updateView])
 
-  const loadAttachmentPreview = useCallback(async (attachmentId: string): Promise<string | undefined> => {
+  const recognizeAttachment = useCallback<RecognizeAttachment>(async (input, signal) => {
+    const page = pageRef.current
+    if (!page || document.hidden) return { status: 'unavailable', reason: 'provider' }
+    const response = await fetch('/api/patient-channel/previsit/attachments/recognize', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Patient-Page': page },
+      body: JSON.stringify(previsitRecognitionInputSchema.parse(input)),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
+    })
+    if (response.status === 401 || response.status === 403) {
+      if (mountedRef.current) {
+        pageRef.current = ''
+        clearPageBinding()
+        updateView(undefined)
+        setStatusMessage('链接已失效或已过期，请联系医院重新获取。')
+      }
+      return { status: 'unavailable', reason: 'provider' }
+    }
+    if (!response.ok || page !== pageRef.current) return { status: 'unavailable', reason: 'provider' }
+    return previsitRecognitionResultSchema.parse(await response.json())
+  }, [updateView])
+
+  const loadAttachmentPreview = useCallback(async (attachmentId: string) => {
     const page = pageRef.current
     if (!page || document.hidden) return undefined
     try {
       const response = await fetch(`/api/patient-channel/previsit/attachments/${encodeURIComponent(attachmentId)}`, {
         cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'X-Patient-Page': page },
       })
       if (!response.ok) return undefined
       const blob = await response.blob()
-      return URL.createObjectURL(blob)
+      return { url: URL.createObjectURL(blob), visionAllowed: response.headers.get('X-Previsit-Vision') === 'allowed' }
     } catch {
       return undefined
     }
@@ -507,7 +537,7 @@ export function PrevisitApp() {
   }, [abortInFlight, abortPageRequests, exchangeToken, loadView])
 
   return (
-    <>
+    <PhoneMockupFrame>
       {privacyHidden && (
         <section className="cm-shell-card cm-privacy-shield" aria-label="隐私保护遮罩">
           <div className="cm-shield-icon">
@@ -517,9 +547,10 @@ export function PrevisitApp() {
           <p className="cm-hint">页面处于后台时已自动隐藏内容，返回后可继续填写，不会丢失已输入信息。</p>
         </section>
       )}
-      <div hidden={privacyHidden}>
+      <div className="cm-device-stage" hidden={privacyHidden}>
         {view !== undefined ? (
           <PrevisitContent
+            voicePage={voicePage}
             view={view}
             busy={busy}
             error={contentError}
@@ -529,6 +560,7 @@ export function PrevisitApp() {
             onUploadAttachment={uploadAttachment}
             onDeleteAttachment={deleteAttachment}
             onLoadAttachmentPreview={loadAttachmentPreview}
+            onRecognizeAttachment={recognizeAttachment}
           />
         ) : (
           <section className="cm-shell-card cm-loading-card" aria-label="诊前预问诊">
@@ -557,6 +589,6 @@ export function PrevisitApp() {
           </section>
         )}
       </div>
-    </>
+    </PhoneMockupFrame>
   )
 }

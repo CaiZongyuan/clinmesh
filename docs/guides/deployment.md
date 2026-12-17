@@ -89,7 +89,7 @@ pnpm guidelines:sync -- --check
 
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
-- **前端直配、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅保存在浏览器本地并通过请求头转发，不写入服务端数据库。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
+- **前端直配、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 保存在浏览器本地并通过请求头转发。预问诊绑定由服务端加密保存，不写入数据库或日志。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
 - **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
@@ -101,6 +101,28 @@ CLINMESH_AI_CONSULTATION_MODEL=provider/consultation-model
 ```
 
 缺少 consultation 模型时服务仍正常启动，仅自由问诊返回 `CONSULTATION_REPLY_UNAVAILABLE` 并保留医生提问供恢复后重试。
+
+### 工作台模型网络代理
+
+工作台自带密钥的模型请求默认直连。若服务器需要经过受信网络代理，在启动进程环境配置 `HTTPS_PROXY`，并在 `.env` 将 `CLINMESH_LLM_PROXY_HOSTS` 设为逗号分隔的完整公开域名，重启服务。仅 HTTPS 443 的精确匹配目标可使用该代理，遵循 `NO_PROXY`。私有主机白名单仍走原有直连校验。代理仅负责网络传输，工作台的模型、服务商和凭据保持不变。
+
+### 预问诊图片识别
+
+默认关闭。设置 `CLINMESH_PREVISIT_VISION_PATH=.data/previsit-vision.json`，在该文件写入以下配置并重启 Server。无需逐图登记。使用旧版 `images` 清单的部署应在升级前替换该配置。关闭时设为 `{"enabled":false}` 或移除环境变量并重启。
+
+```json
+{
+  "enabled": true
+}
+```
+
+启用前按[数据边界](../DATA.md#预问诊图片识别)确认模型服务可处理合成或已脱敏的报告和药盒图片。预问诊对话与图片识别共用同一个模型。工作台请选支持图文输入与流式回复的模型（BYOK 或本地 CLI）。图片配置仅控制启用状态，旧配置的 `model` 字段不再生效。配置 `CLINMESH_PREVISIT_WORKBENCH_ONLY=true` 时只使用工作台选择，缺少绑定时对话转入规则问诊且不发送图片。未开启此选项且未绑定工作台模型时，两者依次采用 `CLINMESH_AI_CONSULTATION_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`、`CLINMESH_AI_BRIEF_MODEL` 中首个可用的配置。Mock 模式不外发，模型不支持图片时不切换到其他服务。
+
+服务端自动恢复工作区模型和未过期的签发绑定，无需重新打开工作台。首次升级时，原有内存配置无法从历史日志恢复。同账号同工作区保存过的模型可在工作台登录或窗口重新获得焦点时同步。若旧配置没有账号归属，在模型设置页点击一次「保存配置」。主动切换模型或清空配置后，该工作区的历史签发绑定和旧标签页不能覆盖新选择。
+
+保留业务数据库所在的持久目录及稳定的 `CLINMESH_AUTH_SECRET`。同目录的 `<数据库文件名>.previsit-models.enc` 与 `<数据库文件名>.previsit-voice.enc` 分别用于存放预问诊模型和百炼语音加密配置，密钥派生绑定数据库绝对路径和认证密钥。服务端默认凭据及宿主机 CLI 凭据从当前环境读取。更换认证密钥或迁移数据库路径前，在停服时将旧加密文件移到受控备份位置，启动后重新同步。文件损坏或密钥不匹配时禁止读取旧绑定。
+
+上传入口提供外院报告、化验单、PDF 和药盒照片。选择图片后，输入区会标记「AI 识别」或「仅医生查看」。患者可以只发附件，也可同时输入说明。点「发送」或在输入框按回车，即确认将当次标记为「AI 识别」的图片逐张交给视觉模型。预览只供查看。报告图片在对话内展示文字小结与重点项，可切换全部结果、展开明细和核对原图。药盒保留名称与规格摘录。PDF 仅供医生查看。上传前需遮挡姓名、病历号、条码及含身份信息的水印，图片重编码不能自动遮挡这些内容。
 
 ### 语音识别与合成（阿里云百炼）
 

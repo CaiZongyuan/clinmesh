@@ -32,6 +32,7 @@ import {
   useLlmSettings,
   type StoredLlmSettings,
 } from '../../shell/llm-settings-storage.ts'
+import { syncActiveLlmProviderBestEffort } from './agent-sessions-api.ts'
 
 export interface AssistantModelPickerProps {
   catalog: LlmProviderCatalogResponse | undefined
@@ -155,7 +156,7 @@ export function AssistantModelPicker({
   }, [localProviders, trimmedQuery])
 
   const selectLocalModel = (provider: LlmLocalProviderSummary, model: LlmCatalogModel) => {
-    updateLlmSettings(current => ({
+    const next = updateLlmSettings(current => ({
       ...current,
       mockMode: false,
       assistant: {
@@ -165,19 +166,21 @@ export function AssistantModelPicker({
         reasoningEffort: clampReasoningForModel(current.assistant.reasoningEffort, model),
       },
     }))
+    void syncActiveLlmProviderBestEffort(next)
     setOpen(false)
   }
 
   const selectMockMode = () => {
-    updateLlmSettings(current => ({
+    const next = updateLlmSettings(current => ({
       ...current,
       mockMode: true,
     }))
+    void syncActiveLlmProviderBestEffort(next)
     setOpen(false)
   }
 
   const selectByokMode = () => {
-    updateLlmSettings(current => ({
+    const next = updateLlmSettings(current => ({
       ...current,
       mockMode: false,
       assistant: {
@@ -186,6 +189,7 @@ export function AssistantModelPicker({
         modelId: current.assistant.modelId.trim() || DEFAULT_PROVIDER_MODELS[current.provider],
       },
     }))
+    void syncActiveLlmProviderBestEffort(next)
     setOpen(false)
   }
 

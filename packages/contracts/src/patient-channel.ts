@@ -131,6 +131,43 @@ export const previsitAttachmentRefSchema = z.strictObject({
 })
 export type PrevisitAttachmentRef = z.infer<typeof previsitAttachmentRefSchema>
 
+export const previsitRecognitionInputSchema = z.strictObject({
+  attachmentId: z.uuid(),
+  expectedRevision: z.int().nonnegative(),
+  consent: z.literal(true),
+})
+export type PrevisitRecognitionInput = z.infer<typeof previsitRecognitionInputSchema>
+
+export const previsitReportItemSchema = z.strictObject({
+  name: z.string().trim().min(1).max(32),
+  value: z.string().trim().min(1).max(64),
+  reference: z.string().trim().min(1).max(48).optional(),
+  flag: z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常']).optional(),
+  status: z.enum(['high', 'low', 'marked', 'within', 'unknown', 'conflict']),
+  explanation: z.string().trim().min(1).max(240).optional(),
+})
+export type PrevisitReportItem = z.infer<typeof previsitReportItemSchema>
+
+export const previsitReportSchema = z.strictObject({
+  kind: z.enum(['lab', 'exam']),
+  summary: z.string().trim().min(1).max(400),
+  items: z.array(previsitReportItemSchema).min(1).max(24),
+})
+export type PrevisitReport = z.infer<typeof previsitReportSchema>
+
+export const previsitRecognizedSchema = z.strictObject({
+  status: z.literal('recognized'),
+  text: z.string().trim().min(1).max(240),
+  report: previsitReportSchema.optional(),
+})
+export type PrevisitRecognized = z.infer<typeof previsitRecognizedSchema>
+
+export const previsitRecognitionResultSchema = z.discriminatedUnion('status', [
+  previsitRecognizedSchema,
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['no-model', 'model-not-found', 'length', 'provider']).optional() }),
+])
+export type PrevisitRecognitionResult = z.infer<typeof previsitRecognitionResultSchema>
+
 // ── Previsit Content & Shell-Slot Schemas (Swappable Content Boundary) ────────
 
 export const previsitRespondentSchema = z.enum(['self', 'family'])
@@ -305,6 +342,19 @@ export const previsitChoiceOptionSchema = z.strictObject({
   redFlag: z.boolean().optional(),
   redFlagLabel: safeText(1, 80).optional(),
   familyHistory: z.boolean().optional(),
+  bodyParts: z.array(safeText(1, 64)).max(6).optional(),
+  bodyPartUnsure: z.boolean().optional(),
+  duration: safeText(1, 64).optional(),
+  timing: safeText(1, 64).optional(),
+  findingLabel: safeText(1, 80).optional(),
+  findingValue: safeText(1, 160).optional(),
+  allergyStatus: previsitAllergyStatusSchema.optional(),
+  allergies: z.array(safeText(1, 64)).max(6).optional(),
+  chronicStatus: previsitChronicStatusSchema.optional(),
+  chronicItems: z.array(safeText(1, 64)).max(6).optional(),
+  preVisitMedication: safeText(1, 128).optional(),
+  revisitAdherence: safeText(1, 64).optional(),
+  revisitNeeds: z.array(safeText(1, 64)).max(4).optional(),
 })
 export type PrevisitChoiceOption = z.infer<typeof previsitChoiceOptionSchema>
 
@@ -399,8 +449,8 @@ export const previsitAssistInputSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mode: z.literal('turn'),
     ...previsitAssistBaseInputFields,
-    turnNumber: z.int().min(1).max(6),
-    transcript: z.array(previsitTranscriptEntrySchema).max(20).default([]),
+    turnNumber: z.int().min(1).max(10),
+    transcript: z.array(previsitTranscriptEntrySchema).max(32).default([]),
     askedWidgetKinds: z.array(previsitWidgetKindSchema).max(16).default([]),
     agentFindings: z.array(previsitAgentFindingSchema).max(16).default([]),
     allergyStatus: previsitAllergyStatusSchema.default('unanswered'),

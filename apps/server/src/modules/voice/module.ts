@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'node:http'
 import type { ModuleDefinition } from '../../kernel/index.ts'
 import { AGENT_RUNTIME_PORT } from '../agent-runtime/ports.ts'
-import { IDENTITY_PORT, type IdentityPort } from '../identity/ports.ts'
+import { IDENTITY_PORT, PATIENT_CHANNEL_PORT, type IdentityPort, type PatientChannelPort } from '../identity/ports.ts'
 import { attachVoiceSttWebSocket, createVoiceRouter } from './http/routes.ts'
 import { VOICE_PORT, type VoicePort } from './ports.ts'
 
@@ -21,15 +21,49 @@ const VOICE_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT, AGENT_RUNTIME_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-function bindVoicePort(voice: VoicePort): VoicePort {
+function bindVoicePort(voice: VoicePort, patientChannel: PatientChannelPort | undefined): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
     limiter: voice.limiter,
     getConfig: overrides => voice.getConfig(overrides),
     synthesize: (request, overrides, signal) => voice.synthesize(request, overrides, signal),
     openSttSession: input => voice.openSttSession(input),
+    ...(voice.syncWorkspaceVoiceOverrides !== undefined
+      ? {
+          syncWorkspaceVoiceOverrides: (workspaceId, overrides, syncOptions) => (
+            voice.syncWorkspaceVoiceOverrides!(workspaceId, overrides, syncOptions)
+          ),
+        }
+      : {}),
+    ...(voice.bindPrevisitVoiceOverrides !== undefined
+      ? {
+          bindPrevisitVoiceOverrides: (workspaceId, sessionId, expiresAtIso, overrides, virtualNow) => (
+            voice.bindPrevisitVoiceOverrides!(workspaceId, sessionId, expiresAtIso, overrides, virtualNow)
+          ),
+        }
+      : {}),
+    ...(voice.clearPrevisitVoiceSession !== undefined
+      ? {
+          clearPrevisitVoiceSession: sessionId => voice.clearPrevisitVoiceSession!(sessionId),
+        }
+      : {}),
+    ...(voice.resolvePrevisitVoiceOverrides !== undefined
+      ? {
+          resolvePrevisitVoiceOverrides: (workspaceId, sessionId) => (
+            voice.resolvePrevisitVoiceOverrides!(workspaceId, sessionId)
+          ),
+        }
+      : {}),
+    ...(voice.isPrevisitVoiceAvailable !== undefined
+      ? {
+          isPrevisitVoiceAvailable: (workspaceId, sessionId) => (
+            voice.isPrevisitVoiceAvailable!(workspaceId, sessionId)
+          ),
+        }
+      : {}),
+    ...(voice.close !== undefined ? { close: () => voice.close!() } : {}),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
-      attachVoiceSttWebSocket(server, { identity, voice })
+      attachVoiceSttWebSocket(server, { identity, voice, patientChannel })
     ),
   }
 }
@@ -41,12 +75,14 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(AGENT_RUNTIME_PORT)
 
-      const boundVoice = bindVoicePort(options.voice)
+      const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      const boundVoice = bindVoicePort(options.voice, patientChannel)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
         identity,
         voice: boundVoice,
+        patientChannel,
       }))
       options.onAttach?.(boundVoice)
 
@@ -64,6 +100,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
           }
         },
         shutdown: () => {
+          boundVoice.close?.()
           options.onDetach?.()
         },
       }

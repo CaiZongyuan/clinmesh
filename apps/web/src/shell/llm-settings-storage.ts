@@ -89,10 +89,32 @@ export function readLlmSettings(): StoredLlmSettings {
   }
 }
 
+let activeScope: string | undefined
+
+export function bindModelSettingsScope(userId: string, workspaceId: string) {
+  const scope = JSON.stringify([userId, workspaceId])
+  activeScope = scope
+  return () => { if (activeScope === scope) activeScope = undefined }
+}
+
+export function readRestorableModelSettings(userId: string, workspaceId: string): StoredLlmSettings | undefined {
+  try {
+    const raw = window.localStorage.getItem(LLM_SETTINGS_STORAGE_KEY)
+    if (!raw) return undefined
+    const stored = storedLlmSettingsSchema.extend({ ownerScope: z.string() }).safeParse(JSON.parse(raw))
+    if (stored.success && stored.data.ownerScope === JSON.stringify([userId, workspaceId])) {
+      return stored.data
+    }
+  } catch {
+    // Legacy and unscoped settings require an explicit model selection.
+  }
+  return undefined
+}
+
 export function writeLlmSettings(next: StoredLlmSettings): void {
   if (typeof window === 'undefined') return
   try {
-    const serialized = JSON.stringify(next)
+    const serialized = JSON.stringify({ ...next, ownerScope: activeScope })
     window.localStorage.setItem(LLM_SETTINGS_STORAGE_KEY, serialized)
     cachedRaw = serialized
     cachedSnapshot = next

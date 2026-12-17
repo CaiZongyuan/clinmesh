@@ -2,6 +2,7 @@ import {
   PREVISIT_MAX_ATTACHMENT_BYTES,
   previsitAssistInputSchema,
   previsitIntakeSubmitInputSchema,
+  previsitRecognitionInputSchema,
   previsitUploadableAttachmentKindSchema,
 } from '@clinmesh/contracts/patient-channel'
 import { Hono, type Context } from 'hono'
@@ -112,6 +113,14 @@ export function createPrevisitRouter(deps: {
     ))
   ))
 
+  router.post('/api/patient-channel/previsit/attachments/recognize', context => (
+    handlePrevisitPost(context, previsitRecognitionInputSchema, (session, input) => (
+      previsit.recognizeAttachment(
+        session, input, () => authenticatePrevisitSession(context, channel), context.req.raw.signal,
+      )
+    ))
+  ))
+
   router.post('/api/patient-channel/previsit/attachments', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
@@ -160,6 +169,7 @@ export function createPrevisitRouter(deps: {
       return new Response(new Uint8Array(binary.bytes), {
         status: 200,
         headers: {
+          ...(binary.visionAllowed ? { 'X-Previsit-Vision': 'allowed' } : {}),
           'Cache-Control': 'private, no-store',
           'Content-Disposition': `inline; filename="previsit-${attachmentId}.${ext}"`,
           'Content-Security-Policy': "default-src 'none'; sandbox",

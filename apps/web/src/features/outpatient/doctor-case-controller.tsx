@@ -229,6 +229,11 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       readonly importedValues: Partial<Record<PrevisitImportableDocumentField, string>>
     }>
   >({})
+  const [handledPrevisitPrompts, setHandledPrevisitPrompts] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => { setHandledPrevisitPrompts(new Set()) }, [pageScope])
+  const markPrevisitPromptHandled = useCallback((promptKey: string) => {
+    setHandledPrevisitPrompts(prev => (prev.has(promptKey) ? prev : new Set(prev).add(promptKey)))
+  }, [])
   const firstVisitHistoryRef = useRef<HTMLTextAreaElement>(null)
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
@@ -469,14 +474,29 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
             const canImportPrevisitDraft = activeCase.encounter.status === 'in-progress'
               && signedCount === 0
               && (!usesFirstVisitRecord || activeCase.status === 'first-visit')
-            const previsitImportDisabledReason = signedCount > 0
-              ? (locale === 'zh-CN' ? '病历已签署，请在修订时人工核对诊前自述' : 'Record already signed; review manually during revision')
-              : activeCase.encounter.status !== 'in-progress'
-                ? (locale === 'zh-CN' ? '就诊未处于进行中，无法写入病历草稿' : 'Encounter is not in progress')
-                : usesFirstVisitRecord && activeCase.status !== 'first-visit'
-                  ? (locale === 'zh-CN' ? '首诊记录阶段已结束，请人工核对诊前自述' : 'First-visit record stage has ended; review manually')
-                  : undefined
             const activeImportRecord = previsitImportByCase[activeCase.caseId]
+            const canApplyPrevisitDraft = (previsitSession: PrevisitSummarySession): boolean => {
+              if (!canImportPrevisitDraft) return false
+              if (activeImportRecord?.sessionId === previsitSession.sessionId && activeImportRecord.importedFields.length > 0) {
+                return false
+              }
+              if (usesFirstVisitRecord) {
+                const field = firstVisitHistoryRef.current
+                const currentHistory = field !== null
+                  ? field.value
+                  : (activeCase.drafts?.firstVisit?.historyOfPresentIllness ?? '')
+                return applyPrevisitFirstVisitImport(currentHistory, previsitSession.clinicalDraft).importedFields.length > 0
+              }
+              const baseline = createWorkingClinicalDocument(activeCase)
+              const current = workingClinicalDocuments[activeCase.caseId] ?? baseline
+              return applyPrevisitDraftImport({
+                current,
+                baseline,
+                persistedDraft: activeCase.clinicalDocument?.draft,
+                manualFields: manualPrevisitFieldsByCase[activeCase.caseId],
+                draft: previsitSession.clinicalDraft,
+              }).importedFields.length > 0
+            }
             const handleImportPrevisitDraft = (previsitSession: PrevisitSummarySession) => {
               if (activeImportRecord?.sessionId === previsitSession.sessionId && activeImportRecord.importedFields.length > 0) {
                 return
@@ -598,12 +618,14 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
             return <>
               {activeCase.status !== 'awaiting-triage' && activeCase.status !== 'awaiting-doctor' ? (
                 <PrevisitSummary
+                  canApplyDraft={canApplyPrevisitDraft}
                   canImportDraft={canImportPrevisitDraft}
                   caseId={activeCase.caseId}
-                  importDisabledReason={previsitImportDisabledReason}
+                  handledPromptKeys={handledPrevisitPrompts}
                   importFeedback={activeImportRecord}
                   locale={locale}
                   onImportDraft={handleImportPrevisitDraft}
+                  onMarkPromptHandled={markPrevisitPromptHandled}
                   onUndoImport={handleUndoPrevisitImport}
                   scope={[session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId]}
                 />
