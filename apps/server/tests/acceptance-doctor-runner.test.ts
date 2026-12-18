@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { expect, it, type TestContext } from 'vitest'
 import { parseAcceptanceArgs } from '../src/acceptance-runner-cli.ts'
 import { runAcceptanceSuite } from '../src/acceptance/runner.ts'
+import { historyEvent } from './fixtures/previsit-turn.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 async function stub(context: TestContext, id?: string) {
@@ -31,12 +32,12 @@ async function stub(context: TestContext, id?: string) {
       .parse(JSON.parse(data.messages.at(-1)!.content))
     if (schema === 'doctor_recommendations' && payload.chiefComplaint) complaints.push(payload.chiefComplaint)
     if (!id && calls.length > 1) return res.writeHead(503).end()
-    const change = { concept: 'symptom.chest-discomfort', subject: 'self', status: 'present', time: null, q: {},
+    const consultationChange = { concept: 'symptom.chest-discomfort', subject: 'self', status: 'present', time: null, q: {},
       quote: '最近走快了会胸闷，歇一会儿就好。' }
     const responses: Record<string, unknown> = {
       previsit_intake: { reply: '您好，哪里不舒服？', gap: null, guides: [], card: null,
-        intents: [], changes: payload.text ? [change] : [], needsOnsite: false, closure: null },
-      consultation_history_increment: { changes: [change] },
+        intents: [], changes: payload.text ? [historyEvent('symptom.chest-discomfort')] : [], needsOnsite: false, closure: null },
+      consultation_history_increment: { changes: [consultationChange] },
       background_draft: { summaryZh: '暂无新增书写建议', proposals: [] },
       doctor_recommendations: {
         ...(id === 'DR-01' && { suggestedPackId: 'coronary-cad', quote: payload.visitFacts?.facts[0]?.sources[0]?.quote }),
@@ -80,7 +81,8 @@ it('DR-01 普通号胸闷预问诊意外降级后保留原话并立即停止四�
   expect(report.cases[0]?.attempts[0]?.error).toBeUndefined()
   expect(calls.map(call => call.schema)).toEqual(['previsit_intake', 'previsit_intake'])
   expect(report.cases[0]?.attempts[0]?.diagnostics.turns.at(-1)).toMatchObject({
-    modelUnavailable: true, raw: { messages: [{ text: '最近走快了会胸闷，歇一会儿就好。' }] },
+    modelUnavailable: true, fallbackReason: { category: 'http', httpStatus: 503 },
+    raw: { messages: [{ text: '最近走快了会胸闷，歇一会儿就好。' }] },
   })
   expect(readFileSync(markdownPath, 'utf8')).toContain('最近走快了会胸闷')
 })
@@ -95,6 +97,7 @@ it.for(['DR-01', 'DR-02', 'DR-03', 'DR-04'])('%s 从挂号接诊到真实建议�
   expect(attempt?.passed).toBe(true)
   for (const call of calls) expect(call).toMatchObject({ model: 'gpt-5.6-luna', reasoning: 'medium' })
   if (id === 'DR-01') {
+    expect(attempt?.diagnostics.turns.at(-1)?.processing).toMatchObject({ candidates: 1, accepted: 1, rejected: [] })
     expect(attempt?.diagnostics.doctor?.advice?.suggestedPack).toMatchObject({
       packId: 'coronary-cad', quote: '最近走快了会胸闷，歇一会儿就好。',
     })
