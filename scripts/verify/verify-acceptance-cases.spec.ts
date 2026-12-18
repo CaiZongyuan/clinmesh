@@ -15,7 +15,7 @@ import {
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const tempDirs: string[] = []
 
-function makeTempRepo(withBaseline = true): string {
+function makeTempRepo(withBaseline = true, pendingIds: string[] = []): string {
   const dir = mkdtempSync(join(tmpdir(), 'clinmesh-acceptance-verify-'))
   tempDirs.push(dir)
   mkdirSync(join(dir, 'data/manifests'), { recursive: true })
@@ -25,7 +25,11 @@ function makeTempRepo(withBaseline = true): string {
     join(dir, ACCEPTANCE_CASES_RELATIVE_PATH),
   )
   if (withBaseline) {
-    copyFileSync(resolve(REPO_ROOT, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH), join(dir, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH))
+    writeFileSync(join(dir, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH), JSON.stringify({
+      schema: 'clinmesh.acceptance-cases-pending/v1',
+      note: '测试基线',
+      pending: pendingIds.map(id => ({ id, tickets: ['T19'] })),
+    }))
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir })
     git('init', '-q', '-b', 'issue-683-outpatient')
     git('add', '.')
@@ -124,16 +128,8 @@ describe('SYS-04 & SYS-06 冻结用例哈希与确定性用例覆盖门禁', () 
   })
 
   it('SYS-06 待交付清单中的编号已有活跃测试时判失败，迫使实现票删减清单', () => {
-    const dir = makeTempRepo()
-    const pendingContent = readFileSync(resolve(REPO_ROOT, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH), 'utf8')
-    writeFileSync(join(dir, PENDING_ACCEPTANCE_CASES_RELATIVE_PATH), pendingContent, 'utf8')
-
-    // Cover all non-pending IDs PLUS one pending ID (PF-03) while PF-03 is still in pending list
-    const covered = [
-      'PF-01', 'PF-02', 'PF-03', 'PF-08', 'PF-09', 'PF-12',
-      'DR-11', 'DR-13',
-      'SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'SYS-05', 'SYS-06',
-    ]
+    const dir = makeTempRepo(true, ['PF-03'])
+    const covered = verifyFrozenCasesHash(dir).deterministicCaseIds
     writeFileSync(
       join(dir, 'apps/server/tests/stale-pending.test.ts'),
       covered.map(id => `it('${id} covered', () => {})`).join('\n') + '\n',
@@ -143,6 +139,7 @@ describe('SYS-04 & SYS-06 冻结用例哈希与确定性用例覆盖门禁', () 
     const result = verifyDeterministicCaseCoverage(dir)
     expect(result.ok).toBe(false)
     expect(result.stalePendingIds).toEqual(['PF-03'])
+    expect(result.errors).toHaveLength(1)
     expect(result.errors.some(err => err.includes('PF-03'))).toBe(true)
   })
 

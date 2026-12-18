@@ -127,6 +127,7 @@ export interface ClinicalProposalPort {
     subjectKind: ClinicalChangesetSubjectKind,
     subjectId: string,
   ): readonly OpenChangesetDraftGroupSummary[]
+  readDraftChiefComplaint(context: ActorContext, caseId: string): string | undefined
   readChangeset(
     context: ActorContext,
     query: ReadClinicalChangesetQuery,

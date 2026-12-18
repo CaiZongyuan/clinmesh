@@ -91,10 +91,10 @@ export async function collectAndObserveInvestigationReports(doctor: Page, cashie
   await expect(doctor.getByRole('table').getByText('135', { exact: true })).toBeVisible()
   await doctor.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
   await doctor.getByRole('button', { name: '胸片 待查看', exact: true }).click()
-  await expect(doctor.getByText(reported.imaging!.report!.impression, { exact: true })).toBeVisible()
+  await expect(doctor.getByRole('region', { name: '放射申请详情', exact: true }).getByText(reported.imaging!.report!.impression, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开影像', exact: true })).toBeVisible()
   await doctor.getByRole('tab', { name: /^病理会诊(?:\s+\d+)?$/ }).click()
   await doctor.getByRole('button', { name: '乳腺切片病理会诊 待查看', exact: true }).click()
-  await expect(doctor.getByText(reported.pathology!.report!.diagnosis, { exact: true })).toBeVisible()
+  await expect(doctor.getByRole('region', { name: '申请详情', exact: true }).getByText(reported.pathology!.report!.diagnosis, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开切片', exact: true })).toBeVisible()
 }
