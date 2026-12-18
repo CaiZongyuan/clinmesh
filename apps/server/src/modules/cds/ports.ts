@@ -786,7 +786,10 @@ export interface CdsPort {
     receipt?: ClinicalQualityReceipt
   }
   attachAdviceHost?(host: AdviceHost): void
-  readAdviceHistory(context: ActorContext, caseId: string): ClinicalPromptBundle['adviceHistory']
+  readAdviceHistory(context: ActorContext, caseId: string): {
+    adviceHistory: NonNullable<ClinicalPromptBundle['adviceHistory']>
+    adviceRuns: NonNullable<ClinicalPromptBundle['adviceRun']>[]
+  }
   readOutpatientClinicalPrompts(
     context: ActorContext,
     caseId: string,

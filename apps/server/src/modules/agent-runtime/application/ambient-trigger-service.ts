@@ -1,6 +1,5 @@
 import type { AmbientRunRepository } from '../infra/ambient-run-repository.ts'
 import { randomUUID } from 'node:crypto'
-import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   AmbientSourceLocator,
   ChangesetSourceReference,
@@ -38,12 +37,15 @@ import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../../identity/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
 import type { AmbientVoiceReaderPort } from '../ports.ts'
 
-type ClinicalNoteField = (typeof CLINICAL_NOTE_FIELDS)[number]
+const REVIEW_FIELDS = [...CLINICAL_NOTE_FIELDS, 'menstrualHistory', 'obstetricHistory'] as const
+type ClinicalNoteField = (typeof REVIEW_FIELDS)[number]
 
 type DocumentFieldName =
   | 'chiefComplaint'
   | 'historyOfPresentIllness'
   | 'priorMedicalHistory'
+  | 'menstrualHistory'
+  | 'obstetricHistory'
   | 'familyHistory'
   | 'allergyHistory'
   | 'physicalExamination'
@@ -56,6 +58,8 @@ const NOTE_TO_DOCUMENT_FIELD: Readonly<Record<ClinicalNoteField, DocumentFieldNa
   chiefComplaint: 'chiefComplaint',
   presentIllness: 'historyOfPresentIllness',
   pastHistory: 'priorMedicalHistory',
+  menstrualHistory: 'menstrualHistory',
+  obstetricHistory: 'obstetricHistory',
   familyHistory: 'familyHistory',
   allergyHistory: 'allergyHistory',
   physicalExamination: 'physicalExamination',
@@ -71,6 +75,8 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   historyOfPresentIllness: '现病史',
   pastHistory: '既往史',
   priorMedicalHistory: '既往史',
+  menstrualHistory: '月经史',
+  obstetricHistory: '孕产史',
   familyHistory: '家族史',
   allergyHistory: '过敏史',
   physicalExamination: '体格检查',
@@ -107,21 +113,11 @@ const AMBIENT_SYSTEM_PROMPT = [
 ].join('\n')
 
 const AMBIENT_TRIGGER_TIMEOUT_MS = 45_000
-const MAX_EXTERNAL_EVENTS_PER_CASE = 20
-
 interface ActiveRunState {
   readonly generation: number
   readonly runId: string
   readonly abort: AbortController
   readonly promise: Promise<void>
-}
-
-interface StoredExternalEvent {
-  readonly id: string
-  readonly at: string
-  readonly changeKind: ExternalDocumentEvidenceChangedHookPayload['changeKind']
-  readonly documentId: string
-  readonly documentVersion: number
 }
 
 export interface AmbientTriggerServiceOptions {
@@ -198,7 +194,7 @@ function readCurrentFieldValues(
   const noteGroup = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
   const groupPayload = noteGroup?.payload ?? {}
 
-  for (const field of CLINICAL_NOTE_FIELDS) {
+  for (const field of REVIEW_FIELDS) {
     const docField = NOTE_TO_DOCUMENT_FIELD[field]
     const fromGroup = normalizeText(groupPayload[field])
     const fromDraft = normalizeText(legacyDraft?.[docField])
@@ -208,32 +204,11 @@ function readCurrentFieldValues(
   return result
 }
 
-function readPrevisitText(outpatient: OutpatientPort, actor: ActorContext, caseId: string): {
-  summary: string
-  quotes: Array<{ turn: number; quote: string }>
-  latestAt?: string | undefined
-} | undefined {
-  try {
-    const previsit = outpatient.previsitSummary(actor, caseId)
-    const latest = previsit.sessions[0]
-    if (!latest) return undefined
-    const latestAt = latest.sources.at(-1)?.at
-    return {
-      summary: latest.summary,
-      quotes: latest.sources.slice(0, 12).map(item => ({ turn: item.turn, quote: item.quote })),
-      ...(latestAt ? { latestAt } : {}),
-    }
-  } catch {
-    return undefined
-  }
-}
-
 export class AmbientTriggerService {
   readonly #options: AmbientTriggerServiceOptions
   readonly #activeByCase = new Map<string, ActiveRunState>()
   readonly #pausedCases = new Set<string>()
   readonly #lastDoctorActorByCase = new Map<string, ActorContext>()
-  readonly #externalEventsByCase = new Map<string, StoredExternalEvent[]>()
   readonly #generationByCase = new Map<string, number>()
   #attachedVoiceReader: AmbientVoiceReaderPort | undefined
   #attachedVoiceUnsub: (() => void) | undefined
@@ -314,18 +289,6 @@ export class AmbientTriggerService {
 
   recordExternalDocumentEvent(payload: ExternalDocumentEvidenceChangedHookPayload): void {
     if (!payload.caseId) return
-    const key = caseKey(payload.context, payload.caseId)
-    const events = this.#externalEventsByCase.get(key) ?? []
-    events.unshift({
-      id: `ext-${payload.changeKind}-${payload.documentId}-v${payload.documentVersion}-${events.length}`,
-      at: payload.recordedAt,
-      changeKind: payload.changeKind,
-      documentId: payload.documentId,
-      documentVersion: payload.documentVersion,
-    })
-    if (events.length > MAX_EXTERNAL_EVENTS_PER_CASE) events.length = MAX_EXTERNAL_EVENTS_PER_CASE
-    this.#externalEventsByCase.set(key, events)
-
     if (payload.changeKind === 'adopted' || payload.changeKind === 'replaced') {
       this.schedule(payload.context, payload.caseId, 'external-document')
     }
@@ -900,7 +863,6 @@ export class AmbientTriggerService {
       throw new Error('Outpatient service unavailable')
     }
     const detail = outpatient.doctorCaseDetail(actor, caseId)
-    this.#rememberDoctorActor(actor, caseId)
 
     const key = caseKey(actor, caseId)
     const clinicalProposal = this.#options.resolveClinicalProposal()
@@ -908,23 +870,28 @@ export class AmbientTriggerService {
     const cds = this.#options.resolveCds()
     const voice = this.#attachedVoiceReader ?? this.#options.resolveVoice()
 
-    const changeset = clinicalProposal
+    const changeset = clinicalProposal && detail.encounter.status !== 'completed'
       ? clinicalProposal.readChangeset(actor, { subjectKind: 'outpatient', subjectId: caseId }).changeset
       : null
     const ambientView: AmbientView | undefined = voice?.readAmbientScribe?.(actor, caseId)
-    const previsit = readPrevisitText(outpatient, actor, caseId)
+    const previsit = detail.status === 'awaiting-doctor' ? undefined : outpatient.previsitSummary(actor, caseId)
     const factLedger = clinicalEvidence?.readPatientClinicalFactLedger(actor, detail.patient.id, {})
 
-    let adviceHistory: OutpatientAdviceRevision[] = []
-    if (cds) {
-      try {
-        adviceHistory = cds.readAdviceHistory(actor, caseId) ?? []
-      } catch {
-        adviceHistory = []
-      }
-    }
+    const { adviceHistory, adviceRuns } = cds?.readAdviceHistory(actor, caseId) ?? { adviceHistory: [], adviceRuns: [] }
 
     const timeline: EncounterReviewTimelineEntry[] = []
+    if (detail.encounter.status === 'completed') {
+      const { completedAt } = outpatient.doctorCompletedCaseDetail(actor, caseId)
+      timeline.push({
+        id: `completion:${detail.encounter.id}`,
+        at: completedAt,
+        actorKind: 'doctor',
+        actorLabel: '医生',
+        category: 'completion',
+        title: '完诊',
+        body: '',
+      })
+    }
     for (const event of detail.timeAdvances ?? []) {
       timeline.push({
         id: 'advance:' + event.occurredAt,
@@ -937,17 +904,31 @@ export class AmbientTriggerService {
       })
     }
 
-    if (previsit?.latestAt) {
+    const handoff = previsit?.handoff
+    if (handoff) {
       timeline.push({
         id: `previsit-summary:${caseId}`,
-        at: previsit.latestAt,
-        actorKind: 'patient',
-        actorLabel: '患者 · 诊前预问诊',
+        at: handoff.handedAt,
+        actorKind: handoff.reviewed ? 'patient' : 'system',
+        actorLabel: '诊前预问诊',
         category: 'previsit',
-        title: '患者确认诊前摘要',
-        body: previsit.summary,
-        field: 'chiefComplaint',
+        title: handoff.reviewed ? '患者核对后交出' : '接诊时交出 · 患者未核对',
+        body: handoff.summary || handoff.chiefComplaint || '未知',
       })
+    } else {
+      for (const session of previsit?.sessions ?? []) {
+        for (const source of session.sources) {
+          timeline.push({
+            id: `previsit:${session.sessionId}:${source.turn}:${source.version}`,
+            at: source.at,
+            actorKind: 'patient',
+            actorLabel: session.respondent === 'family' ? '家属' : '患者',
+            category: 'previsit',
+            title: '预问诊原话 · 核对状态未知',
+            body: source.quote,
+          })
+        }
+      }
     }
 
     if (detail.triage?.recordedAt) {
@@ -1004,41 +985,22 @@ export class AmbientTriggerService {
       })
     }
 
-    for (const ext of this.#externalEventsByCase.get(key) ?? []) {
-      const labelByKind: Record<StoredExternalEvent['changeKind'], string> = {
-        adopted: '医生核实并采信外院资料',
-        archived: '医生忽略外院资料',
-        replaced: '外院资料已替换原件（旧采信已失效）',
-      }
-      timeline.push({
-        id: ext.id,
-        at: ext.at,
-        actorKind: ext.changeKind === 'replaced' ? 'patient' : 'doctor',
-        actorLabel: ext.changeKind === 'replaced' ? '患者 · 外院资料' : '医生 · 外院核验',
-        category: 'external-document',
-        title: labelByKind[ext.changeKind],
-        body: `文档 DocumentReference/${ext.documentId}（v${ext.documentVersion}）`,
-        sourceRef: `DocumentReference/${ext.documentId}`,
-      })
-    }
-
     for (const fact of (factLedger?.facts ?? []).filter(item =>
       item.institutionScope === 'external'
-      && item.recordStatus !== 'entered-in-error'
-      && item.eligibleForScoringAndRedLine
-      && !item.isExpiredAtAsOf
-      && !item.requiresRecheckPrompt,
+      && item.provenance.reportedFact?.subjectKind === 'outpatient'
+      && item.provenance.reportedFact.subjectId === caseId
+      && item.clinicianVerification.verified,
     )) {
-      if (!fact.reportedAt) continue
+      if (!fact.clinicianVerification.verifiedAt) continue
       timeline.push({
         id: `ext-fact:${fact.factId}`,
-        at: fact.reportedAt,
+        at: fact.clinicianVerification.verifiedAt,
         actorKind: 'doctor',
         actorLabel: '外院采信依据',
         category: 'external-document',
         title: `已采信外院所见 · ${fact.itemCode.display}`,
         body: fact.value.rawText,
-        sourceRef: `${fact.provenance.recordType}/${fact.provenance.recordId}`,
+        sourceRef: fact.provenance.recordId,
       })
     }
 
@@ -1144,9 +1106,7 @@ export class AmbientTriggerService {
 
     const resolveOriginMeta = (
       field: ClinicalNoteField,
-      value: string,
       origins: ClinicalChangesetView['groups'][number]['fieldOrigins'] | undefined,
-      reportSummaryText: string | undefined,
     ): {
       readonly sourceKind: EncounterReviewFieldChange['sourceKind']
       readonly status: EncounterReviewFieldChange['status']
@@ -1173,11 +1133,12 @@ export class AmbientTriggerService {
           ...(origin.rationale ? { rationale: origin.rationale } : {}),
         }
       }
-      if (field === 'auxiliaryExamination' && reportSummaryText && normalizeText(reportSummaryText) === value) {
+      if (!origin) return { sourceKind: 'unknown', status: 'unknown', actorLabel: '未知' }
+      if (origin.adoptionMode === 'auto-applied') {
         return {
-          sourceKind: 'report-summary',
+          sourceKind: origin.sourceKind,
           status: 'auto-applied',
-          actorLabel: '报告摘要',
+          actorLabel: origin.sourceKind === 'report-summary' ? '报告摘要' : '自动带入',
         }
       }
       return {
@@ -1214,13 +1175,13 @@ export class AmbientTriggerService {
         })
       }
 
-      for (const field of CLINICAL_NOTE_FIELDS) {
+      for (const field of REVIEW_FIELDS) {
         if (pendingDraftFields.has(field)) continue
         const payloadVal = normalizeText(noteGroup.payload[field])
         if (!payloadVal) continue
         const origin = noteGroup.fieldOrigins?.[`clinicalNote.${field}`]
         if (!origin) continue
-        const meta = resolveOriginMeta(field, payloadVal, noteGroup.fieldOrigins, noteGroup.reportSummary?.text)
+        const meta = resolveOriginMeta(field, noteGroup.fieldOrigins)
         recordChanges.push({
           id: `adopted:${noteGroup.groupId}:${field}`,
           field,
@@ -1255,7 +1216,7 @@ export class AmbientTriggerService {
     for (let index = signedDocs.length - 1; index >= 0; index -= 1) {
       const currentDoc = signedDocs[index]!
       const prevDoc = index > 0 ? signedDocs[index - 1] : undefined
-      for (const field of CLINICAL_NOTE_FIELDS) {
+      for (const field of REVIEW_FIELDS) {
         const docField = NOTE_TO_DOCUMENT_FIELD[field]
         const afterVal = normalizeText(currentDoc.content[docField])
         const beforeVal = normalizeText(prevDoc?.content[docField])
@@ -1263,7 +1224,7 @@ export class AmbientTriggerService {
         if (afterVal === beforeVal) continue
         const snapshot = currentDoc.originSnapshot
         const origin = snapshot?.fieldOrigins['clinicalNote.' + field]
-        const meta = resolveOriginMeta(field, afterVal, snapshot?.fieldOrigins, undefined)
+        const meta = resolveOriginMeta(field, snapshot?.fieldOrigins)
         const signature = `医生签署 · 第 ${currentDoc.revisionNumber} 版`
         recordChanges.push({
           id: `signed:${currentDoc.compositionId}:${field}`,
@@ -1271,7 +1232,7 @@ export class AmbientTriggerService {
           fieldLabel: fieldLabel(field),
           at: currentDoc.signedAt,
           ...meta,
-          actorLabel: origin ? signature + ' · ' + meta.actorLabel : signature,
+          actorLabel: signature + ' · ' + meta.actorLabel,
           groupId: snapshot?.groupId,
           draftId: origin?.draftId,
           sourceReferences: origin?.sourceReferences?.map(ref => `${ref.reference}@v${ref.versionId}`),
@@ -1307,6 +1268,7 @@ export class AmbientTriggerService {
       recordChanges,
       agentWorkLog,
       adviceHistory,
+      adviceRuns,
     })
   }
 }

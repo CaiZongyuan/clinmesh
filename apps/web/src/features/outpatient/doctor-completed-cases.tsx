@@ -1,3 +1,4 @@
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import {
@@ -463,6 +464,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
       </dl>
 
       <div className="flex flex-wrap items-center gap-2">
+        <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
         <ClosureActions completedCaseId={detail.caseId} session={session} locale={locale} patientId={detail.patient.id} encounterId={detail.encounter.id}
           requests={[...detail.laboratoryRequests, ...detail.examinationRequests, ...detail.imagingRequests, ...detail.pathologyRequests]} />
         <DiseasePackPopover asOf={detail.completedAt} canWrite={false} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal"

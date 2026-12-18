@@ -201,12 +201,14 @@ test.describe('#1018 生产产物全链路原型对齐验收（390px 患者端 +
       await hpiTextarea.focus()
       await hpiTextarea.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(2, 6))
 
-      await adminPage.getByRole('button', { name: '诊疗回顾', exact: true }).first().click()
+      const reviewEntry = adminPage.getByRole('button', { name: '诊疗回顾', exact: true })
+      await expect(reviewEntry).toHaveCount(1)
+      await reviewEntry.click()
       const reviewDialog = adminPage.getByRole('dialog', { name: '诊疗回顾' })
       await expect(reviewDialog).toBeVisible()
       await expect(reviewDialog.getByRole('tab', { name: /诊疗时间线/ })).toBeVisible()
       await expect(reviewDialog.getByRole('tab', { name: /病历变化/ })).toBeVisible()
-      await expect(reviewDialog.getByRole('tab', { name: /Agent 工作记录/ })).toBeVisible()
+      await expect(reviewDialog.getByRole('tab', { name: /助手工作记录/ })).toBeVisible()
       await expect(reviewDialog.getByRole('tab', { name: /建议与依据/ })).toBeVisible()
       await captureParityScreenshot(adminPage, 'parity-encounter-review-1440px.png')
 

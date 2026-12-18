@@ -17,6 +17,7 @@ clinmesh doctor queue list --view waiting
 clinmesh doctor queue list --view active
 clinmesh outpatient case direct-intake --input @direct-intake.json --idempotency-key <key>
 clinmesh doctor case get --case-id <case-id>
+clinmesh doctor case encounter-review get --case-id <case-id>
 clinmesh doctor case history search --case-id <case-id> --source local-completed --page 1 --page-size 10
 clinmesh doctor case history read --case-id <case-id> --source local-completed --entry-id <entry-id>
 clinmesh doctor consultation participate --input @participation.json --idempotency-key <key> --yes
@@ -60,6 +61,8 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 
 同患者出院后可从挂号入口建立独立门诊问诊。病例历史使用上面的 case-scoped 命令；先检索，再用返回的 entryId 读取详情。local-completed 包含当前医生经治的完诊门诊和当前患者的已出院住院摘要；record.kind 为 inpatient 时保留住院日期、正式诊断、已完成手术和报告，以及药物医嘱的剂量、给药途径（`routeCode`）、频次与状态，不当作本次处方。visible-source 只返回物化可见病史，缺失表示未记录；完诊病例库仍只含门诊。
+
+回查在诊或完诊病例用 `doctor case encounter-review get`。按签署版本读取 `recordChanges`，来源为 `unknown` 时标为未知。后台整理和对话见 `agentWorkLog`，建议运行见 `adviceRuns`，按 `revision` 查 `adviceHistory` 中当时的依据。缺失记录标为未知，回顾时禁止触发整理或重新生成建议。
 
 ## 知情听写
 

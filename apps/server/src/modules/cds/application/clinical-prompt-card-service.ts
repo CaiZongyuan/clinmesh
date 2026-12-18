@@ -426,7 +426,10 @@ export class ClinicalPromptCardService {
     if (this.#outpatient.assertCaseReadable) this.#outpatient.assertCaseReadable(context, caseId)
     else this.#outpatient.assertCaseResponsibility(context, caseId)
     const subject = this.#resolveOutpatientSubject(context, caseId)
-    return this.#promptCards.listAdviceRevisions(context, caseId, subject.encounterId, subject.patientId).revisions
+    return {
+      adviceHistory: this.#promptCards.listAdviceRevisions(context, caseId, subject.encounterId, subject.patientId, -1).revisions,
+      adviceRuns: this.#promptCards.listAdviceRuns(context, caseId),
+    }
   }
 
   async readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): Promise<ClinicalPromptBundle> {

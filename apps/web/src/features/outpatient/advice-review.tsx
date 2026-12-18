@@ -1,12 +1,10 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { ChevronDownIcon, ChevronUpIcon, HistoryIcon, Loader2Icon, MessageSquareIcon, RefreshCwIcon, ShieldAlertIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronUpIcon, Loader2Icon, MessageSquareIcon, RefreshCwIcon, ShieldAlertIcon } from 'lucide-react'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
-import { useEncounterReviewStore } from './encounter-review-store.ts'
-import { captureEditableFocusSnapshot, SourceWindow, type FocusRestoreSnapshot } from './source-window.tsx'
 
 type EvidenceItem = OutpatientAdviceRevision['evidence'][number]
 
@@ -159,18 +157,13 @@ export function AdviceReview({
   refreshError?: boolean | undefined
   onRetry?: (() => void) | undefined
 }) {
-  const [selectedStandalone, setSelectedStandalone] = useState<number>()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const railControls = useAssistantRailControls()
-  const openReview = useEncounterReviewStore(state => state.openReview)
-  const mountedCaseId = useEncounterReviewStore(state => state.mountedCaseId)
-  const restoreSnapshotRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
 
   const current = revisions[0]
   if (!current) return null
   const isDegraded = current.guidance.generationMode === 'degraded'
-  const standaloneItem = revisions.find(entry => entry.revision === selectedStandalone)
   const groupedEvidence = groupEvidenceForSummary(current.evidence, current.guidance.keyEvidenceRefs)
   const keyGroups = groupedEvidence.slice(0, 3)
   const hiddenEvidenceCount = Math.max(0, current.evidence.length - keyGroups.reduce((sum, item) => sum + item.count, 0))
@@ -196,25 +189,6 @@ export function AdviceReview({
     || refs.length > 1
     || Boolean(primaryGuide?.quote)
 
-  const captureFocus = () => {
-    restoreSnapshotRef.current = captureEditableFocusSnapshot()
-  }
-
-  function openAdviceRevision(revision: number) {
-    const restoreTarget = restoreSnapshotRef.current
-    restoreSnapshotRef.current = undefined
-    if (mountedCaseId === caseId) {
-      openReview({
-        caseId,
-        tab: 'advice',
-        focusAdviceRevision: revision,
-        restoreTarget,
-      })
-      return
-    }
-    setSelectedStandalone(revision)
-  }
-
   function askCurrent() {
     if (!current) return
     railControls?.openRail('chat')
@@ -223,7 +197,6 @@ export function AdviceReview({
       return
     }
     setFailed(false)
-    setSelectedStandalone(undefined)
   }
 
   return <section
@@ -396,73 +369,12 @@ export function AdviceReview({
       </div>
     ) : null}
 
-    {/* L4: Single calm action row (keeps single-revision verification & multi-revision evolution; header duplicate removed) */}
     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
       <Button variant="outline" size="xs" className="gap-1" onClick={askCurrent}>
         <MessageSquareIcon aria-hidden="true" className="size-3" />
         <span>为什么这样建议？</span>
       </Button>
-      <Button
-        variant="ghost"
-        size="xs"
-        className="gap-1 text-muted-foreground hover:text-foreground"
-        onMouseDown={captureFocus}
-        onPointerDown={captureFocus}
-        onClick={() => openAdviceRevision(current.revision)}
-      >
-        <HistoryIcon aria-hidden="true" className="size-3" />
-        <span className="tabular-nums">
-          {revisions.length > 1 ? `查看演变（共 ${revisions.length} 版）` : '查证完整快照'}
-        </span>
-      </Button>
     </div>
     {failed && <p role="status" className="text-xs text-warning">当前助手会话不可用，请核对患者及连接。</p>}
-
-    {/* Standalone fallback dialog when EncounterReviewWindow is not mounted (e.g., isolated unit tests) */}
-    {standaloneItem && <SourceWindow title="诊疗回顾" close={() => setSelectedStandalone(undefined)} wide maximizable>
-      <div className="grid gap-4 p-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
-        <div className="flex flex-col gap-1" aria-label="建议版本">
-          {revisions.map(entry => <Button key={entry.revision} variant={entry === standaloneItem ? 'secondary' : 'ghost'}
-            aria-pressed={entry === standaloneItem} onClick={() => setSelectedStandalone(entry.revision)}>
-            {entry === current ? `第 ${entry.revision} 版 · 当前` : `第 ${entry.revision} 版`}
-          </Button>)}
-        </div>
-        <div className="space-y-3" key={standaloneItem.revision}>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="tabular-nums">{standaloneItem.recordedAt}</span>
-            <span>·</span>
-            <span>{standaloneItem.packId} {standaloneItem.packVersion}</span>
-          </div>
-          <h3 className="font-semibold">{standaloneItem.guidance.title}</h3>
-          <p className="leading-relaxed">{standaloneItem.guidance.explanation}</p>
-          <p className="text-xs text-warning">{standaloneItem.guidance.limitation}</p>
-          {standaloneItem.guidance.changeReason && (
-            <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
-              {standaloneItem.guidance.previousVersion
-                ? `较第 ${standaloneItem.guidance.previousVersion} 版变化原因：${standaloneItem.guidance.changeReason}`
-                : `版本说明：${standaloneItem.guidance.changeReason}`}
-            </p>
-          )}
-          <div className="space-y-1.5">
-            <h4 className="font-medium">当时的依据</h4>
-            {standaloneItem.complaint && (standaloneItem.complaint.facts?.length ? standaloneItem.complaint.facts : [standaloneItem.complaint]).map((fact, index) =>
-              <p key={index} className="text-xs">诊前第 {fact.turn} 轮 · v{fact.version}　{fact.quote}</p>)}
-            {standaloneItem.evidence.length > 0 ? (
-              <ul className="space-y-1">
-                {standaloneItem.evidence.map(fact => <EvidenceLine key={`${fact.factId}@${fact.version}`} fact={fact} />)}
-              </ul>
-            ) : (
-              <p className="text-xs text-muted-foreground">当时尚无已采信的外院报告或本院已回报客观结果。</p>
-            )}
-          </div>
-          <LocalGuidelineList entry={standaloneItem} />
-          {standaloneItem.revision === current.revision && (
-            <div className="pt-1">
-              <Button size="sm" variant="outline" onClick={askCurrent}>为什么这样建议？</Button>
-            </div>
-          )}
-        </div>
-      </div>
-    </SourceWindow>}
   </section>
 }
