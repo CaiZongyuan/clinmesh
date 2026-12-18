@@ -260,6 +260,7 @@ function PrevisitRawDialog({
 }
 
 export function PrevisitHandoffPanel({
+  completed = false,
   session,
   consultationTurns = [],
   caseId,
@@ -268,6 +269,7 @@ export function PrevisitHandoffPanel({
   patientId,
   canWrite,
 }: {
+  completed?: boolean
   session: SessionContext
   consultationTurns?: readonly Answer[] | undefined
   caseId: string
@@ -308,6 +310,7 @@ export function PrevisitHandoffPanel({
   })
 
   const documentsQuery = useQuery({
+    enabled: !completed,
     queryKey: ['external-documents', scope, caseId],
     gcTime: 0,
     retry: false,

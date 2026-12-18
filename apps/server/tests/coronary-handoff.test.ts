@@ -11,7 +11,7 @@ import { expect, it, vi } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选例只挂号一次，心血管内科自动交接且重开/重置零重复患者 · ' + mode, async context => {
+for (const mode of ['success', 'manual', 'ended', 'negative'] as const) it('DR-13 重复选例只挂号一次，心血管内科自动交接且重开/重置零重复患者 · ' + mode, async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const runtime = await createTestClinMeshRuntime({
     autoDispatchIntervalMs: 100, authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-key-at-least-32-characters',
@@ -33,7 +33,7 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选�
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
   const selection = {
-    draftId: 'chest-a' as const,
+    draftId: mode === 'negative' ? 'chest-b' as const : 'chest-a' as const,
     version: '2026-12-15.r1' as const,
     runId: randomUUID(),
     previsitMode: mode === 'ended' ? 'human' as const : 'ai' as const,
@@ -95,6 +95,38 @@ for (const mode of ['success', 'manual', 'ended'] as const) it('DR-13 重复选�
     expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.taskId}`]: visit.taskVersion }, input: {},
   })
   expect(first.status, await first.clone().text()).toBe(200)
+  if (mode === 'negative') {
+    // 第二例接诊时仿真时钟可超前于墙钟。采信、保存和签署都应按同一业务时间读取。
+    const current = scenarioStateSchema.parse(await get("/api/sim/v1/scenario-runs/current", admin))
+    const advanced = await post(`/api/sim/v1/scenario-runs/${current.scenarioRunId}/actions/advance-time`, admin, {
+      input: { expectedVirtualTime: current.virtualTime, targetVirtualTime: new Date(Date.now() + 6 * 3600_000).toISOString() },
+    })
+    expect(advanced.status, await advanced.clone().text()).toBe(200)
+    const path = '/api/his/v1/doctor/cases/' + visit.caseId
+    const { patient } = await get(path, doctor)
+    const { documents: [doc] } = await get(path + '/external-documents', doctor)
+    const reviewed = await post(path + '/external-documents/review', doctor, { input: {
+      documentId: doc.documentId, version: doc.version, patientId: patient.id, page: 2,
+      metric: 'external-report-finding', decision: 'verify-and-adopt',
+    } })
+    expect(reviewed.status, await reviewed.clone().text()).toBe(200)
+    const { data: { factId } } = await reviewed.json()
+    const evidence = [{ kind: 'external', factId, documentId: doc.documentId, version: doc.version }]
+    const url = '/api/his/v1/encounters/' + visit.encounterId + '/diagnosis'
+    const versions = async () => ({ [`Encounter/${visit.encounterId}`]: (await get(path, doctor)).encounter.versionId })
+    const saved = await post(url + '/draft', doctor, { expectedVersions: await versions(), input: {
+      expectedDraftVersion: 0, entries: [
+        { catalogItemId: 'diagnosis-chest-pain', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary', verificationStatus: 'refuted', evidence },
+      ],
+    } }, 'PUT')
+    expect(saved.status, await saved.clone().text()).toBe(200)
+    const signed = await post(url + '/actions/confirm', doctor, { expectedVersions: await versions(),
+      input: { expectedDraftVersion: (await saved.json()).data.draftVersion } })
+    expect(signed.status, await signed.clone().text()).toBe(200)
+    expect((await signed.json()).data.confirmation.entries[1]).toMatchObject({ verificationStatus: 'refuted', evidence })
+    return
+  }
   const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctor, visit.caseId, { diagnosisCatalogItemId: 'diagnosis-coronary-heart-disease' })
   const path = '/api/his/v1/encounters/' + visit.encounterId + '/examination-request'
   const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }

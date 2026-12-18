@@ -39,7 +39,7 @@ export class OutpatientDiagnosisService {
     const facts = references.some(ref => ref.kind === 'external')
       ? this.#context.factLedger?.buildInternalLedger(context, {
           kind: 'outpatient', id: visit.case_id, patientId: visit.patient_id,
-        }).facts : []
+        }, { asOf: this.#context.virtualTime(context) }).facts : []
     for (const ref of references) {
       if (ref.kind === 'external' && facts?.some(fact =>
         fact.factId === ref.factId && fact.institutionScope === 'external' && fact.clinicianVerification.verified

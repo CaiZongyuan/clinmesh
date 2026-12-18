@@ -154,6 +154,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
           effectiveDateTime: '2026-06-01T10:16:00+08:00',
           encounter: { reference: 'urn:uuid:index-encounter' },
           id: `iecg-${index}`,
+          interpretation: [{ coding: [{ code: 'N', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
           issued: '2026-06-01T10:20:00+08:00',
           resourceType: 'Observation',
           status: 'final',

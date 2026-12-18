@@ -615,6 +615,13 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
             groupKind: 'clinical-note',
             entries: [
               {
+                // 与在途评估同时写同一字段，必须保留医生裁决；仅更新主诉可直接合并。
+                draftId: 'draft-assessment-suggest-2',
+                fieldPath: 'clinicalNote.assessment',
+                operation: 'set',
+                value: '咳嗽伴发热，待排呼吸道感染',
+              },
+              {
                 draftId: 'draft-cc-suggest-2',
                 fieldPath: 'clinicalNote.chiefComplaint',
                 operation: 'set',
@@ -645,6 +652,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   expect((await conflict).status()).toBe(409)
   const retry = page.getByRole('button', { name: '核对后重试保存', exact: true })
   await expect(retry).toBeVisible()
+  await expect(page.getByText(/助手已更新.*评估/)).toBeVisible()
   await expect(assessment).toHaveValue(pendingText)
   expect(saves).toBe(1)
   const saved = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
