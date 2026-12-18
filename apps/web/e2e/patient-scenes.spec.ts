@@ -310,8 +310,13 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await page.getByLabel('相册').setInputFiles([await file('报告单.png'), await file('药盒.png')])
         await expect(page.getByText('第 2 页', { exact: true })).toBeVisible()
         await expect(page.getByText('未能识别，医生会查看原图。')).toBeVisible()
+        // 接诊后面板刷新会用逐页换版列表替换本地回执，核对状态以对话中的整批回执为准。
+        await expect(button('报告单.png · 2 页 待医生核对').getByText('待医生核对')).toBeVisible()
         await click('补充资料')
-        await expect(page.getByRole('dialog').getByText('待医生核对')).toBeVisible()
+        const replacements = page.getByRole('dialog', { name: '补充资料' }).getByText('换版', { exact: true })
+        await expect(replacements).toHaveCount(2)
+        await expect(replacements.first()).toBeVisible()
+        await expect(replacements.last()).toBeVisible()
         await shot('after-upload')
         phase = 'waiting'
         const receive = await open('请说说这次想问什么。')
