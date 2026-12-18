@@ -6,6 +6,7 @@ import {
   buildSmartRuleAgentTurn,
   isValidSafeAgentTurnLlmOutput,
   isValidSafeInterjectTurnLlmOutput,
+  previsitTurnPreview,
 } from '../src/modules/outpatient/domain/previsit-agent.ts'
 import { containsForbiddenClinicalAdvice, isValidSafeLlmFollowUpOutput, isValidSafeLlmInterjectOutput } from '../src/modules/outpatient/domain/previsit-ai.ts'
 
@@ -15,6 +16,29 @@ const turn = {
 }
 
 describe('各科预问诊仅采集自述和解释术语', () => {
+  it('预览仅展示确认追问或插话中的完整安全句，隐藏收尾、嵌套字段和危险内容', () => {
+    const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '耳鸣' })
+    if (input.mode !== 'turn') throw new Error('Expected a conversation turn')
+    const interjection = { ...input, isInterjection: true }
+    const message = { assistantMessage: '知道了。请问' }
+    expect(previsitTurnPreview(message, input)).toBe('')
+    expect(previsitTurnPreview(message, interjection)).toBe('知道了。')
+    expect(previsitTurnPreview({ ...message, action: 'ask' }, input)).toBe('知道了。')
+    expect(previsitTurnPreview({ ...message, action: 'complete' }, input)).toBe('')
+    expect(previsitTurnPreview(turn, { ...input, turnNumber: 8 })).toBe('')
+    expect(previsitTurnPreview({ capturedNote: message }, interjection)).toBe('')
+    expect(previsitTurnPreview({ assistantMessage: '建议您尽快服用阿司匹林。' }, interjection)).toBe('')
+    expect(previsitTurnPreview({ ...turn, assistantMessage: '目前还没有说完' }, input)).toBe('')
+  })
+
+  it.each(['您患有心肌炎。', '服用阿司匹林。', '马上停药。'])('拦截直接诊断或用药命令 %s', assistantMessage => {
+    const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '胸闷' })
+    if (input.mode !== 'turn') throw new Error('Expected a conversation turn')
+    expect(previsitTurnPreview({ ...turn, assistantMessage }, input)).toBe('')
+    expect(isValidSafeAgentTurnLlmOutput({ ...turn, assistantMessage })).toBe(false)
+    expect(isValidSafeInterjectTurnLlmOutput({ assistantMessage, capturedNote: '', keepCurrentWidgets: true })).toBe(false)
+  })
+
   it.each([
     '需排除感染性疾病，建议尽快面诊。',
     '建议您尽快到专科门诊让医生当面检查。',
@@ -65,7 +89,7 @@ describe('各科预问诊仅采集自述和解释术语', () => {
     expect(isValidSafeLlmFollowUpOutput({ groups: [{ ...group, options: [{ ...option, desc: advice }] }] })).toBe(false)
   })
 
-  it.each(['以前医生诊断过高血压吗？', '最近是否做过检查或调整用药？', '请问之前做过哪些检查？', '最近有没有去医院做过检查？', '是否曾到医院就诊？', '慢病指长期需要服药或复查的疾病。', '这种感觉是突然出现还是慢慢加重？'])('保留正常采集：%s', text => {
+  it.each(['您患有高血压吗？', '服用过哪些药？', '服用阿司匹林后有不适吗？', '以前医生诊断过高血压吗？', '最近是否做过检查或调整用药？', '请问之前做过哪些检查？', '最近有没有去医院做过检查？', '是否曾到医院就诊？', '慢病指长期需要服药或复查的疾病。', '这种感觉是突然出现还是慢慢加重？'])('保留正常采集：%s', text => {
     expect(isValidSafeAgentTurnLlmOutput({ ...turn, assistantMessage: text })).toBe(true)
   })
 

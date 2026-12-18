@@ -1,6 +1,8 @@
 import {
   PREVISIT_MAX_ATTACHMENT_BYTES,
+  previsitAssistEventSchema,
   previsitAssistInputSchema,
+  type PrevisitAssistInput,
   previsitIntakeSubmitInputSchema,
   previsitRecognitionInputSchema,
   previsitTrialIssueInputSchema,
@@ -94,7 +96,8 @@ export function createPrevisitRouter(deps: {
       const parsed = schema.safeParse(body)
       if (!parsed.success) return invalidInputResponse(context, undefined, parsed.error)
       const session = authenticatePrevisitSession(context, channel, 'write')
-      return context.json(await execute(session, parsed.data))
+      const result = await execute(session, parsed.data)
+      return result instanceof Response ? result : context.json(result)
     } catch (error) {
       return previsitHttpErrorResponse(context, error)
     }
@@ -141,9 +144,56 @@ export function createPrevisitRouter(deps: {
     ))
   ))
 
+  function streamTurn(context: Context, session: PatientChannelSession, input: PrevisitAssistInput) {
+    const cancellation = new AbortController()
+    const signal = AbortSignal.any([context.req.raw.signal, cancellation.signal])
+    const encoder = new TextEncoder()
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (event: unknown) => {
+          const data = previsitAssistEventSchema.parse(event)
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`))
+        }
+        try {
+          const result = await previsit.assist(session, input, {
+            signal,
+            onPreview(text) {
+              if (signal.aborted) return
+              try {
+                authenticatePrevisitSession(context, channel)
+                send({ type: 'preview', text })
+              } catch (error) {
+                cancellation.abort(error)
+              }
+            },
+          })
+          signal.throwIfAborted()
+          authenticatePrevisitSession(context, channel)
+          send({ type: 'final', response: result })
+        } catch (error) {
+          if (!cancelled && !context.req.raw.signal.aborted) {
+            send({ type: 'error', expired: error instanceof IdentityError })
+          }
+        } finally {
+          if (!cancelled) controller.close()
+        }
+      },
+      cancel() {
+        cancelled = true
+        cancellation.abort()
+      },
+    })
+    context.header('Content-Type', 'text/event-stream; charset=utf-8')
+    context.header('X-Accel-Buffering', 'no')
+    return context.body(body)
+  }
+
   router.post('/api/patient-channel/previsit/assist', context => (
     handlePrevisitPost(context, previsitAssistInputSchema, (session, input) => (
-      previsit.assist(session, input)
+      input.mode === 'turn' && context.req.header('accept')?.includes('text/event-stream')
+        ? streamTurn(context, session, input)
+        : previsit.assist(session, input)
     ))
   ))
 

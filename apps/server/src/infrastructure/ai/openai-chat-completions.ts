@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { createParser } from 'eventsource-parser'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome } from '@clinmesh/contracts/model-usage'
 import type { ModelUsageRecorder } from '../../modules/agent-runtime/ports.ts'
@@ -137,6 +138,8 @@ export interface JsonChatCompletionInput {
   onResponse?: () => void
   /** Provider-observed first text, excluding transport; absent when unavailable. */
   onFirstText?: (elapsedMs: number) => void
+  /** JSON text only. A null delta invalidates the previous attempt. */
+  onTextDelta?: (delta: string | null) => void
   jsonSchema: Record<string, unknown>
   model: string
   schemaName: string
@@ -159,38 +162,86 @@ export interface JsonChatCompletionsProvider {
   completeJson(input: JsonChatCompletionInput): Promise<JsonChatCompletionResult>
 }
 
-export async function readBoundedResponse(response: Response, maximumBytes: number): Promise<string> {
-  const declaredLength = response.headers.get('content-length')
-  if (declaredLength !== null && Number(declaredLength) > maximumBytes) {
-    throw new ChatCompletionsError(
-      'AI_RESPONSE_TOO_LARGE',
-      'The AI provider response exceeds the configured size limit',
-    )
+async function* boundedChunks(response: Response, maximumBytes: number) {
+  const tooLarge = () => new ChatCompletionsError(
+    'AI_RESPONSE_TOO_LARGE',
+    'The AI provider response exceeds the configured size limit',
+  )
+  if (Number(response.headers.get('content-length')) > maximumBytes) {
+    await response.body?.cancel()
+    throw tooLarge()
   }
-  if (response.body === null) return ''
+  if (!response.body) return
   const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
   let size = 0
-  while (true) {
-    const next = await reader.read()
-    if (next.done) break
-    size += next.value.byteLength
-    if (size > maximumBytes) {
-      await reader.cancel()
-      throw new ChatCompletionsError(
-        'AI_RESPONSE_TOO_LARGE',
-        'The AI provider response exceeds the configured size limit',
-      )
+  try {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) return
+      size += next.value.byteLength
+      if (size > maximumBytes) throw tooLarge()
+      yield next.value
     }
-    chunks.push(next.value)
+  } finally {
+    await reader.cancel().catch(() => undefined)
   }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
+}
+
+export async function readBoundedResponse(response: Response, maximumBytes: number): Promise<string> {
+  const decoder = new TextDecoder()
+  let text = ''
+  for await (const bytes of boundedChunks(response, maximumBytes)) text += decoder.decode(bytes, { stream: true })
+  return text + decoder.decode()
+}
+
+const completionChunkSchema = z.object({
+  id: z.string().optional(),
+  model: z.string().optional(),
+  usage: z.unknown().optional(),
+  choices: z.array(z.object({
+    index: z.int().nonnegative().default(0),
+    delta: z.object({ content: z.string().nullish() }),
+    finish_reason: z.string().nullish(),
+  })),
+})
+
+async function readStructuredStream(response: Response, limit: number, onText: (text: string) => void) {
+  const invalid = () => new ChatCompletionsError('AI_RESPONSE_INVALID', 'Invalid or incomplete AI response stream')
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let content = ''
+  let id: string | undefined
+  let model: string | undefined
+  let usage: unknown
+  let finish: string | undefined
+  let done = false
+  const parser = createParser({
+    onEvent({ data }) {
+      if (done) throw invalid()
+      if (data === '[DONE]') {
+        done = true
+        return
+      }
+      const chunk = completionChunkSchema.parse(JSON.parse(data))
+      id ??= chunk.id
+      model ??= chunk.model
+      usage = chunk.usage ?? usage
+      for (const choice of chunk.choices) {
+        if (choice.index !== 0) continue
+        if (finish) throw invalid()
+        if (choice.delta.content) {
+          content += choice.delta.content
+          onText(choice.delta.content)
+        }
+        if (choice.finish_reason) finish = choice.finish_reason
+      }
+    },
+  })
+  for await (const bytes of boundedChunks(response, limit)) {
+    parser.feed(decoder.decode(bytes, { stream: true }))
+    if (done) break
   }
-  return new TextDecoder().decode(bytes)
+  if (!finish || !done) throw invalid()
+  return { finish, content: JSON.stringify({ id, model, usage, choices: [{ message: { content } }] }) }
 }
 
 function singleJsonCodeBlock(value: string): string | undefined {
@@ -268,11 +319,12 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       : AbortSignal.any([input.signal, timeoutSignal])
     let attempts = 0
     const responseContents = new WeakMap<Response, string>()
-    const request = async (payload: unknown): Promise<Response> => {
+    const request = async (payload: unknown, onDelta?: (delta: string | null) => void): Promise<Response> => {
       if (attempts >= (input.maxAttempts ?? 3)) {
         throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted')
       }
       attempts += 1
+      if (attempts > 1) input.onTextDelta?.(null)
       const body = JSON.stringify(payload)
       if (Buffer.byteLength(body) > Math.min(this.#maxRequestBytes, input.maxInputBytes ?? Infinity)) {
         throw new ChatCompletionsError(
@@ -291,7 +343,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
         const response = await this.#fetch(this.#endpoint, {
           body,
           headers: {
-            accept: 'application/json',
+            accept: onDelta ? 'text/event-stream, application/json' : 'application/json',
             authorization: `Bearer ${this.#apiKey}`,
             'content-type': 'application/json',
           },
@@ -299,14 +351,19 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           signal,
         })
         input.onResponse?.()
-        const content = await readBoundedResponse(response, this.#maxResponseBytes)
+        const streamed = onDelta && response.ok && response.headers.get('content-type')?.startsWith('text/event-stream')
+          ? await readStructuredStream(response, this.#maxResponseBytes, onDelta)
+          : undefined
+        const content = streamed?.content ?? await readBoundedResponse(response, this.#maxResponseBytes)
         responseContents.set(response, content)
         let value: unknown
         try { value = JSON.parse(content) } catch { /* Only validated metadata reaches the ledger. */ }
         const outcome = openAIOutcome(response, value)
+        const incomplete = streamed && streamed.finish !== 'stop'
         settled = true
-        settleChatCompletionUsage(input, attemptId, outcome)
+        settleChatCompletionUsage(input, attemptId, incomplete ? { ...outcome, status: 'failed' } : outcome)
         if (outcome.status !== 'unknown') invokeChatCompletionRequestControl(input.onRequestComplete)
+        if (incomplete) throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'Incomplete AI response')
         return response
       } catch (error) {
         if (!settled) settleChatCompletionUsage(input, attemptId, {
@@ -374,10 +431,19 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       if (this.#jsonSchemaRejectedModels.has(input.model)) {
         // 该模型此前对 JSON-schema 请求返回 400，确定性失败不再重付学费。
       } else {
-        response = await request(jsonSchemaBody)
+        response = input.onTextDelta
+          ? await request({ ...jsonSchemaBody, stream: true, stream_options: { include_usage: true } }, input.onTextDelta)
+          : await request(jsonSchemaBody)
+        // Some gateways support strict schema but reject stream_options. Use the existing retry budget.
+        if (input.onTextDelta && (response.status === 400 || response.status === 422)
+          && /\bstream(?:ing|_options)?\b/iu.test(responseContents.get(response) ?? '')) {
+          response = await request(jsonSchemaBody)
+        }
         if (response.status === 400) {
-          this.#jsonSchemaRejectedModels.add(input.model)
-          console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400; skipping it for future calls`)
+          if (!input.onTextDelta) {
+            this.#jsonSchemaRejectedModels.add(input.model)
+            console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400; skipping it for future calls`)
+          }
         } else {
           parsed = await parseResponse(response)
           contentPath = 'JSON-schema request'

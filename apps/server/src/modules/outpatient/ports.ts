@@ -943,6 +943,7 @@ export interface PrevisitAiPort {
     readonly sessionId?: string
     readonly jsonSchema: Record<string, unknown>
     readonly schemaName: 'previsit_intake_assist'
+    readonly onPartialJson?: (snapshot: unknown) => void
     readonly systemPrompt: string
     readonly userPayload: unknown
     readonly signal?: AbortSignal
@@ -995,10 +996,15 @@ export interface PrevisitAttachmentStorePort {
   }): void
 }
 
+export interface PrevisitAssistStream {
+  readonly signal: AbortSignal
+  readonly onPreview: (text: string) => void
+}
+
 export interface OutpatientPrevisitChannelPort {
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
-  assist(session: PatientChannelSession, input: PrevisitAssistInput): Promise<PrevisitAssistResponse>
+  assist(session: PatientChannelSession, input: PrevisitAssistInput, stream?: PrevisitAssistStream): Promise<PrevisitAssistResponse>
   recognizeAttachment(
     session: PatientChannelSession,
     input: PrevisitRecognitionInput,

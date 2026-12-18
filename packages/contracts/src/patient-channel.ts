@@ -537,6 +537,18 @@ export const previsitAssistResponseSchema = z.strictObject({
 })
 export type PrevisitAssistResponse = z.infer<typeof previsitAssistResponseSchema>
 
+// Previews replace each other (including an empty reset on retry). Only final commits a turn.
+export const previsitAssistEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('preview'), text: z.string().max(500) }),
+  z.strictObject({ type: z.literal('final'), response: previsitAssistResponseSchema.extend({
+    mode: z.literal('turn'),
+    action: z.enum(['ask', 'complete']),
+    assistantMessage: z.string().min(1).max(500),
+  }) }),
+  z.strictObject({ type: z.literal('error'), expired: z.boolean() }),
+])
+export type PrevisitAssistEvent = z.infer<typeof previsitAssistEventSchema>
+
 // Discriminated union on `kind`: keeps Phase 1 `placeholder-v1` sessions readable alongside
 // Phase 2A `visual-v1` structured visual intake without changing channel issuance or binding contracts.
 export const previsitContentSchema = z.discriminatedUnion('kind', [

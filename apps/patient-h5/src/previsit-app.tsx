@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
+import { createParser } from 'eventsource-parser'
 import {
   patientSessionSchema,
   previsitAssistInputSchema,
+  previsitAssistEventSchema,
   previsitAssistResponseSchema,
   previsitIntakeSubmitInputSchema,
   previsitIntakeViewSchema,
@@ -10,6 +12,7 @@ import {
   previsitRecognitionResultSchema,
   previsitTrialIssueResponseSchema,
   previsitTrialProfileIdSchema,
+  type PrevisitAssistEvent,
   type PrevisitAssistInput,
   type PrevisitAssistResponse,
   type PrevisitAttachmentKind,
@@ -22,6 +25,36 @@ import { PhoneMockupFrame } from './phone-mockup.tsx'
 import { PrevisitHome } from './previsit-home.tsx'
 import type { RecognizeAttachment } from './previsit-recognition.tsx'
 import { PrevisitContent } from './previsit-content.tsx'
+
+async function readAssistEvents(
+  body: ReadableStream<Uint8Array>,
+  current: () => boolean,
+  onPreview: (text: string) => void,
+) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let result: Exclude<PrevisitAssistEvent, { type: 'preview' }> | undefined
+  const parser = createParser({
+    maxBufferSize: 128 * 1024,
+    onError(error) { throw error },
+    onEvent({ data }) {
+      if (result) return
+      const event = previsitAssistEventSchema.parse(JSON.parse(data))
+      if (event.type === 'preview') onPreview(event.text)
+      else result = event
+    },
+  })
+  try {
+    while (!result) {
+      const chunk = await reader.read()
+      if (chunk.done || !current()) return undefined
+      parser.feed(decoder.decode(chunk.value, { stream: true }))
+    }
+    return result
+  } finally {
+    void reader.cancel().catch(() => undefined)
+  }
+}
 
 const RESTORE_KEY = 'clinmesh-previsit-page'
 
@@ -430,7 +463,10 @@ export function PrevisitApp() {
     }
   }, [abortInFlight, handleSessionExpired, loadView, updateView])
 
-  const assistPrevisit = useCallback(async (input: PrevisitAssistInput): Promise<PrevisitAssistResponse | undefined> => {
+  const assistPrevisit = useCallback(async (
+    input: PrevisitAssistInput,
+    onPreview: (text: string) => void,
+  ): Promise<PrevisitAssistResponse | undefined> => {
     const page = pageRef.current
     if (!page || document.hidden) return undefined
     assistRequestRef.current?.abort()
@@ -444,18 +480,32 @@ export function PrevisitApp() {
         cache: 'no-store',
         signal: controller.signal,
         headers: {
+          Accept: typeof ReadableStream !== 'undefined' && typeof TextDecoder !== 'undefined' && 'body' in Response.prototype
+            ? 'text/event-stream, application/json'
+            : 'application/json',
           'Content-Type': 'application/json',
           'X-Patient-Page': page,
         },
         body: JSON.stringify(validated),
       })
-      if (!mountedRef.current || controller !== assistRequestRef.current) return undefined
+      const current = () => mountedRef.current && !controller.signal.aborted
+        && controller === assistRequestRef.current && page === pageRef.current
+      if (!current()) return undefined
       if (response.status === 401 || response.status === 403) {
         handleSessionExpired()
         return undefined
       }
       if (!response.ok) return undefined
-      return previsitAssistResponseSchema.parse(await response.json())
+      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        const result = previsitAssistResponseSchema.parse(await response.json())
+        return current() ? result : undefined
+      }
+      if (!response.body) return undefined
+      const event = await readAssistEvents(response.body, current, onPreview)
+      if (!current() || !event) return undefined
+      if (event.type === 'final') return event.response
+      if (event.expired) handleSessionExpired()
+      return undefined
     } catch {
       return undefined
     } finally {

@@ -1470,6 +1470,25 @@ main {
   font-size: var(--cm-fs-sub);
 }
 
+.cm-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: var(--cm-accent-fg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cm-stream-cursor {
+    animation: cm-stream-blink 0.9s steps(2, jump-none) infinite;
+  }
+}
+
+@keyframes cm-stream-blink {
+  50% { opacity: 0; }
+}
+
 .cm-thinking-bubble {
   flex-direction: row;
   align-items: center;

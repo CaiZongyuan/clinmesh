@@ -134,6 +134,79 @@ describe('PrevisitApp 患者手机端轻外壳', () => {
     expect(statusBar?.textContent).toContain('9:41')
   })
 
+  it('逐段更新同一条回复，结束前不记入摘要，断流恢复输入并允许重试', async () => {
+    let feed!: ReadableStreamDefaultController<Uint8Array>
+    const encoder = new TextEncoder()
+    const frame = (value: unknown) => encoder.encode(`data: ${JSON.stringify(value)}\r\n\r\n`)
+    const requests: RequestInit[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/patient-channel/exchange') {
+        return Response.json({
+          scopeKind: 'previsit', scopeId: 'reg-1', expiresAt: '2026-08-25T16:00:00.000Z',
+        }, { headers: { 'x-patient-page': PAGE_UUID } })
+      }
+      if (url === '/api/patient-channel/previsit') {
+        return Response.json({
+          context: BASE_CONTEXT, status: 'active', revision: 0, respondent: null,
+          content: null, summary: '', redFlags: [], attachments: [], submittedAt: null,
+        })
+      }
+      if (url === '/api/patient-channel/previsit/assist') {
+        requests.push(init!)
+        return new Response(new ReadableStream({ start(controller) { feed = controller } }), {
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+    const { container } = render(<PrevisitApp />)
+    fireEvent.click(await screen.findByRole('button', { name: /诊前助手/ }))
+    const composer = await screen.findByLabelText('向医助补充病情或提问') as HTMLInputElement
+    fireEvent.change(composer, { target: { value: '胸闷三天' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(requests).toHaveLength(1))
+    expect(new Headers(requests[0]?.headers).get('accept')).toContain('text/event-stream')
+    const text = '收到您的描述。'
+    const bytes = frame({ type: 'preview', text })
+    // Split inside a Chinese code point and between CR and LF.
+    const cut = bytes.indexOf(0xe6) + 1
+    feed.enqueue(bytes.slice(0, cut))
+    feed.enqueue(bytes.slice(cut, -1))
+    feed.enqueue(bytes.slice(-1))
+    expect(await screen.findByText(text)).toBeTruthy()
+    expect(composer.disabled).toBe(true)
+    expect(screen.queryByText('已顺手记入病情摘要')).toBeNull()
+    expect(container.querySelector('.cm-stream-cursor')).toBeTruthy()
+    feed.close()
+    await waitFor(() => expect(composer.value).toBe('胸闷三天'))
+    expect(screen.queryByText(text)).toBeNull()
+    expect(composer.disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]?.body).not.toContain(text)
+    feed.enqueue(frame({ type: 'preview', text }))
+    expect(await screen.findByText(text)).toBeTruthy()
+    feed.enqueue(frame({ type: 'preview', text: '' }))
+    await waitFor(() => expect(screen.queryByText(text)).toBeNull())
+    expect(composer.disabled).toBe(true)
+    const longer = text + '具体是哪个位置？'
+    feed.enqueue(frame({ type: 'preview', text: longer }))
+    expect(await screen.findByText(longer)).toBeTruthy()
+    expect(screen.queryByText(text)).toBeNull()
+    feed.enqueue(frame({ type: 'final', response: {
+      mode: 'turn', source: 'llm', action: 'ask', assistantMessage: longer,
+      widgets: [{ kind: 'body_atlas', id: 'w_atlas', title: '点选部位', defaultView: 'front' }],
+      factPatch: { capturedNote: '胸闷三天', positiveFindings: [], deniedFindings: [] },
+      redFlags: [],
+    } }))
+    feed.close()
+    expect(await screen.findByText('已顺手记入病情摘要')).toBeTruthy()
+    expect(screen.getAllByText(longer)).toHaveLength(1)
+    expect(screen.getByText(longer).closest('.cm-turn-enter')).toBeNull()
+    expect(container.querySelector('.cm-stream-cursor')).toBeNull()
+    expect(composer.disabled).toBe(false)
+  })
+
   it('支持随时点击右上角「先提交」并以 visual-v1 提交，回执不展示红旗警告框', async () => {
     let submittedPayload: Record<string, unknown> | undefined
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

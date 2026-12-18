@@ -58,6 +58,7 @@
     "csv-parse": "6.1.0",
     "dcmjs": "0.52.0",
     "drizzle-orm": "0.45.2",
+    "eventsource-parser": "catalog:",
     "fast-xml-parser": "5.3.6",
     "hono": "catalog:",
     "jpeg-js": "0.4.4",

@@ -80,7 +80,7 @@ export interface PrevisitContentProps {
   readonly busy: boolean
   readonly error: string
   readonly onSubmit: (input: PrevisitIntakeSubmitInput) => Promise<boolean>
-  readonly onAssist?: (input: PrevisitAssistInput) => Promise<PrevisitAssistResponse | undefined>
+  readonly onAssist?: (input: PrevisitAssistInput, onPreview: (text: string) => void) => Promise<PrevisitAssistResponse | undefined>
   readonly onRefreshQueue?: () => Promise<void>
   readonly onBackToHome?: (() => void) | undefined
   readonly onRestartTrial?: ((profile?: PrevisitTrialProfileId) => Promise<void>) | undefined
@@ -101,6 +101,7 @@ interface StreamMessage {
   readonly attachments?: readonly PrevisitAttachmentRef[]
   readonly sourceAttachment?: string
   readonly report?: PrevisitReport
+  readonly previewed?: boolean
   readonly badge?: string
   readonly capturedNote?: boolean
 }
@@ -304,6 +305,7 @@ export function PrevisitContent({
   const [deckKey, setDeckKey] = useState('deck-0')
   const [askedWidgetKinds, setAskedWidgetKinds] = useState<readonly PrevisitWidgetKind[]>([])
   const [agentThinking, setAgentThinking] = useState(false)
+  const [previewText, setPreviewText] = useState('')
   const [hidingDeckForTurn, setHidingDeckForTurn] = useState(false)
   const [chatInput, setChatInput] = useState('')
 
@@ -391,7 +393,7 @@ export function PrevisitContent({
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'end' })
     }
-  }, [messages.length, agentThinking, activeWidgets, phase, showReceipt])
+  }, [messages.length, agentThinking, previewText, activeWidgets, phase, showReceipt])
 
   useEffect(() => {
     const cancel = () => {
@@ -600,6 +602,7 @@ export function PrevisitContent({
         text: entry.text.slice(0, 480),
       }))
 
+    let previewed = false
     try {
       const response = onAssist === undefined
         ? undefined
@@ -622,6 +625,9 @@ export function PrevisitContent({
           ...(params.nextDraft.preVisitMedication ? { preVisitMedication: params.nextDraft.preVisitMedication } : {}),
           latestUserMessage: params.latestMessageForAgent.slice(0, 390),
           ...(params.isInterjection ? { isInterjection: true } : {}),
+        }, text => {
+          previewed = text.length > 0
+          setPreviewText(text)
         })).catch(() => undefined)
 
       if (response === undefined) {
@@ -682,6 +688,7 @@ export function PrevisitContent({
         {
           id: `m-${++msgSeqRef.current}`,
           role: 'ai',
+          previewed,
           text: response.assistantMessage ?? response.explanation ?? '收到，我们继续。',
           ...(badgeText ? { badge: badgeText } : {}),
           ...(recordedNote ? { capturedNote: true } : {}),
@@ -710,6 +717,7 @@ export function PrevisitContent({
         setPhase('active')
       }
     } finally {
+      setPreviewText('')
       setAgentThinking(false)
       setHidingDeckForTurn(false)
     }
@@ -1966,7 +1974,7 @@ export function PrevisitContent({
               </div>
             </div>
           ) : (
-            <div key={msg.id} className="cm-msg-row cm-msg-ai cm-turn-enter">
+            <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
               <div className="cm-ai-avatar" aria-hidden="true">
                 <SparklesIcon />
               </div>
@@ -1994,20 +2002,26 @@ export function PrevisitContent({
           )
         ))}
 
-        {/* Live AI Thinking Indicator */}
+        {/* A preview stays outside the transcript and draft until the validated turn arrives. */}
         {agentThinking && (
           <div className="cm-msg-row cm-msg-ai cm-turn-enter">
             <div className="cm-ai-avatar" aria-hidden="true">
               <SparklesIcon />
             </div>
-            <div className="cm-ai-bubble cm-thinking-bubble" role="status">
-              <span>{recognizing ? '正在识别图片…' : '医助正在结合你的情况思考下一问'}</span>
-              <span className="cm-dots" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-            </div>
+            {previewText ? (
+              <div className="cm-ai-bubble" role="status" aria-busy="true">
+                <div className="cm-ai-text">{previewText}<span className="cm-stream-cursor" aria-hidden="true" /></div>
+              </div>
+            ) : (
+              <div className="cm-ai-bubble cm-thinking-bubble" role="status">
+                <span>{recognizing ? '正在识别图片…' : '医助正在结合你的情况思考下一问'}</span>
+                <span className="cm-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </div>
+            )}
           </div>
         )}
 
