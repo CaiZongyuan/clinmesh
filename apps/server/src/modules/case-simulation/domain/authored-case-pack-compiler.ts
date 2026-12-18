@@ -155,6 +155,7 @@ export const authoredCaseDefinitionSchema = z.object({
 }).strict()
 
 export const authoredCasePackDefinitionSchema = z.object({
+  interpretationSource: z.enum(['inline', 'catalog']).default('inline'),
   cases: z.array(authoredCaseDefinitionSchema).min(1),
   id: idSchema,
   name: z.string().trim().min(1).max(200),
@@ -183,6 +184,7 @@ export interface CompiledAuthoredCase {
 }
 
 export interface CompiledAuthoredCasePack {
+  examinationCatalog: ReadonlyMap<string, ReadonlyMap<string, unknown>>
   cases: readonly CompiledAuthoredCase[]
   contentHash: string
   id: string
@@ -347,7 +349,7 @@ function buildEcgEntries(input: {
         valueString: input.ecg.conclusion,
       },
     },
-  ]
+  ] as const
 }
 
 function buildTteEntries(input: {
@@ -507,6 +509,10 @@ function assertUniqueExamStages(caseId: string, label: string, items: readonly {
 }
 
 export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput): CompiledAuthoredCase {
+  return compileCase(rawDefinition)
+}
+
+function compileCase(rawDefinition: AuthoredCaseDefinitionInput, catalog?: Map<string, ReadonlyMap<string, unknown>>): CompiledAuthoredCase {
   const definition = authoredCaseDefinitionSchema.parse(rawDefinition)
   assertUniqueExamStages(definition.id, 'ECG', definition.ecgs)
   assertUniqueExamStages(definition.id, 'TTE', definition.ttes)
@@ -664,15 +670,25 @@ export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput):
     }))
   }
 
+  const codedPanels = new Map<string, unknown>()
   for (const [index, ecg] of definition.ecgs.entries()) {
-    entries.push(...buildEcgEntries({
+    const [panel, conclusion] = buildEcgEntries({
       caseId: definition.id,
       ecg,
       encounterRef: indexEncounterRef,
       fallbackTime: definition.indexDateTime,
       index,
       patientRef,
-    }))
+    })
+    if (catalog) {
+      // 旧版来源保持原始组件，判读码只随匹配该来源和整份检查的报告目录提供。
+      const component = panel.resource.component.map(({ interpretation: _interpretation, ...metric }) => metric)
+      const resource = { ...panel.resource, component }
+      codedPanels.set(canonicalJsonHash(resource), panel.resource)
+      entries.push({ ...panel, resource }, conclusion)
+    } else {
+      entries.push(panel, conclusion)
+    }
   }
 
   for (const [index, tte] of definition.ttes.entries()) {
@@ -742,6 +758,7 @@ export function compileAuthoredCase(rawDefinition: AuthoredCaseDefinitionInput):
   }
 
   const hash = canonicalJsonHash(raw)
+  if (codedPanels.size) catalog?.set(hash, codedPanels)
   return {
     compiled,
     definition,
@@ -774,9 +791,11 @@ export function compileAuthoredCasePack(rawPack: AuthoredCasePackDefinitionInput
     caseIds.add(item.id)
     patientIds.add(item.patient.id)
   }
-  const cases = pack.cases.map(compileAuthoredCase)
+  const examinationCatalog = new Map<string, ReadonlyMap<string, unknown>>()
+  const cases = pack.cases.map(item => compileCase(item, pack.interpretationSource === 'catalog' ? examinationCatalog : undefined))
   return {
     cases,
+    examinationCatalog,
     contentHash: canonicalJsonHash({
       cases: cases.map(item => ({
         draftId: item.definition.id,

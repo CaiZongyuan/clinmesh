@@ -468,6 +468,10 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
     const ecgResult = await orderAndRunExam('examination-ecg-12-lead')
     expect(ecgResult.status).toBe('reported')
     expect(ecgResult.report?.impression).toContain('窦性心律')
+    expect(ecgResult.report?.results.find(item => item.code === 'st-t-anterior')).toMatchObject({
+      value: '未见 ST 段偏移及 T 波异常',
+      interpretation: 'normal',
+    })
 
     const cardiacService = publishedLabs.items.find(entry => entry.referenceConcept.code === 'CN-LAB-CARDIAC')!
     expect(cardiacService).toBeDefined()

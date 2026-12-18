@@ -750,6 +750,8 @@ it('病例①完成门诊首诊、患者问诊防泄漏、复测肌钙蛋白、�
 
   const ecgInitial = await s.runOutpatientExam(op.caseId, op.encounterId, 'examination-ecg-12-lead')
   expect(ecgInitial.report!.impression).toContain('ST段压低')
+  expect(ecgInitial.report!.results.find(r => r.code === 'st-t-anterior')?.interpretation).toBe('abnormal')
+  expect(ecgInitial.report!.results.find(r => r.code === 'st-t-inferior')?.interpretation).toBe('normal')
   expect(ecgInitial.report!.results.find(r => r.code === 'st-t-anterior')?.value).toContain('ST 段水平型压低')
   expect(ecgInitial.report!.results.find(r => r.code === 'ventricular-rate')?.value).toBe(96)
 

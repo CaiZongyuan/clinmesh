@@ -337,6 +337,7 @@ export const cardiorenalAuthoredCasePackDefinition: AuthoredCasePackDefinitionIn
   id: 'clinmesh-cardiorenal-authored-case-pack',
   name: '心血管与慢病专病合成病例包',
   nameEn: 'Cardiorenal Specialist Synthetic Case Pack',
+  interpretationSource: 'catalog',
   version: '2026-11-19.r1',
   cases: [
     // Case ①: 高危胸痛 NSTEMI（门诊首诊 -> 转住院造影单支架 PCI -> 出院后门诊随访）
