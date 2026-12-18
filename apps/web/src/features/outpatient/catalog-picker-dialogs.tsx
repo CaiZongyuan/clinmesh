@@ -1,6 +1,7 @@
+import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
 import { evidenceKey, type EvidenceOption } from './diagnosis-evidence.tsx'
-import { formatMedicationFrequency, formatMedicationRoute, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
-import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
+import { formatMedicationFrequency, formatMedicationRoute, medicationScheduledHours, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
+import { medicationFrequencySchema, medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type {
   CaseLaboratoryCatalogSearch,
@@ -761,6 +762,22 @@ export interface MedicationComposerFields {
   routeCode: string
 }
 
+function regimenQuantity(medication: PrescriptionMedication, { doseText, frequencyCode, courseDays }: MedicationComposerFields) {
+  const frequency = medicationFrequencySchema.safeParse(frequencyCode)
+  if (!frequency.success || !courseDays || !medication.unit) return
+  const times = medicationScheduledHours(frequency.data).length
+  if (!times || !medicationRegimenDoseAllowed(medication, doseText, frequencyCode)) return
+  // 单方规格可带计量成分说明，不将浓度、复方或包装总量当作每制剂含量。
+  const strength = /^(\d+(?:\.\d+)?)\s*([a-zA-Zμµ]+)(?:[（(][按以][^()（）]+计[)）])?$/.exec(medication.strength?.trim() ?? '')
+  const dose = resolveInpatientDose({
+    unit: medication.unit, doses: [], maxDoseQuantity: 1000,
+    ...(strength && !['盒', '瓶', '包'].includes(medication.unit) ? { doseBasis: { amount: Number(strength[1]), unit: strength[2]! } } : {}),
+  }, doseText)
+  if (!('quantity' in dose)) return
+  const quantity = dose.quantity * times * courseDays
+  return medicationQuantityAllowed(medication, quantity, courseDays, frequencyCode) ? quantity : undefined
+}
+
 export interface MedicationComposerTarget {
   key: string
   fields: MedicationComposerFields
@@ -840,7 +857,16 @@ export function MedicationComposerDialog({
   const doseText = draft?.fields.doseText ?? '', frequencyCode = draft?.fields.frequencyCode ?? '', routeCode = draft?.fields.routeCode ?? '', instructions = draft?.fields.instructions ?? ''
   const courseDays = draft?.fields.courseDays ?? null, quantity = draft?.fields.quantity ?? null
   const changeField = <Field extends keyof MedicationComposerFields>(field: Field, value: MedicationComposerFields[Field]) => {
-    if (!disabled) composer.save(previous => previous === null ? null : { ...previous, fields: { ...previous.fields, [field]: value } })
+    if (disabled) return
+    composer.save(previous => {
+      if (!previous) return null
+      const fields = { ...previous.fields, [field]: value }
+      const quantityEdited = field === 'quantity' || previous.quantityEdited === true
+      if (localMedication && !quantityEdited && (field === 'doseText' || field === 'frequencyCode' || field === 'courseDays')) {
+        fields.quantity = regimenQuantity(localMedication, fields) ?? localMedication.defaultQuantity
+      }
+      return { ...previous, fields, quantityEdited }
+    })
   }
   const setDoseText = (value: string) => changeField('doseText', value)
   const setFrequencyCode = (value: string) => changeField('frequencyCode', value)
@@ -860,6 +886,8 @@ export function MedicationComposerDialog({
         ? previous
         : previous ?? {
             catalogItemId: medicationComposerSelectionId(current.selection), fields: current.fields,
+            quantityEdited: current.selection.kind === 'local' && current.fields.quantity !==
+              (regimenQuantity(current.selection.medication, current.fields) ?? current.selection.medication.defaultQuantity),
             ...(current.selection.kind === 'reference' ? { referenceProduct: current.selection.product } : {}),
           })
     }
@@ -872,13 +900,15 @@ export function MedicationComposerDialog({
     if (selection === undefined || disabled || atCapacity && target === undefined) return
     // 换选药品时剂量/频次/途径/疗程/数量的值域随药品变化，重置为该药品默认值；重复点选同一药品保留已填内容。
     if (selected === undefined || medicationComposerSelectionId(selected) !== medicationComposerSelectionId(selection)) {
-      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection),
-        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}),
-        fields: { doseText: selection.kind === 'local' ? selection.medication.defaultDoseText : '',
-          frequencyCode: selection.kind === 'local' ? selection.medication.defaultFrequencyCode : '',
-          routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
-          courseDays: selection.kind === 'local' ? selection.medication.defaultCourseDays : 3,
-          quantity: selection.kind === 'local' ? selection.medication.defaultQuantity : 1 } }))
+      const medication = selection.kind === 'local' ? selection.medication : undefined
+      const fields = {
+        doseText: medication?.defaultDoseText ?? '', frequencyCode: medication?.defaultFrequencyCode ?? '',
+        routeCode: selection.kind === 'local' ? selection.medication.defaultRouteCode : selection.product.defaultRouteCode,
+        courseDays: medication?.defaultCourseDays ?? 3, quantity: medication?.defaultQuantity ?? 1,
+      }
+      if (medication) fields.quantity = regimenQuantity(medication, fields) ?? fields.quantity
+      composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection), fields,
+        ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}) }))
     }
   }
   // 字段值域复用 prescriptionDraftItemSchema 各字段 schema，避免手抄边界与合同漂移；本院药另按目录 allowed 值域收紧。

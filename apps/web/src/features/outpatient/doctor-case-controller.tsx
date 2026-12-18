@@ -1,3 +1,4 @@
+import { useAdviceCitations } from './advice-citation.ts'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { PrevisitEntry } from './previsit-entry.tsx'
 import { loadGoldenCaseEntry } from '../simulation/index.ts'
@@ -435,6 +436,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     })
   }, [clearActiveEncounter, detail.data, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
+  const adviceCitations = useAdviceCitations(activeCaseId ?? '', pageScope, recommendationRevision, locale === 'zh-CN')
   const external = useExternalDocuments(activeCaseId ?? '', pageScope, false)
   const completionSignature = stableViewKey({
     preview: completion.data, diagnosis: detail.data?.diagnosis?.confirmation,
@@ -519,6 +521,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   const dockConsultationPill = consulting && !completionAction.success
   return (
     <OutpatientChangesetProvider value={{
+      adviceCitations,
       onPreviewSign: () => previewNoteRef.current?.(),
       previewSignDisabled: Boolean(completionReview) || changesetController.previewSignMutation.isPending
         || changesetController.signMutation.isPending

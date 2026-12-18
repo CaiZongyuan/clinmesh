@@ -1,3 +1,4 @@
+import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, FileText, ShieldCheck } from 'lucide-react'
@@ -557,7 +558,7 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>患者填写 · {item.institution ?? '机构不详'} · {item.date ?? '报告日期不详'}</span>
-            <span>上传于 {new Date(item.uploadedAt).toLocaleString()} · {item.documentId.slice(0, 8)}{item.supplements && ` · 替换自 ${item.supplements.slice(0, 8)}`}</span>
+            <span>{zh ? '上传于' : 'Uploaded'} {formatClinicalDateTime(item.uploadedAt, zh ? 'zh-CN' : 'en-US')} · {item.documentId.slice(0, 8)}{item.supplements && ` · 替换自 ${item.supplements.slice(0, 8)}`}</span>
           </div>
 
           {item.hasSupplement ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">

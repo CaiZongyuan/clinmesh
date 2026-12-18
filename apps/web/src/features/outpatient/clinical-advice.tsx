@@ -184,7 +184,7 @@ export function ClinicalAdvice({
   const reports = detail?.caseId === caseId && detail.patient.id === patientId
     ? <AdviceReports detail={detail} locale={locale} onRead={onReadReport} onReview={onReviewAssessment} /> : null
   if (adviceRevisions[0]?.general || bundle?.adviceRun || (detail && (open.isPending || open.isError) && !adviceRevisions.length)) {
-    return <AdviceCards reports={reports} newDocument={newDocument} key={selectionScope} caseId={caseId} locale={locale} revision={revision} scope={scope}
+    return <AdviceCards detail={detail} reports={reports} newDocument={newDocument} key={selectionScope} caseId={caseId} locale={locale} revision={revision} scope={scope}
       revisions={adviceRevisions} updating={retry.isPending || open.isFetching || bundle?.adviceRun?.status === 'running'}
       refreshError={open.isError || bundle?.adviceRun?.status === 'failed'} onRetry={() => retry.mutate()} />
   }

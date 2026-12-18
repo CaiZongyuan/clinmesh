@@ -294,8 +294,10 @@ it('当次专病线索可回查诊前原话，不渲染 nice.org.uk 外链，加
   const { container } = wrap(<OutpatientTestChangesetProvider subjectId="case-1" initialChangeset={withDrafts()} onEdit={edited}>
     <ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />
   </OutpatientTestChangesetProvider>)
-  await user.click(await screen.findByRole('button', { name: dxCandidate.source }))
+  await user.click(await screen.findByRole('button', { name: '某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
   expect(screen.getByRole('dialog', { name: '建议依据' }).textContent).toContain(quote)
+  expect(screen.getByRole('dialog', { name: '建议依据' }).querySelector('[data-source]')?.getAttribute('data-source')).toBe(dxCandidate.source)
+  expect(screen.queryByRole('button', { name: dxCandidate.source })).toBeNull()
   await user.keyboard('{Escape}')
   expect(screen.queryByText(quote)).toBeNull()
   expect(container.innerHTML).not.toContain('nice.org.uk')
@@ -314,6 +316,9 @@ function renderAdvice(first: object) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const edited = vi.fn()
+  client.setQueryData(['doctor-case-lab-catalog-hydrate', 'case-1', ['lab-one', 'lab-two']], {
+    items: [{ id: 'lab-two', nameZh: '肌钙蛋白', outpatientBilling: { priceFen: 1200 } }],
+  })
   let current = first
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost')
@@ -455,16 +460,18 @@ it('报告回传后按新版本更新判断，不按固定两项或已阅状态�
 
 it('诊间补问可回查患者原话，不通过前端正则误判亲属或伴随症状', async () => {
   renderAdvice(withPack({ ...examCandidate, quote: '我父亲。' }))
-  const sourceBtn = await screen.findByRole('button', { name: examCandidate.source })
+  const sourceBtn = await screen.findByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })
   expect(screen.queryByText(/家族史有补充/)).toBeNull()
   await userEvent.setup().click(sourceBtn)
   expect(screen.getByRole('dialog', { name: '建议依据' }).textContent).toContain('我父亲。')
+  expect(screen.getByRole('dialog', { name: '建议依据' }).querySelector('[data-source]')?.getAttribute('data-source')).toBe(examCandidate.source)
+  expect(screen.queryByRole('button', { name: examCandidate.source })).toBeNull()
 })
 
 it('分轮体检自述支持血脂候选，依据更正后只撤回相关候选，已加入的心电图仍保留', async () => {
   const user = userEvent.setup()
   const { update, edited } = renderAdvice(withPack({ ...dxCandidate, quote: '体检好几年都说低密度脂蛋白特别高' }, examCandidate))
-  await user.click(await screen.findByRole('button', { name: dxCandidate.source }))
+  await user.click(await screen.findByRole('button', { name: '某专病包 · 1 · 鉴别 · ' + dxCandidate.label }))
   expect(screen.getByText('体检好几年都说低密度脂蛋白特别高')).toBeTruthy()
   await user.keyboard('{Escape}')
   expect(screen.getAllByRole('button', { name: '加入' })).toHaveLength(2)
@@ -482,10 +489,10 @@ it('分轮体检自述支持血脂候选，依据更正后只撤回相关候选�
 it('更正血脂自述只撤下相关候选，心电图和核对来源仍在原处', async () => {
   const { update } = renderAdvice(withPack(dxCandidate, examCandidate))
   await screen.findByText(dxCandidate.label)
-  const source = screen.getByRole('button', { name: examCandidate.source })
+  const source = screen.getByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })
   update(2, '血脂自述有更正 · 第 1 条，请核对原话', [examCandidate])
   await screen.findByText('血脂自述有更正 · 第 1 条，请核对原话')
-  expect(screen.getByRole('button', { name: examCandidate.source })).toBe(source)
+  expect(screen.getByRole('button', { name: '某专病包 · 1 · 检查 · ' + examCandidate.label })).toBe(source)
   expect(screen.getByText(examCandidate.label)).toBeTruthy()
   expect(screen.queryByText(dxCandidate.label)).toBeNull()
 })
@@ -806,7 +813,7 @@ it('建议未选项目和检验指征时，医生逐项补选后才加入', asyn
   const add = await screen.findByRole('button', { name: '加入' })
   expect(add.hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('combobox', { name: '选择项目' }))
-  await user.click(await screen.findByRole('option', { name: 'two' }))
+  await user.click(await screen.findByRole('option', { name: '肌钙蛋白 · ¥12.00 · two' }))
   expect(add.hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('combobox', { name: '选择检验指征' }))
   await user.click(await screen.findByRole('option', { name: 'A' }))
