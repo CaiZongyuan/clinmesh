@@ -1,3 +1,4 @@
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import type { ChangesetAgentDraftEntry } from '@clinmesh/contracts/clinical-proposal'
 import { Button } from '@clinmesh/ui/components/button'
 import { SparklesIcon, XIcon } from 'lucide-react'
@@ -19,7 +20,12 @@ export function OutpatientSuggestionRow({
   readonly children: ReactNode
 }) {
   const zh = locale === 'zh-CN'
-  const evidence = draft.rationale?.trim() || [
+  const citation = useOutpatientChangeset()?.adviceCitations?.get(draft.draftId)
+  const rationale = draft.rationale?.trim()
+  const packSource = rationale?.match(/^[^\s@]+@[^\s#]+#[^\s]+/)
+  const evidence = packSource
+    ? (citation ?? (zh ? '专病包建议' : 'Disease pack advice')) + rationale!.slice(packSource[0].length)
+    : rationale || [
     ...draft.sourceReferences.map(source => `${source.reference} v${source.versionId}`),
     ...(draft.reportedFactReferences ?? []).map(source => `${source.sourceReference} v${source.sourceVersion}`),
   ].join(' · ')
@@ -29,7 +35,7 @@ export function OutpatientSuggestionRow({
       <SparklesIcon className="size-3.5 shrink-0 text-info" aria-hidden="true" />
       <div className="min-w-0 flex-1 break-words">
         {children}
-        {evidence ? <p className="mt-0.5 text-xs text-muted-foreground">{zh ? '依据' : 'Evidence'} {evidence}</p> : null}
+        {evidence ? <p data-source={packSource?.[0]} className="mt-0.5 text-xs text-muted-foreground">{zh ? '依据' : 'Evidence'} {evidence}</p> : null}
         <ClinicalFieldIssueList issues={issues} locale={locale} stale={draft.stale} />
       </div>
       {disabled ? null : (

@@ -35,7 +35,7 @@ export function usePrescriptionDraft(scope: string, initialItems: PrescriptionDr
 
 const composerSchema = z.object({
   catalogItemId: z.string().min(1), referenceProduct: storedReferenceProductSchema.optional(),
-  fields: fieldsSchema, editingId: z.string().min(1).optional(),
+  quantityEdited: z.boolean().optional(), fields: fieldsSchema, editingId: z.string().min(1).optional(),
 }).strict()
 export type MedicationComposerDraft = z.infer<typeof composerSchema>
 const composerStateSchema = z.object({ version: z.literal(2), adding: composerSchema.nullable(), editors: z.record(z.string(), composerSchema) }).strict()

@@ -1,3 +1,6 @@
+import { formatFen } from '../../shell/workspace-format.ts'
+import { useExaminationServices, useLaboratoryReferences } from './outpatient-reference-queries.ts'
+import { adviceCategories, adviceCitation } from './advice-citation.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
@@ -11,7 +14,7 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
 import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { CaseLaboratoryCatalogSearch, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { reportRecords, reportStatus, reportStatusLabel } from '../../shell/outpatient-report-records.ts'
 
 function AdviceCard({ title, update, children }: { title: string; update?: string | undefined; children: ReactNode }) {
@@ -24,7 +27,12 @@ function AdviceCard({ title, update, children }: { title: string; update?: strin
   </section>
 }
 
-function CompleteInvestigation({ item, zh, disabled }: { item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
+interface InvestigationCatalog {
+  laboratory: CaseLaboratoryCatalogSearch['items'] | undefined
+  examinations: ReturnType<typeof useExaminationServices>['data']
+}
+
+function CompleteInvestigation({ item, zh, disabled, catalog }: { catalog: InvestigationCatalog; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
   const controller = useOutpatientChangeset()?.controller
   const [optionId, setOption] = useState(item.optionId)
   const [indicationCode, setIndication] = useState<string>()
@@ -35,9 +43,15 @@ function CompleteInvestigation({ item, zh, disabled }: { item: OutpatientAdviceC
   const project = zh ? '选择项目' : 'Select item'
   const indication = zh ? '选择检验指征' : 'Select indication'
   return <div className="grid gap-1.5 py-1">
-    <WorkspaceSelect id={item.rowId + '-option'} ariaLabel={project} placeholder={project} disabled={disabled}
-      items={item.options.map(choice => ({ value: choice.optionId, label: choice.kind === 'laboratory'
-        ? choice.code : choice.code + ' · ' + choice.indication }))}
+    <WorkspaceSelect wrapLabels id={item.rowId + '-option'} ariaLabel={project} placeholder={project} disabled={disabled}
+      items={item.options.map(choice => {
+        const lab = choice.kind === 'laboratory' ? catalog.laboratory?.find(entry => entry.id === choice.catalogItemId) : undefined
+        const exam = choice.kind === 'examination' ? catalog.examinations?.items.find(entry => entry.service.id === choice.serviceId)?.service : undefined
+        const name = exam?.name ?? (zh ? lab?.nameZh : lab?.nameEn) ?? item.label
+        const price = (exam ?? lab)?.outpatientBilling?.priceFen
+        const amount = price === undefined ? undefined : formatFen(price, zh ? 'zh-CN' : 'en-US')
+        return { value: choice.optionId, label: [name, amount, choice.code].filter(Boolean).join(' · ') }
+      })}
       value={optionId ?? null} onValueChange={value => { setOption(value ?? undefined); setIndication(undefined) }} />
     {option?.kind === 'laboratory' && <WorkspaceSelect id={item.rowId + '-indication'} ariaLabel={indication} placeholder={indication}
       disabled={disabled} items={option.allowedIndicationCodes.map(value => ({
@@ -55,15 +69,19 @@ function CompleteInvestigation({ item, zh, disabled }: { item: OutpatientAdviceC
   </div>
 }
 
-function Candidate({ item, zh, disabled, citation }: { citation: string; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
+function Candidate({ item, zh, disabled, citation, catalog, detail }: { catalog: InvestigationCatalog; detail: DoctorCaseDetail | undefined; citation: string; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
   const context = useOutpatientChangeset()
   const controller = context?.clinicalProposalEnabled ? context.controller : undefined
   const group = controller?.changeset?.groups.find(group => group.groupId === item.groupId)
   const draft = group?.agentDrafts.find(entry => entry.draftId === item.draftId)
-  const manuallyAdded = item.options && controller?.changeset?.groups.some(entry =>
-    entry.groupKind === 'investigation-batch' && Array.isArray(entry.payload.items)
-    && entry.payload.items.some(row => row?.rowId === item.rowId))
-  const added = manuallyAdded || item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
+  const ordered = item.options?.some(option => option.kind === 'laboratory'
+      ? detail?.laboratoryRequests?.requests.some(request => request.status !== 'cancelled' && request.catalogItemId === option.catalogItemId)
+      : detail?.examinationRequests?.requests.some(request => request.status !== 'cancelled' && request.service.id === option.serviceId))
+  const manuallyAdded = item.options?.some(option => controller?.changeset?.groups.some(entry =>
+      entry.groupKind === 'investigation-batch' && entry.status === 'draft' && entry.investigationKind === option.kind
+      && Array.isArray(entry.payload.items) && entry.payload.items.some(row => option.kind === 'laboratory'
+        ? row?.catalogItemId === option.catalogItemId : row?.serviceId === option.serviceId)))
+  const added = ordered || manuallyAdded || item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
     || (item.rowId && Array.isArray(group?.payload.items) && group.payload.items.some(row => row?.rowId === item.rowId)))
   if (group && item.draftId && !draft && !added) return null
   const pending = disabled || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending || controller?.editMutation.isPending
@@ -71,7 +89,7 @@ function Candidate({ item, zh, disabled, citation }: { citation: string; item: O
   return <article className="group py-[7px] first:pt-0.5">
     <div className="flex items-baseline gap-2 text-[13.5px] leading-[1.55]">
       <span>{item.label}</span>
-      {added ? <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><CheckIcon className="size-3" />{zh ? '已加入' : 'Added'}</span>
+      {added ? <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><CheckIcon className="size-3" />{ordered ? (zh ? '已开立' : 'Ordered') : (zh ? '已加入' : 'Added')}</span>
         : controller && group?.status === 'draft' && draft && !draft.stale && <div className="ml-auto flex shrink-0 items-center">
           <Button agentResponsibility size="xs" variant="ghost" disabled={pending}
             onClick={() => controller.adoptMutation.mutate({ scope: 'entry', groupId: group.groupId, draftId: draft.draftId })}>
@@ -83,11 +101,11 @@ function Candidate({ item, zh, disabled, citation }: { citation: string; item: O
         </div>}
     </div>
     {controller && item.options && !item.draftId && !added &&
-      <CompleteInvestigation key={JSON.stringify(item)} item={item} zh={zh} disabled={Boolean(pending)} />}
+      <CompleteInvestigation catalog={catalog} key={JSON.stringify(item)} item={item} zh={zh} disabled={Boolean(pending)} />}
     <div className="mt-[3px] flex items-baseline gap-1 text-xs text-muted-foreground">
       <BookOpenIcon className="size-3 shrink-0" />
-      <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={<><span className="sr-only">{item.source}</span><span aria-hidden="true" title={item.source}>{citation}</span></>}>
-        <p>{item.source}</p>
+      <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={citation}>
+        <p data-source={item.source}>{citation}</p>
         {item.quote && <blockquote className="border-l-2 pl-2">{item.quote}</blockquote>}
       </SourceLink>
     </div>
@@ -132,7 +150,8 @@ export function AdviceReports({ detail, locale, onRead, onReview }: {
   </AdviceCard>
 }
 
-export function AdviceCards({ reports, newDocument, caseId, scope, revision, locale, revisions, updating, refreshError, onRetry }: {
+export function AdviceCards({ detail, reports, newDocument, caseId, scope, revision, locale, revisions, updating, refreshError, onRetry }: {
+  detail: DoctorCaseDetail | undefined
   reports?: ReactNode
   newDocument?: NewAdviceDocument | undefined
   caseId: string
@@ -182,8 +201,12 @@ export function AdviceCards({ reports, newDocument, caseId, scope, revision, loc
     setChange(false)
     await refresh?.()
   }
-  const headings = zh ? { differential: '鉴别', investigation: '检查', management: '处置' }
-    : { differential: 'Differential', investigation: 'Investigations', management: 'Management' }
+  const headings = adviceCategories(zh)
+  const labIds = current?.candidates?.flatMap(item => item.draftId ? [] : item.options?.flatMap(option =>
+    option.kind === 'laboratory' ? [option.catalogItemId] : []) ?? []) ?? []
+  const labs = useLaboratoryReferences(caseId, [...new Set(labIds)].sort(), Boolean(matching))
+  const exams = useExaminationServices(caseId, Boolean(matching && current.candidates?.some(item =>
+    !item.draftId && item.options?.some(option => option.kind === 'examination'))))
   const time = current && formatClinicalTime(current.recordedAt, locale)
   const rail = useAssistantRailControls()
   const [askFailed, setAskFailed] = useState(false)
@@ -257,7 +280,7 @@ export function AdviceCards({ reports, newDocument, caseId, scope, revision, loc
           : undefined
         return <AdviceCard key={kind} title={headings[kind]} update={update}>
           <div className="divide-y">{items.map(item => <Candidate key={item.id} item={item} zh={zh}
-            citation={`${zh ? active.titleZh : active.titleEn} · ${active.version} · ${headings[kind]} · ${item.id.split('/').at(-1)}`}
+            detail={detail} catalog={{ laboratory: labs.data?.items, examinations: exams.data }} citation={adviceCitation(active, item, zh)}
             disabled={updating || refreshError || toggle.isPending} />)}</div>
         </AdviceCard>
       })}

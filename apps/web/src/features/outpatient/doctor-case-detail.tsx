@@ -882,7 +882,7 @@ export function CaseDetail({
             return {
               ...item,
               ...(item.value === activeSection && { status: 'current' as const }),
-              ...(tabCount > 0 ? { count: tabCount } : {}),
+              ...(!clinicalReadOnly && tabCount > 0 ? { count: tabCount } : {}),
             }
           })}>
 

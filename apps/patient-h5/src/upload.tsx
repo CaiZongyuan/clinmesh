@@ -218,7 +218,7 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
         {data.documents.filter(item => !data.replaceable?.some(own => own.documentId === item.documentId)).map((item, index) => <article className="doc" key={item.documentId}>
           <div>
             <div className="t">{targetLabel(item, index)}</div>
-            <div className="s">{new Date(item.uploadedAt).toLocaleString()} · {replaced.has(item.documentId) ? '已有补件' : statusLabel[item.status]}</div>
+            <div className="s">{new Date(item.uploadedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' })} · {replaced.has(item.documentId) ? '已有补件' : statusLabel[item.status]}</div>
           </div>
           {available(item) && <button className="btn ghost" disabled={busy} onClick={() => changeTarget(item)}>补交完整报告</button>}
         </article>)}
