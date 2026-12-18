@@ -2318,7 +2318,7 @@ export class FhirRepository {
       const sequences = writeSequences.get(this.#database.driver)
       sequences?.set(committed.resourceType, (sequences.get(committed.resourceType) ?? 0) + 1)
       this.#assertLocalReferences(context, committed)
-      this.#replaceSearchIndexes(context, committed)
+      this.#replaceSearchIndexes(context, committed, versionId)
       if (ownsTransaction) this.#database.driver.exec('COMMIT')
       return committed
     } catch (error) {
@@ -2430,11 +2430,14 @@ export class FhirRepository {
     return entries
   }
 
-  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource): void {
-    this.#database.driver.prepare(`
-      DELETE FROM fhir_sp_string
-      WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
-    `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
+  #replaceSearchIndexes(context: RepositoryContext, resource: FhirResource, versionId: number): void {
+    // 首版没有旧索引。更新和删除后重建都会递增版本，仍需清理旧值。
+    if (versionId > 1) {
+      this.#database.driver.prepare(`
+        DELETE FROM fhir_sp_string
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+      `).run(context.workspaceId, context.epoch, resource.resourceType, resource.id)
+    }
     const entries = this.#collectSearchIndexEntries(resource)
     if (entries.length === 0) return
     const insert = this.#database.driver.prepare(`

@@ -744,12 +744,8 @@ export function createAgentRuntimeModule(
             proposal,
             diagnoses: actor => liveOutpatient.clinicalCatalog(actor).diagnoses,
             complaint(actor, caseId) {
-              const { changeset } = proposal.readChangeset(actor, { subjectKind: 'outpatient', subjectId: caseId })
-              const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
-              const complaint = note?.payload?.['chiefComplaint']
-              if (typeof complaint === 'string') return complaint.trim()
-              const document = liveOutpatient.doctorCaseDetail(actor, caseId).clinicalDocument
-              return document?.draft?.chiefComplaint ?? document?.signed.at(-1)?.content.chiefComplaint ?? ''
+              return proposal.readDraftChiefComplaint(actor, caseId)
+                ?? liveOutpatient.readDocumentChiefComplaint(actor, caseId)
             },
           })
           if (linkContext.isModuleEnabled('clinical-evidence')) {

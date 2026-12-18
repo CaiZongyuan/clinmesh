@@ -871,20 +871,30 @@ export class OutpatientConsultationService {
     return this.#doctorCaseSnapshot(context, caseId)
   }
 
-  #doctorCaseSnapshot(context: ActorContext, caseId: string) {
+  readDocumentChiefComplaint(context: ActorContext, caseId: string) {
+    this.#requireReadableDoctorCase(context, caseId)
+    return this.#clinicalDocuments.readChiefComplaint(context, caseId)
+  }
+
+  #requireReadableDoctorCase(context: ActorContext, caseId: string) {
     this.#context.assertRole(context, ['outpatient-doctor'])
     const row = this.#context.cases.findDoctorCaseJoinRow(context, caseId)
     if (row === undefined || row.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
     const access = this.#context.assertCaseReadable(context, row.case_id, row.patient_id)
+    return { row, access, taskId: row.doctor_task_id }
+  }
+
+  #doctorCaseSnapshot(context: ActorContext, caseId: string) {
+    const { row, access, taskId } = this.#requireReadableDoctorCase(context, caseId)
     const resources = this.#context.fhir.readReferencesBatch(context, [
       { resourceType: 'Patient', id: row.patient_id },
       { resourceType: 'Encounter', id: row.encounter_id },
     ])
     const patientResource = resources.get(`Patient/${row.patient_id}`)
     const encounter = resources.get(`Encounter/${row.encounter_id}`)
-    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [row.doctor_task_id]).get(row.doctor_task_id)
+    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [taskId]).get(taskId)
     if (patientResource === undefined || encounter === undefined || taskVersion === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
@@ -1004,7 +1014,7 @@ export class OutpatientConsultationService {
       ...(report === undefined ? {} : { report }),
       ...(drafts === undefined ? {} : { drafts }),
       status: row.status,
-      taskId: row.doctor_task_id,
+      taskId,
       taskVersion,
       ...(triage === undefined ? {} : { triage: { ...triage, ...(row.triage_recorded_at && { recordedAt: row.triage_recorded_at }) } }),
     } as z.infer<typeof doctorCaseDetailSchema>

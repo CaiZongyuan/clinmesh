@@ -1078,6 +1078,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return this.#repository.findSessionReference(scope, query)
   }
 
+  // 诊疗建议内部取值，由临床提示请求统一审计，无需构造签批预览和回执。
+  readDraftChiefComplaint(context: ActorContext, caseId: string): string | undefined {
+    this.#resolveAndAuthorizeSubject(context, 'outpatient', caseId, 'read')
+    const note = this.#repository.findOpenDraftGroups(context, 'outpatient', caseId)
+      .find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
+    if (!note) return undefined
+    const complaint = parseGroupPayloadJson(note.payloadJson).chiefComplaint
+    return typeof complaint === 'string' ? complaint.trim() : undefined
+  }
+
   listOpenDraftGroups(scope: RepositoryContext, subjectKind: ClinicalChangesetSubjectKind, subjectId: string) {
     return this.#repository.findOpenDraftGroups(scope, subjectKind, subjectId)
       .filter((group) => {
