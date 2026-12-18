@@ -5,7 +5,7 @@ export { InpatientInvestigationComposer, InpatientInvestigationDrafts } from './
 export { InpatientInvestigations } from './inpatient-investigations.tsx'
 export { InvestigationServiceDetails, ReportText } from './investigation-service-details.tsx'
 export { outpatientInvestigationErrorMessage, goldenCaseUnprepopulatedErrorMessage, laboratoryGenerationErrorMessage } from './laboratory-generation-error.ts'
-export { indicationLabel } from './laboratory-indication.ts'
+export { indicationLabel } from '../../shell/laboratory-indication.ts'
 export type { OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 export { OutpatientInvestigationActions } from './outpatient-investigation-actions.tsx'
 export { investigationProgress, investigationStatusLabels } from './investigation-status.ts'
