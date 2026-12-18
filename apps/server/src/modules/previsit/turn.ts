@@ -279,6 +279,7 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
   const requestId = hash([taskKey, result, session.sessionId, text])
   const followUp = view.messages.length ? [
     '续轮先按患者本轮实际表达理解，允许答非所问。逐一核对更正、范围限定和独立补充，再作下一问。更正主体时改原事实的 subject，沿用其 index，不拆成一否一肯。明确排他范围时要记录其否认的内容。',
+    '先独立判断本轮陈述指向的维度。对病程长短的模糊回忆也提供了时间信息，修订 history 的 onset，无法量化就填 numeric=false。不要因上一问的目标而改写其他维度或把不确定性扩展到整个事件。history 与 now 各用自己的下标，不得互相覆盖。',
     '当患者表达困难且可借助卡片表达时，优先提供辅助，gap 与卡片用途必须一致，邀请指认后再换话题。',
     '同一信息只说一次。检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
   ] : []
@@ -385,6 +386,11 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
       if (parsed.success && text.includes(parsed.data.quote)) {
         const { clearQ: cleared = [], ...fact } = parsed.data
         const previous = view.visitFacts.facts.find(item => item.factId === fact.factId)
+        if (previous && (previous.concept + '.now' === fact.concept || fact.concept + '.now' === previous.concept)) {
+          processing.rejected.push('fact-index')
+          reject('change')
+          return []
+        }
         // 同概念逐字段覆盖，范围整体替换。更正概念时不把旧概念的限定带入新事实。
         const q = previous?.concept === fact.concept ? { ...previous.q, ...fact.q } : fact.q
         if (cleared.length && (previous?.concept !== fact.concept || cleared.some(key => key in fact.q))) {

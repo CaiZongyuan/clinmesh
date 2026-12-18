@@ -465,7 +465,8 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
     [{ ...event, history, now }, { ...event, concept: 'symptom.dizziness', history: null, now: null }],
     [{ ...event, history: null, now: { ...now, factId: 1, status: 'present', quote: 0 } }],
     [{ ...event, history: { ...history, factId: 0, quote: 0 }, now: { ...now, factId: 9, quote: 0 } },
-      { ...event, history: null, now: { ...now, basis: '根据提问推测', quote: 0 } }],
+      { ...event, history: null, now: { ...now, basis: '根据提问推测', quote: 0 } },
+      { ...event, history: { ...history, factId: 1, quote: 0 }, now: { ...now, factId: 0, quote: 0 } }],
   ]
   const { calls, answer, request } = await controlledPage(context, () => ({ ...controlled, changes: outputs.shift() }))
   await answer('昨夜胸前像压了块石头。此刻没事了。')
@@ -486,6 +487,7 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
   })
   await answer('还是昨夜的事。')
   expect(previsitTaskViewSchema.parse(await request()).visitFacts).toEqual(second.visitFacts)
+  expect(calls.at(-1)!.systemPrompt).toContain('history 与 now 各用自己的下标')
   expect(calls).toHaveLength(3)
 })
 
