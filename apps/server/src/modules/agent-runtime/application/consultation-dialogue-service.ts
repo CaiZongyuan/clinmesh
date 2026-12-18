@@ -1,3 +1,4 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { respondAsSimulatedPatient } from './simulated-patient.ts'
 import {
   actorKindSchema,
@@ -63,7 +64,7 @@ const resumeInputSchema = z.object({
   operation: z.enum(['ask', 'retry']), previouslyAccepted: z.boolean(), idempotencyKey: z.string(),
 }).strict()
 
-const replyOutputSchema = z.object({
+export const replyOutputSchema = z.object({
   reply: z.string().trim().min(1).max(600),
 }).strict()
 
@@ -786,7 +787,7 @@ export class ConsultationDialogueService {
             sources: [{ kind: 'turn', id: `${detail.encounter.id}:${doctorSequence}`, relationship: 'trigger' }],
           },
           signal,
-          jsonSchema: z.toJSONSchema(replyOutputSchema) as Record<string, unknown>,
+          jsonSchema: strictOutputSchema(replyOutputSchema) as Record<string, unknown>,
           model: input.modelForInjected!,
           schemaName: 'patient_dialogue_reply',
           systemPrompt,

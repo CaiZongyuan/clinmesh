@@ -1,3 +1,8 @@
+import { openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { ModelTaskRecovery, ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
+import { strictOutputSchema } from '../src/infrastructure/ai/strict-output.ts'
+import { ambientModelOutputSchema } from '@clinmesh/contracts/encounter-review'
+import { llmAdviceOutputSchema } from '../src/modules/cds/application/outpatient-advice-generator.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { type ModelUsageContext, type ModelUsageOutcome } from '@clinmesh/contracts/model-usage'
@@ -85,4 +90,62 @@ it('keeps a direct network failure dispatch unknown', async () => {
     .rejects.toMatchObject({ code: 'AI_REQUEST_FAILED' })
   expect(accounting.attempts).toHaveLength(1)
   expect(accounting.attempts[0]?.outcome).toMatchObject({ status: 'unknown', dispatch: 'unknown', usage: { totalTokens: null } })
+})
+
+it.each([
+  { schemaName: 'doctor_recommendations', schema: llmAdviceOutputSchema, maxAttempts: 1,
+    output: { judgment: '资料有限', questions: [], missing: [], suggestedPackId: null, quote: null,
+      candidateIds: [], keyEvidenceIds: [], citedGuidelineIds: [] } },
+  { schemaName: 'background_draft', schema: ambientModelOutputSchema, maxAttempts: 2,
+    output: { summaryZh: '资料有限', proposals: [] } },
+] as const)('$schemaName 严格格式被拒后回退独立计费，仍受准入限制', async ({ schemaName, schema, output, maxAttempts }) => {
+  const db = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 5000 })
+  try {
+    db.driver.exec(`CREATE TABLE model_task_step (
+      workspace_id TEXT, epoch TEXT, task_id TEXT, step_key TEXT, status TEXT,
+      request_count INTEGER DEFAULT 0, repair_count INTEGER DEFAULT 0, rate_limit_count INTEGER DEFAULT 0,
+      blocked_kind TEXT, blocked_code TEXT, invalid_code TEXT, result_json TEXT,
+      PRIMARY KEY (workspace_id, epoch, task_id, step_key))`)
+    const recovery = new ModelTaskRecovery(db, {
+      canDispatch: () => true, automaticRetries: () => false, recoveryState: () => 'synthetic',
+    })
+    for (const blocked of [false, true]) {
+      const taskId = String(blocked)
+      const accounting = recorder()
+      const bodies: unknown[] = []
+      const client = recovery.provider(new OpenAIChatCompletionsClient({
+        apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
+        fetch: async (_, init) => {
+          bodies.push(JSON.parse(String(init?.body)))
+          if (bodies.length === 1) return Response.json({}, { status: 400 })
+          return Response.json({ choices: [{ message: { tool_calls: [
+            { type: 'function', function: { name: schemaName, arguments: JSON.stringify(output) } },
+          ] } }] })
+        },
+      }))
+      const response = client.completeJson({
+        ...input, schemaName, jsonSchema: strictOutputSchema(schema), maxAttempts,
+        validate: value => schema.safeParse(value).success,
+        usageContext: { ...usageContext, taskId },
+        usageRecorder: { ...accounting.service, begin(metadata, reserve) {
+          if (blocked && bodies.length) throw new ModelUsageControlError('MODEL_TOKEN_LIMIT', 'workspace')
+          return accounting.service.begin(metadata, reserve)
+        } },
+      })
+      expect(bodies[0]).toMatchObject({ response_format: { json_schema: { strict: true, name: schemaName } } })
+      if (blocked) {
+        await expect(response).rejects.toMatchObject({ cause: { code: 'MODEL_TOKEN_LIMIT' } })
+        expect(bodies).toHaveLength(1)
+      } else {
+        await expect(response).resolves.toMatchObject({ content: JSON.stringify(output) })
+        expect(bodies[1]).toMatchObject({ tool_choice: { function: { name: schemaName } } })
+      }
+      expect(accounting.attempts.map(item => item.outcome?.httpStatus)).toEqual(blocked ? [400] : [400, 200])
+      expect(db.driver.prepare('SELECT * FROM model_task_step WHERE task_id = ?').get(taskId)).toMatchObject({
+        request_count: blocked ? 0 : 1, repair_count: 0, status: blocked ? 'blocked' : 'succeeded',
+      })
+    }
+  } finally {
+    db.close()
+  }
 })

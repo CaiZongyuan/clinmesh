@@ -11,7 +11,7 @@ const replySchema = z.strictObject({
 })
 
 // 严格模式要求每个属性都必填，旧工具省略 done 时仍按继续交流解码。
-const replyJsonSchema = z.toJSONSchema(replySchema.required())
+export const replyJsonSchema = z.toJSONSchema(replySchema.required())
 
 const instructions = [
   '你是正在候诊的患者本人，和预问诊助手交谈。按 role 的性格和说话习惯，用一两句口语回答 question，不重复 history 中已说清的内容。',
