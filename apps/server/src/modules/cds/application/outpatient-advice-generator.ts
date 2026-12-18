@@ -1,3 +1,4 @@
+import { ChatCompletionsError } from '../../../infrastructure/ai/openai-chat-completions.ts'
 import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -25,13 +26,37 @@ import { runOutpatientAdviceTurn } from '../infra/outpatient-advice-agent.ts'
 
 const FORBIDDEN_ADVICE_OUTPUT_PATTERN = /caseTruth|hiddenDiagnosis|answerPoints|nice\.org\.uk/i
 
+type Reject = (category: string, path: string, code: string, id?: string) => undefined
+
+// 只保留合同字段与下标，绝不拼接模型给出的键名、错误消息或字段值。
+function schemaFailure(error: z.ZodError, reject: Reject, candidate: unknown, category = '结构') {
+  const { path, code } = error.issues[0]!
+  const fields = new Set(['judgment', 'questions', 'missing', 'suggestedPackId', 'quote', 'candidateIds',
+    'citedGuidelineIds', 'keyEvidenceIds', 'bindings', 'id', 'optionId', 'indicationCode', 'checklist',
+    'guidance', 'candidates', 'suggestedPack', 'factVersion', 'packVersion', 'version', 'evidence'])
+  const safe = path.map(key => typeof key === 'number' || fields.has(String(key)) ? String(key) : '*')
+  const [field, index] = path
+  let id: string | undefined
+  if (field === 'checklist' && typeof index === 'string') id = index
+  if ((field === 'bindings' || field === 'candidates') && typeof index === 'number'
+    && candidate && typeof candidate === 'object' && field in candidate) {
+    const items = Reflect.get(candidate, field)
+    if (Array.isArray(items) && typeof items[index]?.id === 'string') id = items[index].id
+  }
+  return reject(category, safe.join('.') || '$', code, id)
+}
+
 const ids = z.array(z.string().trim().min(1).max(128)).max(16)
 export const llmAdviceOutputSchema = generalAdviceSchema.extend({
   suggestedPackId: z.string().nullable().optional(), quote: z.string().trim().min(1).nullable().optional(),
   candidateIds: ids, citedGuidelineIds: ids, keyEvidenceIds: ids,
 })
 // 清单逐条给出模型判断，避免在自由选择的候选数组里混淆“未问”和“已排除”。
-export function adviceOutputContract(candidates: Pick<OutpatientAdviceCandidate, 'id' | 'kind'>[], hasPatientQuotes: boolean) {
+export function adviceOutputContract(
+  candidates: Pick<OutpatientAdviceCandidate, 'id' | 'kind' | 'options'>[],
+  hasPatientQuotes: boolean,
+  references?: { packs: string[]; guidelines: string[]; evidence: string[] },
+) {
   const checklist = candidates.filter(item => item.kind === 'management')
   const decision = z.enum(['ask', 'applicable', 'excluded', 'completed'])
   const quote = hasPatientQuotes ? llmAdviceOutputSchema.shape.quote : z.null().optional()
@@ -44,18 +69,39 @@ export function adviceOutputContract(candidates: Pick<OutpatientAdviceCandidate,
       checklist: z.strictObject(Object.fromEntries(checklist.map(({ id }) => [id, decision]))).optional(),
     }),
   })
+  // 生成时按本轮清单约束编号。回读仍逐项核验，保留不支持严格输出的提供方的精确错误路径。
+  const allowedIds = (values: string[]) => values.length ? z.array(z.enum([...new Set(values)])).max(16) : ids.max(0)
+  const nullableId = (values: string[]) => values.length ? z.enum(values).nullable() : z.null()
+  const bindings = candidates.flatMap(({ id, options }) => {
+    return [
+      z.strictObject({ id: z.enum([id]), quote, optionId: z.null(), indicationCode: z.null() }),
+      ...(options ?? []).map(option => z.strictObject({
+        id: z.enum([id]), quote, optionId: z.enum([option.optionId]),
+        indicationCode: option.kind === 'laboratory' ? nullableId(option.allowedIndicationCodes) : z.null(),
+      })),
+    ]
+  })
+  const wire = schema.extend({
+    candidateIds: allowedIds(candidates.filter(item => item.kind !== 'management').map(item => item.id)),
+    bindings: bindings.length ? z.array(z.union(bindings)).max(16) : z.array(z.null()).max(0),
+    ...(references && {
+      suggestedPackId: nullableId(references.packs),
+      citedGuidelineIds: allowedIds(references.guidelines),
+      keyEvidenceIds: allowedIds(references.evidence),
+    }),
+  })
   return {
-    jsonSchema: strictOutputSchema(schema),
-    parse(candidate: unknown) {
+    jsonSchema: strictOutputSchema(wire),
+    parse(candidate: unknown, reject: Reject = () => undefined) {
       const parsed = schema.safeParse(candidate)
-      if (!parsed.success) return
+      if (!parsed.success) return schemaFailure(parsed.error, reject, candidate)
       const { checklist: decisions, ...output } = parsed.data
       if (!decisions) return output
       const selected = output.candidateIds.filter(id => !Object.hasOwn(decisions, id))
       for (const [id, status] of Object.entries(decisions)) {
         if (status === 'ask' || status === 'applicable') selected.push(id)
       }
-      if (!ids.safeParse(selected).success) return
+      if (!ids.safeParse(selected).success) return reject('结构', 'candidateIds', 'too_big')
       return { ...output, candidateIds: selected }
     },
   }
@@ -67,18 +113,29 @@ export function bindAdviceCandidates(
   candidates: OutpatientAdviceCandidate[],
   output: Pick<AdviceOutput, 'quote' | 'candidateIds' | 'bindings'>,
   patientQuotes: ReadonlySet<string>,
+  reject: Reject = () => undefined,
 ): OutpatientAdviceCandidate[] | undefined {
   const validQuote = (quote?: string | null) => !quote || [...patientQuotes].some(text => text.includes(quote))
-  if (!validQuote(output.quote)) return
+  if (!validQuote(output.quote)) return reject('出处', 'quote', 'quote_not_found')
   const selected = candidates.filter(item => output.candidateIds.includes(item.id))
-  if (selected.length !== new Set(output.candidateIds).size) return
+  const unknown = output.candidateIds.findIndex(id => !selected.some(item => item.id === id))
+  if (unknown >= 0) return reject('候选', 'candidateIds.' + unknown, 'unknown_candidate')
+  if (selected.length !== new Set(output.candidateIds).size) {
+    const duplicate = selected.find((item, index) => selected.findIndex(other => other.id === item.id) !== index)
+    return reject('候选', 'candidateIds', 'duplicate_candidate', duplicate?.id)
+  }
   const bound = new Set<string>()
-  for (const { id, quote, optionId, indicationCode } of output.bindings ?? []) {
+  for (const [index, { id, quote, optionId, indicationCode }] of (output.bindings ?? []).entries()) {
+    const path = 'bindings.' + index + '.'
     const item = selected.find(candidate => candidate.id === id)
-    if (!item || bound.has(id) || !validQuote(quote)) return
+    if (!item) return reject('绑定', path + 'id', 'not_selected', id)
+    if (bound.has(id)) return reject('绑定', path + 'id', 'duplicate', id)
+    if (!validQuote(quote)) return reject('出处', path + 'quote', 'quote_not_found', id)
     const option = item.options?.find(choice => choice.optionId === optionId)
-    if (optionId && !option) return
-    if (indicationCode && (option?.kind !== 'laboratory' || !option.allowedIndicationCodes.includes(indicationCode))) return
+    if (optionId && !option) return reject('选项', path + 'optionId', 'unknown_option', id)
+    if (indicationCode && (option?.kind !== 'laboratory' || !option.allowedIndicationCodes.includes(indicationCode))) {
+      return reject('指征', path + 'indicationCode', 'invalid_indication', id)
+    }
     bound.add(id)
   }
   return selected.map(item => {
@@ -101,7 +158,8 @@ const OUTPATIENT_ADVICE_SYSTEM_PROMPT = [
   '专病层从 candidates 中选择非 management 条目，将其 id 原样放入 candidateIds。没有候选返回空数组。排除已完成或已知不适用的项目。',
   'activePack 表示已启用的专病包。在 checklist 逐项判断 management 排危条目的触发条件。资料不足或尚未询问选 ask，展示原条件提醒并在 questions 补问。明确满足选 applicable，明确不适用选 excluded，已完成选 completed。缺少资料不能视为排除。',
   '对每个选中条目（含 ask 和 applicable）在 bindings 返回一条记录，id 为条目编号。逐项独立引用直接支持该项的患者原话 quote，缺乏依据填 null，不能沿用包提示或其他条目的引文。未选条目不绑定。没有选中项返回空数组。',
-  '有 options 时根据就诊事实选择本条目适用的 optionId，检验还要从所选选项的 allowedIndicationCodes 选择 indicationCode。无对应字段、依据不足或有歧义填 null，留给医生补选。不可按排列顺序选择。',
+  '引文只能是同一条患者来源中连续、逐字存在的片段，不拼接、不改写，不从报告、病历或分诊内容摘取。找不到就填 null。',
+  '有 options 时根据就诊事实选择本条目适用的 optionId，检验还要从所选选项的 allowedIndicationCodes 选择 indicationCode。无对应字段、依据不足或有歧义填 null，留给医生补选。不可按排列顺序选择。未选 optionId 时 indicationCode 也必须为 null。',
   '独立的鉴别、检查和处置候选必须有就诊事实支持。不得依据号别推断疾病或开立医嘱。',
   'keyEvidenceIds 只引用 verifiedEvidence 的 id；citedGuidelineIds 只引用 localGuidelines 的 sourceId，无对应资料均返回空数组。',
 ].join('\n')
@@ -495,10 +553,20 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
   const seq = repository.startAdviceRun(context, caseId, digest, run)
   const task = async (): Promise<AdviceResult> => {
     let llmInvocationCount = 0
-    const failed = (failureReason: string) => ({
-      adviceRun: repository.finishAdviceRun(seq, { ...run, status: 'failed', failureReason }),
-      adviceHistory: readHistory().revisions, llmInvocationCount,
-    })
+    let diagnostic: string | undefined
+    const reject: Reject = (category, path, code, id) => {
+      const item = candidates.find(candidate => candidate.id === id)
+      diagnostic ??= ['建议校验失败', category, path, code, item?.id].filter(Boolean).join(' ')
+      return undefined
+    }
+    const failed = (reason: string) => {
+      const failureReason = diagnostic ?? reason
+      if (diagnostic) console.warn('[outpatient-advice]', seq, diagnostic)
+      return {
+        adviceRun: repository.finishAdviceRun(seq, { ...run, status: 'failed', failureReason }),
+        adviceHistory: readHistory().revisions, llmInvocationCount,
+      }
+    }
     try {
       if (!provider || !model || !modelExecution?.rawChatCompletions?.supportsUsageAccounting) return failed('未配置诊疗建议模型')
       const groups = buildShortIndexedEvidenceGroups(evidence)
@@ -520,14 +588,23 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
       }
       const patientQuotes = new Set(visitFacts.facts.flatMap(fact => fact.sources.flatMap(source =>
         source.kind === 'patient' ? [source.quote] : [])))
-      const contract = adviceOutputContract(candidates, patientQuotes.size > 0)
+      const contract = adviceOutputContract(candidates, patientQuotes.size > 0, {
+        packs: availablePacks.map(item => item.packId),
+        guidelines: localGuidelines.map(item => item.sourceId),
+        evidence: groups.map(item => item.id),
+      })
       const parse = (candidate: unknown) => {
-        const output = contract.parse(candidate)
-        if (!output || FORBIDDEN_ADVICE_OUTPUT_PATTERN.test(JSON.stringify(candidate))) return
-        if (output.suggestedPackId && !availablePacks.some(item => item.packId === output.suggestedPackId)) return
-        if (output.citedGuidelineIds.some(id => !localGuidelines.some(ref => ref.sourceId === id))
-          || output.keyEvidenceIds.some(id => !groups.some(group => group.id === id))) return
-        const selected = bindAdviceCandidates(candidates, output, patientQuotes)
+        const output = contract.parse(candidate, reject)
+        if (!output) return
+        if (FORBIDDEN_ADVICE_OUTPUT_PATTERN.test(JSON.stringify(candidate))) return reject('内容', '$', 'forbidden')
+        if (output.suggestedPackId && !availablePacks.some(item => item.packId === output.suggestedPackId)) {
+          return reject('专病包', 'suggestedPackId', 'unknown_pack')
+        }
+        const guideline = output.citedGuidelineIds.findIndex(id => !localGuidelines.some(ref => ref.sourceId === id))
+        if (guideline >= 0) return reject('指南', 'citedGuidelineIds.' + guideline, 'unknown_guideline')
+        const evidenceIndex = output.keyEvidenceIds.findIndex(id => !groups.some(group => group.id === id))
+        if (evidenceIndex >= 0) return reject('证据', 'keyEvidenceIds.' + evidenceIndex, 'unknown_evidence')
+        const selected = bindAdviceCandidates(candidates, output, patientQuotes, reject)
         if (selected) return { ...output, selected }
       }
       const signal = modelExecution?.createRecommendationSignal?.() ?? AbortSignal.timeout(15_000)
@@ -549,6 +626,13 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
               sources: [{ kind: 'case', id: caseId, relationship: 'trigger' }],
             },
             validate: candidate => parse(candidate) !== undefined,
+          }).catch((error: unknown) => {
+            // JSON 解析可能早于 validate 失败，受控回合结束后不再能取得提供方异常。
+            if (error instanceof ChatCompletionsError && error.code === 'AI_RESPONSE_INVALID') {
+              const code = error.validationIssues?.[0]?.code
+              reject('结构', '$', code === 'invalid_json' || code === 'empty_result' ? code : 'invalid_schema')
+            }
+            throw error
           })
           if (response.model) actualModel = response.model
           return response.content
@@ -583,7 +667,9 @@ export async function generateOutpatientAdviceRevision(input: AdviceInput): Prom
         const adviceRun = repository.finishAdviceRun(seq, { ...run, status: 'completed', revision: adviceHistory[0]!.revision })
         return { adviceHistory, adviceRun, llmInvocationCount }
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof z.ZodError) schemaFailure(error, reject, undefined, '持久化')
+      if (error instanceof SyntaxError) reject('结构', '$', 'invalid_json')
       return failed('建议生成或提案校验失败')
     }
   }

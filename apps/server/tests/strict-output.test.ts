@@ -83,3 +83,33 @@ it('排危清单逐项判断，排除和已完成项不得通过候选数组重�
   expect(contract.parse({ ...output, checklist: { a: 'ask' } })).toBeUndefined()
   expect(contract.parse({ ...output, checklist: { ...output.checklist, unknown: 'ask' } })).toBeUndefined()
 })
+
+it('诊疗建议按候选、选项和证据清单收窄生成合同，未选时只能给空指征', () => {
+  const contract = adviceOutputContract([
+    { id: 'review', kind: 'management' },
+    { id: 'lab', kind: 'investigation', options: [
+      { optionId: 'O1', kind: 'laboratory', catalogItemId: 'lab', code: 'test', allowedIndicationCodes: ['A'] },
+    ] },
+  ], true, { packs: ['pack'], guidelines: [], evidence: ['E1'] })
+  checkObjects(contract.jsonSchema)
+  expect(contract.jsonSchema.properties).toMatchObject({
+    candidateIds: { items: { enum: ['lab'] } },
+    keyEvidenceIds: { items: { enum: ['E1'] } },
+    citedGuidelineIds: { maxItems: 0 },
+    bindings: { items: { anyOf: [
+      { properties: { id: { enum: ['review'] }, optionId: { type: 'null' }, indicationCode: { type: 'null' } } },
+      { properties: { id: { enum: ['lab'] }, optionId: { type: 'null' }, indicationCode: { type: 'null' } } },
+      { properties: { id: { enum: ['lab'] }, optionId: { enum: ['O1'] },
+        indicationCode: { anyOf: [{ enum: ['A'] }, { type: 'null' }] } } },
+    ] } },
+  })
+  const problems: unknown[] = []
+  expect(contract.parse({
+    judgment: '内容', questions: [], missing: [], candidateIds: ['lab'], keyEvidenceIds: [], citedGuidelineIds: [],
+    bindings: [{ id: 'lab', quote: 1, optionId: null, indicationCode: null }],
+  }, (...problem) => {
+    problems.push(problem)
+    return undefined
+  })).toBeUndefined()
+  expect(problems).toEqual([['结构', 'bindings.0.quote', 'invalid_type', 'lab']])
+})
