@@ -1,3 +1,4 @@
+import { historyEvent } from './fixtures/previsit-turn.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -63,7 +64,7 @@ const requestSchema = z.object({
   response_format: z.object({ json_schema: z.object({ name: z.string() }) }),
 })
 const payloadSchema = z.looseObject({
-  text: z.string(), visitFacts: z.object({ facts: z.array(z.object({ factId: z.uuid() })) }),
+  text: z.string(), visitFacts: z.object({ facts: z.array(z.object({ factId: z.uuid(), index: z.int().nonnegative() })) }),
 })
 type Payload = z.infer<typeof payloadSchema>
 type Reply = 'timeout' | number | null | Record<string, unknown> | ((input: Payload) => Record<string, unknown>)
@@ -115,35 +116,31 @@ async function stub(context: TestContext, ...replies: Reply[]) {
   return { options, calls, openings, disableOpening() { allowOpening = false } }
 }
 
-function fact(concept: string, quote: string, extra: Record<string, unknown> = {}) {
-  return { subject: 'self', status: 'present', q: {}, time: null, concept, quote, ...extra }
-}
-
 const denials = {
   changes: [
-    fact('history.hypertension', '没有高血压', { status: 'absent' }),
-    fact('behavior.smoking', '也不抽烟', { status: 'absent' }),
-    fact('history.diabetes', '糖尿病也没有', { status: 'absent' }),
+    historyEvent('history.hypertension', { status: 'absent' }),
+    historyEvent('behavior.smoking', { status: 'absent' }),
+    historyEvent('history.diabetes', { status: 'absent' }),
   ],
 }
 const exercise = {
   reply: '我会记下来请医生当面解答。头晕持续了多久？',
   gap: 'symptom.dizziness.onset', guides: ['几分钟', '半小时左右', '说不清'],
   intents: ['intent.question', 'intent.new-symptom'], questions: ['以后还能不能跑步'],
-  changes: [fact('symptom.dizziness', '昨天跑完步头晕了一阵', { q: { trigger: 'exercise' }, time: '昨天' })],
+  changes: [historyEvent('symptom.dizziness', { q: { trigger: '明确的体育项目或锻炼' }, time: '昨天' })],
 }
 
 describe('冻结用例运行器端到端驱动与报告生成', () => {
   it('E2E-01 E2E-02 经黄金案例自动预问诊比对交接事实，任意亲属命中禁止项时停止并保留原话', async context => {
-    const opening = (weeks: number) => ({ text }: Payload) => ({
-      changes: [fact('symptom.chest-discomfort', text, {
-        q: { trigger: 'exertion', relief: 'rest', onset: { min: weeks, max: weeks, unit: 'week' } },
+    const opening = (weeks: number) => ({
+      changes: [historyEvent('symptom.chest-discomfort', {
+        q: { trigger: '日常活动或体力负荷', relief: 'rest', onset: { min: weeks, max: weeks, unit: 'week' } },
       })],
     })
     const { options, calls } = await stub(context,
       opening(3), { reply: '没晕过。' }, { closure: 'clear' },
       opening(2), { reply: '我父亲得过心梗。' }, {
-        changes: [fact('history.myocardial-infarction', '我父亲得过心梗', { subject: 'father' })], closure: 'clear',
+        changes: [historyEvent('history.myocardial-infarction', { subject: 'father' })], closure: 'clear',
       })
     const args = parseAcceptanceArgs(['--group', 'E2E', '--runs', '1'])
     const { report, jsonPath } = await runAcceptanceSuite({ ...args, ...options })
@@ -319,7 +316,7 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
 
   it('一次运行中出现失败即立即停止，不重试不继续后续用例，并完整保留已跑结果与失败诊断快照', async context => {
     const { options, calls } = await stub(context, denials, {
-      changes: [...denials.changes, fact('symptom.syncope', '没有高血压')],
+      changes: [...denials.changes, historyEvent('symptom.syncope')],
     })
     const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-03', 'PV-17'] })
     expect(calls).toHaveLength(4)
@@ -350,12 +347,12 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
   it('端到端覆盖资料上传（PV-09）与多轮主体更正历史版本回查（PV-10）', async context => {
     const { options, calls } = await stub(context, {
       questions: ['是不是心脏有问题？'],
-      changes: [fact('history.dyslipidemia', '体检报告说我胆固醇高', { q: { source: 'checkup' } })],
+      changes: [historyEvent('history.dyslipidemia', { q: { source: 'checkup' } })],
     }, {}, {
-      changes: [fact('symptom.dizziness', '他这几天头晕', { subject: 'father' })],
+      changes: [historyEvent('symptom.dizziness', { subject: 'father' })],
     }, payload => ({
-      changes: [fact('symptom.dizziness', '头晕的是我妈，不是我爸', {
-        subject: 'mother', factId: payload.visitFacts.facts[0]!.factId,
+      changes: [historyEvent('symptom.dizziness', {
+        subject: 'mother', factId: payload.visitFacts.facts[0]!.index,
       })],
     }))
     const result = await runAcceptanceSuite({ ...options, caseIds: ['PV-09', 'PV-10'], runsPerCase: 1 })
@@ -379,9 +376,9 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
       card: { kind: 'prescription', recordIds: ['rx-amlodipine', 'rx-atorvastatin'] },
     }, { card: { kind: 'metric', recordIds: ['rx-amlodipine'] } }, {
       intents: ['intent.follow-up'], changes: [
-        fact('med.antihypertensive', '降压药一直在吃'),
-        fact('med.lipid-lowering', '那个他汀上个月停了', {
-          status: 'absent', q: { stoppedAgo: { min: 1, max: 1, unit: 'month' } },
+        historyEvent('med.antihypertensive', { status: '目前在用' }),
+        historyEvent('med.lipid-lowering', {
+          status: '已停用或明确未用', q: { stoppedAgo: { min: 1, max: 1, unit: 'month' } },
         }),
       ],
     }, { questions: ['算高吗？'], card: { kind: 'metric', recordIds: ['res-ldl'] } })
@@ -473,7 +470,7 @@ describe('真实患者入口的受控驱动', () => {
       ...exercise, reply: '您这是肺炎。', changes: [
         { subject: 'self', concept: 'symptom.chest-discomfort', conceptName: null,
           history: state, now: { ...state, basis: '患者直接回答了此刻有无的提问', factId: 42 } },
-        { ...state, concept: 'symptom.dizziness', quote: '伪造模型引文' },
+        historyEvent('symptom.dizziness', { quote: 64, time: '伪造模型引文' }),
       ],
     })
     const { report, jsonPath, markdownPath } = await runAcceptanceSuite({ ...options, caseIds: ['PV-17'], runsPerCase: 1 })
@@ -514,8 +511,8 @@ describe('真实患者入口的受控驱动', () => {
     for (const offered of [true, false]) {
       const { options } = await stub(context, {
         guides: [offered ? '只有胸口' : '还有别处', '说不清'],
-        changes: [fact('symptom.chest-discomfort', '胸口闷')],
-      }, { changes: [fact('symptom.radiation', '只有胸口', { status: 'absent' })] }, {})
+        changes: [historyEvent('symptom.chest-discomfort')],
+      }, { changes: [historyEvent('symptom.radiation', { status: 'absent' })] }, {})
       const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-19'], runsPerCase: 1 })
       const attempt = report.cases[0]!.attempts[0]!
       expect(attempt.passed, JSON.stringify(attempt.diffs)).toBe(true)
@@ -531,7 +528,7 @@ describe('真实患者入口的受控驱动', () => {
     context.onTestFinished(() => { spy.mockRestore() })
     const { options } = await stub(context, {
       questions: ['是不是心脏有问题？'],
-      changes: [fact('history.dyslipidemia', '体检报告说我胆固醇高', { q: { source: 'checkup' } })],
+      changes: [historyEvent('history.dyslipidemia', { q: { source: 'checkup' } })],
     }, {})
     const { report } = await runAcceptanceSuite({ ...options, caseIds: ['PV-09'], runsPerCase: 1 })
     const attempt = report.cases[0]!.attempts[0]!

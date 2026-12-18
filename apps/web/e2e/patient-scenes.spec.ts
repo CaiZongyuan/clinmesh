@@ -1,3 +1,4 @@
+import { historyEvent } from '../../server/tests/fixtures/previsit-turn.ts'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { documentReceiptSchema } from '@clinmesh/contracts/patient-channel'
@@ -15,15 +16,6 @@ import { test, expect } from './fixtures.ts'
 
 const base = { gap: null, guides: [], intents: [], changes: [], needsOnsite: false, closure: null, card: null }
 const date = '2026-12-01'
-const fact = (concept: string, quote: string, factId?: string) => ({
-  concept,
-  quote,
-  factId,
-  status: 'present',
-  subject: 'self',
-  time: null,
-  q: {},
-})
 const card = (kind: string, ...recordIds: string[]) => ({ kind, recordIds })
 for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
   test('PF-05 PF-07 PF-09 PF-14 真实患者入口 · ' + group, async ({ page, webRoot }, info) => {
@@ -204,7 +196,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await shot('proxy')
         await open('您好，您这次想看什么？')
         const v = await send('前天头晕，昨天反酸', '我记下了这两件事。您当时在做什么？', {
-          changes: [fact('symptom.dizziness', '前天头晕'), fact('symptom.acid-reflux', '昨天反酸')],
+          changes: [historyEvent('symptom.dizziness', { time: '前天' }), historyEvent('symptom.acid-reflux', { time: '昨天' })],
           guides: ['刚起床', '坐车时', '我也不确定'],
         })
         await shot('chat-reply')
@@ -252,19 +244,26 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         phase = 'waiting'
         ahead = 4
         const start = await open('请说说今天的情况。')
-        const first = await send('周三头晕，周五胃痛。可以游泳吗？', '记下了。', {
+        const first = await send('周三头晕\n周五胃痛。可以游泳吗？', '记下了。', {
           questions: ['可以游泳吗？'],
-          changes: [fact('symptom.dizziness', '周三头晕'), fact('symptom.abdominal-pain', '周五胃痛')],
-        })
-        const id = (concept: string) => first.visitFacts.facts.find((f) => f.concept === concept)!.factId
-        await send('周四头晕，周六胃痛', '已按您说的改了这两处。', {
           changes: [
-            { ...fact('symptom.dizziness', '周四头晕', id('symptom.dizziness')), time: '周四' },
-            fact('symptom.abdominal-pain', '周六胃痛', id('symptom.abdominal-pain')),
+            historyEvent('symptom.dizziness', { quote: 1, time: '周三' }),
+            historyEvent('symptom.abdominal-pain', { quote: 2, time: '周五' }),
+          ],
+        })
+        const index = (view: typeof first, concept: string) => {
+          const position = view.visitFacts.facts.findIndex(f => f.concept === concept)
+          expect(position, concept).toBeGreaterThanOrEqual(0)
+          return position
+        }
+        await send('周四头晕\n周六胃痛', '已按您说的改了这两处。', {
+          changes: [
+            historyEvent('symptom.dizziness', { quote: 1, time: '周四', factId: index(first, 'symptom.dizziness') }),
+            historyEvent('symptom.abdominal-pain', { quote: 2, time: '周六', factId: index(first, 'symptom.abdominal-pain') }),
           ],
         })
         await shot('chat-multi')
-        await send('还有一张化验单', '您可以把化验单也传上来。', {
+        const latest = await send('还有一张化验单', '您可以把化验单也传上来。', {
           closure: 'clear',
           clues: [{ title: '化验单', quote: '化验单' }],
         })
@@ -272,12 +271,15 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         await page.getByText('看一下，交给医生').click()
         const dialog = page.getByRole('dialog')
         await expect(dialog.getByText('已改')).toHaveCount(2)
+        await expect(dialog.getByRole('button', { name: '本人 · 存在 · 腹痛（周六） 已改', exact: true })).toBeVisible()
         await shot('review')
         await dialog.getByRole('button', { name: '本人 · 存在 · 头晕（周四） 已改', exact: true }).click()
         await expect(dialog.locator('mark')).toHaveText(['周三头晕', '周四头晕'])
         await shot('source')
         await page.getByLabel('更正内容').fill('周日头晕')
-        output = { ...base, reply: '已经更正。', changes: [fact('symptom.dizziness', '周日头晕', id('symptom.dizziness'))] }
+        output = { ...base, reply: '已经更正。', changes: [
+          historyEvent('symptom.dizziness', { time: '周日', factId: index(latest, 'symptom.dizziness') }),
+        ] }
         await click('改')
         await expect(page.getByText('已经更正。')).toBeVisible()
         await send('到这就可以了', '您再看一下记录吧。', { closure: 'declined' })

@@ -1,3 +1,4 @@
+import { historyEvent } from '../../server/tests/fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -198,8 +199,8 @@ async function createConstructedHandoffViaHttp(
   spec.outputs.push(base)
   let view = await post({ action: 'open' })
   for (const [index, text] of spec.messages.entries()) {
-    const prior = view.visitFacts.facts.find(item => item.concept === 'history.myocardial-infarction')
-    spec.outputs.push(spec.rawFrom !== undefined && index >= spec.rawFrom ? {} : standardOutput(index, prior?.factId))
+    const prior = view.visitFacts.facts.findIndex(item => item.concept === 'history.myocardial-infarction')
+    spec.outputs.push(spec.rawFrom !== undefined && index >= spec.rawFrom ? {} : standardOutput(index, prior))
     view = await post({ action: 'message', text })
   }
 
@@ -273,30 +274,25 @@ function buildStandardMessages() {
   ] as const
 }
 
-function standardOutput(index: number, factId?: string) {
-  const change = (concept: string, quote: string, status = 'present') => ({
-    concept, quote, status, subject: 'self', time: null, q: {},
-  })
-  const first = buildStandardMessages()[0]
-  const infarction = change('history.myocardial-infarction', '她也有过心肌梗死')
+function standardOutput(index: number, factId: number) {
   const turns = [
     { changes: [
-      { ...change('symptom.chest-discomfort', first), q: {
-        trigger: 'exertion', relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true },
+      historyEvent('symptom.chest-discomfort', { q: {
+        trigger: '日常活动或体力负荷', relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true },
         episodeDuration: { min: 3, max: 4, unit: 'minute', approx: true },
-      } },
-      change('symptom.chest-discomfort.nocturnal', first, 'not-asked'),
-      change('symptom.chest-discomfort.at-rest', first, 'not-asked'),
+      } }),
+      historyEvent('symptom.chest-discomfort.nocturnal', { status: 'not-asked' }),
+      historyEvent('symptom.chest-discomfort.at-rest', { status: 'not-asked' }),
     ] },
     { changes: [
-      change('history.hypertension', '没有高血压', 'absent'), change('history.diabetes', '糖尿病', 'absent'),
-      change('behavior.smoking', '不抽烟', 'absent'),
-      { ...change('history.dyslipidemia', '去年体检血脂具体数值记不清了', 'unknown'), q: { source: 'checkup' } },
+      historyEvent('history.hypertension', { status: 'absent' }), historyEvent('history.diabetes', { status: 'absent' }),
+      historyEvent('behavior.smoking', { status: 'absent' }),
+      historyEvent('history.dyslipidemia', { status: 'unknown', q: { source: 'checkup' } }),
     ] },
-    { changes: [{ ...infarction, subject: 'mother' }] },
+    { changes: [historyEvent('history.myocardial-infarction', { subject: 'mother' })] },
     { changes: [
-      { ...infarction, factId, subject: 'father', quote: '说错了，心肌梗死的是我父亲，不是我母亲' },
-      change('symptom.acid-reflux', '偶有反酸'), change('symptom.sleep-disturbance', '近期睡眠偏浅'),
+      historyEvent('history.myocardial-infarction', { factId, subject: 'father', quote: 1 }),
+      historyEvent('symptom.acid-reflux', { quote: 2 }), historyEvent('symptom.sleep-disturbance', { quote: 2 }),
     ] },
     { questions: ['是否是心脏的问题', '能否不长期服药'],
       chiefComplaint: '快走或爬楼后胸闷约两周',
@@ -507,15 +503,15 @@ test('PF-10 医生端诊前交接区：未经智能整理时顶部提示并只�
 test('患者为母亲代填并更正亲属病史，核对和接诊回查同版主诉、事实及两轮出处', async ({ page, webRoot }, info) => {
   test.setTimeout(90_000)
   const patientRoot = await buildPatientH5Bundle(info.outputPath('patient'))
-  const first = '我替妈妈填，她昨天早晨头晕，还有高血压十年了'
+  const first = '我替妈妈填，她昨天早晨头晕。还有高血压十年了'
   const correction = '说错了，高血压不是她，是我父亲'
-  const history = { concept: 'history.hypertension', status: 'present', time: null, q: { years: 10 } }
+  const history = 'history.hypertension'
   const outputs: unknown[] = [
     { ...base, reply: '您好，请说说这次的情况。' },
     { ...base, speakingFor: 'mother', reply: '还有要补充的吗？', chiefComplaint: '头晕伴高血压史',
       changes: [
-        { concept: 'symptom.dizziness', status: 'present', time: '昨天', q: { timing: 'morning' }, quote: '昨天早晨头晕' },
-        { ...history, quote: '还有高血压十年了' },
+        historyEvent('symptom.dizziness', { subject: null, time: '昨天', q: { timing: 'morning' }, quote: 1 }),
+        historyEvent(history, { subject: null, q: { years: 10 }, quote: 2 }),
       ] },
   ]
   const app = await controlledServer(webRoot, outputs, patientRoot)
@@ -537,10 +533,10 @@ test('患者为母亲代填并更正亲属病史，核对和接诊回查同版�
       return previsitTaskViewSchema.parse(await (await result).json())
     }
     const view = await send(first)
-    const factId = view.visitFacts.facts.find(fact => fact.concept === history.concept)!.factId
+    const factId = view.visitFacts.facts.findIndex(fact => fact.concept === history)
     outputs.push({ ...base, closure: 'clear', reply: '已更正。',
       chiefComplaint: '昨日晨起头晕', summary: '母亲昨天早晨头晕。',
-      changes: [{ ...history, subject: 'father', factId, quote: correction }] })
+      changes: [historyEvent(history, { subject: 'father', factId, q: { years: 10 } })] })
     const corrected = await send(correction)
     expect(corrected.visitFacts.version).toBe(2)
     await patient.getByText('看一下，交给医生').click()

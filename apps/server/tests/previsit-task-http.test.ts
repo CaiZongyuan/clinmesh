@@ -1,3 +1,4 @@
+import { historyEvent } from './fixtures/previsit-turn.ts'
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import jpeg from 'jpeg-js'
 import { ChatCompletionsError, OpenAIChatCompletionsClient, type JsonChatCompletionInput } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -493,11 +494,13 @@ it('重复提交未改变的事实不增加版本与出处，实际补充仍按�
   const { answer, request, calls } = await controlledPage(context, payload => {
     const view = payload as { visitFacts: { facts: { factId: string }[] }; text: string }
     return {
-      ...controlled, changes: [{
-        concept: 'symptom.dizziness', subject: 'self', status: 'present', time: null,
-        q: view.text === '晨起明显' ? { timing: 'morning' } : {}, quote: 0,
-        factId: view.visitFacts.facts.length ? 0 : null,
-      }, { concept: 'symptom.syncope', subject: 'self', status: 'present', time: null, q: {}, quote: 0, factId: 9 }],
+      ...controlled, changes: [
+        historyEvent('symptom.dizziness', {
+          q: view.text === '晨起明显' ? { timing: 'morning' } : {},
+          factId: view.visitFacts.facts.length ? 0 : null,
+        }),
+        historyEvent('symptom.syncope', { factId: 9 }),
+      ],
     }
   })
   await answer('头晕')
@@ -515,9 +518,7 @@ it('各诱因枚举只按模型选择转码，保留其他诱因与原工具编�
   const triggers = ['日常活动或体力负荷', '明确的体育项目或锻炼', '情绪变化', { other: 'cold' }, 'custom']
   const { answer, request, calls } = await controlledPage(context, () => ({
     ...controlled,
-    changes: triggers.map(trigger => ({
-      concept: 'symptom.dizziness', subject: 'self', status: 'present', time: null, q: { trigger }, quote: 0,
-    })),
+    changes: triggers.map(trigger => historyEvent('symptom.dizziness', { q: { trigger } })),
   }))
   await answer('我头晕')
   checkStrictSchema(calls[0]!.jsonSchema)
@@ -528,9 +529,7 @@ it('各诱因枚举只按模型选择转码，保留其他诱因与原工具编�
 it('活动示例按类别选编码，未覆盖的活动保留其他取值，出处仍是患者原话', async context => {
   const { answer, request, calls } = await controlledPage(context, () => ({
     ...controlled,
-    changes: ['stairs', { other: 'swimming' }].map(example => ({
-      concept: 'symptom.exercise-intolerance', subject: 'self', status: 'present', time: null, q: { example }, quote: 0,
-    })),
+    changes: ['stairs', { other: 'swimming' }].map(example => historyEvent('symptom.exercise-intolerance', { q: { example } })),
   }))
   const text = '现在上楼和游泳都比去年吃力。'
   await answer(text)
@@ -555,10 +554,10 @@ it('引文编号限于本轮连续原话，超出本轮、伪造原文和非整�
   const text = '我胸闷头晕。昨天开始的。'
   const { answer, calls, request } = await controlledPage(context, () => ({
     ...controlled,
-    changes: [0, 1, 3, -1, 0.5, '改写原文'].map((quote, index) => ({
-      concept: index === 1 ? 'symptom.chest-discomfort' : 'symptom.dizziness',
-      subject: 'self', status: 'present', time: null, q: {}, quote,
-    })),
+    changes: [0, 1, 3, -1, 0.5, '改写原文'].map((quote, index) => {
+      const event = historyEvent(index === 1 ? 'symptom.chest-discomfort' : 'symptom.dizziness')
+      return { ...event, history: { ...event.history, quote } }
+    }),
   }))
   await answer(text)
   expect(calls[0]!.userPayload).toMatchObject({ quotes: [text, '我胸闷头晕。', '昨天开始的。'] })
@@ -579,14 +578,11 @@ function checkStrictSchema(node: unknown) {
 it('严格结构化输出与工具回退共用可空字段合同，保留业务空值和限定范围校验', async context => {
   const quote = '有两天了'
   const q = Object.fromEntries(Object.keys(visitFactVocabulary.shape['symptom.dizziness'].shape).map(key => [key, null]))
-  const fact = {
-    subject: 'self', concept: 'symptom.dizziness', status: 'present', time: null, quote,
-    conceptName: null, factId: null, q: { ...q, onset: { min: 2, max: 2, unit: 'day', approx: null } },
-  }
+  const fact = historyEvent('symptom.dizziness', { q: { ...q, onset: { min: 2, max: 2, unit: 'day', approx: null } } })
   const result = {
     ...controlled, speakingFor: null, departmentMismatch: null, questions: [], summary: null, chiefComplaint: null, clues: [],
-    changes: [fact, { ...fact, q: { onset: { min: 2, max: 1, unit: 'day', approx: null } } },
-      { ...fact, conceptName: '词表内禁止自命名' }, { ...fact, q: { unexpected: null } }],
+    changes: [fact, historyEvent(fact.concept, { q: { onset: { min: 2, max: 1, unit: 'day', approx: null } } }),
+      { ...fact, conceptName: '词表内禁止自命名' }, historyEvent(fact.concept, { q: { unexpected: null } })],
   }
   const { calls, answer, request } = await controlledPage(context, () => result)
   expect(await answer(quote)).toMatchObject({ guidance: 'model' })
@@ -704,9 +700,10 @@ it('续开指定类别的用药以患者原话为出处，停用更正保留原�
   const { answer, request, calls } = await controlledPage(context, () => ({
     ...controlled, intents: ['intent.refill'], reply: '用药情况已记下。还有什么要补充？',
     gap: 'med.category-a.adherence', guides: [],
-    changes: [factId
-      ? { ...medication, factId, status: 'absent', q: { stoppedAgo }, quote: correction }
-      : { ...medication, factId: null, status: 'present', q: {}, quote }],
+    changes: [historyEvent(medication.concept, {
+      conceptName: medication.conceptName,
+      ...(factId ? { factId: 0, status: '已停用或明确未用', q: { stoppedAgo } } : { status: '目前在用' }),
+    })],
   }))
   await answer(quote)
   const prompt = calls[0]!.systemPrompt
@@ -724,11 +721,10 @@ it('续开指定类别的用药以患者原话为出处，停用更正保留原�
 
 it('严格请求被拒后工具结果按同一合同核验，部分缓解仍保留此刻状态，笼统开药意图不增写用药事实', async context => {
   const quote = '今天胸闷，现在好一些了，还闷，想开药'
+  const event = historyEvent('symptom.chest-discomfort', { q: { character: '发闷或发紧' } })
   const result = {
     ...controlled, departmentMismatch: null, intents: ['intent.refill', 'intent.new-symptom'],
-    changes: ['symptom.chest-discomfort', 'symptom.chest-discomfort.now'].map(concept => ({
-      concept, subject: 'self', status: 'present', time: null, quote, conceptName: null, factId: null, q: { character: 'tightness' },
-    })),
+    changes: [{ ...event, now: { ...event.history, basis: '患者明确描述说话时刻的状态' } }],
   }
   const requests: unknown[] = []
   const client = new OpenAIChatCompletionsClient({
@@ -750,17 +746,20 @@ it('严格请求被拒后工具结果按同一合同核验，部分缓解仍保�
     { tools: [{ function: { name: schemaName, parameters: jsonSchema } }] },
   ])
   const { visitFacts, turns } = await request()
-  expect(visitFacts.facts).toMatchObject(result.changes.map(({ concept, status }) => ({ concept, status })))
+  expect(visitFacts.facts).toMatchObject([
+    { concept: 'symptom.chest-discomfort', status: 'present', q: { character: 'tightness' } },
+    { concept: 'symptom.chest-discomfort.now', status: 'present', q: { character: 'tightness' } },
+  ])
   expect(turns[0].intents).toEqual(result.intents)
 })
 
 it('同一任务重启后沿用已确认事实，按原编号更正主体并可追溯两轮原话', async context => {
   const quote = '昨天开始头晕'
   const correction = '说错了，不是我，是我父亲'
-  const change = { subject: 'self', concept: 'symptom.dizziness', status: 'present', time: null, q: {}, quote }
+  const change = historyEvent('symptom.dizziness')
   let factId: string | undefined
   const { answer, calls, sessionId, request, restart } = await controlledPage(context, () => factId
-    ? { ...controlled, changes: [{ ...change, factId, subject: 'father', quote: correction }], gap: null, closure: 'clear', guides: [], reply: '已改成您父亲的情况。' }
+    ? { ...controlled, changes: [historyEvent(change.concept, { factId: 0, subject: 'father' })], gap: null, closure: 'clear', guides: [], reply: '已改成您父亲的情况。' }
     : { ...controlled, departmentMismatch: null, changes: [change] })
   expect(await answer(quote)).toMatchObject({ guidance: 'model', card: { question: controlled.reply } })
   const first = await request()
@@ -788,9 +787,9 @@ it('同一任务重启后沿用已确认事实，按原编号更正主体并可�
 
 it('拒绝伪造出处和越权卡片，逐条过滤引导与越界，回复和有效事实照常交付', async context => {
   const quote = '有些晕'
-  const fact = { subject: 'self', concept: 'symptom.dizziness', status: 'present', time: null, q: {}, quote }
+  const fact = historyEvent('symptom.dizziness')
   const replies = [
-    { ...controlled, changes: [fact, { ...fact, concept: 'history.hypertension', quote: '血压偏高' }],
+    { ...controlled, changes: [fact, { ...fact, concept: 'history.hypertension', history: { ...fact.history, quote: '血压偏高' } }],
       guides: ['不太确定', '建议服用阿司匹林', '01234567890123456', '昨天', '前天', '上周'],
       card: { kind: 'metric', recordIds: ['unavailable'] } },
     { ...controlled, reply: '您得了肺炎，建议服药。', guides: ['糖尿病', '冠心病专病包', '氯吡格雷'] },
@@ -852,7 +851,7 @@ it('模型判断需现场处理后停止常规问答，后续保留原话和事�
   const quote = '现在很难受'
   const replies = [
     { ...controlled, reply: '我已经通知护士了', needsOnsite: true },
-    { ...controlled, changes: [{ subject: 'self', concept: 'symptom.dizziness', status: 'present', time: null, q: {}, quote: '头晕' }] },
+    { ...controlled, changes: [historyEvent('symptom.dizziness')] },
   ]
   const { request, answer, visit, visitRequest } = await controlledPage(context, () => replies.shift())
   const reply = '请马上告诉身边的工作人员，或去分诊台求助。'
@@ -1034,7 +1033,7 @@ it('全院对话由助手选择位置示意，点选文字与打字同路径，�
   const { answer, request } = await controlledPage(context, () => factId
     ? { ...controlled, card: { kind: 'timeline', recordIds: [factId] } }
     : { ...controlled, card: { kind: 'location', recordIds: [] },
-      changes: [{ subject: 'self', concept: 'symptom.shoulder', conceptName: '肩痛', status: 'present', time: '前天', q: {}, quote }] })
+      changes: [historyEvent('symptom.shoulder', { conceptName: '肩痛', time: '前天' })] })
   expect(await answer(quote)).toMatchObject({ card: { presentation: { type: 'location', recordIds: [] } } })
   factId = (await request()).visitFacts.facts.find((item: { concept: string }) => item.concept === 'symptom.shoulder').factId
   const timeline = { type: 'timeline', recordIds: [factId], items: [{ id: factId, time: '前天', quote }] }
@@ -1188,9 +1187,9 @@ it('PF-11 患者通道仅为点击当前引导的原话记录来源', async cont
 
 it('PF-06 代述对象由智能体标明，下一轮沿用母亲，亲属病史不触发代填', async context => {
   const outputs = [
-    { ...controlled, changes: [{ subject: 'father', concept: 'history.diabetes', status: 'present', q: {}, time: null, quote: '父亲有糖尿病' }] },
+    { ...controlled, changes: [historyEvent('history.diabetes', { subject: 'father' })] },
     { ...controlled, speakingFor: 'mother' },
-    { ...controlled, changes: [{ concept: 'symptom.dizziness', status: 'present', q: {}, time: null, quote: '有点头晕' }] },
+    { ...controlled, changes: [historyEvent('symptom.dizziness', { subject: null })] },
   ]
   const { answer, request } = await controlledPage(context, () => outputs.shift())
   await answer('父亲有糖尿病')
@@ -1238,13 +1237,13 @@ it('患者只可从原上传会话撤下尚未核对的照片，重复撤下重�
 
 for (const raw of [false, true]) {
   it(`正常开场、更正后${raw ? '末轮降级' : '提交'}，接诊读取提交时的主诉、整理状态和事实版本`, async context => {
-    const text = '我替妈妈讲，她昨天开始头晕'
+    const text = '我替妈妈讲。昨天开始头晕'
     const correction = '记错了，是前天早上'
-    const fact = { concept: 'symptom.dizziness', status: 'present', q: { timing: 'morning' } }
+    const fact = { concept: 'symptom.dizziness', q: { timing: 'morning' } }
     const outputs: unknown[] = [
       { ...controlled, guides: [] },
       { ...controlled, speakingFor: 'mother', chiefComplaint: '昨天头晕', summary: '母亲昨天头晕',
-        changes: [{ ...fact, time: '昨天', quote: '昨天开始头晕' }] },
+        changes: [historyEvent(fact.concept, { subject: null, q: fact.q, time: '昨天', quote: 2 })] },
     ]
     const { runtime, request, visit, sessionId } = await controlledVisit(context, () => outputs.shift())
     let revision = 0
@@ -1259,7 +1258,7 @@ for (const raw of [false, true]) {
     const first = await post('message', text)
     const factId = first.visitFacts.facts[0]!.factId
     const latest = { chiefComplaint: '前天晨起头晕', summary: '母亲前天早晨开始头晕' }
-    outputs.push({ ...controlled, ...latest, changes: [{ ...fact, time: '前天', quote: correction, factId }] })
+    outputs.push({ ...controlled, ...latest, changes: [historyEvent(fact.concept, { subject: null, q: fact.q, time: '前天', factId: 0 })] })
     const corrected = await post('message', correction)
     expect(corrected).toMatchObject({ organized: true, visitFacts: { version: 2, facts: [{
       factId, subject: 'mother', time: '前天', q: fact.q, sources: [
