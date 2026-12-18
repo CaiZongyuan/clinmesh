@@ -1,4 +1,4 @@
-import { emptyProcessing, processingSchema } from '../diagnostics.ts'
+import { emptyProcessing, processingSchema, rejectSchema } from '../diagnostics.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { fallbackReasonSchema } from '../fallback.ts'
 import { previsitRecordSchema } from '@clinmesh/contracts/patient-channel'
@@ -253,7 +253,8 @@ export class PrevisitTasks implements PrevisitTaskPort {
             ...fact, subject: fact.subject ?? subject, sources: [...(old?.sources ?? []), source(quote)],
           })
           if (!value.success || (fact.factId && (!old || updated.has(fact.factId)))) {
-            stats.rejected.push(value.success ? 'fact-id' : 'write-schema')
+            if (value.success) stats.rejected.push('fact-id')
+            else rejectSchema(stats, 'write-schema', fact, value.error.issues)
             reject('change')
             return []
           }
