@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { planServerShards } from './server-shards.ts'
 import {
   DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
@@ -1118,5 +1119,27 @@ describe('the final verify result', () => {
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow('boot-matrix')
+  })
+})
+
+describe('服务端单测分片', () => {
+  const paths = [
+    'tests/acceptance-case-runner.test.ts', 'tests/inpatient-surgery-http.test.ts',
+    'tests/new-c.spec.ts', 'tests/new-b.spec.ts', 'tests/new-a.spec.ts',
+  ]
+
+  it('按耗时优先分配，输入顺序和同权重文件不影响结果', () => {
+    const shards = planServerShards(paths, 2)
+    expect(planServerShards([...paths].reverse(), 2)).toEqual(shards)
+    expect(shards.map(shard => shard.files)).toEqual([
+      [paths[0]], [paths[1], paths[4], paths[3], paths[2]],
+    ])
+  })
+
+  it('每个文件恰好出现一次，未收录的新文件也有正权重', () => {
+    const shards = planServerShards(paths, 4)
+    expect(shards.flatMap(shard => shard.files).sort()).toEqual([...paths].sort())
+    expect(shards.every(shard => shard.seconds > 0)).toBe(true)
+    expect(planServerShards(['new.test.ts'], 1)[0]?.seconds).toBeGreaterThan(0)
   })
 })
