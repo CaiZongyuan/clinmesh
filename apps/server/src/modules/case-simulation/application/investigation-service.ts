@@ -1,3 +1,4 @@
+import { optionalModelField, strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { createHash } from 'node:crypto'
 import {
   laboratoryServiceSnapshotSchema,
@@ -78,27 +79,27 @@ const servicePromptHash = canonicalJsonHash({
 const maximumAgentEvidenceItems = 20
 const agentEvidenceResourceTypes = new Set(['Condition', 'Observation', 'Procedure'])
 
-const agentOutputSchema = z.object({
+export const agentOutputSchema = z.object({
   conclusion: z.string().trim().min(1).max(1_000),
   interpretation: z.enum(['normal', 'high', 'low']),
   value: z.number().finite(),
 }).strict()
 
-const serviceAgentOutputSchema = z.object({
+export const serviceAgentOutputSchema = z.object({
   conclusion: z.string().trim().min(1).max(1_000),
   results: z.array(z.object({
     code: z.string().min(1).max(256),
     interpretation: z.enum(['normal', 'high', 'low']),
     referenceRange: z.object({
-      high: z.number().finite().optional(),
-      low: z.number().finite().optional(),
+      high: optionalModelField(z.number().finite()),
+      low: optionalModelField(z.number().finite()),
       text: z.string().min(1).max(500),
     }).strict(),
-    unit: z.object({
+    unit: optionalModelField(z.object({
       code: z.string().min(1).max(128),
       display: z.string().min(1).max(128),
       system: z.literal('http://unitsofmeasure.org'),
-    }).strict().optional(),
+    }).strict()),
     value: z.union([
       z.boolean(),
       z.number().finite(),
@@ -840,7 +841,7 @@ export class InvestigationService {
         trigger: generationAttempt === undefined ? 'automatic' : 'recovery',
         sources: [{ kind: 'report', id: requestId, relationship: 'trigger' }],
       },
-      jsonSchema: z.toJSONSchema(agentOutputSchema) as Record<string, unknown>,
+      jsonSchema: strictOutputSchema(agentOutputSchema) as Record<string, unknown>,
       model: await this.#ai?.bindModel?.(workspaceId, modelTaskId, this.#model, signal) ?? this.#model,
       schemaName: 'investigation_result',
       ...(signal === undefined ? {} : { signal }),
@@ -1073,7 +1074,7 @@ export class InvestigationService {
         trigger: 'automatic',
         sources: [{ kind: 'report', id: requestId, relationship: 'trigger' }],
       },
-      jsonSchema: z.toJSONSchema(serviceAgentOutputSchema) as Record<string, unknown>,
+      jsonSchema: strictOutputSchema(serviceAgentOutputSchema) as Record<string, unknown>,
       model: await this.#ai?.bindModel?.(workspaceId, modelTaskId, this.#model, signal) ?? this.#model,
       schemaName: 'investigation_service_result',
       ...(signal === undefined ? {} : { signal }),

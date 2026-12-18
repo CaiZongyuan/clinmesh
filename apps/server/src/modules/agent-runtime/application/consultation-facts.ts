@@ -16,7 +16,7 @@ const instructions = [
   '优先使用词表概念并将 conceptName 留空，词表外概念必须提供中文名。不推断诊断，不提供建议。',
   currentState, JSON.stringify(visitFactConceptNames),
 ].join('\n')
-const jsonSchema = factJsonSchema(z.strictObject({ changes: wireChanges }))
+export const jsonSchema = factJsonSchema(z.strictObject({ changes: wireChanges }))
 const output = z.strictObject({ changes: z.array(decodedChange).max(64) })
 
 export async function collectConsultationFacts(

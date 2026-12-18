@@ -1,3 +1,4 @@
+import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { AmbientRunRepository } from '../infra/ambient-run-repository.ts'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -19,7 +20,6 @@ import {
 } from '@clinmesh/contracts/encounter-review'
 import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { AmbientView } from '@clinmesh/contracts/voice'
-import { z } from 'zod'
 import {
   type ActorContext,
   type KernelModelExecutionPort,
@@ -583,7 +583,7 @@ export class AmbientTriggerService {
             trigger: 'automatic',
             sources: [{ kind: 'case', id: caseId, relationship: 'trigger' }],
           },
-          jsonSchema: z.toJSONSchema(ambientModelOutputSchema),
+          jsonSchema: strictOutputSchema(ambientModelOutputSchema),
           validate: value => ambientModelOutputSchema.safeParse(value).success,
           systemPrompt: AMBIENT_SYSTEM_PROMPT,
           userPayload,

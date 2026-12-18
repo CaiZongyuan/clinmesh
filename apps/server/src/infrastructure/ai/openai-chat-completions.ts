@@ -139,6 +139,8 @@ export interface JsonChatCompletionInput {
   onBeforeRequest?: () => void
   /** Owning task recovery keeps its original attempt envelope in the same admission transaction. */
   onBeforeUsageRequest?: (metadata: { kind: 'initial' | 'format-repair' | 'rate-limit-retry' }) => void
+  /** 严格格式在推理前被拒，且该请求已结算。 */
+  onSchemaRejected?: () => void
   /** A complete transport outcome arrived and its usage settlement committed, when accounting is enabled. */
   onRequestComplete?: () => void
   maxAttempts?: 1 | 2
@@ -421,7 +423,8 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
           this.#rejectedSchemas.add(schemaKey)
           if (this.#rejectedSchemas.size > 256) this.#rejectedSchemas.delete(this.#rejectedSchemas.values().next().value!)
           // Capability rejection (HTTP 400 before inference) does not consume a structured-output attempt.
-          attempts = Math.max(0, attempts - 1)
+          invokeChatCompletionRequestControl(input.onSchemaRejected)
+          attempts -= 1
           console.warn(`[ai-chat-completions] model ${input.model} rejected the JSON-schema request with HTTP 400 (schema ${input.schemaName}); skipping only this schema`)
         } else {
           parsed = await parseResponse(response)

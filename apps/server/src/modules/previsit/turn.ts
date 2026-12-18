@@ -154,7 +154,7 @@ const wireSchema = z.strictObject({
   clues: modelSchema.shape.clues.unwrap().describe('患者提到持有的资料。title 仅摘取原话中的资料名称，不附加时间、持有人、来源或携带状态。quote 保留完整语境。'),
   collections: modelSchema.shape.collections.unwrap(),
 })
-const jsonSchema = z.toJSONSchema(wireSchema, {
+export const jsonSchema = z.toJSONSchema(wireSchema, {
   override({ jsonSchema: node, zodSchema }) {
     // 存储层兼容旧文本时长。新请求只允许结构化范围或明确不详，不在服务端解析数量。
     if (zodSchema === change.shape.q.shape.onset.unwrap() || zodSchema === change.shape.q.shape.frequency.unwrap()) {
