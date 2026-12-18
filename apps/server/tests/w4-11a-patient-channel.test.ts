@@ -313,7 +313,7 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
   expect(audits('evidence.document.archive', 'success')).toEqual({ total: 1 })
 })
 
-it('外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
+it('PF-04 完诊拒绝上传，外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
   roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
   const runtime = await createClinMeshRuntime({
     businessNow: () => new Date('2026-08-24T01:00:00Z'),
@@ -431,6 +431,8 @@ it('外院资料归档成功后完诊，同键重放优先返回原回执，新�
     body: JSON.stringify({ expectedVersions: { [encounterRef]: latestEncounterVersion }, input: {} }),
   })
   expect(completeRes.status, JSON.stringify(await completeRes.clone().json())).toBe(200)
+  await rejected(await uploadDoc(), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
+  await rejected(await uploadDoc(supplementHeaders), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
 
   // 完诊后，用原幂等键重放已成功的归档意图必须原样返回原回执
   const replayArchive = await runtime.app.request(archivePath, {
@@ -995,6 +997,12 @@ it('复诊在兑换后可选核对，挂号失效后即使已核对也不能访�
   expect(channel.authenticate(secret).verified).toBe(true)
   runtime.database.driver.prepare("UPDATE registration SET status='cancelled' WHERE registration_id=?").run(registration.registrationId)
   expect(() => channel.authenticate(secret)).toThrowError(expect.objectContaining({ status: 401 }))
+  await rejected(await runtime.app.request(prefix + '/documents', {
+    method: 'POST',
+    headers: { origin, cookie, 'x-patient-page': response.headers.get('x-patient-page')!,
+      'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID() },
+    body: new Uint8Array(jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data),
+  }), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
 })
 
 it('业务时间到就诊日结束和七天边界立即失效，切代后旧入口无效', async () => {

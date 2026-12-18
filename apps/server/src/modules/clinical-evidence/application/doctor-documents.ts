@@ -119,8 +119,18 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
       const previous = accepted(current, documentId).find(item => item.metric === metric)
       const receipt = { documentId, version, metric, decision }
       const finding = input.metric === 'external-report-finding'
-      if (finding !== (row.media_type === 'application/json')) throw new CommandConflictError('Wrong report type')
-      const original = finding ? originalMaterialSchema.parse(JSON.parse(bytes.toString('utf8'))) : undefined
+      const textReport = row.media_type === 'application/json'
+      if (row.supplements && decision !== 'ignore' && (!input.checks || !hasViewed(actor, caseId, documentId, version))) {
+        throw new CommandConflictError('Review the new original')
+      }
+      const transcription = finding ? input.transcription : undefined
+      if (transcription && (!row.supplements || textReport || decision !== 'verify-and-adopt')) {
+        throw new CommandConflictError('Unexpected transcription')
+      }
+      if (finding !== (textReport || !!transcription)) throw new CommandConflictError('Wrong report type')
+      const original = finding ? originalMaterialSchema.parse(transcription
+        ? { ...transcription, page: input.page, patientId }
+        : JSON.parse(bytes.toString('utf8'))) : undefined
       if (original && (original.patientId !== patientId || original.page !== input.page)) {
         throw new CommandConflictError('Incomplete or mismatched report')
       }

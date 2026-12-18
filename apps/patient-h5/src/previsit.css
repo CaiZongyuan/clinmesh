@@ -339,6 +339,18 @@ body:has(main.patient) {
     flex: none;
     overflow: hidden;
   }
+  .doc.replace {
+    cursor: pointer;
+    color: var(--foreground);
+    .thumb {
+      display: grid;
+      place-items: center;
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+    .badge { display: inline-flex; align-items: center; gap: 4px; }
+    &:focus-within { outline: 2px solid currentColor; }
+  }
   .doc .t {
     font-size: 15px;
     font-weight: 600;

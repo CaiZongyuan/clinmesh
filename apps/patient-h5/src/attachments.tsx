@@ -22,7 +22,7 @@ const choices = [
   ['文件', FileText],
 ] as const
 
-export function useAttachments(page: string, dismiss: () => void) {
+export function useAttachments(page: string, dismiss: () => void, phase?: string) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<PatientDocuments>()
   const draft = useRef<UploadDraft>({})
@@ -46,6 +46,9 @@ export function useAttachments(page: string, dismiss: () => void) {
       handles.clear()
     }
   }, [])
+  useEffect(() => {
+    if (open) void refresh()
+  }, [open, phase])
   function close() {
     listing.current?.abort()
     draft.current.target = undefined
@@ -56,7 +59,6 @@ export function useAttachments(page: string, dismiss: () => void) {
     setOpen(true)
     setError(false)
     setData(undefined)
-    void refresh()
   }
   async function refresh() {
     listing.current?.abort()
@@ -304,7 +306,7 @@ export function useAttachments(page: string, dismiss: () => void) {
           </label>
         ))}
       </div>
-      {documents}
+      {!data?.replaceable && documents}
       {data && <Upload page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={setSubmitted}
         onSupplement={replaced} />}
       {error && <p role="alert">资料暂时不可用</p>}

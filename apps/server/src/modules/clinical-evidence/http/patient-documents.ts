@@ -59,9 +59,18 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
       documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
       status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired' : 'pending',
     })) : []
-    const submitted = store.list(session, session.scopeId).some(row => row.media_type === 'application/json')
+    const current = store.list(session, session.scopeId)
+    const submitted = current.some(row => row.media_type === 'application/json')
     const materialTitle = submitted ? undefined : materials.read(session)?.title
-    return context.json(patientDocumentsSchema.parse({ materialTitle, canVerify: !!session.revisit && !session.verified, verified: session.verified, fileBytes: policy().fileBytes, documents }))
+    const titles = new Map(materials.submitted(session).map(item => [item.id, item.name]))
+    const replaced = new Set(current.map(row => row.supplements))
+    const replaceable = session.canReplaceOwn ? current.filter(row =>
+      row.version === 1 && row.expires_at > Date.now() && !replaced.has(row.document_id)
+      && store.ownsUpload(session.sessionId, row.document_id),
+    ).map(row => ({
+      documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, title: titles.get(row.document_id),
+    })) : undefined
+    return context.json(patientDocumentsSchema.parse({ materialTitle, replaceable, canVerify: !!session.revisit && !session.verified, verified: session.verified, fileBytes: policy().fileBytes, documents }))
   })
   router.post('/api/patient-channel/documents/:id/withdraw', context => {
     const {cookie,session}=resolve(context)
@@ -97,7 +106,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const key = z.uuid().parse(context.req.header('idempotency-key'))
     const parent = context.req.header('x-supplements')
     const revision = context.req.header('x-document-version')
-    if ((parent !== undefined || revision !== undefined) && !session.verified) denied()
+    if ((parent !== undefined || revision !== undefined) && !session.verified && !session.canReplaceOwn) denied()
     const target = parent === undefined && revision === undefined ? null : supplementTargetSchema.parse({ id: parent, version: revision })
     const encoded = context.req.header('x-document-institution')
     let institution: string | undefined

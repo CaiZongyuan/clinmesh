@@ -102,12 +102,13 @@ export function EncounterCompletionChecklist({ completion, detail, documents, lo
         ? `${messages.prescriptionNumber} ${medication.prescription.number}` : undefined)
   if (detail) {
     const label = zh ? '外院资料' : 'External records'
-    const value = documents?.map(doc => {
+    const current = documents?.filter(doc => !doc.hasSupplement)
+    const value = current?.map(doc => {
       const status = doc.accepted?.length ? (zh ? '已采信' : 'Accepted')
         : doc.verifiedByMe ? (zh ? '已核验' : 'Verified') : (zh ? '待核验' : 'Unverified')
-      return `${doc.title ?? label} ${zh ? `第 ${doc.version} 版` : `v${doc.version}`} · ${status}`
+      return `${doc.title ?? label} ${zh ? `第 ${doc.edition ?? doc.version} 版` : `v${doc.edition ?? doc.version}`} · ${status}`
     }).join('\n')
-    rows.push({ label, complete: documents !== undefined && documents.every(doc => doc.verifiedByMe || doc.accepted?.length),
+    rows.push({ label, complete: current !== undefined && current.every(doc => doc.verifiedByMe || doc.accepted?.length),
       value: documents === undefined ? '—' : value || (zh ? '无' : 'None') })
   }
   append('required-reports-acknowledged', zh ? '报告' : 'Reports', reports.length === 0 ? undefined

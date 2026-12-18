@@ -37,7 +37,7 @@ export function diagnosisEvidenceOptions(
   for (const doc of external?.documents ?? []) {
     if (!doc.available || doc.hasSupplement) continue
     for (const fact of doc.accepted ?? []) {
-      options.push({ label: (doc.title ?? doc.institution ?? (locale === 'zh-CN' ? '外院资料' : 'External document')) + ' v' + doc.version
+      options.push({ label: (doc.title ?? doc.institution ?? (locale === 'zh-CN' ? '外院资料' : 'External document')) + ' v' + (doc.edition ?? doc.version)
           + ((doc.accepted?.length ?? 0) > 1 ? ' · ' + fact.description : ''),
         text: fact.description, ref: { kind: 'external', documentId: doc.documentId, version: doc.version, factId: fact.factId } })
     }

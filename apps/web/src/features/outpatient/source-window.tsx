@@ -66,7 +66,7 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
   close: () => void
   back?: (() => void) | undefined
   zh?: boolean
-  wide?: boolean
+  wide?: boolean | 'report'
   maximizable?: boolean
   restoreTarget?: FocusRestoreSnapshot | undefined
 }) {
@@ -78,6 +78,16 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
   const [windowPos, setWindowPos] = useState<{ left: number; top: number }>({ left: 16, top: 64 })
   useEffect(() => {
     const previous = document.activeElement
+    const node = panel.current
+    if (!node) return
+    node.focus({ preventScroll: true })
+    return () => {
+      if (node.contains(document.activeElement) || document.activeElement === document.body) {
+        restoreFocusSnapshot(restoreTargetRef.current, previous)
+      }
+    }
+  }, [])
+  useEffect(() => {
     const node = panel.current
     if (!node) return
     const clampPosition = (x: number, y: number) => ({
@@ -93,15 +103,9 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
       setWindowPos(clampPosition(center - node.offsetWidth / 2, innerHeight * .1))
     }
     reset()
-    node.focus({ preventScroll: true })
     window.addEventListener('resize', reset)
-    return () => {
-      window.removeEventListener('resize', reset)
-      if (node.contains(document.activeElement) || document.activeElement === document.body) {
-        restoreFocusSnapshot(restoreTargetRef.current, previous)
-      }
-    }
-  }, [])
+    return () => window.removeEventListener('resize', reset)
+  }, [wide])
   return createPortal(<div role="dialog" aria-label={title} data-agent-hidden="" data-maximized={maximized ? 'true' : 'false'} tabIndex={-1}
     ref={panel} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); (back ?? close)() }
@@ -110,6 +114,7 @@ export function SourceWindow({ title, heading, meta, children, close, back, zh =
     className={`bg-background text-foreground fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border shadow-xl outline-none ${
       maximized
         ? 'h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-h-none'
+        : wide === 'report' ? 'h-[min(82vh,37.5rem)] w-[min(94vw,44rem)]'
         : `max-h-[min(82vh,calc(100dvh-4rem))] ${wide ? 'w-[min(94vw,64rem)]' : 'w-[min(94vw,37rem)]'}`
     }`}>
     <div className="bg-background sticky top-0 z-10 flex shrink-0 items-center gap-2 border-b border-border px-4 py-2.5">
