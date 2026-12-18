@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
-import { InpatientMonitoring } from './inpatient-monitoring.tsx'
+import { InpatientMonitoring, InpatientMonitoringHeaderAnchor } from './inpatient-monitoring.tsx'
 import { useMonitoringTrackPrefsStore } from './inpatient-monitoring-track-registry.ts'
 import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
 import { useInpatientQueueSortStore } from './inpatient-queue-sort.ts'
@@ -305,12 +305,82 @@ describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {
     const monitoringTab = await screen.findByRole('tab', { name: /照料与监测/, selected: true })
     expect(monitoringTab).toBeDefined()
 
-    // 头部持久监测锚点展示护理级别、MEWS、24h 净平衡与床旁关注
+    // 头部监测胶囊仅展示异常预警，隐藏常规护理级别、低风险 MEWS 与正常 24h 净平衡
     const anchor = screen.getByRole('region', { name: '每日照料与监测摘要锚点' })
-    expect(anchor.textContent).toContain('一级护理')
-    expect(anchor.textContent).toContain('MEWS 1')
-    expect(anchor.textContent).toContain('24h 净平衡 +250 mL')
+    expect(anchor.textContent).not.toContain('一级护理')
+    expect(anchor.textContent).not.toContain('MEWS 1')
+    expect(anchor.textContent).not.toContain('24h 净平衡 +250 mL')
     expect(anchor.textContent).toContain('心率偏缓 51 次/分')
+    expect(anchor.textContent).toContain('1 条护理交班提请医生关注')
+  })
+
+  it('头部监测胶囊仅在特级护理、非低风险 MEWS、异常 24h 净平衡或存在预警时展示，全正常时完全隐藏', () => {
+    const base = makeMonitoringBundle()
+    const abnormalBundle: InpatientMonitoringBundle = {
+      ...base,
+      summary: {
+        ...base.summary,
+        currentNursingLevel: 'special',
+        latestMews: {
+          ...base.summary.latestMews!,
+          riskLevel: 'medium',
+          total: 4,
+        },
+        todayFluidBalance: {
+          ...base.summary.todayFluidBalance!,
+          balanceAlert: 'positive-overload',
+          netBalanceMl: 1570,
+          oliguriaAlert: true,
+        },
+        watchFlags: [
+          { code: 'mews-medium', labelEn: 'MEWS 4', labelZh: 'MEWS 4 分（中度预警）', severity: 'warning' },
+          { code: 'fluid-positive-overload', labelEn: 'Fluid net +1570 mL', labelZh: '24h 明显正平衡 +1570 mL', severity: 'warning' },
+          { code: 'spo2-warning', labelEn: 'SpO2 watch 91%', labelZh: '血氧关注 91%', severity: 'warning' },
+        ],
+      },
+    }
+    const { rerender } = render(
+      <InpatientMonitoringHeaderAnchor
+        bundle={abnormalBundle}
+        locale="zh-CN"
+        onOpenMonitoring={() => undefined}
+      />,
+    )
+    const anchor = screen.getByRole('region', { name: '每日照料与监测摘要锚点' })
+    expect(anchor.textContent).toContain('特级护理')
+    expect(anchor.textContent).toContain('MEWS 4 · 中度预警')
+    expect(anchor.textContent).toContain('24h 净平衡 +1570 mL')
+    expect(anchor.textContent).toContain('血氧关注 91%')
+    expect(anchor.textContent).not.toContain('MEWS 4 分')
+    expect(anchor.textContent).not.toContain('24h 明显正平衡')
+
+    const normalBundle: InpatientMonitoringBundle = {
+      ...base,
+      summary: {
+        ...base.summary,
+        currentNursingLevel: 'level-2',
+        latestMews: {
+          ...base.summary.latestMews!,
+          riskLevel: 'low',
+          total: 0,
+        },
+        todayFluidBalance: {
+          ...base.summary.todayFluidBalance!,
+          balanceAlert: 'none',
+          netBalanceMl: 100,
+          oliguriaAlert: false,
+        },
+        watchFlags: [],
+      },
+    }
+    rerender(
+      <InpatientMonitoringHeaderAnchor
+        bundle={normalBundle}
+        locale="zh-CN"
+        onOpenMonitoring={() => undefined}
+      />,
+    )
+    expect(screen.queryByRole('region', { name: '每日照料与监测摘要锚点' })).toBeNull()
   })
 
   it('支持 SVG 趋势图/分班表格切换、按住院日筛选、只读态隐藏录入以及打开体征弹窗实时预览 MEWS', async () => {

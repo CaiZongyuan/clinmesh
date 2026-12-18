@@ -458,66 +458,13 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     {balanceRead.error ? <p role="alert" className="text-sm">{t('资金读取失败：', 'Funding failed to load: ')}{getWorkspaceErrorMessage(balanceRead.error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => void balanceRead.refetch()}>{t('重试资金', 'Retry funding')}</Button></p> : null}
     {identity.error ? <p role="alert" className="text-sm">{t('患者基本信息读取失败：', 'Patient information failed to load: ')}{getWorkspaceErrorMessage(identity.error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => void identity.refetch()}>{t('重试患者信息', 'Retry patient information')}</Button></p> : null}
   </InpatientPatientHeader></section>
-  const allInvestigations = [
-    ...(investigations.data?.laboratoryRequests ?? []),
-    ...(investigations.data?.examinationRequests ?? []),
-    ...(investigations.data?.imagingRequests ?? []),
-  ]
-  const clinicalPhases = doctor && careOpen && admission.status !== 'registered' ? (() => {
-    const diagDone = (clinical.data?.diagnosis.entries.length ?? 0) > 0
-    const invDone = allInvestigations.length > 0 && unreadInvestigations === 0 && !hasFailedInvestigation
-    const invUrgent = unreadInvestigations > 0 || hasFailedInvestigation
-    const monUrgent = (monitoring.data?.summary.latestMews?.total ?? 0) >= 4 || (monitoring.data?.summary.unacknowledgedEscalationCount ?? 0) > 0
-    const monDone = (monitoring.data?.vitalSignsHistory.length ?? 0) > 0 && !monUrgent
-    const ordersDone = (clinical.data?.orders.filter(o => o.state === 'verified').length ?? 0) > 0
-    const surgUrgent = (surgery.data?.requests.some(r => r.status === 'standby-pci') ?? false) || (surgery.data?.inProgress.length ?? 0) > 0
-    const surgDone = !surgUrgent && (surgery.data?.executions.length ?? 0) > 0
-    const dischargeDone = admission.status === 'departed' || admission.status === 'cleared'
-    const dischargeFocus = admission.status === 'discharge-pending'
-    return [
-      { key: 'diag', label: t('入科确诊', 'Diagnosis'), stage: 'orders' as InpatientStage, state: diagDone ? 'done' : 'urgent' },
-      { key: 'inv', label: t('基线检查', 'Workup'), stage: 'investigations' as InpatientStage, state: invUrgent ? 'urgent' : invDone ? 'done' : 'pending' },
-      { key: 'mon', label: t('病情监护', 'Monitoring'), stage: 'monitoring' as InpatientStage, state: monUrgent ? 'urgent' : active === 'monitoring' ? 'focus' : monDone ? 'done' : 'pending' },
-      { key: 'ord', label: t('诊疗医嘱', 'Orders'), stage: 'orders' as InpatientStage, state: active === 'orders' ? 'focus' : ordersDone ? 'done' : 'pending' },
-      { key: 'surg', label: t('手术/介入', 'Procedure'), stage: 'surgery' as InpatientStage, state: surgUrgent ? 'urgent' : surgDone ? 'done' : 'pending' },
-      { key: 'disch', label: t('出院评估', 'Discharge'), stage: 'discharge' as InpatientStage, state: dischargeDone ? 'done' : dischargeFocus ? 'focus' : 'pending' },
-    ] as const
-  })() : null
-  const phaseRibbon = clinicalPhases ? (
-    <nav aria-label={t('临床诊疗进度', 'Clinical care progress')} className="flex items-center gap-1 overflow-x-auto px-4 pb-1.5" data-testid="inpatient-clinical-phase-ribbon">
-      {clinicalPhases.map((step, index) => (
-        <span key={step.key} className="inline-flex shrink-0 items-center gap-1">
-          {index > 0 ? <span aria-hidden="true" className="text-[10px] text-muted-foreground/60">›</span> : null}
-          <Button
-            className={cn(
-              'h-6 rounded-full px-2.5 text-[11px] font-medium',
-              step.state === 'urgent'
-                ? 'border-destructive/45 bg-destructive/10 text-destructive hover:bg-destructive/15'
-                : step.state === 'focus'
-                  ? 'border-info/50 bg-info/10 font-semibold text-info hover:bg-info/15'
-                  : step.state === 'done'
-                    ? 'border-success/40 bg-success/10 text-success hover:bg-success/15'
-                    : 'border-border bg-muted/30 text-muted-foreground hover:text-foreground',
-            )}
-            size="xs"
-            type="button"
-            variant="outline"
-            onClick={() => changeStage(step.stage)}
-          >
-            <span className="tabular-nums">{index + 1}.</span>
-            <span>{step.label}</span>
-          </Button>
-        </span>
-      ))}
-    </nav>
-  ) : null
   const reportedResults = investigations.error === null ? investigations.data?.laboratoryRequests.flatMap(request => request.report?.results.map(result => ({ request, result })) ?? []) ?? [] : []
   const abnormalResults = reportedResults.filter(({ result }) => ['high', 'low', 'abnormal'].includes(result.interpretation)).length
-  const alerts = <div className="clinmesh-inpatient-head-alerts">{canViewDiseasePacks ? <DiseasePackPopover canWrite={canWriteDiseasePacks} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal border-info/40 bg-background/80 text-info" locale={locale} scope={scope} target={diseasePackTarget} /> : null}{careOpen ? <InpatientMonitoringHeaderAnchor activeStage={active} bundle={monitoring.data} locale={locale} onOpenMonitoring={() => changeStage('monitoring')} /> : null}{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} onOpenStage={changeStage} /> : null}<InpatientAssistantPrepared
-    locale={locale} pci={pciPreparation} activeStage={active} onOpenSurgery={() => changeStage('surgery')} />{(nurse || doctor) && careOpen && (investigations.error || reportedResults.length > 0) ? <section aria-label={t('检查检验结果', 'Investigation results')}>
+  const alerts = <div className="clinmesh-inpatient-head-alerts">{canViewDiseasePacks ? <DiseasePackPopover canWrite={canWriteDiseasePacks} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal border-info/40 bg-background/80 text-info" locale={locale} scope={scope} target={diseasePackTarget} /> : null}{careOpen ? <InpatientMonitoringHeaderAnchor bundle={monitoring.data} locale={locale} onOpenMonitoring={() => changeStage('monitoring')} /> : null}{doctor ? <InpatientDoctorReminders admission={admission} admissions={admissions} session={session} locale={locale} activeStage={active} onOpenStage={changeStage} /> : null}<InpatientAssistantPrepared
+    locale={locale} pci={pciPreparation} activeStage={active} onOpenSurgery={() => changeStage('surgery')} />{(nurse || doctor) && careOpen && (investigations.error || abnormalResults > 0) ? <section aria-label={t('检查检验结果', 'Investigation results')}>
     {investigations.error ? <p role="alert" className="text-sm">{t('检验结果读取失败：', 'Test results failed to load: ')}{getWorkspaceErrorMessage(investigations.error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => void investigations.refetch()}>{t('重试检验结果', 'Retry test results')}</Button></p> : null}
-    {reportedResults.length > 0 ? <Button type="button" variant="outline" size="sm" className={cn(abnormalResults > 0 && 'border-warning/40 bg-warning/10 text-warning')} onClick={() => changeStage('investigations')}>
-      {abnormalResults > 0 ? <span>{t('检验 ', 'Tests: ')}<strong>{t(`${abnormalResults} 项异常`, `${abnormalResults} abnormal`)}</strong>{t(` / 共 ${reportedResults.length} 项`, ` of ${reportedResults.length}`)}</span> : t(`检验结果 ${reportedResults.length} 项`, `${reportedResults.length} test results`)}
+    {abnormalResults > 0 ? <Button type="button" variant="outline" size="sm" className="border-warning/40 bg-warning/10 text-warning" onClick={() => changeStage('investigations')}>
+      <span>{t('检验 ', 'Tests: ')}<strong>{t(`${abnormalResults} 项异常`, `${abnormalResults} abnormal`)}</strong>{t(` / 共 ${reportedResults.length} 项`, ` of ${reportedResults.length}`)}</span>
     </Button> : null}
   </section> : null}</div>
   const roleLabel = { 'ward-nurse': nurse ? t('病区护士', 'Ward nurse') : '', 'inpatient-doctor': t('住院医生', 'Inpatient doctor'), cashier: t('收费员', 'Cashier'), 'medical-records': t('病案人员', 'Medical records staff') }[role as 'ward-nurse' | 'inpatient-doctor' | 'cashier' | 'medical-records']
@@ -527,7 +474,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     }
     return (zh ? stageOwners : stageOwnersEn)[stage]
   }
-  return <InpatientActionProvider stage={active}><WorkspaceCardLayout id={id} locale={locale} queue={queue} patient={<>{patient}{phaseRibbon}{alerts}</>} flow={inpatientFlow(admission, locale)} action={<InpatientActionOutlet />}>
+  return <InpatientActionProvider stage={active}><WorkspaceCardLayout id={id} locale={locale} queue={queue} patient={<>{patient}{alerts}</>} flow={inpatientFlow(admission, locale)} action={<InpatientActionOutlet />}>
     {showForegroundSuccess ? <InpatientPrimaryAction stage={active} priority={-100}><WorkspaceActionBar tone="complete" summary={<span role="status">{completionLabel}</span>} reason={completionNext} /></InpatientPrimaryAction> : null}
     {careReads.map(({ key, query, label, retryLabel }) => query.error ? <WorkspaceCard key={key}>
       <div className="flex flex-col items-start gap-2">
@@ -537,7 +484,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     </WorkspaceCard> : null)}
     {notices}
     <InpatientTabs id={`${id}-stage`} items={tabs} value={active} onValueChange={changeStage} locale={locale}>
-      {tabs.map(stage => <TabsContent key={stage.value} value={stage.value} data-inpatient-stage={stage.value} keepMounted className="min-h-0 min-w-0 overflow-y-auto">{active === stage.value || visited.includes(stage.value as InpatientStage) ? <InpatientStageCard title={stage.label} turn={turn(stage.value as InpatientStage)} owners={<ol aria-label={t('办理顺序', 'Handling order')} className="flex flex-wrap items-center gap-x-1.5 text-xs">{ownersForStage(stage.value as InpatientStage).map((owner, index) => <li key={index} className="flex items-center gap-1.5">{index > 0 ? <span aria-hidden="true">›</span> : null}{roleLabel && owner.startsWith(roleLabel) ? <strong className="text-foreground">{owner}</strong> : owner}</li>)}</ol>}>
+      {tabs.map(stage => <TabsContent key={stage.value} value={stage.value} data-inpatient-stage={stage.value} keepMounted className="min-h-0 min-w-0 overflow-y-auto">{active === stage.value || visited.includes(stage.value as InpatientStage) ? <InpatientStageCard title={stage.label} turn={doctor ? undefined : turn(stage.value as InpatientStage)} owners={doctor ? undefined : <ol aria-label={t('办理顺序', 'Handling order')} className="flex flex-wrap items-center gap-x-1.5 text-xs">{ownersForStage(stage.value as InpatientStage).map((owner, index) => <li key={index} className="flex items-center gap-1.5">{index > 0 ? <span aria-hidden="true">›</span> : null}{roleLabel && owner.startsWith(roleLabel) ? <strong className="text-foreground">{owner}</strong> : owner}</li>)}</ol>}>
         {stage.value === 'admission' ? nurse && admission.recordStatus !== 'archived' ? <InpatientBedAssignment admission={admission} admissions={admissions} catalog={catalog} locale={locale} write={write} onOpenStage={changeStage} /> : <InpatientAdmissionReadonlySummary admission={admission} place={place} bedDailyPriceFen={bed?.dailyPriceFen} clinical={clinical.data} locale={locale} /> : null}
         {stage.value === 'monitoring' ? <InpatientMonitoring key={admission.id} bundle={monitoring.data} clinical={clinical.data} error={monitoring.error} investigations={investigations.data} isPending={monitoring.isPending} locale={locale} onAskAi={doctor ? (prompt) => useInpatientCopilotBridgeStore.getState().requestOpenCopilot({ admissionId: admission.id, openTab: 'chat', prompt }) : undefined} onOpenStage={changeStage} onRetry={() => void monitoring.refetch()} printMeta={{ admittedAt: admission.admittedAt, ageLabel: age !== undefined && age >= 0 ? t(`${age} 岁`, `${age}y`) : undefined, bedLabel: bedDisplay, genderLabel: gender, inpatientNumber: admission.inpatientNumber, patientName: admission.patientName, printedAt: scenario.data?.virtualTime, wardLabel: ward?.name }} scope={scope} session={session} virtualTime={scenario.data?.virtualTime} write={write} /> : null}
         {stage.value === 'orders' ? <InpatientClinical key={admission.id} admission={admission} investigations={investigations.data} session={session} locale={locale} write={write} active={active === stage.value} /> : null}

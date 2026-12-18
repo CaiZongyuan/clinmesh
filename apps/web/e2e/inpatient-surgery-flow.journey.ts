@@ -32,7 +32,6 @@ async function captureFactory(page: Page, info: TestInfo, origin: string, screen
     async capture(stage: string, nextAction?: string) {
       const captureStage = screenshots && (!process.env.CLINMESH_SURGERY_FLOW_CAPTURE_STAGES || process.env.CLINMESH_SURGERY_FLOW_CAPTURE_STAGES.split(',').includes(stage))
       if (nextAction) {
-        await expect(page.locator('.clinmesh-inpatient-turn')).toContainText(nextAction)
         await expect(actions(page).getByRole('button', { name: nextAction, exact: true })).toBeVisible()
       }
       await expect(page.locator('.clinmesh-inpatient-head .clinmesh-inpatient-drg-progress')).toBeVisible()
@@ -244,7 +243,6 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     const surgeryTab = page.getByRole('tab', { name: '手术', exact: true })
     await expect(surgeryTab).toHaveAttribute('aria-selected', 'true')
     await expect(surgeryTab).toHaveAccessibleDescription(/待办 1 项/)
-    await expect(page.locator('.clinmesh-inpatient-turn')).toContainText('确认术后核查差异')
     await expect(postoperative.getByRole('listitem')).toContainText('术中多用 1 根，分支保护；已在登记时说明，无需进一步处理。')
     await capture.capture('postoperative')
     const finding = postoperative.getByRole('listitem')

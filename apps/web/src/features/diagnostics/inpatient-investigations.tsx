@@ -79,6 +79,10 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
   const rows=[...(facts.data?.laboratoryRequests??[]).map(request=>({kind:'laboratory' as const,request})),...(facts.data?.examinationRequests??[]).map(request=>({kind:'examination' as const,request})),...(facts.data?.imagingRequests??[]).map(request=>({kind:'imaging' as const,request}))]
   const nameOf=(request:typeof rows[number]['request'])=>'service' in request?request.service.name:request.laboratoryService?.nameZh??request.referenceConcept?.display??request.catalogItemId
   const unread=rows.filter(row=>row.request.status==='reported'&&row.request.report!==undefined)
+  const actionReason = autoAck.pending ? t('正在自动标记当前报告为已阅', 'Marking viewed reports as acknowledged')
+    : autoAck.failures.length > 0 ? t('部分报告暂未完成自动已阅，请核对上方提示后重试', 'Some reports could not be acknowledged automatically; review the notice above and retry')
+      : unread.length > 0 ? t(`共 ${unread.length} 份报告已签发，查看页面后将自动标记已阅`, `${unread.length} reports issued; viewing them acknowledges automatically`)
+        : undefined
   const renderInvestigation = ({kind,request}: typeof rows[number], sendChoice?: ReactNode, sendMetadata?: ReactNode) => {
       const sent=facts.data?.sent.some(item=>item.requestId===request.id)===true
       const isAngio = kind === 'imaging' && 'service' in request && (request.service.name.includes('造影') || request.service.code.toLowerCase().includes('angio'))
@@ -122,7 +126,7 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
       open={issuing} onOpenChange={setIssuing} items={catalog.data?.items ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={blocked} loading={catalog.isPending||catalog.isFetching} onIssue={issue} onRecover={recover}
       disabledReason={admission.status!=='admitted'?t('当前住院状态不允许新开立，可查看待开清单或恢复原操作','This admission cannot receive new orders; view drafts or recover the original operation'):write.blocked?t('请先恢复原操作，再办理新开立','Recover the original operation before issuing new orders'):undefined}
       onReload={()=>void catalog.refetch()} error={catalog.error ? getWorkspaceErrorMessage(catalog.error,messages) : undefined} /> : null}
-    {doctor ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar showWithoutAction reason={autoAck.pending ? t('正在自动标记当前报告为已阅', 'Marking viewed reports as acknowledged') : autoAck.failures.length > 0 ? t('部分报告暂未完成自动已阅，请核对上方提示后重试', 'Some reports could not be acknowledged automatically; review the notice above and retry') : unread.length > 0 ? t(`共 ${unread.length} 份报告已签发，查看页面后将自动标记已阅`, `${unread.length} reports issued; viewing them acknowledges automatically`) : t('送检和出报告由其他岗位完成，报告签发后查看即可自动已阅', 'Dispatch and reporting are completed by other roles; reports are automatically acknowledged when viewed')} /></InpatientPrimaryAction> : null}
+    {doctor && actionReason ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar showWithoutAction reason={actionReason} /></InpatientPrimaryAction> : null}
   </section>
 }
 

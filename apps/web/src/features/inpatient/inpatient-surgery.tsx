@@ -477,7 +477,6 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
       </div>
       {doctor ? <InpatientPrimaryAction stage="surgery" priority={-30}>
         <WorkspaceActionBar
-          reason={t('尚无手术计划，可按诊疗需要申请', 'No surgery planned; request as clinically needed')}
           action={<Button type="button" variant="outline" disabled={blocked} onClick={event => { requestFocus.current = event.currentTarget; setRequestOpen(true) }}><PlusIcon aria-hidden="true" data-icon="inline-start" />{t('申请手术', 'Request surgery')}</Button>}
         />
       </InpatientPrimaryAction> : null}

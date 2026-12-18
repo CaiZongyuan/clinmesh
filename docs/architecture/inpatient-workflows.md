@@ -29,7 +29,7 @@ Scenario 默认提供单一“住院科”（`organization-inpatient-medicine`�
 
 - **体征时间序列与 MEWS 早期预警**：复用既有 `inpatient.vital-signs.record`（v3，向后兼容追加可选 `consciousness` AVPU、`oxygenSupport`、`painNrs`、`shiftCode`、`measuredAt` 与 `note`）并按时间顺序汇总全部修订；`calculateInpatientMews` 按国内医院五项标准（收缩压、心率、呼吸频率、体温、AVPU 意识）输出分项明细、总分、风险层级（`low` / `watch` / `medium` / `high`）与单项 3 分危急标记。
 - **24h 出入量、床旁血糖与日常照料**：`inpatient.fluid-io.record`（按上海自然日汇总入量、出量、尿量及净平衡并生成 FHIR R5 `Observation` LOINC `9104-1`/`9188-5`/`9187-7`）、`inpatient.glucose.record`（8 时段 POCT 指尖血糖阈值判定并生成 FHIR R5 `Observation` LOINC `14743-9`）与 `inpatient.daily-care.record`（护理级别、饮食、活动、皮肤、管路、通用血管穿刺/伤口部位观察及班次 SBAR 交班/查房巡视；支持提请医生关注，待医生记录 `doctor-round` 后自动消解未阅提醒）均走共享 `CommandExecutor`，绑定 `Encounter` 预期版本与幂等键；患者离床或病案归档后自动切换为只读。
-- **工作台与助手集成**：住院工作台新增 `monitoring`（`照料与监测`）顶层页签与患者头部持久监测锚点条（护理级别、最新 MEWS、24h 净平衡与床旁关注标签），住院医生打开在床未归档患者时默认落点于 `照料与监测` 同时保留其余页签待办角标；住院助手宏 `macro_inpatient_briefing` 并行只读聚合 `inpatient.monitoring.read` 摘要。设计取舍见[住院每日照料与健康监测决策](../decisions/implemented/feature/2026-12-13-inpatient-daily-care-monitoring.md)。
+- **工作台与助手集成**：住院工作台新增 `monitoring`（`照料与监测`）顶层页签与患者头部异常监测预警锚点条（仅在特级护理、非低风险 MEWS、异常 24h 净平衡或存在床旁预警时展示，全正常基线不占胶囊位），住院医生打开在床未归档患者时默认落点于 `照料与监测` 同时保留其余页签待办角标；住院助手宏 `macro_inpatient_briefing` 并行只读聚合 `inpatient.monitoring.read` 摘要。设计取舍见[住院每日照料与健康监测决策](../decisions/implemented/feature/2026-12-13-inpatient-daily-care-monitoring.md)。
 
 ### 三方责任转科
 

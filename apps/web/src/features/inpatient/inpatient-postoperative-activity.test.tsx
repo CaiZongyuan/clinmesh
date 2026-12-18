@@ -85,7 +85,8 @@ it.each([false, true])('冷缓存读取术后待办再决定默认落点，保�
         await user.click(screen.getByRole('button', { name: '更多' }))
         await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /^手术/ }))
       }
-      expect(await screen.findByText('轮到你：确认术后核查差异')).toBeDefined()
+      expect(await screen.findByRole('region', { name: '术后核查与责任交接' })).toBeDefined()
+      expect(document.querySelector('.clinmesh-inpatient-turn')).toBeNull()
     }
   } finally { release() }
 })

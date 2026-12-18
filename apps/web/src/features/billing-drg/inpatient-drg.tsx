@@ -1,8 +1,6 @@
 import { useInpatientDrgQuery, type InpatientDrgQuery } from './inpatient-drg-query.ts'
 import { DrgChargeMix, DrgPaymentMonitor } from './inpatient-drg-monitor.tsx'
 import { InpatientDrgRecordChecksPanel, type DrgRecordTarget } from './inpatient-drg-record-checks.tsx'
-import { InpatientPrimaryAction } from '../../shell/inpatient-workspace-actions.tsx'
-import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { formatFen } from '../../shell/workspace-format.ts'
 import type { z } from 'zod'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -126,14 +124,9 @@ export function InpatientDrgPanel({ admission, session, locale, write, draft, on
       {onReview && draft ? <Button disabled={write.blocked || admission.status !== 'admitted' || !reviewable} onClick={() => onReview({ fingerprint: data.fingerprint, estimatedTotalFen: data.coverage.estimatedTotalFen, drgCode: data.grouping.formal.drgCode ?? null })}>{t('审阅预计并开立医嘱', 'Review estimate and issue order')}</Button> : null}
     </> : null}
     </>}
-    {onReview === undefined ? <>
-      <div className="rounded-lg border p-3">
-        <InpatientDrgRecordChecksPanel query={checks} key={`${session.actor.workspaceId}/${session.actor.epoch}/${session.actor.practitionerRoleId}/${admission.id}`} admission={admission} session={session} locale={locale} write={write} active={active && visible} followOn={followOn} onOpenRecord={onOpenRecord} />
-      </div>
-      <InpatientPrimaryAction stage="drg" priority={-50}>
-        <WorkspaceActionBar showWithoutAction summary={t('预分组只供参考，以病案编码审核为准', 'Pre-grouping is for reference only; subject to coding review')} />
-      </InpatientPrimaryAction>
-    </> : null}
+    {onReview === undefined ? <div className="rounded-lg border p-3">
+      <InpatientDrgRecordChecksPanel query={checks} key={`${session.actor.workspaceId}/${session.actor.epoch}/${session.actor.practitionerRoleId}/${admission.id}`} admission={admission} session={session} locale={locale} write={write} active={active && visible} followOn={followOn} onOpenRecord={onOpenRecord} />
+    </div> : null}
   </section>
 }
 

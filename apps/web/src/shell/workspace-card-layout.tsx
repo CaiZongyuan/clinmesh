@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEventHandler, type ReactNode, type RefObject } from 'react'
+import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEventHandler, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleDotIcon, CircleIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } from 'lucide-react'
@@ -472,13 +472,24 @@ export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN
       const widths = new Map([...measure.querySelectorAll<HTMLElement>('[data-tab-measure]')].map(item => [item.dataset.tabMeasure!, item.getBoundingClientRect().width]))
       const ordered = [...items.filter(item => !item.more), ...items.filter(item => item.more && item.value === value)]
       const available = Math.max(0, element.clientWidth - 8)
-      const total = ordered.reduce((sum, item) => sum + (widths.get(item.value) ?? 0) + 4, 0)
+      const groupKey = (item: WorkspaceTabItem) => (items.length > 3 ? item.group ?? '' : '')
+      const countGroupTransitions = (list: readonly WorkspaceTabItem[]) => {
+        const seen = new Set<string>()
+        for (const item of list) {
+          if (!item.more) seen.add(groupKey(item))
+        }
+        return Math.max(0, seen.size - 1)
+      }
+      const total = ordered.reduce((sum, item) => sum + (widths.get(item.value) ?? 0) + 4, 0) + countGroupTransitions(ordered) * 14
       const needsMore = items.some(item => item.more && item.value !== value) || total > available
       let remaining = available - (needsMore ? (measure.lastElementChild?.getBoundingClientRect().width ?? 72) + 8 : 0)
       const next: string[] = []
+      const shownGroups = new Set<string>()
       for (const item of ordered) {
-        const width = (widths.get(item.value) ?? 0) + 4
+        const dividerCost = !item.more && shownGroups.size > 0 && !shownGroups.has(groupKey(item)) ? 14 : 0
+        const width = (widths.get(item.value) ?? 0) + 4 + dividerCost
         if (remaining < width) continue
+        if (!item.more) shownGroups.add(groupKey(item))
         next.push(item.value)
         remaining -= width
       }
@@ -595,14 +606,16 @@ export function WorkspaceTabs({ id, items, value, onValueChange, locale = 'zh-CN
   }
   return <div ref={host} className="clinmesh-workspace-tabs" data-has-panels={Boolean(children) || undefined}>
     <Tabs value={value} onValueChange={next => { if (typeof next === 'string') select(next) }}>
-      <div className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-1">
-        <div className="flex min-w-0 max-w-full flex-1 basis-auto items-end gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 max-w-full flex-1 basis-auto items-center gap-2">
           <TabsList variant="line" className="clinmesh-workspace-tabs-list" aria-label={locale === 'zh-CN' ? '工作分区' : 'Work sections'}>
-            {groups.map(group => <div key={group} className="clinmesh-workspace-tab-group" role={group ? 'group' : undefined} aria-label={group || undefined}>
-              {group ? <span className="text-xs text-muted-foreground">{group}</span> : null}
-              <div className="flex min-w-0 items-center gap-1">{shownPrimary.filter(item => (items.length > 3 ? item.group ?? '' : '') === group).map(item => renderTab(item, true))}</div>
-            </div>)}
-            {shownTemp.length > 0 ? <div className="flex min-w-0 items-center gap-1 self-end">{shownTemp.map(item => renderTab(item, true))}</div> : null}
+            {groups.map((group, groupIndex) => <Fragment key={group}>
+              {groupIndex > 0 ? <span aria-hidden="true" className="clinmesh-workspace-tab-divider" data-testid="workspace-tab-group-divider" /> : null}
+              <div className="clinmesh-workspace-tab-group" role={group ? 'group' : undefined} aria-label={group || undefined}>
+                <div className="flex min-w-0 items-center gap-1">{shownPrimary.filter(item => (items.length > 3 ? item.group ?? '' : '') === group).map(item => renderTab(item, true))}</div>
+              </div>
+            </Fragment>)}
+            {shownTemp.length > 0 ? <div className="flex min-w-0 items-center gap-1 self-center">{shownTemp.map(item => renderTab(item, true))}</div> : null}
             <div hidden aria-hidden="true">{hidden.map(item => renderTab(item, false))}</div>
           </TabsList>
           {hidden.length > 0 ? <DropdownMenu>

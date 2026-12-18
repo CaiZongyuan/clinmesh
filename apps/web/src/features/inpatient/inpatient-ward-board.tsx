@@ -526,8 +526,8 @@ export function InpatientWardBoard({
             </ToggleGroup>
 
             <Button
-              aria-label={t('刷新病区监护数据', 'Refresh ward telemetry')}
               size="sm"
+              title={t('刷新病区监护数据', 'Refresh ward telemetry')}
               type="button"
               variant="outline"
               onClick={onRefresh}
@@ -838,6 +838,7 @@ export function InpatientWardBoard({
                           {bed.bedName}
                         </Badge>
                         <Button
+                          aria-label={bed.patientName ? `${zh ? '查看' : 'View '}${bed.patientName}` : undefined}
                           className="h-auto p-0 text-xs font-semibold text-foreground hover:bg-transparent hover:text-info"
                           size="xs"
                           type="button"
@@ -1013,6 +1014,7 @@ export function InpatientWardBoard({
                       {bed.bedName}
                     </Badge>
                     <Button
+                      aria-label={bed.patientName ? `${zh ? '查看' : 'View '}${bed.patientName}` : undefined}
                       className="h-auto min-w-0 truncate p-0 text-xs font-semibold text-foreground hover:bg-transparent hover:text-info"
                       size="xs"
                       type="button"
@@ -1135,6 +1137,7 @@ export function InpatientWardBoard({
                       {bed.bedName}
                     </Badge>
                     <Button
+                      aria-label={bed.patientName ? `${zh ? '查看' : 'View '}${bed.patientName}` : undefined}
                       className="h-auto min-w-0 truncate p-0 text-sm font-semibold text-foreground hover:bg-transparent hover:text-info"
                       size="xs"
                       type="button"

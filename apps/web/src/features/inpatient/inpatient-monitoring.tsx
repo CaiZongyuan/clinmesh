@@ -88,16 +88,15 @@ const GLUCOSE_SLOTS: readonly InpatientGlucoseSlot[] = [
 ]
 
 /**
- * Compact persistent rounding strip shown in the inpatient header across all tabs.
- * Gives doctors and nurses instant sight of nursing level, latest MEWS, 24h fluid balance, and watch flags.
+ * Compact persistent alert strip shown in the inpatient header across all tabs.
+ * Surfaces only abnormal / high-acuity monitoring findings (special nursing, elevated MEWS,
+ * abnormal 24h fluid balance, and active watch flags) so routine baselines do not crowd the header.
  */
 export function InpatientMonitoringHeaderAnchor({
-  activeStage,
   bundle,
   locale,
   onOpenMonitoring,
 }: {
-  activeStage: string
   bundle: InpatientMonitoringBundle | undefined
   locale: WorkspaceLocale
   onOpenMonitoring: () => void
@@ -106,27 +105,35 @@ export function InpatientMonitoringHeaderAnchor({
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const { summary } = bundle
-  const hasAny =
-    summary.latestVital !== null
-    || summary.todayFluidBalance !== null
-    || summary.currentNursingLevel !== null
-    || summary.watchFlags.length > 0
+  const showSpecialNursing = summary.currentNursingLevel === 'special'
+  const showMewsAlert = summary.latestMews !== null && summary.latestMews.riskLevel !== 'low'
+  const fluidAbnormal = summary.todayFluidBalance !== null && summary.todayFluidBalance.balanceAlert !== 'none'
+  const net = summary.todayFluidBalance?.netBalanceMl
+  const netLabel = fluidAbnormal && net !== undefined ? `${net >= 0 ? '+' : ''}${net} mL` : null
+  const dedupedFlags = summary.watchFlags.filter((flag) => {
+    if (showMewsAlert && flag.code.startsWith('mews-')) return false
+    if (netLabel !== null && (flag.code === 'fluid-positive-overload' || flag.code === 'fluid-negative-deficit')) {
+      return false
+    }
+    return true
+  })
+  const hasAny = showSpecialNursing || showMewsAlert || netLabel !== null || dedupedFlags.length > 0
   if (!hasAny) return null
 
-  const net = summary.todayFluidBalance?.netBalanceMl
-  const netLabel = net === undefined ? null : `${net >= 0 ? '+' : ''}${net} mL`
+  const visibleFlags = dedupedFlags.slice(0, 2)
+  const overflowFlags = dedupedFlags.slice(2)
 
   return (
     <section
       aria-label={t('每日照料与监测摘要锚点', 'Daily care and monitoring anchor')}
       className="flex flex-wrap items-center gap-1.5"
     >
-      {summary.currentNursingLevel ? (
-        <Badge variant="outline" className="border-info/40 bg-info/10 text-info">
-          {nursingLevelLabel(summary.currentNursingLevel, locale)}
+      {showSpecialNursing ? (
+        <Badge variant="outline" className="border-destructive/40 bg-destructive/10 text-destructive">
+          {nursingLevelLabel('special', locale)}
         </Badge>
       ) : null}
-      {summary.latestMews ? (
+      {showMewsAlert && summary.latestMews ? (
         <Button
           type="button"
           variant="outline"
@@ -146,60 +153,40 @@ export function InpatientMonitoringHeaderAnchor({
           variant="outline"
           size="xs"
           onClick={onOpenMonitoring}
-          className="h-6 gap-1 rounded-md px-2 text-xs tabular-nums"
+          className="h-6 gap-1 rounded-md border-warning/50 bg-warning/15 px-2 text-xs tabular-nums text-warning"
         >
-          <DropletsIcon aria-hidden="true" className="size-3 text-info" />
+          <DropletsIcon aria-hidden="true" className="size-3" />
           <span>{t(`24h 净平衡 ${netLabel}`, `24h Net ${netLabel}`)}</span>
         </Button>
       ) : null}
-      {(() => {
-        const dedupedFlags = summary.watchFlags.filter((flag) => {
-          if (summary.latestMews && flag.code.startsWith('mews-')) return false
-          if (netLabel !== null && (flag.code === 'fluid-positive-overload' || flag.code === 'fluid-negative-deficit')) {
-            return false
-          }
-          return true
-        })
-        const visibleFlags = dedupedFlags.slice(0, 2)
-        const overflowFlags = dedupedFlags.slice(2)
-        return (
-          <>
-            {visibleFlags.map(flag => (
-              <Button
-                key={flag.code}
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={onOpenMonitoring}
-                className={cn(
-                  'h-6 gap-1 rounded-md px-2 text-xs',
-                  flag.severity === 'critical'
-                    ? 'border-destructive/50 bg-destructive/15 text-destructive'
-                    : 'border-warning/50 bg-warning/15 text-warning',
-                )}
-              >
-                <AlertTriangleIcon aria-hidden="true" className="size-3" />
-                <span>{zh ? flag.labelZh : flag.labelEn}</span>
-              </Button>
-            ))}
-            {overflowFlags.length > 0 ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={onOpenMonitoring}
-                title={overflowFlags.map(f => (zh ? f.labelZh : f.labelEn)).join(' · ')}
-                className="h-6 rounded-md border-warning/45 bg-warning/10 px-2 text-xs tabular-nums text-warning"
-              >
-                {t(`+${overflowFlags.length} 项预警`, `+${overflowFlags.length} alerts`)}
-              </Button>
-            ) : null}
-          </>
-        )
-      })()}
-      {activeStage !== 'monitoring' && summary.watchFlags.length === 0 && summary.latestVital ? (
-        <Button type="button" variant="ghost" size="xs" onClick={onOpenMonitoring} className="h-6 px-2 text-xs text-muted-foreground">
-          {t('查看照料与监测 →', 'Open monitoring →')}
+      {visibleFlags.map(flag => (
+        <Button
+          key={flag.code}
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={onOpenMonitoring}
+          className={cn(
+            'h-6 gap-1 rounded-md px-2 text-xs',
+            flag.severity === 'critical'
+              ? 'border-destructive/50 bg-destructive/15 text-destructive'
+              : 'border-warning/50 bg-warning/15 text-warning',
+          )}
+        >
+          <AlertTriangleIcon aria-hidden="true" className="size-3" />
+          <span>{zh ? flag.labelZh : flag.labelEn}</span>
+        </Button>
+      ))}
+      {overflowFlags.length > 0 ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={onOpenMonitoring}
+          title={overflowFlags.map(f => (zh ? f.labelZh : f.labelEn)).join(' · ')}
+          className="h-6 rounded-md border-warning/45 bg-warning/10 px-2 text-xs tabular-nums text-warning"
+        >
+          {t(`+${overflowFlags.length} 项预警`, `+${overflowFlags.length} alerts`)}
         </Button>
       ) : null}
     </section>

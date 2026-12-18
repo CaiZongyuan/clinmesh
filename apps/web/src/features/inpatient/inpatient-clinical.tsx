@@ -136,7 +136,7 @@ export function InpatientClinical({ admission, investigations, session, locale, 
       return records.isSuccess && clock.isSuccess ? { data: records.data, virtualTime: clock.data.virtualTime } : undefined
     }} />)}</section> : null}
     {doctor ? <section aria-label={t('开立医嘱', 'Issue order')}>
-      <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar summary={t('在弹窗中连续添加并核对医嘱；开立后交病区护士校对。', 'Add and review orders in the composer; ward nurse verification follows.')}
+      <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar
         action={<div className="flex flex-wrap items-center gap-2">
           {(surgery.data?.executions.length ?? 0) > 0 ? (
             <Button variant="outline" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setPostopComposing(true)}>

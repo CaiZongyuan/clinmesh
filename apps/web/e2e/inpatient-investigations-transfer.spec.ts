@@ -160,9 +160,9 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await reportRow.getByRole('button', { name: '查看全文', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('cell', { name: '偏高 ↑', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn > p')).toHaveText('报告已全部已阅')
-  await expect(page.getByRole('region', { name: '当前操作', exact: true })).toContainText('送检和出报告由其他岗位完成，报告签发后查看即可自动已阅')
-  await expect(page.getByRole('region', { name: '当前操作', exact: true })).not.toContainText('等医技科室出报告')
+  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn')).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '检查检验', exact: true })).toHaveAccessibleDescription(/待办 0 项/)
+  await expect(page.getByRole('region', { name: '当前操作', exact: true })).toHaveCount(0)
   if (process.env.CLINMESH_CAPTURE_INPATIENT_PAGES === '1') {
     await page.setViewportSize({ width: 1600, height: 1000 })
     await page.locator('.clinmesh-card-workspace').evaluate(element => { element.style.width = '1101px' })
