@@ -135,10 +135,6 @@ function stubReadyQualityFetch() {
   let quality: ClinicalDocumentQualityControlState | undefined
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input), 'http://localhost').pathname
-    if (path === '/api/his/v1/doctor/cases/synthetic-case/clinical-prompts') return Response.json({
-      subjectId: 'synthetic-case', subjectKind: 'outpatient', evaluatedAt: '2026-10-20T09:00:00.000Z',
-      blockedAuditCount: 0, cards: [], historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [],
-    })
     if (path === '/api/his/v1/doctor/cases/synthetic-case/document-quality-control/actions/check') {
       const request = checkClinicalDocumentQualityRequestSchema.parse(JSON.parse(String(init?.body)))
       quality = clinicalDocumentQualityControlStateSchema.parse({ caseId: 'synthetic-case', encounterId: 'encounter',
@@ -743,7 +739,6 @@ it('W3-27 手写、普通建议与听写/口述查体建议共存部分采纳后
 })
 
 it('医生明确追加问诊原话后保留手改内容和来源，不写入体格检查', async () => {
-  stubReadyQualityFetch()
   const user = userEvent.setup()
   const { props } = setup()
   // 问诊依据只在建议读取成功且没有建议版本时显示。
