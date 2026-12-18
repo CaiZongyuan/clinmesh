@@ -259,6 +259,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
   let assistantCalls = 0
   let patientCalls = 0
   const patientInputs: unknown[] = []
+  const requests: { name: string; schema: unknown }[] = []
   let releaseSlowTurn: (() => void) | undefined
   let slowTurnStarted: (() => void) | undefined
   const slowTurnReady = new Promise<void>(resolve => { slowTurnStarted = resolve })
@@ -270,6 +271,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
+        requests.push({ name: input.schemaName, schema: input.jsonSchema })
         if (blockNextTurn && input.schemaName === blocked) {
           blockedSignal = input.signal
           slowTurnStarted?.()
@@ -359,6 +361,15 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
   // 准备黄金案例时允许写入合成真相，包含工具调用在内的完整请求不得查询真相。
   expect(statements.filter(sql => !/^\s*INSERT INTO synthetic_case_truth/i.test(sql))
     .filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
+  expect(requests.map(request => request.name)).toEqual([
+    'previsit_intake', 'previsit_patient', 'previsit_intake', 'previsit_patient', 'previsit_intake',
+  ])
+  for (const { schema } of requests.filter(request => request.name === 'previsit_patient')) {
+    expect(schema).toMatchObject({
+      type: 'object', additionalProperties: false, required: ['reply', 'done'],
+      properties: { reply: { type: 'string' }, done: { type: 'boolean' } },
+    })
+  }
   expect(patientInputs).toHaveLength(2)
   expect(patientInputs.at(-1)).toMatchObject({
     role: { persona: { speechStyle: expect.stringContaining('条理清晰') }, knownHistorySummary: expect.stringContaining('纸质资料') },

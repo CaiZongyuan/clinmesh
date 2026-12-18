@@ -85,6 +85,11 @@ const currentState = '仅当原话明确指向说话当下才记录 .now。一�
 const quoteIndex = z.int().nonnegative().max(64)
 const factIndex = z.int().nonnegative()
 const references = { quote: quoteIndex, factId: factIndex.nullable() }
+function clearKeys(q: z.ZodObject) {
+  const keys = Object.keys(q.shape)
+  return z.array(keys.length ? z.enum(keys) : z.string()).max(keys.length)
+    .describe('仅列明确撤回的限定键，否则为空数组。')
+}
 const vocabularyByKey = new Map(Object.entries(visitFactVocabulary.shape))
 const eventHeader = change.pick({ concept: true, conceptName: true }).extend({
   subject: change.shape.subject.describe('事实最终归属人。更正归属时只提交正确主体的一项，沿用原事实下标和状态，禁止为误写的主体另记否认。'),
@@ -98,11 +103,11 @@ const medicationStates = {
 } as const
 const medicationStatus = z.enum(['目前在用', '已停用或明确未用', '不详', '未问'])
 
-function eventPeriods(q: z.ZodType, nowQ = q, medication = false) {
+function eventPeriods(q: z.ZodObject, nowQ = q, medication = false) {
   const status = medication ? medicationStatus : observation.shape.status
   return {
-    history: observation.extend({ status, q }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
-    now: z.strictObject({ basis: nowBasis, ...observation.shape, status, q: nowQ }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
+    history: observation.extend({ status, q, clearQ: clearKeys(q) }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
+    now: z.strictObject({ basis: nowBasis, ...observation.shape, status, q: nowQ, clearQ: clearKeys(nowQ) }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。'),
   }
 }
 
@@ -116,7 +121,7 @@ const eventEnvelope = eventHeader.extend({
   conceptName: change.shape.conceptName.nullable(), subject: change.shape.subject.nullable(),
   history: z.json(), now: z.json(),
 })
-const periodEnvelope = observation.extend({ q: z.unknown() })
+const periodEnvelope = observation.extend({ q: z.unknown(), clearQ: z.array(z.string()).optional() })
 const nowEnvelope = periodEnvelope.extend({ basis: nowBasis }).transform(({ basis: _basis, ...period }) => period)
 
 // 旧工具直接返回单条事实。新请求只给事件分支，独立检查两个时段，绝不从一个时段推演另一个。
@@ -171,7 +176,7 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
     if (typeof approx === 'object') approx.description = '每个数值独立判断是否估计。约数即使上下限相等也填 true，明确精确值才填 false。'
     if ('factId' in node.properties || 'conceptName' in node.properties) {
       const { factId, conceptName, quote } = node.properties
-      if (typeof factId === 'object') factId.description = '新增必须为 null。只要在更正既有陈述（包括改为另一人的经历）就必须填原事实的 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
+      if (typeof factId === 'object') factId.description = '新增必须为 null。只要在补充或更正既有陈述（包括改为另一人的经历）就必须填原事实的 visitFacts.facts 数组下标，从 0 开始，每个下标只用一次。'
       if (typeof conceptName === 'object') conceptName.description = '已有词表键一律为 null，仅自建键填中文名。'
       if (typeof quote === 'object') quote.description = '本轮 quotes 的数组下标，从 0 开始。选择支持整项事实的原文。多个分句共同支持时选 0（整段 text）。'
     }
@@ -193,6 +198,7 @@ function omitNulls(value: unknown, keys: readonly string[]) {
 }
 
 const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject']), change.extend({
+  clearQ: z.array(change.shape.q.keyof()).max(Object.keys(change.shape.q.shape).length).optional(),
   q: z.preprocess(value => {
     const q = omitNulls(value, Object.keys(change.shape.q.shape))
     if (!q || typeof q !== 'object' || Array.isArray(q)) return q
@@ -238,7 +244,8 @@ const framework = [
   'text 为空表示开场。根据初诊、复诊、近期本人可见记录自然开场，开放问题不提供引导，不写事实。',
   '1. 先判断现在是否有严重不适需要马上现场处理 needsOnsite。区分过去和现在。需要时停止提问，请患者马上告诉身边工作人员或去分诊台，不能声称已通知，仍记录事实。',
   '2. 理解本轮所有诉求、担忧和事实。intents 每轮都要列全本次就诊仍有效的意图，含前轮尚未撤回的诉求。自述新近不适或日常能力下降，即使说不清具体症状，也应记 intent.new-symptom；可与续方、复查、咨询并存。questions 摘录本轮患者想问医生的原话。问题不作阳性事实。症状和挂号科室不符写 departmentMismatch，继续按实际不适交流。',
-  '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。先将本轮每一处更正或补充逐一对应到原事实，在 changes 的 factId 填对应 visitFacts.facts 项的 index（从 0 开始，不填 UUID），写完整新值，允许同时更正多项和主体，保留未变的限定，重新评估风险。',
+  '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。先将本轮每一处更正或补充逐一对应到原事实，在 changes 的 factId 填对应 visitFacts.facts 项的 index（从 0 开始，不填 UUID），允许同时更正多项和主体，重新评估风险。',
+  '同一事实的 q 按限定逐项修订。本轮明确补充或更正的字段填完整新值，覆盖该字段；未涉及的填 null，系统保留旧值。明确不详的数量用 numeric=false 替换原数值。明确撤回或清空某项限定时，该字段填 null 并把键名列入同一时段的 clearQ。不要因本轮未提就清除，未撤回时 clearQ 填 []。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
   'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
   '先区分事实本身与它的限定。先判断患者是否在回答上轮问题。仅当确实回应了该问题时，才按 last 的问题和目标理解省略。提问的时间和假设都不是患者的陈述。无法描述具体位置、程度、时长等只表示该限定不确定，保留已经明确的事实及其状态。指示词不能自动绑定到最初的主诉部位，含糊时继续核实。只有患者明确纠正或否认事实本身时才改变其状态。',
@@ -375,7 +382,19 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
         entry = { ...entry, factId: fact.factId }
       }
       const parsed = decodedChange.safeParse(entry)
-      if (parsed.success && text.includes(parsed.data.quote)) return [parsed.data]
+      if (parsed.success && text.includes(parsed.data.quote)) {
+        const { clearQ: cleared = [], ...fact } = parsed.data
+        const previous = view.visitFacts.facts.find(item => item.factId === fact.factId)
+        // 同概念逐字段覆盖，范围整体替换。更正概念时不把旧概念的限定带入新事实。
+        const q = previous?.concept === fact.concept ? { ...previous.q, ...fact.q } : fact.q
+        if (cleared.length && (previous?.concept !== fact.concept || cleared.some(key => key in fact.q))) {
+          processing.rejected.push('change-schema')
+          reject('change')
+          return []
+        }
+        for (const key of cleared) delete q[key]
+        return [{ ...fact, q }]
+      }
       processing.rejected.push(parsed.success ? 'quote' : 'change-schema')
       reject('source')
       return []
