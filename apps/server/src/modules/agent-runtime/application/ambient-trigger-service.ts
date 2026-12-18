@@ -1078,16 +1078,20 @@ export class AmbientTriggerService {
     }
 
     for (const rev of adviceHistory) {
+      // 建议标题可达 1000 字。长标题移入正文，保留全文和时间线的标题上限。
+      const label = `第 ${rev.revision} 版建议`
+      const title = `${label} · ${rev.guidance.title}`
+      const explanation = rev.guidance.changeReason
+        ? `${rev.guidance.explanation}\n变化原因：${rev.guidance.changeReason}`
+        : rev.guidance.explanation
       timeline.push({
         id: `advice:rev-${rev.revision}`,
         at: rev.recordedAt,
         actorKind: 'assistant',
         actorLabel: '临床助手 · 循证建议',
         category: 'advice',
-        title: `第 ${rev.revision} 版建议 · ${rev.guidance.title}`,
-        body: rev.guidance.changeReason
-          ? `${rev.guidance.explanation}\n变化原因：${rev.guidance.changeReason}`
-          : rev.guidance.explanation,
+        title: title.length <= 160 ? title : label,
+        body: title.length <= 160 ? explanation : `${rev.guidance.title}\n${explanation}`,
       })
     }
 

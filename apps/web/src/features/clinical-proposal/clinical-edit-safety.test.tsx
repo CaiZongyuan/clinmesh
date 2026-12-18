@@ -312,3 +312,31 @@ it('病历签批前首次 flush 保存失败必须立即传播；后续预演不
   expect(state.router.editHistory).toHaveLength(1)
   expect(input).toHaveProperty('value', '尚未保存的签批内容')
 })
+
+it.each(['评估', '辅助检查'])('报告整理同时编辑%s，仅同字段要求医生裁决', async label => {
+  const state = setup('note')
+  state.mount('B')
+  const area = await screen.findByRole('region', { name: 'B' })
+  const input = within(area).getByRole('textbox', { name: label })
+  fireEvent.change(input, { target: { value: '医生输入' } })
+  const text = '心电图示窦性心律'
+  state.router.setChangeset(detail.caseId, {
+    ...state.saved(), rev: 3, groups: [{
+      ...state.group, payload: { ...state.group.payload, auxiliaryExamination: text },
+      reportSummary: { status: 'applied', previous: '', text, sources: [
+        { name: '心电图', reportId: 'ecg', version: '1', line: text },
+      ] },
+    }],
+  })
+  fireEvent.blur(input)
+  if (label === '评估') {
+    await waitFor(() => expect(state.saved().groups[0]?.payload.assessment).toBe('医生输入'))
+    expect(state.saved().groups[0]?.payload.auxiliaryExamination).toBe(text)
+    expect(state.router.editHistory).toHaveLength(2)
+  } else {
+    await within(area).findByText(/助手已更新辅助检查/)
+    expect(input).toHaveProperty('value', '医生输入')
+    expect(state.saved().groups[0]?.payload.auxiliaryExamination).toBe(text)
+    expect(state.router.editHistory).toHaveLength(1)
+  }
+})

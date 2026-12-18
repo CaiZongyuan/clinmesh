@@ -312,7 +312,7 @@ export function CaseDetail({
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
   const railControls = useAssistantRailControls()
-  const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted)
+  const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted && detail.encounter.status !== 'completed')
   const [viewDocument, setViewDocument] = useState<string>()
   const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
     && (!doc.patientId || doc.patientId === detail.patient.id) && (doc.version > 1 || !!doc.supplements))

@@ -76,6 +76,19 @@ const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
   ],
 }
 
+const ecgInterpretation = z.tuple([z.object({
+  coding: z.tuple([z.object({
+    system: z.literal('http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation'),
+    code: z.enum(['N', 'A']),
+  })]),
+})])
+
+function interpretEcgFinding(raw: unknown) {
+  const result = ecgInterpretation.safeParse(raw)
+  if (!result.success) throw new InvestigationGenerationError('INVESTIGATION_TRUTH_INCOMPATIBLE', '心电图定性结果缺少有效判读标记')
+  return result.data[0].coding[0].code === 'N' ? 'normal' : 'abnormal'
+}
+
 const measurementSchema = z
   .object({
     code: z
@@ -447,7 +460,7 @@ export class ExaminationResultResolver {
             true,
           ))
       const values = matches.map((item) => {
-        if (typeof definition.value !== 'number') return { value: item.valueString }
+        if (typeof definition.value !== 'number') return { value: item.valueString, interpretation: item.interpretation }
         const quantity = z.object({
           value: z.number().finite(),
           code: z.string().optional(),
@@ -573,9 +586,9 @@ export class ExaminationResultResolver {
               : value > (definition.high ?? 1000)
                 ? 'high'
                 : 'normal'
-            : value === definition.value
-              ? 'normal'
-              : 'abnormal',
+            : examCode === 'ecg-12-lead'
+              ? observation ? interpretEcgFinding(observation.interpretation) : 'normal'
+              : value === definition.value ? 'normal' : 'abnormal',
           referenceRange: {
             text: typeof definition.value === 'string' ? definition.value : `${definition.low}–${definition.high}`,
             ...(definition.low === undefined ? {} : { low: definition.low }),

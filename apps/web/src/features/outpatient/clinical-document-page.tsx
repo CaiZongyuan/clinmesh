@@ -140,7 +140,19 @@ const ALL_DOCUMENT_FIELDS: ReadonlyArray<keyof ClinicalDocumentContent> = [
 
 const EDIT_DEBOUNCE_MS = 250
 
+function fieldSnapshot(group: ClinicalChangesetGroupView | undefined, field: keyof ClinicalDocumentContent) {
+  const path = clinicalDocumentFieldToChangesetPath(field)
+  return JSON.stringify([
+    group?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]],
+    group?.fieldOrigins?.[path],
+    group?.lockedFieldPaths.includes(path) ?? false,
+    group?.agentDrafts.filter(draft => draft.fieldPath === path) ?? [],
+    field === 'auxiliaryExamination' ? group?.reportSummary : undefined,
+  ])
+}
+
 interface PendingFieldEdit {
+  readonly baseGroup: ClinicalChangesetGroupView | undefined
   readonly revision: number
   readonly sequence: number
   readonly value: string
@@ -418,6 +430,14 @@ function ClinicalDocumentPageContent({
         },
       ], {
         automatic: !confirmConflictRetry,
+        canRebase: fresh => {
+          if (confirmConflictRetry || !snapshot.size || snapshot.size !== operations.length) return false
+          const group = findOpenDraftGroup(fresh, 'clinical-note')
+          if (!group || (currentGroup && group.groupId !== currentGroup.groupId)) return false
+          return [...snapshot].every(([field, entry]) => !entry.adoptedFromDraftId && !entry.confirmStale
+            && (!entry.baseGroup || group.groupId === entry.baseGroup.groupId)
+            && fieldSnapshot(entry.baseGroup, field) === fieldSnapshot(group, field))
+        },
         expectedRev: confirmConflictRetry || snapshot.size === 0 ? controller.changeset?.rev ?? 0 : Math.min(...Array.from(snapshot.values(), entry => entry.revision)),
       })
       latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
@@ -476,7 +496,8 @@ function ClinicalDocumentPageContent({
     onDocumentChange({ ...workingDocument, [field]: nextValue })
     const existingPending = latestEditsRef.current.get(field)
     const entry: PendingFieldEdit = {
-      revision: latestEditsRef.current.get(field)?.revision ?? controller?.changeset?.rev ?? 0,
+      baseGroup: existingPending ? existingPending.baseGroup : latestNoteGroupRef.current,
+      revision: existingPending?.revision ?? controller?.changeset?.rev ?? 0,
       sequence: ++editSequenceRef.current,
       value: nextValue,
       adoptedFromDraftId: nextValue.trim() === '' ? undefined : adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
@@ -527,6 +548,7 @@ function ClinicalDocumentPageContent({
   ) => {
     onDocumentChange({ ...workingDocument, [field]: nextValue })
     const entry: PendingFieldEdit = {
+      baseGroup: latestNoteGroupRef.current,
       revision: controller?.changeset?.rev ?? 0,
       sequence: ++editSequenceRef.current,
       value: nextValue,
@@ -688,6 +710,18 @@ function ClinicalDocumentPageContent({
   const staleId = rejectedStaleDraftId(editError)
   const review = staleId === undefined ? undefined : [...pendingEditsRef.current].find(([, entry]) =>
     entry.adoptedFromDraftId === staleId && entry.value.trim() !== '')
+  const assistantUpdates = conflictErrorRef.current === null ? [] : ALL_DOCUMENT_FIELDS.filter(field => {
+    const before = pendingEditsRef.current.values().next().value?.baseGroup
+    const path = clinicalDocumentFieldToChangesetPath(field)
+    const drafts = (group?: ClinicalChangesetGroupView) => group?.agentDrafts.filter(d => d.fieldPath === path) ?? []
+    return (field === 'auxiliaryExamination' && noteGroup?.reportSummary
+      && JSON.stringify(before?.reportSummary) !== JSON.stringify(noteGroup.reportSummary))
+      || JSON.stringify(drafts(before)) !== JSON.stringify(drafts(noteGroup))
+  }).map(field => messages[field])
+  const conflictMessage = locale === 'zh-CN'
+    ? `${assistantUpdates.length ? '助手已更新' + assistantUpdates.join('、') : '病历已更新'}，本地输入已保留。请核对已保存内容后重试。`
+    : `${assistantUpdates.length ? 'Assistant updated ' + assistantUpdates.join(', ') : 'Record updated'}. Review the saved content before retrying your preserved input.`
+
   const retrySave = () => {
     if (review) {
       const [field, entry] = review
@@ -756,7 +790,7 @@ function ClinicalDocumentPageContent({
       {editError === null ? null : (
         <div className="flex flex-col gap-2">
           <ErrorAlert
-            message={review ? (locale === 'zh-CN' ? '引用资料已更新，请核对后确认采纳以下修改。' : 'Source data changed. Review and confirm this edit.') : conflictErrorRef.current !== null ? (locale === 'zh-CN' ? '其他医生已更新病历，本地输入已保留。请核对已保存内容后重试。' : 'Another clinician updated this record. Review the saved content before retrying your preserved input.') : getWorkspaceErrorMessage(editError, messages)}
+            message={review ? (locale === 'zh-CN' ? '引用资料已更新，请核对后确认采纳以下修改。' : 'Source data changed. Review and confirm this edit.') : conflictErrorRef.current !== null ? conflictMessage : getWorkspaceErrorMessage(editError, messages)}
             title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
           />
           {conflictErrorRef.current === null ? null : <details className="text-xs"><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary><dl className="grid gap-1">{ALL_DOCUMENT_FIELDS.flatMap(field => {

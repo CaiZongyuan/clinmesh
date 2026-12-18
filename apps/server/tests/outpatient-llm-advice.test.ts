@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   buildShortIndexedEvidenceGroups,
   buildVerifiedOutpatientEvidence,
@@ -500,7 +500,7 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
         if (input.schemaName !== 'doctor_recommendations') throw new Error(input.schemaName)
         inputs.push(input.userPayload)
         return { model: input.model, content: JSON.stringify({
-          judgment: inputs.length === 1 ? '活动时不适' : '活动后不适，病程已更正',
+          judgment: inputs.length === 1 ? '活动时不适，休息后缓解。'.repeat(16) : '活动后不适，病程已更正',
           questions: ['有无伴随症状'], missing: ['活动强度'],
           candidateIds: [], keyEvidenceIds: [], citedGuidelineIds: inputs.length === 2 ? ['伪造指南'] : [],
         }) }
@@ -519,6 +519,10 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
   const read = async (extra = '') => clinicalPromptBundleSchema.parse(await get(path + extra))
   const first = await read()
   expect(first.adviceRun).toMatchObject({ status: 'completed', revision: 1 })
+  const review = encounterReviewResponseSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/encounter-review`))
+  expect(review.timeline.find(entry => entry.category === 'advice')).toMatchObject({
+    title: '第 1 版建议', body: expect.stringContaining('活动时不适，休息后缓解。'.repeat(16)),
+  })
   const chiefComplaint = '快步后胸口发紧四天'
   const edit = await post('/api/his/v1/clinical-changesets/actions/edit', doctor, {
     input: {
@@ -540,4 +544,22 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
   expect(retried.adviceHistory?.[0]?.updatedSections).toEqual(['judgment'])
   expect(retried.adviceHistory?.[1]).toEqual(first.adviceHistory?.[0])
   expect(inputs).toHaveLength(3)
+
+  const broken = encounterReviewResponseSchema.safeParse({ timeline: [{ title: '不应出现在日志中'.repeat(30) }] })
+  if (broken.success) throw new Error('损坏数据应被读取合同拒绝')
+  const reader = vi.spyOn(runtime.agentRuntime.ambientTrigger!, 'readEncounterReview').mockRejectedValueOnce(broken.error)
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const response = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/encounter-review`, { headers: { cookie: doctor } })
+    expect(response.status).toBe(500)
+    const { error } = await response.json()
+    expect(error.code).toBe('INTERNAL_ERROR')
+    expect(log).toHaveBeenCalledWith('诊疗回顾数据读取失败', error.correlationId, expect.arrayContaining([
+      { path: ['timeline', 0, 'title'], code: 'too_big' },
+    ]))
+    expect(JSON.stringify(log.mock.calls)).not.toContain('不应出现在日志中')
+  } finally {
+    reader.mockRestore()
+    log.mockRestore()
+  }
 })

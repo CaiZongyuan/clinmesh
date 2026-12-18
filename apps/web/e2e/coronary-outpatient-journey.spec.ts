@@ -1053,6 +1053,11 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await doctor.getByRole('button', { name: '阅读：常规十二导联心电图' }).click()
     const reader = doctor.getByRole('dialog', { name: '本次报告' })
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('心室率')
+    for (const lead of ['前壁导联组 ST-T', '下壁导联组 ST-T']) {
+      const row = reader.getByRole('row').filter({ hasText: lead })
+      await expect(row).toContainText('未见明显')
+      await expect(row).not.toContainText('（异常）')
+    }
     await reader.getByRole('button', { name: '打开报告：高敏心肌肌钙蛋白I测定' }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('肌钙蛋白')
     await expect(reader.getByText('已整理 2 份报告')).toBeVisible()
@@ -1104,6 +1109,15 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     ])
     await expect(rail).toBeHidden()
     await expect(doctor.getByRole('button', { name: '展开临床助手' })).toBeVisible()
+    const polls: string[] = []
+    doctor.on('request', request => {
+      if (request.url().endsWith('/external-documents')) polls.push(request.url())
+    })
+    await doctor.getByRole('button', { name: '诊疗回顾', exact: true }).click()
+    await expect(doctor.getByRole('dialog', { name: '诊疗回顾' })).toContainText('外院采信依据')
+    await doctor.clock.install()
+    await doctor.clock.runFor(16_000)
+    expect(polls).toEqual([])
   } finally {
     await app.close()
   }

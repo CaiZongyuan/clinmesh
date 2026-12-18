@@ -1098,7 +1098,13 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         const caseId = context.req.param('caseId')
         return context.json(await ambientTrigger.readEncounterReview(actor, caseId))
       } catch (error) {
-        return agentRuntimeErrorResponse(context, error, 'The encounter review query is invalid')
+        if (error instanceof z.ZodError || error instanceof SyntaxError) {
+          const body = apiErrorBody(context, 'INTERNAL_ERROR', '诊疗回顾数据读取失败')
+          console.error('诊疗回顾数据读取失败', body.error.correlationId, error instanceof z.ZodError
+            ? error.issues.map(({ path, code }) => ({ path, code })) : error.name)
+          return context.json(body, 500)
+        }
+        return agentRuntimeErrorResponse(context, error)
       }
     })
 

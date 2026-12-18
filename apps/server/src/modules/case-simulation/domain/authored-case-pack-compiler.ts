@@ -61,17 +61,22 @@ export const authoredLabObservationSchema = z.object({
   value: z.number().finite(),
 }).strict()
 
+const ecgFinding = (max: number) => z.object({
+  text: z.string().trim().min(1).max(max),
+  interpretation: z.enum(['N', 'A']),
+}).strict()
+
 export const authoredEcgTruthSchema = z.object({
   conclusion: z.string().trim().min(1).max(1000),
   effectiveDateTime: isoDateTimeSchema.optional(),
   prIntervalMs: z.number().finite().min(0).max(1000),
   qrsDurationMs: z.number().finite().min(0).max(1000),
   qtcIntervalMs: z.number().finite().min(0).max(1000),
-  rhythm: z.string().trim().min(1).max(200),
+  rhythm: ecgFinding(200),
   stage: stageSchema.optional(),
-  stTAnterior: z.string().trim().min(1).max(500),
-  stTInferior: z.string().trim().min(1).max(500),
-  stTLateral: z.string().trim().min(1).max(500),
+  stTAnterior: ecgFinding(500),
+  stTInferior: ecgFinding(500),
+  stTLateral: ecgFinding(500),
   ventricularRateBpm: z.number().finite().min(0).max(1000),
 }).strict()
 
@@ -258,6 +263,7 @@ function buildLabObservationResource(input: {
 }
 
 function examMetricComponent(input: {
+  interpretation?: 'N' | 'A'
   code: string
   display: string
   loincCode?: string
@@ -274,6 +280,7 @@ function examMetricComponent(input: {
       ],
       text: input.display,
     },
+    ...(input.interpretation ? { interpretation: [{ coding: [{ code: input.interpretation, system: interpretationSystem }] }] } : {}),
     ...(typeof input.value === 'number'
       ? { valueQuantity: { code: input.unit!, system: ucumSystem, unit: input.unit!, value: input.value } }
       : { valueString: input.value }),
@@ -302,14 +309,14 @@ function buildEcgEntries(input: {
           text: '常规十二导联心电图',
         },
         component: [
-          examMetricComponent({ code: 'rhythm', display: '心律', system: ecgSystem, value: input.ecg.rhythm }),
+          examMetricComponent({ code: 'rhythm', display: '心律', system: ecgSystem, value: input.ecg.rhythm.text, interpretation: input.ecg.rhythm.interpretation }),
           examMetricComponent({ code: 'ventricular-rate', display: '心室率', loincCode: '8867-4', system: ecgSystem, unit: '/min', value: input.ecg.ventricularRateBpm }),
           examMetricComponent({ code: 'pr-interval', display: 'PR 间期', loincCode: '8625-6', system: ecgSystem, unit: 'ms', value: input.ecg.prIntervalMs }),
           examMetricComponent({ code: 'qrs-duration', display: 'QRS 时限', loincCode: '8633-0', system: ecgSystem, unit: 'ms', value: input.ecg.qrsDurationMs }),
           examMetricComponent({ code: 'qtc-interval', display: 'QTc 间期', loincCode: '8636-3', system: ecgSystem, unit: 'ms', value: input.ecg.qtcIntervalMs }),
-          examMetricComponent({ code: 'st-t-anterior', display: '前壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTAnterior }),
-          examMetricComponent({ code: 'st-t-inferior', display: '下壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTInferior }),
-          examMetricComponent({ code: 'st-t-lateral', display: '侧壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTLateral }),
+          examMetricComponent({ code: 'st-t-anterior', display: '前壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTAnterior.text, interpretation: input.ecg.stTAnterior.interpretation }),
+          examMetricComponent({ code: 'st-t-inferior', display: '下壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTInferior.text, interpretation: input.ecg.stTInferior.interpretation }),
+          examMetricComponent({ code: 'st-t-lateral', display: '侧壁导联组 ST-T', system: ecgSystem, value: input.ecg.stTLateral.text, interpretation: input.ecg.stTLateral.interpretation }),
         ],
         effectiveDateTime: time,
         encounter: { reference: input.encounterRef },
