@@ -1,9 +1,15 @@
 import {
+  disposePrevisitVoiceResources,
+  getCachedPrevisitVoiceSupport,
+  preloadPrevisitVoiceAssets,
+  replayPrevisitVoiceClip,
   startPrevisitVoice,
   supportsPrevisitVoice,
   type Dictation,
+  type RecordedVoiceClip,
 } from './previsit-voice.ts'
-import { usePrevisitVoiceButton } from './use-previsit-voice-button.ts'
+import { usePrevisitVoiceButton, type VoiceButtonCancelCause } from './use-previsit-voice-button.ts'
+import type { VoiceCloseReason } from '@clinmesh/contracts/voice'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   PREVISIT_MAX_ATTACHMENTS,
@@ -303,28 +309,44 @@ export function PrevisitContent({
 
   const [serverVoice, setServerVoice] = useState(false)
   const [voiceInputMode, setVoiceInputMode] = useState(false)
+  const [voiceCaptureStyle, setVoiceCaptureStyle] = useState<'hold' | 'click'>('hold')
   const [voiceStatus, setVoiceStatus] = useState<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const [voiceStage, setVoiceStage] = useState<
+    'idle' | 'opening-mic' | 'prompting-permission' | 'buffering' | 'slow-1s' | 'slow-3s' | 'recording' | 'submitting'
+  >('idle')
+  const [voiceRecordingStarted, setVoiceRecordingStarted] = useState(false)
+  const [voiceAudioLevels, setVoiceAudioLevels] = useState<readonly number[]>([0.2, 0.2, 0.2, 0.2, 0.2])
+  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0)
+  const [voiceRemainingSec, setVoiceRemainingSec] = useState<number | null>(null)
   const [voiceMode, setVoiceMode] = useState<'click' | 'hold' | null>(null)
   const [interimTranscript, setInterimTranscript] = useState('')
   const [voiceNotice, setVoiceNotice] = useState('')
+  const [pendingRetryClip, setPendingRetryClip] = useState<RecordedVoiceClip | null>(null)
+  const [lastSpokenUndo, setLastSpokenUndo] = useState<{ readonly previousText: string; readonly addedText: string } | null>(null)
   const composerInputRef = useRef<HTMLInputElement | null>(null)
+  const chatInputRef = useRef(chatInput)
   const dictationRef = useRef<Dictation | undefined>(undefined)
   const recognitionRef = useRef<SpeechRecognitionLike | undefined>(undefined)
   const voiceStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'holding' | 'committing'>('idle')
+  const voiceReadyRef = useRef(false)
   const voiceModeRef = useRef<'click' | 'hold' | null>(null)
   const voiceSessionTokenRef = useRef(0)
   const voiceProbe = useRef<AbortController | null>(null)
+  const voiceElapsedTimerRef = useRef<number | null>(null)
+  const retryClipExpireTimerRef = useRef<number | null>(null)
   const webSpeechFinalsRef = useRef<string[]>([])
   const webSpeechInterimRef = useRef('')
   const webSpeechCancelledRef = useRef(false)
   const webSpeechStopTimerRef = useRef<number | null>(null)
 
+  chatInputRef.current = chatInput
   voiceStatusRef.current = voiceStatus
   voiceModeRef.current = voiceMode
 
   useEffect(() => {
     setServerVoice(false)
     if (!voicePage) return
+    preloadPrevisitVoiceAssets()
     let controller: AbortController | undefined
     const refresh = () => {
       if (document.hidden || voiceStatusRef.current !== 'idle') return
@@ -346,6 +368,7 @@ export function PrevisitContent({
       window.removeEventListener('online', refresh)
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
+      disposePrevisitVoiceResources(voicePage)
     }
   }, [voicePage])
   const speechCtor = useMemo(() => resolveSpeechRecognitionConstructor(), [])
@@ -372,7 +395,12 @@ export function PrevisitContent({
 
   useEffect(() => {
     const cancel = () => {
-      cancelActiveVoice()
+      cancelActiveVoice(undefined, document.hidden ? 'PAGE_HIDDEN' : undefined)
+      if (retryClipExpireTimerRef.current !== null) {
+        window.clearTimeout(retryClipExpireTimerRef.current)
+        retryClipExpireTimerRef.current = null
+      }
+      setPendingRetryClip(null)
     }
     const hide = () => { if (document.hidden) cancel() }
     if (showReceipt || agentThinking || busy) cancel()
@@ -387,8 +415,16 @@ export function PrevisitContent({
 
   useEffect(() => {
     const onWindowBlur = () => {
+      if (dictationRef.current?.isAwaitingPermission?.()) {
+        dictationRef.current.markPermissionInterrupted?.()
+        return
+      }
       if (voiceModeRef.current === 'hold' && voiceStatusRef.current !== 'idle' && voiceStatusRef.current !== 'committing') {
-        cancelActiveVoice('页面失去焦点，已取消按住说话。')
+        if (dictationRef.current?.hasRecordedAudio?.()) {
+          stopVoiceCapture()
+        } else {
+          cancelActiveVoice('页面失去焦点，已取消按住说话。')
+        }
       }
     }
     window.addEventListener('blur', onWindowBlur)
@@ -775,6 +811,7 @@ export function PrevisitContent({
       return
     }
     setChatInput('')
+    setLastSpokenUndo(null)
     setLocalError('')
     setVoiceNotice('')
 
@@ -933,10 +970,30 @@ export function PrevisitContent({
   function appendSpokenText(spoken: string) {
     const trimmed = spoken.trim()
     if (!trimmed) return
-    setChatInput(prev => (prev.trim() ? `${prev.trim()}，${trimmed}` : trimmed).slice(0, 300))
+    const previousText = chatInputRef.current
+    const nextText = (previousText.trim() ? `${previousText.trim()}，${trimmed}` : trimmed).slice(0, 300)
+    setChatInput(nextText)
+    setLastSpokenUndo({ previousText, addedText: nextText })
   }
 
-  function recoverDictation(partial: string, source: '院内' | '浏览器') {
+  function clearPendingRetryClip() {
+    if (retryClipExpireTimerRef.current !== null) {
+      window.clearTimeout(retryClipExpireTimerRef.current)
+      retryClipExpireTimerRef.current = null
+    }
+    setPendingRetryClip(null)
+  }
+
+  function retainPendingRetryClip(clip: RecordedVoiceClip) {
+    clearPendingRetryClip()
+    setPendingRetryClip(clip)
+    retryClipExpireTimerRef.current = window.setTimeout(() => {
+      retryClipExpireTimerRef.current = null
+      setPendingRetryClip(null)
+    }, 120_000)
+  }
+
+  function recoverDictation(partial: string, source: '院内' | '浏览器', hasRetryClip = false) {
     const text = partial.trim()
     if (text) {
       appendSpokenText(text)
@@ -944,22 +1001,34 @@ export function PrevisitContent({
     }
     setLocalError(text
       ? `${source}语音连接中断，已保留识别到的文字，请核对后再发送。`
-      : source === '浏览器'
-        ? '浏览器语音连接中断，请检查网络或确认工作台已保存百炼语音密钥，或直接打字。'
-        : '院内语音连接中断，原有输入已保留。请检查网络后再次按住说话或直接打字。')
+      : hasRetryClip
+        ? `${source}语音连接中断，本次录音已暂存，可点击「重新识别」或直接打字。`
+        : source === '浏览器'
+          ? '浏览器语音连接中断，请检查网络或确认工作台已保存百炼语音密钥，或直接打字。'
+          : '院内语音连接中断，原有输入已保留。请检查网络后再次按住说话或直接打字。')
   }
 
   function resetVoiceUi(nextStatus: 'idle' | 'connecting' | 'listening' | 'holding' | 'committing' = 'idle') {
     voiceStatusRef.current = nextStatus
     setVoiceStatus(nextStatus)
     if (nextStatus === 'idle') {
+      if (voiceElapsedTimerRef.current !== null) {
+        window.clearInterval(voiceElapsedTimerRef.current)
+        voiceElapsedTimerRef.current = null
+      }
+      voiceReadyRef.current = false
       voiceModeRef.current = null
       setVoiceMode(null)
+      setVoiceStage('idle')
+      setVoiceRecordingStarted(false)
+      setVoiceAudioLevels([0.2, 0.2, 0.2, 0.2, 0.2])
+      setVoiceElapsedSec(0)
+      setVoiceRemainingSec(null)
     }
     setInterimTranscript('')
   }
 
-  function cancelActiveVoice(notice?: string) {
+  function cancelActiveVoice(notice?: string, closeReason?: VoiceCloseReason) {
     voiceProbe.current?.abort()
     voiceProbe.current = null
     voiceSessionTokenRef.current += 1
@@ -967,7 +1036,7 @@ export function PrevisitContent({
       window.clearTimeout(webSpeechStopTimerRef.current)
       webSpeechStopTimerRef.current = null
     }
-    dictationRef.current?.cancel()
+    dictationRef.current?.cancel(closeReason)
     dictationRef.current = undefined
     const recognition = recognitionRef.current
     if (recognition) {
@@ -989,82 +1058,173 @@ export function PrevisitContent({
     }
   }
 
+  function createServerVoiceCallbacks(token: number, mode: 'click' | 'hold') {
+    let partial = ''
+    const startElapsedClock = () => {
+      if (voiceElapsedTimerRef.current !== null) return
+      const startedAt = Date.now()
+      voiceElapsedTimerRef.current = window.setInterval(() => {
+        setVoiceElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)))
+      }, 250)
+    }
+    const stale = () => token !== voiceSessionTokenRef.current
+
+    return {
+      onPermissionState: (permState: 'prompt' | 'granted') => {
+        if (stale() || voiceStatusRef.current === 'committing') return
+        setVoiceStage(permState === 'prompt' ? 'prompting-permission' : 'opening-mic')
+      },
+      onPermissionGrantedOnly: () => {
+        if (stale()) return
+        dictationRef.current = undefined
+        resetVoiceUi('idle')
+        setVoiceNotice('麦克风已开启，请按住说话。')
+      },
+      onRecordingStarted: () => {
+        if (stale() || voiceStatusRef.current === 'committing') return
+        setVoiceRecordingStarted(true)
+        setVoiceElapsedSec(0)
+        startElapsedClock()
+        try { navigator.vibrate?.(12) } catch { /* ignore */ }
+        const activeState = mode === 'hold' ? 'holding' : 'listening'
+        voiceStatusRef.current = activeState
+        setVoiceStatus(activeState)
+        setVoiceStage(voiceReadyRef.current ? 'recording' : 'buffering')
+      },
+      onAudioLevel: (rms: number) => {
+        if (stale() || voiceStatusRef.current === 'committing') return
+        const base = Math.max(0.14, Math.min(1, rms))
+        setVoiceAudioLevels([
+          Math.max(0.14, Math.min(1, base * 0.65)),
+          Math.max(0.14, Math.min(1, base * 0.92)),
+          base,
+          Math.max(0.14, Math.min(1, base * 0.85)),
+          Math.max(0.14, Math.min(1, base * 0.58)),
+        ])
+      },
+      onRemainingSeconds: (secondsLeft: number) => {
+        if (stale() || voiceStatusRef.current === 'committing') return
+        setVoiceRemainingSec(secondsLeft)
+      },
+      onConnectionSlow: (tier: 'slow-1s' | 'slow-3s') => {
+        if (stale() || voiceStatusRef.current === 'committing' || voiceReadyRef.current) return
+        setVoiceStage(tier)
+      },
+      onMicInterrupted: () => {
+        if (stale()) return
+        setVoiceNotice('麦克风被系统或外部设备中断，正在识别已录内容…')
+      },
+      onReady: () => {
+        if (stale()) return
+        voiceReadyRef.current = true
+        if (voiceStatusRef.current === 'committing') return
+        const activeState = mode === 'hold' ? 'holding' : 'listening'
+        voiceStatusRef.current = activeState
+        setVoiceStatus(activeState)
+        setVoiceStage('recording')
+      },
+      onInterim: (text: string) => {
+        if (stale()) return
+        partial = text
+        setInterimTranscript(text)
+      },
+      onResult: (spoken: string) => {
+        if (stale()) return
+        dictationRef.current = undefined
+        clearPendingRetryClip()
+        resetVoiceUi('idle')
+        if (spoken.trim().length > 0) {
+          appendSpokenText(spoken)
+          setVoiceInputMode(false)
+        }
+      },
+      onEmpty: () => {
+        if (stale()) return
+        dictationRef.current = undefined
+        const wasCommitting = voiceStatusRef.current === 'committing'
+        resetVoiceUi('idle')
+        if (wasCommitting) {
+          setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
+        }
+      },
+      onError: (reason: 'permission-denied' | 'no-device' | 'not-supported' | 'network' | 'service-error', message: string, retryClip?: RecordedVoiceClip) => {
+        if (stale()) return
+        dictationRef.current = undefined
+        resetVoiceUi('idle')
+        if (retryClip !== undefined) {
+          retainPendingRetryClip(retryClip)
+        }
+        if (reason === 'network') recoverDictation(partial, '院内', retryClip !== undefined)
+        else setLocalError(message)
+      },
+    }
+  }
+
+  function handleRetryPendingClip() {
+    if (!voicePage || !pendingRetryClip || busy || agentThinking || voiceStatusRef.current !== 'idle') return
+    const clip = pendingRetryClip
+    clearPendingRetryClip()
+    const token = ++voiceSessionTokenRef.current
+    setLocalError('')
+    setVoiceNotice('')
+    setInterimTranscript('')
+    voiceReadyRef.current = false
+    voiceModeRef.current = 'click'
+    setVoiceMode('click')
+    voiceStatusRef.current = 'committing'
+    setVoiceStatus('committing')
+    setVoiceStage('submitting')
+    dictationRef.current = replayPrevisitVoiceClip(voicePage, clip, createServerVoiceCallbacks(token, 'click'))
+  }
+
   async function startVoiceCapture(mode: 'click' | 'hold') {
     if (busy || agentThinking || voiceStatusRef.current !== 'idle' || document.hidden) return
 
+    setLocalError('')
+    setVoiceNotice('')
+    setLastSpokenUndo(null)
+    clearPendingRetryClip()
+
     let useServer = serverVoice
     if (voicePage) {
-      const probe = new AbortController()
-      voiceProbe.current = probe
-      setLocalError('')
-      setVoiceNotice('')
-      voiceModeRef.current = mode
-      setVoiceMode(mode)
-      voiceStatusRef.current = 'connecting'
-      setVoiceStatus('connecting')
-      try {
-        useServer = await supportsPrevisitVoice(voicePage, probe.signal)
-      } catch {
-        if (!probe.signal.aborted) {
-          resetVoiceUi('idle')
-          setLocalError('无法确认语音服务状态，未开始录音。请检查网络后再试。')
+      const cachedAvailable = getCachedPrevisitVoiceSupport(voicePage)
+      if (cachedAvailable === true) {
+        useServer = true
+      } else {
+        const probe = new AbortController()
+        voiceProbe.current = probe
+        voiceModeRef.current = mode
+        setVoiceMode(mode)
+        voiceStatusRef.current = 'connecting'
+        setVoiceStatus('connecting')
+        setVoiceStage('opening-mic')
+        try {
+          useServer = await supportsPrevisitVoice(voicePage, probe.signal)
+        } catch {
+          if (!probe.signal.aborted) {
+            resetVoiceUi('idle')
+            setLocalError('无法确认语音服务状态，未开始录音。请检查网络后再试。')
+          }
+          return
+        } finally {
+          if (voiceProbe.current === probe) voiceProbe.current = null
         }
-        return
-      } finally {
-        if (voiceProbe.current === probe) voiceProbe.current = null
+        if (probe.signal.aborted || document.hidden) return
+        setServerVoice(useServer)
       }
-      if (probe.signal.aborted || document.hidden) return
-      setServerVoice(useServer)
     }
     if (useServer && voicePage) {
       const token = ++voiceSessionTokenRef.current
       setLocalError('')
       setVoiceNotice('')
       setInterimTranscript('')
+      voiceReadyRef.current = false
       voiceModeRef.current = mode
       setVoiceMode(mode)
       voiceStatusRef.current = 'connecting'
       setVoiceStatus('connecting')
-
-      let partial = ''
-      dictationRef.current = startPrevisitVoice(voicePage, {
-        onReady: () => {
-          if (token !== voiceSessionTokenRef.current || voiceStatusRef.current === 'committing') return
-          const activeState = mode === 'hold' ? 'holding' : 'listening'
-          voiceStatusRef.current = activeState
-          setVoiceStatus(activeState)
-        },
-        onInterim: (text) => {
-          if (token !== voiceSessionTokenRef.current) return
-          partial = text
-          setInterimTranscript(text)
-        },
-        onResult: (spoken) => {
-          if (token !== voiceSessionTokenRef.current) return
-          dictationRef.current = undefined
-          resetVoiceUi('idle')
-          if (spoken.trim().length > 0) {
-            appendSpokenText(spoken)
-            setVoiceInputMode(false)
-          }
-        },
-        onEmpty: () => {
-          if (token !== voiceSessionTokenRef.current) return
-          dictationRef.current = undefined
-          const wasCommitting = voiceStatusRef.current === 'committing'
-          resetVoiceUi('idle')
-          if (wasCommitting) {
-            setVoiceNotice('未识别到有效语音内容，请再试一次或直接输入文字。')
-          }
-        },
-        onError: (reason, message) => {
-          if (token !== voiceSessionTokenRef.current) return
-          dictationRef.current = undefined
-          resetVoiceUi('idle')
-          if (reason === 'network') recoverDictation(partial, '院内')
-          else setLocalError(message)
-        },
-      })
+      setVoiceStage('opening-mic')
+      dictationRef.current = startPrevisitVoice(voicePage, createServerVoiceCallbacks(token, mode))
       return
     }
 
@@ -1176,8 +1336,13 @@ export function PrevisitContent({
     if (status !== 'connecting' && status !== 'listening' && status !== 'holding') return
 
     if (dictationRef.current) {
+      if (voiceElapsedTimerRef.current !== null) {
+        window.clearInterval(voiceElapsedTimerRef.current)
+        voiceElapsedTimerRef.current = null
+      }
       voiceStatusRef.current = 'committing'
       setVoiceStatus('committing')
+      setVoiceStage('submitting')
       dictationRef.current.stop()
       return
     }
@@ -1221,13 +1386,25 @@ export function PrevisitContent({
     resetVoiceUi('idle')
   }
 
+  function handleVoiceHoldCancel(reason?: string, cause?: VoiceButtonCancelCause) {
+    if ((cause === 'pointercancel' || cause === 'blur') && dictationRef.current?.isAwaitingPermission?.()) {
+      dictationRef.current.markPermissionInterrupted?.()
+      return
+    }
+    if (cause === 'pointercancel' && dictationRef.current?.hasRecordedAudio?.()) {
+      stopVoiceCapture()
+      return
+    }
+    cancelActiveVoice(reason, cause === 'pointercancel' ? 'POINTER_CANCELLED' : 'USER_CANCELLED')
+  }
+
   const voiceActive = voiceStatus !== 'idle'
   const voiceButton = usePrevisitVoiceButton({
     active: voiceActive,
     disabled: busy || agentThinking || voiceStatus === 'committing',
     onBeginHold: () => { void startVoiceCapture('hold') },
     onCommitHold: stopVoiceCapture,
-    onCancelHold: (reason) => cancelActiveVoice(reason),
+    onCancelHold: handleVoiceHoldCancel,
   })
 
   const progressPct: 20 | 40 | 60 | 80 | 100 = showReceipt || phase === 'ready'
@@ -1965,38 +2142,107 @@ export function PrevisitContent({
           <p className="cm-alert-error cm-composer-error" role="alert">{displayedError}</p>
         )}
 
-        {(voiceStatus !== 'idle' || voiceNotice.length > 0) && (() => {
+        {(voiceStatus !== 'idle' || pendingRetryClip !== null || lastSpokenUndo !== null || voiceNotice.length > 0) && (() => {
+          const isListeningState = voiceStatus === 'connecting' || voiceStatus === 'holding' || voiceStatus === 'listening'
+          const elapsedText = `${String(Math.floor(voiceElapsedSec / 60)).padStart(2, '0')}:${String(voiceElapsedSec % 60).padStart(2, '0')}`
+          if (voiceStatus === 'idle' && pendingRetryClip !== null) {
+            return (
+              <div className="cm-voice-live-bar is-retry" role="status" aria-live="polite">
+                <span className="cm-voice-live-text">
+                  已保留本次录音（{(pendingRetryClip.durationMs / 1_000).toFixed(1)} 秒）
+                </span>
+                <button
+                  type="button"
+                  className="cm-voice-retry-btn"
+                  disabled={busy || agentThinking}
+                  onClick={handleRetryPendingClip}
+                >
+                  重新识别
+                </button>
+                <button
+                  type="button"
+                  className="cm-voice-cancel-btn"
+                  onClick={clearPendingRetryClip}
+                >
+                  丢弃
+                </button>
+              </div>
+            )
+          }
+          if (voiceStatus === 'idle' && lastSpokenUndo !== null && voiceNotice.length === 0) {
+            return (
+              <div className="cm-voice-live-bar" role="status" aria-live="polite">
+                <span className="cm-voice-live-text">已填入语音文字，可继续编辑</span>
+                <button
+                  type="button"
+                  className="cm-voice-cancel-btn"
+                  onClick={() => {
+                    setChatInput(lastSpokenUndo.previousText)
+                    setLastSpokenUndo(null)
+                  }}
+                >
+                  撤回
+                </button>
+              </div>
+            )
+          }
+          const activeStatusText = voiceStage === 'prompting-permission'
+            ? '请允许使用麦克风…'
+            : voiceStage === 'opening-mic'
+              ? '正在开启麦克风…'
+              : voiceStage === 'buffering'
+                ? '已在录音，正在连接语音服务，可直接继续说话'
+                : voiceStage === 'slow-1s'
+                  ? '已开始录音，正在建立语音连接…'
+                  : voiceStage === 'slow-3s'
+                    ? '网络较慢，已在本地缓存录音，请继续说话'
+                    : voiceStatus === 'holding'
+                      ? '正在录音，松开结束（上滑取消）'
+                      : voiceStatus === 'listening'
+                        ? '正在听写，再次点击结束'
+                        : '正在连接语音识别…'
           const voiceBarText = voiceButton.slideCancelling
             ? '松开取消本次语音输入'
             : interimTranscript.length > 0
               ? interimTranscript
-              : voiceStatus === 'connecting'
-                ? '正在连接语音识别…'
-                : voiceStatus === 'holding'
-                  ? '正在按住说话，松开结束（上滑取消）'
-                  : voiceStatus === 'listening'
-                    ? '正在听写，再次点击麦克风结束'
-                    : voiceStatus === 'committing'
-                      ? '正在整理语音转写…'
-                      : voiceNotice
+              : voiceStatus === 'committing'
+                ? (voiceReadyRef.current ? '正在整理语音转写…' : '正在提交语音…')
+                : voiceStatus !== 'idle'
+                  ? activeStatusText
+                  : voiceNotice
           return (
             <div
               className={`cm-voice-live-bar${voiceButton.slideCancelling ? ' is-cancelling' : voiceStatus !== 'idle' ? ' is-active' : ''}`}
               role="status"
               aria-live="polite"
             >
-              {voiceStatus !== 'idle' && (
+              {voiceStatus !== 'idle' && voiceRecordingStarted && voiceStatus !== 'committing' && !voiceButton.slideCancelling ? (
+                <span className="cm-voice-waveform" aria-hidden="true">
+                  {voiceAudioLevels.map((level, idx) => (
+                    <span
+                      key={idx}
+                      className="cm-voice-wave-bar"
+                      style={{ transform: `scaleY(${level.toFixed(2)})` }}
+                    />
+                  ))}
+                </span>
+              ) : voiceStatus !== 'idle' ? (
                 <span
                   className={`cm-voice-dot${voiceStatus === 'committing' ? ' is-committing' : voiceButton.slideCancelling ? ' is-cancelling' : ''}`}
                   aria-hidden="true"
                 />
-              )}
+              ) : null}
               <span className="cm-voice-live-text">{voiceBarText}</span>
-              {voiceMode === 'click' && (voiceStatus === 'connecting' || voiceStatus === 'listening') && (
+              {voiceRecordingStarted && isListeningState && (
+                <span className="cm-voice-timer" aria-label={`已录音 ${voiceElapsedSec} 秒`}>
+                  {voiceRemainingSec !== null && voiceRemainingSec <= 10 ? `剩 ${voiceRemainingSec}s` : elapsedText}
+                </span>
+              )}
+              {voiceMode === 'click' && isListeningState && (
                 <button
                   type="button"
                   className="cm-voice-cancel-btn"
-                  onClick={() => cancelActiveVoice()}
+                  onClick={() => cancelActiveVoice(undefined, 'USER_CANCELLED')}
                 >
                   取消
                 </button>
@@ -2033,7 +2279,7 @@ export function PrevisitContent({
                 className="cm-composer-mic"
                 aria-label="语音输入"
                 aria-pressed="false"
-                title="切换到按住说话"
+                title="切换到语音输入"
                 disabled={busy || agentThinking}
                 onClick={() => {
                   setLocalError('')
@@ -2045,52 +2291,88 @@ export function PrevisitContent({
               </button>
             )
           )}
-          {voiceAvailable && voiceInputMode ? (() => {
-            const isHolding = voiceStatus === 'connecting' || voiceStatus === 'holding'
-            const isCommitting = voiceStatus === 'committing'
-            const holdAriaLabel = isCommitting
-              ? '正在转写语音'
-              : voiceButton.slideCancelling
-                ? '松开取消语音输入'
-                : isHolding
-                  ? '松开结束语音输入'
-                  : '按住说话'
-            const holdLabel = isCommitting
-              ? '正在转写…'
-              : voiceButton.slideCancelling
-                ? '松开 取消'
-                : voiceStatus === 'connecting'
-                  ? '正在连接…'
-                  : voiceStatus === 'holding'
-                    ? '松开 结束'
-                    : '按住 说话'
-            const holdBarClassName = [
-              'cm-voice-hold-bar',
-              isHolding ? 'is-holding' : '',
-              voiceButton.slideCancelling ? 'is-cancelling' : '',
-              isCommitting ? 'is-committing' : '',
-            ].filter(Boolean).join(' ')
-            return (
-              <button
-                type="button"
-                className={holdBarClassName}
-                aria-label={holdAriaLabel}
-                aria-pressed={isHolding}
-                title="按住开始说话，松开转文字，上滑取消"
-                disabled={busy || agentThinking || isCommitting}
-                onBlur={voiceButton.onBlur}
-                onContextMenu={voiceButton.onContextMenu}
-                onKeyDown={voiceButton.onKeyDown}
-                onKeyUp={voiceButton.onKeyUp}
-                onPointerCancel={voiceButton.onPointerCancel}
-                onPointerDown={voiceButton.onPointerDown}
-                onPointerMove={voiceButton.onPointerMove}
-                onPointerUp={voiceButton.onPointerUp}
-              >
-                {holdLabel}
-              </button>
-            )
-          })() : (
+          {voiceAvailable && voiceInputMode ? (
+            voiceCaptureStyle === 'click' ? (() => {
+              const isClickActive = voiceStatus === 'connecting' || voiceStatus === 'listening'
+              const isCommitting = voiceStatus === 'committing'
+              const clickAriaLabel = isCommitting
+                ? '正在转写语音'
+                : isClickActive
+                  ? '点击结束语音输入'
+                  : '点击开始说话'
+              const clickLabel = isCommitting
+                ? '正在转写…'
+                : isClickActive
+                  ? '点击结束 识别'
+                  : '点击 开始说话'
+              const clickClassName = [
+                'cm-voice-hold-bar',
+                isClickActive ? 'is-holding' : '',
+                isCommitting ? 'is-committing' : '',
+              ].filter(Boolean).join(' ')
+              return (
+                <button
+                  type="button"
+                  className={clickClassName}
+                  aria-label={clickAriaLabel}
+                  aria-pressed={isClickActive}
+                  disabled={busy || agentThinking || isCommitting}
+                  onClick={() => {
+                    if (isClickActive) stopVoiceCapture()
+                    else void startVoiceCapture('click')
+                  }}
+                >
+                  {clickLabel}
+                </button>
+              )
+            })() : (() => {
+              const isHolding = voiceStatus === 'connecting' || voiceStatus === 'holding'
+              const isCommitting = voiceStatus === 'committing'
+              const holdAriaLabel = isCommitting
+                ? '正在转写语音'
+                : voiceButton.slideCancelling
+                  ? '松开取消语音输入'
+                  : isHolding
+                    ? '松开结束语音输入'
+                    : '按住说话'
+              const holdLabel = isCommitting
+                ? '正在转写…'
+                : voiceButton.slideCancelling
+                  ? '松开 取消'
+                  : voiceStatus === 'connecting'
+                    ? (voiceRecordingStarted ? '松开 结束' : '正在连接…')
+                    : voiceStatus === 'holding'
+                      ? '松开 结束'
+                      : '按住 说话'
+              const holdBarClassName = [
+                'cm-voice-hold-bar',
+                isHolding ? 'is-holding' : '',
+                voiceButton.slideCancelling ? 'is-cancelling' : '',
+                isCommitting ? 'is-committing' : '',
+              ].filter(Boolean).join(' ')
+              return (
+                <button
+                  type="button"
+                  className={holdBarClassName}
+                  aria-label={holdAriaLabel}
+                  aria-pressed={isHolding}
+                  title="按住开始说话，松开转文字，上滑取消"
+                  disabled={busy || agentThinking || isCommitting}
+                  onBlur={voiceButton.onBlur}
+                  onContextMenu={voiceButton.onContextMenu}
+                  onKeyDown={voiceButton.onKeyDown}
+                  onKeyUp={voiceButton.onKeyUp}
+                  onLostPointerCapture={voiceButton.onLostPointerCapture}
+                  onPointerCancel={voiceButton.onPointerCancel}
+                  onPointerDown={voiceButton.onPointerDown}
+                  onPointerMove={voiceButton.onPointerMove}
+                  onPointerUp={voiceButton.onPointerUp}
+                >
+                  {holdLabel}
+                </button>
+              )
+            })()
+          ) : (
             <input
               ref={composerInputRef}
               type="text"
@@ -2102,6 +2384,7 @@ export function PrevisitContent({
               value={chatInput}
               onChange={(event) => {
                 setChatInput(event.currentTarget.value)
+                setLastSpokenUndo(null)
                 if (localError) setLocalError('')
                 if (voiceNotice) setVoiceNotice('')
               }}
@@ -2112,6 +2395,22 @@ export function PrevisitContent({
                 }
               }}
             />
+          )}
+          {voiceAvailable && voiceInputMode && voiceStatus === 'idle' && (
+            <button
+              type="button"
+              className="cm-voice-mode-chip"
+              aria-label={voiceCaptureStyle === 'click' ? '切换为按住说话' : '切换为点击录音'}
+              title={voiceCaptureStyle === 'click' ? '切回按住说话' : '切为点击开始/点击结束'}
+              disabled={busy || agentThinking}
+              onClick={() => {
+                setLocalError('')
+                setVoiceNotice('')
+                setVoiceCaptureStyle(prev => (prev === 'hold' ? 'click' : 'hold'))
+              }}
+            >
+              {voiceCaptureStyle === 'click' ? '按住' : '点按'}
+            </button>
           )}
           {onUploadAttachment && (
             <button

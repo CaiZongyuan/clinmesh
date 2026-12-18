@@ -46,6 +46,7 @@ const SWATCH_TONES: ReadonlySet<string> = new Set<PrevisitSwatchTone>([
 ])
 
 const SANITIZE_CHARS = /[<>`{}]/gu
+const UNCERTAIN_OPTION_PATTERN = /^(?:不确定|不清楚|不太清楚|说不清|记不清|不知道)$/u
 
 function sanitizeText(value: string, maxLength: number): string {
   return value.replace(SANITIZE_CHARS, '').replace(/\s+/gu, ' ').trim().slice(0, maxLength)
@@ -54,6 +55,25 @@ function sanitizeText(value: string, maxLength: number): string {
 function sanitizeId(value: string, fallback: string): string {
   const cleaned = value.replace(/[^a-zA-Z0-9_-]/gu, '_').slice(0, 48)
   return cleaned.length > 0 ? cleaned : fallback
+}
+
+function normalizeChoiceKey(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\s，,。！？!?.、·/／()（）【】[\]「」“”"'-]+/gu, '')
+    .toLowerCase()
+}
+
+function dedupeStringArray(items: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of items) {
+    const key = normalizeChoiceKey(item)
+    if (key.length === 0 || seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
 }
 
 // Flat OpenAI strict-mode compatible JSON schema: every property is explicitly listed in `required`
@@ -249,15 +269,15 @@ export const PREVISIT_AGENT_TURN_SYSTEM_PROMPT = [
   '你是中国公立医院诊前预问诊医助，面向候诊患者通过 5～8 轮自然温暖的对话（上限 8 轮）补齐门诊病历核心要素并同步给接诊医生。',
   '核心对话规范——「三类患者引导」为主、下方挂超紧凑直发小选项（绝不变成冷冰冰问卷）：',
   '1) 承接安抚与节奏预期：每轮先简短承接并安抚患者刚才的描述（如“记下了”“先别着急”），适时告知进度与接下来聊哪几块（例如症状规律、伴随表现、诊前用药与既往/过敏史，快到尾声时提示“最后核对安全底线”），减少候诊等待焦虑；',
-  '2) 生活化回忆与为何问这一句：用日常感受或生活场景举例帮患者回忆如何描述（如对比“活动后压紧”和“一闪而过的针刺痛”，不让患者背医学术语），并用半句大白话点明记清这一项能帮接诊医生更快抓重点；涉及用药、慢病或指标时，自然提示“记不清药名或化验数值可直接拍药盒／报告上传，不用手打”；',
-  '3) 聚焦 1 问与灵活作答提示：每轮只聚焦 1 个具体问题，整体控制在 70～165 字，自然带出常见说法供患者直接点选，同时说明“不对口可直接打字、按住语音说，有不懂的词随时问我”。',
+  '2) 生活化回忆与为何问这一句：用日常感受或生活场景举例帮患者回忆如何描述（如对比“活动后压紧”和“一闪而过的针刺痛”，不让患者背医学术语），并用半句大白话点明记清这一项能帮接诊医生更快抓重点；仅首次涉及用药、慢病或指标时，自然提一句“记不清药名或化验数值可直接拍药盒／报告上传”；',
+  '3) 聚焦 1 问、严禁重复界面操作指引：开场白已经向患者说明过“下方常见说法可直接点击，也能打字、按住语音或随时问不懂的名词”，后续每一轮严禁重复任何界面操作指引套话（绝不再写“下方常见说法可直接点击”“点下面的选项就行”“不对口可打字/按住语音”“有不懂的词随时问我”等提示）；每轮只聚焦 1 个具体临床问题，整体控制在 60～140 字；',
   '- 请结合输入中的 missingRecordFields（当前仍缺的病历项），依次补齐完整病历要素（若包含「专病补问：…」条目，优先拆入后续对话逐项自然追问，且严禁向患者透露专病包名称）：',
   '  * 初诊病历要素：具体部位或侧别 → 起病时间与病程长短 → 起病方式（突发/渐起）、性质与诱发缓解规律 → 伴随症状与关键鉴别阴性（结合 patientBackground.matchedDiseasePacks 必问项与「专病补问」） → 诊前自行用药或处理 → 既往慢病史与相关家族史 → 药物过敏史；',
   '  * 复诊病历要素：近期症状变化 → 规律服药与耐受情况 → 本次复诊主要诉求 → 居家监测变化、新发不适与药物过敏确认。',
   '- 前 4 轮不要急着结束，尽量问全上述缺项后再收尾；仅当核心病历项基本齐备或到达第 8 轮上限时，才设 action="complete"、widgets=[]。',
   '- 组件严格克制（含胸部人体图特例）：',
   '  * 胸部定位特例：仅当患者存在胸痛／胸闷／心前区不适且尚未说明具体部位与放射位置，且 askedWidgetKinds 尚未包含 "body_atlas" 时，优先下发 1 次正面人体定位图（kind="body_atlas"、defaultView="front"），引导患者点选胸口及左肩／左臂／后背放射部位；',
-  '  * 其余轮次及所有其他主诉默认每轮最多下发 1 个轻量单选 choice_cards（multi=false、layout="capsules"、options 严格 2～4 个 3～8 字超短常见可能答案、desc=""），需要否认项时放极短 denyLabel（如 "都没有" 或 "不确定"）和 deniedSummary，患者点击即直接发送；',
+  '  * 其余轮次及所有其他主诉默认每轮最多下发 1 个轻量单选 choice_cards（multi=false、layout="capsules"、options 严格 2～4 个互不重复的 3～8 字超短常见可能答案、desc=""）；denyLabel 仅用于明确否认（如 "都没有" 或 "没有"）并附 deniedSummary，严禁与 options 中任意一项文案重复，也严禁把 "不确定"、"不清楚"、"说不清" 放进 denyLabel（不确定应放在 options 中作为普通选项，绝不记入否认）；',
   '  * 严禁输出厚重多选卡片（multi=true 或 layout="cards"）、desc 解释文案、重复下发 body_atlas，以及 safety_confirm、scale_slider、timeline_pills 或 swatch_select；若该问更适合自由打字或语音描述具体数值/药名，直接输出 widgets=[]。',
   '- 如果患者刚才已经明确说过具体部位、持续时间或诱因，绝不重复再问。',
   '临床安全与隐私红线：',
@@ -366,14 +386,16 @@ function normalizeLlmWidget(
   }
 
   if (raw.kind === 'timeline_pills') {
-    const durationOptions = raw.durationOptions
-      .map(item => sanitizeText(item, 40))
-      .filter(item => item.length > 0 && !containsForbiddenClinicalAdvice(item))
-      .slice(0, 8)
-    const timingOptions = raw.timingOptions
-      .map(item => sanitizeText(item, 40))
-      .filter(item => item.length > 0 && !containsForbiddenClinicalAdvice(item))
-      .slice(0, 8)
+    const durationOptions = dedupeStringArray(
+      raw.durationOptions
+        .map(item => sanitizeText(item, 40))
+        .filter(item => item.length > 0 && !containsForbiddenClinicalAdvice(item)),
+    ).slice(0, 8)
+    const timingOptions = dedupeStringArray(
+      raw.timingOptions
+        .map(item => sanitizeText(item, 40))
+        .filter(item => item.length > 0 && !containsForbiddenClinicalAdvice(item)),
+    ).slice(0, 8)
     const candidate = previsitWidgetSchema.safeParse({
       kind: 'timeline_pills',
       id,
@@ -385,28 +407,40 @@ function normalizeLlmWidget(
   }
 
   if (raw.kind === 'swatch_select') {
-    const options = raw.options
-      .slice(0, 6)
-      .map((opt, optIdx) => {
-        const optTitle = sanitizeText(opt.title, 60)
-        const optDesc = sanitizeText(opt.desc, 120)
-        if (optTitle.length === 0 || containsForbiddenClinicalAdvice(optTitle) || containsForbiddenClinicalAdvice(optDesc)) {
-          return undefined
-        }
-        const tone: PrevisitSwatchTone = SWATCH_TONES.has(opt.swatch)
-          ? (opt.swatch as PrevisitSwatchTone)
-          : 'pale'
-        return {
-          id: `ai_${sanitizeId(opt.id, `sw_${index}_${optIdx}`)}`.slice(0, 64),
-          title: optTitle,
-          ...(optDesc.length > 0 ? { desc: optDesc } : {}),
-          swatch: tone,
-        }
+    const seenOptionKeys = new Set<string>()
+    const usedIds = new Set<string>()
+    const options: Array<{ id: string; title: string; desc?: string; swatch: PrevisitSwatchTone }> = []
+    for (const [optIdx, opt] of raw.options.entries()) {
+      const optTitle = sanitizeText(opt.title, 60)
+      const optDesc = sanitizeText(opt.desc, 120)
+      if (optTitle.length === 0 || containsForbiddenClinicalAdvice(optTitle) || containsForbiddenClinicalAdvice(optDesc)) {
+        continue
+      }
+      const key = normalizeChoiceKey(optTitle)
+      if (key.length === 0 || seenOptionKeys.has(key)) continue
+      seenOptionKeys.add(key)
+      let optId = `ai_${sanitizeId(opt.id, `sw_${index}_${optIdx}`)}`.slice(0, 64)
+      if (usedIds.has(optId)) optId = `${optId.slice(0, 56)}_${optIdx}`
+      usedIds.add(optId)
+      const tone: PrevisitSwatchTone = SWATCH_TONES.has(opt.swatch)
+        ? (opt.swatch as PrevisitSwatchTone)
+        : 'pale'
+      options.push({
+        id: optId,
+        title: optTitle,
+        ...(optDesc.length > 0 ? { desc: optDesc } : {}),
+        swatch: tone,
       })
-      .filter((item): item is NonNullable<typeof item> => item !== undefined)
+      if (options.length >= 6) break
+    }
     if (options.length < 2) return undefined
     const denyLabel = sanitizeText(raw.denyLabel, 48)
     const deniedSummary = sanitizeText(raw.deniedSummary, 160)
+    const denyKey = denyLabel.length > 0 ? normalizeChoiceKey(denyLabel) : ''
+    const allowDeny = denyLabel.length > 0
+      && deniedSummary.length > 0
+      && !seenOptionKeys.has(denyKey)
+      && !UNCERTAIN_OPTION_PATTERN.test(denyLabel)
     const candidate = previsitWidgetSchema.safeParse({
       kind: 'swatch_select',
       id,
@@ -414,30 +448,54 @@ function normalizeLlmWidget(
       ...(hint.length > 0 ? { hint } : {}),
       multi: raw.multi,
       options,
-      ...(denyLabel.length > 0 && deniedSummary.length > 0 ? { denyLabel, deniedSummary } : {}),
+      ...(allowDeny ? { denyLabel, deniedSummary } : {}),
     })
     return candidate.success ? candidate.data : undefined
   }
 
-  // choice_cards：统一收紧为 AI 气泡下方的超紧凑单选直发选项（最多 4 项、不输出冗长 desc）
-  const options = raw.options
-    .slice(0, 4)
-    .map((opt, optIdx) => {
-      const optTitle = sanitizeText(opt.title, 48)
-      const optDesc = sanitizeText(opt.desc, 160)
-      if (optTitle.length === 0 || containsForbiddenClinicalAdvice(optTitle) || containsForbiddenClinicalAdvice(optDesc)) {
-        return undefined
-      }
-      return {
-        id: `ai_${sanitizeId(opt.id, `opt_${index}_${optIdx}`)}`.slice(0, 64),
-        title: optTitle,
-        ...(opt.familyHistory ? { familyHistory: true } : {}),
-      }
+  // choice_cards：统一收紧为 AI 气泡下方的超紧凑单选直发选项（最多 4 项、去重且绝不把“不确定”作为否认项）
+  const seenOptionKeys = new Set<string>()
+  const usedIds = new Set<string>()
+  const options: Array<{ id: string; title: string; familyHistory?: boolean }> = []
+  for (const [optIdx, opt] of raw.options.entries()) {
+    const optTitle = sanitizeText(opt.title, 48)
+    const optDesc = sanitizeText(opt.desc, 160)
+    if (optTitle.length === 0 || containsForbiddenClinicalAdvice(optTitle) || containsForbiddenClinicalAdvice(optDesc)) {
+      continue
+    }
+    const key = normalizeChoiceKey(optTitle)
+    if (key.length === 0 || seenOptionKeys.has(key)) continue
+    seenOptionKeys.add(key)
+    let optId = `ai_${sanitizeId(opt.id, `opt_${index}_${optIdx}`)}`.slice(0, 64)
+    if (usedIds.has(optId)) optId = `${optId.slice(0, 56)}_${optIdx}`
+    usedIds.add(optId)
+    options.push({
+      id: optId,
+      title: optTitle,
+      ...(opt.familyHistory ? { familyHistory: true } : {}),
     })
-    .filter((item): item is NonNullable<typeof item> => item !== undefined)
+    if (options.length >= 4) break
+  }
+  const rawDenyLabel = sanitizeText(raw.denyLabel, 24)
+  const rawDeniedSummary = sanitizeText(raw.deniedSummary, 160)
+  const denyKey = rawDenyLabel.length > 0 ? normalizeChoiceKey(rawDenyLabel) : ''
+  const isDuplicateDeny = denyKey.length > 0 && seenOptionKeys.has(denyKey)
+  const isUncertainDeny = rawDenyLabel.length > 0 && UNCERTAIN_OPTION_PATTERN.test(rawDenyLabel)
+  let finalDenyLabel = ''
+  let finalDeniedSummary = ''
+  if (isUncertainDeny) {
+    if (!isDuplicateDeny && options.length < 4 && !containsForbiddenClinicalAdvice(rawDenyLabel)) {
+      let uncId = `ai_uncertain_${index}`.slice(0, 64)
+      if (usedIds.has(uncId)) uncId = `ai_uncertain_${index}_${options.length}`.slice(0, 64)
+      usedIds.add(uncId)
+      seenOptionKeys.add(denyKey)
+      options.push({ id: uncId, title: rawDenyLabel })
+    }
+  } else if (!isDuplicateDeny && rawDenyLabel.length > 0 && rawDeniedSummary.length > 0) {
+    finalDenyLabel = rawDenyLabel
+    finalDeniedSummary = rawDeniedSummary
+  }
   if (options.length === 0) return undefined
-  const denyLabel = sanitizeText(raw.denyLabel, 24)
-  const deniedSummary = sanitizeText(raw.deniedSummary, 160)
   const candidate = previsitWidgetSchema.safeParse({
     kind: 'choice_cards',
     id,
@@ -446,7 +504,9 @@ function normalizeLlmWidget(
     multi: false,
     layout: 'capsules',
     options,
-    ...(denyLabel.length > 0 && deniedSummary.length > 0 ? { denyLabel, deniedSummary } : {}),
+    ...(finalDenyLabel.length > 0 && finalDeniedSummary.length > 0
+      ? { denyLabel: finalDenyLabel, deniedSummary: finalDeniedSummary }
+      : {}),
   })
   return candidate.success ? candidate.data : undefined
 }
@@ -899,6 +959,23 @@ function buildQuickChoiceTurn(params: {
   readonly deniedSummary?: string
   readonly redFlags?: readonly string[]
 }): PrevisitAssistResponse {
+  const seenOptionKeys = new Set<string>()
+  const uniqueOptions: PrevisitChoiceOption[] = []
+  for (const opt of params.options) {
+    const key = normalizeChoiceKey(opt.title)
+    if (key.length === 0 || seenOptionKeys.has(key)) continue
+    seenOptionKeys.add(key)
+    uniqueOptions.push(opt)
+    if (uniqueOptions.length >= 4) break
+  }
+  const denyKey = params.denyLabel ? normalizeChoiceKey(params.denyLabel) : ''
+  const allowDeny = Boolean(
+    params.denyLabel
+    && params.deniedSummary
+    && denyKey.length > 0
+    && !seenOptionKeys.has(denyKey)
+    && !UNCERTAIN_OPTION_PATTERN.test(params.denyLabel),
+  )
   return {
     mode: 'turn',
     source: 'rules',
@@ -912,8 +989,8 @@ function buildQuickChoiceTurn(params: {
         title: params.title,
         multi: false,
         layout: 'capsules',
-        options: params.options.slice(0, 4),
-        ...(params.denyLabel && params.deniedSummary ? { denyLabel: params.denyLabel, deniedSummary: params.deniedSummary } : {}),
+        options: uniqueOptions,
+        ...(allowDeny ? { denyLabel: params.denyLabel, deniedSummary: params.deniedSummary } : {}),
       },
     ],
     factPatch: { positiveFindings: [], deniedFindings: [] },
@@ -952,7 +1029,7 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_pre_med',
       title: '诊前自行用药情况',
-      assistantMessage: params.medQuestion ?? `症状和主要特点我都记下来了，接下来进入最后两步「用药与安全底线」核对。来院前${subject}有没有自己先吃过药，或平时一直规律吃着什么药？这能帮医生了解现在的不适是否受药物影响；药名记不清也不用背，直接拍药盒照片上传或点下面常见情况就行：`,
+      assistantMessage: params.medQuestion ?? `症状和主要特点我都记下来了，接下来进入最后两步「用药与安全底线」核对。来院前${subject}有没有自己先吃过药，或平时一直规律吃着什么药？这能帮医生了解现在的不适是否受药物影响，记不清药名可直接拍药盒上传：`,
       clinicalFocus: '诊前用药核对',
       options: params.medOptions ?? [
         { id: 'pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
@@ -967,7 +1044,7 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_chronic',
       title: '既往慢病史',
-      assistantMessage: `用药情况清楚了，紧接着核对倒数第二步「既往病史」。${subject}平时有没有高血压、糖尿病、高血脂或长年吃药的基础病？心里没底的话点“慢性病有哪些”直接问我也行，选下方最接近的或打字告诉我：`,
+      assistantMessage: `用药情况清楚了，紧接着核对倒数第二步「既往病史」。${subject}平时有没有高血压、糖尿病、高血脂、冠心病，或需要长年吃药的基础病？记清这些能帮接诊医生更全面评估整体情况：`,
       clinicalFocus: '既往慢病核对',
       options: [
         { id: 'ch_none', title: '无常见慢病', chronicStatus: 'none' },
@@ -982,7 +1059,7 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_allergy',
       title: '药物或食物过敏史',
-      assistantMessage: `马上就能整理好提交啦，最后一步确认「过敏史」：${subject}平时对青霉素、头孢、阿司匹林或其他药物／食物有过敏吗？哪怕只是以前起过药疹、水肿也算，确定没有或记不清可直接点下方对应项：`,
+      assistantMessage: `马上就能整理好提交啦，最后一步确认「过敏史」：${subject}平时对青霉素、头孢、阿司匹林或其他药物／食物有过敏吗？哪怕只是以前起过药疹、风团或眼皮水肿也算：`,
       clinicalFocus: '过敏史核对',
       options: [
         { id: 'al_none', title: '无已知药物过敏', allergyStatus: 'none-known' },
@@ -1075,7 +1152,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'metabolic_duration',
         title: '病程与规律',
-        assistantMessage: `收到，候诊时我陪${subject}分几步把代谢近况、伴随变化和用药过敏底线理清楚，帮医生接诊更快进入重点。先了解下时间线：这些变化大约持续多久了，平时什么时候最明显？下方选项可直接点击，也能打字或拍化验单上传：`,
+        assistantMessage: `收到，候诊时我陪${subject}分几步把代谢近况、伴随变化和用药过敏底线理清楚，帮医生接诊更快进入重点。先了解下时间线：这些变化大约持续多久了，平时什么时候最明显？有化验单也可拍照上传：`,
         clinicalFocus: '起病与病程',
         options: [
           { id: 'met_d_3d', title: '1～3 天', duration: '2 ~ 3 天' },
@@ -1092,8 +1169,8 @@ export function buildSmartRuleAgentTurn(
         id: 'metabolic_pack_check',
         title: '近期代谢核心线索',
         assistantMessage: hasPriorVisits
-          ? `时间清楚了。结合${subject}平时复诊关注重点，下面几项也是医生格外留意的线索（比如晚上出冷汗心慌或躺下憋气），近期有没有这几项变化？都没有直接点「都没有」，不对口也能打字补充：`
-          : `时间清楚了。接下来对照几项常见信号（比如空腹心慌冷汗、夜尿多或口渴体重变动），帮医生快速了解代谢控制情况，近期有没有这几项变化？有的话点选，没有直接点「都没有」：`,
+          ? `时间清楚了。结合${subject}平时复诊关注重点，下面几项也是医生格外留意的线索（比如晚上出冷汗心慌或躺下憋气），近期有没有这几项变化？`
+          : `时间清楚了。接下来对照几项常见信号（比如空腹心慌冷汗、夜尿多或口渴体重变动），能帮医生快速了解代谢控制情况，近期有没有这几项变化？`,
         clinicalFocus: '慢病代谢核对',
         options: [
           ...packOptions,
@@ -1110,7 +1187,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'metabolic_assoc',
         title: '常见伴随表现',
-        assistantMessage: `明白了，这部分症状差异很大，再帮${subject}核对几个常见细微信号（马上会进入用药和过敏史收尾）：平时有没有偶发头晕心慌、手脚发麻刺痛，或者看东西发糊？想到哪样都可以补充，没有的话直接点「都没有」：`,
+        assistantMessage: `明白了，这部分症状差异很大，再帮${subject}核对几个常见细微信号（接下来就会进入用药和过敏史收尾）：平时有没有偶发头晕心慌、手脚发麻刺痛，或者看东西发糊？`,
         clinicalFocus: '伴随线索核对',
         options: [
           { id: 'met_dizzy', title: '偶尔头晕 / 心慌', findingLabel: '代谢伴随', findingValue: '偶有头晕或心慌' },
@@ -1130,7 +1207,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `接下来进入最后两步「用药与安全底线」核对。平时有没有在规律吃降糖药、降压药或阿司匹林，最近按时吃着吗？记不清药名可以直接拍药盒照片上传，不用一个个手打：`,
+      medQuestion: `接下来进入最后两步「用药与安全底线」核对。平时有没有在规律吃降糖药、降压药或阿司匹林，最近按时吃着吗？记不清药名可直接拍药盒照片上传：`,
       medOptions: [
         { id: 'met_pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
         { id: 'met_pm_reg', title: '规律服降糖/降压药', preVisitMedication: '已按时规律服降糖/降压药' },
@@ -1161,7 +1238,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'revisit_needs',
         title: '本次复诊主要诉求',
-        assistantMessage: `服药情况记下了，接诊前确认好今天主要想解决的事能省下不少沟通时间。请问这次过来复诊，主要想让医生帮${subject}重点处理哪件事？下方可直接点击，不对口也能打字或语音说说：`,
+        assistantMessage: `服药情况记下了，接诊前确认好今天主要想解决的事，能帮医生很快把握沟通重点。请问这次过来复诊，主要想让医生帮${subject}重点处理哪件事？`,
         clinicalFocus: '复诊诉求确认',
         options: [
           { id: 'rv_need_0', title: '继续开原处方药', revisitNeeds: ['继续开原处方药'], findingLabel: '复诊诉求', findingValue: '继续开原处方药' },
@@ -1176,7 +1253,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'revisit_monitor',
         title: '居家监测与新发症状',
-        assistantMessage: `诉求明白了，下一步确认居家指标与新情况（之后只要再核对过敏史就完成）。最近居家量血压／血糖还稳吗？比如有没有头晕、胸闷喘不上气或吃药后胃里不适等新表现？没有直接点「都没有」：`,
+        assistantMessage: `诉求明白了，下一步确认居家指标与新情况（之后再核对过敏史就完成）。最近居家量血压／血糖还稳吗？比如有没有头晕、胸闷喘不上气或吃药后胃里不适等新表现？`,
         clinicalFocus: '复诊近况补充',
         options: [
           { id: 'rv_mon_ok', title: '总体平稳无不适', findingLabel: '新发表现', findingValue: '居家监测平稳，无新发不适' },
@@ -1243,7 +1320,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'bp_companions',
         title: '伴随症状与家族史',
-        assistantMessage: `明白了。接下来核对几个关键伴随信号（比如晨起头胀、视物发糊或爬楼胸闷）和家族线索，之后再确认用药就快完成了：这段时间有没有伴随头痛视物模糊、胸闷气短，或者家里近亲较年轻时得过心血管病？都没有直接点「都没有」：`,
+        assistantMessage: `明白了。接下来核对几个关键伴随信号（比如晨起头胀、视物发糊或爬楼胸闷）和家族线索，之后再确认用药就快完成了：这段时间有没有伴随头痛视物模糊、胸闷气短，或者家里近亲较年轻时得过心血管病？`,
         clinicalFocus: '血压伴随症状排查',
         options: [
           { id: 'bp_head', title: '头痛 / 看东西模糊', findingLabel: '血压伴随', findingValue: '剧烈头痛或视物模糊' },
@@ -1263,7 +1340,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `症状与家族线索都记下了，接下来进入最后「用药与安全底线」核对。现在有在规律吃降压或降脂药吗？刚吃不久、吃得不太规律或有在吃的药盒，都可以直接点选或拍药盒传给我，不用背药名：`,
+      medQuestion: `症状与家族线索都记下了，接下来进入最后「用药与安全底线」核对。现在有在规律吃降压或降脂药吗？记不清药名或剂量，可以直接拍药盒照片上传：`,
       medOptions: [
         { id: 'bp_pm_none', title: '还没开始吃药', preVisitMedication: '未自行服药' },
         { id: 'bp_pm_reg', title: '一直规律吃降压/降脂药', preVisitMedication: '已按时服降压/降脂药' },
@@ -1281,7 +1358,7 @@ export function buildSmartRuleAgentTurn(
         mode: 'turn',
         source: 'rules',
         action: 'ask',
-        assistantMessage: `明白，胸口不舒服先别着急。候诊时我分几步帮${subject}理清位置、持续时长、诱发规律、伴随表现和用药过敏史，方便医生接诊更快抓重点。先在下面正面人体图上轻轻点出最明显的位置；如果有往左肩、左臂或后背牵扯，也一并点选后按「选好了」，说不清也能点不确定或直接打字告诉我：`,
+        assistantMessage: `明白，胸口不舒服先别着急。候诊时我分几步帮${subject}理清位置、持续时长、诱发规律、伴随表现和用药过敏史，方便医生接诊更快抓重点。先在下面正面人体图上轻轻点出最明显的位置；如果有往左肩、左臂或后背牵扯，也一并点选后按「选好了」：`,
         clinicalFocus: '胸痛部位定位',
         widgets: [
           {
@@ -1304,7 +1381,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'chest_duration',
         title: '持续时长',
-        assistantMessage: `${locationAck}。记清这次起病有多久，能帮医生很快区分是刚发生的急症还是反复发作的老问题。这次胸口不舒服从什么时候开始的，大概持续几天了？直接点下面最接近的就行：`,
+        assistantMessage: `${locationAck}。记清这次起病有多久，能帮医生很快区分是刚发生的急症还是反复发作的老问题。这次胸口不舒服从什么时候开始的，大概持续几天了？`,
         clinicalFocus: '起病与病程',
         options: [
           { id: 'ch_dur_now', title: '今天刚出现', duration: '刚出现（几小时内）' },
@@ -1319,7 +1396,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'chest_trigger',
         title: '诱发规律与性质',
-        assistantMessage: `时间线记清了。不用背专业词，可以试着对比回忆平时哪种场景更容易发作或加重：比如快走爬楼时像压着东西一样发紧、歇会儿缓过来，还是静坐夜里也闷痛，或者像针扎一下几秒就过去？有不懂的词随时问我：`,
+        assistantMessage: `时间线记清了。不用背专业词，可以试着对比回忆平时哪种场景更容易发作或加重：比如快走爬楼时像压着东西一样发紧、歇会儿缓过来，还是静坐夜里也闷痛，或者像针扎一下几秒就过去？`,
         clinicalFocus: '诱因与疼痛性质',
         options: [
           { id: 'ch_trg_exert', title: '快走 / 爬楼诱发', timing: '活动/走路后加重', findingLabel: '性质与诱因', findingValue: '快走、爬楼或劳累时诱发，休息几分钟缓解' },
@@ -1339,7 +1416,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'chest_companions',
         title: '伴随症状与专病核对',
-        assistantMessage: `发作规律明白了，症状这块只差最后一步伴随信号核对。发作时有没有伴随出冷汗、气短喘不上气、恶心或眼前发黑？${hasCardioPack ? '另外也顺手确认：最近有没有吃过阿司匹林，或亲属较年轻时得过心脏病？' : ''}都没有直接点「都没有」：`,
+        assistantMessage: `发作规律明白了，症状这块只差最后一步伴随信号核对。发作时有没有伴随出冷汗、气短喘不上气、恶心或眼前发黑？${hasCardioPack ? '另外也顺手确认：最近有没有吃过阿司匹林，或亲属较年轻时得过心脏病？' : ''}`,
         clinicalFocus: '伴随与专病线索',
         options: [
           { id: 'ch_co_sweat', title: '伴大汗 / 恶心', findingLabel: '关键伴随', findingValue: '伴大汗淋漓或恶心' },
@@ -1390,7 +1467,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'stool_char',
         title: '大便颜色与性状',
-        assistantMessage: `消化问题里大便变化是很关键的线索。不用不好意思形容，请问这两天大便大概是什么颜色和性状的，比如稀糊水样、明显发黑还是带鲜血？正常就直接点「大便正常」：`,
+        assistantMessage: `消化问题里大便变化是很关键的线索。不用不好意思形容，请问这两天大便大概是什么颜色和性状的，比如稀糊水样、明显发黑还是带鲜血？`,
         clinicalFocus: '大便性状核对',
         options: [
           { id: 'st_loose', title: '黄褐色稀糊 / 水样便', findingLabel: '大便性状', findingValue: '黄褐色稀糊或水样便' },
@@ -1407,7 +1484,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'gi_duration',
         title: '病程与饮食规律',
-        assistantMessage: `位置或大便情况先记下了。很多胃肠不适跟作息饮食关系紧密，请回忆一下大概不舒服多久了，平时是空腹明显还是饭后／吃油腻后更容易加重？下方不对口也可直接打字说说：`,
+        assistantMessage: `位置或大便情况先记下了。很多胃肠不适跟作息饮食关系紧密，请回忆一下大概不舒服多久了，平时是空腹明显还是饭后／吃油腻后更容易加重？`,
         clinicalFocus: '起病与进食规律',
         options: [
           { id: 'gi_d_now', title: '半天～1 天急性起病', duration: '半天 ~ 1 天', findingLabel: '进食规律', findingValue: '急性起病，半天至 1 天' },
@@ -1422,7 +1499,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'gi_companions',
         title: '消化道伴随情况',
-        assistantMessage: `饮食规律明白了，接下来核对几个关键伴随表现（之后就进入用药和过敏史收尾）。除了刚才说的，有没有伴随反酸烧心、发热寒战、呕血黑便或走路震痛？都没有直接点「都没有」：`,
+        assistantMessage: `饮食规律明白了，接下来核对几个关键伴随表现（之后就进入用药和过敏史收尾）。除了刚才说的，有没有伴随反酸烧心、发热寒战、呕血黑便或走路震痛？`,
         clinicalFocus: '消化道伴随线索',
         options: [
           { id: 'gi_co_acid', title: '反酸烧心 / 恶心呕吐', findingLabel: '消化伴随', findingValue: '伴反酸烧心或恶心呕吐' },
@@ -1443,7 +1520,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `伴随线索都梳理清楚了，最后再核对用药和过敏史。来之前${subject}自己吃过胃药、止泻药或止痛药吗？记不清药名可直接拍张药盒照片或点下方常见情况，帮医生更好了解经过：`,
+      medQuestion: `伴随线索都梳理清楚了，最后再核对用药和过敏史。来之前${subject}自己吃过胃药、止泻药或止痛药吗？记不清药名可直接拍药盒照片上传，帮医生更好了解经过：`,
       medOptions: [
         { id: 'gi_pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
         { id: 'gi_pm_med', title: '吃过胃药 / 止痛药', preVisitMedication: '吃过止痛/胃药' },
@@ -1459,7 +1536,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'resp_temp',
         title: '最高体温范围',
-        assistantMessage: `明白，发热或呼吸道不适先别着急。候诊时我分几步陪${subject}理清体温、持续天数、痰液和伴随表现，以及用药过敏史，帮医生接诊抓重点。发烧大概量到最高体温是多少度？也可以直接打字发我准确数值：`,
+        assistantMessage: `明白，发热或呼吸道不适先别着急。候诊时我分几步陪${subject}理清体温、持续天数、痰液和伴随表现，以及用药过敏史，帮医生接诊抓重点。发烧大概量到最高体温是多少度？`,
         clinicalFocus: '最高体温记录',
         options: [
           { id: 'tmp_low', title: '低热 37.3～38℃', findingLabel: '最高体温', findingValue: '37.3～38.0 ℃' },
@@ -1489,7 +1566,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'sputum_char',
         title: '痰液颜色与性状',
-        assistantMessage: `时间规律记下了。咳嗽主要是干咳，还是能咳出痰来？如果能咳痰，可以对照回想最接近哪种颜色（清白稀痰、黄浓痰还是带血丝），没有痰直接点下方「干咳无痰」就行：`,
+        assistantMessage: `时间规律记下了。咳嗽主要是干咳，还是能咳出痰来？如果能咳痰，可以对照回想平时咳出的痰大概是什么颜色，比如清白稀痰、黄浓痰还是带血丝？`,
         clinicalFocus: '痰液性状核对',
         options: [
           { id: 'sp_clear', title: '清稀白痰 / 泡沫痰', findingLabel: '痰液性状', findingValue: '清稀白痰或泡沫痰' },
@@ -1505,7 +1582,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'resp_companions',
         title: '呼吸与全身伴随症状',
-        assistantMessage: `明白，接着核对最后一个呼吸全身线索（之后进入用药和过敏史收尾）：近期有没有伴随咽痛流涕、浑身酸痛、吸气胸痛，或者安静坐着也呼吸费力？都没有直接点「都没有」：`,
+        assistantMessage: `明白，接着核对最后一个呼吸全身线索（之后进入用药和过敏史收尾）：近期有没有伴随咽痛流涕、浑身酸痛、吸气胸痛，或者安静坐着也呼吸费力？`,
         clinicalFocus: '呼吸伴随线索',
         options: [
           { id: 'rsp_co_dys', title: '坐着也喘不上气', findingLabel: '呼吸伴随', findingValue: '静息状态下明显气短呼吸费力' },
@@ -1525,7 +1602,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `症状规律都理清啦，接下来核对用药和过敏史。来之前${subject}自己吃过退烧药、感冒药或消炎药吗？药名记不全可以直接拍药盒照片传给我，退热情况也能直接打字补充：`,
+      medQuestion: `症状规律都理清啦，接下来核对用药和过敏史。来之前${subject}自己吃过退烧药、感冒药或消炎药吗？药名记不全可直接拍药盒照片上传，退热数值也能顺手补上：`,
       medOptions: [
         { id: 'rsp_pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
         { id: 'rsp_pm_cold', title: '吃过退烧 / 感冒药', preVisitMedication: '吃过退烧/感冒药' },
@@ -1556,7 +1633,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'neuro_duration',
         title: '持续时间与频率',
-        assistantMessage: `感受区分开了很关键，能帮医生很快把握方向。请回忆一下，这种感觉持续多久了，每次发作是翻身起身几秒钟缓过来，还是整天持续昏沉？下方小选项可直接点击，不对口也能打字或语音补充：`,
+        assistantMessage: `感受区分开了很关键，能帮医生很快把握方向。请回忆一下，这种感觉持续多久了，每次发作是翻身起身几秒钟缓过来，还是整天持续昏沉？`,
         clinicalFocus: '病程与发作特点',
         options: [
           { id: 'nr_d_hrs', title: '今天几小时刚出现', duration: '刚出现（几小时内）' },
@@ -1571,7 +1648,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'neuro_redflags',
         title: '伴随情况排查',
-        assistantMessage: `时间规律记下了，接下来核对几项最受医生关注的伴随表现（之后就进入用药和过敏史收尾）。发作时有没有真的晕倒过、手脚麻木无力，或者伴随胸闷大汗、恶心？都没有直接点「都没有」：`,
+        assistantMessage: `时间规律记下了，接下来核对几项最受医生关注的伴随表现（之后就进入用药和过敏史收尾）。发作时有没有真的晕倒过、手脚麻木无力，或者伴随胸闷大汗、恶心？`,
         clinicalFocus: '神经心血管线索',
         options: [
           { id: 'nr_co_naus', title: '伴恶心想吐 / 出虚汗', findingLabel: '神经心血管伴随', findingValue: '伴恶心呕吐或出汗' },
@@ -1616,7 +1693,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'ear_onset_duration',
         title: '起病方式与病程',
-        assistantMessage: `侧别清楚了。耳部不适是突然一下发生还是慢慢拖出来的，对医生了解起病节奏很关键。请问这次持续大概多久了，怎么起来的（是突然一觉醒来就这样，还是慢慢加重的）？下方可直接点选或语音补充：`,
+        assistantMessage: `侧别清楚了。耳部不适是突然一下发生还是慢慢拖出来的，对医生了解起病节奏很关键。请问这次持续大概多久了，怎么起来的（是突然一觉醒来就这样，还是慢慢加重的）？`,
         clinicalFocus: '耳部起病与病程',
         options: [
           { id: 'ear_sud_3d', title: '突然出现（1～3天）', duration: '2 ~ 3 天', findingLabel: '起病方式', findingValue: '突然出现（一觉醒来或某一刻）' },
@@ -1631,7 +1708,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'ear_character',
         title: '声音性质与听力变化',
-        assistantMessage: `起病时间记下来了。不用找专业词，可以用日常声音来形容：主要是哪种声音或表现（像机器嗡嗡／蝉鸣、跟心跳节奏一起响、听力忽好忽坏，还是像蒙了一层膜发堵）？下方点选或直接打字告诉我都行：`,
+        assistantMessage: `起病时间记下来了。不用找专业词，可以用日常声音来形容：主要是哪种声音或表现（像机器嗡嗡／蝉鸣、跟心跳节奏一起响、听力忽好忽坏，还是像蒙了一层膜发堵）？`,
         clinicalFocus: '耳鸣性质与听力波动',
         options: [
           { id: 'ear_tone_buzz', title: '持续嗡嗡 / 蝉鸣声', findingLabel: '耳部症状性质', findingValue: '持续嗡嗡声或蝉鸣声' },
@@ -1646,7 +1723,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'ear_companions',
         title: '耳部伴随症状与诱因',
-        assistantMessage: `声音表现明白了，再核对几项常见的伴随症状和生活诱因（马上就会进入用药和过敏史收尾）：有没有伴随天旋地转、耳痛流脓或近期感冒鼻塞，或者在噪声、熬夜劳累与睡眠情绪波动后出现？都没有直接点「都没有」：`,
+        assistantMessage: `声音表现明白了，再核对几项常见的伴随症状和生活诱因（马上就会进入用药和过敏史收尾）：有没有伴随天旋地转、耳痛流脓或近期感冒鼻塞，或者在噪声、熬夜劳累与睡眠情绪波动后出现？`,
         clinicalFocus: '耳部伴随线索',
         options: [
           { id: 'ear_co_vert', title: '天旋地转 / 站不稳', findingLabel: '耳部伴随', findingValue: '伴眩晕或站立不稳' },
@@ -1667,7 +1744,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `耳部表现和诱因都理清楚啦，现在进入用药、既往耳病与过敏史收尾核对。来之前用过滴耳液、感冒药、消炎药或阿司匹林吗？以前得过中耳炎或测过听力也可以点选，记不清药名可直接拍药盒或既往检查单：`,
+      medQuestion: `耳部表现和诱因都理清楚啦，现在进入用药、既往耳病与过敏史收尾核对。来之前用过滴耳液、感冒药、消炎药或阿司匹林吗？记不清药名或做过听力检查，可直接拍药盒或检查单上传：`,
       medOptions: [
         { id: 'ear_pm_none', title: '未用过药、无耳病史', preVisitMedication: '未自行服药', findingLabel: '诊前与耳病史', findingValue: '未用相关药物，无明确既往耳病史' },
         { id: 'ear_pm_drop', title: '用过滴耳 / 感冒药', preVisitMedication: '用过滴耳液或感冒药', findingLabel: '诊前与耳病史', findingValue: '用过滴耳液或感冒药' },
@@ -1698,7 +1775,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'loc_duration',
         title: '持续时长与诱因',
-        assistantMessage: `位置明白啦。回想一下这种不舒服大概多久了，活动或受凉后会加重，还是夜里／刚起床那阵更僵硬？下方选项可直接点击，不对口也可以直接打字或语音补充：`,
+        assistantMessage: `位置明白啦。回想一下这种不舒服大概多久了，活动或受凉后会加重，还是夜里／刚起床那阵更僵硬？`,
         clinicalFocus: '病程与诱因',
         options: [
           { id: 'loc_d_now', title: '扭伤 / 刚痛 1～2 天', duration: '半天 ~ 1 天', findingLabel: '诱发因素', findingValue: '急性外伤或劳损后' },
@@ -1713,7 +1790,7 @@ export function buildSmartRuleAgentTurn(
       return buildQuickChoiceTurn({
         id: 'loc_redflags',
         title: '局部伴随表现',
-        assistantMessage: `病程与规律记清了，接下来核对几个关键伴随情况（之后只要再确认用药和过敏史就完成了）：有没有伴随单侧麻木无力或明显红肿、按压有坑？都没有直接点「都没有」：`,
+        assistantMessage: `病程与规律记清了，接下来核对几个关键伴随情况（之后只要再确认用药和过敏史就完成了）：有没有伴随单侧麻木无力或明显红肿、按压有坑？`,
         clinicalFocus: '伴随表现核对',
         options: [
           { id: 'loc_numb', title: '单侧手脚麻木无力', findingLabel: '局部伴随', findingValue: '伴单侧肢体麻木无力' },
@@ -1756,7 +1833,7 @@ export function buildSmartRuleAgentTurn(
     return buildQuickChoiceTurn({
       id: 'gen_character',
       title: '变化规律',
-      assistantMessage: `时间线记下了。可以回想一下平时怎么变动：比如是突然一下加重，还是活动劳累后、饭后或早晚作息不同时会跟着变化？点击下方最接近的一项或打字补充都行：`,
+      assistantMessage: `时间线记下了。可以回想一下平时怎么变动：比如是突然一下加重，还是活动劳累后、饭后或早晚作息不同时会跟着变化？`,
       clinicalFocus: '发作与变化规律',
       options: [
         { id: 'gen_ch_sud', title: '突然加重，越来越明显', timing: '无明显规律', findingLabel: '病情变化规律', findingValue: '急性起病，逐渐加重' },
@@ -1771,7 +1848,7 @@ export function buildSmartRuleAgentTurn(
     return buildQuickChoiceTurn({
       id: 'gen_clues',
       title: '全身重点线索',
-      assistantMessage: `变化规律清楚啦，接着快速核对几个日常容易忽略的全身线索（接下来就是用药与过敏史收尾）。近期有没有伴随下面这些变化，比如口渴多饮、体重下降或持续乏力？没有直接点「都没有」或打字补充：`,
+      assistantMessage: `变化规律清楚啦，接着快速核对几个日常容易忽略的全身线索（接下来就是用药与过敏史收尾）。近期有没有伴随下面这些变化，比如口渴多饮、体重下降或持续乏力？`,
       clinicalFocus: '重点线索核对',
       options: [
         { id: 'gen_weight', title: '口渴多饮 / 体重下降', findingLabel: '重点线索', findingValue: '口渴多饮、尿多或体重明显下降' },

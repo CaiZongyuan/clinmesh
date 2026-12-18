@@ -13,12 +13,14 @@ export const PREVISIT_VOICE_HOLD_MIN_MS = 600
 /** Upward drag distance while holding that cancels the hold-to-talk utterance. */
 export const PREVISIT_VOICE_SLIDE_CANCEL_PX = 48
 
+export type VoiceButtonCancelCause = 'slide' | 'short' | 'pointercancel' | 'lostcapture' | 'blur'
+
 export interface UsePrevisitVoiceButtonOptions {
   readonly active: boolean
   readonly disabled: boolean
   readonly onBeginHold: (startedAtMs: number) => void
   readonly onCommitHold: () => void
-  readonly onCancelHold: (reason?: string) => void
+  readonly onCancelHold: (reason?: string, cause?: VoiceButtonCancelCause) => void
 }
 
 export interface PrevisitVoiceButtonBinding {
@@ -27,6 +29,7 @@ export interface PrevisitVoiceButtonBinding {
   readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLButtonElement>) => void
+  readonly onLostPointerCapture: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly onPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => void
@@ -115,9 +118,9 @@ export function usePrevisitVoiceButton({
     }
 
     if (deltaUp >= PREVISIT_VOICE_SLIDE_CANCEL_PX) {
-      onCancelHoldRef.current('上滑已取消本次语音输入。')
+      onCancelHoldRef.current('上滑已取消本次语音输入。', 'slide')
     } else if (Date.now() - current.startedAt < PREVISIT_VOICE_HOLD_MIN_MS) {
-      onCancelHoldRef.current('说话时间过短，已忽略（请按住至少 0.6 秒）。')
+      onCancelHoldRef.current('说话时间过短，已忽略（请按住至少 0.6 秒）。', 'short')
     } else {
       onCommitHoldRef.current()
     }
@@ -128,7 +131,22 @@ export function usePrevisitVoiceButton({
     if (current === null || current.pointerId !== event.pointerId) return
     pointerGestureRef.current = null
     setSlideCancelling(false)
-    onCancelHoldRef.current()
+    onCancelHoldRef.current(undefined, 'pointercancel')
+  }, [])
+
+  const onLostPointerCapture = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    const current = pointerGestureRef.current
+    if (current === null || current.pointerId !== event.pointerId) return
+    const deltaUp = current.startY - event.clientY
+    pointerGestureRef.current = null
+    setSlideCancelling(false)
+    if (deltaUp >= PREVISIT_VOICE_SLIDE_CANCEL_PX) {
+      onCancelHoldRef.current('上滑已取消本次语音输入。', 'slide')
+    } else if (Date.now() - current.startedAt >= PREVISIT_VOICE_HOLD_MIN_MS) {
+      onCommitHoldRef.current()
+    } else {
+      onCancelHoldRef.current(undefined, 'lostcapture')
+    }
   }, [])
 
   const onContextMenu = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -153,7 +171,7 @@ export function usePrevisitVoiceButton({
     keyHoldingRef.current = false
     keyStartedAtRef.current = null
     if (startedAt !== null && Date.now() - startedAt < PREVISIT_VOICE_HOLD_MIN_MS) {
-      onCancelHoldRef.current('说话时间过短，已忽略（请按住至少 0.6 秒）。')
+      onCancelHoldRef.current('说话时间过短，已忽略（请按住至少 0.6 秒）。', 'short')
     } else {
       onCommitHoldRef.current()
     }
@@ -163,7 +181,7 @@ export function usePrevisitVoiceButton({
     if (!keyHoldingRef.current) return
     keyHoldingRef.current = false
     keyStartedAtRef.current = null
-    onCancelHoldRef.current()
+    onCancelHoldRef.current(undefined, 'blur')
   }, [])
 
   return {
@@ -172,6 +190,7 @@ export function usePrevisitVoiceButton({
     onContextMenu,
     onKeyDown,
     onKeyUp,
+    onLostPointerCapture,
     onPointerDown,
     onPointerMove,
     onPointerUp,

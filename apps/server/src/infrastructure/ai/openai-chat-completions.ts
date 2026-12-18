@@ -245,6 +245,11 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
       }],
       model: input.model,
       temperature: 0,
+      ...(input.schemaName === 'previsit_intake_assist'
+        && input.usageContext?.stage === 'previsit'
+        && input.model === 'zhipu/glm-5.3-flash'
+        ? { thinking: { type: 'disabled' } }
+        : {}),
     }
     const jsonSchemaBody = {
       ...commonBody,

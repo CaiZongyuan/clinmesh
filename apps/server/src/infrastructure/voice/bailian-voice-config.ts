@@ -1,4 +1,4 @@
-import { Agent as HttpAgent, request as httpRequest } from 'node:http'
+import { Agent as HttpAgent, request as httpRequest, type ClientRequest } from 'node:http'
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -80,7 +80,18 @@ export interface ResolvedBailianCredentials {
   source: 'byok' | 'server'
 }
 
+export interface VoiceUpstreamConnectTimings {
+  readonly dnsMs?: number | undefined
+  readonly tcpMs?: number | undefined
+  readonly tlsMs?: number | undefined
+  readonly wsUpgradeMs: number
+  readonly totalConnectMs: number
+  readonly ipFamily?: number | undefined
+  readonly viaProxy: boolean
+}
+
 export interface VoiceUpstreamSocket {
+  readonly connectTimings?: VoiceUpstreamConnectTimings | undefined
   sendText: (payload: string) => void
   sendBinary: (chunk: Uint8Array) => void
   close: (code?: number, reason?: string) => void
@@ -416,6 +427,13 @@ export function connectDashScopeWebSocket(
       headers['X-DashScope-WorkSpace'] = credentials.workspace
     }
 
+    const connectStartMs = performance.now()
+    let socketAtMs: number | undefined
+    let dnsAtMs: number | undefined
+    let tcpAtMs: number | undefined
+    let tlsAtMs: number | undefined
+    let observedIpFamily: number | undefined
+
     const proxyUrl = resolveVoiceProxyUrl(targetUrl, env)
     const proxyAgent = proxyUrl !== undefined
       ? createVoiceProxyAgent(proxyUrl, targetUrl, handshakeTimeoutMs, signal, tlsOptions)
@@ -425,6 +443,21 @@ export function connectDashScopeWebSocket(
       headers,
       handshakeTimeout: handshakeTimeoutMs,
       ...(proxyAgent !== undefined ? { agent: proxyAgent } : {}),
+    })
+
+    const clientReq = (ws as unknown as { readonly _req?: ClientRequest })._req
+    clientReq?.once('socket', (tcpOrTlsSocket) => {
+      socketAtMs = performance.now()
+      tcpOrTlsSocket.once('lookup', (_err, _address, family) => {
+        dnsAtMs = performance.now()
+        if (typeof family === 'number') observedIpFamily = family
+      })
+      tcpOrTlsSocket.once('connect', () => {
+        tcpAtMs = performance.now()
+      })
+      tcpOrTlsSocket.once('secureConnect', () => {
+        tlsAtMs = performance.now()
+      })
     })
 
     let settled = false
@@ -513,7 +546,23 @@ export function connectDashScopeWebSocket(
         for (const handler of errorHandlers) handler(error)
       })
 
+      const openAtMs = performance.now()
+      const roundMs = (value: number) => Math.max(0, Math.round(value))
+      const tcpBaseMs = dnsAtMs ?? socketAtMs ?? connectStartMs
+      const tlsBaseMs = tcpAtMs ?? dnsAtMs ?? socketAtMs ?? connectStartMs
+      const upgradeBaseMs = tlsAtMs ?? tcpAtMs ?? dnsAtMs ?? connectStartMs
+      const connectTimings: VoiceUpstreamConnectTimings = {
+        ...(dnsAtMs === undefined ? {} : { dnsMs: roundMs(dnsAtMs - (socketAtMs ?? connectStartMs)) }),
+        ...(tcpAtMs === undefined ? {} : { tcpMs: roundMs(tcpAtMs - tcpBaseMs) }),
+        ...(tlsAtMs === undefined ? {} : { tlsMs: roundMs(tlsAtMs - tlsBaseMs) }),
+        wsUpgradeMs: roundMs(openAtMs - upgradeBaseMs),
+        totalConnectMs: roundMs(openAtMs - connectStartMs),
+        ...(observedIpFamily === undefined ? {} : { ipFamily: observedIpFamily }),
+        viaProxy: proxyUrl !== undefined,
+      }
+
       resolvePromise({
+        connectTimings,
         sendText: (payload) => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(payload)

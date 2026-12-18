@@ -68,4 +68,56 @@ describe('预问诊检验检查报告', () => {
       expect(parsePrevisitRecognition(JSON.stringify({ items: [{ name: '血红蛋白', value: '100', ...item }] }), 'lab-report')).toBeUndefined()
     }
   })
+
+  it('兼容常见中文检验单缩写、凝血时间、null/短横线占位及别名标记，超长血常规优先保留异常项并保持全量安全拦截', () => {
+    const parsed = report([
+      { name: '中性粒细胞绝对值(NEUT#)', value: 7.5, unit: '10*9/L', flag: '高', reference: '1.8-6.3' },
+      { name: '凝血酶原时间(PT)', value: '12.3', unit: '秒', reference: '11-14', flag: null },
+      { name: 'γ-谷氨酰转移酶', value: '28', unit: 'U/L', reference: '男10-60', flag: '' },
+      { name: '尿蛋白', value: '阴性(-)', reference: '阴性', flag: '-' },
+      { name: '估算肾小球滤过率', value: '96', unit: 'mL/min/1.73m²', reference: null },
+      { name: '血红蛋白', value: '105', unit: 'g/L', flag: 'L↓', reference: '115-150' },
+    ])
+    expect(parsed.items.map(i => i.name)).toEqual([
+      '中性粒细胞绝对值(NEUT#)',
+      '凝血酶原时间(PT)',
+      'γ-谷氨酰转移酶',
+      '尿蛋白',
+      '估算肾小球滤过率',
+      '血红蛋白',
+    ])
+    expect(parsed.items[0]?.status).toBe('high')
+    expect(parsed.items[5]?.status).toBe('low')
+
+    // 含短前置文本的 fenced JSON 可提取，但外围文本夹带诊疗建议或隐私词整张拒绝
+    expect(
+      parsePrevisitRecognition('已摘录如下：\n```json\n{"items":[{"name":"血糖","value":5.4,"unit":"mmol/L"}]}\n```', 'lab-report')?.text,
+    ).toBe('报告摘录：血糖 5.4 mmol/L')
+    expect(
+      parsePrevisitRecognition('建议服用阿司匹林\n```json\n{"items":[{"name":"血糖","value":5.4,"unit":"mmol/L"}]}\n```', 'lab-report'),
+    ).toBeUndefined()
+
+    // 仍严格拒绝采样/报告时间与纯时间字段，即使混在凝血项目后面
+    expect(
+      parsePrevisitRecognition(JSON.stringify({ items: [{ name: '凝血酶原时间(PT)', value: '12.3' }, { name: '报告时间', value: '10:30' }] }), 'lab-report'),
+    ).toBeUndefined()
+    expect(
+      parsePrevisitRecognition(JSON.stringify({ items: [{ name: '时间', value: '12' }] }), 'lab-report'),
+    ).toBeUndefined()
+
+    // 26 项时优先保留标记异常项并截断至 24 项，同时第 26 项夹带隐私信息仍整张拒绝
+    const twentySix = [
+      ...Array.from({ length: 24 }, (_, idx) => ({ name: `正常项目${idx + 1}`, value: '5.0' })),
+      { name: '关键异常甲', value: '19.8', flag: 'H' },
+      { name: '关键异常乙', value: '0.5', flag: 'L' },
+    ]
+    const capped = report(twentySix)
+    expect(capped.items).toHaveLength(24)
+    expect(capped.items.map(i => i.name)).toContain('关键异常甲')
+    expect(capped.items.map(i => i.name)).toContain('关键异常乙')
+
+    expect(
+      parsePrevisitRecognition(JSON.stringify({ items: [...twentySix.slice(0, 25), { name: '姓名', value: '测试' }] }), 'lab-report'),
+    ).toBeUndefined()
+  })
 })

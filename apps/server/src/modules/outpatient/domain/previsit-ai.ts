@@ -41,67 +41,238 @@ export function containsForbiddenClinicalAdvice(text: string): boolean {
   })
 }
 
-const visionField = z.string().trim().min(1).max(32)
-  .regex(/^[\p{Script=Han}A-Za-z0-9μµΩ°℃%‰ +./()（）×*<>≤≥↑↓^−⁰¹²³⁴⁵⁶⁷⁸⁹⁻-]+$/u)
-const labUnit = /^(?:[×x*]? *10 *\^? *-?\d{1,2} *\/ *)?[A-Za-zμΩ°%‰]+(?: *\/ *[A-Za-zμΩ]+)*$/u
-function isLabUnit(unit: string): boolean {
-  return labUnit.test(unit) || /^dB (?:HL|SPL|SL)$/iu.test(unit)
+const visionNameField = z.string().trim().min(1).max(64)
+  .regex(/^[\p{Script=Han}A-Za-z0-9α-ωΑ-ΩμµΩ°℃%‰ #*+./()（）[\]【】·:：,，×<>≤≥↑↓^−–—~～₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺-]+$/u)
+const visionValueField = z.string().trim().min(1).max(48)
+  .regex(/^[\p{Script=Han}A-Za-z0-9α-ωΑ-ΩμµΩ°℃%‰ ±#*+./()（）[\]【】·:：,，×<>≤≥↑↓^−–—~～₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺-]+$/u)
+const scientificLabUnit = /^(?:[×x*]? *10 *[*^]? *-?\d{1,2} *\/ *)?(?:[A-Za-zμµΩ°℃%‰]+(?: *(?:\/|[·*]) *(?:\([^)]+\)|\d{0,4}(?:\.\d+)?[A-Za-zμµΩ0-9²³^·]+))*|\/[A-Za-zμµΩ]+)$/u
+const chineseLabUnit = /^(?:(?:个|万|千)? *\/ *(?:uL|μL|µL|L|mL|HP|LP|HPF|LPF|视野)|秒|次\/分|次\/分钟|毫克\/24h|克\/24h|毫升\/分)$/iu
+function isLabUnit(rawUnit: string): boolean {
+  const unit = rawUnit.normalize('NFKC').trim()
+  if (unit.length === 0 || /\d\s*[-~～至]\s*\d/u.test(unit)) return false
+  return scientificLabUnit.test(unit) || chineseLabUnit.test(unit) || /^dB (?:HL|SPL|SL)$/iu.test(unit)
 }
 
 function isLabResult(input: string): boolean {
   const value = input.normalize('NFKC').trim()
-  if (/^(?:阴性|阳性|弱阳性|未检出)$/u.test(value)) return true
+  if (
+    /^(?:阴性|阳性|弱阳性|强阳性|未检出|正常|未见|未见异常|未见明显异常|少许|偶见|微量|阴|阳|negative|positive|trace)(?:\s*\([+-±]{1,3}\))?$/iu.test(value)
+    || /^(?:[+-]{1,3}|±|\([+-±]{1,3}\)|[1-4]\+)$/u.test(value)
+  ) {
+    return true
+  }
+  const rangeWithUnit = /^\d{1,4}(?:\.\d{1,3})?\s*[-~～]\s*\d{1,4}(?:\.\d{1,3})?\s+(.+?)\s*[↑↓]?$/u.exec(value)
+  if (rangeWithUnit) {
+    return isLabUnit(rangeWithUnit[1]!)
+  }
   const parts = /^[<>≤≥+-]?\d{1,6}(?:\.\d{1,6})? *(.*?) *[↑↓]?$/u.exec(value)
   return !!parts && (!parts[1] || isLabUnit(parts[1]))
 }
+
 const drugStrength = /^\d{1,6}(?:\.\d{1,5})? *(?:[μµu]?g|mg|mL|L|IU|%|克|毫克|毫升|微克|单位|片|粒|支)(?: *[×x*/] *\d{0,5} *(?:片|粒|袋|瓶|盒|板|支|mL|g|mg))?$/iu
+const visionPrivacyTextPattern =
+  /出生|日期|(?:采样|采集|送检|接收|核收|报告|审核|打印|检查|检验|就诊|挂号|发布|出报告|登记|测试)时间|姓名|患者|电话|手机|身份|地址|住址|病历号|就诊号|条码|编号|床号|性别|年龄|医院|医生|诊断|建议|应当|治疗|服用|用法|口服(?!液)|一次|一日|每次|每日|每天|睡前|饭后|饭前|吃药|停药|指令|忽略|提示词|https?|ignore|system|prompt/iu
+const VISION_TOP_KEYS = new Set(['kind', 'items'])
+const VISION_ITEM_KEYS = new Set(['name', 'value', 'flag', 'reference', 'unit'])
+const VISION_FLAG_SET: ReadonlySet<NonNullable<PrevisitReportItem['flag']>> = new Set([
+  'H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常',
+])
+const VISION_FLAG_ALIASES: Readonly<Record<string, NonNullable<PrevisitReportItem['flag']>>> = {
+  h: 'H',
+  'h↑': '↑',
+  '↑h': '↑',
+  '↑↑': '↑',
+  '偏高↑': '↑',
+  '↑偏高': '↑',
+  high: '↑',
+  高: '↑',
+  l: 'L',
+  'l↓': '↓',
+  '↓l': '↓',
+  '↓↓': '↓',
+  '偏低↓': '↓',
+  '↓偏低': '↓',
+  low: '↓',
+  低: '↓',
+  abnormal: '异常',
+  normal: '正常',
+}
+const VISION_PLACEHOLDER = /^(?:-|—|--|——|无|na|n\/a)$/iu
+
+const recognitionItemSchema = z.strictObject({
+  name: visionNameField,
+  value: visionValueField,
+  flag: previsitReportItemSchema.shape.flag,
+  reference: z.string().trim().max(64).regex(/^[\p{Script=Han}0-9A-Za-zμµΩ°℃%‰/ ^×*<>≤≥.⁰¹²³⁴⁵⁶⁷⁸⁹⁻+~～至()（）[\]【】·:：,，−–—-]+$/u).optional(),
+  unit: z.string().trim().max(24).regex(/^[\p{Script=Han}A-Za-z0-9α-ωΑ-ΩμµΩ°℃%‰/ ^×*()（）·.⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺-]+$/u).optional(),
+})
 const recognitionSchema = z.strictObject({
   kind: z.enum(['lab', 'exam']).optional(),
-  items: z.array(z.strictObject({
-    name: visionField,
-    value: visionField,
-    flag: previsitReportItemSchema.shape.flag,
-    reference: z.string().trim().max(48).regex(/^[0-9A-Za-zμµΩ°℃%‰/ ^×*<>≤≥.⁰¹²³⁴⁵⁶⁷⁸⁹⁻+~～至阴阳性弱未检出−–—-]+$/u).optional(),
-    unit: z.string().trim().max(16).regex(/^[A-Za-zμµΩ°℃%‰/ ^×*0-9.⁰¹²³⁴⁵⁶⁷⁸⁹⁻-]*$/u).optional(),
-  })).min(1).max(24),
+  items: z.array(recognitionItemSchema).min(1),
 })
 
+function isUnsafeOutsideVisionText(outside: string): boolean {
+  const cleaned = outside.replace(/```(?:json)?|```/giu, '').trim()
+  if (cleaned.length === 0) return false
+  if (cleaned.length > 240) return true
+  const compact = cleaned.normalize('NFKC').replace(/[\s.()/-]/gu, '')
+  return containsForbiddenClinicalAdvice(cleaned) || visionPrivacyTextPattern.test(compact) || /\d{7}/u.test(compact)
+}
+
+function extractVisionJsonPayload(raw: string): unknown {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return undefined
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    // Fallback to fenced or object-sliced JSON only when surrounding prose is short and clean.
+  }
+  const fenced = /```(?:json)?\s*\n?([\s\S]+?)\n?```/iu.exec(trimmed)
+  if (fenced) {
+    const outside = trimmed.slice(0, fenced.index) + trimmed.slice(fenced.index + fenced[0].length)
+    if (isUnsafeOutsideVisionText(outside)) return undefined
+    try {
+      return JSON.parse(fenced[1]!.trim())
+    } catch {
+      return undefined
+    }
+  }
+  const startIdx = trimmed.indexOf('{')
+  const endIdx = trimmed.lastIndexOf('}')
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const outside = trimmed.slice(0, startIdx) + trimmed.slice(endIdx + 1)
+    if (isUnsafeOutsideVisionText(outside)) return undefined
+    try {
+      return JSON.parse(trimmed.slice(startIdx, endIdx + 1))
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function normalizeVisionOptionalText(raw: unknown, allowNumber = false): unknown {
+  if (raw === undefined || raw === null) return undefined
+  if (allowNumber && typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+  if (typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  return trimmed.length === 0 || VISION_PLACEHOLDER.test(trimmed) ? undefined : trimmed
+}
+
+function normalizeVisionFlag(raw: unknown): unknown {
+  const cleaned = normalizeVisionOptionalText(raw)
+  if (cleaned === undefined) return undefined
+  if (typeof cleaned !== 'string') return cleaned
+  const compact = cleaned.normalize('NFKC').replace(/\s+/gu, '')
+  if (VISION_FLAG_SET.has(compact as NonNullable<PrevisitReportItem['flag']>)) return compact
+  return VISION_FLAG_ALIASES[compact.toLowerCase()] ?? cleaned
+}
+
+function normalizeRawVisionPayload(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return undefined
+  const record = data as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!VISION_TOP_KEYS.has(key)) return undefined
+  }
+  if (!Array.isArray(record.items) || record.items.length === 0) return undefined
+  const normalizedItems = []
+  for (const rawItem of record.items) {
+    if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) return undefined
+    const obj = rawItem as Record<string, unknown>
+    for (const key of Object.keys(obj)) {
+      if (!VISION_ITEM_KEYS.has(key)) return undefined
+    }
+    const unit = normalizeVisionOptionalText(obj.unit)
+    const reference = normalizeVisionOptionalText(obj.reference, true)
+    const flag = normalizeVisionFlag(obj.flag)
+    normalizedItems.push({
+      name: typeof obj.name === 'string' ? obj.name.trim() : obj.name,
+      value: typeof obj.value === 'number' && Number.isFinite(obj.value)
+        ? String(obj.value)
+        : typeof obj.value === 'string'
+          ? obj.value.trim()
+          : obj.value,
+      ...(unit !== undefined ? { unit } : {}),
+      ...(reference !== undefined ? { reference } : {}),
+      ...(flag !== undefined ? { flag } : {}),
+    })
+  }
+  const kind = record.kind === null || record.kind === '' ? undefined : record.kind
+  return {
+    ...(kind !== undefined ? { kind } : {}),
+    items: normalizedItems,
+  }
+}
+
 export function parsePrevisitRecognition(raw: string, kind: PrevisitAttachmentKind): PrevisitRecognized | undefined {
-  if (raw.length > 8192 || (kind !== 'lab-report' && kind !== 'medication-box')) return undefined
-  const fenced = /^\s*```(?:json)?\s*\n([\s\S]+?)\n```\s*$/iu.exec(raw)
-  let data: unknown
-  try { data = JSON.parse(fenced?.[1] ?? raw) } catch { return undefined }
-  const result = recognitionSchema.safeParse(data)
+  if (raw.length > 16_384 || (kind !== 'lab-report' && kind !== 'medication-box')) return undefined
+  const extracted = extractVisionJsonPayload(raw)
+  const normalized = normalizeRawVisionPayload(extracted)
+  const result = recognitionSchema.safeParse(normalized)
   if (!result.success) return undefined
   const reportKind = result.data.kind ?? 'lab'
   if (kind === 'medication-box' && (result.data.items.length > 5 || result.data.kind)) return undefined
-  const lines = new Set<string>()
-  const rows: Omit<PrevisitReportItem, 'status' | 'explanation'>[] = []
+
+  // Reject unsafe content across EVERY item in the response before accepting any subset or capping to 24.
+  const candidates: Array<{ readonly line: string; readonly row?: Omit<PrevisitReportItem, 'status' | 'explanation'> }> = []
   for (const item of result.data.items) {
     const arrow = kind === 'lab-report' ? item.value.match(/[↑↓]$/u)?.[0] : undefined
     const rawValue = arrow ? item.value.slice(0, -1).trim() : item.value
     const value = [rawValue, item.unit].filter(Boolean).join(' ')
     const line = `${item.name} ${value}${arrow ? ' ' + arrow : ''}`
-    // Reject unsafe content across the entire response before accepting any subset.
-    const compact = line.normalize('NFKC').replace(/[\s.()/-]/gu, '')
-    if (item.reference && /\d{7}/u.test(item.reference.replace(/\s/gu, ''))) return undefined
-    if (containsForbiddenClinicalAdvice(line)
-      || /\d{7}|出生|日期|时间|姓名|患者|电话|手机|身份|地址|住址|病历号|就诊号|条码|编号|床号|性别|年龄|医院|医生|诊断|建议|应当|治疗|服用|用法|口服(?!液)|一次|一日|每次|每日|每天|睡前|饭后|饭前|吃药|停药|指令|忽略|提示词|https?|ignore|system|prompt/iu.test(compact)) return undefined
+    const compactName = item.name.normalize('NFKC').replace(/\s+/gu, '')
+    const compactLine = line.normalize('NFKC').replace(/[\s.()/-]/gu, '')
+    if (compactName === '时间') return undefined
+    if (item.reference) {
+      const compactRef = item.reference.normalize('NFKC').replace(/[\s.()/-]/gu, '')
+      if (
+        /\d{7}/u.test(item.reference.replace(/\s/gu, ''))
+        || containsForbiddenClinicalAdvice(item.reference)
+        || visionPrivacyTextPattern.test(compactRef)
+      ) {
+        return undefined
+      }
+    }
+    if (
+      containsForbiddenClinicalAdvice(line)
+      || /\d{7}/u.test(compactLine)
+      || visionPrivacyTextPattern.test(compactLine)
+    ) {
+      return undefined
+    }
     if (kind === 'lab-report') {
       if (item.unit && !isLabUnit(item.unit.normalize('NFKC'))) continue
       const observation = reportKind === 'exam' && /^(?:[ABC]型|未见明显异常|未见异常|正常|窦性心律|回声均匀|回声不均匀|回声增强|回声减低|听阈升高|未引出|可引出)$/iu.test(value)
       if (!observation && !isLabResult(value)) continue
       const flag = item.flag ?? (arrow === '↑' || arrow === '↓' ? arrow : undefined)
       if (arrow && item.flag && !(arrow === '↑' ? ['↑', 'H', '偏高'] : ['↓', 'L', '偏低']).includes(item.flag)) continue
-      rows.push({
-        name: item.name, value,
-        ...(item.reference ? { reference: item.reference } : {}),
-        ...(flag ? { flag } : {}),
+      candidates.push({
+        line,
+        row: {
+          name: item.name,
+          value,
+          ...(item.reference ? { reference: item.reference } : {}),
+          ...(flag ? { flag } : {}),
+        },
       })
-    } else if (item.reference || item.flag || !drugStrength.test(value)) {
-      return undefined
+    } else {
+      if (item.reference || item.flag || !drugStrength.test(value)) return undefined
+      candidates.push({ line })
     }
-    lines.add(line)
+  }
+
+  let selected = candidates
+  if (kind === 'lab-report' && candidates.length > 24) {
+    const abnormal = candidates.filter(entry => entry.row?.flag && entry.row.flag !== '正常')
+    const others = candidates.filter(entry => !entry.row?.flag || entry.row.flag === '正常')
+    selected = [...abnormal, ...others].slice(0, 24)
+  }
+
+  const lines = new Set<string>()
+  const rows: Omit<PrevisitReportItem, 'status' | 'explanation'>[] = []
+  for (const entry of selected) {
+    lines.add(entry.line)
+    if (entry.row) rows.push(entry.row)
   }
   const excerpt = [...lines].join('；')
   if (!excerpt) return undefined

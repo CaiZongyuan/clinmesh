@@ -5,6 +5,7 @@ import {
   VoiceServiceError,
   type ConnectVoiceUpstream,
   type ResolvedBailianCredentials,
+  type VoiceUpstreamConnectTimings,
   type VoiceUpstreamSocket,
 } from './bailian-voice-config.ts'
 
@@ -12,6 +13,23 @@ const MAX_PRE_START_BUFFER_BYTES = 512 * 1024 // ~16 seconds of 16 kHz mono PCM1
 const START_WAIT_TIMEOUT_MS = 10_000
 const FINISH_WAIT_TIMEOUT_MS = 5_000
 const PARAFORMER_MODEL = 'paraformer-realtime-v2'
+
+export interface ParaformerSessionTelemetry {
+  readonly taskId: string
+  readonly traceId?: string | undefined
+  readonly recordingId?: string | undefined
+  readonly asrConnectMs: number
+  readonly connectTimings?: VoiceUpstreamConnectTimings | undefined
+  readonly taskStartedMs?: number | undefined
+  readonly firstAudioSentMs?: number | undefined
+  readonly firstPartialMs?: number | undefined
+  readonly finishResultMs?: number | undefined
+  readonly totalSessionMs: number
+  readonly audioFramesForwarded: number
+  readonly audioBytesForwarded: number
+  readonly droppedPreStartBytes: number
+  readonly closeReason: string
+}
 
 export interface ParaformerSessionCallbacks {
   onReady: () => void
@@ -26,12 +44,16 @@ export interface ParaformerSessionOptions {
   connectUpstream: ConnectVoiceUpstream
   mode: VoiceCaptureMode
   languageHints?: readonly ('zh' | 'en')[] | undefined
+  traceId?: string | undefined
+  recordingId?: string | undefined
+  onTelemetry?: ((telemetry: ParaformerSessionTelemetry) => void) | undefined
   callbacks: ParaformerSessionCallbacks
   startTimeoutMs?: number | undefined
   finishTimeoutMs?: number | undefined
 }
 
 export interface ParaformerSession {
+  readonly taskId?: string | undefined
   feedAudio: (pcm16Chunk: Uint8Array) => void
   commit: () => void
   cancel: () => void
@@ -65,7 +87,10 @@ export const paraformerServerEventSchema = z.object({
 export async function createParaformerSession(
   options: ParaformerSessionOptions,
 ): Promise<ParaformerSession> {
+  const sessionStartMs = performance.now()
+  const roundMs = (value: number) => Math.max(0, Math.round(value))
   const socket: VoiceUpstreamSocket = await options.connectUpstream(options.credentials)
+  const asrConnectMs = roundMs(performance.now() - sessionStartMs)
   const taskId = randomUUID().replaceAll('-', '')
   const startTimeoutMs = options.startTimeoutMs ?? START_WAIT_TIMEOUT_MS
   const finishTimeoutMs = options.finishTimeoutMs ?? FINISH_WAIT_TIMEOUT_MS
@@ -80,10 +105,49 @@ export async function createParaformerSession(
 
   const pendingAudio: Uint8Array[] = []
   let pendingAudioBytes = 0
+  let droppedPreStartBytes = 0
+  let audioFramesForwarded = 0
+  let audioBytesForwarded = 0
+  let taskStartedMs: number | undefined
+  let firstAudioSentMs: number | undefined
+  let firstPartialMs: number | undefined
+  let finishResultMs: number | undefined
+  let telemetryEmitted = false
 
   // Used in `hold` mode to stitch multi-sentence push-to-talk utterances into one turn.
   const holdFinalizedParts: string[] = []
   let holdCurrentPartial = ''
+
+  const emitTelemetry = (closeReason: string) => {
+    if (telemetryEmitted) return
+    telemetryEmitted = true
+    if (options.onTelemetry === undefined) return
+    options.onTelemetry({
+      taskId,
+      ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
+      ...(options.recordingId === undefined ? {} : { recordingId: options.recordingId }),
+      asrConnectMs,
+      ...(socket.connectTimings === undefined ? {} : { connectTimings: socket.connectTimings }),
+      ...(taskStartedMs === undefined ? {} : { taskStartedMs }),
+      ...(firstAudioSentMs === undefined ? {} : { firstAudioSentMs }),
+      ...(firstPartialMs === undefined ? {} : { firstPartialMs }),
+      ...(finishResultMs === undefined ? {} : { finishResultMs }),
+      totalSessionMs: roundMs(performance.now() - sessionStartMs),
+      audioFramesForwarded,
+      audioBytesForwarded,
+      droppedPreStartBytes,
+      closeReason,
+    })
+  }
+
+  const sendBinaryAudio = (chunk: Uint8Array) => {
+    if (firstAudioSentMs === undefined) {
+      firstAudioSentMs = roundMs(performance.now() - sessionStartMs)
+    }
+    audioFramesForwarded += 1
+    audioBytesForwarded += chunk.byteLength
+    socket.sendBinary(chunk)
+  }
 
   const clearTimers = () => {
     if (startTimer !== undefined) {
@@ -103,12 +167,14 @@ export async function createParaformerSession(
     return parts.join('').trim()
   }
 
-  const finalizeHoldTurn = () => {
+  const finalizeHoldTurn = (reason = 'committed') => {
     clearTimers()
     if (cancelled || closed) return
+    finishResultMs = roundMs(performance.now() - sessionStartMs)
     const finalText = combinedHoldText()
     closed = true
-    socket.close(1000, 'committed')
+    socket.close(1000, reason)
+    emitTelemetry(reason)
     if (finalText.length > 0) {
       options.callbacks.onFinal(finalText)
     } else {
@@ -123,14 +189,16 @@ export async function createParaformerSession(
     pendingAudio.length = 0
     pendingAudioBytes = 0
     socket.close(1000, reason)
+    emitTelemetry(reason)
   }
 
-  const finalizeContinuousStop = () => {
+  const finalizeContinuousStop = (reason = 'task-finished') => {
     clearTimers()
     if (cancelled || closed) return
+    finishResultMs = roundMs(performance.now() - sessionStartMs)
     const trailing = continuousPendingPartial.trim()
     continuousPendingPartial = ''
-    shutdown('task-finished')
+    shutdown(reason)
     if (trailing.length > 0) {
       options.callbacks.onFinal(trailing)
     }
@@ -154,12 +222,13 @@ export async function createParaformerSession(
 
     if (eventName === 'task-started') {
       started = true
+      taskStartedMs = roundMs(performance.now() - sessionStartMs)
       if (startTimer !== undefined) {
         clearTimeout(startTimer)
         startTimer = undefined
       }
       for (const chunk of pendingAudio) {
-        socket.sendBinary(chunk)
+        sendBinaryAudio(chunk)
       }
       pendingAudio.length = 0
       pendingAudioBytes = 0
@@ -174,6 +243,9 @@ export async function createParaformerSession(
       const sentence = event.payload?.output?.sentence
       if (sentence === undefined || sentence === null || sentence.heartbeat === true) return
       const text = typeof sentence.text === 'string' ? sentence.text.trim() : ''
+      if (text.length > 0 && firstPartialMs === undefined) {
+        firstPartialMs = roundMs(performance.now() - sessionStartMs)
+      }
       const sentenceEnd = sentence.sentence_end === true
 
       if (options.mode === 'continuous') {
@@ -207,9 +279,9 @@ export async function createParaformerSession(
 
     if (eventName === 'task-finished') {
       if (options.mode === 'hold' && committing && !cancelled) {
-        finalizeHoldTurn()
+        finalizeHoldTurn('USER_RELEASED')
       } else if (options.mode === 'continuous' && committing && !cancelled) {
-        finalizeContinuousStop()
+        finalizeContinuousStop('task-finished')
       } else {
         shutdown('task-finished')
       }
@@ -219,29 +291,30 @@ export async function createParaformerSession(
     if (eventName === 'task-failed') {
       const code = event.header.error_code ?? 'VOICE_UPSTREAM_FAILED'
       const message = event.header.error_message ?? 'Paraformer recognition failed'
-      shutdown('task-failed')
+      shutdown('UPSTREAM_ERROR')
       options.callbacks.onError(code, message)
     }
   })
 
   socket.onError((error) => {
     if (closed) return
-    shutdown('upstream-error')
+    shutdown('UPSTREAM_ERROR')
     options.callbacks.onError('VOICE_UPSTREAM_FAILED', error.message || 'Paraformer socket error')
   })
 
   socket.onClose((code, reason) => {
     if (closed) return
     if (options.mode === 'hold' && committing && !cancelled) {
-      finalizeHoldTurn()
+      finalizeHoldTurn('USER_RELEASED')
       return
     }
     if (options.mode === 'continuous' && committing && !cancelled) {
-      finalizeContinuousStop()
+      finalizeContinuousStop('task-finished')
       return
     }
     closed = true
     clearTimers()
+    emitTelemetry(`upstream-close:${code}`)
     if (!cancelled && (!started || code !== 1000)) {
       options.callbacks.onError(
         'VOICE_UPSTREAM_FAILED',
@@ -264,11 +337,11 @@ export async function createParaformerSession(
     clearTimers()
     finishTimer = setTimeout(() => {
       if (options.mode === 'hold' && !cancelled) {
-        finalizeHoldTurn()
+        finalizeHoldTurn('FINAL_RESULT_TIMEOUT')
       } else if (options.mode === 'continuous' && !cancelled) {
-        finalizeContinuousStop()
+        finalizeContinuousStop('FINAL_RESULT_TIMEOUT')
       } else {
-        shutdown('finish-timeout')
+        shutdown('FINAL_RESULT_TIMEOUT')
       }
     }, finishTimeoutMs)
   }
@@ -299,38 +372,33 @@ export async function createParaformerSession(
 
   startTimer = setTimeout(() => {
     if (started || closed || cancelled) return
-    shutdown('start-timeout')
+    shutdown('ASR_TASK_TIMEOUT')
     options.callbacks.onError('VOICE_UPSTREAM_TIMEOUT', 'Timed out waiting for Paraformer task-started')
   }, startTimeoutMs)
 
   return {
+    taskId,
     feedAudio: (pcm16Chunk) => {
       if (closed || committing || cancelled || pcm16Chunk.byteLength === 0) return
       if (!started) {
         if (pendingAudioBytes + pcm16Chunk.byteLength <= MAX_PRE_START_BUFFER_BYTES) {
           pendingAudio.push(pcm16Chunk)
           pendingAudioBytes += pcm16Chunk.byteLength
+        } else {
+          droppedPreStartBytes += pcm16Chunk.byteLength
         }
         return
       }
-      socket.sendBinary(pcm16Chunk)
+      sendBinaryAudio(pcm16Chunk)
     },
     commit: () => {
       if (closed || committing || cancelled) return
       committing = true
       if (started) {
         sendFinishTask()
-      } else {
-        // Wait briefly for `task-started` to flush buffered audio, then finish.
-        clearTimers()
-        finishTimer = setTimeout(() => {
-          if (options.mode === 'hold' && !cancelled) {
-            finalizeHoldTurn()
-          } else {
-            shutdown('commit-before-start-timeout')
-          }
-        }, finishTimeoutMs)
       }
+      // If `task-started` has not arrived yet, keep waiting on `startTimer`;
+      // once `task-started` lands, it flushes buffered audio and then calls `sendFinishTask()`.
     },
     cancel: () => {
       cancelled = true

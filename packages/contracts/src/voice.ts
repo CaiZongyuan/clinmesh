@@ -1,7 +1,40 @@
 import { z } from 'zod'
 
 export const VOICE_SAMPLE_RATE = 16_000 as const
+export const VOICE_PCM_FRAME_MS = 100 as const
+export const VOICE_PCM_FRAME_SAMPLES = 1_600 as const
+export const VOICE_PCM_FRAME_BYTES = 3_200 as const
+export const VOICE_PRE_CONNECT_BUFFER_MAX_MS = 15_000 as const
+export const VOICE_PRE_CONNECT_BUFFER_MAX_BYTES = 480_000 as const
+export const VOICE_MAX_RECORDING_MS = 60_000 as const
 export const VOICE_TTS_MAX_TEXT_LENGTH = 1_000 as const
+
+export const voiceCloseReasonSchema = z.enum([
+  'USER_RELEASED',
+  'USER_CANCELLED',
+  'POINTER_CANCELLED',
+  'PAGE_HIDDEN',
+  'MIC_PERMISSION_DENIED',
+  'MIC_PERMISSION_PROMPT_ONLY',
+  'MIC_INTERRUPTED',
+  'AUDIO_CONTEXT_SUSPENDED',
+  'NO_AUDIO_FRAME',
+  'WS_CONNECT_TIMEOUT',
+  'WS_AUTH_FAILED',
+  'ASR_CONNECT_TIMEOUT',
+  'ASR_TASK_TIMEOUT',
+  'ASR_RATE_LIMITED',
+  'NETWORK_DISCONNECTED',
+  'FINAL_RESULT_TIMEOUT',
+  'IDLE_TIMEOUT',
+  'SESSION_TIMEOUT',
+  'PREVISIT_ENDED',
+  'CLIENT_CLOSED_BEFORE_START',
+  'CLIENT_CLOSED_BEFORE_READY',
+  'CLIENT_CLOSED_BEFORE_AUDIO',
+  'UPSTREAM_ERROR',
+])
+export type VoiceCloseReason = z.infer<typeof voiceCloseReasonSchema>
 
 export const VOICE_RUNTIME_HEADERS = {
   apiKey: 'x-clinmesh-voice-api-key',
@@ -150,6 +183,8 @@ export const voiceSttClientMessageSchema = z.discriminatedUnion('type', [
     mode: voiceCaptureModeSchema.default('continuous'),
     sampleRate: z.literal(VOICE_SAMPLE_RATE).default(VOICE_SAMPLE_RATE),
     languageHints: z.array(z.enum(['zh', 'en'])).min(1).max(4).optional(),
+    traceId: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
+    recordingId: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
     apiKey: z.string().trim().min(1).max(512).optional(),
     workspace: z.string().trim().min(1).max(128).optional(),
   }).strict(),

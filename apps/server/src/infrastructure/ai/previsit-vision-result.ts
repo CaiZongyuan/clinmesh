@@ -9,6 +9,10 @@ export function readVisionReply(
   if (reply.stopReason === 'length') return { status: 'unavailable', reason: 'length' }
   if (reply.stopReason !== 'stop') return { status: 'unavailable', reason: 'provider' }
   const parts = reply.content.filter(part => part.type !== 'thinking')
-  if (parts.length !== 1 || parts[0]?.type !== 'text') return { status: 'unavailable' }
-  return parse(parts[0].text) ?? { status: 'unavailable' }
+  if (parts.length === 0 || parts.some(part => part.type !== 'text')) return { status: 'unavailable' }
+  const text = parts.length === 1
+    ? (parts[0]?.type === 'text' ? parts[0].text : '')
+    : parts.map(part => (part.type === 'text' ? part.text.trim() : '')).filter(Boolean).join('\n')
+  if (text.trim().length === 0) return { status: 'unavailable' }
+  return parse(text) ?? { status: 'unavailable' }
 }

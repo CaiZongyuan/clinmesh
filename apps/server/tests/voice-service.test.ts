@@ -9,10 +9,12 @@ import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
 import {
+  VOICE_PCM_FRAME_BYTES,
   VOICE_RUNTIME_HEADERS,
   selectPatientSambertVoice,
   syncActiveVoiceProviderResponseSchema,
   voiceConfigResponseSchema,
+  voiceSttClientMessageSchema,
   voiceSttServerMessageSchema,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
@@ -29,7 +31,10 @@ import {
   type ResolvedBailianCredentials,
   type VoiceUpstreamSocket,
 } from '../src/infrastructure/voice/bailian-voice-config.ts'
-import { createParaformerSession } from '../src/infrastructure/voice/paraformer-realtime-client.ts'
+import {
+  createParaformerSession,
+  type ParaformerSessionTelemetry,
+} from '../src/infrastructure/voice/paraformer-realtime-client.ts'
 import {
   repairFinishedWav,
   synthesizeSambertWav,
@@ -600,6 +605,115 @@ describe('Sambert TTS & Paraformer STT upstream clients', () => {
     }])
     expect(fakeStalled.closed).toBe(true)
   })
+
+  it('queues >128 KB audio and deferred commit before task-started, flushes cleanly, and emits zero-PHI telemetry', async () => {
+    const validStart = voiceSttClientMessageSchema.parse({
+      type: 'start',
+      mode: 'hold',
+      sampleRate: 16_000,
+      traceId: 'tr_para_1',
+      recordingId: 'rec_para_1',
+    })
+    expect(validStart).toMatchObject({ type: 'start', traceId: 'tr_para_1', recordingId: 'rec_para_1' })
+    expect(() => voiceSttClientMessageSchema.parse({
+      type: 'start',
+      mode: 'hold',
+      unexpectedField: true,
+    })).toThrow()
+
+    const fake = createFakeUpstream()
+    const events: string[] = []
+    const finals: string[] = []
+    const errors: Array<{ code: string; message: string }> = []
+    const telemetries: ParaformerSessionTelemetry[] = []
+
+    fake.onClientText((payload) => {
+      const parsed = JSON.parse(payload) as { header?: { action?: string } }
+      if (parsed.header?.action) {
+        events.push(`upstream:${parsed.header.action}`)
+      }
+      if (parsed.header?.action === 'finish-task') {
+        fake.emitText({
+          header: { event: 'result-generated' },
+          payload: { output: { sentence: { text: '左耳疼三天', sentence_end: true } } },
+        })
+        fake.emitText({ header: { event: 'task-finished' } })
+      }
+    })
+
+    const session = await createParaformerSession({
+      credentials,
+      connectUpstream: async () => fake.socket,
+      mode: 'hold',
+      startTimeoutMs: 5_000,
+      finishTimeoutMs: 2_000,
+      traceId: 'tr_para_1',
+      recordingId: 'rec_para_1',
+      onTelemetry: (telemetry) => {
+        telemetries.push(telemetry)
+      },
+      callbacks: {
+        onReady: () => { events.push('client:ready') },
+        onInterim: () => {},
+        onFinal: (text) => {
+          finals.push(text)
+          events.push('client:final')
+        },
+        onEmpty: () => { events.push('client:empty') },
+        onError: (code, message) => { errors.push({ code, message }) },
+      },
+    })
+
+    const frameCount = 64
+    const frameBytes = VOICE_PCM_FRAME_BYTES // 64 * 3200 = 204,800 bytes (> 128 KB)
+    for (let i = 0; i < frameCount; i += 1) {
+      const frame = new Uint8Array(frameBytes)
+      frame[0] = i & 0xff
+      session.feedAudio(frame)
+    }
+    session.commit()
+
+    // Ensure deferred commit before task-started does not fire a premature timeout
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(errors).toEqual([])
+    expect(fake.sentBinary).toHaveLength(0)
+    expect(events).toEqual(['upstream:run-task'])
+
+    fake.emitText({ header: { event: 'task-started' } })
+    const deadline = Date.now() + 1_000
+    while ((finals.length === 0 || telemetries.length === 0) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+
+    expect(errors).toEqual([])
+    expect(finals).toEqual(['左耳疼三天'])
+    const totalSentBytes = fake.sentBinary.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+    expect(totalSentBytes).toBe(frameCount * frameBytes)
+    expect(fake.sentBinary[0]?.[0]).toBe(0)
+    expect(fake.sentBinary[63]?.[0]).toBe(63)
+    expect(events).toEqual([
+      'upstream:run-task',
+      'client:ready',
+      'upstream:finish-task',
+      'client:final',
+    ])
+
+    const telemetry = telemetries[0]!
+    expect(telemetry).toMatchObject({
+      traceId: 'tr_para_1',
+      recordingId: 'rec_para_1',
+      audioFramesForwarded: frameCount,
+      audioBytesForwarded: frameCount * frameBytes,
+      closeReason: 'USER_RELEASED',
+    })
+    expect(typeof telemetry.taskStartedMs).toBe('number')
+    expect(telemetry.taskStartedMs!).toBeGreaterThanOrEqual(0)
+    expect(typeof telemetry.firstAudioSentMs).toBe('number')
+    expect(telemetry.firstAudioSentMs!).toBeGreaterThanOrEqual(0)
+    const serialized = JSON.stringify(telemetry)
+    expect(serialized).not.toContain('左耳疼三天')
+    expect(serialized).not.toContain(credentials.token)
+  })
 })
 
 describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
@@ -964,6 +1078,92 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
 
       expect(await runPrevisitDictation()).toEqual({ type: 'final', text: '耳鸣两天' })
       expect(upstreamCalls.at(-1)).toEqual({ apiKey: 'sk-previsit-byok-from-tts' })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('buffers >128 KB pre-ready audio and early commit over previsit WS without truncation', async () => {
+    let fake: FakeUpstreamController | undefined
+    const connectUpstream: ConnectVoiceUpstream = async () => {
+      await new Promise(resolve => setTimeout(resolve, 40))
+      const created = createFakeUpstream()
+      fake = created
+      created.onClientText((raw) => {
+        if (raw.includes('"action":"run-task"')) {
+          created.emitText({ header: { event: 'task-started' } })
+        }
+        if (raw.includes('"action":"finish-task"')) {
+          created.emitText({
+            header: { event: 'result-generated' },
+            payload: { output: { sentence: { text: '右耳鸣三天', sentence_end: true } } },
+          })
+          created.emitText({ header: { event: 'task-finished' } })
+        }
+      })
+      return created.socket
+    }
+
+    const { runtime } = await createSignedInRuntime({ connectUpstream })
+    const visit = await createRegisteredCase(runtime, 'ClinMesh-test-password-2026!')
+    const issued = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: {
+        ...commandHeaders(visit.registrarCookie),
+        [VOICE_RUNTIME_HEADERS.apiKey]: 'sk-previsit-buffer-200kb',
+      },
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: visit.registration.registrationId } }),
+    })
+    expect(issued.status).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await issued.json())
+    const exchanged = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ entryToken }),
+    })
+    expect(exchanged.status).toBe(200)
+    const patientCookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+    const page = exchanged.headers.get('x-patient-page')!
+
+    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', identity: runtime.identity, port: 0, voice: runtime.voice })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const wsUrl = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/api/patient-channel/previsit/voice`
+
+    try {
+      const frameCount = 64
+      const result = await new Promise<VoiceSttServerMessage>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl, ['cm-previsit-v1', page], {
+          headers: { Origin: 'http://localhost', Cookie: patientCookie },
+        })
+        ws.on('error', reject)
+        ws.on('open', () => {
+          ws.send(JSON.stringify({
+            type: 'start',
+            mode: 'hold',
+            sampleRate: 16_000,
+            traceId: 'tr_ws_200kb',
+            recordingId: 'rec_ws_200kb',
+          }))
+          for (let i = 0; i < frameCount; i += 1) {
+            const chunk = new Uint8Array(VOICE_PCM_FRAME_BYTES)
+            chunk[0] = i & 0xff
+            ws.send(chunk)
+          }
+          ws.send(JSON.stringify({ type: 'commit' }))
+        })
+        ws.on('message', (data) => {
+          const msg = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
+          if (msg.type === 'final' || msg.type === 'empty' || msg.type === 'error') {
+            ws.close()
+            resolve(msg)
+          }
+        })
+      })
+
+      expect(result).toEqual({ type: 'final', text: '右耳鸣三天' })
+      expect(fake?.sentBinary).toHaveLength(frameCount)
+      const forwardedBytes = fake?.sentBinary.reduce((sum, chunk) => sum + chunk.byteLength, 0) ?? 0
+      expect(forwardedBytes).toBe(frameCount * VOICE_PCM_FRAME_BYTES)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }

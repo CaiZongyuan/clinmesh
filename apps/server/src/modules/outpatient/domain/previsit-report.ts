@@ -30,7 +30,7 @@ function flagStatus(flag: Reading['flag']): Status | undefined {
 }
 
 const normalize = (text: string) => text.normalize('NFKC').trim().replace(/[−–—]/gu, '-')
-const normalizeUnit = (text: string) => normalize(text).replace(/\s+/gu, '').replace(/^[×x*]?10\^?/u, '10^')
+const normalizeUnit = (text: string) => normalize(text).replace(/\s+/gu, '').replace(/^[×x*]?10[\^*]?/u, '10^')
 const qualitative = /^(?:阴性|阳性|弱阳性|未检出)$/u
 
 function parseReference(raw: string) {

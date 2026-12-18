@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
   syncActiveVoiceProviderResponseSchema,
+  VOICE_PRE_CONNECT_BUFFER_MAX_BYTES,
+  voiceCloseReasonSchema,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
+  type VoiceCloseReason,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
 import { Hono, type Context } from 'hono'
@@ -20,14 +24,36 @@ import {
   VoiceRateLimiter,
   VoiceServiceError,
   type ParaformerSession,
+  type ParaformerSessionTelemetry,
   type SttConnectionLease,
   type VoiceCredentialOverrides,
   type VoicePort,
 } from '../ports.ts'
 
 const MAX_STT_SESSION_MS = 10 * 60 * 1_000
-const MAX_PENDING_BINARY_BYTES = 128 * 1024
+const MAX_PENDING_BINARY_BYTES = Math.max(512 * 1024, VOICE_PRE_CONNECT_BUFFER_MAX_BYTES)
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024
+
+function classifyVoiceUserAgent(userAgent: string | null): string {
+  if (!userAgent) return 'unknown'
+  const wechat = /MicroMessenger\/(\d+)/i.exec(userAgent)
+  if (wechat !== null) {
+    if (/iPhone|iPad|iPod/i.test(userAgent)) return `ios-wechat/${wechat[1]}`
+    if (/Android/i.test(userAgent)) return `android-wechat/${wechat[1]}`
+    return `wechat/${wechat[1]}`
+  }
+  if (/iPhone|iPad|iPod/i.test(userAgent)) {
+    if (/CriOS\/(\d+)/i.test(userAgent)) return 'ios-chrome'
+    const safari = /Version\/(\d+)/i.exec(userAgent)
+    return safari ? `ios-safari/${safari[1]}` : 'ios-other'
+  }
+  if (/Android/i.test(userAgent)) {
+    return /Chrome\/\d+/i.test(userAgent) ? 'android-chrome' : 'android-other'
+  }
+  const chrome = /Chrome\/(\d+)/i.exec(userAgent)
+  if (chrome !== null) return `desktop-chrome/${chrome[1]}`
+  return 'other'
+}
 
 function voiceErrorResponse(
   context: Context,
@@ -280,7 +306,16 @@ function handleVoiceSttConnection(
   idleTimeoutMs: number,
   verifyPrevisit?: () => void,
   resolvePrevisitOverrides?: () => VoiceCredentialOverrides | undefined,
+  telemetryMeta?: {
+    readonly isPrevisit?: boolean | undefined
+    readonly browserClass?: string | undefined
+    readonly authMs?: number | undefined
+  },
 ): void {
+  const connectionId = randomUUID().slice(0, 12)
+  const wsOpenAtMs = performance.now()
+  const roundMs = (value: number) => Math.max(0, Math.round(value))
+
   let activeSession: ParaformerSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
@@ -292,6 +327,69 @@ function handleVoiceSttConnection(
   const pendingBinary: Uint8Array[] = []
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+  let startReceivedMs: number | undefined
+  let asrTaskStartedMs: number | undefined
+  let firstAudioReceivedMs: number | undefined
+  let firstPartialSentMs: number | undefined
+  let finalSentMs: number | undefined
+  let framesReceived = 0
+  let audioBytesReceived = 0
+  let droppedPendingBytes = 0
+  let downstreamCount = 0
+  let latestTraceId: string | undefined
+  let latestRecordingId: string | undefined
+  let latestTaskId: string | undefined
+  let lastSessionTelemetry: ParaformerSessionTelemetry | undefined
+  let explicitCloseCategory: VoiceCloseReason | string | undefined
+  let wsCloseCode: number | undefined
+  let wsCloseReason = ''
+  let telemetryLogged = false
+
+  const emitConnectionTelemetry = () => {
+    if (telemetryLogged || !telemetryMeta?.isPrevisit || process.env.VITEST !== undefined) return
+    telemetryLogged = true
+    let closeCategory = explicitCloseCategory ?? lastSessionTelemetry?.closeReason
+    if (closeCategory === undefined) {
+      if (startReceivedMs === undefined) closeCategory = 'CLIENT_CLOSED_BEFORE_START'
+      else if (asrTaskStartedMs === undefined) closeCategory = 'CLIENT_CLOSED_BEFORE_READY'
+      else if (framesReceived === 0) closeCategory = 'CLIENT_CLOSED_BEFORE_AUDIO'
+      else if (finalSentMs !== undefined) closeCategory = 'USER_RELEASED'
+      else closeCategory = 'NETWORK_DISCONNECTED'
+    }
+    console.info('[previsit-voice] session', {
+      connectionId,
+      ...(latestTraceId === undefined ? {} : { traceId: latestTraceId }),
+      ...(latestRecordingId === undefined ? {} : { recordingId: latestRecordingId }),
+      ...(latestTaskId === undefined ? {} : { taskId: latestTaskId }),
+      browserClass: telemetryMeta.browserClass ?? 'unknown',
+      authMs: telemetryMeta.authMs,
+      totalConnMs: roundMs(performance.now() - wsOpenAtMs),
+      states: {
+        wsOpen: true,
+        authenticated: true,
+        startReceived: startReceivedMs !== undefined,
+        asrTaskStarted: asrTaskStartedMs !== undefined,
+        firstAudioReceived: firstAudioReceivedMs !== undefined,
+        finalSent: finalSentMs !== undefined,
+      },
+      milestonesMs: {
+        ...(startReceivedMs === undefined ? {} : { startReceivedMs }),
+        ...(asrTaskStartedMs === undefined ? {} : { asrTaskStartedMs }),
+        ...(firstAudioReceivedMs === undefined ? {} : { firstAudioReceivedMs }),
+        ...(firstPartialSentMs === undefined ? {} : { firstPartialSentMs }),
+        ...(finalSentMs === undefined ? {} : { finalSentMs }),
+      },
+      ...(lastSessionTelemetry === undefined ? {} : { upstream: lastSessionTelemetry }),
+      framesReceived,
+      audioBytesReceived,
+      droppedPendingBytes,
+      downstreamCount,
+      ...(wsCloseCode === undefined ? {} : { wsCloseCode }),
+      ...(wsCloseReason.length === 0 ? {} : { wsCloseReason }),
+      closeCategory,
+    })
+  }
 
   const clearPendingBinary = () => {
     pendingBinary.length = 0
@@ -336,10 +434,18 @@ function handleVoiceSttConnection(
       return
     }
     closed = true
+    explicitCloseCategory ??= wsReason === 'session-timeout'
+      ? 'SESSION_TIMEOUT'
+      : wsReason === 'idle-timeout'
+        ? 'IDLE_TIMEOUT'
+        : wsReason === 'previsit-ended'
+          ? 'PREVISIT_ENDED'
+          : code
     clearTimers()
     sendJson(ws, { type: 'error', code, message })
     teardownSession(teardownMode)
     lease.release()
+    emitConnectionTelemetry()
     try { ws.close(wsCode, wsReason) } catch { /* ignore */ }
   }
 
@@ -352,6 +458,7 @@ function handleVoiceSttConnection(
     clearTimers()
     teardownSession('cancel')
     lease.release()
+    emitConnectionTelemetry()
   }
 
   lifetimeTimer = setTimeout(() => {
@@ -380,8 +487,20 @@ function handleVoiceSttConnection(
   }
   resetIdleTimer()
 
-  ws.on('close', cleanup)
-  ws.on('error', cleanup)
+  ws.on('close', (code, reasonBuf) => {
+    wsCloseCode = code
+    // A peer can send arbitrary text. Keep only known client labels in telemetry.
+    const reason = reasonBuf.toString('utf8')
+    const knownReason = voiceCloseReasonSchema.safeParse(reason.toUpperCase())
+    wsCloseReason = knownReason.success
+      ? knownReason.data
+      : ['done', 'empty', 'permission-only', 'cancel', 'retry'].includes(reason) ? reason : ''
+    cleanup()
+  })
+  ws.on('error', () => {
+    explicitCloseCategory ??= 'NETWORK_DISCONNECTED'
+    cleanup()
+  })
 
   const hasAccess = () => {
     if (!verifyPrevisit) return true
@@ -410,12 +529,19 @@ function handleVoiceSttConnection(
         return
       }
       if (chunk.byteLength === 0) return
+      framesReceived += 1
+      audioBytesReceived += chunk.byteLength
+      if (firstAudioReceivedMs === undefined) {
+        firstAudioReceivedMs = roundMs(performance.now() - wsOpenAtMs)
+      }
       resetIdleTimer()
       if (activeSession !== null) {
         activeSession.feedAudio(chunk)
       } else if (openingPromise !== null && pendingBinaryBytes + chunk.byteLength <= MAX_PENDING_BINARY_BYTES) {
         pendingBinary.push(chunk)
         pendingBinaryBytes += chunk.byteLength
+      } else if (openingPromise !== null) {
+        droppedPendingBytes += chunk.byteLength
       }
       return
     }
@@ -456,6 +582,9 @@ function handleVoiceSttConnection(
         }
         patientStarted = true
       }
+      startReceivedMs ??= roundMs(performance.now() - wsOpenAtMs)
+      latestTraceId = message.traceId
+      latestRecordingId = message.recordingId
       teardownSession('cancel')
       const currentGen = generation
       const controller = new AbortController()
@@ -463,6 +592,12 @@ function handleVoiceSttConnection(
       openingPromise = voice.openSttSession({
         mode: message.mode,
         languageHints: message.languageHints,
+        traceId: message.traceId,
+        recordingId: message.recordingId,
+        onTelemetry: (telemetry) => {
+          lastSessionTelemetry = telemetry
+          latestTaskId = telemetry.taskId
+        },
         overrides: verifyPrevisit
           ? resolvePrevisitOverrides?.()
           : {
@@ -473,22 +608,34 @@ function handleVoiceSttConnection(
         callbacks: {
           onReady: () => {
             if (closed || currentGen !== generation) return
+            asrTaskStartedMs ??= roundMs(performance.now() - wsOpenAtMs)
+            downstreamCount += 1
             sendJson(ws, { type: 'ready', provider: 'paraformer-realtime-v2', mode: message.mode })
           },
           onInterim: (text) => {
             if (closed || currentGen !== generation) return
+            firstPartialSentMs ??= roundMs(performance.now() - wsOpenAtMs)
+            downstreamCount += 1
             sendJson(ws, { type: 'interim', text })
           },
           onFinal: (text) => {
             if (closed || currentGen !== generation || !hasAccess()) return
+            finalSentMs ??= roundMs(performance.now() - wsOpenAtMs)
+            downstreamCount += 1
+            explicitCloseCategory ??= 'USER_RELEASED'
             sendJson(ws, { type: 'final', text })
           },
           onEmpty: () => {
             if (closed || currentGen !== generation) return
+            finalSentMs ??= roundMs(performance.now() - wsOpenAtMs)
+            downstreamCount += 1
+            explicitCloseCategory ??= framesReceived === 0 ? 'NO_AUDIO_FRAME' : 'USER_RELEASED'
             sendJson(ws, { type: 'empty' })
           },
           onError: (code, errorMessage) => {
             if (closed || currentGen !== generation) return
+            downstreamCount += 1
+            explicitCloseCategory ??= code === 'VOICE_UPSTREAM_TIMEOUT' ? 'ASR_TASK_TIMEOUT' : 'UPSTREAM_ERROR'
             sendJson(ws, { type: 'error', code, message: verifyPrevisit ? formatPrevisitVoiceError(code) : errorMessage })
           },
         },
@@ -498,6 +645,7 @@ function handleVoiceSttConnection(
           return
         }
         activeSession = session
+        if (session.taskId !== undefined) latestTaskId = session.taskId
         for (const chunk of pendingBinary) {
           session.feedAudio(chunk)
         }
@@ -507,6 +655,12 @@ function handleVoiceSttConnection(
         clearPendingBinary()
         const code = error instanceof VoiceServiceError ? error.code : 'VOICE_UPSTREAM_FAILED'
         const errorMessage = error instanceof Error ? error.message : 'Failed to start voice recognition'
+        explicitCloseCategory ??= code === 'VOICE_UPSTREAM_AUTH_FAILED'
+          ? 'WS_AUTH_FAILED'
+          : code === 'VOICE_UPSTREAM_TIMEOUT'
+            ? 'ASR_CONNECT_TIMEOUT'
+            : 'UPSTREAM_ERROR'
+        downstreamCount += 1
         sendJson(ws, { type: 'error', code, message: verifyPrevisit ? formatPrevisitVoiceError(code) : errorMessage })
       }).finally(() => {
         if (openingAbort === controller) {
@@ -534,6 +688,7 @@ function handleVoiceSttConnection(
     }
 
     if (message.type === 'cancel') {
+      explicitCloseCategory = 'USER_CANCELLED'
       teardownSession('cancel')
       return
     }
@@ -602,6 +757,13 @@ export function attachVoiceSttWebSocket(
     socket.once('error', onPreUpgradeError)
 
     const headers = incomingMessageToHeaders(request)
+    const upgradeStartMs = performance.now()
+    const browserClass = classifyVoiceUserAgent(headers.get('user-agent'))
+    const logUpgradeReject = (status: 401 | 403 | 429 | 500, code: string) => {
+      if (previsit && process.env.VITEST === undefined) {
+        console.warn('[previsit-voice] upgrade-rejected', { status, code, browserClass })
+      }
+    }
     void (async () => {
       let actorId: string
       let verifyPrevisit: (() => void) | undefined
@@ -614,6 +776,7 @@ export function attachVoiceSttWebSocket(
           const protocols = (headers.get('sec-websocket-protocol') ?? '').split(',').map(s => s.trim())
           const binding = z.tuple([z.literal('cm-previsit-v1'), z.uuid()]).safeParse(protocols)
           if (!channel || !binding.success || request.url !== previsitVoicePath) {
+            logUpgradeReject(403, 'FORBIDDEN')
             rejectUpgrade(socket, 403, 'Previsit voice unavailable')
             return
           }
@@ -623,6 +786,7 @@ export function attachVoiceSttWebSocket(
             ? options.voice.isPrevisitVoiceAvailable(session.workspaceId, session.sessionId)
             : options.voice.getConfig().serverTokenConfigured
           if (!available) {
+            logUpgradeReject(403, 'VOICE_PROVIDER_UNCONFIGURED')
             rejectUpgrade(socket, 403, 'Previsit voice unavailable')
             return
           }
@@ -639,8 +803,10 @@ export function attachVoiceSttWebSocket(
         }
       } catch (error) {
         if (error instanceof IdentityError) {
+          logUpgradeReject(error.status === 401 ? 401 : 403, error.code)
           rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message, { code: error.code })
         } else {
+          logUpgradeReject(401, 'UNAUTHORIZED')
           rejectUpgrade(socket, 401, 'Authentication required for voice stream', { code: 'UNAUTHORIZED' })
         }
         return
@@ -652,8 +818,10 @@ export function attachVoiceSttWebSocket(
 
       const acquired = limiter.acquireSttConnection(actorId)
       if (!acquired.allowed) {
+        const limitCode = acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED'
+        logUpgradeReject(429, limitCode)
         rejectUpgrade(socket, 429, acquired.message, {
-          code: acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
+          code: limitCode,
           retryAfterSec: acquired.retryAfterSec,
         })
         return
@@ -666,6 +834,7 @@ export function attachVoiceSttWebSocket(
       socket.once('close', releaseSlot)
       socket.once('error', releaseSlot)
       socket.off('error', onPreUpgradeError)
+      const authMs = Math.max(0, Math.round(performance.now() - upgradeStartMs))
 
       try {
         wss.handleUpgrade(request, socket, head, (ws) => {
@@ -676,10 +845,12 @@ export function attachVoiceSttWebSocket(
             limiter.config.sttIdleTimeoutMs,
             verifyPrevisit,
             resolvePrevisitOverrides,
+            { isPrevisit: previsit, browserClass, authMs },
           )
         })
       } catch {
         releaseSlot()
+        logUpgradeReject(500, 'VOICE_UPGRADE_FAILED')
         rejectUpgrade(socket, 500, 'Failed to establish voice WebSocket connection', {
           code: 'VOICE_UPGRADE_FAILED',
         })
