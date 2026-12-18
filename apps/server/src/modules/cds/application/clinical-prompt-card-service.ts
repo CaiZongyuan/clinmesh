@@ -487,9 +487,10 @@ export class ClinicalPromptCardService {
         const pack = adviceInput.matchedPack
         const catalog = pack && host ? buildAdviceCandidates(pack, host.diagnoses(context), this.#buildOrderCatalogLookup(context)) : undefined
         const { visitFacts } = adviceInput
-        const chiefComplaint = host?.complaint(context, caseId) ?? ''
+        const detail = host?.readContext(context, caseId)
+        const chiefComplaint = detail?.chiefComplaint ?? ''
         const adviceResult = await generateOutpatientAdviceRevision({
-          clinicalContext: host && adviceContext(host.detail(context, caseId), adviceInput.asOf),
+          clinicalContext: detail && adviceContext(detail, adviceInput.asOf),
           availablePacks: adviceInput.availablePacks,
           visitFacts, chiefComplaint, retry: query.retryAdvice === true,
           commands: this.#commands,

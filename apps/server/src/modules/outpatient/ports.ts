@@ -40,6 +40,7 @@ import type {
   DirectIntakeInput,
   directIntakeResponseSchema,
   DirectIntakeSource,
+  DoctorCaseDetail,
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -659,7 +660,9 @@ export interface OutpatientPort {
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
   previsitSummary(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary
-  readDocumentChiefComplaint(context: ActorContext, caseId: string): string
+  readAdviceContext(context: ActorContext, caseId: string): Pick<DoctorCaseDetail,
+    'patient' | 'triage' | 'laboratoryRequests' | 'examinationRequests' | 'imagingRequests' | 'pathologyRequests'
+  > & { signed: ClinicalDocumentContent | undefined; chiefComplaint: string }
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {

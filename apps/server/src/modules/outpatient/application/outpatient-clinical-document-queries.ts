@@ -36,24 +36,6 @@ export class OutpatientClinicalDocumentQueries {
     return this.#context.documents.findSignedDocumentRoot(context, caseId) !== undefined
   }
 
-  readChiefComplaint(context: ActorContext, caseId: string): string {
-    const draft = this.#context.documents.findStructuredDocumentDraft(context, caseId)
-    if (draft) {
-      const content = clinicalDocumentDraftContentSchema.parse(JSON.parse(draft.content_json))
-      if (content.chiefComplaint !== undefined) return content.chiefComplaint
-    }
-    // 沿用病历详情的签署顺序，跳过旧版非结构化文书。主诉无需读取签署来源。
-    const rows = this.#context.documents.listSignedDocumentsForCase(context, caseId)
-    const compositions = this.#context.fhir.readBatch(context, 'Composition', rows.map(row => row.composition_id))
-    for (const row of rows.reverse()) {
-      const composition = compositions.get(row.composition_id)
-      if (!composition) throw new WorkflowError('WORKFLOW_CONFLICT', '找不到已签署的病历')
-      const content = structuredClinicalDocumentFromComposition(composition)
-      if (content) return content.chiefComplaint
-    }
-    return ''
-  }
-
   clinicalDocumentState(
     context: ActorContext,
     caseId: string,
