@@ -175,7 +175,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     await openRoleWorkspaceTab(user, '病历记录')
-    const record = await screen.findByRole('region', { name: '结构化病历' })
+    const record = await screen.findByRole('region', { name: '门诊病历' })
     expect(record).toBeTruthy()
     if (!hasTriage) {
       expect((within(record).getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('')
@@ -435,7 +435,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.click(screen.getByRole('tab', { name: '放射检查' }))
     expect(await within(await screen.findByRole('region', { name: '申请列表' })).findByRole('button', { name: `${issued.service.name} 待执行` })).toBeTruthy()
     // 医生没有任何操作，报告到达后页面自行出现。
-    expect(await screen.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
+    const imagingDetail = within(screen.getByRole('region', { name: '放射申请详情' }))
+    expect(await imagingDetail.findByText('胸部 CT 平扫未见明确肺结节。', {}, { timeout: 8_000 })).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: `${issued.service.name} 待查看` })).toBeTruthy()
   }, 15_000)
 
@@ -1125,14 +1126,18 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
   it('打开检验报告后仅记查看，保留历史版本', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
     await select(/血常规 待查看/)
-    expect(screen.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
+    const bloodCount = within(screen.getByRole('region', { name: '血常规' }))
+    expect(bloodCount.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
     const wbcRow = screen.getByRole('row', { name: /白细胞计数/ })
     expect(within(wbcRow).getByRole('cell', { name: '11.2' })).toBeTruthy()
     expect(within(wbcRow).getByRole('cell', { name: '10^9/L' })).toBeTruthy()
     expect(screen.getByRole('cell', { name: '3.5-9.5 x10^9/L' })).toBeTruthy()
     expect(screen.getByText('偏高')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
-    expect(screen.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
+    expect(bloodCount.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
+    expect(screen.getByText('复核后 C 反应蛋白正常。').closest('section')).toBe(
+      screen.getByRole('heading', { name: '本院报告' }).closest('section'),
+    )
     await user.click(screen.getByRole('button', { name: '阅读：lab-cbc' }))
     const reader = await screen.findByRole('dialog', { name: /本次报告/ })
     expect(within(reader).queryByRole('checkbox')).toBeNull()
@@ -1140,11 +1145,12 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await user.keyboard('{Escape}')
     await select(/C 反应蛋白 已复核/)
     expect(screen.getByText('第 2 版（当前）')).toBeTruthy()
-    expect(screen.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
+    const crp = within(screen.getByRole('region', { name: 'C 反应蛋白' }))
+    expect(crp.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
     expect(screen.queryByRole('cell', { name: /12 mg\/L/ })).toBeNull()
     await user.click(screen.getByText('历史版本'))
     expect(screen.getByText('第 1 版（已替代）')).toBeTruthy()
-    expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+    expect(crp.getByText('C 反应蛋白升高。')).toBeTruthy()
   })
 
   it('recovers a laboratory cancellation conflict after switching patients', async () => {
@@ -1199,7 +1205,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(await screen.findByText('等待检验结果')).toBeTruthy()
     polling.makeReportReady()
     await waitFor(() => {
-      expect(screen.getByText('C 反应蛋白升高。')).toBeTruthy()
+      expect(within(screen.getByRole('region', { name: 'C 反应蛋白' })).getByText('C 反应蛋白升高。')).toBeTruthy()
     }, { timeout: 3_000 })
     const referenceRangeCell = screen.getByRole('cell', { name: '0-8 mg/L' })
     expect(referenceRangeCell.textContent).toBe('0-8 mg/L')
