@@ -70,6 +70,7 @@ import {
   buildDesensitizedAssistPayload,
   parsePrevisitRecognition,
   type VisionRejection,
+  type MedicationParseStats,
   buildRuleAssistResponse,
   buildSafeLlmFollowUpsResponse,
   buildSafeLlmInterjectResponse,
@@ -1039,14 +1040,18 @@ export class PrevisitService {
       throw new PrevisitAttachmentError('INVALID_INPUT', '当前附件不支持识别，可供接诊医生查看')
     }
     let rejection: VisionRejection | undefined
+    let medicationStats: MedicationParseStats | undefined
+    const taskId = `previsit-vision:${randomUUID()}`
     let result: PrevisitRecognitionResult
     try {
       result = await vision.recognize({
         sessionId: session.sessionId,
         attachment, assertCurrent, signal: AbortSignal.any([signal, AbortSignal.timeout(this.#turnAiTimeoutMs)]),
-        parse: raw => parsePrevisitRecognition(raw, attachment.ref.kind, reason => { rejection = reason }),
+        parse: raw => parsePrevisitRecognition(
+          raw, attachment.ref.kind, reason => { rejection = reason }, stats => { medicationStats = stats },
+        ),
         usageContext: {
-          workspaceId: session.workspaceId, epoch: session.epoch, taskId: `previsit-vision:${randomUUID()}`,
+          workspaceId: session.workspaceId, epoch: session.epoch, taskId,
           caseId: visit.caseId, stage: 'previsit-vision', trigger: 'manual',
           sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
         },
@@ -1060,13 +1065,14 @@ export class PrevisitService {
       assertCurrent()
       if (signal.aborted) return { status: 'unavailable' }
       delivered = result.status === 'recognized'
-      if (result.status !== 'recognized' && process.env.VITEST === undefined) {
-        // Log only category enums (never attachment filenames, raw image data, or provider response text).
-        console.warn('[previsit-vision] unavailable', {
-          kind: attachment.ref.kind,
-          reason: result.reason ?? rejection ?? 'no-usable-reply',
-          isTrial: session.trial !== undefined,
-        })
+      if (process.env.VITEST === undefined) {
+        // Only correlation ID, enums and aggregate counts. Never log the image or model text.
+        const metrics = { taskId, kind: attachment.ref.kind, isTrial: session.trial !== undefined, ...medicationStats }
+        if (result.status !== 'recognized') {
+          console.warn('[previsit-vision] unavailable', { ...metrics, reason: result.reason ?? rejection ?? 'no-usable-reply' })
+        } else if (medicationStats) {
+          console.info('[previsit-vision] medication', metrics)
+        }
       }
       return result
     } finally {

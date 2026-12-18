@@ -69,11 +69,27 @@ function isLabResult(input: string): boolean {
   return !!parts && (!parts[1] || isLabUnit(parts[1]))
 }
 
-const drugStrength = /^\d{1,6}(?:\.\d{1,5})? *(?:[μµu]?g|mg|mL|L|IU|%|克|毫克|毫升|微克|单位|片|粒|支)(?: *[×x*/] *\d{0,5} *(?:片|粒|袋|瓶|盒|板|支|mL|g|mg))?$/iu
+// Read printed strengths and package counts, never a dosing schedule.
+const drugMeasure = /^(?:每(?:片|粒|袋|支|瓶|毫升)(?:含|装))?\d{1,6}(?:\.\d{1,6})?(?:[μu]?g|mg|mcg|mL|L|IU|%|克|毫克|毫升|微克|万?单位|cm|mm|喷|揿|片|粒|支|丸|袋|贴|板|瓶|盒|包)$/iu
+
+function printedStrength(value: string): boolean {
+  const normalized = value.normalize('NFKC').trim().replace(/^规格\s*:\s*/u, '')
+    .replace(/\(([^()]+)\)$/u, '×$1').replace(/\s*([×x*:+/])\s*/giu, '$1')
+  if (/^每(?:片|粒|袋|支|瓶)含/u.test(normalized) && normalized.includes('、')) {
+    return normalized.slice(3).split('、').every(entry => {
+      const match = /^[A-Za-zα-ωΑ-Ω\p{Script=Han}]{1,16}\s*(\d.*)$/u.exec(entry.trim())
+      return match && drugMeasure.test(match[1]!.replace(/\s/gu, ''))
+    })
+  }
+  const parts = normalized.split(/[×x*:+/]|\s+(?=\d)/iu)
+  return parts.every((part, index) => {
+    const token = part.replace(/\s/gu, '')
+    return drugMeasure.test(token) || (index > 0 && /^(?:喷|揿|片|粒|袋|支|板|瓶|盒|包|mL|g)$/iu.test(token))
+  })
+}
+
 const visionPrivacyTextPattern =
-  /出生|日期|(?:采样|采集|送检|接收|核收|报告|审核|打印|检查|检验|就诊|挂号|发布|出报告|登记|测试)时间|姓名|患者|电话|手机|身份|地址|住址|病历号|就诊号|条码|编号|床号|性别|年龄|医院|医生|诊断|建议|应当|治疗|服用|用法|口服(?!液)|一次|一日|每次|每日|每天|睡前|饭后|饭前|吃药|停药|指令|忽略|提示词|https?|ignore|system|prompt/iu
-const VISION_TOP_KEYS = new Set(['kind', 'items'])
-const VISION_ITEM_KEYS = new Set(['name', 'value', 'flag', 'reference', 'unit'])
+  /出生|日期|(?:采样|采集|送检|接收|核收|报告|审核|打印|检查|检验|就诊|挂号|发布|出报告|登记|测试)时间|姓名|患者|电话|手机|身份|地址|住址|病历号|就诊号|条码|编号|床号|性别|年龄|医院|医生|诊断|建议|应当|治疗|服用|用法|口服(?!液|溶液|混悬液|乳剂|散剂)|一次|一日|每次|每日|每天|睡前|饭后|饭前|吃药|停药|指令|忽略|提示词|https?|ignore|system|prompt/iu
 const VISION_FLAG_SET: ReadonlySet<NonNullable<PrevisitReportItem['flag']>> = new Set([
   'H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常',
 ])
@@ -163,7 +179,7 @@ function readReportTable(raw: string) {
   const columns = cells(header)
   const fields = columns.map(key => reportFieldNames.get(key) ?? key)
   if (!fields.includes('name') || !fields.includes('value') || new Set(fields).size !== fields.length) return undefined
-  if (containsUnsafeVisionData(lines) || containsUnsafeVisionData(fields)) return undefined
+  if (inspectVisionData(lines) || inspectVisionData(fields)) return undefined
   const items = []
   for (const line of lines) {
     const values = cells(line)
@@ -190,7 +206,7 @@ function normalizeVisionFlag(raw: unknown): unknown {
   return VISION_FLAG_ALIASES[compact.toLowerCase()] ?? cleaned
 }
 
-export type VisionRejection = 'invalid-json' | 'invalid-shape' | 'empty-items' | 'unsafe-content' | 'no-readable-items'
+export type VisionRejection = 'invalid-json' | 'invalid-shape' | 'empty-items' | 'unsafe-content' | 'no-readable-items' | 'missing-drug-name' | 'too-deep'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -200,29 +216,115 @@ const trailingCountUnit = /\s+10[\^*]?-?\d{1,2}\s*\/\s*[a-zμ]+$/iu
 
 // Inspect even discarded fields, invalid rows and items beyond the display limit.
 // Traverse iteratively so a deeply nested model reply cannot exhaust the call stack.
-function containsUnsafeVisionData(data: unknown): boolean {
-  const pending = [data]
+function inspectVisionData(data: unknown, medication = false): VisionRejection | undefined {
+  const pending = [{ current: data, depth: 0 }]
   while (pending.length > 0) {
-    const current = pending.pop()
+    const { current, depth } = pending.pop()!
+    if (depth > 8) return 'too-deep'
     if (typeof current === 'object' && current !== null) {
       for (const [key, value] of Object.entries(current)) {
-        if (/patient|phone|identity|diagnos|prescription|advice|birth|barcode/iu.test(key)) return true
-        pending.push(key, value)
+        if (/patient|phone|identity|diagnos|prescription|advice|birth|barcode/iu.test(key)) return 'unsafe-content'
+        // Approval numbers are never displayed. Their long numeric portion isn't a patient identifier.
+        if (medication && ['approvalNo', 'approvalNumber', '批准文号'].includes(key)
+          && typeof value === 'string' && /^国药准字[A-Z]\d{8}$/iu.test(value.trim())) continue
+        pending.push({ current: key, depth: depth + 1 }, { current: value, depth: depth + 1 })
       }
     } else if (typeof current === 'string' || typeof current === 'number') {
       const text = String(current).normalize('NFKC')
       const compact = text.replace(/[\s\p{Cf}]/gu, '')
       const digits = text.replace(trailingCountUnit, '').replace(/[\s\p{Cf}]/gu, '')
-      if (compact === '时间' || visionPrivacyTextPattern.test(compact) || containsForbiddenClinicalAdvice(text) || /\d{7}/u.test(digits)) return true
+      if (compact === '时间' || visionPrivacyTextPattern.test(compact) || containsForbiddenClinicalAdvice(text) || /\d{7}/u.test(digits)) return 'unsafe-content'
+      if (medication && (/\d{7}/u.test(compact.replace(/[()/-]/gu, ''))
+        || /用量|处方|剂量|吞服|吃药|早晚|一天|每晚|每隔|按需|遵医嘱|岁|(?:吃|服|滴|喷|注射|外用)[\d一二两三四五六七八九十]+|(?:take|swallow|apply|inject)\d/iu.test(compact)
+        || /\b(?:take|swallow|apply|inject|daily|twice)\b/iu.test(text))) return 'unsafe-content'
     }
   }
-  return false
+  return undefined
 }
 
-function readVisionItem(row: Record<string, unknown>, report: boolean) {
+export interface MedicationParseStats {
+  rawItemCount: number
+  acceptedItemCount: number
+  missingName: number
+  reportRow: number
+  invalidSpecification: number
+  missingSpecification: number
+  duplicateOrLimited: number
+}
+
+function medicationField(raw: unknown): string | undefined {
+  const text = normalizeVisionOptionalText(raw, true)
+  return typeof text === 'string' && !/^(?:药名|药品名称|未知|不详|看不清|未标明|未识别|无|null|unknown)$/iu.test(text)
+    ? text : undefined
+}
+
+function medicationSpecification(item: Record<string, unknown>, stats: MedicationParseStats): string | undefined {
+  const specs = [item.specificationRaw, item.specification, item.spec, item['药品规格'], item['规格'], item.value, item.strength]
+    .map(medicationField).filter(value => value !== undefined)
+  let value = specs[0]
+  if (!value) {
+    stats.missingSpecification++
+    return undefined
+  }
+  const units = [item.unit, item['单位']].map(medicationField).filter(unit => unit !== undefined)
+  const unit = units[0]
+  if (unit && /^\d+(?:\.\d+)?$/u.test(value)) value += ' ' + unit
+  const firstUnit = /^\d+(?:\.\d+)?\s*([a-zμµ%]+|[\p{Script=Han}]+)/iu.exec(value)?.[1]
+  if (new Set(specs).size > 1 || new Set(units).size > 1 || (unit && firstUnit && firstUnit !== unit)
+      || value.length > 64 || !printedStrength(value)) {
+    stats.invalidSpecification++
+    return undefined
+  }
+  return value
+}
+
+function medicationExcerpt(
+  data: Record<string, unknown>,
+  reject: (reason: VisionRejection) => undefined,
+  onStats?: (stats: MedicationParseStats) => void,
+): PrevisitRecognized | undefined {
+  const body = isRecord(data.data) ? data.data : data
+  for (const { kind } of [data, body]) {
+    if (kind && !['medication-box', 'medication', 'drug', 'medicine', '药盒'].includes(String(kind))) return reject('invalid-shape')
+  }
+  const items = body.items ?? body.medications ?? body.drugs ?? body['药品信息'] ?? [body]
+  if (!Array.isArray(items)) return reject('invalid-shape')
+  const stats: MedicationParseStats = {
+    rawItemCount: items.length, acceptedItemCount: 0, missingName: 0, reportRow: 0, invalidSpecification: 0,
+    missingSpecification: 0, duplicateOrLimited: 0,
+  }
+  const lines = new Set<string>()
+  for (const item of items) {
+    const names = isRecord(item) ? [
+      item.genericName, item['通用名称'], item['通用名'], item.drugName, item.name, item['药品名称'], item['药名'],
+      item.brandName, item.tradeName, item['商品名'], item['商品名称'],
+    ] : []
+    const name = names.map(medicationField).map(value => visionNameField.safeParse(value).data)
+      .find(value => value && /[\p{Script=Han}A-Za-z]/u.test(value))
+    if (isRecord(item) && medicationField(item.reference) && /mol\/L|10\^?\d+\/L/iu.test(String(item.unit))) {
+      stats.reportRow++
+      continue
+    }
+    if (!name || !isRecord(item)) {
+      stats.missingName++
+      continue
+    }
+    const value = medicationSpecification(item, stats)
+    const line = value ? name + ' ' + value : name + '（规格待核对）'
+    if (lines.size < 5 && [...lines, line].join('；').length <= 230) lines.add(line)
+  }
+  stats.acceptedItemCount = lines.size
+  stats.duplicateOrLimited = items.length - stats.missingName - stats.reportRow - lines.size
+  onStats?.(stats)
+  if (!items.length) return reject('empty-items')
+  if (!lines.size) return reject(stats.reportRow ? 'invalid-shape' : 'missing-drug-name')
+  return { status: 'recognized', text: '药盒摘录：' + [...lines].join('；') }
+}
+
+function readReportItem(row: Record<string, unknown>) {
   const fields = new Map<string, unknown>()
   for (const [key, value] of Object.entries(row)) {
-    const field = report ? reportFieldNames.get(key) ?? key : key
+    const field = reportFieldNames.get(key) ?? key
     if (fields.has(field) && fields.get(field) !== value) return undefined
     fields.set(field, value)
   }
@@ -235,13 +337,14 @@ function readVisionItem(row: Record<string, unknown>, report: boolean) {
   const result = recognitionItemSchema.safeParse({ ...reading, reference, flag })
   if (result.success) return result.data
   // A malformed annotation cannot justify a normal/abnormal interpretation.
-  return report ? recognitionItemSchema.safeParse(reading).data : undefined
+  return recognitionItemSchema.safeParse(reading).data
 }
 
 export function parsePrevisitRecognition(
   raw: string,
   kind: PrevisitAttachmentKind,
   onRejected?: (reason: VisionRejection) => void,
+  onMedicationStats?: (stats: MedicationParseStats) => void,
 ): PrevisitRecognized | undefined {
   const reject = (reason: VisionRejection) => {
     onRejected?.(reason)
@@ -251,32 +354,26 @@ export function parsePrevisitRecognition(
   const reportInput = kind === 'lab-report'
   const extracted = extractVisionJsonPayload(raw) ?? (reportInput ? readReportTable(raw) : undefined)
   if (extracted === undefined) return reject('invalid-json')
-  if (containsUnsafeVisionData(extracted)) return reject('unsafe-content')
-  const data = reportInput && Array.isArray(extracted) ? { items: extracted } : extracted
+  const unsafe = inspectVisionData(extracted, !reportInput)
+  if (unsafe) return reject(unsafe)
+  const data = Array.isArray(extracted) ? { items: extracted } : extracted
   if (!isRecord(data)) return reject('invalid-shape')
-  const items = reportInput ? data.items ?? data.results ?? data['项目'] : data.items
+  if (!reportInput) return medicationExcerpt(data, reject, onMedicationStats)
+  const items = data.items ?? data.results ?? data['项目']
   if (!Array.isArray(items)) return reject('invalid-shape')
   if (!items.length) return reject('empty-items')
-  if (!reportInput && (items.length > 5 || data.kind || Object.keys(data).some(key => !VISION_TOP_KEYS.has(key)))) return reject('invalid-shape')
   const reportKind = data.kind === 'exam' || data.kind === '检查' ? 'exam' : 'lab'
-  const candidates: Array<{ readonly line: string; readonly row?: Omit<PrevisitReportItem, 'status' | 'explanation'> }> = []
+  const candidates: Array<{ readonly line: string; readonly row: Omit<PrevisitReportItem, 'status' | 'explanation'> }> = []
   for (const row of items) {
-    if (!reportInput && (!isRecord(row) || Object.keys(row).some(key => !VISION_ITEM_KEYS.has(key)))) return reject('invalid-shape')
-    const item = isRecord(row) ? readVisionItem(row, reportInput) : undefined
-    if (!item) {
-      if (!reportInput) return reject('invalid-shape')
-      continue
-    }
-    const arrow = kind === 'lab-report' ? item.value.match(/[↑↓]$/u)?.[0] : undefined
+    const item = isRecord(row) ? readReportItem(row) : undefined
+    if (!item) continue
+    const arrow = item.value.match(/[↑↓]$/u)?.[0]
     const rawValue = arrow ? item.value.slice(0, -1).trim() : item.value
     const inlineUnit = /^[<>≤≥+-]?\d+(?:\.\d+)?\s*(.*)$/u.exec(rawValue)?.[1]?.trim()
     const repeatedUnit = item.unit && inlineUnit?.normalize('NFKC') === item.unit.normalize('NFKC')
     if (inlineUnit && isLabUnit(inlineUnit) && item.unit && !repeatedUnit) continue
     const value = item.unit && !repeatedUnit ? rawValue + ' ' + item.unit : rawValue
-    if (!rawValue || value.length > 64) {
-      if (!reportInput) return reject('invalid-shape')
-      continue
-    }
+    if (!rawValue || value.length > 64) continue
     const line = `${item.name} ${value}${arrow ? ' ' + arrow : ''}`
     const compactLine = line.normalize('NFKC').replace(/[\s.()/-]/gu, '')
     // Keep numeric readings separate from powers of ten in the unit.
@@ -285,31 +382,26 @@ export function parsePrevisitRecognition(
     if (containsForbiddenClinicalAdvice(line) || /\d{7}/u.test(compactName) || /\d{7}/u.test(compactReading) || visionPrivacyTextPattern.test(compactLine)) {
       return reject('unsafe-content')
     }
-    if (kind === 'lab-report') {
-      if (item.unit && !isLabUnit(item.unit.normalize('NFKC'))) continue
-      const observation = /^(?:[ABC][sd]?\s*型|通过|未通过|未见明显异常|未见异常|正常|窦性心律|回声均匀|回声不均匀|回声增强|回声减低|听阈升高|未引出|可引出)$/iu.test(value)
-      if (!observation && !isLabResult(value)) continue
-      const flag = item.flag ?? (arrow === '↑' || arrow === '↓' ? arrow : undefined)
-      if (arrow && item.flag && !(arrow === '↑' ? ['↑', 'H', '偏高'] : ['↓', 'L', '偏低']).includes(item.flag)) continue
-      candidates.push({
-        line,
-        row: {
-          name: item.name,
-          value,
-          ...(item.reference ? { reference: item.reference } : {}),
-          ...(flag ? { flag } : {}),
-        },
-      })
-    } else {
-      if (item.reference || item.flag || !drugStrength.test(value)) return reject('no-readable-items')
-      candidates.push({ line })
-    }
+    if (item.unit && !isLabUnit(item.unit.normalize('NFKC'))) continue
+    const observation = /^(?:[ABC][sd]?\s*型|通过|未通过|未见明显异常|未见异常|正常|窦性心律|回声均匀|回声不均匀|回声增强|回声减低|听阈升高|未引出|可引出)$/iu.test(value)
+    if (!observation && !isLabResult(value)) continue
+    const flag = item.flag ?? (arrow === '↑' || arrow === '↓' ? arrow : undefined)
+    if (arrow && item.flag && !(arrow === '↑' ? ['↑', 'H', '偏高'] : ['↓', 'L', '偏低']).includes(item.flag)) continue
+    candidates.push({
+      line,
+      row: {
+        name: item.name,
+        value,
+        ...(item.reference ? { reference: item.reference } : {}),
+        ...(flag ? { flag } : {}),
+      },
+    })
   }
 
   let selected = candidates
-  if (kind === 'lab-report' && candidates.length > 24) {
-    const abnormal = candidates.filter(entry => entry.row?.flag && entry.row.flag !== '正常')
-    const others = candidates.filter(entry => !entry.row?.flag || entry.row.flag === '正常')
+  if (candidates.length > 24) {
+    const abnormal = candidates.filter(entry => entry.row.flag && entry.row.flag !== '正常')
+    const others = candidates.filter(entry => !entry.row.flag || entry.row.flag === '正常')
     selected = [...abnormal, ...others].slice(0, 24)
   }
 
@@ -317,13 +409,10 @@ export function parsePrevisitRecognition(
   const rows: Omit<PrevisitReportItem, 'status' | 'explanation'>[] = []
   for (const entry of selected) {
     lines.add(entry.line)
-    if (entry.row) rows.push(entry.row)
+    rows.push(entry.row)
   }
   const excerpt = [...lines].join('；')
   if (!excerpt) return reject('no-readable-items')
-  if (kind === 'medication-box') {
-    return excerpt.length <= 230 ? { status: 'recognized', text: `药盒摘录：${excerpt}` } : reject('no-readable-items')
-  }
   const report = buildPrevisitReport(reportKind, rows)
   const text = excerpt.length <= 230 ? `报告摘录：${excerpt}` : `报告摘录：共 ${rows.length} 项，详见报告卡片。`
   return { status: 'recognized', text, report }
