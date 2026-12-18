@@ -16,6 +16,7 @@ import { InpatientDoctorPatientList } from './inpatient-doctor-patient-list.tsx'
 import { InpatientMonitoring } from './inpatient-monitoring.tsx'
 import { useMonitoringTrackPrefsStore } from './inpatient-monitoring-track-registry.ts'
 import { InpatientPatientWorkspace } from './inpatient-patient-workspace.tsx'
+import { useInpatientQueueSortStore } from './inpatient-queue-sort.ts'
 import { InpatientWardBoard } from './inpatient-ward-board.tsx'
 
 const nowIso = '2026-08-24T10:00:00+08:00'
@@ -221,6 +222,7 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   useMonitoringTrackPrefsStore.getState().resetDefaults()
+  useInpatientQueueSortStore.getState().hydrateFromStorage()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 })
 
@@ -230,6 +232,7 @@ afterEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   useMonitoringTrackPrefsStore.getState().resetDefaults()
+  useInpatientQueueSortStore.getState().hydrateFromStorage()
 })
 
 describe('Inpatient Daily Care & Health Monitoring UI (#970)', () => {

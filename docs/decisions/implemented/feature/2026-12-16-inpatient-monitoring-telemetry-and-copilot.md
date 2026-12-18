@@ -17,7 +17,7 @@ Status: implemented
    - 在 `packages/contracts/src/inpatient-monitoring.ts` 新增 `inpatientWardMonitoringOverviewSchema`，于 `hisOperationCatalog` 注册只读操作 `inpatient.ward-monitoring.read`（`GET /api/his/v1/inpatient/ward-monitoring`，CLI `clinmesh inpatient monitoring ward --ward-id ward-general`，同步更新 `apps/cli/skills/clinmesh-inpatient/SKILL.md`、漂移测试及 `agent-his-tools.ts` 输出压缩），聚合全病区床位最新体征、MEWS、24h 净平衡、护理上报、围术期待决策与风险分层。
    - 在 `preview-demo-service.ts` 复用既有心肾专病 authored cases 预置心内一病区 3 位分层在床患者（1 床周秀兰待同台 PCI+窦缓、2 床赵德明高危 MEWS 4+少尿超负荷+CKD3b、3 床林建国术后平稳待评估出院）并保留 4 床空床承接门诊绿色通道转诊，同时通过虚拟时钟推进错峰生成真实多班次体征、MAR 给药、基线检验、心电图/心超与造影事件。
 2. **病区床位全景监护板与单床临床流程清晰化（`#1032`）**：
-   - 新增 `apps/web/src/features/inpatient/inpatient-ward-board.tsx` 作为住院医生默认主页，重构 `inpatient-doctor-patient-list.tsx` 增加「病区全景监护板」顶部入口与风险筛选。
+   - 新增 `apps/web/src/features/inpatient/inpatient-ward-board.tsx` 作为住院医生默认全宽主页（未选患者前自动隐藏左侧队列与顶部空心流程条，彻底消除左中重复）；进入单床后自动展开 `inpatient-doctor-patient-list.tsx`（与病区板共享 `inpatient-queue-sort.ts` 五维排序），并通过单床患者头部的 `← 病区` 按钮与全局顶栏 `住院工作台 /` 面包屑双向返回病区全景板。
    - 在 `inpatient-patient-workspace.tsx` 增加 6 步可交互「临床诊疗进度条」与统一可点击预警带，于 `inpatient-stage-activity.ts` 按「入院 / 临床诊疗 / 院务结案」分组并补齐待办悬浮明细 `pendingTooltip`；对 `inpatient-doctor` 隐藏「诊断医嘱」内重复的护理体征表单（保留 `ward-nurse` 原有入口不回退）。
 3. **Chart.js 语义 Token 多轨监测、标准三测单与专科结果聚合（`#1033`）**：
    - 新增 `inpatient-chart-theme.ts` 运行时解析语义 CSS 变量为 RGBA 并监听主题与暗黑模式切换，彻底杜绝组件内硬编码十六进制色值。

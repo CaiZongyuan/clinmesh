@@ -21,7 +21,7 @@ import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-gro
 import { TabsContent } from '@clinmesh/ui/components/tabs'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { CheckIcon, SparklesIcon } from 'lucide-react'
+import { ArrowLeftIcon, CheckIcon, SparklesIcon } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@clinmesh/ui/components/dropdown-menu'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -110,7 +110,7 @@ function InpatientAssistantPrepared({ locale, pci, activeStage, onOpenSurgery }:
   </section>
 }
 
-type Props = { allowTransfers: boolean; admission: InpatientAdmission; admissions: InpatientAdmission[]; catalog: z.infer<typeof inpatientCatalogSchema> | undefined; initialStage?: InpatientStage | undefined; session: SessionContext; locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; queue?: ReactNode; notices?: ReactNode; onBeforeRecordAction?: React.ComponentProps<typeof InpatientRecord>['onBeforeRecordAction']; recordContinuation?: ReactNode }
+type Props = { allowTransfers: boolean; admission: InpatientAdmission; admissions: InpatientAdmission[]; catalog: z.infer<typeof inpatientCatalogSchema> | undefined; initialStage?: InpatientStage | undefined; session: SessionContext; locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; queue?: ReactNode; notices?: ReactNode; onBackToWard?: (() => void) | undefined; onBeforeRecordAction?: React.ComponentProps<typeof InpatientRecord>['onBeforeRecordAction']; recordContinuation?: ReactNode }
 
 const stageOwners: Record<InpatientStage, string[]> = {
   admission: ['病区护士接诊分床'], monitoring: ['病区护士记录体征与照料', '自动计算 MEWS 预警', '住院医生查房评估'], orders: ['住院医生开立医嘱', '病区护士校对', '药师发药', '病区护士执行'],
@@ -125,7 +125,7 @@ const stageOwnersEn: Record<InpatientStage, string[]> = {
   record: ['Inpatient doctor submits record', 'Medical records staff review coding', 'Archive'], drg: ['Inpatient doctor confirms diagnoses & procedures', 'AI pre-grouping', 'Coding review'],
 }
 
-export function InpatientPatientWorkspace({ admission, admissions, catalog, allowTransfers, initialStage, session, locale, write, queue, notices, onBeforeRecordAction, recordContinuation }: Props): React.JSX.Element {
+export function InpatientPatientWorkspace({ admission, admissions, catalog, allowTransfers, initialStage, session, locale, write, queue, notices, onBackToWard, onBeforeRecordAction, recordContinuation }: Props): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const role = session.actor.roleCode, nurse = role === 'ward-nurse', doctor = role === 'inpatient-doctor', cashier = role === 'cashier'
   const drgQuery = useInpatientDrgQuery({ admission, session, active: doctor })
@@ -427,7 +427,23 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     }
   }, [completedCommand, write.mutation.isError, write.mutation.isSuccess])
   const inlineKeys = cashier ? ['deposit', 'charges'] : role === 'medical-records' ? ['record'] : []
-  const patient = <section aria-label={t('当前住院患者', 'Current inpatient')}><InpatientPatientHeader name={admission.patientName}
+  const patient = <section aria-label={t('当前住院患者', 'Current inpatient')}><InpatientPatientHeader
+    leading={doctor && onBackToWard ? (
+      <Button
+        aria-label={t('返回病区全景监护板', 'Back to ward telemetry board')}
+        className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+        data-testid="inpatient-back-to-ward-btn"
+        size="xs"
+        title={t('返回病区全景监护板', 'Back to ward telemetry board')}
+        type="button"
+        variant="outline"
+        onClick={onBackToWard}
+      >
+        <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
+        <span>{t('病区', 'Ward')}</span>
+      </Button>
+    ) : undefined}
+    name={admission.patientName}
     identity={identity.isPending ? <Skeleton className="h-4 w-24" /> : identity.data ? <>{gender} · {age !== undefined && age >= 0 ? t(`${age} 岁`, `${age} years`) : t('年龄待核对', 'Age unavailable')}</> : undefined}
     location={<>{bed?.name ? bedDisplay : place} · {careDay === undefined ? t('尚未入科', 'Not yet admitted') : fixedStay ? t(`住院 ${careDay} 天`, `${careDay}d stay`) : t(`住院第 ${careDay} 天`, `Day ${careDay}`)}</>}
     status={inpatientStatus(admission, locale, role)}

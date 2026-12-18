@@ -1,8 +1,6 @@
 import type { InpatientAdmission, inpatientCatalogSchema } from '@clinmesh/contracts/inpatient'
 import type {
-  InpatientNursingLevel,
   InpatientWardBedMonitoringItem,
-  InpatientWardBedRiskTier,
   InpatientWardMonitoringOverview,
 } from '@clinmesh/contracts/inpatient-monitoring'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -21,80 +19,34 @@ import {
   ArrowDownWideNarrowIcon,
   ArrowUpDownIcon,
   ArrowUpNarrowWideIcon,
-  LayoutGridIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import { z } from 'zod'
+import { useEffect, useMemo, useState } from 'react'
+import type { z } from 'zod'
 import { inpatientCareDay } from '../../shell/inpatient-scope.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InpatientFundingBadge } from '../billing-drg/index.ts'
 import { mewsBadgeClass, nursingLevelLabel } from './inpatient-monitoring-labels.ts'
 import { inpatientStatus } from './inpatient-patient-workspace.tsx'
+import {
+  bedTodoScore,
+  describeQueueSortDir,
+  NURSING_LEVEL_RANK,
+  queueSortOptions,
+  RISK_TIER_RANK,
+  useInpatientQueueSortStore,
+  type QueueSortDir,
+  type QueueSortKey,
+} from './inpatient-queue-sort.ts'
+
+export type { QueueSortDir, QueueSortKey }
 
 type QueueFilter = 'all' | 'high' | 'todo'
-
-export type QueueSortKey = 'risk' | 'bed' | 'todo' | 'nursing' | 'admitted'
-export type QueueSortDir = 'asc' | 'desc'
-
-const QUEUE_SORT_STORAGE_KEY = 'clinmesh.inpatient.doctor-queue-sort.v1'
-
-const storedQueueSortSchema = z.object({
-  dir: z.enum(['asc', 'desc']),
-  key: z.enum(['risk', 'bed', 'todo', 'nursing', 'admitted']),
-})
-
-type StoredQueueSort = z.infer<typeof storedQueueSortSchema>
-
-const RISK_TIER_RANK: Record<InpatientWardBedRiskTier, number> = {
-  empty: 4,
-  high: 0,
-  low: 3,
-  medium: 1,
-  watch: 2,
-}
-
-const NURSING_LEVEL_RANK: Record<InpatientNursingLevel, number> = {
-  'level-1': 1,
-  'level-2': 2,
-  'level-3': 3,
-  special: 0,
-}
-
-function defaultQueueSortDir(key: QueueSortKey): QueueSortDir {
-  return key === 'bed' ? 'asc' : 'desc'
-}
-
-function readStoredQueueSort(): StoredQueueSort {
-  try {
-    const raw = window.localStorage.getItem(QUEUE_SORT_STORAGE_KEY)
-    if (!raw) return { dir: 'desc', key: 'risk' }
-    const parsed = storedQueueSortSchema.safeParse(JSON.parse(raw))
-    if (parsed.success) return parsed.data
-  } catch {
-    // Ignore storage access or malformed JSON errors.
-  }
-  return { dir: 'desc', key: 'risk' }
-}
-
-function writeStoredQueueSort(value: StoredQueueSort): void {
-  try {
-    window.localStorage.setItem(QUEUE_SORT_STORAGE_KEY, JSON.stringify(value))
-  } catch {
-    // Ignore storage access errors in restricted browsers.
-  }
-}
 
 function admissionTodoScore(
   item: InpatientAdmission,
   bed: InpatientWardBedMonitoringItem | undefined,
 ): number {
-  let score = 0
-  if (bed) {
-    score += bed.unacknowledgedEscalationCount * 3
-    if (bed.hasStandbyPciDecision) score += 4
-    score += bed.pendingSurgeryCount * 2
-    score += bed.unacknowledgedReportCount
-  }
+  let score = bedTodoScore(bed)
   if (item.financialStatus === 'settled' && item.recordStatus === 'open') {
     score += 1
   }
@@ -106,7 +58,7 @@ function parseAdmissionTimestamp(item: InpatientAdmission): number {
   return Number.isNaN(ts) ? 0 : ts
 }
 
-/** 医生站左栏临床患者队列：顶部直达病区全景监护板，支持风险/待办筛选与多维度排序，展示床位、主诊断、MEWS 与生命体征摘要。 */
+/** 医生站左栏临床患者队列：支持风险/待办筛选与多维度排序，展示床位、主诊断、MEWS 与生命体征摘要。 */
 export function InpatientDoctorPatientList({
   admissions,
   viewedId,
@@ -127,21 +79,19 @@ export function InpatientDoctorPatientList({
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => (zh ? cn : en)
   const [filter, setFilter] = useState<QueueFilter>('all')
-  const [sortState, setSortState] = useState<StoredQueueSort>(() => readStoredQueueSort())
+  const sortKey = useInpatientQueueSortStore(state => state.key)
+  const sortDir = useInpatientQueueSortStore(state => state.dir)
+  const setSortKey = useInpatientQueueSortStore(state => state.setSortKey)
+  const toggleSortDir = useInpatientQueueSortStore(state => state.toggleSortDir)
+  const hydrateFromStorage = useInpatientQueueSortStore(state => state.hydrateFromStorage)
 
-  const handleSortKeyChange = (nextKey: QueueSortKey) => {
-    const next: StoredQueueSort = { dir: defaultQueueSortDir(nextKey), key: nextKey }
-    setSortState(next)
-    writeStoredQueueSort(next)
-  }
+  useEffect(() => {
+    hydrateFromStorage()
+  }, [hydrateFromStorage])
 
-  const handleToggleSortDir = () => {
-    setSortState((prev) => {
-      const next: StoredQueueSort = { dir: prev.dir === 'asc' ? 'desc' : 'asc', key: prev.key }
-      writeStoredQueueSort(next)
-      return next
-    })
-  }
+  const sortState = useMemo(() => ({ dir: sortDir, key: sortKey }), [sortDir, sortKey])
+  const handleSortKeyChange = setSortKey
+  const handleToggleSortDir = toggleSortDir
 
   const bedByAdmissionId = useMemo(() => {
     const map = new Map<string, InpatientWardBedMonitoringItem>()
@@ -255,40 +205,8 @@ export function InpatientDoctorPatientList({
     return filtered
   }, [admissions, bedByAdmissionId, catalogBedNameById, filter, sortState])
 
-  const sortOptions: readonly { label: string; value: QueueSortKey }[] = [
-    { label: t('风险优先', 'Risk priority'), value: 'risk' },
-    { label: t('按床号', 'Bed number'), value: 'bed' },
-    { label: t('待办优先', 'Action needed'), value: 'todo' },
-    { label: t('护理级别', 'Nursing level'), value: 'nursing' },
-    { label: t('入院时间', 'Admission time'), value: 'admitted' },
-  ]
-
-  const sortDirToggleLabel = (() => {
-    const { dir, key } = sortState
-    switch (key) {
-      case 'bed':
-        return dir === 'asc'
-          ? t('当前：床号正序，点击切换床号倒序', 'Sorted by bed ascending; click for descending')
-          : t('当前：床号倒序，点击切换床号正序', 'Sorted by bed descending; click for ascending')
-      case 'todo':
-        return dir === 'desc'
-          ? t('当前：待办最多优先，点击切换待办最少优先', 'Most actions first; click for fewest first')
-          : t('当前：待办最少优先，点击切换待办最多优先', 'Fewest actions first; click for most first')
-      case 'nursing':
-        return dir === 'desc'
-          ? t('当前：特级护理优先，点击切换低级别优先', 'Highest care level first; click for lowest first')
-          : t('当前：低级别护理优先，点击切换特级护理优先', 'Lowest care level first; click for highest first')
-      case 'admitted':
-        return dir === 'desc'
-          ? t('当前：新入院优先，点击切换住院最久优先', 'Newest admissions first; click for longest stay first')
-          : t('当前：住院最久优先，点击切换新入院优先', 'Longest stay first; click for newest admissions first')
-      case 'risk':
-      default:
-        return dir === 'desc'
-          ? t('当前：高危优先，点击切换平稳优先', 'Highest risk first; click for stable first')
-          : t('当前：平稳优先，点击切换高危优先', 'Stable first; click for highest risk first')
-    }
-  })()
+  const sortOptions = useMemo(() => queueSortOptions(zh), [zh])
+  const sortDirToggleLabel = describeQueueSortDir(sortState.key, sortState.dir, zh)
 
   const stageHint = (item: InpatientAdmission): string | undefined => {
     if (item.recordStatus === 'archived') return undefined
@@ -299,36 +217,8 @@ export function InpatientDoctorPatientList({
     return undefined
   }
 
-  const occupiedCount = wardMonitoring?.summary.occupiedBeds ?? admissions.filter(a => a.status === 'admitted' || a.status === 'discharge-pending').length
-  const totalBeds = wardMonitoring?.summary.totalBeds ?? catalog?.beds.length ?? admissions.length
-
   return (
     <div className="flex flex-col gap-2">
-      {/* Top Ward Telemetry Overview Entry */}
-      <Button
-        aria-current={viewedId === '' ? 'true' : undefined}
-        className={cn(
-          'h-8 w-full justify-between rounded-md border px-2.5 text-xs font-semibold',
-          viewedId === ''
-            ? 'border-info/50 bg-info/10 text-info hover:bg-info/15'
-            : 'border-border bg-muted/30 text-foreground hover:bg-muted/60',
-        )}
-        data-testid="inpatient-ward-overview-btn"
-        type="button"
-        variant="ghost"
-        onClick={() => onSelect(undefined)}
-      >
-        <span className="inline-flex items-center gap-1.5">
-          <LayoutGridIcon aria-hidden="true" className="size-3.5" />
-          <span>{t('病区全景监护板', 'Ward telemetry board')}</span>
-        </span>
-        {totalBeds > 0 ? (
-          <Badge className="h-4 px-1.5 font-mono text-[10px] tabular-nums" variant="outline">
-            {occupiedCount}/{totalBeds}
-          </Badge>
-        ) : null}
-      </Button>
-
       {/* Queue Risk/Todo Filter & Multi-Mode Sort Bar */}
       {admissions.length > 1 ? (
         <div className="flex flex-col gap-1.5">

@@ -840,6 +840,7 @@ export function WorkspaceShell({
   }, [assistantOpen, onAssistantOpenChange])
   const [assistantRunning, setAssistantRunning] = useState(false)
   const suggestionHeaderStatus = useClinicalSuggestionsBridgeStore(s => s.headerStatus)
+  const inpatientActiveAdmissionId = useInpatientCopilotBridgeStore(s => s.activeAdmissionId)
   const inpatientPendingOpenNonce = useInpatientCopilotBridgeStore(s => s.pendingOpenRequest?.nonce ?? null)
   const ambientOverride = useConsultationAmbientStore(s => s.ambientOverride)
   const setAmbientEnabled = useConsultationAmbientStore(s => s.setAmbientEnabled)
@@ -889,6 +890,9 @@ export function WorkspaceShell({
         : formatDepartmentRoleTitle(activeRoleEntry, locale, session.previewMode)
 
   const headerTitle = activeSection === activeRoleSection ? workspaceTitle : messages[activeSection]
+  const canReturnToInpatientWard = session.actor.roleCode === 'inpatient-doctor'
+    && activeSection === 'inpatient'
+    && inpatientActiveAdmissionId !== null
 
   // Record per-space last URL and recent visits (Multica space-memory pattern)
   useEffect(() => {
@@ -1002,8 +1006,25 @@ export function WorkspaceShell({
             <ChevronDownIcon aria-hidden="true" className="size-3 opacity-70" />
           </Button>
         ) : null}
-        <h1 data-agent-page-title="" className="min-w-0 max-w-44 shrink-0 truncate text-[0.9375rem] font-semibold">
-          {headerTitle}
+        <h1 data-agent-page-title="" className="min-w-0 max-w-52 shrink-0 truncate text-[0.9375rem] font-semibold">
+          {canReturnToInpatientWard ? (
+            <Button
+              aria-label={zh ? '返回病区全景监护板' : 'Back to ward telemetry board'}
+              className="h-7 gap-1 px-1.5 text-[0.9375rem] font-semibold text-foreground hover:bg-muted/70 hover:text-info"
+              data-testid="header-back-to-ward-btn"
+              size="sm"
+              title={zh ? '点击返回病区全景监护板' : 'Back to ward telemetry board'}
+              type="button"
+              variant="ghost"
+              onClick={() => useInpatientCopilotBridgeStore.getState().requestInpatientAction({
+                admissionId: '',
+                kind: 'return-to-ward',
+              })}
+            >
+              <span className="truncate">{headerTitle}</span>
+              <span aria-hidden="true" className="font-normal text-muted-foreground/70">/</span>
+            </Button>
+          ) : headerTitle}
         </h1>
         <WorkspaceHeaderPatientSlot />
         <WorkspaceHeaderFlowSlot />

@@ -11,7 +11,7 @@ export interface PendingInpatientCopilotOpenRequest {
 
 export interface PendingInpatientActionRequest {
   readonly admissionId: string
-  readonly kind: 'ack-round' | 'open-stage' | 'select-admission'
+  readonly kind: 'ack-round' | 'open-stage' | 'select-admission' | 'return-to-ward'
   readonly nonce: number
   readonly sbarSummary?: string | undefined
   readonly stage?: InpatientStage | undefined

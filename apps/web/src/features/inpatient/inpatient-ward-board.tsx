@@ -9,6 +9,14 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardContent } from '@clinmesh/ui/components/card'
 import { Input } from '@clinmesh/ui/components/input'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@clinmesh/ui/components/select'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import {
   Table,
@@ -24,9 +32,11 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   ArrowDownIcon,
+  ArrowDownWideNarrowIcon,
   ArrowRightIcon,
   ArrowUpDownIcon,
   ArrowUpIcon,
+  ArrowUpNarrowWideIcon,
   BedDoubleIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -40,21 +50,31 @@ import {
   Table2Icon,
   XIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { z } from 'zod'
 import { inpatientCareDay } from '../../shell/inpatient-scope.ts'
 import { patientAge } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { WorkspaceModeSwitch } from '../../shell/workspace-mode.tsx'
 import {
   mewsBadgeClass,
   mewsRiskLabel,
   nursingLevelLabel,
 } from './inpatient-monitoring-labels.ts'
+import {
+  bedTodoScore,
+  describeQueueSortDir,
+  NURSING_LEVEL_RANK,
+  queueSortOptions,
+  RISK_TIER_RANK,
+  useInpatientQueueSortStore,
+  type QueueSortDir,
+  type QueueSortKey,
+} from './inpatient-queue-sort.ts'
 
 type WardFilter = 'all' | 'high' | 'todo' | 'perioperative'
 type WardViewMode = 'detailed' | 'compact' | 'table'
-type WardSortKey = 'risk' | 'bed' | 'netBalance'
-type WardSortDir = 'asc' | 'desc'
+type WardTableSortKey = QueueSortKey | 'netBalance'
 
 const WARD_VIEW_STORAGE_KEY = 'clinmesh.inpatient.ward-board-view.v1'
 const EMPTY_BEDS_COLLAPSED_LIMIT = 8
@@ -247,9 +267,22 @@ export function InpatientWardBoard({
   const [filter, setFilter] = useState<WardFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [viewModePref, setViewModePref] = useState<WardViewMode | null>(() => readStoredWardView())
-  const [sortKey, setSortKey] = useState<WardSortKey>('risk')
-  const [sortDir, setSortDir] = useState<WardSortDir>('asc')
+  const sharedSortKey = useInpatientQueueSortStore(state => state.key)
+  const sharedSortDir = useInpatientQueueSortStore(state => state.dir)
+  const setSharedSortKey = useInpatientQueueSortStore(state => state.setSortKey)
+  const toggleSharedSortDir = useInpatientQueueSortStore(state => state.toggleSortDir)
+  const hydrateSortFromStorage = useInpatientQueueSortStore(state => state.hydrateFromStorage)
+  const [netBalanceSortDir, setNetBalanceSortDir] = useState<QueueSortDir | null>(null)
   const [emptyBedsExpanded, setEmptyBedsExpanded] = useState(false)
+
+  useEffect(() => {
+    hydrateSortFromStorage()
+  }, [hydrateSortFromStorage])
+
+  const activeSortKey: WardTableSortKey = netBalanceSortDir !== null ? 'netBalance' : sharedSortKey
+  const activeSortDir: QueueSortDir = netBalanceSortDir ?? sharedSortDir
+  const sortOptions = useMemo(() => queueSortOptions(zh), [zh])
+  const sortDirToggleLabel = describeQueueSortDir(sharedSortKey, sharedSortDir, zh)
 
   const beds = useMemo(
     () => wardMonitoring?.beds ?? buildFallbackBeds(admissions, catalog, virtualTime),
@@ -279,12 +312,26 @@ export function InpatientWardBoard({
     writeStoredWardView(next)
   }
 
-  const handleToggleSort = (key: WardSortKey) => {
-    if (sortKey === key) {
-      setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))
+  const handleToolbarSortKeyChange = (next: QueueSortKey) => {
+    setNetBalanceSortDir(null)
+    setSharedSortKey(next)
+  }
+
+  const handleToolbarToggleSortDir = () => {
+    setNetBalanceSortDir(null)
+    toggleSharedSortDir()
+  }
+
+  const handleToggleTableSort = (key: 'risk' | 'bed' | 'netBalance') => {
+    if (key === 'netBalance') {
+      setNetBalanceSortDir(prev => (prev === null ? 'desc' : prev === 'desc' ? 'asc' : 'desc'))
+      return
+    }
+    setNetBalanceSortDir(null)
+    if (sharedSortKey === key) {
+      toggleSharedSortDir()
     } else {
-      setSortKey(key)
-      setSortDir(key === 'risk' || key === 'bed' ? 'asc' : 'desc')
+      setSharedSortKey(key)
     }
   }
 
@@ -305,14 +352,6 @@ export function InpatientWardBoard({
   const normalizedQuery = searchQuery.trim().toLowerCase()
 
   const { filteredEmptyBeds, filteredOccupiedBeds } = useMemo(() => {
-    const tierRank: Record<InpatientWardBedRiskTier, number> = {
-      empty: 5,
-      high: 0,
-      low: 3,
-      medium: 1,
-      watch: 2,
-    }
-
     const occupied = beds.filter(
       (b): b is InpatientWardBedMonitoringItem & { admissionId: string } => b.occupied && b.admissionId !== null,
     )
@@ -345,20 +384,43 @@ export function InpatientWardBoard({
       matchedOccupied = matchedOccupied.filter(b => b.hasStandbyPciDecision || b.pendingSurgeryCount > 0)
     }
 
-    const dirMul = sortDir === 'asc' ? 1 : -1
+    const compareRiskHighFirst = (a: InpatientWardBedMonitoringItem, b: InpatientWardBedMonitoringItem): number => {
+      const tierDiff = RISK_TIER_RANK[a.riskTier] - RISK_TIER_RANK[b.riskTier]
+      if (tierDiff !== 0) return tierDiff
+      const mewsDiff = (b.latestMews?.total ?? -1) - (a.latestMews?.total ?? -1)
+      if (mewsDiff !== 0) return mewsDiff
+      return bedTodoScore(b) - bedTodoScore(a)
+    }
+
+    const parseAdmittedTs = (bed: InpatientWardBedMonitoringItem): number => {
+      const ts = bed.admittedAt ? Date.parse(bed.admittedAt) : Number.NaN
+      return Number.isNaN(ts) ? 0 : ts
+    }
+
     matchedOccupied.sort((a, b) => {
-      if (sortKey === 'bed') {
-        return a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true }) * dirMul
-      }
-      if (sortKey === 'netBalance') {
-        const diff = ((a.todayFluidBalance?.netBalanceMl ?? -999_999) - (b.todayFluidBalance?.netBalanceMl ?? -999_999)) * dirMul
-        if (diff !== 0) return diff
+      let primary = 0
+      if (activeSortKey === 'bed') {
+        primary = a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true }) * (activeSortDir === 'asc' ? 1 : -1)
+      } else if (activeSortKey === 'netBalance') {
+        const diff = (b.todayFluidBalance?.netBalanceMl ?? -999_999) - (a.todayFluidBalance?.netBalanceMl ?? -999_999)
+        primary = diff * (activeSortDir === 'desc' ? 1 : -1)
+      } else if (activeSortKey === 'todo') {
+        primary = (bedTodoScore(b) - bedTodoScore(a)) * (activeSortDir === 'desc' ? 1 : -1)
+        if (primary === 0) primary = compareRiskHighFirst(a, b)
+      } else if (activeSortKey === 'nursing') {
+        const levelA = a.currentNursingLevel
+        const levelB = b.currentNursingLevel
+        if (!levelA && !levelB) primary = 0
+        else if (!levelA) return 1
+        else if (!levelB) return -1
+        else primary = (NURSING_LEVEL_RANK[levelA] - NURSING_LEVEL_RANK[levelB]) * (activeSortDir === 'desc' ? 1 : -1)
+        if (primary === 0) primary = compareRiskHighFirst(a, b)
+      } else if (activeSortKey === 'admitted') {
+        primary = (parseAdmittedTs(b) - parseAdmittedTs(a)) * (activeSortDir === 'desc' ? 1 : -1)
       } else {
-        const tierDiff = (tierRank[a.riskTier] - tierRank[b.riskTier]) * dirMul
-        if (tierDiff !== 0) return tierDiff
-        const mewsDiff = ((b.latestMews?.total ?? -1) - (a.latestMews?.total ?? -1)) * dirMul
-        if (mewsDiff !== 0) return mewsDiff
+        primary = compareRiskHighFirst(a, b) * (activeSortDir === 'desc' ? 1 : -1)
       }
+      if (primary !== 0) return primary
       return a.bedName.localeCompare(b.bedName, 'zh-CN', { numeric: true })
     })
 
@@ -370,7 +432,7 @@ export function InpatientWardBoard({
       filteredEmptyBeds: matchedEmpty,
       filteredOccupiedBeds: matchedOccupied,
     }
-  }, [beds, filter, normalizedQuery, sortDir, sortKey])
+  }, [activeSortDir, activeSortKey, beds, filter, normalizedQuery])
 
   const wardTitle = wardMonitoring?.wards[0]?.name
     ?? catalog?.wards[0]?.name
@@ -407,6 +469,7 @@ export function InpatientWardBoard({
             <Badge variant="outline" className="tabular-nums text-xs">
               {t(`在床 ${summary.occupiedBeds}/${summary.totalBeds}`, `${summary.occupiedBeds}/${summary.totalBeds} occupied`)}
             </Badge>
+            <WorkspaceModeSwitch presentation="select" />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -516,25 +579,77 @@ export function InpatientWardBoard({
             </ToggleGroupItem>
           </ToggleGroup>
 
-          {normalizedQuery.length > 0 || filter !== 'all' ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="tabular-nums">
-                {t(`显示 ${filteredOccupiedBeds.length} / ${summary.occupiedBeds} 位在床患者`, `Showing ${filteredOccupiedBeds.length} / ${summary.occupiedBeds} patients`)}
-              </span>
-              <Button
-                className="h-6 px-2 text-xs"
-                size="xs"
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setFilter('all')
-                  setSearchQuery('')
+          <div className="flex flex-wrap items-center gap-2">
+            {normalizedQuery.length > 0 || filter !== 'all' ? (
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="tabular-nums">
+                  {t(`显示 ${filteredOccupiedBeds.length} / ${summary.occupiedBeds} 例`, `Showing ${filteredOccupiedBeds.length} / ${summary.occupiedBeds}`)}
+                </span>
+                <Button
+                  className="h-6 px-2 text-xs"
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setFilter('all')
+                    setSearchQuery('')
+                  }}
+                >
+                  {t('重置筛选', 'Reset')}
+                </Button>
+              </div>
+            ) : null}
+
+            <div className="flex items-center gap-1" data-testid="ward-board-sort-bar">
+              <Select
+                items={sortOptions}
+                value={sharedSortKey}
+                onValueChange={(next) => {
+                  if (next === 'risk' || next === 'bed' || next === 'todo' || next === 'nursing' || next === 'admitted') {
+                    handleToolbarSortKeyChange(next)
+                  }
                 }}
               >
-                {t('重置筛选', 'Reset')}
+                <SelectTrigger
+                  aria-label={t('选择病区床位排序方式', 'Sort ward beds')}
+                  className="w-32 bg-card px-2 text-xs"
+                  data-sort-key={sharedSortKey}
+                  data-testid="ward-board-sort-select"
+                  size="sm"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <ArrowUpDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                    <SelectValue className="truncate" />
+                  </span>
+                </SelectTrigger>
+                <SelectContent align="end" alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {sortOptions.map(option => (
+                      <SelectItem key={option.value} className="text-xs" value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+
+              <Button
+                aria-label={sortDirToggleLabel}
+                className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+                data-sort-dir={sharedSortDir}
+                data-testid="ward-board-sort-dir"
+                size="icon-xs"
+                title={sortDirToggleLabel}
+                type="button"
+                variant="outline"
+                onClick={handleToolbarToggleSortDir}
+              >
+                {sharedSortDir === 'asc'
+                  ? <ArrowUpNarrowWideIcon aria-hidden="true" className="size-3.5" />
+                  : <ArrowDownWideNarrowIcon aria-hidden="true" className="size-3.5" />}
               </Button>
             </div>
-          ) : null}
+          </div>
         </div>
       </div>
 
@@ -658,11 +773,11 @@ export function InpatientWardBoard({
                     size="xs"
                     type="button"
                     variant="ghost"
-                    onClick={() => handleToggleSort('bed')}
+                    onClick={() => handleToggleTableSort('bed')}
                   >
                     <span>{t('床号 / 患者', 'Bed / Patient')}</span>
-                    {sortKey === 'bed'
-                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                    {activeSortKey === 'bed'
+                      ? (activeSortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
                       : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
                   </Button>
                 </TableHead>
@@ -673,11 +788,11 @@ export function InpatientWardBoard({
                     size="xs"
                     type="button"
                     variant="ghost"
-                    onClick={() => handleToggleSort('risk')}
+                    onClick={() => handleToggleTableSort('risk')}
                   >
                     <span>MEWS</span>
-                    {sortKey === 'risk'
-                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                    {activeSortKey === 'risk'
+                      ? (activeSortDir === 'desc' ? <ArrowDownIcon aria-hidden="true" className="size-3" /> : <ArrowUpIcon aria-hidden="true" className="size-3" />)
                       : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
                   </Button>
                 </TableHead>
@@ -688,11 +803,11 @@ export function InpatientWardBoard({
                     size="xs"
                     type="button"
                     variant="ghost"
-                    onClick={() => handleToggleSort('netBalance')}
+                    onClick={() => handleToggleTableSort('netBalance')}
                   >
                     <span>{t('24h 净平衡', '24h Net')}</span>
-                    {sortKey === 'netBalance'
-                      ? (sortDir === 'asc' ? <ArrowUpIcon aria-hidden="true" className="size-3" /> : <ArrowDownIcon aria-hidden="true" className="size-3" />)
+                    {activeSortKey === 'netBalance'
+                      ? (activeSortDir === 'desc' ? <ArrowDownIcon aria-hidden="true" className="size-3" /> : <ArrowUpIcon aria-hidden="true" className="size-3" />)
                       : <ArrowUpDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />}
                   </Button>
                 </TableHead>
@@ -722,7 +837,15 @@ export function InpatientWardBoard({
                         <Badge variant="outline" className="shrink-0 border-info/40 bg-info/10 px-1.5 font-mono text-[11px] font-semibold text-info">
                           {bed.bedName}
                         </Badge>
-                        <span className="font-semibold text-foreground">{bed.patientName}</span>
+                        <Button
+                          className="h-auto p-0 text-xs font-semibold text-foreground hover:bg-transparent hover:text-info"
+                          size="xs"
+                          type="button"
+                          variant="ghost"
+                          onClick={() => onSelectAdmission(admissionId)}
+                        >
+                          {bed.patientName}
+                        </Button>
                         <span className="text-[11px] text-muted-foreground tabular-nums">
                           {[genderText, age !== undefined && age >= 0 ? t(`${age}岁`, `${age}y`) : null].filter(Boolean).join('·')}
                         </span>
@@ -860,7 +983,7 @@ export function InpatientWardBoard({
         </div>
       ) : effectiveViewMode === 'compact' ? (
         <div
-          className="grid grid-cols-1 gap-2.5 @[460px]/ward-board:grid-cols-2 @[720px]/ward-board:grid-cols-3 @[960px]/ward-board:grid-cols-4"
+          className="grid grid-cols-1 gap-2.5 @[460px]/ward-board:grid-cols-2 @[700px]/ward-board:grid-cols-3 @[960px]/ward-board:grid-cols-4 @[1200px]/ward-board:grid-cols-5"
           data-testid="ward-board-compact-view"
           data-ward-view="compact"
         >
@@ -878,7 +1001,10 @@ export function InpatientWardBoard({
                 )}
                 data-ward-bed-id={bed.bedId}
                 data-ward-bed-risk={bed.riskTier}
-                onClick={() => onSelectAdmission(admissionId, bed.hasStandbyPciDecision && bed.riskTier !== 'high' ? 'surgery' : 'monitoring')}
+                onClick={(event) => {
+                  if ((event.target as HTMLElement).closest('button, a')) return
+                  onSelectAdmission(admissionId, bed.hasStandbyPciDecision && bed.riskTier !== 'high' ? 'surgery' : 'monitoring')
+                }}
               >
                 {/* Compact Row 1: Bed + Name + MEWS */}
                 <div className="flex items-center justify-between gap-1.5">
@@ -886,7 +1012,15 @@ export function InpatientWardBoard({
                     <Badge variant="outline" className="shrink-0 border-info/40 bg-info/10 px-1.5 font-mono text-[11px] font-semibold text-info">
                       {bed.bedName}
                     </Badge>
-                    <span className="min-w-0 truncate text-xs font-semibold text-foreground">{bed.patientName}</span>
+                    <Button
+                      className="h-auto min-w-0 truncate p-0 text-xs font-semibold text-foreground hover:bg-transparent hover:text-info"
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                      onClick={() => onSelectAdmission(admissionId, bed.hasStandbyPciDecision && bed.riskTier !== 'high' ? 'surgery' : 'monitoring')}
+                    >
+                      {bed.patientName}
+                    </Button>
                   </div>
                   {bed.latestMews ? (
                     <Badge variant="outline" className={cn('shrink-0 px-1.5 text-[10px] tabular-nums', mewsBadgeClass(bed.latestMews.riskLevel))}>
@@ -966,7 +1100,7 @@ export function InpatientWardBoard({
         </div>
       ) : (
         <div
-          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
+          className="grid grid-cols-1 gap-3 @[680px]/ward-board:grid-cols-2 @[1120px]/ward-board:grid-cols-3"
           data-testid="ward-board-detailed-view"
           data-ward-view="detailed"
         >
@@ -1000,9 +1134,15 @@ export function InpatientWardBoard({
                     <Badge variant="outline" className="border-info/40 bg-info/10 font-mono text-xs font-semibold text-info">
                       {bed.bedName}
                     </Badge>
-                    <span className="min-w-0 truncate text-sm font-semibold text-foreground">
+                    <Button
+                      className="h-auto min-w-0 truncate p-0 text-sm font-semibold text-foreground hover:bg-transparent hover:text-info"
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                      onClick={() => onSelectAdmission(admissionId)}
+                    >
                       {bed.patientName}
-                    </span>
+                    </Button>
                     <span className="text-xs text-muted-foreground tabular-nums">
                       {[
                         genderText,
