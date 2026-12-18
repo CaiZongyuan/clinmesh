@@ -35,6 +35,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
   materials: ReturnType<typeof import('../application/upload-document.ts').patientMaterials>,
   onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const router = new Hono()
+  const clueId = (context: Context) => z.uuid().optional().parse(context.req.header('x-previsit-clue'))
   const resolve = (context: Context) => {
     context.header('Cache-Control', 'no-store')
     const origin = context.req.header('origin')
@@ -97,7 +98,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
   router.post('/api/patient-channel/documents/material', context => {
     const { cookie, session } = resolve(context)
     const receipt = channel.withDocumentUpload(cookie, session.sessionId, (actor, current) =>
-      materials.submit(actor, current, () => channel.authenticate(cookie, current, 'upload')))
+      materials.submit(actor, current, () => channel.authenticate(cookie, current, 'upload'), clueId(context)))
     if (!receipt) denied()
     return context.json(receipt)
   })
@@ -116,7 +117,7 @@ export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, 
     const bytes = await limitedBody(context.req.raw, maxPatientDocumentBytes)
     if (!mediaType) throw new InvalidDocument()
     const receipt = await uploadDocument(unit, channel, store, policy, {
-      cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
+      clueId: clueId(context), cookie, page: session.sessionId, key, bytes, mediaType, target, origin,
     }, materials.recognize, onChanged)
     const record = materials.submitted(session).find(item => item.id === receipt.documentId)
     const recognition = record && { name: record.name, source: record.source, date: record.date }

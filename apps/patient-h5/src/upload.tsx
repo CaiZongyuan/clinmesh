@@ -56,7 +56,7 @@ const statusLabel: Record<Target['status'], string> = {
   expired: '原件已过期',
 }
 
-export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }: { onMaterial?: (material: { title: string; id: string }) => void; onSupplement?: (id: string) => void; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
+export function Upload({ clueId, page, data, draft, refresh, onMaterial, onSupplement }: { clueId?: string | undefined; onMaterial?: (material: { title: string; id: string }) => void; onSupplement?: (id: string) => void; page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
   const [notice, setNotice] = useState('')
   const [institution, setInstitution] = useState('')
   const [date, setDate] = useState('')
@@ -90,7 +90,7 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
     request.current = controller
     try {
       const response = await fetch('/api/patient-channel/documents/material', {
-        headers: { 'X-Patient-Page': page }, method: 'POST', cache: 'no-store', signal: controller.signal,
+        headers: { 'X-Patient-Page': page, ...(clueId && { 'X-Previsit-Clue': clueId }) }, method: 'POST', cache: 'no-store', signal: controller.signal,
       })
       if (!response.ok) throw new Error()
       const receipt = documentReceiptSchema.parse(await response.json())

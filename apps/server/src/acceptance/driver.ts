@@ -391,6 +391,11 @@ async function driveGoldenPrevisit(runtime: ClinMeshSliceRuntime, id: string, co
   const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
   const handoff = tasks.handoff(actor, scope)
   if (!handoff) throw new Error('自动预问诊未交出')
+  // 自动预问诊开始前已提交随身资料。独立从本次就诊读取可见原件，不能用模型返回的卡片作为依据。
+  const submitted = runtime.resolvePort(CLINICAL_EVIDENCE_PORT).submittedMaterials?.({
+    workspaceId: actor.workspaceId, epoch: actor.epoch, patientId: scope.patientId, scopeKind: 'previsit', scopeId: visitId,
+  })
+  const documents = submitted?.flatMap(record => record.type === 'document' ? [{ ...record, version: 1 }] : [])
   const outputs = tasks.simulationTurns(actor, scope)
   const { fallbacks, processing } = tasks.turnDiagnostics(actor, scope)
   const turns = outputs.map((output, index) => ({
@@ -399,6 +404,6 @@ async function driveGoldenPrevisit(runtime: ClinMeshSliceRuntime, id: string, co
   return {
     turns, visitFacts: handoff.visitFacts, handoff: adaptPrevisitHandoff(handoff, turns),
     patientUtterances: new Map(handoff.messages.map(message => [message.turn, message.text])),
-    documentFindings: new Map(), visibleRecords: buildVisibleRecordsFromSetup(undefined), attachments: [], materials: [],
+    documentFindings: new Map(), visibleRecords: buildVisibleRecordsFromSetup(undefined, documents), attachments: [], materials: [],
   }
 }

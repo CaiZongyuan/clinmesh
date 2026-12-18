@@ -213,6 +213,7 @@ type SourceLocator<T> = T extends VisitFactSource ? Omit<T, 'quote'> : never
 export class InvalidVisitFactSource extends Error {}
 
 export interface VisitFactsPort {
+  pendingClues(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, clues: VisitFacts['clues']): VisitFacts['clues']
   read(actor: Pick<ActorContext, 'workspaceId' | 'epoch'>, scope: VisitFactScope, version?: number): VisitFacts | undefined
   writeInCurrentTransaction(actor: ActorContext, scope: VisitFactScope, input: VisitFactWrite,
     resolveSource: (source: SourceLocator<VisitFactSource>) => string | undefined): VisitFacts
@@ -944,7 +945,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   listVisitAttachments?(actor: ActorContext, scope: { patientId: string; visitId: string }): readonly {
     documentId: string; version: number; status: 'pending-verification' | 'verified' | 'expired' | 'archived'
   }[]
-  submittedMaterials?(session: import('../identity/ports.ts').PatientChannelSession): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
+  submittedMaterials?(session: Pick<import('../identity/ports.ts').PatientChannelSession, 'workspaceId' | 'epoch' | 'scopeKind' | 'scopeId' | 'patientId'>): readonly import('@clinmesh/contracts/patient-channel').PrevisitRecord[]
   submitMaterial?(actor: ActorContext, session: import('../identity/ports.ts').PatientChannelSession): { documentId: string; version: number } | undefined
   onExternalDocumentChanged?(listener: ExternalDocumentEvidenceChangeListener): () => void
   orphanReceipt(actor: ActorContext, patientId: string, receiptId: string): ExternalReportReceipt | undefined

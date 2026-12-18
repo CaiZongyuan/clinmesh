@@ -37,6 +37,7 @@ const values: Record<string, unknown> = {
   trigger: '情绪变化', additionalTriggers: ['日常活动或体力负荷'], relief: 'rest',
   character: '疼痛', additionalCharacters: [{ other: '针刺感' }], context: 'sitting',
   timing: 'morning', location: 'left-shoulder', example: 'stairs', source: 'checkup',
+  medicationName: '氨氯地平', dose: '5 mg', amount: '每天一包',
   adherence: 'regular', severity: 0, years: 0, current: false, quitAgo: range, stoppedAgo: range,
   onset: range, episodeDuration: { numeric: false }, frequency: { min: 1, max: 2, per: 'day', approx: false },
 }
@@ -122,4 +123,15 @@ it('自建分支命中词表时按事件基础键消除标准名称，再映射�
   const now = { ...z.object({ history: z.record(z.string(), z.unknown()) }).parse(input).history, basis: '患者明确描述说话时刻的状态' }
   const { changes } = decode(wire.parse({ ...input, now }))
   expect(changes.map(item => item.concept)).toEqual(['symptom.chest-discomfort', 'symptom.chest-discomfort.now'])
+})
+
+it('保留具体药名、用量和没有数字的估计病程', () => {
+  for (const [concept, q] of [
+    ['history.hypertension', { years: { estimate: '数年' } }],
+    ['med.antihypertensive', { medicationName: '氨氯地平', dose: '5 mg', amount: '每天一次' }],
+    ['behavior.smoking', { amount: '每天一包', years: 30 }],
+  ]) {
+    const { changes } = decode({ concept, q, status: 'present', quote: 0, time: null })
+    expect(changes).toMatchObject([{ concept, q }])
+  }
 })

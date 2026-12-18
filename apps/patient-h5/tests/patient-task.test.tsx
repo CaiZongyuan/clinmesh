@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { summary } from '../src/review.tsx'
 import { taskSchema } from '../src/task.ts'
 import { Previsit } from '../src/previsit.tsx'
@@ -148,4 +148,45 @@ it('多诱因核对展示主项、补充项和两轮原话', () => {
   expect(summary(view).main).toEqual([{
     text: '本人 · 存在 · 胸部不适（发紧，疼痛，劳力诱发，情绪变化诱发，受凉诱发）', sources, edited: true,
   }])
+})
+
+it('患者核对保留估计病程、具体药名、剂量与每日用量', () => {
+  const sessionId = crypto.randomUUID()
+  const facts = [
+    { concept: 'history.hypertension', q: { years: { estimate: '数年' } } },
+    { concept: 'med.antihypertensive', q: { medicationName: '氨氯地平', dose: '5 毫克', amount: '每日一次' } },
+    { concept: 'behavior.smoking', q: { years: 30, amount: '每天一包', current: true } },
+  ].map(item => ({ ...item, factId: crypto.randomUUID(), subject: 'self', status: 'present', time: null,
+    sources: [{ sessionId, turn: 1, quote: '合成引文' }], revisions: [] }))
+  const view = taskSchema.parse({ ...initial, organized: true, visitFacts: { version: 1, facts, clues: [] } })
+  expect(summary(view).main.map(row => row.text)).toEqual([
+    '本人 · 存在 · 高血压（约数年）',
+    '本人 · 存在 · 降压药（氨氯地平，5 毫克，每日一次）',
+    '本人 · 存在 · 吸烟（每天一包，30 年，目前仍在）',
+  ])
+})
+
+it('同名线索由患者明确选择，提交时只携带所选线索标识', async () => {
+  const clues = [1, 2].map(() => ({ title: '外院检查', clueId: crypto.randomUUID() }))
+  const view = taskSchema.parse({ ...initial, receipt: { method: 'patient', handedAt: new Date().toISOString() },
+    visitFacts: { version: 1, facts: [], clues } })
+  let selected: string | null = null
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/material')) {
+      selected = new Headers(init?.headers).get('x-previsit-clue')
+      return Response.json({ documentId: crypto.randomUUID(), version: 1 })
+    }
+    return Response.json({ verified: false, canVerify: false, fileBytes: 1024, documents: [], materialTitle: '文字报告' })
+  })
+  try {
+    const page = render(<Previsit view={view} page="test" send={async () => true} />)
+    fireEvent.click(page.getByRole('button', { name: '补充资料' }))
+    const select = page.getByLabelText('对应哪份提过的资料？') as HTMLSelectElement
+    expect(select.value).toBe('')
+    fireEvent.change(select, { target: { value: clues[1]!.clueId } })
+    fireEvent.click(await page.findByText(/提交随身报告/))
+    await vi.waitFor(() => expect(selected).toBe(clues[1]!.clueId))
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

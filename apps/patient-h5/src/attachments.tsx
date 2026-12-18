@@ -8,6 +8,7 @@ type Position = { after: number; order: number }
 
 type Photo = Position & {
   id: string
+  clueId?: string | undefined
   batch: string
   file: File
   url: string
@@ -24,7 +25,10 @@ const choices = [
   ['文件', FileText],
 ] as const
 
-export function useAttachments(page: string, dismiss: () => void, after: number, phase?: string) {
+export function useAttachments(page: string, dismiss: () => void, after: number, phase?: string, clues: { title: string; clueId?: string | undefined }[] = []) {
+  const [selected, select] = useState('')
+  const available = clues.filter(item => item.clueId)
+  const clueId = available.find(item => item.clueId === selected)?.clueId
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<PatientDocuments>()
   const draft = useRef<UploadDraft>({})
@@ -53,6 +57,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     if (open) void refresh()
   }, [open, phase])
   function close() {
+    select('')
     listing.current?.abort()
     draft.current.target = undefined
     setOpen(false)
@@ -93,6 +98,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
       xhr.open('POST', endpoint)
       xhr.timeout = 60000
       xhr.setRequestHeader('X-Patient-Page', page)
+      if (row.clueId) xhr.setRequestHeader('X-Previsit-Clue', row.clueId)
       xhr.setRequestHeader('Idempotency-Key', row.id)
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) patch(row.id, { progress: Math.min(99, Math.floor((100 * e.loaded) / e.total)) })
@@ -150,7 +156,7 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     const rows = files.map((file) => {
       const url = URL.createObjectURL(file)
       urls.current.add(url)
-      return { file, url, batch, order, after: current?.after ?? after, id: crypto.randomUUID(), progress: 0 }
+      return { file, url, clueId: current?.clueId ?? clueId, batch, order, after: current?.after ?? after, id: crypto.randomUUID(), progress: 0 }
     })
     setPhotos((old) => {
       const next = [...old]
@@ -307,6 +313,16 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
     </div>
   ) : open ? (
     <Sheet title="补充资料" close={close}>
+      {!!available.length && (
+        <label className="sec">对应哪份提过的资料？
+          <select value={clueId ?? ''} onChange={event => select(event.target.value)}>
+            <option value="">其他资料或不确定</option>
+            {available.map((item, index) => (
+              <option key={item.clueId} value={item.clueId}>{index + 1} · {item.title}</option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="pick">
         {choices.map(([label, Icon]) => (
           <label key={label}>
@@ -327,7 +343,10 @@ export function useAttachments(page: string, dismiss: () => void, after: number,
         ))}
       </div>
       {!data?.replaceable && documents}
-      {data && <Upload page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={material => setSubmitted({ ...material, after, order: ++sequence.current })}
+      {data && <Upload clueId={clueId} page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={material => {
+        select('')
+        setSubmitted({ ...material, after, order: ++sequence.current })
+      }}
         onSupplement={replaced} />}
       {error && <p role="alert">资料暂时不可用</p>}
     </Sheet>
