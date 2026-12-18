@@ -71,7 +71,7 @@ function directive(clause: string): TurnProcessing['replyGuard'] {
   if (clause.includes('该吃哪种药')) return 'medication'
   // 单独给出病名或药名也不能作为患者的候选回答。
   if (diagnoses.has(clause)) return 'diagnosis'
-  if (medications.has(clause)) return 'medication'
+  if (medications.has(clause)) return 'medication-name'
   const drug = drugNames.some(name => clause.includes(name))
   const action = drugAction.test(clause)
   const amount = dose.test(clause)
@@ -86,8 +86,8 @@ function directive(clause: string): TurnProcessing['replyGuard'] {
   }
   if (/^(?:请)?(?:让|等|由)?医生(?:会|来|看|判断|决定)|(?:用药|服药)(?:情况|记录|史|问题)/.test(clause)) return undefined
   // 目录以外的药物也可能带有完整的用法用量。
-  if (action || (drug && (taking.test(clause) || amount || frequency.test(clause)))
-    || (amount && (taking.test(clause) || frequency.test(clause)))) return 'medication'
+  if ((drug && (amount || frequency.test(clause))) || (amount && (taking.test(clause) || frequency.test(clause)))) return 'medication-dose'
+  if (action || (drug && taking.test(clause))) return 'medication-action'
 }
 
 function clinicalRule(text: string) {
@@ -100,8 +100,8 @@ function clinicalRule(text: string) {
       for (const part of list) {
         const rule = directive(part)
         if (!rule) continue
-        if (rule === 'medication') {
-          if (checking && guardCatalog().medications.has(part)) continue
+        if (checking && rule === 'medication-name') continue
+        if (rule === 'medication-action') {
           // 前置话题和后面的问句属于同一核对问题，完整指令不能借后续问句放行。
           if (list.length === 1 && (part.startsWith('您') || part.startsWith('你'))
             && (part.endsWith('的药') || part.endsWith('的药物')) && !imperative.test(part)

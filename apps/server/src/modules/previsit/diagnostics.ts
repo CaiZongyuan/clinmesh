@@ -7,7 +7,7 @@ export const processingSchema = z.strictObject({
     'fact-index', 'quote', 'change-schema', 'write-schema', 'fact-id', 'unchanged', 'limit', 'opening',
   ])),
   replyGuard: z.enum([
-    'diagnosis', 'medication', 'exam-or-score', 'restricted-term', 'forbidden-claim', 'text-schema',
+    'diagnosis', 'medication', 'medication-name', 'medication-action', 'medication-dose', 'exam-or-score', 'restricted-term', 'forbidden-claim', 'text-schema',
   ]).optional(),
 })
 export type TurnProcessing = z.infer<typeof processingSchema>

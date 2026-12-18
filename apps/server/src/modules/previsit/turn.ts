@@ -141,9 +141,10 @@ function expandEvent(entry: unknown): unknown[] {
 
 const wireSchema = z.strictObject({
   changes: z.array(z.union([...knownEvents, customEvent])).max(64).describe('先处理更正，再提交独立新信息。更换主体由一个事件完成。患者主动补充的信息即使与上轮问题无关也要记录。核对有无排他描述，明确局限一处也表达了对其他部位的否认。既往发作与明确的当下状态各占一项，分别在同一事件的 history 和 now 中选择状态与引文或填 null。再基于这些事实组织摘要与回复。'),
-  ...modelSchema.omit({ changes: true, gap: true, reply: true }).shape,
+  ...modelSchema.omit({ changes: true, gap: true, reply: true, closure: true }).shape,
   gap: modelSchema.shape.gap.describe('本轮向患者核实的唯一新目标。一般避开 messages 已问过的目标。改用辅助方式帮助患者表达时必须沿用对应目标，位置示意时必须是所指概念的 location。使用词表的完整概念键，可追加点和限定键。处方核对用 med 下对应药物类别的概念键。仅开场、现场求助或收束时可空。'),
   card: modelSchema.shape.card.describe('本轮需要核对资料、看指标或辅助定位时提交。类型和编号以授权记录为准，位置示意用空编号数组。'),
+  closure: modelSchema.shape.closure.describe('有待核对的资料或事实时填 null 并提问。续方前先核对清单，各项实际使用情况尚未确认时不能选 clear。患者拒绝或即将叫号时尊重其意愿。'),
   reply: modelSchema.shape.reply.describe('围绕 gap 只问一个新问题。使用位置示意时只邀请指认。不要复述已知内容，也不要把之前的问题再问一遍。使用单行纯文本。卡片已展示详情，正文不用符号、数值、药名或剂量重复展示。'),
   clues: modelSchema.shape.clues.unwrap().describe('患者提到持有的资料。title 仅摘取原话中的资料名称，不附加时间、持有人、来源或携带状态。quote 保留完整语境。'),
   collections: modelSchema.shape.collections.unwrap(),
@@ -246,7 +247,7 @@ const framework = [
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
   '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。相对日历时间也有数量，用距今相隔的日、周、月、年等单位数表达，边界不精确标约数。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 和 character 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
-  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。即使患者答非所问或暂时无法回答，也不要连续追问同一目标。按 messages 中已问过的 gap 换一个有价值的新方向，或收束。只有提供新的辅助表达方式时才继续同一目标。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
+  '4. 结合安全、临床价值、信息增量、负担、可答性和候诊时间选一个缺口 gap，写概念键或概念键.限定键，先回看全部问答与已记录事实，已明确的信息不复述、不换说法再问、不要求再次确认。仅在有矛盾或新变化时核实差异。即使患者答非所问或暂时无法回答，也不要连续追问同一目标。按 messages 中已问过的 gap 换一个有价值的新方向，或收束。只有提供新的辅助表达方式时才继续同一目标。依据患者已提及的内容选择目标，不根据科室预设症状。新发不适优先于续方，单纯续方核对实际用药。总体依从性不能证明处方内每一项的实际使用情况。区分笼统表态和明确指认清单，未指认前不要把处方中的各类药物当作已确认在用。未逐项确认时，请患者核对清单，gap 选其中尚需确认的一类药物的完整 med 概念键。',
   '5. 先确定 gap 再写 reply，卡片不能替代问题。除开场、现场求助和收束外 gap 必填。reply 简短通俗，先回应担忧或更正，再问一个问题。核对卡片时直接提问，省去对上文的复述。尊重不方便和不确定，表达困难时用生活情境。开放问题 guides 留空，有帮助时给两三句患者口吻短句，每句至多16字，允许说不清，不暗示未提症状。下一问用开放表达，避免列举答案。card 只引用授权记录，不编数值。',
   '按需呈现 card，只给 kind 和 recordIds。records 和 visible（prescriptions 对应 prescription，results 对应 metric）是本次允许展示的记录，严格按类型和 id 引用，不在回复重复抄写。单纯续方时用 prescription 列出上次处方的全部药物，核对实际服用，gap 指向 med 下的缺口。询问具体指标时用 metric 引用一项，说明报告参考范围与个人治疗目标不同，个人目标由医生判断。用 document 呈现近期检查或已识别的外院资料。需要核对病程时 timeline 按病程顺序引用已记录的 factId，time 从原话逐字摘录。患者明确难以用语言定位时，给 location 示意辅助指认，recordIds 为空，gap 保持在对应概念的 location。部位已清楚则跳过。伴随主症状同时出现的其他部位不适用 symptom.radiation 表达，没有部位名称也先保留事实，不推断病因。',
   '卡片和回复互补。处方卡只说明上次开过，配文只问患者卡中各项与实际情况是否一致，用指代指向卡片，避免重述任何用药动作或指令。指标卡正文用文字解释报告范围的用途，不照抄比较符号，不对个人下结论。已授权展示的记录不自动成为患者自述。',
@@ -274,7 +275,10 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     '当患者表达困难且可借助卡片表达时，优先提供辅助，gap 与卡片用途必须一致，邀请指认后再换话题。',
     '同一信息只说一次。检查历史每个问题的含义，已问的内容即使未获正面回答也暂时跳过，除非患者主动要求澄清、出现新的风险或需要辅助指认。不要换个说法追问同一件事。',
   ] : []
-  const systemPrompt = [framework, ...(context.layers ?? []), ...followUp].join('\n')
+  const prescription = context.visible?.prescriptions?.length || context.records?.some(record => record.type === 'prescription')
+    ? ['处方核对原则：仅有总体用药描述而未明确对照具体清单时，保留用药缺口，展示清单核对实际使用情况，不能宣称已逐项确认。']
+    : []
+  const systemPrompt = [framework, ...(context.layers ?? []), ...followUp, ...prescription].join('\n')
   const registration = context.registration ?? view.registration
   // 只分隔原话，不在服务端推断任何事实。下标不跨轮复用。
   const quotes = [text]
