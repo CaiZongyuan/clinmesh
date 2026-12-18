@@ -39,7 +39,10 @@ export const previsitSummaryFactSchema = z.strictObject({
 })
 export type PrevisitSummaryFact = z.infer<typeof previsitSummaryFactSchema>
 
-export const previsitSummarySchema = z.strictObject({ handoff: previsitHandoffSchema.optional(), sessions: z.array(z.strictObject({
+export const previsitSummarySchema = z.strictObject({
+  handoff: previsitHandoffSchema.optional(),
+  liveLinkedClueIds: z.array(z.uuid()).optional(),
+  sessions: z.array(z.strictObject({
   roleplayMode: z.enum(['simulated-agent', 'human-roleplay']).optional(), sessionId: z.uuid(), respondent: z.enum(['self', 'family']), rounds: z.int().min(0).max(64),
   flags: z.array(z.string()), summary: z.string(), chiefComplaint: z.string().optional(),
   facts: z.array(previsitSummaryFactSchema).optional(), unresolved: z.array(z.string()),

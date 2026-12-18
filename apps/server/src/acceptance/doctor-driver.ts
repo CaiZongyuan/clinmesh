@@ -1,6 +1,7 @@
+import type { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
-import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema, type diseasePackOrderSetSchema } from '@clinmesh/contracts/disease-pack'
 import {
   clinicalCatalogSchema, clinicalDocumentDraftResponseSchema, createPatientResponseSchema,
   doctorCaseDetailSchema, doctorQueueSchema, PRACTITIONER_ROLE_HEADER, registrationResponseSchema,
@@ -14,6 +15,15 @@ import type { ClinMeshSliceRuntime } from '../runtime.ts'
 import type { CaseDiffItem } from './comparator.ts'
 
 export const chestComplaint = '最近走快了会胸闷，歇一会儿就好。'
+
+export function resolvesOutpatientInvestigation(
+  sets: readonly z.infer<typeof diseasePackOrderSetSchema>[],
+  candidate: { id: string; label: string },
+) {
+  return sets.some(set => set.scopes.includes('outpatient') && !set.unlockCondition
+    && set.items.some(item => item.scopes?.includes('outpatient') && !item.unlockCondition
+      && candidate.id === `orderSets/${set.id}/${item.key}` && candidate.label === item.titleZh))
+}
 
 function staffClient(runtime: ClinMeshSliceRuntime, cookie: string, roleId?: string) {
   const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json',
@@ -147,7 +157,7 @@ export async function driveDoctor(runtime: ClinMeshSliceRuntime, id: string, pas
         const resolves = c.kind === 'management'
           ? pack.ruleOutChecklist?.some(r => c.id === 'ruleOutChecklist/' + r.id && c.label === r.actionHintZh)
           : c.kind === 'investigation'
-            ? pack.orderSets?.some(s => s.items.some(i => c.id === `orderSets/${s.id}/${i.key}` && c.label === i.titleZh))
+            ? resolvesOutpatientInvestigation(pack.orderSets ?? [], c)
             : prefixes.some(prefix => diagnoses.some(d => d.code.startsWith(prefix)
               && c.id === `manifest/applicability/autoActivateOn/confirmedDiagnosisCodePrefixes/${prefix}/${d.code}`))
         if (!resolves || c.source !== `${entry.packId}@${entry.version}#${c.id}`) fail(c.source, '专病建议出处无法解析')

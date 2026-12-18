@@ -673,6 +673,10 @@ export const storedDiagnosisDraftContentSchema = diagnosisDraftContentSchema.ext
   entries: z.array(diagnosisDraftContentSchema.shape.entries.element).max(8),
 })
 
+export function hasDiagnosisDraftEntries(draftJson: string | null | undefined): boolean {
+  return draftJson != null && storedDiagnosisDraftContentSchema.parse(JSON.parse(draftJson)).entries.length > 0
+}
+
 export const diagnosisStateRowSchema = z.object({
   draft_json: z.string().nullable(),
   status: z.enum(['draft', 'confirmed']),

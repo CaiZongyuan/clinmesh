@@ -565,6 +565,13 @@ export interface FhirChangeFeedPage {
   readonly latestSequence: number | undefined
 }
 
+const batchRowSchema = z.strictObject({
+  content_json: z.string().nullable(),
+  resource_id: z.string().min(1),
+  resource_type: z.string().min(1),
+  version_id: z.int().positive(),
+})
+
 const searchCursorSchema = z.object({
   epoch: z.string().min(1),
   expiresAt: z.number().int().positive(),
@@ -1717,13 +1724,9 @@ export class FhirRepository {
         AND epoch = ?
         AND deleted = 0
         AND (${clauses.join(' OR ')})
-    `).all(...params) as Array<{
-      content_json: string | null
-      resource_id: string
-      resource_type: string
-      version_id: number
-    }>
-    for (const row of rows) {
+    `).all(...params)
+    for (const raw of rows) {
+      const row = batchRowSchema.parse(raw)
       if (fullIdsByType.get(row.resource_type)?.has(row.resource_id) && row.content_json !== null) {
         resources.get(row.resource_type)?.set(row.resource_id, parseStoredResource(row.content_json))
       }

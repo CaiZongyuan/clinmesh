@@ -32,6 +32,7 @@ import {
   formatVisitFactLabel,
   groupFactsByStatus,
   hasRenderableHandoff,
+  pendingDocumentClues,
   splitHighlightSegments,
 } from './previsit-handoff-format.ts'
 
@@ -296,6 +297,7 @@ export function PrevisitHandoffPanel({
       { practitionerRoleId },
     ),
     retry: false,
+    refetchInterval: query => !completed && query.state.data?.handoff?.visitFacts.clues.length ? 15000 : false,
   })
 
   const answers = consultationTurns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
@@ -445,7 +447,8 @@ export function PrevisitHandoffPanel({
     </>
   )
 
-  if (!hasRenderableHandoff(handoff)) {
+  const pendingClues = pendingDocumentClues(handoff, previsitQuery.data?.liveLinkedClueIds)
+  if (!hasRenderableHandoff(handoff, pendingClues)) {
     if (!factsList) return null
     return (
       <>
@@ -461,7 +464,7 @@ export function PrevisitHandoffPanel({
   const handedTime = formatClinicalTime(handoff.handedAt, locale)
   const respondent = formatRespondent(handoff, zh)
 
-  const attachmentsStrip = (activeDocuments.length > 0 || handoff.visitFacts.clues.length > 0) ? (
+  const attachmentsStrip = (activeDocuments.length > 0 || pendingClues.length > 0) ? (
     <div className="divide-y divide-border/70 border-t border-border/70">
       {activeDocuments.map(doc => {
         const title = doc.title ?? fallbackDocumentTitle(doc.mediaType, zh)
@@ -502,7 +505,7 @@ export function PrevisitHandoffPanel({
           </div>
         )
       })}
-      {handoff.visitFacts.clues.map((clue, index) => (
+      {pendingClues.map((clue, index) => (
         <div
           key={`${clue.title}-${index}`}
           className="flex flex-wrap items-center gap-2.5 px-3 py-2 text-[13px]"

@@ -28,13 +28,17 @@ export function formatFactSubject(subject: VisitFact['subject'], zh: boolean): s
   return zh ? SUBJECT_LABELS_ZH[subject] : SUBJECT_LABELS_EN[subject]
 }
 
-export function hasRenderableHandoff(handoff: PrevisitHandoff | undefined): handoff is PrevisitHandoff {
+export function pendingDocumentClues(handoff: PrevisitHandoff | undefined, liveLinkedClueIds: readonly string[] = []) {
+  return handoff?.visitFacts.clues.filter(clue => !clue.clueId || !liveLinkedClueIds.includes(clue.clueId)) ?? []
+}
+
+export function hasRenderableHandoff(handoff: PrevisitHandoff | undefined, pendingClues = pendingDocumentClues(handoff)): handoff is PrevisitHandoff {
   if (!handoff) return false
   return (
     handoff.degraded === true
     || handoff.messages.length > 0
     || handoff.visitFacts.facts.length > 0
-    || handoff.visitFacts.clues.length > 0
+    || pendingClues.length > 0
     || handoff.questions.length > 0
     || handoff.priority !== undefined
     || handoff.chiefComplaint !== undefined
