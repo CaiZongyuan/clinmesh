@@ -794,3 +794,26 @@ it('普通号按模型选择提示专病包及原话版本，本次忽略后不�
   await waitFor(() => expect(screen.queryByText(/可启用：/)).toBeNull())
   expect(calls).toEqual([{ input: { overrideMode: 'disabled', expectedVersion: 0 } }])
 })
+
+it('建议未选项目和检验指征时，医生逐项补选后才加入', async () => {
+  const { edited } = renderAdvice(withPack({
+    id: 'lab', kind: 'investigation', label: '合成检验', source: 'p-1@1#lab', rowId: 'lab1',
+    options: ['one', 'two'].map(code => ({
+      kind: 'laboratory', optionId: code, code, catalogItemId: 'lab-' + code, allowedIndicationCodes: ['B', 'A'],
+    })),
+  }))
+  const user = userEvent.setup()
+  const add = await screen.findByRole('button', { name: '加入' })
+  expect(add.hasAttribute('disabled')).toBe(true)
+  await user.click(screen.getByRole('combobox', { name: '选择项目' }))
+  await user.click(await screen.findByRole('option', { name: 'two' }))
+  expect(add.hasAttribute('disabled')).toBe(true)
+  await user.click(screen.getByRole('combobox', { name: '选择检验指征' }))
+  await user.click(await screen.findByRole('option', { name: 'A' }))
+  expect(edited).not.toHaveBeenCalled()
+  await user.click(add)
+  await waitFor(() => expect(edited.mock.calls[0]?.[0][0]).toMatchObject({
+    investigationKind: 'laboratory', operations: [{ kind: 'upsert-row', value: { rowId: 'lab1', catalogItemId: 'lab-two', indicationCode: 'A' } }],
+  }))
+  expect(await screen.findByText('已加入')).toBeTruthy()
+})

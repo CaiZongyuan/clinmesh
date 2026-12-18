@@ -4,13 +4,13 @@ import { join } from 'node:path'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { z } from 'zod'
 import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-it('DR-04 冠心病专病号只把选中的包条目送入共用提案，保留出处与原话', async context => {
+it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把选中的包条目送入共用提案，保留出处与原话', async (bind) => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-advice-candidates-'))
   const runtime = await createTestClinMeshRuntime({
     consultationModel: 'controlled-advice-model',
@@ -22,15 +22,18 @@ it('DR-04 冠心病专病号只把选中的包条目送入共用提案，保留�
         const { candidates } = z.object({
           candidates: z.array(z.object({ id: z.string(), kind: z.string() })),
         }).parse(input.userPayload)
+        const candidateIds = candidates.length ? [
+          candidates.find(item => item.kind === 'differential')!.id,
+          'orderSets/chest-pain-stat-workup/ecg-12-lead',
+          'ruleOutChecklist/acute-chest-pain-differential',
+        ] : []
         return {
           model: input.model,
           content: JSON.stringify({
             judgment: '活动后胸口发紧，需核对当前症状。', questions: ['现在还发紧吗？'], missing: ['当前状态'],
-            candidateIds: candidates.length ? [
-              candidates.find(item => item.kind === 'differential')?.id,
-              'orderSets/chest-pain-stat-workup/ecg-12-lead',
-              'ruleOutChecklist/acute-chest-pain-differential',
-            ] : [], citedGuidelineIds: [], keyEvidenceIds: [],
+            candidateIds, quote: null, bindings: candidateIds.map(id => ({
+              id, quote: bind ? '胸口发紧' : null, optionId: id.startsWith('orderSets/') ? 'O1' : null, indicationCode: null,
+            })), citedGuidelineIds: [], keyEvidenceIds: [],
           }),
         }
       },
@@ -39,11 +42,11 @@ it('DR-04 冠心病专病号只把选中的包条目送入共用提案，保留�
     cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
   })
-  context.onTestFinished(async () => {
+  onTestFinished(async () => {
     await runtime.close()
     await rm(root, { recursive: true, force: true })
   })
-  const complaint = '最近三个星期上坡或者走快了就胸口发紧，停下来三分钟就缓解了。'
+  const complaint = bind ? '最近三个星期上坡或者走快了就胸口发紧，停下来三分钟就缓解了。' : '我今天坐公交来的。'
   const { get, caseId, post, doctor } = await setupConsultedCoronaryCase(runtime, 'chest-a', complaint, false)
   const path = `/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`
   const bundle = clinicalPromptBundleSchema.parse(await get(path))
@@ -57,6 +60,11 @@ it('DR-04 冠心病专病号只把选中的包条目送入共用提案，保留�
   const changeset = await read()
   for (const item of candidates) {
     expect(item.source).toBe(`coronary-cad@${advice?.packVersion}#${item.id}`)
+    if (!bind) {
+      expect(item.quote).toBeUndefined()
+      expect(changeset?.groups.flatMap(group => group.agentDrafts).find(d => d.draftId === item.draftId)?.rationale).toBe(item.source)
+      continue
+    }
     expect(item.quote).toBeTruthy()
     expect(complaint).toContain(item.quote)
     const group = changeset?.groups.find(group => group.groupId === item.groupId)

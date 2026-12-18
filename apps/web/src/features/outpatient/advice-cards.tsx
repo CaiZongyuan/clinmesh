@@ -1,11 +1,13 @@
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
-import type { OutpatientAdviceCandidate, OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
+import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
+import { indicationLabel } from '../diagnostics/index.ts'
+import { adviceInvestigationRow, type OutpatientAdviceCandidate, type OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Button } from '@clinmesh/ui/components/button'
 import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
-import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
 import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
@@ -22,12 +24,46 @@ function AdviceCard({ title, update, children }: { title: string; update?: strin
   </section>
 }
 
+function CompleteInvestigation({ item, zh, disabled }: { item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
+  const controller = useOutpatientChangeset()?.controller
+  const [optionId, setOption] = useState(item.optionId)
+  const [indicationCode, setIndication] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  if (!controller || !item.options) return null
+  const option = item.options.find(choice => choice.optionId === optionId)
+  const row = adviceInvestigationRow({ ...item, optionId, indicationCode })
+  const project = zh ? '选择项目' : 'Select item'
+  const indication = zh ? '选择检验指征' : 'Select indication'
+  return <div className="grid gap-1.5 py-1">
+    <WorkspaceSelect id={item.rowId + '-option'} ariaLabel={project} placeholder={project} disabled={disabled}
+      items={item.options.map(choice => ({ value: choice.optionId, label: choice.kind === 'laboratory'
+        ? choice.code : choice.code + ' · ' + choice.indication }))}
+      value={optionId ?? null} onValueChange={value => { setOption(value ?? undefined); setIndication(undefined) }} />
+    {option?.kind === 'laboratory' && <WorkspaceSelect id={item.rowId + '-indication'} ariaLabel={indication} placeholder={indication}
+      disabled={disabled} items={option.allowedIndicationCodes.map(value => ({
+        value, label: indicationLabel(value, getWorkspaceMessages(zh ? 'zh-CN' : 'en-US')),
+      }))} value={indicationCode ?? null} onValueChange={value => setIndication(value ?? undefined)} />}
+    <Button agentResponsibility size="xs" variant="outline" disabled={disabled || !row} onClick={() => {
+      if (!row) return
+      setFailed(false)
+      void controller.enqueueEdit([{
+        groupKind: 'investigation-batch', investigationKind: row.kind, action: 'patch',
+        operations: [{ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: row.value.rowId, value: row.value }],
+      }]).catch(() => setFailed(true))
+    }}>{zh ? '加入' : 'Add'}</Button>
+    {failed && <p role="alert" className="text-xs text-destructive">{zh ? '加入失败，请核对当前申请' : 'Unable to add. Check current orders.'}</p>}
+  </div>
+}
+
 function Candidate({ item, zh, disabled, citation }: { citation: string; item: OutpatientAdviceCandidate; zh: boolean; disabled: boolean }) {
   const context = useOutpatientChangeset()
   const controller = context?.clinicalProposalEnabled ? context.controller : undefined
   const group = controller?.changeset?.groups.find(group => group.groupId === item.groupId)
   const draft = group?.agentDrafts.find(entry => entry.draftId === item.draftId)
-  const added = item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
+  const manuallyAdded = item.options && controller?.changeset?.groups.some(entry =>
+    entry.groupKind === 'investigation-batch' && Array.isArray(entry.payload.items)
+    && entry.payload.items.some(row => row?.rowId === item.rowId))
+  const added = manuallyAdded || item.draftId && (Object.values(group?.fieldOrigins ?? {}).some(origin => origin.draftId === item.draftId)
     || (item.rowId && Array.isArray(group?.payload.items) && group.payload.items.some(row => row?.rowId === item.rowId)))
   if (group && item.draftId && !draft && !added) return null
   const pending = disabled || controller?.adoptMutation.isPending || controller?.dismissMutation.isPending || controller?.editMutation.isPending
@@ -46,6 +82,8 @@ function Candidate({ item, zh, disabled, citation }: { citation: string; item: O
             onClick={() => controller.dismissDraft(group.groupId, draft.draftId)}><XIcon aria-hidden="true" /></Button>
         </div>}
     </div>
+    {controller && item.options && !item.draftId && !added &&
+      <CompleteInvestigation key={JSON.stringify(item)} item={item} zh={zh} disabled={Boolean(pending)} />}
     <div className="mt-[3px] flex items-baseline gap-1 text-xs text-muted-foreground">
       <BookOpenIcon className="size-3 shrink-0" />
       <SourceLink zh={zh} title={zh ? '建议依据' : 'Advice source'} label={<><span className="sr-only">{item.source}</span><span aria-hidden="true" title={item.source}>{citation}</span></>}>

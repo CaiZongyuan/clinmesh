@@ -336,7 +336,20 @@ export type OutpatientAdviceGuidelineRef = z.infer<typeof outpatientAdviceGuidel
 export const outpatientAdviceEvidenceComparabilitySchema = z.enum(['single', 'comparable', 'incomparable'])
 export type OutpatientAdviceEvidenceComparability = z.infer<typeof outpatientAdviceEvidenceComparabilitySchema>
 
+const adviceOptionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('laboratory'), optionId: nonEmptyId, code: nonEmptyId, catalogItemId: nonEmptyId,
+    allowedIndicationCodes: z.array(nonEmptyId).min(1),
+  }),
+  z.strictObject({
+    kind: z.literal('examination'), optionId: nonEmptyId, code: nonEmptyId, serviceId: nonEmptyId, indication: nonEmptyText,
+  }),
+])
+
 export const outpatientAdviceCandidateSchema = z.strictObject({
+  options: z.array(adviceOptionSchema).min(1).max(4).optional(),
+  optionId: nonEmptyId.optional(),
+  indicationCode: nonEmptyId.optional(),
   id: nonEmptyId,
   kind: z.enum(['differential', 'investigation', 'management']),
   label: nonEmptyText,
@@ -347,6 +360,18 @@ export const outpatientAdviceCandidateSchema = z.strictObject({
   groupId: nonEmptyId.optional(),
 })
 export type OutpatientAdviceCandidate = z.infer<typeof outpatientAdviceCandidateSchema>
+
+export function adviceInvestigationRow(item: OutpatientAdviceCandidate) {
+  const { rowId, indicationCode } = item
+  const option = item.options?.find(choice => choice.optionId === item.optionId)
+  if (!rowId || !option) return
+  if (option.kind === 'examination') return {
+    kind: option.kind, value: { rowId, serviceId: option.serviceId, indication: option.indication },
+  }
+  if (indicationCode && option.allowedIndicationCodes.includes(indicationCode)) return {
+    kind: option.kind, value: { rowId, catalogItemId: option.catalogItemId, indicationCode },
+  }
+}
 
 export const outpatientAdviceRunSchema = z.strictObject({
   trigger: nonEmptyText,
