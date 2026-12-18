@@ -530,6 +530,53 @@ it.for([
   expect(visitFacts.facts[0]!.sources).toEqual(steps.map(({ text }, i) => ({ kind: 'patient', sessionId, turn: i + 1, quote: text })))
 })
 
+it.for([
+  { name: '部位说不清时保留已确认事实', text: '我只能用手指给你看。', status: 'present' },
+  { name: '明确更正时允许翻转存在性', text: '刚才说错了，其他地方没有不舒服。', status: 'absent' },
+] as const)('部位追问后，$name', async ({ text, status }, context) => {
+  const concept = 'symptom.radiation'
+  const first = '胸痛时还有别的地方也疼。'
+  const outputs = [
+    { ...controlled, reply: '还有哪里疼？', gap: concept + '.location', changes: [historyEvent(concept)] },
+    { ...controlled, changes: [historyEvent(concept, { factId: 0, status, q: { location: null } })] },
+  ]
+  const { answer, request, calls } = await controlledPage(context, () => outputs.shift())
+  await answer(first)
+  const original = previsitTaskViewSchema.parse(await request()).visitFacts.facts[0]!
+  expect(original).toMatchObject({ concept, status: 'present', version: 1 })
+  await answer(text)
+  const prompt = calls.at(-1)!.systemPrompt
+  expect(prompt).toContain('只将该限定记为不详或保留待问，沿用已确认的事实状态')
+  expect(prompt).toContain('只有患者明确否认或更正事实本身，才能改变其存在性')
+  const { visitFacts, turns } = previsitTaskViewSchema.parse(await request())
+  expect(turns[0]!.gap).toBe(concept + '.location')
+  if (status === 'present') {
+    expect(visitFacts.facts).toEqual([original])
+    expect(turns[1]!.changes).toEqual([])
+  } else {
+    expect(visitFacts.facts).toMatchObject([{
+      factId: original.factId, concept, status, version: 2, sources: [{ quote: first }, { quote: text }],
+    }])
+    expect(turns[1]!.changes).toEqual(visitFacts.facts)
+  }
+})
+
+it('存在性追问后的否认直接写入新事实', async context => {
+  const concept = 'symptom.radiation'
+  const outputs = [
+    { ...controlled, reply: '还有其他地方同时疼吗？', gap: concept },
+    { ...controlled, changes: [historyEvent(concept, { status: 'absent' })] },
+  ]
+  const { answer, request } = await controlledPage(context, () => outputs.shift())
+  await answer('胸口疼。')
+  const text = '其他地方都没疼。'
+  await answer(text)
+  const { visitFacts, turns } = previsitTaskViewSchema.parse(await request())
+  expect(turns[0]!.gap).toBe(concept)
+  expect(visitFacts.facts).toMatchObject([{ concept, status: 'absent', version: 1, sources: [{ turn: 2, quote: text }] }])
+  expect(turns[1]!.changes).toEqual(visitFacts.facts)
+})
+
 it('修订按限定合并，区分未提、改值、不详与撤回，逐版保留对应原话', async context => {
   const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null, now: null } as const
   const empty = Object.fromEntries(Object.keys(visitFactVocabulary.shape[event.concept].shape).map(key => [key, null]))
