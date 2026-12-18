@@ -1,3 +1,4 @@
+import { waitForAdvice } from './wait-for-advice.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
 import { issueExaminationRequestResponseSchema, examinationRequestDraftResponseSchema, doctorCaseDetailSchema as clockDetailSchema } from '@clinmesh/contracts/his'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -206,7 +207,9 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
   for (const query of ['timing=encounter-open&includeDismissed=true', 'timing=report-arrived']) {
     const prompts = await runtime.app.request('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?' + query, { headers: { cookie: doctor } })
     expect(prompts.status, query).toBe(200)
-    const bundle = clinicalPromptBundleSchema.parse(await prompts.json())
+    const bundle = await waitForAdvice(async () => prompts.bodyUsed
+      ? get('/api/his/v1/doctor/cases/' + visit.outpatientCaseId + '/clinical-prompts?' + query, doctor)
+      : prompts.json())
     expect(bundle.cards.some(card => card.packId === 'coronary-cad' && card.source.citation)).toBe(false)
     if (query.startsWith('timing=encounter-open')) {
       const history = bundle.adviceHistory

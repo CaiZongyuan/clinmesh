@@ -1,8 +1,12 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
+import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { waitForAdvice } from './wait-for-advice.ts'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
 import { coronaryGoldenCases } from '../src/modules/case-simulation/domain/coronary-golden-cases.ts'
 import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
-import { coronaryTurn } from './fixtures/previsit-turn.ts'
+import { coronaryTurn, historyEvent } from './fixtures/previsit-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -199,7 +203,7 @@ describe('版本化诊疗建议', () => {
       '最近三个星期上坡或者走快了就胸口发紧，停下来三分钟就缓解了。',
       false,
     )
-    const bundle = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const bundle = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(bundle.llmInvocationCount).toBe(0)
     expect(bundle.adviceHistory).toEqual([])
     expect(bundle.adviceRun).toMatchObject({
@@ -293,7 +297,7 @@ describe('版本化诊疗建议', () => {
     expect(materialReceipt).toBeDefined()
 
     // Revision 1: before external CTA is verified or adopted (may have been warmed proactively on encounter start)
-    const r1 = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const r1 = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(r1.adviceRun).toMatchObject({ status: 'completed', trigger: '接诊', factVersion: expect.any(Number) })
     expect(r1.adviceHistory?.[0]).toMatchObject({ packSource: 'specialist-visit', packId: 'coronary-cad',
       general: { judgment: '活动后出现胸闷', questions: ['有无伴随不适'], missing: ['发作频率'] } })
@@ -312,7 +316,7 @@ describe('版本化诊疗建议', () => {
     expect(JSON.stringify(llmPayloads[0])).not.toMatch(/重度狭窄|混合斑块|chest-a|caseTruth|hiddenDiagnosis|answerPoints/i)
 
     // Repeat read with unchanged evidence -> zero extra LLM call, exact cached snapshot
-    const r1Cached = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const r1Cached = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(r1Cached.llmInvocationCount).toBe(0)
     expect(r1Cached.adviceHistory).toEqual(r1.adviceHistory)
     expect(llmPayloads).toHaveLength(1)
@@ -324,7 +328,7 @@ describe('版本化诊疗建议', () => {
       input: { ...materialReceipt!, patientId, metric: 'external-report-finding', decision: 'verify', page: 2 },
     })
     expect(verifyRes.status, await verifyRes.clone().text()).toBe(200)
-    const afterVerifyOnly = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const afterVerifyOnly = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(afterVerifyOnly.llmInvocationCount).toBe(0)
     expect(afterVerifyOnly.adviceHistory).toHaveLength(1)
     expect(llmPayloads).toHaveLength(1)
@@ -342,7 +346,7 @@ describe('版本化诊疗建议', () => {
     expect(llmPayloads).toHaveLength(beforeRead)
     expect(review.adviceHistory).toHaveLength(beforeRead)
     expect(review.adviceHistory).toEqual(r1.adviceHistory)
-    const r2 = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const r2 = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(llmPayloads).toHaveLength(2)
     expect(r2.adviceHistory).toHaveLength(2)
     expect(r2.adviceHistory![0]).toMatchObject({
@@ -375,7 +379,7 @@ describe('版本化诊疗建议', () => {
     expect(issueRes.status).toBe(200)
     await expect.poll(async () => (await get(`/api/his/v1/doctor/cases/${caseId}`, doctor)).examinationRequests.requests[0]?.status, { timeout: 8000 }).toBe('reported')
 
-    const r3 = clinicalPromptBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
+    const r3 = await waitForAdvice(() => get(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, doctor))
     expect(r3.adviceHistory!.length).toBeGreaterThanOrEqual(3)
     const latestAfterEcg = r3.adviceHistory![0]!
     const priorBeforeEcg = r3.adviceHistory![1]!
@@ -385,6 +389,20 @@ describe('版本化诊疗建议', () => {
     })
     expect(latestAfterEcg.evidence.some(item => !item.external)).toBe(true)
 
+    expect(llmPayloads.at(-1)).toMatchObject({ clinicalContext: { reviewedReports: [] } })
+    const detail = doctorCaseDetailSchema.parse(await get('/api/his/v1/doctor/cases/' + caseId, doctor))
+    const ecg = detail.examinationRequests!.requests[0]!.report!
+    await openReport(runtime, doctor, encounterId, ecg)
+    await resolveReportDraft(runtime, doctor, caseId, 'sign')
+    const reviewed = await waitForAdvice(() => get('/api/his/v1/doctor/cases/' + caseId + '/clinical-prompts?timing=encounter-open', doctor))
+    expect(llmPayloads.at(-1)).toMatchObject({ clinicalContext: {
+      ageYears: expect.any(Number), gender: detail.patient.gender,
+      vitalSigns: { bloodPressure: detail.triage!.bloodPressure, pulseBpm: detail.triage!.pulseBpm },
+      signedNote: { allergyHistory: '否认已知药物过敏。', priorMedicalHistory: '既往病史如病例记录所示。' },
+      reviewedReports: [{ conclusion: ecg.impression, version: ecg.diagnosticReportVersion }],
+    } })
+    expect(reviewed.adviceHistory?.[0]?.general?.missing).toEqual(['发作频率'])
+    expect(reviewed.adviceHistory?.slice(1)).toEqual(r3.adviceHistory)
     const readReview = async () => {
       const response = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/encounter-review`, {
         headers: { cookie: doctor },
@@ -403,7 +421,7 @@ describe('版本化诊疗建议', () => {
     expect(restored.timeline).toEqual(before.timeline)
     expect(restored.recordChanges).toEqual(before.recordChanges)
     expect(restored.agentWorkLog).toEqual(before.agentWorkLog)
-    expect(restored.adviceHistory).toEqual(r3.adviceHistory)
+    expect(restored.adviceHistory).toEqual(reviewed.adviceHistory)
     expect(restored.adviceRuns).toEqual(expect.arrayContaining([r1.adviceRun, r2.adviceRun, r3.adviceRun]))
   }, 60_000)
 
@@ -415,7 +433,29 @@ describe('版本化诊疗建议', () => {
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
-          if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
+          if (input.schemaName === 'previsit_intake') {
+            const response = coronaryTurn(input)
+            const turn = JSON.parse(response.content)
+            if (turn.changes.length) turn.changes.push(historyEvent('history.hypertension'))
+            return { ...response, content: JSON.stringify(turn) }
+          }
+          if (input.schemaName === 'background_draft') {
+            const { adoptedExternalFacts, visitFacts } = input.userPayload as {
+              adoptedExternalFacts: { value: string; sourceReference: string }[]
+              visitFacts: { facts: { concept: string; factId: string; sources: { quote: string }[] }[] }
+            }
+            const history = visitFacts.facts.find(fact => fact.concept === 'history.hypertension')
+            const report = adoptedExternalFacts[0]
+            return { model: input.model, content: JSON.stringify({
+              summaryZh: '核对病史与外院检查',
+              proposals: history && report ? [
+                { field: 'pastHistory', value: '高血压，服降压药，有吸烟史。', sourceKind: 'previsit',
+                  sourceQuote: '高血压，服降压药，吸烟', sourceReference: 'VisitFact/' + history.factId, rationale: '患者自述' },
+                { field: 'auxiliaryExamination', value: '外院检查：' + report.value, sourceKind: 'external-document',
+                  sourceQuote: report.value, sourceReference: report.sourceReference, rationale: '已采信资料' },
+              ] : [],
+            }) }
+          }
           payloads.push(input.userPayload)
           const payload = input.userPayload as {
             verifiedEvidence?: Array<{ external?: boolean; value?: string }>
@@ -459,7 +499,7 @@ describe('版本化诊疗建议', () => {
       await rm(root, { recursive: true, force: true })
     })
 
-    const sharedComplaint = '最近两周快走或上坡时胸口发紧，停下来休息三分钟就缓解了。'
+    const sharedComplaint = '高血压，服降压药，吸烟。最近两周快走或上坡时胸口发紧，停下来休息三分钟就缓解了。'
     const caseA = await setupConsultedCoronaryCase(runtime, 'chest-a', sharedComplaint, true)
     const caseB = await setupConsultedCoronaryCase(runtime, 'chest-b', sharedComplaint, true)
 
@@ -473,8 +513,16 @@ describe('版本化诊疗建议', () => {
       })).status).toBe(200)
     }
 
-    const adviceA = clinicalPromptBundleSchema.parse(await caseA.get(`/api/his/v1/doctor/cases/${caseA.caseId}/clinical-prompts?timing=encounter-open`, caseA.doctor)).adviceHistory![0]!
-    const adviceB = clinicalPromptBundleSchema.parse(await caseB.get(`/api/his/v1/doctor/cases/${caseB.caseId}/clinical-prompts?timing=encounter-open`, caseB.doctor)).adviceHistory![0]!
+    await expect.poll(async () => {
+      const result = readClinicalChangesetResponseSchema.parse(await caseA.get(
+        '/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=' + caseA.caseId, caseA.doctor))
+      return result.changeset?.groups.flatMap(group => group.agentDrafts)
+    }).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldPath: 'clinicalNote.pastHistory', stale: false, value: '高血压，服降压药，有吸烟史。' }),
+      expect.objectContaining({ fieldPath: 'clinicalNote.auxiliaryExamination', stale: false, value: expect.stringContaining(findingA) }),
+    ]))
+    const adviceA = (await waitForAdvice(() => caseA.get(`/api/his/v1/doctor/cases/${caseA.caseId}/clinical-prompts?timing=encounter-open`, caseA.doctor))).adviceHistory![0]!
+    const adviceB = (await waitForAdvice(() => caseB.get(`/api/his/v1/doctor/cases/${caseB.caseId}/clinical-prompts?timing=encounter-open`, caseB.doctor))).adviceHistory![0]!
 
     expect(adviceA.evidence.some(item => item.external && item.value.endsWith(findingA))).toBe(true)
     expect(adviceB.evidence.some(item => item.external && item.value.endsWith(findingB))).toBe(true)
@@ -490,6 +538,8 @@ describe('版本化诊疗建议', () => {
 
 it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式重试成功', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-advice-retry-'))
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
   const inputs: unknown[] = []
   const runtime = await createTestClinMeshRuntime({
     consultationModel: 'controlled-advice-model',
@@ -499,6 +549,7 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
         if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
         if (input.schemaName !== 'doctor_recommendations') throw new Error(input.schemaName)
         inputs.push(input.userPayload)
+        await slow
         return { model: input.model, content: JSON.stringify({
           judgment: inputs.length === 1 ? '活动时不适，休息后缓解。'.repeat(16) : '活动后不适，病程已更正',
           questions: ['有无伴随症状'], missing: ['活动强度'],
@@ -516,7 +567,16 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
   })
   const { doctor, caseId, get, post } = await setupConsultedCoronaryCase(runtime, 'chest-a', '走快时胸口发紧。', false)
   const path = '/api/his/v1/doctor/cases/' + caseId + '/clinical-prompts?timing=encounter-open'
-  const read = async (extra = '') => clinicalPromptBundleSchema.parse(await get(path + extra))
+  const read = async (extra = '') => waitForAdvice(() => {
+    const response = get(path + extra)
+    extra = ''
+    return response
+  })
+  const opening = clinicalPromptBundleSchema.parse(await get(path))
+  expect(opening.adviceRun?.status).toBe('running')
+  expect(opening.adviceHistory).toEqual([])
+  expect(clinicalPromptBundleSchema.parse(await get(path)).adviceRun).toEqual(opening.adviceRun)
+  release()
   const first = await read()
   expect(first.adviceRun).toMatchObject({ status: 'completed', revision: 1 })
   const review = encounterReviewResponseSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/encounter-review`))

@@ -743,6 +743,7 @@ export function createAgentRuntimeModule(
           if (proposal && liveOutpatient) cdsPortRef?.attachAdviceHost?.({
             proposal,
             diagnoses: actor => liveOutpatient.clinicalCatalog(actor).diagnoses,
+            detail: (actor, caseId) => liveOutpatient.doctorCaseDetail(actor, caseId),
             complaint(actor, caseId) {
               return proposal.readDraftChiefComplaint(actor, caseId)
                 ?? liveOutpatient.readDocumentChiefComplaint(actor, caseId)

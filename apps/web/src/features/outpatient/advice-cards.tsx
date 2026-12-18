@@ -201,7 +201,8 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
     setChange(false)
     await refresh?.()
   }
-  const headings = adviceCategories(zh)
+  // 处置类条目是专病包的条件式排危提醒，只供医生核实，不作处置草稿。
+  const headings = { ...adviceCategories(zh), management: zh ? '排危提醒（请核实适用条件）' : 'Rule-out reminders (verify conditions)' }
   const labIds = current?.candidates?.flatMap(item => item.draftId ? [] : item.options?.flatMap(option =>
     option.kind === 'laboratory' ? [option.catalogItemId] : []) ?? []) ?? []
   const labs = useLaboratoryReferences(caseId, [...new Set(labIds)].sort(), Boolean(matching))

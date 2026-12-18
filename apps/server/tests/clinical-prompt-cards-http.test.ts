@@ -1,3 +1,4 @@
+import { waitForAdvice } from './wait-for-advice.ts'
 import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -664,7 +665,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         scope, packVersion: artifact.manifest.version, expectedRevision: 1,
       }))
     }
-    const after = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const after = await waitForAdvice(() => fixture.read('doctor', path, clinicalPromptBundleSchema))
     const recognition = after.cards.filter(card => card.packId === packId)
     expect(recognition.length).toBeGreaterThan(0)
     expect(recognition.every(card => card.packVersion === artifact.manifest.version)).toBe(true)
@@ -750,6 +751,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(openBundle.llmInvocationCount).toBe(1)
+    await waitForAdvice(() => fixture.read('doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema))
     expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     // 门诊不出床旁缺项卡；排雷清单照常出现
