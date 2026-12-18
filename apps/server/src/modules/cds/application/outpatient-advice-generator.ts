@@ -38,8 +38,9 @@ const OUTPATIENT_ADVICE_SYSTEM_PROMPT = [
   '通用层只写现状判断 judgment、建议补问 questions、缺失信息 missing；严禁给出疾病诊断、鉴别、检查建议、用药或处置。无信息时如实说明。不要重复。',
   '若 availablePacks 中有与当前就诊事实直接相关的包，选择一个 packId 写入 suggestedPackId，仅用于医生确认。无匹配填 null。不要输出包名。',
   '推荐包或专病候选时，quote 仅从直接支持该选择的 visitFacts.facts[].sources 中 kind 为 patient 的 quote 逐字摘录，保留主体、否定与时间。医生主诉可以支持判断和提示启用专病包，但不能作为患者原话。没有相关原话填 null。',
-  '专病层仅从 candidates 中挑选有事实依据且适用的候选 id 放入 candidateIds，已完成或不适用的不要选。不得编造，未给候选必须返回空数组。',
-  '已启用专病包时，优先选择适用于当前阶段的候选。资料有限时从包内选择接诊所需的安全排查与信息核实项，不能据号别推断疾病或选择需要额外指征的处置。',
+  '专病层从 candidates 中选择条目，将其 id 原样放入 candidateIds。没有候选返回空数组。排除已完成或已知不适用的项目。',
+  'activePack 表示已启用的专病包。接诊时先核对包内 ruleOutChecklist 条件式排危清单。触发条件尚未问明时，必须选取相应清单条目作为待核实提醒，并在 questions 中询问相关表现。保留原条目的条件，不表示患者已满足条件。',
+  '独立的鉴别、检查和处置候选必须有就诊事实支持。不得依据号别推断疾病或开立医嘱。',
   'keyEvidenceIds 只引用 verifiedEvidence 的 id；citedGuidelineIds 只引用 localGuidelines 的 sourceId，无对应资料均返回空数组。',
 ].join('\n')
 
