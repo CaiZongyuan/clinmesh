@@ -1,13 +1,13 @@
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { AdviceHost } from '../ports.ts'
 
-export function adviceContext(detail: DoctorCaseDetail, asOf: string) {
+export function adviceContext(detail: ReturnType<AdviceHost['readContext']>, asOf: string) {
   const { patient, triage } = detail
   const date = asOf.slice(0, 10)
   const birth = patient.birthDate
   const ageYears = birth && date >= birth
     ? Number(date.slice(0, 4)) - Number(birth.slice(0, 4)) - Number(date.slice(5) < birth.slice(5))
     : undefined
-  const signed = detail.clinicalDocument?.signed.at(-1)?.content
+  const signed = detail.signed
   const requests = [
     ...detail.laboratoryRequests?.requests ?? [],
     ...detail.examinationRequests?.requests ?? [],
@@ -25,7 +25,7 @@ export function adviceContext(detail: DoctorCaseDetail, asOf: string) {
     vitalSigns: triage ? {
       temperatureC: triage.temperatureC, pulseBpm: triage.pulseBpm, respirationBpm: triage.respirationBpm,
       bloodPressure: triage.bloodPressure, oxygenSaturationPct: triage.oxygenSaturationPct,
-    } : detail.presentation?.vitalSigns,
+    } : undefined,
     signedNote: signed && {
       chiefComplaint: signed.chiefComplaint, historyOfPresentIllness: signed.historyOfPresentIllness,
       priorMedicalHistory: signed.priorMedicalHistory, allergyHistory: signed.allergyHistory,

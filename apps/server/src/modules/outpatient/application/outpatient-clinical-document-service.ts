@@ -88,10 +88,6 @@ export class OutpatientClinicalDocumentService {
     return this.#queries.hasSignedRoot(context, caseId)
   }
 
-  readChiefComplaint(context: ActorContext, caseId: string): string {
-    return this.#queries.readChiefComplaint(context, caseId)
-  }
-
   clinicalDocumentState(
     context: ActorContext,
     caseId: string,

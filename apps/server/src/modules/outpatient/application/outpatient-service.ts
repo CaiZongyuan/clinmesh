@@ -327,8 +327,8 @@ export class OutpatientService implements OutpatientPort {
     return previsitSummarySchema.parse({ sessions, ...(handoff && { handoff }) })
   }
 
-  readDocumentChiefComplaint(context: ActorContext, caseId: string) {
-    return this.consultation.readDocumentChiefComplaint(context, caseId)
+  readAdviceContext(context: ActorContext, caseId: string) {
+    return this.consultation.readAdviceContext(context, caseId)
   }
 
   doctorCaseDetail(context: ActorContext, caseId: string) {

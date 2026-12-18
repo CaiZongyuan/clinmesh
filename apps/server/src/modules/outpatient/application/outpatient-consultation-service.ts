@@ -16,6 +16,7 @@ import {
   commandResponseSchema,
   completeHospitalServiceResponseSchema,
   consultationTurnSchema,
+  clinicalDocumentDraftContentSchema,
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -52,6 +53,7 @@ import {
   priorConditionSchema,
   readPatientPayerTypeExtension,
   storedDiagnosisDraftContentSchema,
+  structuredClinicalDocumentFromComposition,
   triageRecordContentSchema,
   type ConsultationTurnDto,
 } from '../domain/outpatient-rules.ts'
@@ -871,9 +873,32 @@ export class OutpatientConsultationService {
     return this.#doctorCaseSnapshot(context, caseId)
   }
 
-  readDocumentChiefComplaint(context: ActorContext, caseId: string) {
-    this.#requireReadableDoctorCase(context, caseId)
-    return this.#clinicalDocuments.readChiefComplaint(context, caseId)
+  readAdviceContext(context: ActorContext, caseId: string) {
+    this.#context.assertRole(context, ['outpatient-doctor'])
+    const row = this.#context.cases.findAdviceCase(context, caseId)
+    if (!row || row.doctor_task_id === null) throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    this.#context.assertCaseReadable(context, caseId, row.patient_id)
+    const resources = this.#context.fhir.readReferencesBatch(context, [
+      { resourceType: 'Patient', id: row.patient_id },
+      ...row.composition_ids.map(id => ({ resourceType: 'Composition' as const, id })),
+    ])
+    const patient = resources.get(`Patient/${row.patient_id}`)
+    if (!patient) throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    let signed
+    for (const id of row.composition_ids) {
+      const composition = resources.get(`Composition/${id}`)
+      if (!composition) throw new WorkflowError('WORKFLOW_CONFLICT', '找不到已签署的病历')
+      signed = structuredClinicalDocumentFromComposition(composition)
+      if (signed) break
+    }
+    const draft = row.draft_json === null ? undefined : clinicalDocumentDraftContentSchema.parse(JSON.parse(row.draft_json))
+    return {
+      patient: patientSummary(patient),
+      triage: row.vital_json === null ? undefined : triageRecordContentSchema.parse(JSON.parse(row.vital_json)),
+      chiefComplaint: draft?.chiefComplaint ?? signed?.chiefComplaint ?? '',
+      signed,
+      ...this.#context.visitInvestigations(context, caseId, Boolean(row.has_consultation)),
+    }
   }
 
   #requireReadableDoctorCase(context: ActorContext, caseId: string) {

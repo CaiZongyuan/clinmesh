@@ -1202,6 +1202,26 @@ export class OutpatientCaseRepository {
     )
   }
 
+  findAdviceCase(context: RepositoryContext, caseId: string) {
+    // 与 listSignedDocumentsForCase 的签署顺序一致，最新在前，供批读后跳过旧式文书。
+    return z.object({
+      patient_id: z.string(), doctor_task_id: z.string().nullable(), vital_json: z.string().nullable(),
+      draft_json: z.string().nullable(), has_consultation: z.number(),
+      composition_ids: z.string().transform(value => z.array(z.string()).parse(JSON.parse(value))),
+    }).optional().parse(this.#database.driver.prepare(`
+      SELECT c.patient_id, c.doctor_task_id, t.vital_json, d.content_json AS draft_json,
+        EXISTS (SELECT 1 FROM consultation v
+          WHERE v.workspace_id = c.workspace_id AND v.epoch = c.epoch AND v.case_id = c.case_id) AS has_consultation,
+        (SELECT json_group_array(s.composition_id ORDER BY julianday(s.signed_at) DESC, s.document_id DESC)
+          FROM signed_clinical_document s
+          WHERE s.workspace_id = c.workspace_id AND s.epoch = c.epoch AND s.case_id = c.case_id) AS composition_ids
+      FROM outpatient_case c
+      LEFT JOIN triage_record t ON t.workspace_id = c.workspace_id AND t.epoch = c.epoch AND t.case_id = c.case_id
+      LEFT JOIN clinical_document_draft d ON d.workspace_id = c.workspace_id AND d.epoch = c.epoch AND d.case_id = c.case_id
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+    `).get(context.workspaceId, context.epoch, caseId))
+  }
+
   findDoctorCaseJoinRow(context: RepositoryContext, caseId: string) {
     return doctorCaseJoinRowSchema.optional().parse(
       this.#database.driver.prepare(`

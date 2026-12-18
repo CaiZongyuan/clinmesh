@@ -1,4 +1,4 @@
-import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import type { ClinicalCatalog, ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
 import type {
   DismissClinicalChangesetInput,
@@ -131,8 +131,9 @@ export interface AdviceProposalPort {
 export interface AdviceHost {
   proposal: AdviceProposalPort
   diagnoses(context: ActorContext): ClinicalCatalog['diagnoses']
-  detail(context: ActorContext, caseId: string): DoctorCaseDetail
-  complaint(context: ActorContext, caseId: string): string
+  readContext(context: ActorContext, caseId: string): Pick<DoctorCaseDetail,
+    'patient' | 'triage' | 'laboratoryRequests' | 'examinationRequests' | 'imagingRequests' | 'pathologyRequests'
+  > & { signed: ClinicalDocumentContent | undefined; chiefComplaint: string }
 }
 
 export interface ClinicalPromptCardReadPort {
