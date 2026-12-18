@@ -1,3 +1,4 @@
+import type { FallbackReason, TurnProcessing } from '../modules/previsit/ports.ts'
 import type { Presentation } from '@clinmesh/contracts/patient-channel'
 import type { PrevisitHandoff, PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import type { VisitFact, VisitFacts } from '@clinmesh/contracts/visit-facts'
@@ -43,6 +44,8 @@ export interface NormalizedPrevisitTurnOutput {
   readonly wrapUp: boolean
   readonly wrapUpReason?: string | null | undefined
   readonly modelUnavailable: boolean
+  readonly processing?: TurnProcessing | undefined
+  readonly fallbackReason?: FallbackReason | undefined
   readonly raw: unknown
 }
 
