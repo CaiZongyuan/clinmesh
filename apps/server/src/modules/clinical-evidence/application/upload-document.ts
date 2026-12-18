@@ -1,3 +1,4 @@
+import { createVisitFactsPort, documentClue, documentClueUrl } from '../infra/visit-facts.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { recognitionSchema, type DocumentRecognition } from '@clinmesh/contracts/patient-channel'
@@ -25,14 +26,14 @@ export function denied(): never {
 
 export async function uploadDocument(unit: UnitOfWork, channel: PatientChannelPort, store: PatientDocumentStore,
   policy: () => z.infer<typeof patientDocumentPolicySchema>, request: {
-    cookie: string; page: string; key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema>
+    clueId?: string | undefined; cookie: string; page: string; key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema>
     origin: z.infer<typeof documentOriginSchema>
     target: z.infer<typeof supplementTargetSchema> | null
   }, recognize: (hash: string) => DocumentRecognition | undefined, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
   const { cookie, page, key, bytes, mediaType, target, origin } = request
   const valid = await validDocument(bytes, mediaType)
   return channel.withDocumentUpload(cookie, page, (actor, current) =>
-    saveDocument(unit, store, policy, actor, current, { key, bytes, mediaType, target, origin, valid, recognize },
+    saveDocument(unit, store, policy, actor, current, { key, bytes, mediaType, target, origin, valid, recognize, clueId: request.clueId },
       () => channel.authenticate(cookie, current, 'upload'), onChanged))
 }
 
@@ -49,13 +50,13 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
   function read({ workspaceId, epoch, scopeId, scopeKind }: PatientChannelSession) {
     return scopeKind === 'previsit' ? reader?.({ workspaceId, epoch, registrationId: scopeId }) : undefined
   }
-  function submit(actor: ActorContext, session: PatientChannelSession, authenticate?: () => void) {
+  function submit(actor: ActorContext, session: PatientChannelSession, authenticate?: () => void, clueId?: string) {
     if (actor.workspaceId !== session.workspaceId || actor.epoch !== session.epoch || Date.parse(session.expiresAt) <= Number(new Date(unit.businessClock.now(actor)))) denied()
     const material = read(session)
     if (!material) return
     const original = originalMaterialSchema.parse({ ...material, patientId: session.patientId })
     return saveDocument(unit, store, policy, actor, session, {
-      key: 'fixed-material', bytes: Buffer.from(JSON.stringify(original)), mediaType: 'application/json',
+      clueId, key: 'fixed-material', bytes: Buffer.from(JSON.stringify(original)), mediaType: 'application/json',
       target: null, valid: true, origin: { institution: original.institution, date: original.date }, title: original.title,
     }, authenticate)
   }
@@ -65,7 +66,7 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
     extension: z.array(z.object({ url: z.string(), valueString: z.string().optional() })),
     content: z.tuple([z.object({ attachment: z.object({ title: z.string().min(1).max(120), creation: z.iso.date() }) })]),
   })
-  function submitted(session: PatientChannelSession) {
+  function submitted(session: Pick<PatientChannelSession, 'workspaceId' | 'epoch' | 'scopeKind' | 'scopeId' | 'patientId'>) {
     if (session.scopeKind !== 'previsit') return []
     const fhir = unit.fhir.forModule('clinical-evidence')
     const rows = store.list(session, session.scopeId)
@@ -87,6 +88,7 @@ export function patientMaterials(unit: UnitOfWork, store: PatientDocumentStore, 
 function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>,
   actor: ActorContext, current: PatientChannelSession, request: {
     key: string; bytes: Buffer; mediaType: z.infer<typeof mediaTypeSchema> | 'application/json'
+    clueId?: string | undefined
     recognize?: (hash: string) => DocumentRecognition | undefined
     origin: z.infer<typeof documentOriginSchema>; title?: string | undefined; target: z.infer<typeof supplementTargetSchema> | null; valid: boolean
   }, authenticate?: () => void, onChanged?: (payload: ExternalDocumentEvidenceChangedHookPayload) => void) {
@@ -99,7 +101,7 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
     const { sessionId, scopeId, patientId } = current
     let parent: ReturnType<PatientDocumentStore['list']>[number] | undefined
     return unit.commands.execute({ context: actor, operation: 'clinical.document.upload',
-      input: { sessionId, scopeId, patientId, hash, mediaType, target, ...(request.origin.institution || request.origin.date ? { origin: request.origin } : {}) },
+      input: { sessionId, scopeId, patientId, hash, mediaType, target, ...(request.clueId && { clueId: request.clueId }), ...(request.origin.institution || request.origin.date ? { origin: request.origin } : {}) },
       expectedVersions: target ? { [`DocumentReference/${target.id}`]: target.version } : {},
       mapExpectedVersionConflict: () => new CommandConflictError('Document changed'), idempotencyKey: `${sessionId}:${key}`,
       dataSchema: z.strictObject({ documentId: z.uuid(), version: z.literal(1) }),
@@ -110,6 +112,10 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
         if (!parent) denied()
       },
     }, (transaction) => {
+      if (request.clueId) {
+        const snapshot = createVisitFactsPort(unit).read(actor, { patientId, visitId: scopeId })
+        if (target || !snapshot?.clues.some(item => item.clueId === request.clueId)) denied()
+      }
       const limits = policy()
       if (target && (target.version !== '1' || parent?.version !== 1 || parent.expires_at <= Date.now()
         || store.list(current).some(row => row.supplements === target.id))) {
@@ -126,13 +132,17 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
       const origin = recognized ? { institution: recognized.source, date: recognized.date } : request.origin
       const documentId = randomUUID()
       const uploadedAt = new Date(unit.businessClock.now(actor)).toISOString()
+      const clueId = target ? documentClue(fhir.tryRead(actor, 'DocumentReference', target.id)) : request.clueId
+      const extension = []
+      if (origin.institution) extension.push({ url: documentInstitutionUrl, valueString: origin.institution })
+      if (clueId) extension.push({ url: documentClueUrl, valueString: clueId })
       created = randomUUID()
       store.save(current, { document_id: documentId, registration_id: scopeId, object_id: created, digest: hash,
         media_type: mediaType, size: bytes.length, version: 1, uploaded_at: uploadedAt,
         expires_at: Date.now() + limits.retentionDays * 86_400_000, supplements: target?.id ?? null }, bytes)
       fhir.create(actor, fhirResourceSchema.parse({ resourceType: 'DocumentReference', id: documentId,
         status: 'current', subject: { reference: `Patient/${patientId}` }, date: uploadedAt,
-        ...(origin.institution && { extension: [{ url: documentInstitutionUrl, valueString: origin.institution }] }),
+        ...(extension.length && { extension }),
         description: '外院资料（患者上传，未经核对）', author: [{ reference: `Patient/${patientId}` }],
         ...(target && { relatesTo: [{ code: { coding: [{ system: 'http://hl7.org/fhir/document-relationship-type', code: 'appends' }] },
           target: { reference: `DocumentReference/${target.id}/_history/${target.version}` } }] }),

@@ -64,6 +64,10 @@ const codedFields = new Map<string, ReturnType<typeof codedQualifier>>(Object.en
 } satisfies Partial<Record<keyof typeof change.shape.q.shape, ReturnType<typeof codedQualifier>>>))
 
 const qualifierCodes = {
+  medicationName: '患者给出的具体药名，不能只保留药物类别，不推断未说出的名称。',
+  dose: '每次用药剂量，保留单位。',
+  amount: '单位时间的用量或服用频次，保留数量、单位及时间基准，不做换算。',
+  years: '病史、用药或行为的持续时间。精确年数可用数字，量化的约数用范围和 approx=true。仅有定性时长时用 estimate 填带单位的简短估计，不重复写约字，不虚构数字。',
   onset: '起病至今的总时长。跨句查找，单次发作时间另记。估计的时长即使 min=max 也填 approx=true。',
   episodeDuration: '一次发作持续多久。缓解方式不能作为时长，没有时长依据填 null。患者说经过多久才缓解、多久就好，均把该时长写在此处，无论语序。相邻数字连读给出上下限和 approx=true。',
   quitAgo: '戒除至今的时长，持续年限另记。',
@@ -356,6 +360,7 @@ const framework = [
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。只有明确排除了其他部位不适时才记 symptom.radiation absent，排除可以通过明确限定唯一部位表达。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。chiefComplaint 和 summary 面向医生，用第三人称临床口吻简述最新有效事实，区分发作史和当下状态，不添加推断，不得包含对患者的指示。现场求助提醒仅写在 reply。',
   '每项事实独立核实。处方记录不能证明在用，先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
   '结合日常语义理解续方。患者以开某类常用药为就诊目的，即使省略了继续服用的说法，也按续开理解，同时记 intent.refill 和该类 med 的 present（目前在用），quote 引用这句原话。不推断剂量或规律性。明确从未用过、已经停用或首次开具时不记在用，停用记 absent 并按原话填 stoppedAgo。仅有处方记录或笼统开药而无法确定药物类别时，不据此推断在用药物。',
+  '按事实逐项保存具体药名、剂量、用量、时长到对应限定，不能只写在摘要或引文。区分有大致尺度的估计和完全不详，前者在 years 用 estimate，后者才用 numeric=false。',
   '先通读整段，将指向同一事件的分句合并，逐个核对原话中的数量是否都进入了相应限定。按每个时段分别提取完整限定，尤其核对 trigger 和 character，当前的否认不能抹去过去发作的性质或诱因。time 只摘录原话中的时间表述，没有则为 null。onset 为起病至今，episodeDuration 为单次持续到缓解，与 quitAgo、stoppedAgo 均写 min/max/unit，frequency 写 min/max/per。相对日历时间也有数量，用距今相隔的日、周、月、年等单位数表达，边界不精确标约数。单个数值上下限相等，是否估计另行判断。分别核对每个数值前后的约数表达。估计的单值、相邻数字连读或估计范围都标 approx=true。摘要中带约数的量必须在对应限定中保留约数标记。明确说不清的时间或程度用 numeric=false，不捏造数字。trigger 和 character 由系统按所选中文枚举转码，其他限定值有对应标准编码时必须用字段说明中的英文编码，不得用原话或同义词替代，已有合适枚举必须选枚举。仅无对应枚举时才用 other 保留其他含义，未说明的限定填 null。原话只放 quote。',
   qualifierCodes.trigger,
   '同一事件同一时段的多种诱因或性质合记一条事实。按原话选主要诱因 trigger 和主要性质 character，其余逐项放入 additionalTriggers 和 additionalCharacters。每项优先选对应枚举，仅无匹配时用 other，禁止把多项拼成一个 other。仅补充时沿用原事实下标，已有主项填 null 保留，除非患者明确更正。列表有变化时提交全部仍成立的补充项，去重并排除主项，无变化填 null，全部撤回用 clearQ。',

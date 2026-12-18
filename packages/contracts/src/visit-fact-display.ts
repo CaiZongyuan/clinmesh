@@ -142,8 +142,13 @@ export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptN
   if (q.severity !== undefined) parts.push(formatSeverity(q.severity, zh))
   if (q.example) parts.push(translateToken(q.example, zh))
   if (q.source) parts.push(translateToken(q.source, zh))
+  if (q.medicationName) parts.push(q.medicationName)
+  if (q.dose) parts.push(q.dose)
+  if (q.amount) parts.push(q.amount)
   if (q.years !== undefined) {
-    parts.push(typeof q.years === 'number' ? (zh ? `${q.years} 年` : `${q.years}y`) : formatDuration(q.years, zh))
+    parts.push(typeof q.years === 'number' ? (zh ? `${q.years} 年` : `${q.years}y`)
+      : typeof q.years === 'object' && 'estimate' in q.years ? (zh ? `约${q.years.estimate}` : `~${q.years.estimate}`)
+      : formatDuration(q.years, zh))
   }
   if (q.current !== undefined) {
     parts.push(q.current ? (zh ? '目前仍在' : 'Current') : (zh ? '已戒' : 'Quit'))

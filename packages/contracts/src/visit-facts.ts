@@ -22,12 +22,13 @@ const qualifiers = z.strictObject({
   trigger: text, additionalTriggers: additional, relief: text, onset: duration, episodeDuration: duration,
   frequency: z.union([range.extend({ per: unit }).refine(ordered), uncertain, text]),
   character: text, additionalCharacters: additional, severity: z.union([text, z.number().nonnegative(), uncertain]),
-  context: text, location: text, timing: text, example: text, years: z.union([z.number().nonnegative(), duration]),
+  context: text, location: text, timing: text, example: text, years: z.union([z.number().nonnegative(), duration, z.strictObject({ estimate: text })]),
+  medicationName: text, dose: text, amount: text,
   source: text, current: z.boolean(), quitAgo: duration, adherence: text, stoppedAgo: duration,
 }).partial()
 
 const none = z.strictObject({})
-const medication = qualifiers.pick({ adherence: true, stoppedAgo: true })
+const medication = qualifiers.pick({ medicationName: true, dose: true, amount: true, years: true, adherence: true, stoppedAgo: true })
 export const visitFactVocabulary = z.strictObject({
   'symptom.chest-discomfort': qualifiers.pick({
     trigger: true, additionalTriggers: true, relief: true, onset: true, episodeDuration: true, frequency: true, character: true, additionalCharacters: true, severity: true,
@@ -49,10 +50,10 @@ export const visitFactVocabulary = z.strictObject({
   'history.dyslipidemia': qualifiers.pick({ source: true }),
   'history.myocardial-infarction': none,
   'history.coronary-disease': none,
-  'behavior.smoking': qualifiers.pick({ current: true, years: true, quitAgo: true }),
+  'behavior.smoking': qualifiers.pick({ amount: true, current: true, years: true, quitAgo: true }),
   'med.antihypertensive': medication,
   'med.lipid-lowering': medication,
-  'med.antacid': qualifiers.pick({ adherence: true }),
+  'med.antacid': medication,
 })
 
 type VocabularyKey = keyof typeof visitFactVocabulary.shape
@@ -85,7 +86,7 @@ const fact = z.strictObject({
   path: ['q'], message: '补充限定须有主项且各项不能重复',
 })
 const clues = z.array(z.strictObject({
-  title: text, status: z.literal('not-uploaded'), source: patientSource,
+  clueId: z.uuid().optional(), title: text, status: z.literal('not-uploaded'), source: patientSource,
 })).max(64)
 
 export const visitFactWriteSchema = z.strictObject({

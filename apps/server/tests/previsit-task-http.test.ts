@@ -996,7 +996,7 @@ it('独立装配经患者通道读取开场、意图、未上传线索、科室�
   const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
   const visitDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(runtime.businessClock.now(actor)))
   tasks.create(actor, { ...scope, visitDate })
-  const { request, sessionId } = await openPage(app, registrar, scope.visitId)
+  const { request, sessionId, page } = await openPage(app, registrar, scope.visitId)
   expect(await (await request()).json()).toMatchObject({ opening: { reply: expect.any(String), guides: [], card: null } })
   const body = { action: 'message', revision: 0, text }
   const sent = await (await request(body)).json()
@@ -1006,7 +1006,19 @@ it('独立装配经患者通道读取开场、意图、未上传线索、科室�
     visitFacts: { facts: [], clues: [{ title: '体检报告', status: 'not-uploaded', source: { quote: '带了体检报告', turn: 1, sessionId } }] },
   })
   expect(await (await request(body)).json()).toEqual(sent)
+  runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(() => ({
+    title: '检查结果文字版', institution: '合成医院', date: visitDate, finding: '合成结果', page: 1,
+  }))
+  const upload = (id: string) => app.request('/api/patient-channel/documents/material', {
+    method: 'POST', headers: { ...page, 'x-previsit-clue': id },
+  })
+  expect((await upload(randomUUID())).status).toBe(403)
+  const id = sent.visitFacts.clues[0].clueId
+  expect((await upload(id)).status).toBe(200)
+  expect((await upload(id)).status).toBe(200)
+  expect(await (await request()).json()).toMatchObject({ visitFacts: { clues: [] } })
   expect((await request({ action: 'submit', revision: 1 })).status).toBe(200)
+  expect(tasks.handoff(actor, scope)?.visitFacts.clues).toEqual([])
   expect(tasks.handoff(actor, scope)).toMatchObject({
     organized: true, questions: ['能帮忙看看吗'], departmentMismatch: '请核对科室', intents: ['intent.report-review'],
   })

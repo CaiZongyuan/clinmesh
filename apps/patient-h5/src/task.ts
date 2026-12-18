@@ -15,7 +15,8 @@ const qualifiers = z.partial(z.object({
   trigger: z.string(), additionalTriggers: z.array(z.string()), relief: z.string(), onset: duration, episodeDuration: duration,
   frequency: z.union([z.string(), uncertain, z.object({ ...range, per: unit })]),
   character: z.string(), additionalCharacters: z.array(z.string()), severity: z.union([z.string(), amount, uncertain]),
-  context: z.string(), location: z.string(), timing: z.string(), example: z.string(), years: z.union([amount, duration]),
+  context: z.string(), location: z.string(), timing: z.string(), example: z.string(), years: z.union([amount, duration, z.object({ estimate: z.string() })]),
+  medicationName: z.string(), dose: z.string(), amount: z.string(),
   source: z.string(), current: z.boolean(), quitAgo: duration, adherence: z.string(), stoppedAgo: duration,
 }))
 const guides = z.array(z.string().check(z.minLength(1))).check(z.maxLength(3))
@@ -57,7 +58,7 @@ export const taskSchema = z.object({
   ),
   visitFacts: z.object({
     version: number,
-    clues: z.array(z.object({ title: z.string() })),
+    clues: z.array(z.object({ clueId: z.optional(z.uuid()), title: z.string() })),
     facts: z.array(
       z.object({
         factId: z.uuid(),

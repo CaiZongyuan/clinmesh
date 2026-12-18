@@ -558,3 +558,15 @@ it('拒绝限定时受信快照和日志记录字段问题，患者响应和日�
     warn.mockRestore()
   }
 })
+
+it('黄金案例的可见资料取自本次就诊提交的原件，即使本轮未展示卡片', async context => {
+  const { options, calls } = await stub(context, { closure: 'clear' })
+  const result = await drivePrevisitCaseOverHttp({
+    testCase: getCase('E2E-01'), attempt: 1, passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    modelOptions: readAcceptanceModelOptions(options.startup),
+  })
+  const records = z.array(z.object({ type: z.string(), id: z.string(), name: z.string() })).parse(calls[0]?.payload.records)
+  const doc = records.find(item => item.type === 'document')
+  expect(doc).toBeDefined()
+  expect(result.visibleRecords.documents.get(doc!.id)).toMatchObject({ id: doc!.id, name: doc!.name, origin: 'external' })
+}, 60_000)

@@ -26,7 +26,7 @@ export function Previsit({ view, send, page }: { view: Task; page: string; send:
   const [error, setError] = useState(false)
   const [dismissed, setDismissed] = useState<number>()
   const dismiss = () => setDismissed(view.revision)
-  const { upload, overlay, thread, documents, count, active } = useAttachments(page, dismiss, view.messages.length + Number(!!view.receipt), view.waiting?.phase)
+  const { upload, overlay, thread, documents, count, active } = useAttachments(page, dismiss, view.messages.length + Number(!!view.receipt), view.waiting?.phase, view.visitFacts.clues)
   async function answer(value: string, guide = false) {
     if (pending || view.receipt || !value.trim()) return
     dismiss()

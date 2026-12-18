@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { emptyProcessing, processingSchema, rejectSchema } from '../diagnostics.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { fallbackReasonSchema } from '../fallback.ts'
@@ -164,7 +165,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
       visitFacts: {
         version: snapshot.version,
         facts: snapshot.facts.filter(item => item.sources.every(visible) && item.revisions.every(revision => visible(revision.source))),
-        clues: snapshot.clues.filter(item => visible(item.source)),
+        clues: this.facts.pendingClues(session, { patientId: session.patientId, visitId: session.scopeId }, snapshot.clues.filter(item => visible(item.source))),
       },
       revision: task.revision, turns: task.content.turns, messages: task.content.messages, registration: display?.registration ?? task.content.registration, ...(factsVersion === undefined ? {} : { receipt }),
     })
@@ -273,7 +274,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
         const snapshot = batch.length || acceptedClues?.length ? this.facts.writeInCurrentTransaction(actor, scope, {
           expectedVersion: suggestion.expectedVersion, changes: batch,
           ...(acceptedClues?.length && { clues: [...current.clues, ...acceptedClues.map(({ title, quote }) =>
-            ({ title, status: 'not-uploaded' as const, source: source(quote) }))] }),
+            ({ clueId: randomUUID(), title, status: 'not-uploaded' as const, source: source(quote) }))] }),
         }, ref => ref.kind === 'patient' ? messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)?.text : undefined) : current
         result = { ...reply, ...(suggestion.presentation && { presentation: suggestion.presentation }), mode: 'model', changes: snapshot.facts.filter(item => item.version > current.version) }
         stats.accepted = result.changes.length
@@ -380,7 +381,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
-      ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }),
+      ...receipt, messages, visitFacts: { ...visitFacts, clues: this.facts.pendingClues(actor, scope, visitFacts.clues) }, ...(task.content.simulation && { simulation: task.content.simulation }),
       ...organizationState(task.content),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,
