@@ -30,7 +30,7 @@ import {
   type HospitalCatalogPort,
 } from '../../hospital-catalog/index.ts'
 import { syntheticAccounts } from '../../identity/ports.ts'
-import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
+import { inpatientEducationServiceId, seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
 import type { PharmacySeedInventoryLotInput } from '../../pharmacy/ports.ts'
 import { ScenarioError } from '../domain/errors.ts'
 import {
@@ -108,7 +108,9 @@ function installedServiceConfigJson(
   service: HospitalBaseline['catalog']['services'][number],
 ) {
   return JSON.stringify({
-    availableScopes: service.availableScopes,
+    ...(service.id === inpatientEducationServiceId
+      ? { availableScopes: ['outpatient', 'inpatient'], inpatientBillingTrigger: 'execution' }
+      : { availableScopes: service.availableScopes }),
     billingUnit: service.billingUnit,
     category: service.category,
     chargeDefinition: service.chargeDefinition,

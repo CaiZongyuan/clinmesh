@@ -125,6 +125,8 @@ export function backfillMedicationPackageInsertsFromCatalog(
   }
 }
 
+export const inpatientEducationServiceId = 'hospital-service-diabetes-education'
+
 export function seedInpatientEnvironmentFromPorts(
   catalogRepository: HospitalCatalogRepository,
   fhir: FhirRepository,
@@ -206,7 +208,7 @@ export function seedInpatientEnvironmentFromPorts(
   catalogRepository.setHospitalServiceInpatientExecutionDefaultsIfMissing(
     context.workspaceId,
     context.epoch,
-    'hospital-service-diabetes-education',
+    inpatientEducationServiceId,
   )
 
   const lidocaineConfig = {
