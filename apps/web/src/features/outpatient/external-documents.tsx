@@ -9,11 +9,13 @@ import {
   externalDocumentsSchema,
   metricReviewInputSchema,
   originalMaterialSchema,
-  type findingReviewInputSchema,
+  findingReviewInputSchema,
 } from '@clinmesh/contracts/external-documents'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
+import { Textarea } from '@clinmesh/ui/components/textarea'
 import { Input } from '@clinmesh/ui/components/input'
 import { Separator } from '@clinmesh/ui/components/separator'
 import { invalidateReportedFactQueries } from '../cds/index.ts'
@@ -95,7 +97,7 @@ function TextOriginal({ caseId, item, path, canWrite, refresh }: {
       <header className="space-y-1.5 border-b-2 border-border px-5 py-4 text-center">
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Badge variant="secondary">患者上传 · 外院原件</Badge>
-          <Badge variant="outline">第 {item.version} 版</Badge>
+          <Badge variant="outline">第 {item.edition ?? item.version} 版</Badge>
           <Badge variant="info">原件已查看</Badge>
           {adopted && !item.hasSupplement && <Badge variant="success">已核实采信</Badge>}
           {item.hasSupplement && <Badge variant="warning">已被替换失效</Badge>}
@@ -247,7 +249,9 @@ function Original({ caseId, item, children }: { caseId: string; item: Item; chil
   }, [caseId, documentId, version, mediaType, size])
   if (failed) return <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-destructive">原件不可用，请重新核对权限和版本。</p>
   if (!url) return <p role="status" className="text-muted-foreground">正在读取原件…</p>
-  return <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
+  return <div className={item.supplements
+    ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]'
+    : 'grid gap-4 lg:grid-cols-[3fr_2fr]'}>
     <div className="max-h-[61vh] overflow-auto rounded-lg border border-border bg-muted/20 p-1">
       {mediaType === 'image/jpeg'
         ? <img src={url} alt="外院资料原件" className="w-full rounded" />
@@ -257,15 +261,27 @@ function Original({ caseId, item, children }: { caseId: string; item: Item; chil
   </div>
 }
 
-function Review({ item, caseId, patientId, path, refresh }: {
+function OriginalReview(props: Omit<React.ComponentProps<typeof Review>, 'origin'>) {
+  const origin = useReportOrigin(props.item)
+  return <Review {...props} origin={origin} />
+}
+
+function useReportOrigin(item: Item) {
+  const [institution, setInstitution] = useState(item.institution ?? '')
+  const [date, setDate] = useState(item.date ?? '')
+  const [page, setPage] = useState('1')
+  return { institution, setInstitution, date, setDate, page, setPage }
+}
+
+function Review({ item, caseId, patientId, path, refresh, checks, origin }: {
+  origin: ReturnType<typeof useReportOrigin>
+  checks?: DocumentReview['checks']
   item: Item; caseId: string; patientId: string; path: string; refresh: () => Promise<void>
 }) {
   const [metric, setMetric] = useState<DocumentReview['metric']>('13457-7')
   const [unit, setUnit] = useState('mmol/L')
   const [value, setValue] = useState('')
-  const [institution, setInstitution] = useState(item.institution ?? '')
-  const [date, setDate] = useState(item.date ?? '')
-  const [page, setPage] = useState('1')
+  const { institution, setInstitution, date, setDate, page, setPage } = origin
   const [pending, setPending] = useState<{ input: DocumentReview; idempotencyKey: string }>()
   const [notice, notify] = useState('')
   const previous = item.accepted?.find(entry => entry.metric === metric)
@@ -284,7 +300,7 @@ function Review({ item, caseId, patientId, path, refresh }: {
   function prepare(decision: DocumentReview['decision']) {
     notify('')
     const parsed = metricReviewInputSchema.safeParse({
-      caseId, patientId, metric, unit, date: date || null, institution: institution.trim() || null,
+      caseId, patientId, metric, unit, checks, date: date || null, institution: institution.trim() || null,
       decision, documentId: item.documentId, version: item.version, page: Number(page), value: Number(value),
       previousFactId: previous?.factId ?? null,
     })
@@ -316,7 +332,7 @@ function Review({ item, caseId, patientId, path, refresh }: {
         disabled={!!pending} aria-pressed={unit === choice} onClick={() => setUnit(choice)}>{choice}</Button>)}
     </div>
     {pending ? <>
-      <p className="rounded-md bg-muted/40 p-2.5 text-xs leading-relaxed text-foreground">第 {item.version} 版 · 第 {page} 页 · {definition.label} {value} {unit}
+      <p className="rounded-md bg-muted/40 p-2.5 text-xs leading-relaxed text-foreground">第 {item.edition ?? item.version} 版 · 第 {page} 页 · {definition.label} {value} {unit}
         {pending.input.decision === 'adopt' && '。确认患者和原件一致后，此项可用于适用的临床计算。'}</p>
       <div className="flex gap-2">
         <Button agentResponsibility disabled={save.isPending} data-agent-confirm="人工核验外院指标" onClick={() => save.mutate(pending)}>
@@ -330,6 +346,109 @@ function Review({ item, caseId, patientId, path, refresh }: {
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {save.isError && <p role="alert" className="text-xs text-destructive">未确认写入。请核对版本和日期，回执丢失可重试。</p>}
   </section>
+}
+
+const verification = [
+  ['identity', '姓名、性别、年龄一致'],
+  ['origin', '检查日期与机构可辨认'],
+  ['finding', '结论与所见一致'],
+] as const
+
+function ReplacementReview({ item, prior, path, caseId, refresh, ignore, busy }: {
+  item: Item; prior: Item | undefined; path: string; caseId: string; refresh: () => Promise<void>
+  ignore: () => void; busy: boolean
+}) {
+  const [checked, setChecked] = useState({ identity: false, origin: false, finding: false })
+  const adopted = item.accepted?.some(entry => entry.metric === 'external-report-finding')
+  const [metric, setMetric] = useState(false)
+  const origin = useReportOrigin(item)
+  const { institution, setInstitution, date, setDate, page, setPage } = origin
+  const [finding, setFinding] = useState('')
+  const [keys] = useState(() => new Map<string, string>())
+  const save = useMutation({
+    retry: false, gcTime: 0, networkMode: 'always',
+    mutationFn: (input: z.infer<typeof findingReviewInputSchema>) => {
+      const { caseId: _caseId, ...body } = input
+      const key = JSON.stringify(input)
+      const idempotencyKey = keys.get(key) ?? crypto.randomUUID()
+      keys.set(key, idempotencyKey)
+      return apiMutation(path + '/review', documentReviewResponseSchema, { input: body }, { idempotencyKey })
+    },
+    onSettled: refresh,
+  })
+  const pending = busy || save.isPending
+  const checks = verification.every(([key]) => checked[key]) ? { identity: true, origin: true, finding: true } as const : undefined
+  const validPage = findingReviewInputSchema.shape.page.safeParse(Number(page)).success
+  const input = findingReviewInputSchema.safeParse({
+    caseId, documentId: item.documentId, version: item.version, patientId: item.patientId, page: Number(page),
+    metric: 'external-report-finding', decision: 'verify-and-adopt', checks,
+    transcription: { institution, date, title: item.title ?? prior?.title ?? '外院报告', finding },
+  })
+  return <div className="grid min-w-0 content-start gap-3 border-l border-border pl-3 text-sm">
+    {verification.map(([key, label]) => <label key={key} className="flex cursor-pointer items-center gap-2">
+      <Checkbox checked={checked[key]} disabled={pending} onCheckedChange={value => setChecked(prev => ({ ...prev, [key]: value }))} />
+      {label}
+    </label>)}
+    {(metric || adopted) && item.patientId && checks
+      ? <Review item={item} caseId={caseId} patientId={item.patientId} path={path} refresh={refresh} checks={checks} origin={origin} />
+      : !adopted && <>
+        <details className="text-xs">
+          <summary className="cursor-pointer font-medium text-primary">录入所见</summary>
+          <FieldGroup className="mt-2 gap-2">
+            <Field className="gap-1">
+              <FieldLabel htmlFor={item.documentId + '-issuer'}>报告机构</FieldLabel>
+              <Input id={item.documentId + '-issuer'} disabled={pending} maxLength={120} value={institution}
+                aria-invalid={!institution.trim()} onChange={e => setInstitution(e.target.value)} />
+              {!institution.trim() && <FieldError>请填写报告机构</FieldError>}
+            </Field>
+            <div className="grid grid-cols-[2fr_1fr] gap-2">
+              <Field className="gap-1">
+                <FieldLabel htmlFor={item.documentId + '-date'}>报告日期</FieldLabel>
+                <Input id={item.documentId + '-date'} disabled={pending} type="date" value={date}
+                  aria-invalid={!date} onChange={e => setDate(e.target.value)} />
+                {!date && <FieldError>请选择日期</FieldError>}
+              </Field>
+              <Field className="gap-1">
+                <FieldLabel htmlFor={item.documentId + '-page'}>页码</FieldLabel>
+                <Input id={item.documentId + '-page'} disabled={pending} type="number" min={1} max={9999} value={page}
+                  aria-invalid={!validPage} onChange={e => setPage(e.target.value)} />
+                {!validPage && <FieldError>请核对页码</FieldError>}
+              </Field>
+            </div>
+            <Field className="gap-1">
+              <FieldLabel htmlFor={item.documentId + '-finding'}>报告所见</FieldLabel>
+              <Textarea id={item.documentId + '-finding'} disabled={pending} maxLength={4000} value={finding}
+                aria-invalid={!finding.trim()} onChange={e => setFinding(e.target.value)} />
+              {!finding.trim() && <FieldError>请录入报告所见</FieldError>}
+            </Field>
+          </FieldGroup>
+        </details>
+        <div className="flex items-center gap-2">
+          <Button size="sm" agentResponsibility data-agent-confirm="采信外院报告所见" disabled={!checks || !input.success || pending}
+            onClick={() => input.success && save.mutate(input.data)}>采信</Button>
+          <Button size="sm" variant="outline" data-agent-confirm="忽略归档" disabled={pending} onClick={ignore}>忽略</Button>
+        </div>
+      </>}
+    {checks && !adopted && <Button size="xs" variant="link" disabled={pending} onClick={() => setMetric(!metric)}>{metric ? '返回所见' : '录入指标'}</Button>}
+    {prior?.withdrawn && <p className="border-t border-border pt-3 text-xs text-muted-foreground">
+      第 {prior.edition ?? prior.version} 版 {uploadTime(prior)} · <s>已采信</s> 已撤回
+    </p>}
+    {save.isError && <p role="alert" className="text-destructive">未确认写入，请刷新资料列表。</p>}
+  </div>
+}
+
+function latestReplacement(items: Item[], id: string) {
+  const children = new Map(items.map(row => [row.supplements, row]))
+  let candidate = children.get(id)
+  while (candidate?.hasSupplement && children.delete(id)) {
+    id = candidate.documentId
+    candidate = children.get(id)
+  }
+  return candidate?.available ? candidate.documentId : undefined
+}
+
+function uploadTime(item: Item) {
+  return new Date(item.uploadedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
 
 type Props = {
@@ -388,27 +507,44 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
     onSettled: refresh,
   })
 
+  const latest = active?.supplements && !active.hasSupplement ? active : undefined
+  const prior = items.find(row => row.documentId === latest?.supplements)
   return <SourceWindow
     title={zh ? '外院资料' : 'External documents'}
-    heading={zh ? '外院资料 · ' + (active ? '核对原件' : '本次挂号') : 'External documents'}
+    meta={latest && <Badge variant={latest.accepted?.length ? 'success' : 'warning'}>
+      第 {latest.edition ?? latest.version} 版 · {latest.accepted?.length ? '已核实采信' : '待核验'}
+    </Badge>}
+    heading={latest ? latest.title ?? prior?.title ?? '外院资料' : zh ? '外院资料 · ' + (active ? '核对原件' : '本次挂号') : 'External documents'}
     close={close}
     back={active ? () => select(undefined) : undefined}
     zh={zh}
-    wide
+    wide={latest ? 'report' : true}
     restoreTarget={restoreTarget}
   >
     {archive.isError && <p role="alert" className="mx-4 mt-3 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-sm text-destructive">归档失败，请核对最新版本。</p>}
     {denied ? <p role="alert" className="p-4 text-sm text-destructive">无法确认当前查看权限。</p>
       : list.isPending ? <p className="p-4 text-sm text-muted-foreground">正在读取…</p>
       : !items.length ? <p className="p-4 text-sm text-muted-foreground">暂无待核对资料</p>
+      : latest ? <section key={latest.documentId} className="grid gap-3 p-4">
+        <div className="flex gap-3 text-xs text-muted-foreground">
+          {latest.institution && <span>{latest.institution}</span>}
+          {latest.date && <span>{latest.date}</span>}
+          <span>患者 {uploadTime(latest)} 补传</span>
+        </div>
+        <Original caseId={caseId} item={latest}>
+          {canWrite && <ReplacementReview item={latest} prior={prior} caseId={caseId} path={path} refresh={refresh}
+            ignore={() => archive.mutate(latest)} busy={archive.isPending} />}
+          {latest.accepted?.map(entry => <p key={entry.factId} className="text-sm">已采信 · {entry.description}</p>)}
+        </Original>
+      </section>
       : (active ? [active] : items).map(item => {
         const mediaLabel = item.mediaType === 'application/json' ? '文字报告' : item.mediaType === 'image/jpeg' ? '图片' : 'PDF'
-        const replacement = item.hasSupplement ? items.find(candidate => candidate.supplements === item.documentId && candidate.available) : undefined
+        const destination = item.hasSupplement ? latestReplacement(items, item.documentId) : undefined
         return <section key={item.documentId + ':' + item.version} className="grid gap-3 border-b border-border p-4 text-sm last:border-b-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-foreground">
               <FileText className="size-4 text-info" aria-hidden="true" />
-              <strong>患者上传 · {mediaLabel} · 第 {item.version} 版</strong>
+              <strong>患者上传 · {mediaLabel} · 第 {item.edition ?? item.version} 版</strong>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {item.hasSupplement ? <Badge variant="warning">原件已替换失效</Badge>
@@ -429,7 +565,8 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
               <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
               原件已被新版本替换，旧版采信依据已立即失效，受影响草稿与诊疗建议需重新核对。历史版本与批注已保留。
             </span>
-            {replacement && <Button size="xs" variant="outline" onClick={() => select(replacement.documentId)}>查看新版本</Button>}
+            {active && <span role="alert">旧窗口已失效，请刷新。</span>}
+            {destination && <Button size="xs" variant="outline" onClick={() => select(destination)}>{active ? '刷新' : '查看新版本'}</Button>}
           </div> : item.available && item.accepted?.map(entry => <p key={entry.factId} className="flex items-start gap-1.5 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
             <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>已采信 · {entry.description}</span>
@@ -444,7 +581,7 @@ export default function ExternalDocuments({ caseId, patientId, scope, close, can
           </div> : item.mediaType === 'application/json'
             ? <TextOriginal item={item} caseId={caseId} path={path} canWrite={canWrite} refresh={refresh} />
             : <Original caseId={caseId} item={item}>
-              {canWrite && !item.hasSupplement && item.patientId && <Review item={item} caseId={caseId} patientId={item.patientId} path={path} refresh={refresh} />}
+              {canWrite && !item.hasSupplement && item.patientId && <OriginalReview item={item} caseId={caseId} patientId={item.patientId} path={path} refresh={refresh} />}
             </Original>}
         </section>
       })}

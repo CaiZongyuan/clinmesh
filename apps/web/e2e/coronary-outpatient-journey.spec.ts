@@ -1,6 +1,7 @@
 import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
 import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
@@ -144,7 +145,7 @@ async function prescribe(doctor: Page) {
   })
 }
 
-function clinicServer(webRoot: string, patientRoot?: string, adviceControl = { fail: false }) {
+function clinicServer(webRoot: string, patientRoot?: string, adviceControl: { fail: boolean; showEvidence?: boolean } = { fail: false }) {
   return startBrowserServer(webRoot, {
     autoDispatchIntervalMs: 250, isDevelopmentMode: true, ...(patientRoot ? { patientRoot } : {}), trustedOrigins: ['http://localhost'],
     chatCompletionsProvider: {
@@ -162,7 +163,9 @@ function clinicServer(webRoot: string, patientRoot?: string, adviceControl = { f
           const studyResults = local.slice(1)
           if (adviceControl.fail && verifiedEvidence.some(item => item.external)) throw new Error('受控的外院报告采信后更新失败')
           return { model: input.model, content: JSON.stringify({
-            judgment: studyResults.length
+            judgment: adviceControl.showEvidence && verifiedEvidence.some(item => item.external)
+              ? '核验所见：' + verifiedEvidence.find(item => item.external)!.value
+              : studyResults.length
               ? studyResults.map(item => (item.label ?? item.sourceLabel) + ' · ' + item.value).join('；')
               : '上坡或快走时胸口发紧，停下两三分钟后缓解，目前无不适。',
             questions: ['发作时是否同时气短', '平时步行多远会发作', '近期发作频率是否变化'],
@@ -191,7 +194,7 @@ function clinicServer(webRoot: string, patientRoot?: string, adviceControl = { f
   })
 }
 
-async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof clinicServer>>, pages: Page[], errors: string[], visit: '普通门诊挂号费' | '冠心病专病门诊') {
+async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof clinicServer>>, pages: Page[], errors: string[], visit: '普通门诊挂号费' | '冠心病专病门诊', openUploads = false) {
   const { origin, password } = app
   const open = async (role: string, path: string) => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
@@ -228,8 +231,12 @@ async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof
   const nurse = await open('triage', '/triage')
   await triage(nurse, name, complaint)
   const doctor = await open('doctor', '/consultation')
+  if (openUploads) {
+    await phone.getByRole('button', { name: '补充资料' }).click()
+    await expect(phone.getByLabel(/换版.*冠脉 CTA/)).toHaveCount(0)
+  }
   await consult(doctor, name)
-  return { doctor, admin, desk, receipt, open }
+  return { doctor, phone, admin, desk, receipt, open }
 }
 
 async function captureAdvice(doctor: Page, state: 'general' | 'pack' | 'updated' | 'error') {
@@ -259,7 +266,95 @@ test('普通号接诊只展示通用建议，医生手动启用专病包才显�
   }
 })
 
-test('DR-12 冠心病黄金案例在同一次门诊完成预问诊，收起临床助手后独立完成初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
+async function capturePatientState(phone: Page, state: 'after-upload' | 'closed') {
+  const shots = process.env.CLINMESH_REUPLOAD_SHOTS
+  if (!shots) return
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    await phone.setViewportSize({ width, height })
+    await phone.screenshot({ path: join(shots, `patient-${state}-${width}x${height}.png`), animations: 'disabled' })
+  }
+}
+
+test('PF-03 同一手机接诊后换版，旧窗拒写并刷新到新版，三项复核后建议引用新版', async ({ browser, webRoot }, info) => {
+  const app = await clinicServer(webRoot, await buildPatientH5Bundle(info.outputPath('replace-h5')), { fail: false, showEvidence: true })
+  const pages: Page[] = []
+  const errors: string[] = []
+  try {
+    const { doctor, phone } = await startGoldenVisit(browser, app, pages, errors, '冠心病专病门诊', true)
+    const advice = doctor.getByRole('region', { name: '诊疗建议' })
+    const panel = doctor.getByRole('dialog', { name: '外院资料' })
+    const first = doctor.waitForRequest(req => req.url().endsWith('/external-documents/review'))
+    await verifyCta(doctor, 'adopt', true)
+    await expect(advice).toContainText('核验所见')
+    await expect(phone.getByLabel('回复')).toHaveCount(0)
+    const file = phone.getByLabel(/换版.*冠脉 CTA/)
+    await expect(file).toHaveCount(1)
+    await capturePatientState(phone, 'after-upload')
+    const finding = '右冠近段见局限性钙化灶。'
+    const report = await phone.evaluate(text => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1200
+      canvas.height = 430
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 1200, 430)
+      ctx.fillStyle = '#262626'
+      ctx.font = 'bold 36px serif'
+      ctx.fillText('冠状动脉 CTA 检查报告', 375, 80)
+      ctx.font = '28px serif'
+      ctx.fillText('合成影像中心     2026-08-20', 50, 158)
+      ctx.fillText('检查所见：' + text, 50, 245)
+      ctx.fillText('诊断意见：右冠近段钙化。', 50, 315)
+      return canvas.toDataURL().split(',')[1]!
+    }, finding)
+    const upload = phone.waitForResponse(r => r.url().endsWith('/patient-channel/documents') && r.request().method() === 'POST')
+    await file.setInputFiles({ name: 'CTA.png', mimeType: 'image/png', buffer: Buffer.from(report, 'base64') })
+    expect((await upload).status()).toBe(200)
+    const old = await first
+    const conflict = await doctor.request.post(old.url(), {
+      headers: { origin: app.origin, ...await currentRoleHeader(doctor, app.origin), 'idempotency-key': randomUUID() },
+      data: old.postDataJSON(),
+    })
+    expect(conflict.status()).toBe(409)
+    expect(await conflict.text()).toContain('请刷新资料列表')
+    await expect(panel.getByRole('alert')).toContainText('请刷新')
+    await expect(panel.getByRole('button', { name: '核实并采信所见' })).toHaveCount(0)
+    await expect(advice).toContainText('有新资料')
+    await expect(advice).toContainText('第 2 版待核验')
+    await expect(advice).not.toContainText('核验所见')
+    await panel.getByRole('button', { name: '刷新' }).click()
+    await expect(panel).toContainText('第 2 版 · 待核验')
+    await expect(panel).toContainText('已撤回')
+    const checks = panel.getByRole('checkbox')
+    await expect(checks).toHaveCount(3)
+    await expect(panel.getByRole('checkbox', { checked: true })).toHaveCount(0)
+    await panel.getByLabel('姓名、性别、年龄一致').click()
+    await panel.getByLabel('检查日期与机构可辨认').click()
+    const accept = panel.getByRole('button', { name: '采信', exact: true })
+    await expect(accept).toBeDisabled()
+    const rect = await panel.boundingBox()
+    const notice = await advice.getByText('有新资料', { exact: true }).boundingBox()
+    expect(rect!.x + rect!.width).toBeLessThanOrEqual(notice!.x)
+    await expect(doctor.getByRole('button', { name: '外院资料', exact: true })).toContainText('外院资料 · 2 份')
+    if (process.env.CLINMESH_REUPLOAD_SHOTS) await doctor.screenshot({ path: join(process.env.CLINMESH_REUPLOAD_SHOTS, 'doctor-cta-new-1440x900.png'), animations: 'disabled' })
+    await panel.getByLabel('结论与所见一致').click()
+    await panel.getByText('录入所见', { exact: true }).click()
+    await panel.getByLabel('报告机构').fill('合成影像中心')
+    await panel.getByLabel('报告日期').fill('2026-08-20')
+    await panel.getByLabel('报告所见', { exact: true }).fill(finding)
+    await accept.click()
+    await expect(panel).toContainText('已核实采信')
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(advice).not.toContainText('有新资料')
+    await expect(advice).toContainText(finding)
+    expect(errors).toEqual([])
+  } finally {
+    await Promise.all(pages.map(page => page.close()))
+    await app.close()
+  }
+})
+
+test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收起临床助手后独立完成初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
   test.setTimeout(180_000)
   const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
   const app = await clinicServer(webRoot, patientRoot)
@@ -267,7 +362,7 @@ test('DR-12 冠心病黄金案例在同一次门诊完成预问诊，收起临�
   const pages: Page[] = []
   const errors: string[] = []
   try {
-    const { doctor, admin, desk, receipt, open } = await startGoldenVisit(browser, app, pages, errors, '冠心病专病门诊')
+    const { doctor, phone, admin, desk, receipt, open } = await startGoldenVisit(browser, app, pages, errors, '冠心病专病门诊')
     const { outpatientCaseId: caseId, patientId, encounterId } = receipt
     const handoff = doctor.getByRole('region', { name: '诊前交接' })
     await expect(handoff).toContainText('患者提交')
@@ -409,6 +504,10 @@ test('DR-12 冠心病黄金案例在同一次门诊完成预问诊，收起临�
     const finished = doctor.waitForResponse(r => r.url().endsWith('/actions/complete'))
     await doctor.getByRole('button', { name: '签署并完诊', exact: true }).click()
     expect(encounterCompletionResponseSchema.parse(await (await finished).json()).data).toMatchObject({ encounterId, status: 'completed' })
+    await expect(phone.getByRole('heading', { name: '本次就诊已结束' })).toBeVisible()
+    await expect(phone.getByText('还有资料要给医生，请当面交给医生')).toBeVisible()
+    await expect(phone.getByRole('button', { name: '补充资料' })).toHaveCount(0)
+    await capturePatientState(phone, 'closed')
     const registrations = await desk.request.get(origin + '/api/his/v1/registrations?page=1&pageSize=20')
     expect(registrationQueueSchema.parse(await registrations.json()).items).toMatchObject([{
       caseId, encounterId, registrationId: receipt.registrationId, patient: { id: patientId },
@@ -537,7 +636,7 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   await reader.getByRole('button', { name: '核对病历' }).click()
 }
 
-async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt') {
+async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt', keepOpen = false) {
   await doctor.getByRole('button', { name: '外院资料', exact: true }).click()
   const panel = doctor.getByRole('dialog', { name: '外院资料' })
   await panel.locator('section').filter({ hasText: '文字报告' }).getByRole('button', { name: '查看原件' }).click()
@@ -556,7 +655,7 @@ async function verifyCta(doctor: Page, decision: 'adopt' | 'ignore' = 'adopt') {
     await expect(panel.getByText('已忽略，未采信所见。')).toBeVisible()
     await expect(panel.getByText(/已采信 · /)).toHaveCount(0)
   }
-  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  if (!keepOpen) await panel.getByRole('button', { name: '关闭', exact: true }).click()
 }
 
 async function reviewCtaHistory(doctor: Page) {

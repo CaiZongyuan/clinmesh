@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { documentReviewResponseSchema, externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
-import { documentReceiptSchema } from '@clinmesh/contracts/patient-channel'
+import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { documentReceiptSchema, patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import jpeg from 'jpeg-js'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -532,4 +533,84 @@ describe('#962 外院资料诊前交付、2步核验采信、3项独立审计事
     })
     unsubscribe?.()
   })
+})
+
+it('PF-03 初诊接诊关闭问答，原手机可换版本次上传，旧窗失效并撤回采信', async () => {
+  const runtime = await bootRuntime()
+  const { registration, triage, doctorCookie, caseId, registrarCookie } = await createTriagedCase(runtime, PASSWORD)
+  const { cookie, pageId } = await issueAndExchangePrevisit(runtime, registrarCookie, registration.registrationId)
+  const headers = { origin: ORIGIN, cookie, 'x-patient-page': pageId }
+  const upload = (target?: string, key = randomUUID()) => runtime.app.request(CHANNEL_PREFIX + '/documents', {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'image/jpeg', 'idempotency-key': key,
+      ...(target && { 'x-supplements': target, 'x-document-version': '1' }) },
+    body: new Uint8Array(jpeg.encode({ data: Buffer.alloc(16, target ? 86 : 32), width: 2, height: 2 }).data),
+  })
+  const first = documentReceiptSchema.parse(await (await upload()).json())
+  const available = async () => patientDocumentsSchema.parse(await (await runtime.app.request(CHANNEL_PREFIX + '/documents', { headers })).json())
+  expect(await available()).not.toHaveProperty('replaceable')
+  expect((await upload(first.documentId)).status).toBe(403)
+  expect((await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1',
+    } }),
+  })).status).toBe(200)
+  expect((await runtime.app.request(CHANNEL_PREFIX + '/previsit/task', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'message', revision: 0, text: '补充说明' }),
+  })).status).toBe(409)
+  const path = `/api/his/v1/doctor/cases/${caseId}/external-documents`
+  const list = async () => externalDocumentsSchema.parse(await (await runtime.app.request(path, {
+    headers: { cookie: doctorCookie },
+  })).json()).documents
+  const patientId = (await list()).find(item => item.documentId === first.documentId)!.patientId
+  const review = (documentId: string) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ input: { patientId, documentId, version: 1, metric: '13457-7', value: 3.6,
+      unit: 'mmol/L', page: 1, institution: '合成医院', date: '2026-08-20', decision: 'adopt', previousFactId: null } }),
+  })
+  expect((await review(first.documentId)).status).toBe(200)
+  expect(await available()).toMatchObject({ verified: false, documents: [], replaceable: [first] })
+  expect((await upload(randomUUID())).status).toBe(403)
+  const key = randomUUID()
+  const replacement = await upload(first.documentId, key)
+  expect(replacement.status).toBe(200)
+  const next = documentReceiptSchema.parse(await replacement.json())
+  expect(await available()).toMatchObject({ verified: false, documents: [], replaceable: [next] })
+  expect(documentReceiptSchema.parse(await (await upload(first.documentId, key)).json())).toEqual(next)
+  expect((await upload(first.documentId)).status).toBe(409)
+  const stale = await review(first.documentId)
+  expect(stale.status).toBe(409)
+  expect(apiErrorSchema.parse(await stale.json()).error).toMatchObject({ code: 'DOCUMENT_CONFLICT', message: '请刷新资料列表' })
+  const documents = await list()
+  expect(documents.find(item => item.documentId === first.documentId)).toMatchObject({
+    hasSupplement: true, accepted: [], withdrawn: true,
+  })
+  expect(documents.find(item => item.documentId === next.documentId)).toMatchObject({
+    supplements: first.documentId, edition: 2, verifiedByMe: false, accepted: [],
+  })
+  expect((await review(next.documentId)).status).toBe(409)
+  const adopt = (checks?: object) => runtime.app.request(path + '/review', {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ input: { patientId, documentId: next.documentId, version: 1, metric: 'external-report-finding',
+      decision: 'verify-and-adopt', page: 1, checks,
+      transcription: { institution: '合成医院', date: '2026-08-21', title: '冠脉 CTA', finding: '合成核对所见' } } }),
+  })
+  const checks = { identity: true, origin: true, finding: true }
+  expect((await adopt(checks)).status).toBe(409)
+  expect((await runtime.app.request(`/api/clinical-evidence/cases/${caseId}/originals/${next.documentId}/1`, {
+    headers: { cookie: doctorCookie },
+  })).status).toBe(200)
+  expect((await adopt()).status).toBe(409)
+  expect((await adopt({ ...checks, finding: false })).status).toBe(400)
+  expect((await adopt(checks)).status).toBe(200)
+  expect((await list()).find(item => item.documentId === next.documentId)).toMatchObject({
+    verifiedByMe: true, accepted: [{ description: expect.stringContaining('合成核对所见') }],
+  })
+  const ledger = clinicalFactLedgerSchema.parse(await (await runtime.app.request(
+    `/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers: { cookie: doctorCookie } },
+  )).json())
+  expect(ledger.facts.some(fact => fact.provenance.recordId === 'DocumentReference/' + first.documentId)).toBe(false)
+  expect(ledger.facts.some(fact => fact.provenance.recordId === 'DocumentReference/' + next.documentId)).toBe(true)
 })

@@ -1,8 +1,5 @@
 {
   "schema": "clinmesh.acceptance-cases-pending/v1",
   "note": "尚未交付确定性测试的冻结用例清单（仅允许随执行票交付删减，禁止新增；已有测试的编号留在清单内会使 SYS-06 失败）。",
-  "pending": [
-    { "id": "PF-03", "tickets": ["T19"] },
-    { "id": "PF-04", "tickets": ["T19", "T12"] }
-  ]
+  "pending": []
 }

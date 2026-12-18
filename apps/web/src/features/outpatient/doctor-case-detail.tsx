@@ -316,7 +316,7 @@ export function CaseDetail({
   const [viewDocument, setViewDocument] = useState<string>()
   const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
     && (!doc.patientId || doc.patientId === detail.patient.id) && (doc.version > 1 || !!doc.supplements))
-  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
+  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.filter(doc => !doc.hasSupplement).length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。
   const [orderingOpenFor, setOrderingOpenFor] = useState<string>()
@@ -758,8 +758,8 @@ export function CaseDetail({
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
             activeSection={activeSection}
             newDocument={newDocument && {
-              title: newDocument.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
-              version: newDocument.version,
+              title: newDocument.title ?? externalDocsQuery.data?.documents.find(doc => doc.documentId === newDocument.supplements)?.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
+              version: newDocument.edition ?? newDocument.version,
               verify: () => setViewDocument(newDocument.documentId),
             }}
             appendHistory={hasSignedClinicalDocument ? undefined : handleAppendHistoryFromAdvice}

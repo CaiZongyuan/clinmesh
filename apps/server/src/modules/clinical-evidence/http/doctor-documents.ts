@@ -39,6 +39,8 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
     return context.json(auditedRead(actor, 'evidence.document.list', { caseId }, () => {
       const scope = subject(actor, caseId)
       const all = store.list(scope)
+      const byId = new Map(all.map(row => [row.document_id, row]))
+      const superseded = new Set(all.map(row => row.supplements))
       const documents = all.filter(row => row.registration_id === scope.registrationId && row.version === 1).map(row => {
         const { resource } = exact(scope, row.document_id, row.version)
         const data = z.object({
@@ -50,11 +52,20 @@ export function doctorDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, s
           date: data.content[0].attachment.creation,
         })
         const title = data.content[0].attachment.title
+        const hasSupplement = superseded.has(row.document_id)
+        const facts = accepted(scope, row.document_id)
+        let edition = 1
+        let parent = row.supplements
+        while (parent && edition <= all.length) {
+          edition++
+          parent = byId.get(parent)?.supplements ?? null
+        }
         return {
           ...origin, ...(title ? { title } : {}), supplementOwner: row.supplement_owner ?? undefined,
           viewedByMe: hasViewed(actor, caseId, row.document_id, row.version),
           verifiedByMe: row.verified_by === actor.actorId,
-          patientId: scope.patientId, hasSupplement: all.some(item => item.supplements === row.document_id), accepted: accepted(scope, row.document_id),
+          patientId: scope.patientId, edition, hasSupplement, accepted: hasSupplement ? [] : facts,
+          withdrawn: hasSupplement && facts.length > 0,
           documentId: row.document_id, version: row.version, mediaType: row.media_type, uploadedAt: row.uploaded_at,
           source: 'patient-upload', size: row.size, supplements: row.supplements, available: row.expires_at > Date.now(),
         }

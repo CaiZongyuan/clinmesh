@@ -339,10 +339,11 @@ export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: Act
   canIssue: boolean
   visitDate?: string
   revisit?: boolean
+  canReplaceOwn?: boolean
 } | undefined
 
 export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
-export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string; revisit?: boolean }
+export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string; revisit?: boolean; canReplaceOwn?: boolean }
 export type ChannelPatient = Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>
 export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'consented'; basis: string }
