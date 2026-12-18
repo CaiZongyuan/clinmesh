@@ -18,6 +18,7 @@ import {
   type PrevisitAttachmentKind,
   type PrevisitIntakeSubmitInput,
   type PrevisitIntakeView,
+  PREVISIT_MAX_ATTACHMENTS,
   type PrevisitTrialProfileId,
 } from '@clinmesh/contracts/patient-channel'
 import { EyeOffIcon } from './icons.tsx'
@@ -218,11 +219,21 @@ function performTrialIssue(
   return promise
 }
 
+type PatientView = PrevisitIntakeView & { readonly visionAllowedIds?: readonly string[] }
+
+async function readPatientView(response: Response): Promise<PatientView> {
+  const view = previsitIntakeViewSchema.parse(await response.json())
+  const header = response.headers.get('X-Previsit-Vision-Ids')
+  if (header === null) return view // Older servers advertise eligibility on the preview only.
+  const ids = z.array(z.uuid()).max(PREVISIT_MAX_ATTACHMENTS).safeParse(header.split(','))
+  return { ...view, visionAllowedIds: ids.success ? ids.data : [] }
+}
+
 export function PrevisitApp() {
   const mountedRef = useRef(true)
   const entryTokenRef = useRef<string>('')
   const pageRef = useRef<string>('')
-  const viewRef = useRef<PrevisitIntakeView | undefined>(undefined)
+  const viewRef = useRef<PatientView | undefined>(undefined)
   const requestRef = useRef<AbortController | undefined>(undefined)
   const assistRequestRef = useRef<AbortController | undefined>(undefined)
   const wasTrialSessionRef = useRef(false)
@@ -232,7 +243,7 @@ export function PrevisitApp() {
   const keepPrevisitOnRestartRef = useRef(false)
 
   const [voicePage, setVoicePage] = useState('')
-  const [view, setView] = useState<PrevisitIntakeView | undefined>(undefined)
+  const [view, setView] = useState<PatientView | undefined>(undefined)
   const [entryScreen, setEntryScreen] = useState<'home' | 'previsit'>('home')
   const [hasOpenedPrevisit, setHasOpenedPrevisit] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -244,7 +255,7 @@ export function PrevisitApp() {
   const [canRestartEvictedTrial, setCanRestartEvictedTrial] = useState(false)
   const [privacyHidden, setPrivacyHidden] = useState(() => document.hidden)
 
-  const updateView = useCallback((next: PrevisitIntakeView | undefined) => {
+  const updateView = useCallback((next: PatientView | undefined) => {
     if (next?.trial !== undefined) {
       wasTrialSessionRef.current = true
     }
@@ -309,7 +320,7 @@ export function PrevisitApp() {
         return
       }
       if (!response.ok) throw new Error('Failed to load previsit intake')
-      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      const nextView = await readPatientView(response)
       if (!mountedRef.current || controller !== requestRef.current) return
       setCanRestartEvictedTrial(false)
       updateView(nextView)
@@ -444,7 +455,7 @@ export function PrevisitApp() {
         setContentError('提交未成功，请检查输入或网络后重试。')
         return false
       }
-      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      const nextView = await readPatientView(response)
       if (!mountedRef.current || controller !== requestRef.current) return false
       updateView(nextView)
       setContentError('')
@@ -533,7 +544,7 @@ export function PrevisitApp() {
         return
       }
       if (!response.ok) return
-      const latest = previsitIntakeViewSchema.parse(await response.json())
+      const latest = await readPatientView(response)
       if (!mountedRef.current) return
       if (viewRef.current !== undefined) {
         updateView({
@@ -586,7 +597,7 @@ export function PrevisitApp() {
         setContentError(errBody?.error?.message ?? '附件上传失败，请稍后重试。')
         return false
       }
-      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      const nextView = await readPatientView(response)
       if (!mountedRef.current) return false
       updateView(nextView)
       setContentError('')
@@ -622,7 +633,7 @@ export function PrevisitApp() {
         setContentError('未能删除附件，请重试。')
         return false
       }
-      const nextView = previsitIntakeViewSchema.parse(await response.json())
+      const nextView = await readPatientView(response)
       if (!mountedRef.current) return false
       updateView(nextView)
       return true

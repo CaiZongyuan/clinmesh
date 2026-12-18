@@ -69,6 +69,7 @@ import {
   PREVISIT_LLM_INTERJECT_JSON_SCHEMA,
   buildDesensitizedAssistPayload,
   parsePrevisitRecognition,
+  type VisionRejection,
   buildRuleAssistResponse,
   buildSafeLlmFollowUpsResponse,
   buildSafeLlmInterjectResponse,
@@ -970,6 +971,14 @@ export class PrevisitService {
     }
   }
 
+  visionAllowedAttachmentIds(view: PrevisitIntakeView): string[] {
+    const vision = this.#vision
+    if (!vision || view.status !== 'active') return []
+    return view.attachments
+      .filter(ref => ref.mimeType && vision.allows({ ref, mimeType: ref.mimeType }))
+      .map(ref => ref.attachmentId)
+  }
+
   readAttachment(session: PatientChannelSession, attachmentId: string): PrevisitAttachmentBinary {
     this.#assertOpenVisit(session)
     if (this.#attachmentStore === undefined) {
@@ -1029,12 +1038,13 @@ export class PrevisitService {
     if (!attachment.visionAllowed) {
       throw new PrevisitAttachmentError('INVALID_INPUT', '当前附件不支持识别，可供接诊医生查看')
     }
+    let rejection: VisionRejection | undefined
     let result: PrevisitRecognitionResult
     try {
       result = await vision.recognize({
         sessionId: session.sessionId,
         attachment, assertCurrent, signal: AbortSignal.any([signal, AbortSignal.timeout(this.#turnAiTimeoutMs)]),
-        parse: raw => parsePrevisitRecognition(raw, attachment.ref.kind),
+        parse: raw => parsePrevisitRecognition(raw, attachment.ref.kind, reason => { rejection = reason }),
         usageContext: {
           workspaceId: session.workspaceId, epoch: session.epoch, taskId: `previsit-vision:${randomUUID()}`,
           caseId: visit.caseId, stage: 'previsit-vision', trigger: 'manual',
@@ -1054,7 +1064,7 @@ export class PrevisitService {
         // Log only category enums (never attachment filenames, raw image data, or provider response text).
         console.warn('[previsit-vision] unavailable', {
           kind: attachment.ref.kind,
-          reason: result.reason ?? 'parse-rejected',
+          reason: result.reason ?? rejection ?? 'no-usable-reply',
           isTrial: session.trial !== undefined,
         })
       }

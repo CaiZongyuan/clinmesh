@@ -1890,3 +1890,55 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     }
   })
 })
+
+describe('附件重新识别', () => {
+  const file = {
+    attachmentId: '01950000-0000-7000-8000-0000000000aa', kind: 'lab-report' as const,
+    mimeType: 'image/png' as const, label: '合成报告.png', uploadedAt: '2026-12-16T01:00:00Z',
+  }
+  const view = { ...INITIAL_CARDIO_VIEW, revision: 2, attachments: [file], visionAllowedIds: [file.attachmentId] }
+
+  it('服务器已确认资格时无需等预览，失败后只重试该张，取消和双击不重复外发', async () => {
+    const recognize = vi.fn().mockResolvedValueOnce({ status: 'unavailable' })
+      .mockResolvedValue({ status: 'recognized', text: '报告摘录：左耳听阈 45 dB HL' })
+    const props = {
+      busy: false, error: '', onSubmit: vi.fn(), onAssist: vi.fn(), onUploadAttachment: vi.fn(),
+      onLoadAttachmentPreview: vi.fn(async () => undefined), onRecognizeAttachment: recognize,
+    }
+    const { rerender } = render(<PrevisitContent {...props} view={INITIAL_CARDIO_VIEW} />)
+    rerender(<PrevisitContent {...props} view={view} />)
+    expect(screen.getByText(/发送即同意/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await screen.findByText(/未能可靠识别/)
+    const retry = screen.getByRole('button', { name: '重新识别' })
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    fireEvent.click(retry)
+    expect(recognize).toHaveBeenCalledOnce()
+    rerender(<PrevisitContent {...props} view={{ ...view, revision: 3 }} />)
+    fireEvent.click(retry)
+    fireEvent.click(retry)
+    expect(await screen.findByText(/左耳听阈 45/)).toBeTruthy()
+    expect(screen.queryByText(/未能可靠识别/)).toBeNull()
+    expect(recognize).toHaveBeenCalledTimes(2)
+    expect(recognize).toHaveBeenLastCalledWith({ consent: true, attachmentId: file.attachmentId, expectedRevision: 3 }, expect.any(AbortSignal))
+    expect(props.onUploadAttachment).not.toHaveBeenCalled()
+    expect(props.onAssist).not.toHaveBeenCalled()
+    expect(screen.getAllByText(file.label)).toHaveLength(1)
+    recognize.mockResolvedValueOnce({ status: 'unavailable' })
+    fireEvent.click(screen.getByRole('button', { name: '重新识别' }))
+    await screen.findByText(/已保留上次的摘录/)
+    expect(screen.getByText(/左耳听阈 45/)).toBeTruthy()
+  })
+
+  it('恢复会话可主动识别，服务端禁用或已提交时隐藏入口', () => {
+    const recognize = vi.fn()
+    const props = { busy: false, error: '', onSubmit: vi.fn(), onRecognizeAttachment: recognize }
+    const { rerender } = render(<PrevisitContent {...props} view={view} />)
+    expect(screen.getByRole('button', { name: '重新识别' })).toBeTruthy()
+    rerender(<PrevisitContent {...props} view={{ ...view, visionAllowedIds: [] }} />)
+    expect(screen.queryByRole('button', { name: '重新识别' })).toBeNull()
+    rerender(<PrevisitContent {...props} view={{ ...view, status: 'submitted' }} />)
+    expect(screen.queryByRole('button', { name: '重新识别' })).toBeNull()
+    expect(recognize).not.toHaveBeenCalled()
+  })
+})
