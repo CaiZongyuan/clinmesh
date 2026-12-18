@@ -1,3 +1,4 @@
+import { diagnosisDraftEntrySchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 import { diagnosisStateRowSchema } from '../domain/outpatient-rules.ts'
@@ -11,6 +12,8 @@ const diagnosisConfirmationRowSchema = z.object({
 })
 
 const diagnosisEntryRowSchema = z.object({
+  coding_snapshot_json: z.string().transform(value =>
+    z.object({ evidence: diagnosisDraftEntrySchema.shape.evidence }).parse(JSON.parse(value))),
   catalog_item_id: z.string().min(1),
   condition_id: z.string().min(1),
   ordinal: z.number().int().positive(),
@@ -122,7 +125,7 @@ export class OutpatientDiagnosisRepository {
   listEntriesForConfirmation(context: RepositoryContext, confirmationId: string) {
     return z.array(diagnosisEntryRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT condition_id, catalog_item_id, role, ordinal
+        SELECT condition_id, catalog_item_id, role, ordinal, coding_snapshot_json
         FROM diagnosis_entry
         WHERE workspace_id = ? AND epoch = ? AND confirmation_id = ?
         ORDER BY ordinal

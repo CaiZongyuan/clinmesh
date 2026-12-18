@@ -660,6 +660,7 @@ function ClinicalDocumentPageContent({
   const renderSingleTrackEditor = () => (
     <div className="flex flex-col gap-3">
       <ClinicalRecordEditor
+        initial={!latestSignedDocument}
         content={mergedDocument}
         fieldSource={reportReview}
         origins={showSources ? { ...latestSignedDocument?.originSnapshot?.fieldOrigins, ...noteGroup?.fieldOrigins } : undefined}
@@ -1080,6 +1081,7 @@ interface EditorFieldSpec {
 }
 
 function ClinicalRecordEditor({
+  initial,
   origins,
   fieldSource,
   caseId,
@@ -1099,6 +1101,7 @@ function ClinicalRecordEditor({
   updates,
   historyRequirements,
 }: {
+  initial: boolean
   origins: ClinicalChangesetGroupView['fieldOrigins']
   fieldSource: (field: keyof ClinicalDocumentContent, label: string) => ReactNode
   historyRequirements: ClinicalHistoryRequirements | undefined
@@ -1156,7 +1159,8 @@ function ClinicalRecordEditor({
     const id = `${idPrefix}-${field}`
     const value = content[field] ?? ''
     const reproductiveHistory = field === 'menstrualHistory' || field === 'obstetricHistory'
-    const optional = field === 'familyHistory' || field === 'allergyHistory'
+    const optional = (initial && (field === 'disposition' || field === 'followUp'))
+      || field === 'familyHistory' || field === 'allergyHistory'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = collapseAction
     const fieldPath = clinicalDocumentFieldToChangesetPath(field)

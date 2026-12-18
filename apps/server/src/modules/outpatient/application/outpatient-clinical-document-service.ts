@@ -1234,7 +1234,17 @@ export class OutpatientClinicalDocumentService {
           'The structured Clinical Document requires structured revision content',
         )
       }
-      if ('document' in input.revision) {
+      if ('document' in input.revision && structuredSource) {
+        const next = input.revision.document
+        const afterReports = originalComposition.relatesTo === undefined
+          && transaction.fhir.read(input.context, 'Encounter', source.encounter_id).status === 'in-progress'
+          && this.#context.hasDiagnostics && this.#context.diagnostics.visitReports(input.context, source.case_id).length > 0
+        const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
+        const missing = (['assessment', 'disposition', 'followUp'] as const).filter(field =>
+          !next[field] || (afterReports && next[field] === structuredSource[field]))
+        if (missing.length) {
+          throw new WorkflowError('WORKFLOW_CONFLICT', '请更新' + missing.map(field => labels[field]).join('、'))
+        }
         this.#assertClinicalHistoryComplete(input.context, source.encounter_id, input.revision.document)
       }
       const now = this.#context.virtualTime(input.context)
@@ -1912,6 +1922,7 @@ export class OutpatientClinicalDocumentService {
     const latestSigned = this.structuredClinicalDocuments(input.context, baseline.caseId).at(-1)
     const baseContent = latestSigned?.content
     const assembledRaw = {
+      disposition: '', followUp: '',
       ...(baseContent === undefined ? {} : baseContent),
       ...(parsedPayload.chiefComplaint !== undefined ? { chiefComplaint: parsedPayload.chiefComplaint } : {}),
       ...(parsedPayload.presentIllness !== undefined ? { historyOfPresentIllness: parsedPayload.presentIllness } : {}),

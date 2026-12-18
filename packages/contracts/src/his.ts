@@ -724,7 +724,21 @@ export const caseLaboratoryCatalogSearchSchema = z.object({
 export const diagnosisVerificationStatusSchema = z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted'])
 export type DiagnosisVerificationStatus = z.infer<typeof diagnosisVerificationStatusSchema>
 
+export const clinicalDocumentFieldSchema = z.enum([
+  'chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory',
+  'menstrualHistory', 'obstetricHistory',
+  'physicalExamination', 'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
+])
+
+export const diagnosisEvidenceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('section'), compositionId: z.uuid(), field: clinicalDocumentFieldSchema }),
+  z.strictObject({ kind: z.literal('external'), documentId: z.uuid(), version: z.int().positive(), factId: z.uuid() }),
+  z.strictObject({ kind: z.literal('report'), reportId: z.string().min(1).max(64), version: z.string().regex(/^[1-9]\d*$/) }),
+])
+export type DiagnosisEvidence = z.infer<typeof diagnosisEvidenceSchema>
+
 export const diagnosisDraftEntrySchema = z.object({
+  evidence: z.array(diagnosisEvidenceSchema).max(32).optional(),
   verificationStatus: diagnosisVerificationStatusSchema.optional(),
   catalogItemId: z.string().min(1),
   note: z.string().trim().min(1).max(500).optional(),
@@ -1417,14 +1431,16 @@ export const confirmClinicalVisitKindResponseSchema = commandResponseSchema(z.ob
   encounterVersion: z.string().regex(/^\d+$/),
 }).strict())
 
+const deferredSectionSchema = z.string().trim().max(4_000).refine(value => value.length !== 1)
+
 export const clinicalDocumentContentSchema = z.object({
   allergyHistory: z.string().trim().max(4_000).optional(),
   assessment: z.string().trim().min(2).max(4_000),
   auxiliaryExamination: z.string().trim().min(2).max(4_000).optional(),
   chiefComplaint: z.string().trim().min(2).max(1_000),
-  disposition: z.string().trim().min(2).max(4_000),
+  disposition: deferredSectionSchema,
   familyHistory: z.string().trim().max(4_000).optional(),
-  followUp: z.string().trim().min(2).max(4_000),
+  followUp: deferredSectionSchema,
   historyOfPresentIllness: z.string().trim().min(2).max(5_000),
   menstrualHistory: z.string().trim().max(4_000).optional(),
   obstetricHistory: z.string().trim().max(4_000).optional(),
@@ -1453,11 +1469,6 @@ export const consultationHistorySourceSchema = z.object({
   quote: z.string().trim().min(2).max(2_000),
 }).strict()
 
-export const clinicalDocumentFieldSchema = z.enum([
-  'chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory',
-  'menstrualHistory', 'obstetricHistory',
-  'physicalExamination', 'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
-])
 export const clinicalDocumentAgentFactSchema = z.object({
   field: clinicalDocumentFieldSchema,
   text: z.string().trim().min(1).max(5_000),

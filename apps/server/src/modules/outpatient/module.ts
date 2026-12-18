@@ -1316,6 +1316,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             createOutpatientAccessContributor(database),
           )
           workflowContext.attachPorts({
+            factLedger: linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)?.factLedger,
             packSelection: linkContext.ports.tryResolve(PACK_SELECTION_PORT),
             accessJudgment,
             agentActionProposalLifecycle: linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),

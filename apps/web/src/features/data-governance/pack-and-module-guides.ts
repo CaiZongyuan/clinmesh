@@ -141,7 +141,7 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     summaryEn: 'Covers registration, triage vitals, consultation, 12-field EMR signing, diagnoses, and 7-gate completion.',
     exampleLabelZh: '典型流程',
     exampleLabelEn: 'Example',
-    exampleCodeZh: '挂号 -> 分诊 -> 接诊问诊 -> 签署首版病历 -> 确诊/开单/开方 -> 完诊',
+    exampleCodeZh: '挂号 -> 分诊 -> 接诊问诊 -> 签署首版病历 -> 确认诊断/开单/开方 -> 完诊',
     exampleCodeEn: 'Register -> Triage -> Consult -> Sign EMR -> Diagnose/Order/Prescribe -> Complete',
     howToUseZh: '标准运行域（锁定开启），也是住院转入与门诊病例演练的核心承载域。',
     howToUseEn: 'Required runtime domain (locked ON) powering outpatient visits and inpatient admission handoffs.',

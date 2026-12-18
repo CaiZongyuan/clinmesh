@@ -913,7 +913,7 @@ const enUS = {
   removeDiagnosis: 'Remove diagnosis',
   saveDiagnosisDraft: 'Save diagnosis draft',
   confirmDiagnosis: 'Confirm diagnoses',
-  diagnosisConfirmed: 'Diagnoses confirmed',
+  diagnosisConfirmed: 'Diagnoses signed',
   diagnosisConfirmedAt: 'Confirmed at',
   diagnosisPrimaryRequiredDescription: 'Select exactly one primary diagnosis.',
   diagnosisCode: 'Diagnosis code',

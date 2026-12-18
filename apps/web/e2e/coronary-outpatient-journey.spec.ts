@@ -1,3 +1,5 @@
+import { issueClinicalAssistGrant } from './inpatient-changeset.fixture.ts'
+import { readClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci-data'
@@ -113,7 +115,7 @@ async function reviseDiagnosis(doctor: Page, coronary = false) {
   await doctor.getByRole('button', { name: '修改已确认诊断' }).click()
   await doctor.getByRole('button', { name: coronary ? '编辑 冠状动脉粥样硬化性心脏病' : '编辑 血脂异常', exact: true }).click()
   const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
-  await edit.getByText('确诊', { exact: true }).click()
+  await edit.getByText('已确认', { exact: true }).click()
   await edit.getByLabel('诊断备注').fill(coronary ? '劳力性胸闷休息缓解，核实外院冠脉 CTA 左前降支近中段混合斑块伴重度狭窄，本次 LDL-C 显著升高。' : '既往体检血脂异常，本次 LDL-C 5.2 mmol/L，确认血脂异常。胸闷原因仍待查。')
   await edit.getByRole('button', { name: '保存修改' }).click()
 }
@@ -124,7 +126,8 @@ async function signReassessment(doctor: Page) {
   await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(/6\.3/)
   await doctor.getByLabel('评估', { exact: true }).fill('劳力性胸闷伴已核实外院 CTA 左前降支重度狭窄，诊断冠状动脉粥样硬化性心脏病，合并高胆固醇血症。')
   await doctor.getByLabel('处置', { exact: true }).fill('降脂治疗，尽快心内科评估心肌缺血及后续治疗，胸闷持续或加重立即急诊。')
-  await doctor.getByLabel('处置', { exact: true }).blur()
+  await doctor.getByLabel('随访', { exact: true }).fill('一周内心内科复诊，症状加重立即急诊。')
+  await doctor.getByLabel('随访', { exact: true }).blur()
   await signChangesetInWorkspace(doctor, { expectedGroups: 2, expectedReviewCount: 1, expectedReportRevision: 2 })
 }
 
@@ -464,7 +467,9 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     await expect(findings).not.toHaveValue(/暂无辅助检查/)
     const assessment = doctor.getByLabel('评估', { exact: true })
     await assessment.fill('单凭静息心电图未见明显异常不能排除冠脉病变，结合 LDL-C 5.2 mmol/L 需进一步评估。')
-    await assessment.blur()
+    await doctor.getByLabel('处置', { exact: true }).fill('调整饮食结构，安排心内科进一步评估。')
+    await doctor.getByLabel('随访', { exact: true }).fill('两周内复诊，症状变化及时就诊。')
+    await doctor.getByLabel('随访', { exact: true }).blur()
     const before = await readDoctorBillingCase(doctor, { origin, caseId })
     expect(before.clinicalDocument?.signed).toHaveLength(1)
     await reviseDiagnosis(doctor)
@@ -474,7 +479,8 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     expect(after.clinicalDocument?.signed.find(item => item.revisionNumber === 2)?.content).toMatchObject({
       auxiliaryExamination: expect.stringMatching(/体检原单待患者补交。[\s\S]*心电图[\s\S]*5\.2/),
       assessment: expect.stringContaining('单凭静息'),
-      disposition: before.clinicalDocument?.signed[0]?.content.disposition,
+      disposition: '调整饮食结构，安排心内科进一步评估。',
+      followUp: '两周内复诊，症状变化及时就诊。',
     })
   } finally {
     await Promise.all(pages.map(page => page.close()))
@@ -622,7 +628,8 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await expect(assessment).toHaveValue(/劳力性胸闷病因待查/)
     await assessment.fill('劳力性胸闷结合外院 CTA 左前降支重度狭窄，诊断冠状动脉粥样硬化性心脏病。')
     await doctor.getByLabel('处置', { exact: true }).fill('降脂治疗并尽快评估心肌缺血，症状加重立即急诊。')
-    await doctor.getByLabel('处置', { exact: true }).blur()
+    await doctor.getByLabel('随访', { exact: true }).fill('一周内心内科复诊，症状加重立即急诊。')
+    await doctor.getByLabel('随访', { exact: true }).blur()
     await reviseDiagnosis(doctor, true)
     await signChangesetInWorkspace(doctor, { expectedGroups: 2, expectedReviewCount: 2 })
     await prescribe(doctor)
@@ -738,6 +745,81 @@ test('诊断页在评分懒加载块与专病包提示同帧挂载时不折叠�
     await expect(addDiagnosis).toBeVisible()
     const box = await addDiagnosis.boundingBox()
     expect(box?.height ?? 0).toBeGreaterThan(0)
+  } finally {
+    await app.close()
+  }
+})
+
+test('dx 与 mid-dx 医生核实主诊断并为排除项关联已采信的依据', async ({ page: doctor, webRoot }) => {
+  const app = await clinicServer(webRoot)
+  try {
+    const entry = await openDoctorExercise(doctor, app)
+    await entry.getByRole('button', { name: /病例二/ }).click()
+    await entry.getByRole('button', { name: 'AI 自动完成预问诊', exact: true }).click()
+    const prepared = doctor.waitForResponse(async r => r.url().includes('/golden-pack?') && r.ok()
+      && !!authoredCasePackSummarySchema.parse(await r.json()).handoff)
+    await entry.getByRole('button', { name: '开始体验' }).click()
+    const { handoff } = authoredCasePackSummarySchema.parse(await (await prepared).json())
+    await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expectConsultationStarted(doctor)
+    await verifyCta(doctor)
+    await signInitialOutpatientRecordInWorkspace(doctor, {
+      assessment: '胸部不适原因待查。', disposition: '', followUp: '',
+    })
+    const subject = { subjectKind: 'outpatient', subjectId: handoff!.outpatientCaseId }
+    const path = app.origin + '/api/his/v1/clinical-changesets'
+    const current = readClinicalChangesetResponseSchema.parse(await (await doctor.request.get(
+      path + '?subjectKind=outpatient&subjectId=' + subject.subjectId,
+    )).json())
+    const edit = await doctor.request.post(path + '/actions/edit', {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(doctor, app.origin) },
+      data: { input: { ...subject, expectedRev: current.changeset?.rev ?? 0, edits: [{
+        groupKind: 'diagnosis-set', operations: [
+          { rowId: 'dx-cad', catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary' },
+          { rowId: 'dx-pain', catalogItemId: 'diagnosis-chest-pain', role: 'primary' },
+        ].map(row => ({ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: row.rowId, value: { ...row, verificationStatus: 'provisional' } })),
+      }] } },
+    })
+    expect(edit.status(), await edit.text()).toBe(200)
+    const { rev } = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const token = await issueClinicalAssistGrant(app)
+    const proposed = await doctor.request.post(path + '/actions/propose', {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), authorization: 'Bearer ' + token },
+      data: { input: { ...subject, expectedRev: rev, turnId: 'dx-review', proposals: [{
+        groupKind: 'diagnosis-set', entries: [
+          { draftId: 'check-cad', fieldPath: 'diagnosis.items[dx-cad].verificationStatus', operation: 'set',
+            rowId: 'dx-cad', value: 'refuted', rationale: '外院冠脉 CTA 文字报告' },
+          { draftId: 'add-dx', fieldPath: 'diagnosis.items', operation: 'list-add', rowId: 'dx-other',
+            value: { rowId: 'dx-other', catalogItemId: 'diagnosis-dyslipidemia', role: 'secondary', verificationStatus: 'provisional' },
+            rationale: '结合诊前病史复核' },
+        ],
+      }] } },
+    })
+    expect(proposed.status(), await proposed.text()).toBe(200)
+    await openWorkspaceTab(doctor, '诊断')
+    const table = doctor.getByRole('region', { name: '待签批诊断清单' })
+    await expect(table.getByText('改为 已排除')).toBeVisible()
+    const duplicate = table.locator('[data-changeset-row-mode="agent-add"]').filter({ hasText: '冠状动脉粥样硬化性心脏病' }).filter({ hasNotText: '改为 已排除' })
+    if (await duplicate.count()) {
+      await duplicate.getByRole('button', { name: '忽略' }).click()
+      await expect(duplicate).toHaveCount(0)
+    }
+    await doctor.screenshot({ path: test.info().outputPath('mid-dx-1440x900.png'), animations: 'disabled' })
+    await table.getByRole('button', { name: '采纳', exact: true }).click()
+    await table.locator('[data-changeset-row-mode="agent-add"]').filter({ hasText: '结合诊前病史复核' }).getByRole('button', { name: '加入', exact: true }).click()
+    const dialog = doctor.getByRole('dialog', { name: '编辑诊断' })
+    await table.getByRole('button', { name: '编辑 胸痛', exact: true }).click()
+    await dialog.getByText('已确认', { exact: true }).click()
+    await dialog.getByRole('button', { name: /现病史 v1/ }).click()
+    await dialog.getByRole('button', { name: '保存修改' }).click()
+    await table.getByRole('button', { name: '编辑 冠状动脉粥样硬化性心脏病' }).click()
+    await dialog.getByRole('button', { name: /CTA.*v1/ }).click()
+    await dialog.getByRole('button', { name: '保存修改' }).click()
+    await expect(table.getByRole('button', { name: /CTA.*v1/ })).toBeVisible()
+    await expect(table.getByText('已排除', { exact: true })).toBeVisible()
+    await doctor.screenshot({ path: test.info().outputPath('dx-1440x900.png'), animations: 'disabled' })
+    await signChangesetInWorkspace(doctor, { onlyGroupLabels: ['门诊诊断'] })
+    await expect(doctor.getByRole('region', { name: '诊断列表' }).getByRole('button', { name: /CTA.*v1/ })).toBeVisible()
   } finally {
     await app.close()
   }

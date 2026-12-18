@@ -184,6 +184,9 @@ it('病历按需独立展开家族史、月经史、孕产史，收起恢复焦�
   expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
   expect(form.querySelector('[data-clinical-document-field="chiefComplaint"] [data-required-indicator]')?.textContent).toBe('*')
   expect(form.querySelector('[data-clinical-document-field="familyHistory"] [data-required-indicator]')).toBeNull()
+  for (const field of ['disposition', 'followUp']) {
+    expect(form.querySelector(`[data-clinical-document-field="${field}"] [data-required-indicator]`)).toBeNull()
+  }
   expect(form.querySelector('[data-clinical-document-field="allergyHistory"] [data-required-indicator]')).toBeNull()
   for (const label of ['家族史', '月经史', '孕产史']) {
     const expand = within(form).getByRole('button', { name: label })

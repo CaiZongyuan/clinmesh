@@ -254,10 +254,11 @@ export function applyFieldSet(
       400,
     )
   }
-  items[existingIndex] = {
-    ...items[existingIndex],
-    [parsedPath.subField]: value,
+  const updated = { ...items[existingIndex], [parsedPath.subField]: value }
+  if (parsedPath.root === 'diagnosis' && parsedPath.subField === 'catalogItemId' && items[existingIndex]?.catalogItemId !== value) {
+    delete updated.evidence
   }
+  items[existingIndex] = updated
   next[parsedPath.listField] = items
   return next
 }
@@ -701,7 +702,7 @@ export function legacyDiagnosisToGroupPayload(
       rowId: `legacy-dx-${index + 1}`,
       catalogItemId: entry.catalogItemId,
       role: entry.role,
-      verificationStatus: entry.verificationStatus,
+      evidence: entry.evidence, verificationStatus: entry.verificationStatus,
       ...(entry.note === undefined ? {} : { note: entry.note }),
     })),
   }

@@ -187,6 +187,14 @@ clinmesh prescription withdraw --input @withdrawal.json --idempotency-key <key>
 {"encounterId":"encounter-example","encounterVersion":"3","conclusionId":"conclusion-example","expectedConclusionVersion":1}
 ```
 
+首版病历可用空字符串暂缓处置和随访。报告回传后签第二版须逐项更新评估、处置、随访。诊断条目用 `verificationStatus` 记录初步（`provisional`）、已确认（`confirmed`）或仅用于鉴别的已排除（`refuted`）。仅医生可确认。开处方和完诊要求已确认的主诊断，允许症状诊断。`evidence` 逐条引用本次报告、已采信外院事实或已签病历段落。遇到依据不可用时重读本次病例和外院采信记录，核对版本后重新提交。
+
+`diagnosis.json` 结构示例，执行前用当前就诊与报告标识及其版本替换合成值。
+
+```json
+{"encounterId":"synthetic-encounter","encounterVersion":"3","expectedDraftVersion":2,"entries":[{"catalogItemId":"diagnosis-chest-pain","role":"primary","verificationStatus":"provisional","evidence":[{"kind":"report","reportId":"synthetic-report","version":"2"}]}]}
+```
+
 `encounter.diagnosis.draft.set` version 2 accepts empty `entries` to explicitly discard only the unconfirmed diagnosis draft. Read the current case first; retain the original payload and idempotency key if the outcome is unknown, then read its Command receipt before deciding to retry. Confirmed diagnoses remain unchanged. `diagnosis-discard.json`:
 
 ```json

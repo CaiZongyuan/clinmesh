@@ -1606,7 +1606,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Save the version-protected diagnosis draft; empty entries discard only the unconfirmed draft',
+    summary: 'Save the version-protected diagnosis draft; empty entries discard only the unconfirmed draft. 每条可附 verificationStatus 和 evidence（本次报告、外院采信事实或已签病历段落）。',
     version: 2,
   },
   {
@@ -1620,7 +1620,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Confirm one primary diagnosis and optional secondary diagnoses',
+    summary: '签署一条主诊断与可选的次诊断。已排除仅用于鉴别，重新核对依据版本与就诊归属',
     version: 1,
   },
   {
@@ -1729,7 +1729,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Prepare a version-bound signing preview binding the current draft, Consultation snapshot and clinical history context, including doctor-only cases without a Consultation; cancel an unconsumed preparation to return to editing. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: '首版允许暂缓处置与随访。Prepare a version-bound signing preview binding the current draft, Consultation snapshot and clinical history context, including doctor-only cases without a Consultation; cancel an unconsumed preparation to return to editing. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 6,
   },
   {
@@ -1769,7 +1769,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: '报告回传后签署第二版须更新评估、处置和随访。Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 4,
   },
   {

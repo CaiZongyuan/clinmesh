@@ -1,3 +1,4 @@
+import { updateAfterReport } from './fixtures/visit-reports.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -278,6 +279,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
     )).json())
     expect(kept.data.dismissedDraftIds).toHaveLength(3)
 
+    const reviewedRev = await updateAfterReport(runtime, labVisit.doctor, labVisit.outpatientCaseId, kept.data.changeset.rev, noteGroup.groupId)
     // Preview + sign merges Report Acknowledgement atomically
     const previewRes = await runtime.app.request(
       '/api/his/v1/clinical-changesets/actions/preview-sign',
@@ -285,7 +287,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         input: {
           subjectKind: 'outpatient',
           subjectId: labVisit.outpatientCaseId,
-          expectedRev: kept.data.changeset.rev,
+          expectedRev: reviewedRev,
           selectedGroupIds: [noteGroup.groupId],
         },
       }),
@@ -300,7 +302,7 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
         input: {
           subjectKind: 'outpatient',
           subjectId: labVisit.outpatientCaseId,
-          expectedRev: kept.data.changeset.rev,
+          expectedRev: reviewedRev,
           selectedGroupIds: [noteGroup.groupId],
           previewDigest: preview.payloadDigest,
           confirmReportReview: true,
