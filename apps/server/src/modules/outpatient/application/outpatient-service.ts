@@ -24,7 +24,7 @@ import type {
   OutpatientSubjectSummary,
   OutpatientUncommittedLegacyDrafts,
 } from '../ports.ts'
-import { hasPendingClinicalDocumentRevisionDraft, storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
+import { hasPendingClinicalDocumentRevisionDraft, hasDiagnosisDraftEntries, storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
 import { ConsultationReplyAttempts } from './consultation-reply-attempts.ts'
 
 class ConsultationDialogueUnavailableError extends Error {
@@ -132,9 +132,7 @@ export class OutpatientService implements OutpatientPort {
       )
     )
     const diagnosisState = this.context.diagnoses.findDiagnosisState(context, caseId)
-    const hasPendingDiagnosisDraft = diagnosisState?.draft_json !== null
-      && diagnosisState?.draft_json !== undefined
-      && storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json)).entries.length > 0
+    const hasPendingDiagnosisDraft = hasDiagnosisDraftEntries(diagnosisState?.draft_json)
     const medicationConclusion = this.context.medicationConclusion.evaluate(context, caseId)
     return {
       signedDocumentCount: documents.length,
@@ -323,8 +321,12 @@ export class OutpatientService implements OutpatientPort {
       }
     })
     this.context.commands.auditRead(context, 'outpatient.previsit.read', { caseId }, 'success')
-    const handoff = this.context.previsitTasks()?.handoff(context, { visitId: visit.registration_id, patientId: visit.patient_id })
-    return previsitSummarySchema.parse({ sessions, ...(handoff && { handoff }) })
+    const tasks = this.context.previsitTasks()
+    const scope = { visitId: visit.registration_id, patientId: visit.patient_id }
+    const handoff = tasks?.handoff(context, scope)
+    return previsitSummarySchema.parse({
+      sessions, ...(tasks && handoff && { handoff, liveLinkedClueIds: tasks.liveLinkedClueIds(context, scope, handoff.visitFacts.clues) }),
+    })
   }
 
   readAdviceContext(context: ActorContext, caseId: string) {

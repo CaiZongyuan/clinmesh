@@ -909,6 +909,11 @@ describe('FHIR Resource Store', () => {
       })
       expect(empty.resources.get('Patient')?.size).toBe(0)
       expect(empty.versionIds.get('Task')?.size).toBe(0)
+
+      database.driver.exec("PRAGMA ignore_check_constraints=ON; UPDATE fhir_resource SET version_id=0 WHERE resource_id='task-1'; PRAGMA ignore_check_constraints=OFF")
+      expect(() => repository.readMultiTypeBatch(context, {
+        resources: [], versionIds: [{ resourceType: 'Task', ids: ['task-1'] }],
+      })).toThrow(/version_id/)
     } finally {
       database.close()
     }

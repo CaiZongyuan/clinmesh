@@ -371,6 +371,11 @@ export class PrevisitTasks implements PrevisitTaskPort {
     return task.content.turns
   }
 
+  liveLinkedClueIds: PrevisitTaskPort['liveLinkedClueIds'] = (actor, scope, clues) => {
+    const pending = new Set(this.facts.pendingClues(actor, scope, clues).map(item => item.clueId))
+    return clues.flatMap(({ clueId }) => clueId && !pending.has(clueId) ? [clueId] : [])
+  }
+
   handoff(actor: ActorContext, scope: TaskScope) {
     const task = this.find({ ...actor, scopeId: scope.visitId })
     if (!task?.receipt || task.patientId !== scope.patientId) return
@@ -381,7 +386,7 @@ export class PrevisitTasks implements PrevisitTaskPort {
     const ref = organization?.priority
     const risk = ref && messages.find(item => item.sessionId === ref.sessionId && item.turn === ref.turn)
     return previsitHandoffSchema.parse({
-      ...receipt, messages, visitFacts: { ...visitFacts, clues: this.facts.pendingClues(actor, scope, visitFacts.clues) }, ...(task.content.simulation && { simulation: task.content.simulation }),
+      ...receipt, messages, visitFacts, ...(task.content.simulation && { simulation: task.content.simulation }),
       ...organizationState(task.content),
       ...(task.content.turns.some(turn => turn.intents.length) && {
         intents: task.content.turns.findLast(turn => turn.mode === 'model')?.intents,

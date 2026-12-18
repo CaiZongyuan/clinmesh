@@ -137,6 +137,12 @@ function makeFullHandoff(overrides: Partial<PrevisitHandoff> = {}): PrevisitHand
 it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述、待核验附件，支持原话与更正回查及收起展开', async () => {
   const client = new QueryClient()
   const handoff = makeFullHandoff()
+  const linkedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const source = { kind: 'patient' as const, sessionId: SESSION_ID, turn: 1, quote: handoff.messages[0]!.text }
+  handoff.visitFacts.clues.push(
+    { clueId: linkedId, title: '已补线索', status: 'not-uploaded', source },
+    { clueId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: '待补线索', status: 'not-uploaded', source },
+  )
   const documentId = '77777777-7777-4777-8777-777777777777'
 
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -176,7 +182,7 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
         }],
       })
     }
-    return Response.json({ sessions: [], handoff })
+    return Response.json({ sessions: [], handoff, liveLinkedClueIds: [linkedId] })
   }))
 
   render(
@@ -186,6 +192,9 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
   )
 
   const region = await screen.findByRole('region', { name: '诊前交接' })
+  expect(region.textContent).toContain('待补线索')
+  expect(region.textContent).not.toContain('已补线索')
+  expect(region.textContent?.match(/未上传/g)).toHaveLength(1)
   // 接诊时交出 · 患者未核对 + 代述标注
   expect(region.textContent).toContain('接诊时交出')
   expect(region.textContent).toContain('患者未核对')

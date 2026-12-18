@@ -5,10 +5,23 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
 import { expect, it, type TestContext } from 'vitest'
+import { resolvesOutpatientInvestigation } from '../src/acceptance/doctor-driver.ts'
 import { parseAcceptanceArgs } from '../src/acceptance-runner-cli.ts'
 import { runAcceptanceSuite } from '../src/acceptance/runner.ts'
 import { historyEvent } from './fixtures/previsit-turn.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+it('DR-04 出处路径和标题均匹配时仍拒绝仅供住院使用的检查条目', () => {
+  const candidate = { id: 'orderSets/checks/ecg', label: '心电图' }
+  const item = { key: 'ecg', kind: 'examination' as const, titleZh: candidate.label }
+  const set = { id: 'checks', titleZh: '检查组' }
+  expect(resolvesOutpatientInvestigation([{ ...set, scopes: ['outpatient'], items: [
+    { ...item, scopes: ['inpatient'] },
+  ] }], candidate)).toBe(false)
+  expect(resolvesOutpatientInvestigation([{ ...set, scopes: ['outpatient'], items: [
+    { ...item, scopes: ['outpatient'] },
+  ] }], candidate)).toBe(true)
+})
 
 async function stub(context: TestContext, id?: string) {
   const startDirectory = mkdtempSync(join(tmpdir(), 'clinmesh-dr-'))

@@ -38,6 +38,7 @@ export interface PrevisitTaskPort {
     processing: ReadonlyMap<number, TurnProcessing>
   }
   simulationTurns(actor: ActorContext, scope: TaskScope): PrevisitTurn[]
+  liveLinkedClueIds(actor: ActorContext, scope: TaskScope, clues: PrevisitHandoff['visitFacts']['clues']): string[]
   handoff(actor: ActorContext, scope: TaskScope): PrevisitHandoff | undefined
 }
 

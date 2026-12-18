@@ -17,7 +17,7 @@ import {
   legacyClinicalDocumentFromComposition,
   provenanceReasonSchema,
   revisitDraftContentSchema,
-  storedDiagnosisDraftContentSchema,
+  hasDiagnosisDraftEntries,
   structuredClinicalDocumentFromComposition,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
@@ -133,9 +133,7 @@ export class OutpatientClinicalDocumentQueries {
       )
     )
     const diagnosisState = this.#context.diagnoses.findDiagnosisState(context, outpatientCase.case_id)
-    const hasPendingDiagnosisDraft = diagnosisState?.draft_json !== null
-      && diagnosisState?.draft_json !== undefined
-      && storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json)).entries.length > 0
+    const hasPendingDiagnosisDraft = hasDiagnosisDraftEntries(diagnosisState?.draft_json)
     const basePolicy = evaluateEncounterCompletionGate({
       encounterId,
       encounterStatus: encounter.status,

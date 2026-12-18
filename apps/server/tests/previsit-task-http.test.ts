@@ -130,13 +130,37 @@ async function consultation(context: TestContext) {
     })
     expect(result.status, await result.clone().text()).toBe(200)
   }
-  const read = async () => {
+  const readSummary = async () => {
     const response = await app.request(`/api/his/v1/doctor/cases/${visit.caseId}/previsit`, { headers: { cookie: visit.doctorCookie } })
     expect(response.status, await response.clone().text()).toBe(200)
-    return previsitSummarySchema.parse(await response.json()).handoff
+    return previsitSummarySchema.parse(await response.json())
   }
-  return { runtime, start, read, request, page, write, sessionId, text, snapshot, actor, scope, facts, first }
+  const read = async () => (await readSummary()).handoff
+  return { runtime, start, read, readSummary, request, page, write, sessionId, text, snapshot, actor, scope, facts, first }
 }
+
+it('交出后关联资料补传与过期只改变实时关联状态，医生读取同一版完整交接', async context => {
+  const visit = await consultation(context)
+  const { runtime, start, readSummary, write, sessionId, text, actor, scope, facts, snapshot } = visit
+  const clueId = randomUUID()
+  const frozen = runtime.database.driver.transaction(() => facts.writeInCurrentTransaction(actor, scope, {
+    expectedVersion: snapshot.version, changes: [],
+    clues: [{ clueId, title: '体检报告', status: 'not-uploaded', source: { kind: 'patient', sessionId, turn: 1, quote: text } }],
+  }, () => text))()
+  expect((await write({ action: 'submit', revision: 2 })).status).toBe(200)
+  await start()
+  const before = await readSummary()
+  expect(before.handoff?.visitFacts).toEqual(frozen)
+  expect(before.liveLinkedClueIds).toEqual([])
+  await upload(visit, clueId)
+  const linked = await readSummary()
+  expect(linked.handoff).toEqual(before.handoff)
+  expect(linked.liveLinkedClueIds).toEqual([clueId])
+  runtime.database.driver.prepare('UPDATE patient_document SET expires_at=? WHERE registration_id=?').run(Date.now() - 1, scope.visitId)
+  const expired = await readSummary()
+  expect(expired.handoff).toEqual(before.handoff)
+  expect(expired.liveLinkedClueIds).toEqual([])
+})
 
 it('PF-01 一轮后交给医生，接诊即见同版事实、原话、未问项和有出处的交接提示', async context => {
   const { runtime, actor, scope, write, request, start, read, text, sessionId, snapshot } = await consultation(context)
@@ -160,11 +184,11 @@ it('PF-01 一轮后交给医生，接诊即见同版事实、原话、未问项�
   expect(await read()).toEqual(frozen)
 })
 
-async function upload({ runtime, scope, page }: Awaited<ReturnType<typeof consultation>>) {
+async function upload({ runtime, scope, page }: Awaited<ReturnType<typeof consultation>>, clueId?: string) {
   runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).attachPatientMaterialReader?.(input =>
     input.registrationId === scope.visitId ? { title: '合成报告', finding: '合成资料', institution: '合成医院', date: '2026-08-19', page: 1 } : undefined)
   const result = await runtime.app.request('/api/patient-channel/documents/material', {
-    method: 'POST', headers: { ...page, 'idempotency-key': randomUUID() },
+    method: 'POST', headers: { ...page, 'idempotency-key': randomUUID(), ...(clueId && { 'x-previsit-clue': clueId }) },
   })
   expect(result.status, await result.clone().text()).toBe(200)
   expect(documentReceiptSchema.parse(await result.json()).version).toBe(1)
@@ -1086,7 +1110,8 @@ it('独立装配经患者通道读取开场、意图、未上传线索、科室�
   expect((await upload(id)).status).toBe(200)
   expect(await (await request()).json()).toMatchObject({ visitFacts: { clues: [] } })
   expect((await request({ action: 'submit', revision: 1 })).status).toBe(200)
-  expect(tasks.handoff(actor, scope)?.visitFacts.clues).toEqual([])
+  expect(tasks.handoff(actor, scope)?.visitFacts.clues).toEqual(sent.visitFacts.clues)
+  expect(tasks.liveLinkedClueIds(actor, scope, sent.visitFacts.clues)).toEqual([id])
   expect(tasks.handoff(actor, scope)).toMatchObject({
     organized: true, questions: ['能帮忙看看吗'], departmentMismatch: '请核对科室', intents: ['intent.report-review'],
   })
