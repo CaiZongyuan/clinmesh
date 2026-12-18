@@ -4,7 +4,9 @@ import { documentReceiptSchema, patientDocumentsSchema, type DocumentRecognition
 import { prepare, sameContent, Upload, type UploadDraft } from './upload.tsx'
 import { Sheet } from './review.tsx'
 
-type Photo = {
+type Position = { after: number; order: number }
+
+type Photo = Position & {
   id: string
   batch: string
   file: File
@@ -22,12 +24,13 @@ const choices = [
   ['文件', FileText],
 ] as const
 
-export function useAttachments(page: string, dismiss: () => void, phase?: string) {
+export function useAttachments(page: string, dismiss: () => void, after: number, phase?: string) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<PatientDocuments>()
   const draft = useRef<UploadDraft>({})
   const listing = useRef<AbortController | undefined>(undefined)
-  const [submitted, setSubmitted] = useState<{ title: string; id: string }>()
+  const sequence = useRef(0)
+  const [submitted, setSubmitted] = useState<Position & { title: string; id: string }>()
   const [photos, setPhotos] = useState<Photo[]>([])
   const [index, show] = useState<number>()
   const [error, setError] = useState(false)
@@ -143,10 +146,11 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
     }
     dismiss()
     const batch = current?.batch ?? crypto.randomUUID()
+    const order = current?.order ?? ++sequence.current
     const rows = files.map((file) => {
       const url = URL.createObjectURL(file)
       urls.current.add(url)
-      return { file, url, batch, id: crypto.randomUUID(), progress: 0 }
+      return { file, url, batch, order, after: current?.after ?? after, id: crypto.randomUUID(), progress: 0 }
     })
     setPhotos((old) => {
       const next = [...old]
@@ -156,14 +160,22 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
     rows.forEach((row) => void send(row))
     close()
   }
-  const groups = new Map<string, Photo[]>()
-  photos.forEach(photo => {
-    if (!photo.documentId) return
-    const key = JSON.stringify([photo.batch, photo.blob?.type, photo.recognition])
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(photo)
-  })
-  const count = groups.size + Number(!!submitted)
+  // 同批尚未传完时保留选择顺序和重试页码，收齐后按识别结果区分资料。
+  const unfinished = new Set(photos.filter(row => !row.documentId).map(row => row.batch))
+  function groupPages(rows: Photo[], preserveBatch: boolean) {
+    const groups = new Map<string, Photo[]>()
+    for (const photo of rows) {
+      const key = preserveBatch && unfinished.has(photo.batch)
+        ? photo.batch
+        : JSON.stringify([photo.batch, photo.blob?.type, photo.recognition])
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key)!.push(photo)
+    }
+    return Array.from(groups.values())
+  }
+  const groups = groupPages(photos, true)
+  const ready = unfinished.size ? groupPages(photos.filter(photo => photo.documentId), false) : groups
+  const count = ready.length + Number(!!submitted)
   const preview = (photo: Photo) =>
     photo.file.type.startsWith('image/') ? (
       <img alt={photo.file.name} src={photo.url} />
@@ -196,7 +208,7 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
   const documents = count ? (
     <div className="sec">
       <h3>已上传</h3>
-      {Array.from(groups.values(), rows => report(rows, false))}
+      {ready.map(rows => report(rows, false))}
       {submitted && (
         <div className="doc">
           <FileText />
@@ -206,14 +218,16 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
       )}
     </div>
   ) : null
-  const thread = (
-    <>
-      {photos.length > 0 && (
+  // 以发起上传时已显示的对话轮数定位，避免设备时钟与演练时钟混用。
+  const entries = groups.map(rows => {
+    const first = rows[0]!
+    return { order: first.order, after: first.after, node: (
+      <div key={first.id}>
         <div className="msg p">
           <div className="up">
-            {photos.map((row, i) => (
+            {rows.map((row, i) => (
               <div key={row.id} className={row.failed ? 'uf failed' : 'uf'}>
-                <button className="ph" aria-label={'查看第 ' + (i + 1) + ' 页'} onClick={() => show(i)}>
+                <button className="ph" aria-label={'查看第 ' + (i + 1) + ' 页'} onClick={() => show(photos.indexOf(row))}>
                   {preview(row)}
                 </button>
                 {row.failed ? (
@@ -233,13 +247,19 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
             ))}
           </div>
         </div>
-      )}
-      {!open && photos.every((photo) => photo.documentId) && <>
-        {Array.from(groups.values(), rows => report(rows, true))}
-        {submitted && <div className="doc"><FileText />{submitted.title}{badge}</div>}
-      </>}
-    </>
-  )
+        {!unfinished.has(first.batch) && report(rows, true)}
+      </div>
+    ) }
+  })
+  if (submitted) entries.push({ ...submitted, node: (
+    <div className="doc" key={submitted.id}><FileText />{submitted.title}{badge}</div>
+  ) })
+  const thread = new Map<number, React.ReactNode[]>()
+  for (const entry of entries.sort((a, b) => a.order - b.order)) {
+    if (!thread.has(entry.after)) thread.set(entry.after, [])
+    thread.get(entry.after)!.push(entry.node)
+  }
+  const pages = groups.find(rows => current && rows.includes(current)) ?? []
   const overlay = current ? (
     <div className="viewer" role="dialog" aria-label="资料详情">
       <div className="vh">
@@ -251,8 +271,8 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
       </div>
       <div className="vb">{preview(current)}</div>
       <div className="dots">
-        {photos.map((photo, i) => (
-          <button key={photo.id} aria-label={'第 ' + (i + 1) + ' 页'} aria-pressed={index === i} onClick={() => show(i)} />
+        {pages.map((photo, i) => (
+          <button key={photo.id} aria-label={'第 ' + (i + 1) + ' 页'} aria-pressed={current === photo} onClick={() => show(photos.indexOf(photo))} />
         ))}
       </div>
       {error && <p role="alert">资料状态已变化</p>}
@@ -307,7 +327,7 @@ export function useAttachments(page: string, dismiss: () => void, phase?: string
         ))}
       </div>
       {!data?.replaceable && documents}
-      {data && <Upload page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={setSubmitted}
+      {data && <Upload page={page} data={data} draft={draft.current} refresh={refresh} onMaterial={material => setSubmitted({ ...material, after, order: ++sequence.current })}
         onSupplement={replaced} />}
       {error && <p role="alert">资料暂时不可用</p>}
     </Sheet>

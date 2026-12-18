@@ -121,3 +121,16 @@ it('核对行保留更正后的主体、概念、限定、时间和四态，逐�
   expect(screen.container.querySelector('dialog mark')?.textContent).toBe('还没问')
   expect(screen.queryByLabelText('更正内容')).toBeNull()
 })
+
+it.each([
+  ['CM-OP-20261220-000001', '001'],
+  ['CM-OP-R12345678-abcd-4abc-8abc-123456789012-20261220-001234', '1234'],
+  ['A-27', 'A-27'],
+])('挂号卡和挂号条保留真实流水或原始票号 %s', (ticketNumber, display) => {
+  const waiting = { phase: 'waiting' as const, ticketNumber, voiceAllowed: false }
+  const screen = render(<Previsit view={{ ...initial, waiting }} page="test" send={async () => true} />)
+  const card = screen.getByRole('button', { name: '本次挂号' })
+  expect(within(card).getByText(display)).toBeTruthy()
+  fireEvent.click(card)
+  expect(within(card).getByText(display + ' 号')).toBeTruthy()
+})

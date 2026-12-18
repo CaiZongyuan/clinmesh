@@ -131,7 +131,9 @@ export class OutpatientRegistrationService {
 
   registrationQueue(context: ActorContext, pageSize: number, page = 1) {
     this.#context.assertRole(context, ['registrar'])
-    const { total, rows } = this.#context.cases.listRegistrationQueuePage(context, page, pageSize)
+    const { total, rows } = this.#context.cases.listRegistrationQueuePage(
+      context, page, pageSize, this.#context.externalContext.listArchivedDoctorQueueCaseIds?.(context),
+    )
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', rows.map(row => row.initial_task_id))

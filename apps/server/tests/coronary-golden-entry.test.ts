@@ -10,7 +10,7 @@ import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { intakeViewSchema } from '@clinmesh/contracts/patient-channel'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
-import { commandResponseSchema, registrationCatalogSchema, scenarioStateSchema, triageResponseSchema } from '@clinmesh/contracts/his'
+import { commandResponseSchema, registrationQueueSchema, triageQueueSchema, registrationCatalogSchema, scenarioStateSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { startSyntheticCaseResultSchema, syntheticCaseRegistrationListSchema } from '@clinmesh/contracts/scenario'
 import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
@@ -18,9 +18,9 @@ import { expect, it } from 'vitest'
 import { signIn } from './fixtures/imaging-scenario.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
-for (const mode of ['manual', 'offline', 'model', 'invalid', 'correction']) {
+for (const mode of ['restart', 'manual', 'offline', 'model', 'invalid', 'correction']) {
 const changeSubject = mode === 'correction'
-it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开场' : mode === 'model' ? 'AI 患者只根据自知内容补答，模型不可读取报告或隐藏事实' : changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
+it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧挂号，旧任务拒绝分诊' : mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === 'invalid' ? 'AI 返回额外字段时仅保留有来源的合成开场' : mode === 'model' ? 'AI 患者只根据自知内容补答，模型不可读取报告或隐藏事实' : changeSubject ? '主体更正后接诊不沿用亲属的胸闷线索'
   : '管理员只准备冠心病门诊，登记员带出专病号，正式接诊才采用冠心病包', async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-entry-'))
   const calls: unknown[] = []
@@ -67,7 +67,7 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     headers: { 'content-type': 'application/json', cookie, origin: 'http://localhost', 'idempotency-key': randomUUID() },
   })
   const scenario = scenarioStateSchema.parse(await get('/api/sim/v1/scenario-runs/current', admin))
-  const selection = { ...(mode === 'manual' && { handoff: 'manual', previsitMode: 'human' }), draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'human' }
+  const selection = { ...((mode === 'manual' || mode === 'restart') && { handoff: 'manual', previsitMode: 'human' }), draftId: 'chest-a', version: '2026-12-15.r1', runId: randomUUID(), participation: 'human' }
   const prepare = (cookie: string, choice = selection) => post('/api/sim/v1/synthetic-cases/golden-pack/prepare', cookie, {
     input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient', selection: choice },
   })
@@ -94,6 +94,33 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
   expect(start.status, await start.clone().text()).toBe(200)
   const receipt = commandResponseSchema(startSyntheticCaseResultSchema).parse(await start.json())
   const visit = receipt.data
+  if (mode === 'restart') {
+    const nurse = await signIn(runtime, 'triage@demo.clinmesh.local')
+    const pending = async () => triageQueueSchema.parse(await get('/api/his/v1/triage/queue?status=pending', nurse))
+    const registrations = async () => registrationQueueSchema.parse(await get('/api/his/v1/registrations'))
+    expect(await pending()).toMatchObject({ total: 1, items: [{ caseId: visit.outpatientCaseId }] })
+    expect(await registrations()).toMatchObject({ total: 1, items: [{ caseId: visit.outpatientCaseId }] })
+    const restart = await post('/api/sim/v1/synthetic-cases/golden-pack/prepare', admin, {
+      input: { expectedEpoch: scenario.epoch, journey: 'coronary-outpatient',
+        selection: { ...selection, runId: randomUUID() }, restart: true, confirmPending: true },
+    })
+    expect(restart.status, await restart.clone().text()).toBe(200)
+    expect(await get('/api/sim/v1/synthetic-cases/golden-pack/archived', admin)).toMatchObject([
+      { stage: 'ended', outpatientCaseId: visit.outpatientCaseId },
+    ])
+    expect.soft(await pending()).toMatchObject({ total: 0, items: [] })
+    expect.soft(await registrations()).toMatchObject({ total: 0, items: [] })
+    expect((await queue()).items).toHaveLength(1)
+    const triage = await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/record-triage',
+      nurse, {
+        expectedVersions: { [`Encounter/${visit.encounterId}`]: '1', [`Task/${visit.queueTaskId}`]: '1' },
+        input: { acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 80, systolicMmHg: 122 },
+          chiefComplaint: '胸闷', oxygenSaturationPct: 98, pulseBpm: 76, respirationBpm: 18, temperatureC: 36.7 },
+      })
+    expect(triage.status).toBe(409)
+    expect((await triage.json()).error.code).toBe('WORKFLOW_CONFLICT')
+    return
+  }
   expect(receipt.effects
     .some(effect => effect.reference.startsWith('PatientPackBinding/'))).toBe(false)
   const complaint = changeSubject ? '上楼胸闷，三个月，休息后缓解' : '最近三个星期上坡或者走快了就胸口发紧，停下来两三分钟就好了。上个月体检说胆固醇偏高。'

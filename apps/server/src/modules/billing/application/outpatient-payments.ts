@@ -305,6 +305,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       refundChargeIds,
       excludedWithdrawnSourceRefs,
       excludedCancelledChargeItemIds,
+      excludedCaseIds: this.#outpatientContext.listArchivedCaseIds?.(input.context) ?? [],
       page: input.page,
       pageSize: input.pageSize,
     })
