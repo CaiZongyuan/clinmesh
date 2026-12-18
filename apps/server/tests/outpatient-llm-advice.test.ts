@@ -1,3 +1,4 @@
+import { ChatCompletionsError } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
@@ -537,6 +538,8 @@ describe('版本化诊疗建议', () => {
 })
 
 it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式重试成功', async context => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  context.onTestFinished(() => { warn.mockRestore() })
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-advice-retry-'))
   let release!: () => void
   const slow = new Promise<void>(resolve => { release = resolve })
@@ -550,6 +553,15 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
         if (input.schemaName !== 'doctor_recommendations') throw new Error(input.schemaName)
         inputs.push(input.userPayload)
         await slow
+        if (inputs.length === 2 && input.validate) {
+          const valid = input.validate({
+            judgment: '不应出现在诊断中', questions: [], missing: [],
+            candidateIds: [], keyEvidenceIds: [], citedGuidelineIds: ['伪造指南'],
+          })
+          if (!valid) throw new ChatCompletionsError('AI_RESPONSE_INVALID', '不应出现在诊断中', {
+            validationIssues: [{ code: 'invalid_schema', path: '不受信路径' }],
+          })
+        }
         return { model: input.model, content: JSON.stringify({
           judgment: inputs.length === 1 ? '活动时不适，休息后缓解。'.repeat(16) : '活动后不适，病程已更正',
           questions: ['有无伴随症状'], missing: ['活动强度'],
@@ -595,6 +607,11 @@ it('DR-03 手写主诉刷新时拒绝伪造出处，保留上一版直到显式�
   expect(edit.status, await edit.clone().text()).toBe(200)
   const failed = await read()
   expect(failed.adviceRun).toMatchObject({ status: 'failed', trigger: '主诉更新', failureReason: expect.any(String) })
+  const reason = '建议校验失败 指南 citedGuidelineIds.0 unknown_guideline'
+  expect(failed.adviceRun?.failureReason).toBe(reason)
+  expect(warn).toHaveBeenCalledWith('[outpatient-advice]', expect.any(Number), reason)
+  const failedReview = encounterReviewResponseSchema.parse(await get('/api/his/v1/doctor/cases/' + caseId + '/encounter-review'))
+  expect(failedReview.adviceRuns).toContainEqual(failed.adviceRun)
   expect(failed.adviceHistory).toEqual(first.adviceHistory)
   expect((await read()).adviceRun).toEqual(failed.adviceRun)
   expect(inputs).toHaveLength(2)

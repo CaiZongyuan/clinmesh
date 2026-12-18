@@ -45,3 +45,24 @@ it.each(['B', 'A'])('多个选项及指征，%s 在前时不预填提案', first
   expect(select({ optionId: 'O3' })).toBeUndefined()
   expect(select({ quote: '伪造原话' })).toBeUndefined()
 })
+
+it('按条目定位绑定问题，不把模型给出的原话或选项写入诊断', () => {
+  const id = 'orderSets/test/lab'
+  const candidate = { id, kind: 'investigation' as const, label: '检验', source: 'test' }
+  const binding = { id, quote: null, optionId: null, indicationCode: null }
+  expect(bindAdviceCandidates([candidate, candidate], { candidateIds: [id] }, new Set())).toBeUndefined()
+  const problems: unknown[] = []
+  for (const patch of [{ quote: '模型虚构' }, { optionId: '越界' }, { indicationCode: '自由文本' }]) {
+    expect(bindAdviceCandidates([candidate], {
+      candidateIds: [id], bindings: [{ ...binding, ...patch }],
+    }, new Set(), (...problem) => {
+      problems.push(problem)
+      return undefined
+    })).toBeUndefined()
+  }
+  expect(problems).toEqual([
+    ['出处', 'bindings.0.quote', 'quote_not_found', id],
+    ['选项', 'bindings.0.optionId', 'unknown_option', id],
+    ['指征', 'bindings.0.indicationCode', 'invalid_indication', id],
+  ])
+})
