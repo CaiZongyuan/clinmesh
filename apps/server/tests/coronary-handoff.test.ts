@@ -286,7 +286,7 @@ it('previsitMode=human 同次流程由人类医生/管理员签发顶层 /p/prev
   expect(JSON.stringify(view)).not.toMatch(/caseTruth|hiddenDiagnosis|answerPoints|混合斑块/i)
 }, 60_000)
 
-for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02 PF-12 自动预问诊隔离真相，区分预置开场和两次模型补答，抢先接诊中止并标未核对 · ' + blocked, async context => {
+for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_intake']) it('E2E-01 E2E-02 PF-12 自动预问诊隔离真相，区分预置开场和两次模型补答，抢先接诊中止并标未核对 · ' + blocked, async context => {
   const root = await mkdtemp(join(tmpdir(), 'clinmesh-coronary-ai-multi-'))
   let assistantCalls = 0
   let patientCalls = 0
@@ -303,8 +303,10 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
-        requests.push({ name: input.schemaName, schema: input.jsonSchema })
-        if (blockNextTurn && input.schemaName === blocked) {
+        const name = input.schemaName === 'previsit_patient' && Object.hasOwn(input.userPayload as object, 'reply')
+          ? 'previsit_patient_review' : input.schemaName
+        requests.push({ name, schema: input.jsonSchema })
+        if (blockNextTurn && name === blocked) {
           blockedSignal = input.signal
           slowTurnStarted?.()
           await new Promise<void>((resolve, reject) => {
@@ -322,6 +324,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
             }),
           }
         }
+        if (name === 'previsit_patient_review') return { model: input.model, content: JSON.stringify({ verdict: 'supported' }) }
         if (input.schemaName === 'previsit_patient') {
           patientInputs.push(input.userPayload)
           patientCalls += 1
@@ -394,7 +397,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
   expect(statements.filter(sql => !/^\s*INSERT INTO synthetic_case_truth/i.test(sql))
     .filter(sql => /synthetic_case_truth|hidden_resources?_.*json|answer_points|hidden_diagnosis/i.test(sql))).toEqual([])
   expect(requests.map(request => request.name)).toEqual([
-    'previsit_intake', 'previsit_patient', 'previsit_intake', 'previsit_patient', 'previsit_intake',
+    'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
   ])
   for (const { schema } of requests.filter(request => request.name === 'previsit_patient')) {
     expect(schema).toMatchObject({
@@ -472,7 +475,7 @@ for (const blocked of ['previsit_patient', 'previsit_intake']) it('E2E-01 E2E-02
       { turn: 2, source: 'model', status: 'aborted' },
     ],
   })
-  expect(patientCalls).toBe(2)
+  expect(patientCalls).toBe(blocked === 'previsit_patient_review' ? 3 : 2)
   expect(assistantCalls).toBe(4)
   expect(summary2.sessions).toHaveLength(1)
   expect(summary2.sessions[0]!.rounds).toBe(1)

@@ -45,6 +45,7 @@ it(mode === 'restart' ? '管理员重新体验后挂号和分诊队列排除旧�
                   }),
             }
           }
+          if (input.schemaName === 'previsit_patient' && Object.hasOwn(input.userPayload as object, 'reply')) return { model: input.model, content: JSON.stringify({ verdict: 'supported' }) }
           if (input.schemaName !== 'previsit_patient') throw new Error('仅测试模拟患者或诊疗建议')
           calls.push(input.userPayload)
           return { model: input.model, content: JSON.stringify(mode === 'invalid' ? { answers: ['medicationMemory'], fabricated: '伪造回答' } : { reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }) }
@@ -331,6 +332,7 @@ it('两例冠心病黄金案例身份、病史、角色卡与外院 CTA 彼此�
       supportsUsageAccounting: true,
       async completeJson(input) {
         if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
+        if (input.schemaName === 'previsit_patient' && Object.hasOwn(input.userPayload as object, 'reply')) return { model: input.model, content: JSON.stringify({ verdict: 'supported' }) }
         if (input.schemaName === 'previsit_patient') {
           previsitCalls.push(input.userPayload)
           return { model: input.model, content: JSON.stringify({ reply: '活动的时候有点闷。', done: true }) }

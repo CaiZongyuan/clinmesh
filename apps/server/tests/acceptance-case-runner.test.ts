@@ -80,11 +80,14 @@ async function stub(context: TestContext, ...replies: Reply[]) {
       const request = requestSchema.parse(JSON.parse(body))
       const patient = request.response_format.json_schema.name === 'previsit_patient'
       const data = JSON.parse(request.messages[1].content)
-      const payload = patient
+      const review = patient && Object.hasOwn(data, 'reply')
+      const payload = review
+        ? z.object({ role: z.object({ symptomExperience: z.string() }), question: z.string(), reply: z.string() }).parse(data)
+        : patient
         ? z.object({ role: z.object({ symptomExperience: z.string() }), question: z.string() }).parse(data)
         : payloadSchema.parse(data)
       calls.push({ path: req.url, model: request.model, reasoning: request.reasoning_effort,
-        schema: request.response_format.json_schema.name, payload })
+        schema: review ? 'previsit_patient_review' : request.response_format.json_schema.name, payload })
       const reply = !patient && 'text' in payload && payload.text === ''
         ? openings.shift() ?? (allowOpening ? { reply: '您好，想请医生看看患者今天哪里不舒服？' } : undefined)
         : replies.shift()
@@ -138,16 +141,16 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
       })],
     })
     const { options, calls } = await stub(context,
-      opening(3), { reply: '没晕过。' }, { closure: 'clear' },
-      opening(2), { reply: '我父亲得过心梗。' }, {
+      opening(3), { reply: '没晕过。' }, { verdict: 'supported' }, { closure: 'clear' },
+      opening(2), { reply: '我父亲得过心梗。' }, { verdict: 'supported' }, {
         changes: [historyEvent('history.myocardial-infarction', { subject: 'father' })], closure: 'clear',
       })
     const args = parseAcceptanceArgs(['--group', 'E2E', '--runs', '1'])
     const { report, jsonPath } = await runAcceptanceSuite({ ...args, ...options })
     expect(report).toMatchObject({ totalSelectedCases: 2, passedCases: 0, failedCaseId: 'E2E-02', failedAttempt: 1 })
     expect(calls.map(call => call.schema)).toEqual([
-      'previsit_intake', 'previsit_patient', 'previsit_intake',
-      'previsit_intake', 'previsit_patient', 'previsit_intake',
+      'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
+      'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
     ])
     for (const call of calls) expect(call).toMatchObject({ model: 'gpt-5.6-luna', reasoning: 'medium' })
     const first = report.cases.find(item => item.caseId === 'E2E-01')!.attempts.at(0)!
@@ -160,6 +163,27 @@ describe('冻结用例运行器端到端驱动与报告生成', () => {
     expect(second.diffs.map(diff => diff.path)).toEqual(['forbid[relative:history.myocardial-infarction]'])
     expect(readFileSync(jsonPath, 'utf8')).toContain('我父亲得过心梗。')
     expect(readFileSync(jsonPath, 'utf8')).not.toContain('synthetic-test-only')
+  }, 60_000)
+
+  for (const [candidate, verdict, expected] of [
+    ['会有一点喘。', 'contradiction', '这个我没注意到。'],
+    ['同时还觉得耳鸣。', 'unsupported', '这个我没注意到。'],
+    ['没有觉得喘。', 'supported', '没有觉得喘。'],
+  ] as const) it('阴性症状追问时核对患者补答，只交接有依据的原话或保守回答 · ' + candidate, async context => {
+    const question = '那时候会喘吗？'
+    const { options, calls } = await stub(context,
+      { reply: question }, { reply: candidate }, { verdict }, { closure: 'clear' })
+    const { report } = await runAcceptanceSuite({
+      ...parseAcceptanceArgs(['--group=E2E', '--case=E2E-02', '--runs=1']), ...options,
+    })
+    expect(calls[2]).toMatchObject({
+      schema: 'previsit_patient_review',
+      payload: { role: { symptomExperience: expect.stringContaining('没有向左肩放射痛、大汗或明显气促') }, question, reply: candidate },
+    })
+    expect(calls[3]?.payload.text).toBe(expected)
+    expect(report.cases[0]?.attempts[0]?.diagnostics.handoff).toMatchObject({
+      messages: [expect.anything(), { text: expected }],
+    })
   }, 60_000)
 
   it('E2E-01 助手降级后不再请求患者模型，不重试且保留开场', async context => {
