@@ -2,7 +2,7 @@ import { changesetFieldOriginsMapSchema, changesetSourceReferenceSchema } from '
 import { z } from 'zod'
 import { clinicalReportedFactReferenceSchema } from './clinical-reported-fact.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
-import { commandResponseSchema, diagnosisVerificationStatusSchema } from './his.ts'
+import { commandResponseSchema, diagnosisDraftEntrySchema, diagnosisVerificationStatusSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 
 // ── Subject, Status, Group Kind & Step Constants ─────────────────────────────
@@ -436,6 +436,7 @@ export const clinicalNoteGroupPayloadSchema = z.object({
 export type ClinicalNoteGroupPayload = z.infer<typeof clinicalNoteGroupPayloadSchema>
 
 export const diagnosisGroupItemSchema = z.object({
+  evidence: diagnosisDraftEntrySchema.shape.evidence,
   verificationStatus: diagnosisVerificationStatusSchema.optional(),
   rowId: changesetRowIdSchema,
   catalogItemId: z.string().trim().min(1).max(128),

@@ -1394,7 +1394,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             && parsedPath.subField === 'verificationStatus' && entry.value === 'confirmed')) {
             throw new ClinicalProposalError(
               CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
-              '助手不能将建议标记为确诊，请由医生核实后编辑诊断。',
+              '助手不能将建议标记为已确认，请由医生核实后编辑诊断。',
               400,
             )
           }

@@ -381,6 +381,11 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       expect((await preview(partial.rev)).status).toBe(409)
       await edit(partial.rev, '新处置', 'disposition')
     }
+    if (!handEdited) {
+      await edit((await read())!.rev, '结合更正报告重新评估', 'assessment')
+      await edit((await read())!.rev, '调整处置方案', 'disposition')
+    }
+    await edit((await read())!.rev, '一周后复查血常规', 'followUp')
     const revised = (await read())!
     expect(revised.groups).toHaveLength(1)
     expect(revised.groups[0]!.reportSummary?.reviewFields).toBeUndefined()

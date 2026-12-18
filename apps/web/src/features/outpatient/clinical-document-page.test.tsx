@@ -135,6 +135,10 @@ function stubReadyQualityFetch() {
   let quality: ClinicalDocumentQualityControlState | undefined
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input), 'http://localhost').pathname
+    if (path === '/api/his/v1/doctor/cases/synthetic-case/clinical-prompts') return Response.json({
+      subjectId: 'synthetic-case', subjectKind: 'outpatient', evaluatedAt: '2026-10-20T09:00:00.000Z',
+      blockedAuditCount: 0, cards: [], historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [],
+    })
     if (path === '/api/his/v1/doctor/cases/synthetic-case/document-quality-control/actions/check') {
       const request = checkClinicalDocumentQualityRequestSchema.parse(JSON.parse(String(init?.body)))
       quality = clinicalDocumentQualityControlStateSchema.parse({ caseId: 'synthetic-case', encounterId: 'encounter',
@@ -184,6 +188,9 @@ it('病历按需独立展开家族史、月经史、孕产史，收起恢复焦�
   expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
   expect(form.querySelector('[data-clinical-document-field="chiefComplaint"] [data-required-indicator]')?.textContent).toBe('*')
   expect(form.querySelector('[data-clinical-document-field="familyHistory"] [data-required-indicator]')).toBeNull()
+  for (const field of ['disposition', 'followUp']) {
+    expect(form.querySelector(`[data-clinical-document-field="${field}"] [data-required-indicator]`)).toBeNull()
+  }
   expect(form.querySelector('[data-clinical-document-field="allergyHistory"] [data-required-indicator]')).toBeNull()
   for (const label of ['家族史', '月经史', '孕产史']) {
     const expand = within(form).getByRole('button', { name: label })
@@ -736,6 +743,7 @@ it('W3-27 手写、普通建议与听写/口述查体建议共存部分采纳后
 })
 
 it('医生明确追加问诊原话后保留手改内容和来源，不写入体格检查', async () => {
+  stubReadyQualityFetch()
   const user = userEvent.setup()
   const { props } = setup()
   const outlet = document.createElement('section')

@@ -309,9 +309,11 @@ export class OutpatientWorkflowContext {
     })
   }
 
+  factLedger: import('../../clinical-evidence/ports.ts').ClinicalEvidenceFactLedgerPort | undefined
   packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
 
   attachPorts(ports: {
+    readonly factLedger?: OutpatientWorkflowContext['factLedger']
     readonly packSelection?: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
     readonly accessJudgment?: AccessJudgmentPort | undefined
     readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
@@ -327,6 +329,7 @@ export class OutpatientWorkflowContext {
     readonly pharmacy?: PharmacyPort
     readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
+    if ('factLedger' in ports) this.factLedger = ports.factLedger
     if ('packSelection' in ports) this.packSelection = ports.packSelection
     if ('accessJudgment' in ports) {
       this.#accessJudgment = ports.accessJudgment
@@ -621,7 +624,7 @@ export class OutpatientWorkflowContext {
       || (purpose === 'medication' && primary.verificationStatus !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有确诊主诊断。',
+        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有已确认的主诊断。',
       )
     }
     if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
@@ -760,6 +763,7 @@ export class OutpatientWorkflowContext {
           conditionVersion: resource.meta?.versionId ?? '1',
           display: coding.display,
           ...(note === undefined ? {} : { note }),
+          evidence: row.coding_snapshot_json.evidence,
           role: row.role,
           verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,

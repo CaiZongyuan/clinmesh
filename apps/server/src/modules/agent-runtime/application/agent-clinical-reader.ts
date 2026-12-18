@@ -194,7 +194,7 @@ export function createVisibleCaseReader(
 
     const diagnoses = detail.diagnosis?.confirmation?.entries ?? []
     if (diagnoses.length > 0) {
-      const status = { unconfirmed: '疑似', provisional: '初步', confirmed: '确诊', refuted: '已排除' }
+      const status = { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
       for (const entry of diagnoses) {
         const verification = entry.verificationStatus === undefined ? '核实状态未知' : status[entry.verificationStatus]
         lines.push(`- ${entry.role === 'primary' ? '主诊断' : '次诊断'}（${verification}）：${entry.display}（${entry.code}）`)

@@ -320,7 +320,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       expectedRev: proposed.rev, selectedGroupIds: [groupId],
     }))
     expect(incomplete.canSign).toBe(false)
-    expect(incomplete.groups.flatMap(group => group.issues.map(issue => issue.message))).toContain('请核对并补全评估、处置')
+    expect(incomplete.groups.flatMap(group => group.issues.map(issue => issue.message))).toContain('请核对并补全评估')
     const sourceReferences = [{ reference: `Encounter/${started.encounterId}`, versionId: started.encounterVersion }]
     const adopted = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
       expectedRev: proposed.rev, scope: 'entry', groupId, draftId: 'assessment',

@@ -195,7 +195,7 @@ export class OutpatientService implements OutpatientPort {
       ? storedDiagnosisDraftContentSchema.parse(JSON.parse(diagRow.draft_json)).entries.map(entry => ({
           catalogItemId: entry.catalogItemId,
           role: entry.role,
-          verificationStatus: entry.verificationStatus,
+          evidence: entry.evidence, verificationStatus: entry.verificationStatus,
           ...(entry.note === undefined ? {} : { note: entry.note }),
         }))
       : undefined

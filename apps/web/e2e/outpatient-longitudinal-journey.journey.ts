@@ -493,7 +493,7 @@ export async function step2ConsultationSignAndInFlightComplete(
   const diagnosisComposer = doctorPage.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisComposer.getByRole('button', { name: `选择 ${primaryDiagnosis.nameZh} ${primaryDiagnosis.code}`, exact: true }).click()
   await diagnosisComposer.getByLabel('诊断备注', { exact: true }).fill('合成主诊断，结合待回检验结果进一步随访。')
-  await diagnosisComposer.getByText('确诊', { exact: true }).click()
+  await diagnosisComposer.getByText('已确认', { exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisComposer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(diagnosisComposer).toHaveCount(0)

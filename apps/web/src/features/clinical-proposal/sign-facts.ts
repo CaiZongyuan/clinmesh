@@ -72,7 +72,7 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
           : named(item.rowId, item.catalogItemId))
     case 'diagnosis-set': {
       const statuses = zh
-        ? { unconfirmed: '疑似', provisional: '初步', confirmed: '确诊', refuted: '已排除' }
+        ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
         : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }
       return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item => {
         const role = item.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')

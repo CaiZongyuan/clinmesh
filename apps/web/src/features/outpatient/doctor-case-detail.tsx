@@ -26,6 +26,7 @@ import { Textarea } from '@clinmesh/ui/components/textarea'
 import type { useQuery, UseQueryResult } from '@tanstack/react-query'
 import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
 import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
@@ -996,6 +997,10 @@ export function CaseDetail({
               ) : (
                 <DiagnosisPage
                   actions={diagnosisActions}
+                  evidenceOptions={diagnosisEvidenceOptions(detail, locale, messages, externalDocsQuery.data, id => {
+                    if (investigationActionContext?.onRead) investigationActionContext.onRead(id)
+                    else setActiveSection('laboratory')
+                  })}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
                   caseId={detail.caseId}

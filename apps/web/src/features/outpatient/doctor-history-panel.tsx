@@ -49,7 +49,7 @@ function OutpatientHistorySummary({ record, locale }: { record: DoctorCompletedC
   return <div className="flex min-w-0 flex-col gap-3 text-sm">
     <p>{messages.completedAt}：{formatClinicalDateTime(record.completedAt, locale)}</p>
     {record.diagnosis === undefined ? null : <section>
-      <h5 className="font-medium">{locale === 'zh-CN' ? '门诊确诊' : 'Confirmed outpatient diagnoses'}</h5>
+      <h5 className="font-medium">{locale === 'zh-CN' ? '门诊已确认诊断' : 'Confirmed outpatient diagnoses'}</h5>
       <ul>{record.diagnosis.entries.map(item => <li key={item.conditionId}>{item.display}（{item.code}）{item.note ? ` · ${item.note}` : ''}</li>)}</ul>
     </section>}
     {record.clinicalDocuments.map(document => {

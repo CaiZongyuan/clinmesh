@@ -388,6 +388,10 @@ it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿'
   expect(operation.id).toBe('encounter.diagnosis.draft.set')
   expect(operation.version).toBe(2)
   expect(operation.summary).toContain('empty entries discard only the unconfirmed draft')
+  const diagnosis = skill.match(/`diagnosis\.json`[^]*?```json\n([^]*?)\n```/)!
+  expect(operation.input.parse(JSON.parse(diagnosis[1]!))).toMatchObject({
+    entries: [{ role: 'primary', verificationStatus: 'provisional', evidence: [{ kind: 'report', reportId: 'synthetic-report', version: '2' }] }],
+  })
   const example = skill.match(/`diagnosis-discard\.json`[^]*?```json\n([^]*?)\n```/)!
   const input = JSON.parse(example[1]!)
   expect(operation.input.parse(input)).toEqual({ encounterId: 'synthetic-encounter', encounterVersion: '3', expectedDraftVersion: 2, entries: [] })
