@@ -9,7 +9,6 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { askAdvice } from '../assistant/index.ts'
 import { useDiseasePacks, useToggleDiseasePack } from '../cds/index.ts'
-import { useEncounterReviewStore } from './encounter-review-store.ts'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { reportRecords, reportStatus, reportStatusLabel } from '../../shell/outpatient-report-records.ts'
 
@@ -149,7 +148,6 @@ export function AdviceCards({ reports, newDocument, caseId, scope, revision, loc
     : { differential: 'Differential', investigation: 'Investigations', management: 'Management' }
   const time = current && formatClinicalTime(current.recordedAt, locale)
   const rail = useAssistantRailControls()
-  const openReview = useEncounterReviewStore(state => state.openReview)
   const [askFailed, setAskFailed] = useState(false)
   const changed = zh ? '有更新' : 'Updated'
   return <div className="flex h-full min-h-0 flex-col text-sm wrap-anywhere" data-advice-rail-scope={caseId}
@@ -163,12 +161,10 @@ export function AdviceCards({ reports, newDocument, caseId, scope, revision, loc
           <TriangleAlertIcon className="size-3 text-destructive" />
           <span className="text-destructive">{zh ? (time ? `更新未完成，以下为 ${time} 的建议` : '更新未完成') : (time ? `Update failed. Showing advice from ${time}` : 'Update failed')}</span>
           <Button className="ml-auto" size="xs" variant="ghost" onClick={onRetry}><RefreshCwIcon />{zh ? '重试' : 'Retry'}</Button>
-        </> : current && <Button variant="ghost" size="xs" className="h-auto px-0 font-normal text-muted-foreground tabular-nums"
-          aria-label={zh ? (revisions.length > 1 ? `查看演变（共 ${revisions.length} 版）` : '查证完整快照') : 'Review advice'}
-          title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}
-          onClick={() => openReview({ caseId, tab: 'advice', focusAdviceRevision: current.revision })}>
-          <ClockIcon aria-hidden="true" />{time} {zh ? '更新' : 'Updated'}
-        </Button>}
+        </> : current && <time className="inline-flex items-center gap-1 tabular-nums" dateTime={current.recordedAt}
+          title={zh ? `第 ${current.revision} 版` : `v${current.revision}`}>
+          <ClockIcon aria-hidden="true" className="size-3.5" />{time} {zh ? '更新' : 'Updated'}
+        </time>}
       </div>
       {newDocument && <div className="flex shrink-0 items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12.5px] text-warning">
         <FileTextIcon className="size-3.5 shrink-0" />

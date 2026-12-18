@@ -24,7 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import type { useQuery, UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
 import { useExternalDocuments } from './use-external-documents.ts'
@@ -84,8 +84,7 @@ import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
 import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
-import { useEncounterReviewStore } from './encounter-review-store.ts'
-import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
@@ -100,7 +99,6 @@ const loadExamination = () => import('./examination-page.tsx').then(mod => ({ de
 const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
 const loadInvestigationOverview = () => import('./investigation-overview.tsx').then(mod => ({ default: mod.InvestigationOverview }))
 const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
-const loadEncounterReviewWindow = () => import('./encounter-review-window.tsx').then(mod => ({ default: mod.EncounterReviewWindow }))
 const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
 const ImagingPage = lazyWorkspace(loadImaging)
 const LaboratoryPage = lazyWorkspace(loadLaboratory)
@@ -108,7 +106,6 @@ const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
 const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
 const OutpatientReportReader = lazyWorkspace(loadReportReader)
-const EncounterReviewWindow = lazyWorkspace(loadEncounterReviewWindow)
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -314,19 +311,7 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
-  const reviewFocusRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
   const railControls = useAssistantRailControls()
-  const openEncounterReview = useEncounterReviewStore(state => state.openReview)
-  const setMountedReviewCaseId = useEncounterReviewStore(state => state.setMountedCaseId)
-  const encounterReviewOpen = useEncounterReviewStore(state => state.open && state.caseId === detail.caseId)
-  useEffect(() => {
-    setMountedReviewCaseId(detail.caseId)
-    return () => {
-      if (useEncounterReviewStore.getState().mountedCaseId === detail.caseId) {
-        setMountedReviewCaseId(null)
-      }
-    }
-  }, [detail.caseId, setMountedReviewCaseId])
   const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted)
   const [viewDocument, setViewDocument] = useState<string>()
   const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
@@ -812,28 +797,7 @@ export function CaseDetail({
                 />
               ) : null}
               {!visitNotStarted ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label={locale === 'zh-CN' ? '诊疗回顾' : 'Review'}
-                  className="gap-1"
-                  onMouseDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
-                  onPointerDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
-                  onClick={() => {
-                    const restoreTarget = reviewFocusRef.current
-                    reviewFocusRef.current = undefined
-                    openEncounterReview({ caseId: detail.caseId, tab: 'timeline', restoreTarget })
-                  }}
-                >
-                  <HistoryIcon aria-hidden="true" className="size-3.5" />
-                  <span>{locale === 'zh-CN' ? '诊疗回顾' : 'Review'}</span>
-                  {openNoteGroup && countSafeUnadoptedDraftsInGroup(openNoteGroup) > 0 ? (
-                    <Badge aria-hidden="true" className="ml-0.5 px-1 py-0 text-xs tabular-nums" variant="secondary">
-                      {countSafeUnadoptedDraftsInGroup(openNoteGroup)}
-                    </Badge>
-                  ) : null}
-                </Button>
+                <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
               ) : null}
               {railControls !== null && !railControls.open ? (
                 <Button
@@ -1241,15 +1205,6 @@ export function CaseDetail({
             readOnly={clinicalReadOnly}
           />
         )}
-        {encounterReviewOpen ? (
-          <EncounterReviewWindow
-            caseId={detail.caseId}
-            hostManaged
-            locale={locale}
-            patientName={detail.patient.name}
-            readOnly={clinicalReadOnly}
-          />
-        ) : null}
       </div>
     </DoctorCaseLayout>
   )

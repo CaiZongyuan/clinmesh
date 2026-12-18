@@ -46,6 +46,7 @@ test('shows family and allergy history from signed originals and revisions in th
   await expect(flow.getByText('接诊 · 已完成', { exact: true })).toBeVisible()
   await expect(flow.getByText(/已完成/)).toHaveCount(1)
   await expect(flow.locator('[aria-current="step"]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '诊疗回顾', exact: true })).toHaveCount(1)
   const original = region.locator('[data-composition-id="history-original"]')
   const revised = region.locator('[data-composition-id="history-revised"]')
   await expect(original.getByText('家族史', { exact: true })).toBeVisible()

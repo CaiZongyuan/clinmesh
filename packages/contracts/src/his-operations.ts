@@ -142,7 +142,7 @@ const encounterReviewMetadata: HisOperationCliMetadata[] = [
     mode: 'query',
     risk: 'read',
     requirements: { expectedVersions: false, idempotency: 'none' },
-    summary: '读取当前门诊病例的四视图诊疗回顾（诊疗时间线、病历变化、Agent 工作记录、循证建议历史与依据）',
+    summary: '只读在诊或完诊病例的诊疗时间线、病历变化、助手工作记录和建议与依据，缺失来源标为未知',
     version: 1,
   },
   {

@@ -14,22 +14,14 @@ export type EncounterReviewTab = 'timeline' | 'record-changes' | 'agent-work' | 
 export interface OpenEncounterReviewOptions {
   readonly caseId: string
   readonly tab?: EncounterReviewTab | undefined
-  readonly focusField?: string | undefined
-  readonly focusAdviceRevision?: number | undefined
-  readonly focusItemId?: string | undefined
   readonly restoreTarget?: FocusRestoreSnapshot | undefined
 }
 
 interface EncounterReviewStoreState {
   open: boolean
   caseId: string | null
-  mountedCaseId: string | null
   tab: EncounterReviewTab
-  focusField: string | null
-  focusAdviceRevision: number | null
-  focusItemId: string | null
   restoreTarget: FocusRestoreSnapshot | undefined
-  setMountedCaseId: (caseId: string | null) => void
   openReview: (options: OpenEncounterReviewOptions) => void
   setTab: (tab: EncounterReviewTab) => void
   closeReview: () => void
@@ -39,28 +31,20 @@ interface EncounterReviewStoreState {
 const initialState = {
   open: false,
   caseId: null as string | null,
-  mountedCaseId: null as string | null,
   tab: 'timeline' as EncounterReviewTab,
-  focusField: null as string | null,
-  focusAdviceRevision: null as number | null,
-  focusItemId: null as string | null,
   restoreTarget: undefined as FocusRestoreSnapshot | undefined,
 }
 
 export const useEncounterReviewStore = create<EncounterReviewStoreState>(set => ({
   ...initialState,
-  setMountedCaseId: mountedCaseId => set({ mountedCaseId }),
   openReview: options => set({
     open: true,
     caseId: options.caseId,
     tab: options.tab ?? 'timeline',
-    focusField: options.focusField ?? null,
-    focusAdviceRevision: options.focusAdviceRevision ?? null,
-    focusItemId: options.focusItemId ?? null,
     restoreTarget: options.restoreTarget,
   }),
   setTab: tab => set({ tab }),
-  closeReview: () => set(state => ({ ...initialState, mountedCaseId: state.mountedCaseId })),
+  closeReview: () => set(initialState),
   reset: () => set({ ...initialState }),
 }))
 

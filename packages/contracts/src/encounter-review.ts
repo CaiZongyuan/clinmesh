@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { outpatientAdviceRevisionSchema } from './clinical-prompt-cards.ts'
+import { outpatientAdviceRevisionSchema, outpatientAdviceRunSchema } from './clinical-prompt-cards.ts'
 
 export const ambientTriggerKindSchema = z.enum([
   'encounter-start',
@@ -108,8 +108,8 @@ export const encounterReviewFieldChangeSchema = z.strictObject({
   fieldLabel: z.string().min(1).max(80),
   at: z.string().min(1).max(64),
   actorLabel: z.string().min(1).max(80),
-  sourceKind: z.enum(['previsit', 'ambient-trigger', 'report-summary', 'doctor-edit', 'assistant-chat']),
-  status: z.enum(['pending-review', 'auto-applied', 'adopted', 'kept', 'manual']),
+  sourceKind: z.enum(['previsit', 'ambient-trigger', 'report-summary', 'doctor-edit', 'assistant-chat', 'unknown']),
+  status: z.enum(['pending-review', 'auto-applied', 'adopted', 'kept', 'manual', 'unknown']),
   currentValue: z.string().max(5000),
   proposedValue: z.optional(z.string().max(5000)),
   previousValue: z.optional(z.string().max(5000)),
@@ -133,6 +133,7 @@ export const encounterReviewResponseSchema = z.strictObject({
   timeline: z.array(encounterReviewTimelineEntrySchema),
   recordChanges: z.array(encounterReviewFieldChangeSchema),
   agentWorkLog: z.array(ambientTriggerRunSchema),
+  adviceRuns: z.array(outpatientAdviceRunSchema).optional(),
   adviceHistory: z.array(outpatientAdviceRevisionSchema),
 })
 export type EncounterReviewResponse = z.infer<typeof encounterReviewResponseSchema>

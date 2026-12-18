@@ -746,6 +746,15 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
   stubReadyQualityFetch()
   const user = userEvent.setup()
   const { props } = setup()
+  // 问诊依据只在建议读取成功且没有建议版本时显示。
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (!url.pathname.endsWith('/clinical-prompts')) return new Response(null, { status: 404 })
+    return Response.json({
+      blockedAuditCount: 0, cards: [], evaluatedAt: '2026-10-20T09:00:00.000Z', historicalReplay: null,
+      llmInvocationCount: 0, sideBySideGroups: [], subjectId: inProgressDetail.caseId, subjectKind: 'outpatient',
+    })
+  }))
   const outlet = document.createElement('section')
   document.body.append(outlet)
   const consultation = { turns: [{
@@ -769,7 +778,7 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
   }
 })
 
-it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，保留字段直达与暂停/恢复并移除重复「病历变化」按钮', async () => {
+it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，保留字段依据与暂停/恢复并移除重复「病历变化」按钮', async () => {
   const user = userEvent.setup()
   const { props } = setup()
   let paused = false
@@ -829,18 +838,13 @@ it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病�
   expect((screen.getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('否认青霉素过敏')
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
 
-  // 重复的「病历变化」按钮已移除，但字段直达「回看依据」与「暂停整理/恢复整理」保留可用
+  // 重复的「病历变化」按钮已移除，字段来源只读，「暂停整理/恢复整理」保留可用
   expect(screen.queryByRole('button', { name: '病历变化' })).toBeNull()
   expect(screen.queryByRole('button', { name: '回看依据 · 家族史（待核对）' })).toBeNull()
   await user.click(screen.getByRole('switch', { name: '来源' }))
-  const fieldJump = await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })
-  await user.click(fieldJump)
-  expect(useEncounterReviewStore.getState()).toMatchObject({
-    open: true,
-    caseId: 'synthetic-case',
-    tab: 'record-changes',
-    focusField: 'familyHistory',
-  })
+  expect(await screen.findByText('我父亲52岁时得过心梗。')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /回看依据/ })).toBeNull()
+  expect(useEncounterReviewStore.getState().open).toBe(false)
   await user.click(screen.getByRole('button', { name: '暂停整理' }))
   await waitFor(() => expect(pauseCalls).toEqual([true]))
   await user.click(await screen.findByRole('button', { name: '恢复整理' }))
