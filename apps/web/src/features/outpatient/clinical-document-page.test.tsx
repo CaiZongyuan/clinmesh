@@ -77,6 +77,15 @@ function setup() {
   return { actions, props }
 }
 
+it('报告回传后提示对照勘误后的签署版本，复签后提示消失', () => {
+  const { props } = setup()
+  const before = { ...inProgressDetail, clinicalDocument: { signed: [signed(1), signed(2)], requiresReportUpdate: true } }
+  const view = render(<ClinicalDocumentPage {...props} detail={before} />)
+  expect(screen.getByText('报告已回传。首次复签时，请对照第 2 版，逐项更新评估、处置和随访。')).toBeTruthy()
+  view.rerender(<ClinicalDocumentPage {...props} detail={inProgressDetail} />)
+  expect(screen.queryByText(/首次复签/)).toBeNull()
+})
+
 it('只有一个签署版本时不提供重复签署历史入口', () => {
   const { props } = setup()
   render(<ClinicalDocumentPage {...props} detail={{ ...detail, clinicalDocument: { signed: [signed(1)] } }} allowRevision={false} />)

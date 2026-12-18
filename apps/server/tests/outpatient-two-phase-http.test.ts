@@ -49,9 +49,9 @@ it('首版可暂缓处置与随访', async context => {
   await start(context)
 })
 
-async function reported(context: TestContext, catalogItemId: string, includeTroponin = false) {
+async function reported(context: TestContext, catalogItemId: string, includeTroponin = false, correctBeforeReport = false) {
   const visit = await start(context, includeTroponin)
-  const { runtime, doctor, encounterId, get, post, detail, first } = visit
+  const { runtime, doctor, encounterId, get, post, detail } = visit
   const path = '/api/his/v1/encounters/' + encounterId
   const preview = async () => encounterCompletionPreviewSchema.parse(await get(path + '/completion'))
   const version = (v: string) => ({ ['Encounter/' + encounterId]: v })
@@ -69,6 +69,19 @@ async function reported(context: TestContext, catalogItemId: string, includeTrop
     })
     expect(res.status, await res.clone().text()).toBe(200)
     return confirmDiagnosisResponseSchema.parse(await res.json()).data
+  }
+  async function revise(updates: Partial<ClinicalDocumentContent>, reason = '本次检查已回报') {
+    const current = await detail()
+    const latest = current.clinicalDocument!.signed.at(-1)!
+    return post('/api/his/v1/clinical-documents/' + latest.compositionId + '/actions/revise', doctor, {
+      expectedVersions: { ...version(current.encounter.versionId), ['Composition/' + latest.compositionId]: latest.compositionVersion },
+      input: { reason, document: { ...defaultOutpatientGateDocument, ...updates } },
+    })
+  }
+  if (correctBeforeReport) {
+    const correction = await revise({ assessment: '胸痛待查' }, '报告前勘误并补记检查计划')
+    expect(correction.status, await correction.clone().text()).toBe(200)
+    expect((await detail()).clinicalDocument!.requiresReportUpdate).toBeUndefined()
   }
   const initial = await diagnose([{ catalogItemId, role: 'primary', verificationStatus: 'provisional' }])
   expect((await preview()).items.find(item => item.target === 'diagnosis')?.status).toBe('incomplete')
@@ -94,14 +107,10 @@ async function reported(context: TestContext, catalogItemId: string, includeTrop
   }
   await expect.poll(async () => (await preview()).reports?.length).toBe(includeTroponin ? 2 : 1)
   const sources = (await preview()).reports!.map(({ reportId, version }) => ({ reportId, version }))
+  expect((await detail()).clinicalDocument!.requiresReportUpdate).toBe(true)
   for (const source of sources) {
     expect((await post(path + '/reports/actions/view', doctor, { input: source })).status).toBe(200)
   }
-  const revise = (updates: Partial<ClinicalDocumentContent>) => post(
-    '/api/his/v1/clinical-documents/' + first.compositionId + '/actions/revise', doctor, {
-      expectedVersions: { ...version(initial.encounterVersion), ['Composition/' + first.compositionId]: first.compositionVersion },
-      input: { reason: '本次检查已回报', document: { ...defaultOutpatientGateDocument, ...updates } },
-    })
   return { ...visit, preview, diagnose, sources, revise, path, version }
 }
 
@@ -115,6 +124,30 @@ it('报告回传后第二版逐项更新评估、处置和随访，不得只改�
     expect(apiErrorSchema.parse(await result.json()).error.message).toContain(label)
     expect((await detail()).clinicalDocument?.signed).toHaveLength(1)
   }
+})
+
+it('报告前勘误到第二版，报告回传后第三版须相对第二版逐项更新，第四版可单独勘误', async context => {
+  const { revise, detail } = await reported(context, 'diagnosis-dyslipidemia', false, true)
+  const before = (await detail()).clinicalDocument!.signed
+  expect(before).toMatchObject([{ revisionNumber: 1 }, { revisionNumber: 2, content: {
+    assessment: '胸痛待查', disposition: defaultOutpatientGateDocument.disposition, followUp: defaultOutpatientGateDocument.followUp,
+  } }])
+  const updated = { assessment: '结合心电图继续评估胸痛', disposition: '暂缓用药并记录症状', followUp: '一周后复诊' }
+  for (const [field, label] of [['assessment', '评估'], ['disposition', '处置'], ['followUp', '随访']] as const) {
+    const result = await revise({ ...updated, [field]: ' ' + before[1]!.content[field] + ' ' })
+    expect(result.status).toBe(409)
+    expect(apiErrorSchema.parse(await result.json()).error).toMatchObject({ code: 'WORKFLOW_CONFLICT', message: '请更新' + label })
+    expect((await detail()).clinicalDocument!.signed).toEqual(before)
+  }
+  const signed = await revise(updated)
+  expect(signed.status, await signed.clone().text()).toBe(200)
+  expect((await detail()).clinicalDocument!.requiresReportUpdate).toBeUndefined()
+  const correction = await revise({ ...updated, chiefComplaint: '活动后胸部不适三周' }, '勘误主诉')
+  expect(correction.status, await correction.clone().text()).toBe(200)
+  expect((await detail()).clinicalDocument!.signed).toMatchObject([
+    ...before, { revisionNumber: 3, content: updated },
+    { revisionNumber: 4, content: { ...updated, chiefComplaint: '活动后胸部不适三周' } },
+  ])
 })
 
 async function complete(visit: Awaited<ReturnType<typeof reported>>, assessment: string, entries: DiagnosisDraftEntry[]) {

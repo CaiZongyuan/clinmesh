@@ -1191,6 +1191,13 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
 })
 
 describe('ClinMesh CLI Agent Skills', () => {
+  it('医生技能与病历修订命令都说明报告后首次复签的比较基线', async () => {
+    const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+    const rule = '首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访'
+    expect(skill).toContain(rule)
+    expect(getHisOperation('clinical-document.revise').summary).toContain(rule)
+  })
+
   it('keeps document examples aligned with optional family and allergy history', async () => {
     const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
     const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })

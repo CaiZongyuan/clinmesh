@@ -1769,7 +1769,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '报告回传后签署第二版须更新评估、处置和随访。Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: '在诊期间，首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访。Create a new revision from the latest signed clinical document, preserving the immutable original and synchronizing active post-sign revision drafts. History fields familyHistory, allergyHistory, menstrualHistory and obstetricHistory allow empty or missing draft values meaning not recorded; menstrualHistory and obstetricHistory follow the server clinicalHistory.requiredFields policy when signing or revising (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 4,
   },
   {

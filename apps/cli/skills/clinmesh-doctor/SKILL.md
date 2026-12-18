@@ -187,7 +187,7 @@ clinmesh prescription withdraw --input @withdrawal.json --idempotency-key <key>
 {"encounterId":"encounter-example","encounterVersion":"3","conclusionId":"conclusion-example","expectedConclusionVersion":1}
 ```
 
-首版病历可用空字符串暂缓处置和随访。报告回传后签第二版须逐项更新评估、处置、随访。诊断条目用 `verificationStatus` 记录初步（`provisional`）、已确认（`confirmed`）或仅用于鉴别的已排除（`refuted`）。仅医生可确认。开处方和完诊要求已确认的主诊断，允许症状诊断。`evidence` 逐条引用本次报告、已采信外院事实或已签病历段落。遇到依据不可用时重读本次病例和外院采信记录，核对版本后重新提交。
+首版病历可用空字符串暂缓处置和随访。在诊期间，首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访。病例详情中的 `clinicalDocument.requiresReportUpdate` 为真时适用。诊断条目用 `verificationStatus` 记录初步（`provisional`）、已确认（`confirmed`）或仅用于鉴别的已排除（`refuted`）。仅医生可确认。开处方和完诊要求已确认的主诊断，允许症状诊断。`evidence` 逐条引用本次报告、已采信外院事实或已签病历段落。遇到依据不可用时重读本次病例和外院采信记录，核对版本后重新提交。
 
 `diagnosis.json` 结构示例，执行前用当前就诊与报告标识及其版本替换合成值。
 
