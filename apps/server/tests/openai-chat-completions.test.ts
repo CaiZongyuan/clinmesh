@@ -266,7 +266,7 @@ describe('OpenAI-compatible Chat Completions client', () => {
     expect(requests).toBe(3)
   })
 
-  it('skips the JSON-schema request for a model that previously rejected it', async () => {
+  it('仅对同模型、同名且内容相同的结构跳过已拒绝的 JSON-schema 请求', async () => {
     const bodies: Array<Record<string, unknown>> = []
     const toolCallResponse = () => Response.json({
       choices: [{
@@ -285,6 +285,7 @@ describe('OpenAI-compatible Chat Completions client', () => {
       fetch: async (_input, init) => {
         bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
         if (bodies.length === 1) return new Response('{}', { status: 400 })
+        if (bodies.length > 3) return Response.json({ choices: [{ message: { content: '{"chiefComplaint":"头晕"}' } }] })
         return toolCallResponse()
       },
     })
@@ -300,6 +301,15 @@ describe('OpenAI-compatible Chat Completions client', () => {
     expect(bodies).toHaveLength(3)
     expect(bodies[2]).toHaveProperty('tool_choice')
     expect(bodies[2]).not.toHaveProperty('response_format')
+    for (const input of [
+      { ...completionInput, schemaName: 'another_brief' },
+      { ...completionInput, jsonSchema: { ...completionInput.jsonSchema, description: '已修订' } },
+      { ...completionInput, model: 'another-model' },
+    ]) {
+      await client.completeJson(input)
+      expect(bodies.at(-1)).toMatchObject({ response_format: { json_schema: { name: input.schemaName, schema: input.jsonSchema } } })
+    }
+    expect(bodies).toHaveLength(6)
   })
 
   it('reports the path that produced the structured result and why earlier paths were rejected', async () => {

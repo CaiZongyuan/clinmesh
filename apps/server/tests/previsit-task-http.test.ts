@@ -466,7 +466,8 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
     [{ ...event, history, now }, { ...event, concept: 'symptom.dizziness', history: null, now: null }],
     [{ ...event, history: null, now: { ...now, factId: 1, status: 'present', quote: 0 } }],
     [{ ...event, history: { ...history, factId: 0, quote: 0 }, now: { ...now, factId: 9, quote: 0 } },
-      { ...event, history: null, now: { ...now, basis: '根据提问推测', quote: 0 } }],
+      { ...event, history: null, now: { ...now, basis: '根据提问推测', quote: 0 } },
+      { ...event, history: { ...history, factId: 1, quote: 0 }, now: { ...now, factId: 0, quote: 0 } }],
   ]
   const { calls, answer, request } = await controlledPage(context, () => ({ ...controlled, changes: outputs.shift() }))
   await answer('昨夜胸前像压了块石头。此刻没事了。')
@@ -487,7 +488,50 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
   })
   await answer('还是昨夜的事。')
   expect(previsitTaskViewSchema.parse(await request()).visitFacts).toEqual(second.visitFacts)
+  expect(calls.at(-1)!.systemPrompt).toContain('history 与 now 各用自己的下标')
   expect(calls).toHaveLength(3)
+})
+
+it('修订按限定合并，区分未提、改值、不详与撤回，逐版保留对应原话', async context => {
+  const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null, now: null } as const
+  const empty = Object.fromEntries(Object.keys(visitFactVocabulary.shape[event.concept].shape).map(key => [key, null]))
+  const onset = { min: 4, max: 4, unit: 'week', approx: true }
+  const episodeDuration = { min: 8, max: 8, unit: 'minute' }
+  const frequency = { min: 2, max: 2, per: 'week' }
+  const corrected = { min: 2, max: 2, unit: 'week' }
+  const uncertain = { numeric: false }
+  const steps = [
+    { text: '胸口不舒服大约四周了，每次八分钟。', q: { onset, episodeDuration }, expected: { onset, episodeDuration } },
+    { text: '每周两次。', q: { frequency }, expected: { onset, episodeDuration, frequency } },
+    { text: '开始时间记错了，正好两周。', q: { onset: corrected }, expected: { onset: corrected, episodeDuration, frequency } },
+    { text: '每次多久其实记不准了。', q: { episodeDuration: uncertain }, expected: { onset: corrected, episodeDuration: uncertain, frequency } },
+    { text: '撤回刚才说的次数。', q: {}, clearQ: ['frequency'], expected: { onset: corrected, episodeDuration: uncertain } },
+  ]
+  let index = 0
+  const { answer, request, sessionId, calls } = await controlledPage(context, () => {
+    const step = steps[index]!
+    return { ...controlled, changes: [{ ...event, history: {
+      status: 'present', quote: 0, time: null, factId: index ? 0 : null,
+      q: { ...empty, ...step.q }, clearQ: step.clearQ ?? [],
+    } }] }
+  })
+  let factId: string | undefined
+  for (const step of steps) {
+    await answer(step.text)
+    const { visitFacts, turns } = previsitTaskViewSchema.parse(await request())
+    const version = ++index
+    const sources = steps.slice(0, version).map(({ text }, i) => ({ kind: 'patient', sessionId, turn: i + 1, quote: text }))
+    expect(visitFacts.facts).toHaveLength(1)
+    const fact = visitFacts.facts[0]!
+    factId ??= fact.factId
+    expect(visitFacts.version).toBe(version)
+    expect(fact).toMatchObject({ factId, version })
+    expect(fact.q).toEqual(step.expected)
+    expect(fact.sources).toEqual(sources)
+    expect(fact.revisions).toEqual(sources.slice(1).map((source, i) => ({ previousVersion: i + 1, version: i + 2, source })))
+    expect(turns.at(-1)!.changes).toEqual([fact])
+  }
+  expect(calls.at(-1)!.systemPrompt).toContain('clearQ')
 })
 
 it('重复提交未改变的事实不增加版本与出处，实际补充仍按原编号修订', async context => {
@@ -617,6 +661,8 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
     const slot = concept === base ? 'history' : 'now'
     expect(variant!.properties[slot]).toMatchObject({ anyOf: [{ properties: {
       q: { required: Object.keys(schema.shape) },
+      clearQ: { type: 'array', maxItems: Object.keys(schema.shape).length,
+        items: Object.keys(schema.shape).length ? { enum: Object.keys(schema.shape) } : { type: 'string' } },
       factId: { description: expect.stringContaining('新增必须为 null') },
       quote: { type: 'integer', description: expect.stringContaining('多个分句共同支持时选 0') },
       status: { enum: concept.startsWith('med.') ? ['目前在用', '已停用或明确未用', '不详', '未问'] : ['present', 'absent', 'unknown', 'not-asked'] },
