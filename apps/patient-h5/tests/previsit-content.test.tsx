@@ -1410,4 +1410,483 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(payload.content.allergyStatus).toBe('unanswered')
     expect(payload.content.chronicStatus).toBe('unanswered')
   })
+
+  it('单选直发与多选卡自动对重复选项及同名否认项去重（避免「不确定」出现两次）', async () => {
+    const onAssist = vi.fn()
+      .mockResolvedValueOnce({
+        mode: 'turn',
+        source: 'llm',
+        action: 'ask',
+        assistantMessage: '请问有早发心血管病家族史吗？',
+        widgets: [{
+          kind: 'choice_cards',
+          id: 'fam_quick',
+          title: '家族史确认',
+          multi: false,
+          layout: 'capsules',
+          options: [
+            { id: 'y', title: '有' },
+            { id: 'n', title: '没有' },
+            { id: 'u', title: '不确定' },
+            { id: 'n_dup', title: '没有' },
+          ],
+          denyLabel: '不确定',
+          deniedSummary: '早发家族史',
+        }],
+        redFlags: [],
+      })
+      .mockResolvedValueOnce({
+        mode: 'turn',
+        source: 'llm',
+        action: 'ask',
+        assistantMessage: '伴随表现核对：',
+        widgets: [{
+          kind: 'choice_cards',
+          id: 'multi_dup',
+          title: '伴随症状',
+          multi: true,
+          layout: 'capsules',
+          options: [
+            { id: 'a', title: '出汗' },
+            { id: 'u', title: '不确定' },
+          ],
+          denyLabel: '不确定',
+          deniedSummary: '伴随症状',
+        }],
+        redFlags: [],
+      })
+
+    const { container } = render(
+      <PrevisitContent
+        busy={false}
+        error=""
+        onAssist={onAssist}
+        onSubmit={vi.fn()}
+        view={INITIAL_CARDIO_VIEW}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '胸痛 / 胸闷 / 心慌' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '有' })).toBeTruthy()
+    })
+    const quickButtons = Array.from(container.querySelectorAll('.cm-quick-reply-btn')).map(el => el.textContent)
+    expect(quickButtons).toEqual(['有', '没有', '不确定'])
+
+    fireEvent.click(screen.getByRole('button', { name: '不确定' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '出汗' })).toBeTruthy()
+    })
+    const multiCaps = Array.from(container.querySelectorAll('.cm-cap')).map(el => el.textContent)
+    expect(multiCaps).toEqual(['出汗', '不确定'])
+  })
+
+  function installVoiceEnvironmentStubs(options?: {
+    getUserMedia?: () => Promise<MediaStream>
+    fetchAvailable?: boolean
+  }) {
+    const stop = vi.fn()
+    const send = vi.fn()
+    const sockets: Array<{
+      readyState: number
+      bufferedAmount: number
+      onopen?: ((e: Event) => void) | null
+      onmessage?: ((e: MessageEvent) => void) | null
+      onerror?: ((e: Event) => void) | null
+      onclose?: ((e: CloseEvent) => void) | null
+      send: typeof send
+      close: ReturnType<typeof vi.fn>
+    }> = []
+    const ports: Array<{
+      onmessage?: ((e: MessageEvent) => void) | null
+      postMessage: ReturnType<typeof vi.fn>
+    }> = []
+
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1
+      readyState = 1
+      bufferedAmount = 0
+      onopen = null
+      onmessage = null
+      onerror = null
+      onclose = null
+      send = send
+      close = vi.fn()
+      constructor() {
+        sockets.push(this)
+      }
+    })
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      sampleRate = 16_000
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+      createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+    })
+    vi.stubGlobal('AudioWorkletNode', class {
+      port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn() }
+      connect = vi.fn()
+      disconnect = vi.fn()
+      constructor() {
+        ports.push(this.port)
+      }
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({ available: options?.fetchAvailable ?? true }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const getUserMediaMock = options?.getUserMedia
+      ? vi.fn(options.getUserMedia)
+      : vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] } as unknown as MediaStream)
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: getUserMediaMock },
+    })
+
+    return {
+      stop,
+      send,
+      sockets,
+      ports,
+      fetchMock,
+      getUserMediaMock,
+      cleanup: () => {
+        Reflect.deleteProperty(navigator, 'mediaDevices')
+        vi.unstubAllGlobals()
+      },
+    }
+  }
+
+  function makeTestPcmFrame(firstByte: number, rms = 0.4): { pcm: ArrayBuffer; rms: number } {
+    const bytes = new Uint8Array(3200)
+    bytes[0] = firstByte & 0xff
+    return { pcm: bytes.buffer, rms }
+  }
+
+  it('松开时语音连接尚未 ready 仍完整缓存并补发 PCM 帧，随后提交识别', async () => {
+    vi.useFakeTimers()
+    const env = installVoiceEnvironmentStubs()
+    try {
+      render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-early-release" />)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+      fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(env.sockets).toHaveLength(1)
+      expect(env.ports).toHaveLength(1)
+
+      // Connection has NOT opened / become ready yet; feed 3 ordered PCM frames into pre-connect buffer
+      act(() => {
+        env.ports[0]!.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(11) }))
+        env.ports[0]!.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(22) }))
+        env.ports[0]!.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(33) }))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700)
+      })
+
+      // Release finger before ready arrives — must flush audio and keep waiting instead of cancelling
+      fireEvent.pointerUp(screen.getByRole('button', { name: '松开结束语音输入' }), { pointerId: 1, button: 0, clientY: 200 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50)
+      })
+      expect(env.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'cancel' }))
+      expect(env.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+
+      // Now server opens and sends ready -> cached frames must flush in order before commit
+      act(() => {
+        env.sockets[0]!.onopen!(new Event('open'))
+        env.sockets[0]!.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'ready', provider: 'paraformer-realtime-v2', mode: 'hold' }),
+        }))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80)
+      })
+
+      const binaryFrames = env.send.mock.calls
+        .map(call => call[0])
+        .filter((arg): arg is ArrayBuffer => arg instanceof ArrayBuffer)
+      expect(binaryFrames.map(buf => new Uint8Array(buf)[0])).toEqual([11, 22, 33])
+      expect(env.send).toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+      expect(env.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'cancel' }))
+
+      act(() => {
+        env.sockets[0]!.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'final', text: '右耳三天前开始疼痛' }),
+        }))
+      })
+      expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('右耳三天前开始疼痛')
+    } finally {
+      vi.useRealTimers()
+      env.cleanup()
+    }
+  })
+
+  it('预问诊语音可用性缓存生效，按住说话不再重复请求配置接口并实现并行启动', async () => {
+    vi.useFakeTimers()
+    const env = installVoiceEnvironmentStubs()
+    try {
+      render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-support-cache" />)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(env.fetchMock).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+      fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Mic initialization and WS opening both start in parallel without re-fetching /voice availability
+      expect(env.getUserMediaMock).toHaveBeenCalledTimes(1)
+      expect(env.sockets).toHaveLength(1)
+      expect(env.fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+      env.cleanup()
+    }
+  })
+
+  it('首次授权弹窗触发失焦时保留权限完成态并提示麦克风已开启，不报错也不提交', async () => {
+    vi.useFakeTimers()
+    let resolveMic!: (stream: MediaStream) => void
+    const stop = vi.fn()
+    const env = installVoiceEnvironmentStubs({
+      getUserMedia: () => new Promise<MediaStream>((resolve) => { resolveMic = resolve }),
+    })
+    try {
+      render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-perm-blur" />)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+      fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId: 1, button: 0, clientY: 200 })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Simulate iOS system permission sheet causing window blur while getUserMedia is still awaiting user tap
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+      })
+      expect(env.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+
+      // User grants mic permission inside system sheet -> show ready hint without error or phantom submission
+      resolveMic({ getTracks: () => [{ stop }] } as unknown as MediaStream)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(screen.getByText('麦克风已开启，请按住说话。')).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(env.send).not.toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+      expect(stop).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      env.cleanup()
+    }
+  })
+
+  it('弱网断连自动重试失败后保留内存录音供手动重识，且切后台立即清理录音', async () => {
+    vi.useFakeTimers()
+    const env = installVoiceEnvironmentStubs()
+    let hiddenValue = false
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden')
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hiddenValue })
+
+    async function captureAndFailTwice(pointerId: number) {
+      fireEvent.pointerDown(screen.getByRole('button', { name: '按住说话' }), { pointerId, button: 0, clientY: 200 })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const firstWs = env.sockets.at(-1)!
+      const port = env.ports.at(-1)!
+      act(() => {
+        firstWs.onopen!(new Event('open'))
+        firstWs.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'ready', provider: 'paraformer-realtime-v2', mode: 'hold' }),
+        }))
+        port.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(1) }))
+        port.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(2) }))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      fireEvent.pointerUp(screen.getByRole('button', { name: '松开结束语音输入' }), { pointerId, button: 0, clientY: 200 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60)
+      })
+      // 1st failure schedules single automatic reconnect after 350ms
+      const wsBeforeRetryCount = env.sockets.length
+      act(() => {
+        firstWs.onerror!(new Event('error'))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(380)
+      })
+      expect(env.sockets).toHaveLength(wsBeforeRetryCount + 1)
+      // 2nd failure exhausts automatic retry and retains in-memory RecordedVoiceClip
+      act(() => {
+        env.sockets.at(-1)!.onerror!(new Event('error'))
+      })
+    }
+
+    try {
+      render(<PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-retry-clip" />)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+
+      await captureAndFailTwice(1)
+      expect(screen.getByText(/已保留本次录音（0\.2 秒）/)).toBeTruthy()
+      const retryBtn = screen.getByRole('button', { name: '重新识别' })
+      expect(screen.getByRole('button', { name: '丢弃' })).toBeTruthy()
+
+      // Click manual retry -> opens new WS, replays retained frames + commit, fills final text
+      env.send.mockClear()
+      const socketsBeforeManual = env.sockets.length
+      fireEvent.click(retryBtn)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(env.sockets).toHaveLength(socketsBeforeManual + 1)
+      const replayWs = env.sockets.at(-1)!
+      act(() => {
+        replayWs.onopen!(new Event('open'))
+        replayWs.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'ready', provider: 'paraformer-realtime-v2', mode: 'hold' }),
+        }))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60)
+      })
+      const replayedFrames = env.send.mock.calls
+        .map(call => call[0])
+        .filter((arg): arg is ArrayBuffer => arg instanceof ArrayBuffer)
+      expect(replayedFrames.map(buf => new Uint8Array(buf)[0])).toEqual([1, 2])
+      expect(env.send).toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+
+      act(() => {
+        replayWs.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'final', text: '右耳闷堵' }),
+        }))
+      })
+      expect((screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement).value).toBe('右耳闷堵')
+      expect(screen.queryByRole('button', { name: '重新识别' })).toBeNull()
+
+      // Switch back to voice, retain a clip again, then switch app to background -> clip wiped immediately
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+      await captureAndFailTwice(2)
+      expect(screen.getByRole('button', { name: '重新识别' })).toBeTruthy()
+
+      act(() => {
+        hiddenValue = true
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(screen.queryByRole('button', { name: '重新识别' })).toBeNull()
+    } finally {
+      if (hiddenDescriptor) {
+        Object.defineProperty(document, 'hidden', hiddenDescriptor)
+      } else {
+        Reflect.deleteProperty(document, 'hidden')
+      }
+      vi.useRealTimers()
+      env.cleanup()
+    }
+  })
+
+  it('支持点按录音模式、实时音量波形与计时，并支持撤回本次语音追加文字', async () => {
+    vi.useFakeTimers()
+    const env = installVoiceEnvironmentStubs()
+    try {
+      const { container } = render(
+        <PrevisitContent view={INITIAL_CARDIO_VIEW} busy={false} error="" onSubmit={vi.fn()} voicePage="voice-click-undo" />,
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      const textInput = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
+      fireEvent.change(textInput, { target: { value: '右耳有点堵' } })
+
+      fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+      fireEvent.click(screen.getByRole('button', { name: '切换为点击录音' }))
+
+      const startBtn = screen.getByRole('button', { name: '点击开始说话' })
+      fireEvent.click(startBtn)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(env.sockets).toHaveLength(1)
+      expect(env.ports).toHaveLength(1)
+      act(() => {
+        env.sockets[0]!.onopen!(new Event('open'))
+        env.sockets[0]!.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'ready', provider: 'paraformer-realtime-v2', mode: 'hold' }),
+        }))
+        env.ports[0]!.onmessage?.(new MessageEvent('message', { data: makeTestPcmFrame(5, 0.48) }))
+      })
+
+      const waveform = container.querySelector('.cm-voice-waveform')
+      expect(waveform).toBeTruthy()
+      expect(waveform?.querySelectorAll('.cm-voice-wave-bar')).toHaveLength(5)
+      expect(container.querySelector('.cm-voice-timer')?.textContent).toBe('00:00')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(container.querySelector('.cm-voice-timer')?.textContent).toBe('00:01')
+
+      fireEvent.click(screen.getByRole('button', { name: '点击结束语音输入' }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60)
+      })
+      expect(env.send).toHaveBeenCalledWith(JSON.stringify({ type: 'commit' }))
+
+      act(() => {
+        env.sockets[0]!.onmessage!(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'final', text: '还有点耳鸣' }),
+        }))
+      })
+      const restoredInput = screen.getByLabelText('向医助补充病情或提问') as HTMLInputElement
+      expect(restoredInput.value).toBe('右耳有点堵，还有点耳鸣')
+
+      const undoBtn = screen.getByRole('button', { name: '撤回' })
+      fireEvent.click(undoBtn)
+      expect(restoredInput.value).toBe('右耳有点堵')
+    } finally {
+      vi.useRealTimers()
+      env.cleanup()
+    }
+  })
 })

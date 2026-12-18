@@ -1481,6 +1481,12 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       stopReason: 'stop', content: [{ type: 'thinking', thinking: 'internal' }, { type: 'text', text }],
     }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
     expect(parse).toHaveBeenCalledWith(text)
+    expect(readVisionReply({
+      stopReason: 'stop', content: [{ type: 'text', text: '```json\n' }, { type: 'text', text }, { type: 'text', text: '\n```' }],
+    }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
+    expect(readVisionReply({
+      stopReason: 'stop', content: [{ type: 'toolCall', id: 'tc1', name: 'x', arguments: {} } as never],
+    }, parse)).toEqual({ status: 'unavailable' })
   })
 
   it('化验单可提取完整数字和常用单位，跳过不可靠行，拒绝隐私和用药指令', () => {
@@ -2451,6 +2457,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const submittedView2 = previsitIntakeViewSchema.parse(await submit2Res.json())
     expect(submittedView2.status).toBe('submitted')
     expect(submittedView2.trial).toMatchObject({ slotNumber: 2, activeCount: 5, maxSlots: 5, profile: 'cardiology' })
+    expect(submittedView2.queue?.acuityLabelZh).toBeUndefined()
 
     // 真实挂号单二维码与 5 个试诊槽位在同一 Cookie 头中共存互不干扰
     const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)

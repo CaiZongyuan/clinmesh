@@ -17,6 +17,7 @@ import {
   createParaformerSession,
   type ParaformerSession,
   type ParaformerSessionCallbacks,
+  type ParaformerSessionTelemetry,
 } from '../../../infrastructure/voice/paraformer-realtime-client.ts'
 import { PrevisitVoiceBindings, type PrevisitVoiceStorage } from '../../../infrastructure/voice/previsit-voice-bindings.ts'
 import { synthesizeSambertWav } from '../../../infrastructure/voice/sambert-tts-client.ts'
@@ -173,6 +174,9 @@ export class VoiceService implements VoicePort {
   async openSttSession(input: {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined
+    traceId?: string | undefined
+    recordingId?: string | undefined
+    onTelemetry?: ((telemetry: ParaformerSessionTelemetry) => void) | undefined
     overrides?: VoiceCredentialOverrides | undefined
     callbacks: ParaformerSessionCallbacks
     signal?: AbortSignal | undefined
@@ -190,6 +194,9 @@ export class VoiceService implements VoicePort {
       connectUpstream: (creds, upstreamSignal) => this.#connectUpstream(creds, upstreamSignal ?? input.signal),
       mode: input.mode,
       languageHints: input.languageHints,
+      traceId: input.traceId,
+      recordingId: input.recordingId,
+      onTelemetry: input.onTelemetry,
       callbacks: input.callbacks,
     })
   }

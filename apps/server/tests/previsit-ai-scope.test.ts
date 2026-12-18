@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { previsitAssistInputSchema, type PrevisitWidgetKind } from '@clinmesh/contracts/patient-channel'
 import {
+  PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
   buildSafeLlmAgentTurnResponse,
   buildSmartRuleAgentTurn,
   isValidSafeAgentTurnLlmOutput,
@@ -313,5 +314,127 @@ describe('各科预问诊仅采集自述和解释术语', () => {
       ],
     }) as Extract<ReturnType<typeof previsitAssistInputSchema.parse>, { mode: 'turn' }>)
     expect(t4.widgets?.[0]?.id).toBe('resp_companions')
+  })
+
+  it('系统提示词与规则引擎后续轮次不再重复界面操作套话，并禁止把「不确定」放进否认项', () => {
+    expect(PREVISIT_AGENT_TURN_SYSTEM_PROMPT).toContain('后续每一轮严禁重复任何界面操作指引套话')
+    expect(PREVISIT_AGENT_TURN_SYSTEM_PROMPT).toContain('严禁把 "不确定"')
+
+    const context = {
+      departmentId: 'general',
+      departmentNameZh: '全科',
+      departmentNameEn: 'General',
+      visitKind: 'initial',
+      ageBand: 'adult',
+      sex: 'female',
+    } as const
+    const complaints = ['体检血压 162/98', '胸口发闷痛了一周', '肚子痛拉肚子两天', '发烧咳嗽三天', '头晕天旋地转', '耳鸣听不清', '腰痛几天了', '近期乏力没精神']
+    for (const msg of complaints) {
+      const transcript: Array<{ role: 'assistant' | 'user'; text: string }> = []
+      const askedWidgetKinds: PrevisitWidgetKind[] = []
+      const findings: Array<{ label: string; value: string }> = []
+      for (let t = 1; t <= 8; t += 1) {
+        const input = previsitAssistInputSchema.parse({
+          mode: 'turn',
+          turnNumber: t,
+          respondent: 'self',
+          latestUserMessage: msg,
+          transcript,
+          askedWidgetKinds,
+          agentFindings: findings,
+        })
+        if (input.mode !== 'turn') throw new Error('Expected turn')
+        const res = buildSmartRuleAgentTurn(context, input)
+        const text = res.assistantMessage ?? ''
+        expect(text).not.toMatch(/下方常见说法可直接点击|按住语音|随时问不懂的名词|下方选项可直接点击|下方小选项可直接点击|点下面的选项就行|选下方最接近的或打字/u)
+        expect(text).not.toMatch(/不对口.*?(?:打字|语音)/u)
+        if (res.action === 'complete') break
+        const w = res.widgets?.[0]
+        if (w?.kind === 'body_atlas') askedWidgetKinds.push('body_atlas')
+        const optTitle = w?.kind === 'choice_cards' ? w.options[0]?.title : '胸骨后'
+        transcript.push({ role: 'assistant', text }, { role: 'user', text: optTitle ?? '继续' })
+        if (w?.kind === 'choice_cards' && w.options[0]?.findingLabel && w.options[0].findingValue) {
+          findings.push({ label: w.options[0].findingLabel, value: w.options[0].findingValue })
+        }
+      }
+    }
+  })
+
+  it('LLM 选项清洗会对重复选项及同名 denyLabel 去重，且不把「不确定」误记为否认', () => {
+    const context = {
+      departmentId: 'cardiology',
+      departmentNameZh: '心内科',
+      departmentNameEn: 'Cardiology',
+      visitKind: 'initial',
+      ageBand: 'adult',
+      sex: 'male',
+    } as const
+    const input = previsitAssistInputSchema.parse({
+      mode: 'turn',
+      turnNumber: 3,
+      respondent: 'self',
+      latestUserMessage: '从不吸烟',
+    })
+    if (input.mode !== 'turn') throw new Error('Expected turn')
+    const baseChoiceWidget = {
+      kind: 'choice_cards' as const,
+      id: 'fam_hist',
+      title: '亲属早发冠心病',
+      hint: '',
+      defaultView: '' as const,
+      scaleType: '' as const,
+      min: 0,
+      max: 0,
+      step: 1,
+      unit: '',
+      defaultValue: 0,
+      multi: false,
+      layout: 'capsules' as const,
+      durationOptions: [],
+      timingOptions: [],
+    }
+    const rawWithDupes = {
+      ...turn,
+      widgets: [{
+        ...baseChoiceWidget,
+        denyLabel: '不确定',
+        deniedSummary: '早发心脏病家族史',
+        options: [
+          { id: 'y', title: '有', desc: '', swatch: '', familyHistory: true },
+          { id: 'n', title: '没有', desc: '', swatch: '', familyHistory: false },
+          { id: 'y2', title: '有', desc: '', swatch: '', familyHistory: false },
+          { id: 'u', title: '不确定', desc: '', swatch: '', familyHistory: false },
+        ],
+      }],
+    }
+    const res1 = buildSafeLlmAgentTurnResponse(JSON.stringify(rawWithDupes), context, input, { mode: 'turn', source: 'rules', redFlags: [] })
+    const w1 = res1?.widgets?.[0]
+    expect(w1?.kind).toBe('choice_cards')
+    if (w1?.kind === 'choice_cards') {
+      expect(w1.options.map(o => o.title)).toEqual(['有', '没有', '不确定'])
+      expect(w1.denyLabel).toBeUndefined()
+      expect(w1.deniedSummary).toBeUndefined()
+    }
+
+    const rawUncertainInDeny = {
+      ...turn,
+      widgets: [{
+        ...baseChoiceWidget,
+        denyLabel: '不清楚',
+        deniedSummary: '早发心脏病家族史',
+        options: [
+          { id: 'y', title: '有', desc: '', swatch: '', familyHistory: true },
+          { id: 'n', title: '没有', desc: '', swatch: '', familyHistory: false },
+        ],
+      }],
+    }
+    const res2 = buildSafeLlmAgentTurnResponse(JSON.stringify(rawUncertainInDeny), context, input, { mode: 'turn', source: 'rules', redFlags: [] })
+    const w2 = res2?.widgets?.[0]
+    expect(w2?.kind).toBe('choice_cards')
+    if (w2?.kind === 'choice_cards') {
+      expect(w2.options.map(o => o.title)).toEqual(['有', '没有', '不清楚'])
+      expect(w2.denyLabel).toBeUndefined()
+      expect(w2.deniedSummary).toBeUndefined()
+    }
   })
 })

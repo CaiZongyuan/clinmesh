@@ -12,11 +12,13 @@ import type {
   ConnectVoiceUpstream,
   ServerVoiceConfig,
   VoiceCredentialOverrides,
+  VoiceUpstreamConnectTimings,
 } from '../../infrastructure/voice/bailian-voice-config.ts'
 import { VoiceServiceError } from '../../infrastructure/voice/bailian-voice-config.ts'
 import type {
   ParaformerSession,
   ParaformerSessionCallbacks,
+  ParaformerSessionTelemetry,
 } from '../../infrastructure/voice/paraformer-realtime-client.ts'
 import {
   VoiceRateLimiter,
@@ -31,10 +33,12 @@ export {
   type ConnectVoiceUpstream,
   type ParaformerSession,
   type ParaformerSessionCallbacks,
+  type ParaformerSessionTelemetry,
   type ServerVoiceConfig,
   type SttConnectionLease,
   type VoiceCredentialOverrides,
   type VoiceRateLimitConfig,
+  type VoiceUpstreamConnectTimings,
 }
 
 export interface SynthesizedSpeechResult {
@@ -54,6 +58,9 @@ export interface VoicePort {
   openSttSession(input: {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined
+    traceId?: string | undefined
+    recordingId?: string | undefined
+    onTelemetry?: ((telemetry: ParaformerSessionTelemetry) => void) | undefined
     overrides?: VoiceCredentialOverrides | undefined
     callbacks: ParaformerSessionCallbacks
     signal?: AbortSignal | undefined

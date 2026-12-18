@@ -68,6 +68,33 @@ function toggleArrayItem(list: readonly string[], value: string): string[] {
   return list.includes(value) ? list.filter(item => item !== value) : [...list, value]
 }
 
+function normalizeChoiceLabel(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\s，,。！？!?.、·/／()（）【】[\]「」“”"'-]+/gu, '')
+    .toLowerCase()
+}
+
+function dedupeChoiceWidgetOptions<T extends { readonly title: string }>(
+  options: readonly T[],
+  denyLabel?: string,
+): { readonly options: readonly T[]; readonly denyLabel?: string } {
+  const seen = new Set<string>()
+  const uniqueOptions: T[] = []
+  for (const option of options) {
+    const key = normalizeChoiceLabel(option.title)
+    if (key.length === 0 || seen.has(key)) continue
+    seen.add(key)
+    uniqueOptions.push(option)
+  }
+  const denyKey = denyLabel ? normalizeChoiceLabel(denyLabel) : ''
+  const keepDeny = Boolean(denyLabel && denyKey.length > 0 && !seen.has(denyKey))
+  return {
+    options: uniqueOptions,
+    ...(keepDeny && denyLabel !== undefined ? { denyLabel } : {}),
+  }
+}
+
 function describeTemperature(temp: number): { readonly label: string; readonly tier: 'none' | 'mild' | 'moderate' | 'severe' | 'extreme' } {
   if (temp < 37.3) return { label: '体温正常', tier: 'none' }
   if (temp < 38.1) return { label: '低热', tier: 'mild' }
@@ -330,10 +357,11 @@ export function PrevisitWidgetDeck({
   }
 
   if (singleQuickChoice !== undefined) {
+    const dedupedQuickChoice = dedupeChoiceWidgetOptions(singleQuickChoice.options, singleQuickChoice.denyLabel)
     return (
       <div className="cm-quick-replies-slot" role="group" aria-label={singleQuickChoice.title}>
         <div className="cm-quick-replies">
-          {singleQuickChoice.options.map(opt => (
+          {dedupedQuickChoice.options.map(opt => (
             <button
               key={opt.id}
               type="button"
@@ -344,14 +372,14 @@ export function PrevisitWidgetDeck({
               {opt.title}
             </button>
           ))}
-          {singleQuickChoice.denyLabel && (
+          {dedupedQuickChoice.denyLabel && (
             <button
               type="button"
               className="cm-quick-reply-btn is-deny"
               disabled={disabled}
               onClick={handleQuickChoiceDeny}
             >
-              {singleQuickChoice.denyLabel}
+              {dedupedQuickChoice.denyLabel}
             </button>
           )}
         </div>
@@ -504,6 +532,7 @@ export function PrevisitWidgetDeck({
         if (widget.kind === 'swatch_select') {
           const picked = selectedChoices[widget.id] ?? []
           const denied = deniedWidgets[widget.id] === true
+          const { options: dedupedOptions, denyLabel } = dedupeChoiceWidgetOptions(widget.options, widget.denyLabel)
           return (
             <div key={widget.id} className="cm-section">
               <div className="cm-sec-head">
@@ -511,7 +540,7 @@ export function PrevisitWidgetDeck({
                 {widget.hint && <span className="cm-sec-sub">{widget.hint}</span>}
               </div>
               <div className="cm-grid cm-grid-1">
-                {widget.options.map((opt) => {
+                {dedupedOptions.map((opt) => {
                   const selected = picked.includes(opt.id)
                   return (
                     <button
@@ -540,7 +569,7 @@ export function PrevisitWidgetDeck({
                   )
                 })}
               </div>
-              {widget.denyLabel && (
+              {denyLabel && (
                 <div className="cm-deny-row">
                   <button
                     type="button"
@@ -556,7 +585,7 @@ export function PrevisitWidgetDeck({
                     }}
                   >
                     {denied && <CheckIcon />}
-                    <span>{widget.denyLabel}</span>
+                    <span>{denyLabel}</span>
                   </button>
                 </div>
               )}
@@ -567,6 +596,7 @@ export function PrevisitWidgetDeck({
         if (widget.kind === 'choice_cards') {
           const picked = selectedChoices[widget.id] ?? []
           const denied = deniedWidgets[widget.id] === true
+          const { options: dedupedOptions, denyLabel } = dedupeChoiceWidgetOptions(widget.options, widget.denyLabel)
           return (
             <div key={widget.id} className="cm-section">
               <div className="cm-sec-head">
@@ -575,7 +605,7 @@ export function PrevisitWidgetDeck({
               </div>
               {widget.layout === 'capsules' ? (
                 <div className="cm-capsules">
-                  {widget.options.map((opt) => {
+                  {dedupedOptions.map((opt) => {
                     const selected = picked.includes(opt.id)
                     return (
                       <button
@@ -600,7 +630,7 @@ export function PrevisitWidgetDeck({
                 </div>
               ) : (
                 <div className="cm-grid cm-grid-1">
-                  {widget.options.map((opt) => {
+                  {dedupedOptions.map((opt) => {
                     const selected = picked.includes(opt.id)
                     return (
                       <button
@@ -627,7 +657,7 @@ export function PrevisitWidgetDeck({
                   })}
                 </div>
               )}
-              {widget.denyLabel && (
+              {denyLabel && (
                 <div className="cm-deny-row">
                   <button
                     type="button"
@@ -643,7 +673,7 @@ export function PrevisitWidgetDeck({
                     }}
                   >
                     {denied && <CheckIcon />}
-                    <span>{widget.denyLabel}</span>
+                    <span>{denyLabel}</span>
                   </button>
                 </div>
               )}

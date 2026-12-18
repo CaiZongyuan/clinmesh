@@ -301,7 +301,6 @@ export class PrevisitService {
         totalWaitingCount: session.trial.activeCount,
         estimatedWaitMinutes: 0,
         priorityElevated: false,
-        acuityLabelZh: `试诊池 ${session.trial.slotNumber}/${session.trial.maxSlots}`,
         updatedAt: session.now,
       })
     }
@@ -1035,6 +1034,14 @@ export class PrevisitService {
       assertCurrent()
       if (signal.aborted) return { status: 'unavailable' }
       delivered = result.status === 'recognized'
+      if (result.status !== 'recognized' && process.env.VITEST === undefined) {
+        // Log only category enums (never attachment filenames, raw image data, or provider response text).
+        console.warn('[previsit-vision] unavailable', {
+          kind: attachment.ref.kind,
+          reason: result.reason ?? 'parse-rejected',
+          isTrial: session.trial !== undefined,
+        })
+      }
       return result
     } finally {
       if (session.trial === undefined) {

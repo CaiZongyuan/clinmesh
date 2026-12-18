@@ -198,9 +198,9 @@ export const previsitRecognitionInputSchema = z.strictObject({
 export type PrevisitRecognitionInput = z.infer<typeof previsitRecognitionInputSchema>
 
 export const previsitReportItemSchema = z.strictObject({
-  name: z.string().trim().min(1).max(32),
+  name: z.string().trim().min(1).max(64),
   value: z.string().trim().min(1).max(64),
-  reference: z.string().trim().min(1).max(48).optional(),
+  reference: z.string().trim().min(1).max(64).optional(),
   flag: z.enum(['H', 'L', '↑', '↓', '偏高', '偏低', '异常', '正常']).optional(),
   status: z.enum(['high', 'low', 'marked', 'within', 'unknown', 'conflict']),
   explanation: z.string().trim().min(1).max(240).optional(),

@@ -3,8 +3,8 @@ import {
   type PrevisitAttachmentKind,
 } from '@clinmesh/contracts/patient-channel'
 
-const MAX_IMAGE_EDGE = 1600
-const JPEG_QUALITY = 0.82
+const MAX_IMAGE_EDGE = 2048
+const JPEG_QUALITY = 0.9
 
 export const PREVISIT_ATTACHMENT_KIND_META: Readonly<
   Record<PrevisitAttachmentKind, { readonly shortLabel: string; readonly title: string; readonly desc: string }>
