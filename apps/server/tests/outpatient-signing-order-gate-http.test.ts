@@ -474,7 +474,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     }
   })
 
-  it('DR-08 四类报告按版本查看，草稿阻断时复核回滚，完诊一并复核 · rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
+  it('DR-07 完诊后回顾显示签署版本、完诊时刻与四类已复核报告 · DR-08 四类报告按版本查看，草稿阻断时复核回滚，完诊一并复核 · rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
     const visit = await setupBreastAndChestConsultation()
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
     const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local')
@@ -838,6 +838,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     // Insert imaging + pathology report summaries into revision draft, then sign Composition v2 via clinical-document.revise
     const revisedDocument = {
       ...defaultOutpatientGateDocument,
+      familyHistory: '',
       assessment: '结合血常规、心电图、胸片及乳腺切片会诊结果更新临床评估。',
       auxiliaryExamination: `${imagingService.name}（放射报告第 1 版）：${imagingReport.report!.impression}\n${pathologyOffering.service.name}（病理会诊报告第 1 版）：${pathologyReport.report!.diagnosis}`,
       disposition: '予奥司他韦抗病毒治疗，乳腺术后随访管理。',
@@ -923,6 +924,24 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const completedDetail = doctorCompletedCaseDetailSchema.parse(
       await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${outpatientCaseId}`, { headers: { cookie: doctor } })).json(),
     )
+    const afterCompletion = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${outpatientCaseId}/encounter-review`, { headers: { cookie: doctor } },
+    )
+    expect(afterCompletion.status, await afterCompletion.clone().text()).toBe(200)
+    const history = encounterReviewResponseSchema.parse(await afterCompletion.json())
+    expect(history.timeline.find(item => item.category === 'completion')?.at).toBe(completedDetail.completedAt)
+    expect(history.recordChanges).toEqual(review.recordChanges.filter(item => item.id.startsWith('signed:')))
+    expect(history.recordChanges).toContainEqual(expect.objectContaining({
+      field: 'familyHistory', previousValue: defaultOutpatientGateDocument.familyHistory,
+      currentValue: '', sourceKind: 'unknown', status: 'unknown', actorLabel: '医生签署 · 第 2 版 · 未知',
+    }))
+    expect(history.recordChanges).toContainEqual(expect.objectContaining({
+      field: 'menstrualHistory', fieldLabel: '月经史', currentValue: defaultOutpatientGateDocument.menstrualHistory,
+      sourceKind: 'doctor-edit', status: 'manual',
+    }))
+    for (const report of reports) {
+      expect(history.timeline.find(item => item.sourceRef === `DiagnosticReport/${report.diagnosticReportId}`)?.body).toContain('已复核')
+    }
     expect(completedDetail.clinicalDocuments).toHaveLength(2)
     expect(completedDetail.clinicalDocuments.at(-1)?.content).toMatchObject({
       auxiliaryExamination: revisedDocument.auxiliaryExamination,

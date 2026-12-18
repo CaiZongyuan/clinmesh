@@ -1,3 +1,5 @@
+import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
+import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
 import { coronaryGoldenCases } from '../src/modules/case-simulation/domain/coronary-golden-cases.ts'
 import { setupConsultedCoronaryCase } from './fixtures/advice-case.ts'
 import { coronaryTurn } from './fixtures/previsit-turn.ts'
@@ -203,20 +205,30 @@ describe('版本化诊疗建议', () => {
     expect(bundle.adviceRun).toMatchObject({
       status: 'failed', failureReason: '未配置诊疗建议模型', factVersion: expect.any(Number),
     })
+    const { handoff } = previsitSummarySchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/previsit`))
+    expect(handoff?.reviewed).toBe(true)
+    const review = encounterReviewResponseSchema.parse(await get(`/api/his/v1/doctor/cases/${caseId}/encounter-review`))
+    expect(review.adviceRuns).toContainEqual(bundle.adviceRun)
+    expect(review.adviceHistory).toEqual([])
+    expect(review.timeline.find(item => item.category === 'previsit')).toMatchObject({
+      at: handoff!.handedAt, title: '患者核对后交出',
+    })
     const serialized = JSON.stringify(bundle.adviceHistory)
     expect(serialized).not.toContain('nice.org.uk')
     expect(serialized).not.toMatch(/核实胸部不适的诱因与缓解方式|结合已核实的外院所见复核胸闷原因|外院未见明显狭窄，重新评估胸闷原因|典型劳力性胸痛/)
   }, 60_000)
 
-  it('DR-04 通过 pi-durable 受控模型流生成版本化建议：缓存复用、未采信外院资料不入算、采信后版本演进并持久化变化原因，零隐藏真值泄漏', async context => {
+  it('DR-07 服务重启后四视图可查且零模型调用 · DR-04 通过 pi-durable 受控模型流生成版本化建议：缓存复用、未采信外院资料不入算、采信后版本演进并持久化变化原因，零隐藏真值泄漏', async context => {
     const root = await mkdtemp(join(tmpdir(), 'clinmesh-llm-advice-evolution-'))
     const llmPayloads: unknown[] = []
-    const runtime = await createTestClinMeshRuntime({
+    let calls = 0
+    const start = () => createTestClinMeshRuntime({
       autoDispatchIntervalMs: 100,
       consultationModel: 'controlled-advice-model',
       chatCompletionsProvider: {
         supportsUsageAccounting: true,
         async completeJson(input) {
+          calls += 1
           if (input.schemaName === 'previsit_intake') return coronaryTurn(input)
           if (input.schemaName !== 'doctor_recommendations') {
             throw new Error(`Unexpected schema in advice test: ${input.schemaName}`)
@@ -266,6 +278,7 @@ describe('版本化诊疗建议', () => {
       cursorSecret: 'synthetic-cursor-key-at-least-32-characters', databasePath: join(root, 'test.sqlite'),
       demoPassword: 'Synthetic-Demo-Password-2026!', migrationMode: 'apply', trustedOrigins: ['http://localhost'],
     })
+    let runtime = await start()
     context.onTestFinished(async () => {
       await runtime.close()
       await rm(root, { recursive: true, force: true })
@@ -371,6 +384,27 @@ describe('版本化诊疗建议', () => {
       guidance: { previousVersion: priorBeforeEcg.revision, generationMode: 'llm', changeReason: '报告或外院采信更新' },
     })
     expect(latestAfterEcg.evidence.some(item => !item.external)).toBe(true)
+
+    const readReview = async () => {
+      const response = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/encounter-review`, {
+        headers: { cookie: doctor },
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+      return encounterReviewResponseSchema.parse(await response.json())
+    }
+    const before = await readReview()
+    expect(before.recordChanges.some(change => change.id.startsWith('signed:'))).toBe(true)
+    expect(before.timeline.some(event => event.category === 'external-document')).toBe(true)
+    await runtime.close()
+    runtime = await start()
+    calls = 0
+    const restored = await readReview()
+    expect(calls).toBe(0)
+    expect(restored.timeline).toEqual(before.timeline)
+    expect(restored.recordChanges).toEqual(before.recordChanges)
+    expect(restored.agentWorkLog).toEqual(before.agentWorkLog)
+    expect(restored.adviceHistory).toEqual(r3.adviceHistory)
+    expect(restored.adviceRuns).toEqual(expect.arrayContaining([r1.adviceRun, r2.adviceRun, r3.adviceRun]))
   }, 60_000)
 
   it('相近胸闷主诉下两例因已采信外院 CTA 重度狭窄 vs 无明显狭窄产出清晰不同建议，绝不凭主诉或病例 ID 机械诱导确诊', async context => {

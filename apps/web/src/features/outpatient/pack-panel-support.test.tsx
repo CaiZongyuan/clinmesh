@@ -3,7 +3,7 @@ import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposa
 import { createMockChangesetGroup } from '../../shell/role-workspaces.fixture.ts'
 import { examinationFixture } from './examination.test-support.ts'
 import { OutpatientTestChangesetProvider } from './outpatient-changeset.test-support.tsx'
-import { useEncounterReviewStore } from './encounter-review-store.ts'
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import '../../shell/workspace-catalogs.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -443,9 +443,8 @@ it('报告回传后按新版本更新判断，不按固定两项或已阅状态�
   expect(await screen.findByText(/综合评估/)).toBeTruthy()
   expect(screen.getByText(/待医生判断/)).toBeTruthy()
   expect(screen.getByText(/已更新 · 2 份已阅/)).toBeTruthy()
-  await userEvent.setup().click(screen.getByRole('button', { name: '查证完整快照' }))
-  expect(useEncounterReviewStore.getState()).toMatchObject({ caseId: 'case-1', tab: 'advice', focusAdviceRevision: 3 })
-  useEncounterReviewStore.getState().reset()
+  expect(screen.queryByRole('button', { name: '查证完整快照' })).toBeNull()
+  expect(screen.getByTitle('第 3 版').tagName).toBe('TIME')
   update(4, '血脂 · 第 2 版已修订，请重新核对。心电图 · 第 1 版已阅', [])
   expect(await screen.findByText(/血脂 · 第 2 版已修订，请重新核对/)).toBeTruthy()
   expect(screen.queryByText('下一步评估')).toBeNull()
@@ -556,26 +555,33 @@ it('版本化建议展示本地指南溯源、完整版本演化与变化原因�
   expect(screen.getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()
   expect(container.innerHTML).not.toContain('nice.org.uk')
 
-  // Default rail view stays concise: 0 expanded historical version cards; evolution opens cleanly in review window
+  // 新旧建议面板均不再单独打开回顾。
   expect(screen.queryByRole('button', { name: /诊疗回顾/ })).toBeNull()
-  const evolutionButton = screen.getByRole('button', { name: /查看演变（共 2 版）/ })
-  expect(evolutionButton).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /查看演变/ })).toBeNull()
   expect(screen.queryByRole('button', { name: /查看第 1 版依据/ })).toBeNull()
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
 
-  await user.click(evolutionButton)
-  const panel = screen.getByRole('dialog', { name: '诊疗回顾' })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    caseId: 'case-1', encounterId: 'enc-1', patientName: '合成患者', paused: false,
+    activeTriggerStatus: 'idle', timeline: [], recordChanges: [], agentWorkLog: [], adviceHistory: [second, first],
+  })))
+  wrap(<EncounterReviewEntry caseId="case-1" locale="zh-CN" patientName="合成患者" />)
+  await user.click(screen.getByRole('button', { name: '诊疗回顾' }))
+  const panel = await screen.findByRole('dialog', { name: '诊疗回顾' })
+  await user.click(await screen.findByRole('tab', { name: /建议与依据/ }))
+  const detail = await screen.findByTestId('encounter-review-advice-detail')
   expect(panel.innerHTML).not.toContain('nice.org.uk')
   expect(panel.textContent).toContain('左前降支近中段重度狭窄')
   expect(panel.textContent).toContain('新增已采信的外院冠脉 CTA 报告')
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
 
-  await user.click(screen.getByRole('button', { name: /^第 1 版$/ }))
-  expect(panel.textContent).not.toContain('左前降支近中段重度狭窄')
-  expect(panel.textContent).toContain('首版建议：基于预问诊主诉生成')
-  expect(panel.textContent).toContain('稳定性冠心病诊断与治疗指南（2018）')
-  expect(panel.textContent).toContain(quote)
+  await user.click(screen.getByRole('button', { name: /第 1 版/ }))
+  expect(detail.textContent).not.toContain('左前降支近中段重度狭窄')
+  expect(detail.textContent).toContain('首版建议：基于预问诊主诉生成')
+  expect(detail.textContent).toContain('稳定性冠心病诊断与治疗指南（2018）')
+  expect(detail.textContent).toContain(quote)
   expect(screen.queryByRole('button', { name: /就这条建议问助手|就历史建议问助手/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '返回工作台' }))
 })
 
 it('同一患者刷新或切换页签期间保留当前循证判断不消失、不回退为旧版勾选检查栏，切患者则立即清空', async () => {
@@ -679,7 +685,7 @@ it('降级建议诚实标注降级状态而非伪造固定冠心病结论', asyn
   expect(screen.getByText(/模型服务未配置或暂不可用/)).toBeTruthy()
 })
 
-it('单版建议移除顶部重复「诊疗回顾」按钮，但保留底部「查证完整快照」入口', async () => {
+it('单版建议移除顶部重复「诊疗回顾」按钮，及底部「查证完整快照」入口', async () => {
   const onlyOne = {
     ...chestPainAssessment,
     revision: 1,
@@ -696,13 +702,11 @@ it('单版建议移除顶部重复「诊疗回顾」按钮，但保留底部「�
     },
   }
   stubChestPain(chestPainAssessment, [onlyOne])
-  const user = userEvent.setup()
   wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
   expect(await screen.findByRole('heading', { name: '完善静息心电图与血脂评估' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /诊疗回顾/ })).toBeNull()
-  const inspectButton = screen.getByRole('button', { name: '查证完整快照' })
-  await user.click(inspectButton)
-  expect(screen.getByRole('dialog', { name: '诊疗回顾' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '查证完整快照' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: '诊疗回顾' })).toBeNull()
 })
 
 const generalAdvice = {

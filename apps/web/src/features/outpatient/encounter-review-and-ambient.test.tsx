@@ -173,6 +173,7 @@ function sampleEncounterReview(): EncounterReviewResponse {
         canRetry: true,
       },
     ],
+    adviceRuns: [{ trigger: '接诊', factVersion: 7, startedAt: '2026-12-15T09:04:00+08:00', status: 'failed', failureReason: '未生成建议' }],
     adviceHistory: [
       {
         patientId: 'pat-1013',
@@ -245,13 +246,13 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       return useAmbientRecordControls(data.caseId, { enabled: true, zh: true }).toolbar
     }
     wrap(<Title />)
-    const completed = await screen.findByRole('button', { name: '已整理 1 个字段，查看变化' })
+    const completed = await screen.findByLabelText('已整理 1 个字段')
     expect(completed.textContent).toContain('09:06')
-    await userEvent.setup().click(completed)
-    expect(useEncounterReviewStore.getState()).toMatchObject({ open: true, caseId: data.caseId, tab: 'record-changes' })
+    expect(completed.tagName).toBe('TIME')
+    expect(screen.queryByRole('button', { name: /查看变化/ })).toBeNull()
   })
 
-  it('四视图诊疗回顾支持切换、diff 采纳/保留、失败重试、仅当前建议追问、放大还原及关闭恢复中栏光标', async () => {
+  it('DR-07 四视图诊疗回顾仅展示持久记录、支持切换、放大还原及关闭恢复中栏光标', async () => {
     const user = userEvent.setup()
     let retried = 0
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -322,31 +323,28 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       await user.click(within(dialog).getByRole('button', { name: '还原窗口' }))
       expect(dialog.getAttribute('data-maximized')).toBe('false')
 
-      // 切换到「病历变化」核对 diff 并一键采纳助手建议
+      expect(within(dialog).queryByRole('button', { name: /暂停后台整理|立即整理/ })).toBeNull()
       await user.click(within(dialog).getByRole('tab', { name: /病历变化/ }))
       const changeDetail = await within(dialog).findByTestId('encounter-review-change-detail')
       expect(changeDetail.textContent).toContain('医生当前内容')
       expect(changeDetail.textContent).toContain('助手新建议')
-      await user.click(within(changeDetail).getByRole('button', { name: '采纳助手建议' }))
-      await waitFor(() => {
-        expect(recorder.current?.edits.some(batch => batch.some(edit =>
-          edit.groupKind === 'clinical-note'
-          && edit.operations?.some(op => op.kind === 'set' && op.adoptedFromDraftId === 'draft-hpi-1'),
-        ))).toBe(true)
-      })
+      expect(within(changeDetail).queryByRole('button', { name: /采纳助手建议|保留我的内容/ })).toBeNull()
+      expect(recorder.current?.edits).toEqual([])
 
-      // 切换到「Agent 工作记录」一键重试失败任务
-      await user.click(within(dialog).getByRole('tab', { name: /Agent 工作记录/ }))
+      await user.click(within(dialog).getByRole('tab', { name: /助手工作记录/ }))
       const runDetail = await within(dialog).findByTestId('encounter-review-agent-run-detail')
       expect(runDetail.textContent).toContain('上游模型调用超时')
-      await user.click(within(runDetail).getByRole('button', { name: '重试整理' }))
-      await waitFor(() => expect(retried).toBe(1))
+      expect(runDetail.textContent).toContain('输入事实版本 · 未知')
+      expect(within(runDetail).queryByRole('button', { name: '重试整理' })).toBeNull()
+      await user.click(within(dialog).getByRole('button', { name: /诊疗建议 · 接诊/ }))
+      expect(runDetail.textContent).toContain('输入事实版本 · 7')
+      expect(runDetail.textContent).toContain('未生成建议')
+      expect(retried).toBe(0)
 
-      // 切换到「建议与依据」：当前第 2 版开放「为什么这样建议？」，历史第 1 版仅只读展示
       await user.click(within(dialog).getByRole('tab', { name: /建议与依据/ }))
       const adviceDetail = await within(dialog).findByTestId('encounter-review-advice-detail')
       expect(adviceDetail.textContent).toContain('2024 ESC 慢性冠脉综合征管理指南')
-      expect(within(adviceDetail).getByRole('button', { name: '为什么这样建议？' })).toBeTruthy()
+      expect(within(adviceDetail).queryByRole('button', { name: '为什么这样建议？' })).toBeNull()
 
       await user.click(within(dialog).getByRole('button', { name: /第 1 版/ }))
       expect(within(adviceDetail).queryByRole('button', { name: '为什么这样建议？' })).toBeNull()
@@ -547,6 +545,34 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
       confirmReportReview: true,
       selectedGroupIds: ['grp-note-paper'],
     })))
+  })
+
+  it('DR-07 旧版缺少运行与签署来源时标未知，按快照展示建议且不重复判断与缺失项', async () => {
+    const review = sampleEncounterReview()
+    review.agentWorkLog = []
+    delete review.adviceRuns
+    review.recordChanges = [{
+      id: 'signed:old:assessment', field: 'assessment', fieldLabel: '评估', at: NOW,
+      sourceKind: 'unknown', status: 'unknown', actorLabel: '医生签署 · 第 1 版 · 未知', currentValue: '病历原文',
+    }]
+    const revision = review.adviceHistory.find(item => item.revision === 2)!
+    revision.general = { judgment: '保存的判断', questions: ['当时的补问'], missing: ['采集时间'] }
+    revision.guidance.explanation = '保存的判断'
+    revision.guidance.limitation = '采集时间'
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(review)))
+    const user = userEvent.setup()
+    useEncounterReviewStore.getState().openReview({ caseId: review.caseId, tab: 'record-changes' })
+    wrap(<EncounterReviewWindow caseId={review.caseId} locale="zh-CN" patientName={review.patientName} />)
+    const detail = await screen.findByTestId('encounter-review-change-detail')
+    expect(detail.textContent).toContain('未知')
+    expect(detail.textContent).not.toContain('医生手写')
+    await user.click(screen.getByRole('tab', { name: /助手工作记录/ }))
+    expect(screen.getByText('未知')).toBeTruthy()
+    await user.click(screen.getByRole('tab', { name: /建议与依据/ }))
+    const advice = within(screen.getByTestId('encounter-review-advice-detail'))
+    expect(advice.getByText('保存的判断')).toBeTruthy()
+    expect(advice.getByText('当时的补问')).toBeTruthy()
+    expect(advice.getByText('采集时间')).toBeTruthy()
   })
 
   it('病历变化详情去重同名状态/来源标签，并展示具名 actorLabel', async () => {

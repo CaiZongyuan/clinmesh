@@ -53,6 +53,14 @@ export class ClinicalPromptCardRepository {
     this.#database = database
   }
 
+  listAdviceRuns(context: Scope, caseId: string): OutpatientAdviceRun[] {
+    return this.#database.driver.prepare(`
+      SELECT run_json FROM outpatient_advice_run
+      WHERE workspace_id=? AND epoch=? AND case_id=? ORDER BY seq DESC
+    `).pluck().all(context.workspaceId, context.epoch, caseId)
+      .map(json => outpatientAdviceRunSchema.parse(JSON.parse(z.string().parse(json))))
+  }
+
   latestAdviceRun(context: Scope, caseId: string) {
     const row = this.#database.driver.prepare(`
       SELECT seq, input_hash, run_json FROM outpatient_advice_run
@@ -79,13 +87,13 @@ export class ClinicalPromptCardRepository {
     return run
   }
 
-  listAdviceRevisions(context: Scope, caseId: string, encounterId: string, patientId: string) {
+  listAdviceRevisions(context: Scope, caseId: string, encounterId: string, patientId: string, limit = 30) {
     const key = [context.workspaceId, context.epoch, caseId, encounterId, patientId]
     const rows = this.#database.driver.prepare(`
       SELECT revision, content_hash, recorded_at, snapshot_json FROM outpatient_advice_revision
       WHERE workspace_id=? AND epoch=? AND case_id=? AND encounter_id=? AND patient_id=?
-      ORDER BY revision DESC LIMIT 30
-    `).all(...key)
+      ORDER BY revision DESC LIMIT ?
+    `).all(...key, limit)
     let latestContentHash: string | null = null
     const revisions = rows.map((row, index) => {
       const { revision, content_hash, recorded_at, snapshot_json } = z.strictObject({

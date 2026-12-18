@@ -1584,6 +1584,7 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
     ['examination-report correct', 'examination-report.correct'],
+    ['doctor case encounter-review get', 'doctor.case.encounter-review.read'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
