@@ -1,7 +1,7 @@
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { indicationLabel } from '../diagnostics/index.ts'
+import { indicationLabel } from '../../shell/laboratory-indication.ts'
 import { adviceInvestigationRow, type OutpatientAdviceCandidate, type OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Button } from '@clinmesh/ui/components/button'
 import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
@@ -182,8 +182,8 @@ export function AdviceCards({ reports, newDocument, caseId, scope, revision, loc
     setChange(false)
     await refresh?.()
   }
-  const headings = zh ? { differential: '鉴别', investigation: '检查', management: '处置' }
-    : { differential: 'Differential', investigation: 'Investigations', management: 'Management' }
+  const headings = zh ? { differential: '鉴别', investigation: '检查', management: '排危提醒（请核实适用条件）' }
+    : { differential: 'Differential', investigation: 'Investigations', management: 'Rule-out reminders (verify conditions)' }
   const time = current && formatClinicalTime(current.recordedAt, locale)
   const rail = useAssistantRailControls()
   const [askFailed, setAskFailed] = useState(false)

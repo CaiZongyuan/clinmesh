@@ -304,7 +304,9 @@ function ClinicalDocumentPageContent({
         : undefined
       const localValue = localEdits[field]?.value
       const baseline = workingDocument[field] ?? baseDocument[field] ?? ''
-      const triagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness' || field === 'auxiliaryExamination')
+      const triagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness' || field === 'auxiliaryExamination'
+        || (field === 'priorMedicalHistory' && !detail.priorFacts.length
+          && noteGroup?.agentDrafts.filter(draft => draft.fieldPath === 'clinicalNote.pastHistory').at(-1)?.turnId.startsWith('ambient-trigger:')))
         && latestSignedDocument === undefined && detail.clinicalDocument?.draft === undefined
         && baseline === baseDocument[field]
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)

@@ -1,7 +1,7 @@
+import { waitForAdvice } from './wait-for-advice.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { expect, it, onTestFinished } from 'vitest'
@@ -49,7 +49,7 @@ it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把�
   const complaint = bind ? '最近三个星期上坡或者走快了就胸口发紧，停下来三分钟就缓解了。' : '我今天坐公交来的。'
   const { get, caseId, post, doctor } = await setupConsultedCoronaryCase(runtime, 'chest-a', complaint, false)
   const path = `/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`
-  const bundle = clinicalPromptBundleSchema.parse(await get(path))
+  const bundle = await waitForAdvice(() => get(path))
   const advice = bundle.adviceHistory?.[0]
   expect(advice).toMatchObject({ packSource: 'specialist-visit', packId: 'coronary-cad' })
   const candidates = advice?.candidates ?? []
@@ -60,6 +60,14 @@ it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把�
   const changeset = await read()
   for (const item of candidates) {
     expect(item.source).toBe(`coronary-cad@${advice?.packVersion}#${item.id}`)
+    if (item.kind === 'management') {
+      expect(item.draftId).toBeUndefined()
+      expect(item.groupId).toBeUndefined()
+      expect(changeset?.groups.flatMap(group => group.agentDrafts).map(draft => draft.fieldPath)).not.toContain('clinicalNote.disposition')
+      if (bind) expect(complaint).toContain(item.quote)
+      else expect(item.quote).toBeUndefined()
+      continue
+    }
     if (!bind) {
       expect(item.quote).toBeUndefined()
       expect(changeset?.groups.flatMap(group => group.agentDrafts).find(d => d.draftId === item.draftId)?.rationale).toBe(item.source)
@@ -72,7 +80,6 @@ it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把�
     expect(draft?.rationale).toContain(item.source)
     expect(draft?.rationale).toContain(item.quote)
     if (item.kind === 'differential') expect(draft?.value).toMatchObject({ verificationStatus: 'unconfirmed' })
-    if (item.kind === 'management') expect(draft?.fieldPath).toBe('clinicalNote.disposition')
     if (item.kind === 'investigation') expect(group?.investigationKind).toBe('examination')
   }
   await get(path)
@@ -88,7 +95,7 @@ it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把�
   })
   expect(edit.status, await edit.clone().text()).toBe(200)
   const edited = await read()
-  const refreshed = clinicalPromptBundleSchema.parse(await get(path)).adviceHistory?.[0]
+  const refreshed = (await waitForAdvice(() => get(path))).adviceHistory?.[0]
   expect(refreshed?.revision).toBeGreaterThan(advice!.revision)
   expect((await read())?.rev).toBe(edited?.rev)
   expect(refreshed?.candidates).toEqual(candidates)
@@ -105,7 +112,7 @@ it.each([true, false])('逐项绑定原话 %s · DR-04 冠心病专病号只把�
     const expectedVersion = packs.find(pack => pack.packId === 'coronary-cad')!.manualOverrideVersion
     const changed = await post(`${packsPath}/coronary-cad/toggle`, doctor, { expectedVersion, overrideMode })
     expect(changed.status, await changed.clone().text()).toBe(200)
-    return clinicalPromptBundleSchema.parse(await get(path)).adviceHistory?.[0]
+    return (await waitForAdvice(() => get(path))).adviceHistory?.[0]
   }
   expect((await toggle('disabled'))?.candidates).toEqual([])
   expect((await read())?.groups.flatMap(group => group.agentDrafts)).toEqual([])

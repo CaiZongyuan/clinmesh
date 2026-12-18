@@ -817,3 +817,21 @@ it('建议未选项目和检验指征时，医生逐项补选后才加入', asyn
   }))
   expect(await screen.findByText('已加入')).toBeTruthy()
 })
+
+it('建议首读运行中，轮询到终态后展示本版并停止更新', async () => {
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/disease-packs')) return Response.json(packs)
+    if (url.searchParams.get('timing') !== 'encounter-open') return Response.json(bundle([]))
+    const running = ++reads === 1
+    return Response.json({ ...bundle([]), adviceHistory: running ? [] : [generalAdvice],
+      adviceRun: { trigger: '接诊', factVersion: 3, status: running ? 'running' : 'completed', startedAt: at } })
+  }))
+  wrap(<ClinicalAdvice caseId="case-1" patientId="patient-1" locale="zh-CN" scope="scope" revision="r1" turns={[]} detail={visit} />)
+  expect(await screen.findByText('正在更新')).toBeTruthy()
+  expect(await screen.findByText(generalAdvice.general.judgment, {}, { timeout: 2500 })).toBeTruthy()
+  expect(screen.queryByText('正在更新')).toBeNull()
+  expect(screen.queryByText('更新未完成')).toBeNull()
+  expect(reads).toBe(2)
+})

@@ -1,7 +1,7 @@
+import { waitForAdvice } from './wait-for-advice.ts'
 import { randomUUID } from 'node:crypto'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { visitFactsSchema } from '@clinmesh/contracts/visit-facts'
-import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { z } from 'zod'
 import { expect, it } from 'vitest'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -108,7 +108,7 @@ it('DR-02 无预问诊时，诊中回答写入本次就诊事实，交接与起�
   expect(extracts).toEqual([quote, correction, '没有要补充的了。'])
   expect(await facts()).toEqual(amended)
   expect(adviceVersions).toEqual([0, 1, 2])
-  const prompts = clinicalPromptBundleSchema.parse(await get('/api/his/v1/doctor/cases/' + caseId + '/clinical-prompts?timing=encounter-open'))
+  const prompts = await waitForAdvice(() => get('/api/his/v1/doctor/cases/' + caseId + '/clinical-prompts?timing=encounter-open'))
   expect(prompts.adviceHistory?.[0]).toMatchObject({
     factVersion: 2, updatedSections: expect.arrayContaining(['judgment']), general: { judgment: '父亲有活动后胸部受压' },
   })

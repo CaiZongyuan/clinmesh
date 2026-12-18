@@ -66,10 +66,8 @@ export function buildAdviceCandidates(
     }
   }
   for (const rule of ruleOutChecklist ?? []) {
-    add(`ruleOutChecklist/${rule.id}`, 'management', rule.actionHintZh, {
-      groupKind: 'clinical-note',
-      entries: [{ operation: 'set', fieldPath: 'clinicalNote.disposition', value: rule.actionHintZh, sourceReferences: [] }],
-    })
+    const id = `ruleOutChecklist/${rule.id}`
+    candidates.push({ id, kind: 'management', label: rule.actionHintZh, source: `${manifest.id}@${manifest.version}#${id}` })
   }
   return { candidates, proposals }
 }
@@ -130,11 +128,10 @@ export function proposeAdviceCandidates(input: {
   const pending: OutpatientAdviceCandidate[] = []
   for (const item of requested) {
     const group = item.options ? investigationProposal(item) : catalog?.proposals.get(item.id)
-    if (item.options && !group) pending.push(item)
+    if (item.kind === 'management' || (item.options && !group)) pending.push(item)
     const entry = group?.entries[0]
     if (!entry || !group) continue
     const key = group.investigationKind ?? group.groupKind
-    if (group.groupKind === 'clinical-note' && groups.has(key)) continue
     const draftId = `advice-${digest(turnId, item.source)}`
     const rationale = [item.source, item.quote].filter(Boolean).join(' · ').slice(0, 600)
     const entries = [...(groups.get(key)?.entries ?? []), { ...entry, draftId, rationale }]

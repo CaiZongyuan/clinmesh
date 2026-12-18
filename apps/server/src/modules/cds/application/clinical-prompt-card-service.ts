@@ -121,6 +121,7 @@ import {
 } from '../ports.ts'
 import type { ClinicalQualityService } from './clinical-quality-service.ts'
 import type { ClinicalScoreService } from './clinical-score-service.ts'
+import { adviceContext } from './outpatient-advice-context.ts'
 import { generateOutpatientAdviceRevision } from './outpatient-advice-generator.ts'
 
 export { ClinicalPromptCardError, type ClinicalPromptCardReadPort }
@@ -488,6 +489,7 @@ export class ClinicalPromptCardService {
         const { visitFacts } = adviceInput
         const chiefComplaint = host?.complaint(context, caseId) ?? ''
         const adviceResult = await generateOutpatientAdviceRevision({
+          clinicalContext: host && adviceContext(host.detail(context, caseId), adviceInput.asOf),
           availablePacks: adviceInput.availablePacks,
           visitFacts, chiefComplaint, retry: query.retryAdvice === true,
           commands: this.#commands,

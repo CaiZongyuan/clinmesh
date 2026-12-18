@@ -110,7 +110,13 @@ export async function driveDoctor(runtime: ClinMeshSliceRuntime, id: string, pas
 
   const visitFacts = visitFactsSchema.parse(await request('/api/clinical-evidence/cases/' + caseId + '/visit-facts'))
   const { packs } = diseasePackRuntimeBundleSchema.parse(await request('/api/his/v1/outpatient/cases/' + caseId + '/disease-packs'))
-  const { adviceRun, adviceHistory } = clinicalPromptBundleSchema.parse(await request(path + '/clinical-prompts?timing=encounter-open'))
+  const readAdvice = async () => clinicalPromptBundleSchema.parse(await request(path + '/clinical-prompts?timing=encounter-open'))
+  let snapshot = await readAdvice()
+  while (snapshot.adviceRun?.status === 'running') {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    snapshot = await readAdvice()
+  }
+  const { adviceRun, adviceHistory } = snapshot
   const advice = adviceHistory?.[0]
   const diffs: CaseDiffItem[] = []
   function fail(path: string, message: string) { diffs.push({ rule: 'EXPECT', path, message }) }
