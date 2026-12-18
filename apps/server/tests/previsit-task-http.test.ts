@@ -1360,3 +1360,39 @@ for (const raw of [false, true]) {
     })
   })
 }
+
+it.for(['停下来就缓了', { numeric: false, text: '停下来就缓了' }])('走查：缓解原话不能成为单次时长 %j', async (duration, context) => {
+  const { answer, request } = await controlledPage(context, () => ({
+    ...controlled, changes: [historyEvent('symptom.chest-discomfort', { q: { relief: 'rest', episodeDuration: duration } })],
+  }))
+  await answer('跑步时胸闷，停下来就缓了')
+  const { facts } = (await request()).visitFacts
+  expect(facts[0].q).toEqual(typeof duration === 'string' ? { relief: 'rest' } : { relief: 'rest', episodeDuration: { numeric: false } })
+})
+
+it('走查：主诉与摘要的读者和患者回复分开', async context => {
+  const { answer, calls } = await controlledPage(context, () => ({
+    ...controlled, summary: '您现在很难受，请尽快求助。', reply: '请马上告诉现场工作人员。',
+  }))
+  await answer('现在疼得厉害，怎么办？')
+  expect(calls[0]!.systemPrompt).toContain('chiefComplaint 和 summary 面向医生，用第三人称临床口吻')
+  expect(calls[0]!.systemPrompt).toContain('不得包含对患者的指示')
+  expect(calls[0]!.systemPrompt).toContain('先简短回应会转给医生')
+})
+
+it('走查：仅有当下依据的修订不能覆盖发作史', async context => {
+  const concept = 'symptom.chest-discomfort'
+  const event = historyEvent(concept, { factId: 0, time: '此刻', q: {
+    severity: '明显加重', episodeDuration: { min: 15, max: 15, unit: 'minute' },
+  } })
+  const changes = [
+    historyEvent(concept, { q: { trigger: '日常活动或体力负荷' } }),
+    { ...event, now: { ...event.history, basis: '患者明确描述说话时刻的状态', q: {}, factId: null } },
+  ]
+  const { answer, request, calls } = await controlledPage(context, () => ({ ...controlled, changes: [changes.shift()] }))
+  await answer('过去两周走快时反复胸闷')
+  const previous = (await request()).visitFacts.facts[0]
+  await answer('此刻胸闷明显加重，持续十五分钟了')
+  expect((await request()).visitFacts.facts).toEqual([previous, expect.objectContaining({ concept: concept + '.now' })])
+  expect(calls[1]!.systemPrompt).toContain('限定不得跨时段借用')
+})
