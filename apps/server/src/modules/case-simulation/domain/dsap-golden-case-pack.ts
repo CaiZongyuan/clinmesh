@@ -460,6 +460,7 @@ export const dsapExtraGoldenCasePackDefinition: AuthoredCasePackDefinitionInput 
   id: 'clinmesh-dsap-golden-extra-case-pack',
   name: 'DSAP 专病评估补充黄金病例包',
   nameEn: 'DSAP Extended Frozen Golden Case Pack',
+  interpretationSource: 'catalog',
   version: '2026-11-24.r1',
   cases: [
     {

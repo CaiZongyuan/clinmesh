@@ -46,11 +46,12 @@ type Definition = {
   high?: number
   unit?: string
   sourceCodes?: string[]
+  requiresInterpretation?: boolean
 }
 
 const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
   'ecg-12-lead': [
-    { code: 'rhythm', display: '心律', value: '窦性心律' },
+    { code: 'rhythm', requiresInterpretation: true, display: '心律', value: '窦性心律' },
     {
       code: 'ventricular-rate',
       display: '心室率',
@@ -63,9 +64,9 @@ const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
     { code: 'pr-interval', display: 'PR 间期', value: 160, low: 120, high: 200, unit: 'ms', sourceCodes: ['8625-6'] },
     { code: 'qrs-duration', display: 'QRS 时限', value: 90, low: 60, high: 110, unit: 'ms', sourceCodes: ['8633-0'] },
     { code: 'qtc-interval', display: 'QTc 间期', value: 410, low: 350, high: 450, unit: 'ms', sourceCodes: ['8636-3'] },
-    { code: 'st-t-anterior', display: '前壁导联组 ST-T', value: '未见明显异常' },
-    { code: 'st-t-inferior', display: '下壁导联组 ST-T', value: '未见明显异常' },
-    { code: 'st-t-lateral', display: '侧壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-anterior', requiresInterpretation: true, display: '前壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-inferior', requiresInterpretation: true, display: '下壁导联组 ST-T', value: '未见明显异常' },
+    { code: 'st-t-lateral', requiresInterpretation: true, display: '侧壁导联组 ST-T', value: '未见明显异常' },
   ],
   tte: [
     { code: 'lvef', display: '左室射血分数 LVEF', value: 62, low: 50, high: 75, unit: '%', sourceCodes: ['10230-1'] },
@@ -76,16 +77,16 @@ const definitions: Record<'ecg-12-lead' | 'tte', Definition[]> = {
   ],
 }
 
-const ecgInterpretation = z.tuple([z.object({
+const findingInterpretation = z.tuple([z.object({
   coding: z.tuple([z.object({
     system: z.literal('http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation'),
     code: z.enum(['N', 'A']),
   })]),
 })])
 
-function interpretEcgFinding(raw: unknown) {
-  const result = ecgInterpretation.safeParse(raw)
-  if (!result.success) throw new InvestigationGenerationError('INVESTIGATION_TRUTH_INCOMPATIBLE', '心电图定性结果缺少有效判读标记')
+function interpretFinding(raw: unknown) {
+  const result = findingInterpretation.safeParse(raw)
+  if (!result.success) throw new InvestigationGenerationError('INVESTIGATION_TRUTH_INCOMPATIBLE', '功能检查定性结果缺少有效判读标记')
   return result.data[0].coding[0].code === 'N' ? 'normal' : 'abnormal'
 }
 
@@ -295,6 +296,7 @@ function matchesExamConclusion(
 }
 
 export interface ExaminationResultResolverDeps {
+  readonly examinationCatalog?: ReadonlyMap<string, ReadonlyMap<string, unknown>>
   readonly cases?: SyntheticCaseRepository
   readonly caseSources?: CaseSourceResolutionService
   readonly diagnostics?: DiagnosticsRepository
@@ -305,6 +307,7 @@ export interface ExaminationResultResolverDeps {
 
 /** Simulator-only boundary: private truth is consumed here and only validated result values leave it. */
 export class ExaminationResultResolver {
+  readonly #examinationCatalog: ExaminationResultResolverDeps['examinationCatalog']
   readonly #cases: SyntheticCaseRepository
   readonly #caseSources: CaseSourceResolutionService
   readonly #diagnostics: DiagnosticsRepository
@@ -315,6 +318,7 @@ export class ExaminationResultResolver {
   constructor(database: ClinMeshDatabase, deps: ExaminationResultResolverDeps = {}) {
     this.#diagnostics = deps.diagnostics ?? new DiagnosticsRepository(database)
     this.#fhir = deps.fhir ?? new FhirRepository(database)
+    this.#examinationCatalog = deps.examinationCatalog
     this.#cases = deps.cases ?? new SyntheticCaseRepository(database)
     this.#profiles = deps.profiles ?? new SyntheticPatientProfileRepository(database)
     this.#snapshots = deps.snapshots ?? new InvestigationResultRepository(database)
@@ -364,7 +368,10 @@ export class ExaminationResultResolver {
     if (profile === undefined) {
       throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查人口学来源缺失')
     }
-    const hidden = truth.hiddenResources.map(item => resourceSchema.parse(item.resource))
+    const panels = this.#examinationCatalog?.get(source.sourceHash)
+    const hidden = truth.hiddenResources.map(({ resource }) =>
+      resourceSchema.parse(panels?.get(canonicalJsonHash(resource)) ?? resource),
+    )
     const history = this.#cases
       .listVisibleResourceJsons(workspaceId, sourceCtx.syntheticCaseId)
       .map(json => resourceSchema.parse(JSON.parse(json)))
@@ -586,8 +593,8 @@ export class ExaminationResultResolver {
               : value > (definition.high ?? 1000)
                 ? 'high'
                 : 'normal'
-            : examCode === 'ecg-12-lead'
-              ? observation ? interpretEcgFinding(observation.interpretation) : 'normal'
+            : definition.requiresInterpretation
+              ? observation ? interpretFinding(observation.interpretation) : 'normal'
               : value === definition.value ? 'normal' : 'abnormal',
           referenceRange: {
             text: typeof definition.value === 'string' ? definition.value : `${definition.low}–${definition.high}`,

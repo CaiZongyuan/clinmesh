@@ -64,6 +64,8 @@ import {
   createCaseSimulationGoldenBaselineProvider,
   type DsapGoldenBaselineRuntimeFactory,
 } from './application/dsap-golden-baseline-runner.ts'
+import { compiledCardiorenalAuthoredCasePack } from './domain/cardiorenal-authored-case-pack.ts'
+import { compiledDsapExtraGoldenCasePack } from './domain/dsap-golden-case-pack.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
@@ -555,6 +557,10 @@ export function createCaseSimulationModule(
       })
 
       const examinationResults = new ExaminationResultResolver(database, {
+        examinationCatalog: new Map([
+          ...compiledCardiorenalAuthoredCasePack.examinationCatalog,
+          ...compiledDsapExtraGoldenCasePack.examinationCatalog,
+        ]),
         cases: syntheticCases,
         caseSources,
         diagnostics: diagnosticsRepo,
