@@ -85,7 +85,7 @@ async function submitPrevisit(phone: Page, correctTime = false) {
     await phone.getByRole('button', { name: '发送', exact:true }).click()
     await expect(phone.getByLabel('回复')).toBeEnabled()
     await phone.getByText('查看',{exact:true}).click()
-    await summary.getByRole('button', { name: /本人 · 存在 · 胸部不适.*两周.*已改/ }).click()
+    await summary.getByRole('button', { name: /本人 · 存在 · 胸部不适（劳力诱发，2 周，休息缓解）.*已改/ }).click()
     await expect(detail.locator('blockquote mark')).toHaveText([complaint, '两周'])
     await detail.getByRole('button', { name: '关闭' }).click()
   }
@@ -179,12 +179,15 @@ function clinicServer(webRoot: string, patientRoot?: string, adviceControl: { fa
         if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
-          const payload = z.object({ text:z.string(), messages:z.array(z.unknown()) }).parse(input.userPayload)
+          const payload = z.object({ text: z.string() }).parse(input.userPayload)
           const turn = coronaryTurn(input)
           return { model: input.model, content: JSON.stringify({
             ...JSON.parse(turn.content),
             ...(!payload.text && { reply: '您好，请讲这次来门诊的原因。', changes: [] }),
-            ...(payload.messages.length === 1 && { changes: [{ subject:'self', status:'absent', concept:'symptom.chest-discomfort.now', time:null, q:{}, quote:payload.text }] }),
+            ...(payload.text === '现在没有不舒服' && { changes: [{
+              concept: 'symptom.chest-discomfort', conceptName: null, subject: 'self', history: null,
+              now: { basis: '患者明确描述说话时刻的状态', status: 'absent', time: null, q: {}, quote: 0, factId: null },
+            }] }),
             summary: '患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。',
           }) }
         }
@@ -366,7 +369,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     const { outpatientCaseId: caseId, patientId, encounterId } = receipt
     const handoff = doctor.getByRole('region', { name: '诊前交接' })
     await expect(handoff).toContainText('患者提交')
-    await expect(handoff).toContainText('胸部不适（劳力诱发，三个星期，休息缓解）')
+    await expect(handoff).toContainText('胸部不适（劳力诱发，3 周，休息缓解）')
     await expect(handoff).toContainText('存在')
     await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue('劳力性胸闷近三周')
     await expect(doctor.getByLabel('现病史', { exact: true })).toHaveValue('患者自述上坡或快走时胸口发紧，停下后两三分钟缓解。发作程度5分，目前无不适。患者自述上个月体检提示胆固醇偏高，待核实。')
@@ -773,7 +776,7 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await doctor.keyboard.press('Escape')
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     const handoffReview = doctor.getByRole('region', { name: '诊前交接' })
-    await expect(handoffReview).toContainText('胸部不适（劳力诱发，三个星期，休息缓解）')
+    await expect(handoffReview).toContainText('胸部不适（劳力诱发，3 周，休息缓解）')
     await expect(handoffReview).toContainText('待核验')
     await verifyCta(doctor, 'ignore')
     const advice = doctor.getByRole('region', { name: '诊疗建议' })

@@ -1,3 +1,4 @@
+import { historyEvent } from '../../server/tests/fixtures/previsit-turn.ts'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
@@ -33,7 +34,7 @@ test('PF-02 PF-12 PF-06 PF-11 真实入口按回合切换代填、点选并恢�
       ...output,
       reply: '现在怎么样？',
       guides: ['好多了', '还不太好'],
-      changes: [{ concept: 'symptom.dizziness', status: 'present', time: null, q: {}, quote: '上周一' }],
+      changes: [historyEvent('symptom.dizziness', { subject: null, time: '上周一' })],
     },
   ]
   const server = await startBrowserServer(webRoot, {

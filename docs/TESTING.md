@@ -121,7 +121,7 @@ PR 与主线 push 由 [`scripts/ci/ci.ts`](../scripts/ci/ci.ts) 校验候选合�
   - PV 先读取初始视图，再以该版本发送 `POST open`。第 0 轮记录模型生成、降级或固定问法，按用例要求检查模式、引导和卡片。即使没有患者发言，要求模型可用的用例也必须成功完成模型开场。引导点发保留消息来源，上传状态从本次就诊的服务端资料记录回读，卡片展示按条目核对授权记录。
   - E2E 组经黄金案例 HTTP 入口启动 `chest-a` 和 `chest-b`。按冻结清单检查交接包中的期望与禁止事实、限定及原话出处。缺少患者模型补答、出现降级或中止均判失败。报告范围止于预问诊交出，诊中与完诊另行验收。
   - 运行前按开发服务端的 `readServerStartupConfig` 合同装配计量模型服务。需配置 `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 和 `CLINMESH_AI_INVESTIGATION_MODEL`。预问诊固定使用 `gpt-5.6-luna` 和思考档 `medium`。配置缺失或无效时在首次运行前退出，患者请求不传模型配置，报告不记录服务地址和凭据。
-  - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。
+  - 任务创建方按用例提供挂号信息、回答人、初复诊和授权记录。隐藏诊断和专病包仅用于服务端守卫。`setup.model=unavailable` 时关闭模型，其余用例意外降级即判失败。运行器从已交出的任务读取逐轮降级原因，写入诊断快照的 `fallbackReason`。临时部署对开场和普通轮都禁用[瞬时故障自动重试](decisions/implemented/architecture/2026-12-18-previsit-agent.md#瞬时故障与原话降级)，首次故障即保留诊断。
   - 一次运行中任意一条、任意一次出现比对失败或运行异常即刻停止，并在两份报告中完整保留已跑结果与失败用例的每轮输出、`VisitFacts` 和 `PrevisitHandoff` 诊断快照；不在同一次运行内重试、改参或扩载，修复后另起一次运行。
 - **运行器自测**：[`apps/server/tests/acceptance-comparator.test.ts`](../apps/server/tests/acceptance-comparator.test.ts) 对 `G1–G7` 每条规则提供纯函数正反例单元测试及 `G8` 稳定性聚合验证；[`apps/server/tests/acceptance-case-runner.test.ts`](../apps/server/tests/acceptance-case-runner.test.ts) 以本机回环地址上的 Chat Completions HTTP 桩验证服务端发出的模型请求、用例前置数据、3 次运行、资料上传、主体更正、失败即停与报告产出。
 

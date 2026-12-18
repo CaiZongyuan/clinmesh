@@ -6,7 +6,7 @@ import type { PatientChannelSession } from '../identity/ports.ts'
 const departments = new Map([['心血管内科', 'CARD'], ['心内科', 'CARD'], ['全科医学科', 'GM']])
 const clinics = new Map([['冠心病专病门诊', 'CLINIC-CARD-CAD']])
 const strategies = new Map([
-  ['CARD', '用走路、爬楼等日常活动前后的变化理解活动耐量。胸部不适时注意活动与休息、持续和缓解、伴随不适及其他部位的关系，区分当下与既往。'],
+  ['CARD', '胸部不适时注意活动与休息、持续和缓解、伴随不适及其他部位的关系，区分当下与既往。仅有活动诱发不适时将活动作为该不适的 trigger，可结合走路、爬楼等日常活动前后的变化追问活动能力。患者明确描述活动能力受限或较以往下降时，才单独记录 symptom.exercise-intolerance。'],
 ])
 
 export interface RegistrationKnowledge {

@@ -43,7 +43,8 @@ export function readAcceptanceModelOptions(startup?: AcceptanceStartup) {
     if (config.ai?.apiKey.trim()) {
       return {
         ai: config.ai,
-        ...(config.modelUsageControl && { modelUsageControl: config.modelUsageControl }),
+        // 冻结用例连同开场均只允许一次上游请求，保留部署的额度和开关。
+        modelUsageControl: { enabled: true, requests: null, ...config.modelUsageControl, automaticRetries: false },
         ...(config.modelPricing && { modelPricing: config.modelPricing }),
         llmAllowPrivateHosts: config.llmAllowPrivateHosts,
         onPremLlmEndpoints: config.onPremLlmEndpoints,
@@ -326,6 +327,7 @@ export async function drivePrevisitCaseOverHttp(
     const rawHandoff = tasks.handoff(actor, scope)
     if (!rawHandoff) throw new Error('提交后缺少预问诊交接包')
     const handoff = adaptPrevisitHandoff(rawHandoff, turns)
+    const { fallbacks, processing } = tasks.turnDiagnostics(actor, scope)
 
     const materials = visitFacts.clues.map(clue => ({
       title: clue.title,
@@ -342,7 +344,7 @@ export async function drivePrevisitCaseOverHttp(
       ...(registered && !turns.some(t => t.modelUnavailable) && {
         doctor: await doctorVisit(),
       }),
-      turns,
+      turns: turns.map(turn => ({ ...turn, fallbackReason: fallbacks.get(turn.turn), processing: processing.get(turn.turn) })),
       visitDate,
       patientUtterances,
       documentFindings,
@@ -390,7 +392,10 @@ async function driveGoldenPrevisit(runtime: ClinMeshSliceRuntime, id: string, co
   const handoff = tasks.handoff(actor, scope)
   if (!handoff) throw new Error('自动预问诊未交出')
   const outputs = tasks.simulationTurns(actor, scope)
-  const turns = outputs.map((output, index) => adaptRecordedTurn(output, index + 1))
+  const { fallbacks, processing } = tasks.turnDiagnostics(actor, scope)
+  const turns = outputs.map((output, index) => ({
+    ...adaptRecordedTurn(output, index + 1), fallbackReason: fallbacks.get(index + 1), processing: processing.get(index + 1),
+  }))
   return {
     turns, visitFacts: handoff.visitFacts, handoff: adaptPrevisitHandoff(handoff, turns),
     patientUtterances: new Map(handoff.messages.map(message => [message.turn, message.text])),

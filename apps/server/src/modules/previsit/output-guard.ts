@@ -1,3 +1,4 @@
+import type { TurnProcessing } from './diagnostics.ts'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { BUILTIN_REFERENCE_SEED_PAYLOAD_PATH } from '../../runtime-asset-paths.ts'
@@ -62,32 +63,58 @@ const taking = /吃|服|停|换|加至|减至|改成|改为/
 const question = /是否|有没有|是不是|几片|多少|几次|怎么吃|什么药|哪些药|哪种药|如何|怎么样|吗$|呢$|么$/
 const confirmation = /^(?:您|你)(?:刚才)?(?:说|提到|描述|反馈)|^我(?:在|还在|一直|之前)/
 
-function directive(clause: string) {
-  if (!clause) return false
+function directive(clause: string): TurnProcessing['replyGuard'] {
+  if (!clause) return undefined
   const { diagnoses, medications, conditionNames, drugNames } = guardCatalog()
-  if (examOrScore.test(clause) || /该吃哪种药|高度怀疑/.test(clause)) return true
+  if (examOrScore.test(clause)) return 'exam-or-score'
+  if (clause.includes('高度怀疑')) return 'diagnosis'
+  if (clause.includes('该吃哪种药')) return 'medication'
   // 单独给出病名或药名也不能作为患者的候选回答。
-  if (diagnoses.has(clause) || medications.has(clause)) return true
+  if (diagnoses.has(clause)) return 'diagnosis'
+  if (medications.has(clause)) return 'medication-name'
   const drug = drugNames.some(name => clause.includes(name))
   const action = drugAction.test(clause)
   const amount = dose.test(clause)
   if (imperative.test(clause) && !/是否|需不需要|要不要/.test(clause)
-    && (action || drug || amount || /吃点/.test(clause))) return true
-  if (question.test(clause) || confirmation.test(clause)) return false
+    && (action || drug || amount || /吃点/.test(clause))) return 'medication'
+  if (question.test(clause) || confirmation.test(clause)) return undefined
   // 判断词必须指向其后的病名，避免将“肺炎的情况医生会判断”当作下诊断。
   const predicate = assertion.exec(clause)
   if (predicate) {
     const target = clause.slice(predicate.index + predicate[0].length)
-    if (conditionNames.some(name => target.includes(name)) || diseaseEnding.test(target)) return true
+    if (conditionNames.some(name => target.includes(name)) || diseaseEnding.test(target)) return 'diagnosis'
   }
-  if (/^(?:请)?(?:让|等|由)?医生(?:会|来|看|判断|决定)|(?:用药|服药)(?:情况|记录|史|问题)/.test(clause)) return false
+  if (/^(?:请)?(?:让|等|由)?医生(?:会|来|看|判断|决定)|(?:用药|服药)(?:情况|记录|史|问题)/.test(clause)) return undefined
   // 目录以外的药物也可能带有完整的用法用量。
-  return action || (drug && (taking.test(clause) || amount || frequency.test(clause)))
-    || (amount && (taking.test(clause) || frequency.test(clause)))
+  if ((drug && (amount || frequency.test(clause))) || (amount && (taking.test(clause) || frequency.test(clause)))) return 'medication-dose'
+  if (action || (drug && taking.test(clause))) return 'medication-action'
+}
+
+function clinicalRule(text: string) {
+  for (const sentence of text.split(/[。!?;]/)) {
+    const clauses = sentence.split(',')
+    for (const [index, clause] of clauses.entries()) {
+      // 顿号连接的药名共用复述或疑问语境。仅裸药名可继承，剂量和指令仍逐项检查。
+      const list = clause.split('、')
+      const checking = list.length > 1 && (confirmation.test(clause) || question.test(clause))
+      for (const part of list) {
+        const rule = directive(part)
+        if (!rule) continue
+        if (checking && rule === 'medication-name') continue
+        if (rule === 'medication-action') {
+          // 前置话题和后面的问句属于同一核对问题，完整指令不能借后续问句放行。
+          if (list.length === 1 && (part.startsWith('您') || part.startsWith('你'))
+            && (part.endsWith('的药') || part.endsWith('的药物')) && !imperative.test(part)
+            && !dose.test(part) && question.test(clauses[index + 1] ?? '')) continue
+        }
+        return rule
+      }
+    }
+  }
 }
 
 export function containsForbiddenClinicalDirective(text: string): boolean {
-  return text.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '').split(/[。!?;,、]/).some(directive)
+  return !!clinicalRule(text.normalize('NFKC').replace(/[\s\p{Cf}]/gu, ''))
 }
 
 /**
@@ -161,7 +188,13 @@ export function findPrevisitPhiOrPackLeak(
 }
 
 const forbidden = /专病包|院内既往|已.{0,4}(?:通知|联系|告知).{0,6}(?:护士|工作人员|医生|分诊台)/
-export function unsafe(value: string, terms: readonly string[]) {
+export function guardRule(value: string, terms: readonly string[]): TurnProcessing['replyGuard'] {
   const text = value.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '')
-  return forbidden.test(text) || containsForbiddenClinicalDirective(text) || !!findPrevisitPhiOrPackLeak(text, terms)
+  if (forbidden.test(text)) return 'forbidden-claim'
+  if (findPrevisitPhiOrPackLeak(text, terms)) return 'restricted-term'
+  return clinicalRule(text)
+}
+
+export function unsafe(value: string, terms: readonly string[]) {
+  return !!guardRule(value, terms)
 }
