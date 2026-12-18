@@ -34,6 +34,7 @@ import {
 import type {
   OutpatientCatalogPort,
   PrevisitAiPort,
+  PrevisitAssistStream,
   PrevisitAttachmentBinary,
   PrevisitAttachmentStorePort,
   PrevisitAttachmentUploadInput,
@@ -59,6 +60,7 @@ import {
   buildSmartRuleAgentTurn,
   isValidSafeAgentTurnLlmOutput,
   isValidSafeInterjectTurnLlmOutput,
+  previsitTurnPreview,
 } from '../domain/previsit-agent.ts'
 import {
   PREVISIT_FOLLOWUPS_SYSTEM_PROMPT,
@@ -613,7 +615,9 @@ export class PrevisitService {
   async assist(
     session: PatientChannelSession,
     input: PrevisitAssistInput,
+    stream?: PrevisitAssistStream,
   ): Promise<PrevisitAssistResponse> {
+    stream?.signal.throwIfAborted()
     const visit = this.#assertOpenVisit(session)
     const context = this.#buildDesensitizedContext(session, visit)
     const isTurn = input.mode === 'turn'
@@ -644,7 +648,17 @@ export class PrevisitService {
       try {
         const isFollowUps = input.mode === 'followups'
         const isTurnInterjection = isTurn && input.isInterjection === true
+        const signal = stream ? AbortSignal.any([controller.signal, stream.signal]) : controller.signal
+        let previous = ''
+        const onPartialJson = (snapshot: unknown) => {
+          if (!stream || !isTurn || signal.aborted) return
+          const text = previsitTurnPreview(snapshot, input)
+          if (text === previous) return
+          previous = text
+          stream.onPreview(text)
+        }
         const completion = await this.#ai.completeJson({
+          ...(stream && isTurn ? { onPartialJson } : {}),
           sessionId: session.sessionId,
           jsonSchema: isTurnInterjection
             ? PREVISIT_INTERJECT_TURN_JSON_SCHEMA
@@ -662,7 +676,7 @@ export class PrevisitService {
             : isTurn
               ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext)
               : buildDesensitizedAssistPayload(context, input),
-          signal: controller.signal,
+          signal,
           validate: value => (
             isTurnInterjection
               ? isValidSafeInterjectTurnLlmOutput(value)
@@ -682,7 +696,7 @@ export class PrevisitService {
             sources: [{ kind: 'case', id: visit.caseId, relationship: 'trigger' }],
           },
         })
-        if (completion !== undefined) {
+        if (completion !== undefined && !signal.aborted) {
           const safeLlm = isTurnInterjection
             ? buildSafeLlmInterjectTurnResponse(completion.content)
             : isTurn
@@ -695,6 +709,7 @@ export class PrevisitService {
           }
         }
       } catch (error) {
+        stream?.signal.throwIfAborted()
         // Patient-facing strict resilience: timeout, quota, or provider outage falls back cleanly to rules.
         if (process.env.VITEST === undefined) {
           const chain: Array<{ readonly name?: string; readonly code?: string; readonly httpStatus?: number }> = []
@@ -719,6 +734,7 @@ export class PrevisitService {
       }
     }
 
+    stream?.signal.throwIfAborted()
     if (session.trial === undefined) {
       this.#commands?.recordAuditEvent(
         createPatientChannelAuditActor(session),

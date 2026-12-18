@@ -1880,6 +1880,7 @@ export class ClinMeshProviderRegistry {
     input: {
       readonly jsonSchema: Record<string, unknown>
       readonly schemaName: 'previsit_intake_assist'
+      readonly onTextDelta?: (delta: string | null) => void
       readonly systemPrompt: string
       readonly userPayload: unknown
       readonly signal?: AbortSignal | undefined
@@ -1956,6 +1957,7 @@ export class ClinMeshProviderRegistry {
             model: effectiveConfig.modelId,
             outputLimit: null,
           })
+          if (attempt > 1) input.onTextDelta?.(null)
           const stream = this.#baseModels.streamSimple(model, {
             systemPrompt: structuredSystemPrompt,
             messages,
@@ -1964,11 +1966,16 @@ export class ClinMeshProviderRegistry {
             ...(controlledSignal === undefined ? {} : { signal: controlledSignal }),
           })
           let finalMessage: AssistantMessage | undefined
+          let textIndex: number | undefined
           for await (const event of stream) {
+            if (event.type === 'text_delta' && input.onTextDelta) {
+              textIndex ??= event.contentIndex
+              if (event.contentIndex === textIndex) input.onTextDelta(event.delta)
+            }
             if (event.type === 'done') finalMessage = event.message
             if (event.type === 'error') finalMessage = event.error
           }
-          if (finalMessage === undefined || finalMessage.stopReason === 'error' || finalMessage.stopReason === 'aborted') {
+          if (finalMessage === undefined || finalMessage.stopReason !== 'stop') {
             const aborted = Boolean(controlledSignal?.aborted || finalMessage?.stopReason === 'aborted')
             outcome = {
               status: aborted ? 'cancelled' : 'failed',

@@ -19,6 +19,68 @@ const completionInput = {
 }
 
 describe('OpenAI-compatible Chat Completions client', () => {
+  it('按需读取结构化增量并保留模型用量，忽略推理内容，拒绝截断的响应', async () => {
+    const text = '{"chiefComplaint":"耳鸣"}'
+    const onTextDelta = vi.fn()
+    let truncate = false
+    let finish = 'stop'
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret, baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ stream: true, stream_options: { include_usage: true } })
+        const events = [
+          { choices: [{ index: 0, delta: { reasoning_content: '内部思考' } }] },
+          { choices: [{ index: 0, delta: { content: text.slice(0, -2) } }] },
+          { choices: [{ index: 0, delta: { content: text.slice(-2) } }] },
+          ...truncate ? [] : [
+            { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+            { choices: [], usage: { prompt_tokens: 10, completion_tokens: 12 } },
+          ],
+        ]
+        const stream = events.map(event => `data: ${JSON.stringify({ model: 'actual', ...event })}\n\n`).join('')
+        return new Response(stream + (truncate ? '' : 'data: [DONE]\n\n'), { headers: { 'content-type': 'text/event-stream' } })
+      },
+    })
+    const validate = vi.fn(() => true)
+    const result = await client.completeJson({ ...completionInput, onTextDelta, validate })
+    expect(validate).toHaveBeenCalledWith({ chiefComplaint: '耳鸣' })
+    expect(result).toEqual({ model: 'actual', content: text })
+    expect(onTextDelta.mock.calls).toEqual([[text.slice(0, -2)], [text.slice(-2)]])
+    const settle = vi.fn()
+    const onRequestComplete = vi.fn()
+    finish = 'length'
+    await expect(client.completeJson({
+      ...completionInput, onTextDelta, validate, onRequestComplete,
+      usageRecorder: { begin: () => 'attempt', checkpoint: vi.fn(), settle },
+      usageContext: { workspaceId: 'w', epoch: 'e', taskId: 't', stage: 'previsit', trigger: 'manual', sources: [] },
+    })).rejects.toMatchObject({ code: 'AI_RESPONSE_INVALID' })
+    expect(settle).toHaveBeenCalledWith('attempt', expect.objectContaining({
+      status: 'failed', usage: expect.objectContaining({ inputTokens: 10, outputTokens: 12 }),
+    }))
+    expect(onRequestComplete).toHaveBeenCalledOnce()
+    expect(validate).toHaveBeenCalledOnce()
+    truncate = true
+    await expect(client.completeJson({ ...completionInput, onTextDelta })).rejects.toMatchObject({ code: 'AI_RESPONSE_INVALID' })
+  })
+
+  it('网关仅拒绝流式参数时在原预算内使用同一结构的普通 JSON 请求', async () => {
+    const bodies: unknown[] = []
+    const client = new OpenAIChatCompletionsClient({
+      apiKey: secret, baseUrl: 'https://openrouter.example/api/v1',
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        if (bodies.length === 1) return Response.json({ error: { param: 'stream_options' } }, { status: 400 })
+        return Response.json({ choices: [{ message: { content: '{}' } }] })
+      },
+    })
+    const onTextDelta = vi.fn()
+    await expect(client.completeJson({ ...completionInput, onTextDelta, maxAttempts: 2 })).resolves.toMatchObject({ content: '{}' })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toMatchObject({ response_format: { type: 'json_schema' } })
+    expect(bodies[1]).not.toHaveProperty('stream')
+    expect(onTextDelta).toHaveBeenCalledWith(null)
+  })
+
   it('counts the schema and prompt in a task input limit before sending a request', async () => {
     const fetch = vi.fn(async () => Response.json({ choices: [{ message: { content: '{}' } }] }))
     const client = new OpenAIChatCompletionsClient({ apiKey: secret, baseUrl: 'https://openrouter.example/api/v1', fetch })

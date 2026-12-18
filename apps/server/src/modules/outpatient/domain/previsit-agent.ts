@@ -288,7 +288,7 @@ export const PREVISIT_AGENT_TURN_SYSTEM_PROMPT = [
   '普通问诊轮次已由客户端记录原话和卡片选择，capturedNote 留空，positiveFindings 和 deniedFindings 返回空数组。不得逐轮复述既往回答，不确定、说不清、未回答均不得记为否认。',
   '5) 若患者插话提问医学名词（如“什么是压榨感？”“慢病有哪些？”），先在 assistantMessage 用 1～2 句大白话回答；纯提问时 capturedNote 必须为 ""，并设 keepCurrentWidgets=true、widgets=[]；',
   '6) 第 1 轮只做追问（action="ask"），第 8 轮必须结束；仅在结束时设 action="complete"、widgets=[]、clinicalFocus 留空。',
-  '只输出严格符合 JSON Schema 的 JSON，不要输出任何额外解释或代码块。',
+  '只输出严格符合 JSON Schema 的 JSON，依次先写 action 和 assistantMessage，再写其他字段。每句使用完整句末标点，不要输出任何额外解释或代码块。',
 ].join('\n')
 
 function buildDefaultScaleTicks(
@@ -511,12 +511,43 @@ function normalizeLlmWidget(
   return candidate.success ? candidate.data : undefined
 }
 
+// Apply the same direct-claim and instruction checks to both previews and final replies.
+// Keep medication history questions and patient-reported facts separate from instructions.
+function unsafePatientReply(message: string): boolean {
+  if (containsForbiddenClinicalAdvice(message)) return true
+  const normalized = message.normalize('NFKC').replace(/[\s\p{Cf}*_`<>【】{}]/gu, '')
+  return normalized.split(/[。!;?]/u).some(sentence => {
+    if (!/(?:吗|是否|有没有)$/u.test(sentence) && /(?:您|你|患者)(?:已经|就是|确实|目前)?(?:患有|患上了?|得了)|(?:您的症状|你的症状|这种情况)就是/u.test(sentence)) return true
+    return /(?:^|[,：:])(?:您|你)?(?:先|直接|马上|每天|每日|现在|立即)?(?:服用|口服|停用|加用|改用|停药|加药|换药)(?!过|了|的|情况|什么|哪些|多久|多长|后|前)/u.test(sentence)
+      && !/(?:吗|没有|是否|哪种|多大|多少|几次|有没有|什么)/u.test(sentence)
+  })
+}
+
+const previewSchema = z.object({
+  action: z.literal('ask').optional(),
+  assistantMessage: z.string().max(500),
+})
+
+/** Only completed sentences in patient-facing questions may leave the server early. */
+export function previsitTurnPreview(snapshot: unknown, input: PrevisitAgentTurnInput): string {
+  const parsed = previewSchema.safeParse(snapshot)
+  if (!parsed.success) return ''
+  if (!input.isInterjection && (parsed.data.action !== 'ask' || input.turnNumber >= MAX_AGENT_TURNS)) return ''
+  const message = parsed.data.assistantMessage
+  const end = Math.max(...['。', '！', '？', '!', '?'].map(mark => message.lastIndexOf(mark)))
+  if (end < 0) return ''
+  const prefix = sanitizeText(message.slice(0, end + 1), 500)
+  if (unsafePatientReply(prefix)) return ''
+  return prefix
+}
+
 export function isValidSafeAgentTurnLlmOutput(value: unknown): boolean {
   const parsed = rawLlmAgentTurnOutputSchema.safeParse(value)
   if (!parsed.success) return false
   const data = parsed.data
+  if (unsafePatientReply(data.assistantMessage)) return false
   const fields = [
-    data.assistantMessage, data.clinicalFocus, data.capturedNote, data.inferredDuration,
+    data.clinicalFocus, data.capturedNote, data.inferredDuration,
     ...data.positiveFindings, ...data.deniedFindings,
     ...data.widgets.flatMap(widget => [
       widget.title, widget.hint, widget.unit, widget.denyLabel, widget.deniedSummary,
@@ -530,7 +561,7 @@ export function isValidSafeAgentTurnLlmOutput(value: unknown): boolean {
 export function isValidSafeInterjectTurnLlmOutput(value: unknown): boolean {
   const parsed = rawLlmInterjectTurnOutputSchema.safeParse(value)
   if (!parsed.success) return false
-  if (containsForbiddenClinicalAdvice(parsed.data.assistantMessage)) return false
+  if (unsafePatientReply(parsed.data.assistantMessage)) return false
   if (containsForbiddenClinicalAdvice(parsed.data.capturedNote)) return false
   return true
 }

@@ -9,11 +9,10 @@ import { expect, test as base } from './fixtures.ts'
 
 type PreviewBrowserApp = Awaited<ReturnType<typeof startBrowserServer>>
 
-const test = base.extend<{ previewApp: PreviewBrowserApp }>({
-  previewApp: async ({ webRoot }, use) => {
-    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-previsit-e2e-'))
+const test = base.extend<{ patientRoot: string; previewApp: PreviewBrowserApp }>({
+  patientRoot: async ({ browserName }, use) => {
+    const dir = await mkdtemp(join(tmpdir(), `clinmesh-previsit-e2e-${browserName}-`))
     const patientRoot = join(dir, 'patient-h5')
-    let app: PreviewBrowserApp | undefined
     const previousNodeEnv = process.env.NODE_ENV
     try {
       process.env.NODE_ENV = 'production'
@@ -25,22 +24,66 @@ const test = base.extend<{ previewApp: PreviewBrowserApp }>({
       })
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = previousNodeEnv
-      app = await startBrowserServer(webRoot, {
-        patientRoot,
-        previewMode: true,
-        skipStartupExamVerification: true,
-      })
-      await use(app)
+      await use(patientRoot)
     } finally {
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = previousNodeEnv
-      await app?.close()
       await rm(dir, { force: true, recursive: true })
     }
+  },
+  previewApp: async ({ webRoot, patientRoot }, use) => {
+    const app = await startBrowserServer(webRoot, { patientRoot, previewMode: true, skipStartupExamVerification: true })
+    try { await use(app) } finally { await app.close() }
   },
 })
 
 test.describe.configure({ timeout: 120_000 })
+
+test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允许继续作答', async ({ page, webRoot, patientRoot }) => {
+  const first = '已记下您的描述。'
+  const answer = first + '您从什么时候开始听不清的？'
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const app = await startBrowserServer(webRoot, {
+    patientRoot,
+    previsitTrialEntry: true,
+    previewMode: true,
+    skipStartupExamVerification: true,
+    chatCompletionsProvider: {
+      async completeJson(input) {
+        if (input.schemaName !== 'previsit_intake_assist') throw new Error('unexpected model request')
+        const content = JSON.stringify({
+          action: 'ask', assistantMessage: answer, clinicalFocus: '起病时间', keepCurrentWidgets: false,
+          capturedNote: '', positiveFindings: [], deniedFindings: [], inferredDuration: '', widgets: [],
+        })
+        const cut = content.indexOf(first) + first.length
+        input.onTextDelta?.(content.slice(0, cut))
+        await hold
+        input.onTextDelta?.(content.slice(cut))
+        return { model: 'synthetic', content }
+      },
+    },
+  })
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(app.origin + '/p/previsit')
+    await page.getByRole('button', { name: /诊前助手/ }).click()
+    await page.getByRole('button', { name: '耳鸣 / 听力下降' }).click()
+    await expect(page.getByText(first, { exact: true })).toBeVisible()
+    await expect(page.locator('.cm-stream-cursor')).toBeAttached()
+    await expect(page.getByText('起病时间')).toHaveCount(0)
+    const composer = page.getByLabel('向医助补充病情或提问')
+    await expect(composer).toBeDisabled()
+    release()
+    await expect(page.getByText(answer, { exact: true })).toBeVisible()
+    await expect(page.getByText('起病时间')).toBeVisible()
+    await expect(page.locator('.cm-stream-cursor')).toHaveCount(0)
+    await expect(composer).toBeEnabled()
+  } finally {
+    release()
+    await app.close()
+  }
+})
 
 test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码问答与附件上传（无红旗熔断）→ 开始首诊 → 自动弹窗导入 7 项白名单与撤回', async ({ browser, page, previewApp }) => {
   const { origin, password } = previewApp
@@ -151,7 +194,7 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await expect(mobilePage.getByRole('button', { name: '高血压 / 高血脂', exact: true })).toBeVisible({ timeout: 10_000 })
   await mobilePage.getByLabel('向医助补充病情或提问').fill('慢病有哪些')
   await mobilePage.getByRole('button', { name: '发送' }).click()
-  await expect(mobilePage.getByText(/高血压、糖尿病、高血脂、冠心病/)).toBeVisible()
+  await expect(mobilePage.getByText(/常见「慢性病」主要包括高血压、糖尿病、高血脂、冠心病/)).toBeVisible()
   await expect(mobilePage.getByText('已顺手记入病情摘要')).toHaveCount(0)
   await mobilePage.getByRole('button', { name: '高血压 / 高血脂', exact: true }).click()
 

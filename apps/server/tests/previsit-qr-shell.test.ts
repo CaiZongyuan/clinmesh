@@ -1249,6 +1249,41 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(ruleAsk.factPatch?.capturedNote).toBeUndefined()
   })
 
+  it('中途插话按句预览，患者端断开后停止推理，不继续发出卡片或摘要', async () => {
+    const origin = 'http://patient.local'
+    const aborted = vi.fn()
+    const { runtime, password } = await createPrevisitRuntime({
+      patientPublicOrigin: origin,
+      chatCompletionsProvider: {
+        async completeJson(input) {
+          input.onTextDelta?.('{"assistantMessage":"这是指气不够用。还没说完')
+          return new Promise<never>((_resolve, reject) => {
+            input.signal!.addEventListener('abort', () => {
+              aborted()
+              reject(input.signal!.reason)
+            }, { once: true })
+          })
+        },
+      },
+    })
+    const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const visit = await createRegisteredCase(runtime, password)
+    const issued = issueEntryResponseSchema.parse(await (await issueEntry(runtime, registrar, visit.registration.registrationId)).json())
+    const exchanged = await exchangeEntry(runtime, issued.entryToken!, origin)
+    const response = await runtime.app.request('/api/patient-channel/previsit/assist', {
+      method: 'POST',
+      headers: {
+        origin, cookie: extractPatientCookie(exchanged), 'content-type': 'application/json',
+        accept: 'text/event-stream', 'x-patient-page': exchanged.headers.get('x-patient-page')!,
+      },
+      body: JSON.stringify({ mode: 'turn', respondent: 'self', turnNumber: 1, isInterjection: true, latestUserMessage: '气短是什么？' }),
+    })
+    const reader = response.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"type":"preview","text":"这是指气不够用。"}\n\n')
+    await reader.cancel()
+    expect(aborted).toHaveBeenCalledOnce()
+  })
+
   it('采集包只提供上下文，模型可自由追问、选卡和收尾，失败时保留原规则', async () => {
     const origin = 'http://192.168.1.93:51888'
     const payloads: unknown[] = []
@@ -1823,10 +1858,13 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       widgets: [],
     })
 
+    let releaseFirstSentence!: () => void
+    const hold = new Promise<void>(resolve => { releaseFirstSentence = resolve })
+    let unsafe = false
     const fakeUpstream = createServer((req, res) => {
       const chunks: Buffer[] = []
       req.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-      req.on('end', () => {
+      req.on('end', async () => {
         if ((req.url ?? '').includes('/chat/completions')) {
           const parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown }
           const requestedModel = typeof parsedBody.model === 'string' ? parsedBody.model : 'unknown'
@@ -1835,13 +1873,21 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
             model: requestedModel,
           })
           res.writeHead(200, { 'content-type': 'text/event-stream' })
-          res.write(`data: ${JSON.stringify({
-            id: 'chatcmpl_previsit_1',
-            object: 'chat.completion.chunk',
-            created: 1,
-            model: requestedModel,
-            choices: [{ index: 0, delta: { role: 'assistant', content: validPrevisitTurnJson }, finish_reason: null }],
+          const send = (content: string) => res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl_previsit_1', object: 'chat.completion.chunk', created: 1, model: requestedModel,
+            choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
           })}\n\n`)
+          if (unsafe) {
+            send('{"action":"ask","assistantMessage":"建议您立即服')
+            send('用阿司匹林。","capturedNote":"内部字段"}')
+          } else if (requestedModel === 'unified-byok-b') {
+            const end = validPrevisitTurnJson.indexOf('？') + 1
+            send(validPrevisitTurnJson.slice(0, end))
+            await hold
+            send(validPrevisitTurnJson.slice(end))
+          } else {
+            send(validPrevisitTurnJson)
+          }
           res.write(`data: ${JSON.stringify({
             id: 'chatcmpl_previsit_1',
             object: 'chat.completion.chunk',
@@ -1890,9 +1936,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       const patientCookie = extractPatientCookie(exchanged)
       const pageId = exchanged.headers.get('x-patient-page')!
 
-      const postAssistTurn = (body: Record<string, unknown>) => runtime.app.request('/api/patient-channel/previsit/assist', {
+      const postAssistTurn = (body: Record<string, unknown>, accept = 'application/json') => runtime.app.request('/api/patient-channel/previsit/assist', {
         method: 'POST',
         headers: {
+          accept,
           'content-type': 'application/json',
           cookie: patientCookie,
           origin: patientOrigin,
@@ -1963,14 +2010,32 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         turnNumber: 2,
         selectedComplaints: ['chest_pain'],
         latestUserMessage: '爬楼的时候更明显一些',
-      })
+      }, 'text/event-stream')
       expect(turn2Res.status).toBe(200)
-      const turn2 = previsitAssistResponseSchema.parse(await turn2Res.json())
-      expect(turn2.source).toBe('llm')
+      expect(turn2Res.headers.get('content-type')).toContain('text/event-stream')
+      expect(turn2Res.headers.get('cache-control')).toContain('no-store')
+      const reader = turn2Res.body!.pipeThrough(new TextDecoderStream()).getReader()
+      const first = await reader.read()
+      expect(first.value).toBe('data: {"type":"preview","text":"收到您胸口发闷的情况，请问活动或爬楼时症状会更明显吗？"}\n\n')
+      releaseFirstSentence()
+      let rest = ''
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) rest += chunk.value
+      expect(rest).not.toContain(secretApiKey)
+      const frames = rest.trim().split('\n\n').map(line => JSON.parse(line.slice(6)))
+      expect(frames[0]).toEqual({ type: 'preview', text: turn1.assistantMessage })
+      expect(frames.at(-1)).toEqual({ type: 'final', response: turn1 })
       expect(upstreamCalls).toEqual([
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-a' },
         { authHeader: `Bearer ${secretApiKey}`, model: 'unified-byok-b' },
       ])
+
+      // Even across chunk boundaries and a format repair, clinical advice must never reach the wire.
+      unsafe = true
+      const rejected = await postAssistTurn({ latestUserMessage: '我胸闷' }, 'text/event-stream')
+      const rejectedText = await rejected.text()
+      expect(rejectedText).not.toMatch(/阿司匹林|内部字段|建议您|preview/u)
+      expect(JSON.parse(rejectedText.trim().slice(6))).toMatchObject({ type: 'final', response: { source: 'rules' } })
+      expect(upstreamCalls).toHaveLength(4)
 
       // 3. 切换至 Mock 模式 -> 预问诊不请求上游，干净降级至规则引擎 (source: 'rules')
       const switchMockRes = await runtime.app.request('/api/agents/providers/active', {
@@ -1999,7 +2064,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(mockTurnRes.status).toBe(200)
       const mockTurn = previsitAssistResponseSchema.parse(await mockTurnRes.json())
       expect(mockTurn.source).toBe('rules')
-      expect(upstreamCalls).toHaveLength(2)
+      expect(upstreamCalls).toHaveLength(4)
 
       // 4. 清空工作台配置 -> 覆盖旧二维码会话绑定，继续安全走规则引擎
       const clearRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2023,7 +2088,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(unconfiguredTurnRes.status).toBe(200)
       const unconfiguredTurn = previsitAssistResponseSchema.parse(await unconfiguredTurnRes.json())
       expect(unconfiguredTurn.source).toBe('rules')
-      expect(upstreamCalls).toHaveLength(2)
+      expect(upstreamCalls).toHaveLength(4)
 
       // 5. 安全护栏：localProviders 关闭时拒绝 local (403)；SSRF 内网地址拒绝 (400)
       const localForbiddenRes = await runtime.app.request('/api/agents/providers/active', {
@@ -2053,6 +2118,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       expect(ssrfBlockedRes.status).toBe(400)
       expect(apiErrorSchema.parse(await ssrfBlockedRes.json()).error.code).toBe('LLM_SSRF_BLOCKED')
     } finally {
+      releaseFirstSentence()
       await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
     }
   })

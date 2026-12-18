@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
+import { StreamingJsonParser } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import { createApp } from './app.ts'
 import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
@@ -931,7 +932,25 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       completeJson: async (input) => {
         const target = resolvePrevisitModel(input.usageContext.workspaceId, input.sessionId)
         if (!target) return undefined
+        let partial: StreamingJsonParser | undefined
+        let previewLength = 0
+        const onTextDelta = (delta: string | null) => {
+          if (delta === null) {
+            partial = undefined
+            previewLength = 0
+            input.onPartialJson?.(undefined)
+            return
+          }
+          // Only inspect the leading fields. The full, unmodified response is validated separately.
+          const prefix = delta.slice(0, 4096 - previewLength)
+          if (!prefix) return
+          previewLength += prefix.length
+          partial ??= new StreamingJsonParser()
+          partial.append(prefix)
+          input.onPartialJson?.(partial.snapshot())
+        }
         const request = {
+          ...(input.onPartialJson ? { onTextDelta } : {}),
           jsonSchema: input.jsonSchema,
           maxAttempts: 2 as const,
           schemaName: input.schemaName,

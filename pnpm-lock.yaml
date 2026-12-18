@@ -60,6 +60,9 @@ catalogs:
     clsx:
       specifier: 2.1.1
       version: 2.1.1
+    eventsource-parser:
+      specifier: 3.1.1
+      version: 3.1.1
     hono:
       specifier: 4.13.3
       version: 4.13.3
@@ -268,6 +271,9 @@ importers:
       '@clinmesh/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      eventsource-parser:
+        specifier: 'catalog:'
+        version: 3.1.1
       react:
         specifier: 'catalog:'
         version: 19.2.3
@@ -365,6 +371,9 @@ importers:
       drizzle-orm:
         specifier: 0.45.2
         version: 0.45.2(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@13.0.3)(bun-types@1.4.0)(kysely@0.29.5)
+      eventsource-parser:
+        specifier: 'catalog:'
+        version: 3.1.1
       fast-xml-parser:
         specifier: 5.3.6
         version: 5.3.6

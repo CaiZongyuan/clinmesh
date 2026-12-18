@@ -15,7 +15,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
   | 'mockResponder' | 'mockTokensPerSecond' | 'previewMode' | 'hospitalPackId'
-  | 'patientRoot' | 'patientPublicOrigin'
+  | 'patientRoot' | 'patientPublicOrigin' | 'previsitTrialEntry'
   | 'diseasePackDirs' | 'diseasePacks' | 'diseasePackVerifyFingerprint' | 'registeredClinicianReviewers' | 'skipStartupExamVerification'
 >> & { qualityCompletions?: NonNullable<CreateClinMeshRuntimeOptions['chatCompletionsProvider']>['completeJson'] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))

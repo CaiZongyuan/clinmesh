@@ -1105,7 +1105,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(onAssist).toHaveBeenLastCalledWith(expect.objectContaining({
       isInterjection: true,
       latestUserMessage: '气短是什么意思',
-    }))
+    }), expect.any(Function))
     expect(screen.queryByRole('button', { name: '确认提交给医生' })).toBeNull()
     expect(screen.getByRole('button', { name: '耳鸣 / 听力下降' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '胸痛 / 胸闷 / 心慌' })).toBeTruthy()
@@ -1284,7 +1284,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       mode: 'turn',
       turnNumber: 2,
       latestUserMessage: '快走两百米就会发紧',
-    }))
+    }), expect.any(Function))
     expect(onAssist.mock.calls.at(-1)?.[0]?.isInterjection).toBeUndefined()
   })
 
