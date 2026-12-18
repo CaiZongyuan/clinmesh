@@ -56,6 +56,7 @@ const UNIT_LABELS_ZH: Readonly<Record<'second' | 'minute' | 'hour' | 'day' | 'we
 
 const QUALIFIER_TOKENS_ZH: Readonly<Record<string, string>> = {
   exertion: '劳力',
+  emotion: '情绪变化',
   rest: '休息',
   pain: '疼痛',
   pressure: '压迫感',
@@ -119,8 +120,10 @@ export function formatVisitFactLabel(fact: Pick<VisitFact, 'concept' | 'conceptN
 
   if (q.location) parts.push(translateToken(q.location, zh))
   if (q.character) parts.push(translateToken(q.character, zh))
-  if (q.trigger) {
-    const token = translateToken(q.trigger, zh)
+  for (const item of q.additionalCharacters ?? []) parts.push(translateToken(item, zh))
+  for (const item of [q.trigger, ...q.additionalTriggers ?? []]) {
+    if (!item) continue
+    const token = translateToken(item, zh)
     parts.push(zh ? (token.includes('诱发') ? token : `${token}诱发`) : token)
   }
   if (q.timing) parts.push(translateToken(q.timing, zh))

@@ -12,9 +12,9 @@ const range = { min: amount, max: amount, approx: z.optional(z.boolean()) }
 const uncertain = z.object({ numeric: z.literal(false), text: z.optional(z.string()) })
 const duration = z.union([z.string(), uncertain, z.object({ ...range, unit })])
 const qualifiers = z.partial(z.object({
-  trigger: z.string(), relief: z.string(), onset: duration, episodeDuration: duration,
+  trigger: z.string(), additionalTriggers: z.array(z.string()), relief: z.string(), onset: duration, episodeDuration: duration,
   frequency: z.union([z.string(), uncertain, z.object({ ...range, per: unit })]),
-  character: z.string(), severity: z.union([z.string(), amount, uncertain]),
+  character: z.string(), additionalCharacters: z.array(z.string()), severity: z.union([z.string(), amount, uncertain]),
   context: z.string(), location: z.string(), timing: z.string(), example: z.string(), years: z.union([amount, duration]),
   source: z.string(), current: z.boolean(), quitAgo: duration, adherence: z.string(), stoppedAgo: duration,
 }))
