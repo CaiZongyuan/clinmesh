@@ -1,4 +1,3 @@
-import type { OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   AmbientTriggerRun,
   EncounterReviewFieldChange,
@@ -8,40 +7,23 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
   BotIcon,
-  CheckIcon,
   CircleAlertIcon,
   ClockIcon,
   FileDiffIcon,
-  PauseIcon,
-  PlayIcon,
-  RefreshCwIcon,
-  SparklesIcon,
-  XIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { useAssistantRailControls } from '../../shell/advice-slot.tsx'
+import { useMemo, useState } from 'react'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { askAdvice, formatToolDisplayName } from '../assistant/index.ts'
+import { formatToolDisplayName } from '../assistant/index.ts'
 import {
-  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
-  clinicalDocumentFieldToChangesetPath,
-  findOpenDraftGroup,
-} from '../clinical-proposal/index.ts'
-import {
-  encounterReviewQueryKey,
   useEncounterReviewQuery,
   useEncounterReviewStore,
-  usePauseAmbientTrigger,
-  useRetryAmbientTrigger,
   type EncounterReviewTab,
 } from './encounter-review-store.ts'
-import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceWindow } from './source-window.tsx'
 
 type TimelineFilter = 'all' | 'previsit' | 'dialogue' | 'evidence' | 'record'
@@ -102,17 +84,10 @@ function formatSourceRefLabel(ref: string, zh: boolean): string {
   if (ref.startsWith('AmbientScribeSegment/')) return zh ? '面对面听写原话' : 'Face-to-face scribe'
   if (ref.startsWith('DocumentReference/')) return zh ? '外院核验原件' : 'Verified outside record'
   if (ref.startsWith('ClinicalReportedFact/')) return zh ? '已采信临床事实' : 'Adopted clinical fact'
-  if (ref.startsWith('DiagnosticReport/')) return zh ? '本院已阅检查报告' : 'Reviewed hospital report'
+  if (ref.startsWith('DiagnosticReport/')) return zh ? '本院检查报告' : 'Hospital report'
   if (ref.startsWith('Encounter/')) return zh ? '本次门诊就诊记录' : 'Current encounter record'
   if (ref.startsWith('Previsit')) return zh ? '诊前预问诊记录' : 'Pre-visit intake'
   return zh ? '本次就诊关联依据' : 'Linked visit evidence'
-}
-
-function formatAdvicePackLabel(packId: string, zh: boolean): string {
-  if (packId.includes('coronary') || packId.includes('chest')) {
-    return zh ? '心血管内科循证建议' : 'Cardiology clinical guidance'
-  }
-  return zh ? '专病循证建议' : 'Clinical guidance'
 }
 
 function changeStatusMeta(status: EncounterReviewFieldChange['status'], zh: boolean): {
@@ -128,6 +103,8 @@ function changeStatusMeta(status: EncounterReviewFieldChange['status'], zh: bool
       return { label: zh ? '已采纳' : 'Adopted', variant: 'success' }
     case 'kept':
       return { label: zh ? '已保留原文' : 'Kept doctor text', variant: 'outline' }
+    case 'unknown':
+      return { label: zh ? '未知' : 'Unknown', variant: 'outline' }
     case 'manual':
       return { label: zh ? '医生手写' : 'Clinician edit', variant: 'secondary' }
   }
@@ -135,6 +112,7 @@ function changeStatusMeta(status: EncounterReviewFieldChange['status'], zh: bool
 
 function sourceKindLabel(sourceKind: EncounterReviewFieldChange['sourceKind'], zh: boolean): string {
   const map: Record<EncounterReviewFieldChange['sourceKind'], [string, string]> = {
+    unknown: ['未知', 'Unknown'],
     previsit: ['预问诊', 'Previsit'],
     'ambient-trigger': ['后台整理', 'Ambient draft'],
     'report-summary': ['报告摘要', 'Report summary'],
@@ -162,65 +140,28 @@ function runStatusMeta(status: AmbientTriggerRun['status'], zh: boolean): {
   }
 }
 
-function mapFieldKeyToChangesetPath(field: string): string {
-  if (field.startsWith('clinicalNote.')) return field
-  if (field in CLINICAL_DOCUMENT_TO_NOTE_FIELD) {
-    return clinicalDocumentFieldToChangesetPath(field as keyof typeof CLINICAL_DOCUMENT_TO_NOTE_FIELD)
-  }
-  return `clinicalNote.${field}`
-}
-
 export function EncounterReviewWindow({
   caseId,
-  hostManaged = false,
   patientName,
   locale,
-  readOnly = false,
 }: {
   caseId: string
-  hostManaged?: boolean
   patientName: string
   locale: WorkspaceLocale
-  readOnly?: boolean | undefined
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
-  const queryClient = useQueryClient()
-  const railControls = useAssistantRailControls()
-  const changesetContext = useOutpatientChangeset()
-  const controller = changesetContext?.clinicalProposalEnabled ? changesetContext.controller : undefined
-
   const open = useEncounterReviewStore(state => state.open && state.caseId === caseId)
   const tab = useEncounterReviewStore(state => state.tab)
-  const focusField = useEncounterReviewStore(state => state.focusField)
-  const focusAdviceRevision = useEncounterReviewStore(state => state.focusAdviceRevision)
-  const focusItemId = useEncounterReviewStore(state => state.focusItemId)
   const restoreTarget = useEncounterReviewStore(state => state.restoreTarget)
   const setTab = useEncounterReviewStore(state => state.setTab)
   const closeReview = useEncounterReviewStore(state => state.closeReview)
-  const setMountedCaseId = useEncounterReviewStore(state => state.setMountedCaseId)
-
-  useEffect(() => {
-    if (hostManaged) return
-    setMountedCaseId(caseId)
-    return () => {
-      if (useEncounterReviewStore.getState().mountedCaseId === caseId) {
-        setMountedCaseId(null)
-      }
-    }
-  }, [caseId, hostManaged, setMountedCaseId])
-
   const reviewQuery = useEncounterReviewQuery(caseId, open)
-  const pauseMutation = usePauseAmbientTrigger(caseId)
-  const retryMutation = useRetryAmbientTrigger(caseId)
 
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all')
   const [selectedTimelineId, setSelectedTimelineId] = useState<string | null>(null)
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [selectedAdviceRev, setSelectedAdviceRev] = useState<number | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-  const [askFailed, setAskFailed] = useState(false)
-  const [resolvingChangeId, setResolvingChangeId] = useState<string | null>(null)
 
   const data = reviewQuery.data
   const filteredTimeline = useMemo(
@@ -228,26 +169,26 @@ export function EncounterReviewWindow({
     [data?.timeline, timelineFilter],
   )
   const recordChanges = data?.recordChanges ?? []
-  const agentWorkLog = data?.agentWorkLog ?? []
   const adviceHistory = data?.adviceHistory ?? []
+  const unknown = zh ? '未知' : 'Unknown'
+  const agentWorkLog = [
+    ...(data?.agentWorkLog ?? []),
+    ...(data?.adviceRuns ?? []).map((run, index) => ({
+      runId: `advice:${run.startedAt}:${index}`,
+      source: 'advice' as const,
+      triggerLabel: `${zh ? '诊疗建议' : 'Advice'} · ${run.trigger}`,
+      startedAt: run.startedAt,
+      status: run.status,
+      summary: run.revision === undefined
+        ? undefined
+        : adviceHistory.find(item => item.revision === run.revision)?.guidance.title ?? unknown,
+      inputFactVersion: run.factVersion,
+      errorMessage: run.failureReason,
+      affectedFields: [],
+      toolCalls: [],
+    })),
+  ].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
   const latestAdviceRevision = adviceHistory[0]?.revision
-
-  useEffect(() => {
-    if (!open) return
-    setActionError(null)
-    setAskFailed(false)
-    if (focusItemId) setSelectedTimelineId(focusItemId)
-    if (focusAdviceRevision !== null) setSelectedAdviceRev(focusAdviceRevision)
-  }, [open, focusItemId, focusAdviceRevision])
-
-  useEffect(() => {
-    if (!open || !focusField || recordChanges.length === 0) return
-    const noteField = focusField in CLINICAL_DOCUMENT_TO_NOTE_FIELD
-      ? CLINICAL_DOCUMENT_TO_NOTE_FIELD[focusField as keyof typeof CLINICAL_DOCUMENT_TO_NOTE_FIELD]
-      : focusField
-    const match = recordChanges.find(item => item.field === focusField || item.field === noteField)
-    if (match) setSelectedChangeId(match.id)
-  }, [open, focusField, recordChanges])
 
   if (!open) return null
 
@@ -286,67 +227,6 @@ export function EncounterReviewWindow({
     if (activeIndex > 0) goNewer = () => setSelectedAdviceRev(adviceHistory[activeIndex - 1]!.revision)
   }
 
-  async function handleAdoptChange(change: EncounterReviewFieldChange) {
-    if (!controller || readOnly || !change.groupId || !change.draftId) return
-    setActionError(null)
-    setResolvingChangeId(change.id)
-    try {
-      const noteGroup = findOpenDraftGroup(controller.changeset, 'clinical-note')
-      const liveDraft = noteGroup?.agentDrafts.find(draft => draft.draftId === change.draftId)
-      if (liveDraft && liveDraft.kind === 'fill') {
-        await controller.adoptMutation.mutateAsync({
-          scope: 'entry',
-          groupId: change.groupId,
-          draftId: change.draftId,
-          ...(liveDraft.stale || change.stale ? { confirmStale: true } : {}),
-        })
-      } else if (change.proposedValue !== undefined) {
-        const fieldPath = mapFieldKeyToChangesetPath(change.field)
-        await controller.enqueueEdit([{
-          groupKind: 'clinical-note',
-          groupId: change.groupId,
-          action: 'patch',
-          operations: [{
-            kind: 'set',
-            fieldPath,
-            value: change.proposedValue,
-            adoptedFromDraftId: change.draftId,
-            ...(liveDraft?.stale || change.stale ? { confirmStale: true } : {}),
-          }],
-        }])
-      }
-      await queryClient.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : (zh ? '采纳失败，请核对最新病历版本。' : 'Unable to adopt suggestion.'))
-    } finally {
-      setResolvingChangeId(null)
-    }
-  }
-
-  async function handleKeepDoctorText(change: EncounterReviewFieldChange) {
-    if (!controller || readOnly || !change.groupId || !change.draftId) return
-    setActionError(null)
-    setResolvingChangeId(change.id)
-    try {
-      controller.dismissDraft(change.groupId, change.draftId)
-      await queryClient.invalidateQueries({ queryKey: encounterReviewQueryKey(caseId) })
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : (zh ? '操作失败，请重试。' : 'Action failed.'))
-    } finally {
-      setResolvingChangeId(null)
-    }
-  }
-
-  function handleAskCurrentAdvice(entry: OutpatientAdviceRevision) {
-    railControls?.openRail('chat')
-    if (!askAdvice(caseId, entry, false)) {
-      setAskFailed(true)
-      return
-    }
-    setAskFailed(false)
-    closeReview()
-  }
-
   const tabs: ReadonlyArray<{
     id: EncounterReviewTab
     label: string
@@ -362,7 +242,7 @@ export function EncounterReviewWindow({
     },
     {
       id: 'agent-work',
-      label: zh ? 'Agent 工作记录' : 'Agent log',
+      label: zh ? '助手工作记录' : 'Agent log',
       badge: data?.activeTriggerStatus === 'running'
         ? (zh ? '运行中' : 'Running')
         : data?.activeTriggerStatus === 'failed'
@@ -408,33 +288,6 @@ export function EncounterReviewWindow({
               </Button>
             ))}
           </div>
-
-          {!readOnly && data ? (
-            <div className="flex items-center gap-1.5">
-              <Button
-                agentResponsibility
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={pauseMutation.isPending}
-                onClick={() => pauseMutation.mutate(!data.paused)}
-              >
-                {data.paused ? <PlayIcon aria-hidden="true" className="size-3" /> : <PauseIcon aria-hidden="true" className="size-3" />}
-                <span>{data.paused ? (zh ? '恢复后台整理' : 'Resume ambient') : (zh ? '暂停后台整理' : 'Pause ambient')}</span>
-              </Button>
-              <Button
-                agentResponsibility
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={retryMutation.isPending}
-                onClick={() => retryMutation.mutate()}
-              >
-                <RefreshCwIcon aria-hidden="true" className={cn('size-3', retryMutation.isPending && 'animate-spin')} />
-                <span>{zh ? '立即整理' : 'Refresh drafts'}</span>
-              </Button>
-            </div>
-          ) : null}
         </div>
 
         {reviewQuery.isPending ? (
@@ -475,7 +328,7 @@ export function EncounterReviewWindow({
                     ))}
                   </div>
                   {filteredTimeline.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-muted-foreground">{zh ? '当前筛选下暂无事件' : 'No timeline events'}</p>
+                    <p className="py-6 text-center text-xs text-muted-foreground">{timelineFilter === 'all' ? unknown : zh ? '当前筛选下暂无事件' : 'No timeline events'}</p>
                   ) : (
                     <ul className="space-y-1.5">
                       {filteredTimeline.map(entry => {
@@ -513,7 +366,7 @@ export function EncounterReviewWindow({
 
               {tab === 'record-changes' ? (
                 recordChanges.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">{zh ? '暂无病历字段变化记录' : 'No record changes yet'}</p>
+                  <p className="py-6 text-center text-xs text-muted-foreground">{unknown}</p>
                 ) : (
                   <ul className="space-y-1.5">
                     {recordChanges.map(change => {
@@ -552,7 +405,7 @@ export function EncounterReviewWindow({
 
               {tab === 'agent-work' ? (
                 agentWorkLog.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">{zh ? '尚无后台 Agent 整理记录' : 'No agent work runs yet'}</p>
+                  <p className="py-6 text-center text-xs text-muted-foreground">{unknown}</p>
                 ) : (
                   <ul className="space-y-1.5">
                     {agentWorkLog.map(run => {
@@ -576,7 +429,7 @@ export function EncounterReviewWindow({
                             </div>
                             <p className="mt-1 line-clamp-2 text-muted-foreground">{run.summary}</p>
                             <div className="mt-1 flex w-full items-center justify-between text-[11px] text-muted-foreground">
-                              <span>{run.affectedFields.length > 0 ? (zh ? `影响 ${run.affectedFields.length} 项` : `${run.affectedFields.length} fields`) : (zh ? '无新增改动' : 'No changes')}</span>
+                              <span>{run.source === 'advice' ? null : run.affectedFields.length > 0 ? (zh ? `影响 ${run.affectedFields.length} 项` : `${run.affectedFields.length} fields`) : (zh ? '无新增改动' : 'No changes')}</span>
                               <time className="tabular-nums">{formatClinicalDateTime(run.startedAt, locale)}</time>
                             </div>
                           </Button>
@@ -589,7 +442,7 @@ export function EncounterReviewWindow({
 
               {tab === 'advice' ? (
                 adviceHistory.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-muted-foreground">{zh ? '暂无循证建议演化记录' : 'No clinical advice revisions yet'}</p>
+                  <p className="py-6 text-center text-xs text-muted-foreground">{unknown}</p>
                 ) : (
                   <ul className="space-y-1.5">
                     {adviceHistory.map(entry => {
@@ -630,13 +483,6 @@ export function EncounterReviewWindow({
 
             {/* Right detail pane */}
             <div className="max-h-[58vh] space-y-4 overflow-y-auto p-4 text-sm wrap-anywhere">
-              {actionError ? (
-                <Alert variant="destructive">
-                  <CircleAlertIcon aria-hidden="true" />
-                  <AlertDescription className="text-xs">{actionError}</AlertDescription>
-                </Alert>
-              ) : null}
-
               {tab === 'timeline' && activeTimeline ? (
                 <article className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -731,31 +577,6 @@ export function EncounterReviewWindow({
                     </div>
                   ) : null}
 
-                  {activeChange.status === 'pending-review' && activeChange.draftId && activeChange.groupId && !readOnly && controller ? (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                      <Button
-                        agentResponsibility
-                        type="button"
-                        size="sm"
-                        disabled={resolvingChangeId === activeChange.id || controller.adoptMutation.isPending || controller.editMutation.isPending}
-                        onClick={() => { void handleAdoptChange(activeChange) }}
-                      >
-                        <CheckIcon aria-hidden="true" className="size-3.5" />
-                        <span>{zh ? '采纳助手建议' : 'Adopt assistant suggestion'}</span>
-                      </Button>
-                      <Button
-                        agentResponsibility
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={resolvingChangeId === activeChange.id || controller.dismissMutation.isPending}
-                        onClick={() => { void handleKeepDoctorText(activeChange) }}
-                      >
-                        <XIcon aria-hidden="true" className="size-3.5" />
-                        <span>{zh ? '保留我的内容' : 'Keep my content'}</span>
-                      </Button>
-                    </div>
-                  ) : null}
                 </article>
               ) : null}
 
@@ -774,7 +595,17 @@ export function EncounterReviewWindow({
                     </time>
                   </div>
 
-                  <p className="leading-relaxed text-foreground">{activeRun.summary}</p>
+                  {activeRun.source !== 'assistant-chat' && <p className="text-xs text-muted-foreground">
+                    {zh ? '输入事实版本' : 'Fact version'} · {activeRun.inputFactVersion ?? unknown}
+                  </p>}
+                  {activeRun.summary && <p className="leading-relaxed text-foreground">{activeRun.summary}</p>}
+                  {activeRun.source === 'ambient-trigger' && activeRun.output?.proposals.map((item, index) => (
+                    <section key={index} className="space-y-1 rounded-lg border p-3">
+                      <h4 className="font-medium">{formatClinicalFieldLabel(item.field, zh)}</h4>
+                      <p>{item.value}</p>
+                      <p className="text-xs text-muted-foreground">{item.rationale} · “{item.sourceQuote}”</p>
+                    </section>
+                  ))}
 
                   {activeRun.errorMessage ? (
                     <Alert variant="destructive">
@@ -794,7 +625,7 @@ export function EncounterReviewWindow({
                     </div>
                   ) : null}
 
-                  <div className="space-y-1.5">
+                  {activeRun.source !== 'advice' && <div className="space-y-1.5">
                     <h4 className="text-xs font-medium text-muted-foreground">{zh ? '工具调用记录' : 'Tool calls'}</h4>
                     {activeRun.toolCalls.length === 0 ? (
                       <p className="text-xs text-muted-foreground">{zh ? '无工具调用记录' : 'No tool calls recorded'}</p>
@@ -813,23 +644,7 @@ export function EncounterReviewWindow({
                         ))}
                       </ul>
                     )}
-                  </div>
-
-                  {!readOnly && (activeRun.canRetry || activeRun.status === 'failed') ? (
-                    <div className="border-t border-border pt-3">
-                      <Button
-                        agentResponsibility
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={retryMutation.isPending}
-                        onClick={() => retryMutation.mutate()}
-                      >
-                        <RefreshCwIcon aria-hidden="true" className={cn('size-3.5', retryMutation.isPending && 'animate-spin')} />
-                        <span>{zh ? '重试整理' : 'Retry trigger'}</span>
-                      </Button>
-                    </div>
-                  ) : null}
+                  </div>}
                 </article>
               ) : null}
 
@@ -839,14 +654,23 @@ export function EncounterReviewWindow({
                     <Badge variant="info">{zh ? `第 ${activeAdvice.revision} 版` : `v${activeAdvice.revision}`}</Badge>
                     <span>{formatClinicalDateTime(activeAdvice.recordedAt, locale)}</span>
                     <span>·</span>
-                    <span>{formatAdvicePackLabel(activeAdvice.packId, zh)}</span>
+                    <span>{activeAdvice.packId ? [activeAdvice.packId, activeAdvice.packVersion].join(' · ') : (zh ? '通用建议' : 'General advice')}</span>
                     {activeAdvice.guidance.generationMode === 'degraded' ? (
                       <Badge variant="warning">{zh ? '降级模式' : 'Degraded'}</Badge>
                     ) : null}
                   </div>
-                  <h3 className="text-base font-semibold text-foreground">{activeAdvice.guidance.title}</h3>
-                  <p className="leading-relaxed text-foreground">{activeAdvice.guidance.explanation}</p>
-                  <p className="text-xs text-warning">{activeAdvice.guidance.limitation}</p>
+                  <h3 className="text-base font-semibold text-foreground">{activeAdvice.general?.judgment ?? activeAdvice.guidance.title}</h3>
+                  {activeAdvice.general ? <>
+                    {activeAdvice.general.questions.map(question => <p key={question}>{question}</p>)}
+                    {activeAdvice.general.missing.map(item => <p className="text-xs text-warning" key={item}>{item}</p>)}
+                  </> : <>
+                    <p className="leading-relaxed text-foreground">{activeAdvice.guidance.explanation}</p>
+                    <p className="text-xs text-warning">{activeAdvice.guidance.limitation}</p>
+                  </>}
+                  {activeAdvice.candidates?.map(item => <section key={item.id}>
+                    <p>{item.label}</p>
+                    <p className="text-xs text-muted-foreground">{item.source}</p>
+                  </section>)}
 
                   {activeAdvice.guidance.changeReason ? (
                     <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -858,7 +682,7 @@ export function EncounterReviewWindow({
 
                   <section className="space-y-1.5">
                     <h4 className="text-xs font-semibold text-muted-foreground">{zh ? '当时支持证据' : 'Evidence snapshot'}</h4>
-                    {(activeAdvice.complaint.facts?.length ? activeAdvice.complaint.facts : [activeAdvice.complaint]).map((fact, idx) => (
+                    {activeAdvice.complaint && (activeAdvice.complaint.facts?.length ? activeAdvice.complaint.facts : [activeAdvice.complaint]).map((fact, idx) => (
                       <p key={idx} className="text-xs text-foreground">
                         {zh ? `诊前第 ${fact.turn} 轮 · v${fact.version}　${fact.quote}` : `Previsit #${fact.turn} · v${fact.version}: ${fact.quote}`}
                       </p>
@@ -910,17 +734,7 @@ export function EncounterReviewWindow({
                     )}
                   </section>
 
-                  {activeAdvice.revision === latestAdviceRevision ? (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                      <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => handleAskCurrentAdvice(activeAdvice)}>
-                        <SparklesIcon aria-hidden="true" className="size-3.5 text-info" />
-                        <span>{zh ? '为什么这样建议？' : 'Why this advice?'}</span>
-                      </Button>
-                      {askFailed ? (
-                        <span role="status" className="text-xs text-warning">{zh ? '当前助手会话不可用，请先确认右侧助手已就绪。' : 'Assistant chat is unavailable right now.'}</span>
-                      ) : null}
-                    </div>
-                  ) : (
+                  {activeAdvice.revision !== latestAdviceRevision && (
                     <p className="border-t border-border pt-2 text-xs text-muted-foreground">
                       {zh ? '历史版本为只读快照，供回溯诊疗演变依据。' : 'Historical revision snapshot is read-only.'}
                     </p>

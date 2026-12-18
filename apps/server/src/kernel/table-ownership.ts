@@ -135,6 +135,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inventory_lot: { owner: 'pharmacy' },
   inventory_movement: { owner: 'pharmacy' },
   no_medication_conclusion: { owner: 'pharmacy' },
+  no_medication_conclusion_withdrawal: { owner: 'pharmacy' },
   prescription: { owner: 'pharmacy' },
   prescription_authorship: { owner: 'pharmacy' },
   prescription_draft_state: { owner: 'pharmacy' },
@@ -209,6 +210,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_prompt_card_dismissal: { owner: 'cds' },
   clinical_prompt_card_snapshot: { owner: 'cds' },
   outpatient_advice_revision: { owner: 'cds' },
+  outpatient_advice_run: { owner: 'cds' },
   clinical_prompt_safety_block_audit: { owner: 'cds' },
   clinical_quality_override: { owner: 'cds' },
   clinical_risk_assessment: { owner: 'cds' },
@@ -298,6 +300,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   synthetic_patient_profile_revision: { owner: 'case-simulation' },
 
   // L4: agent-runtime (artifacts, model bindings, usage & task recovery)
+  ambient_trigger_run: { owner: 'agent-runtime' },
   agent_artifact_versions: { owner: 'agent-runtime' },
   agent_artifacts: { owner: 'agent-runtime' },
   ai_model_binding: { owner: 'agent-runtime' },

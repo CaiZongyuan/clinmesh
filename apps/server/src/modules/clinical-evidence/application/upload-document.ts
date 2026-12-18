@@ -105,12 +105,14 @@ function saveDocument(unit: UnitOfWork, store: PatientDocumentStore, policy: () 
       dataSchema: z.strictObject({ documentId: z.uuid(), version: z.literal(1) }),
       authorize: () => {
         if (!target) return
-        parent = current.verified ? store.list(current).find(row => row.document_id === target.id) : undefined
+        if (!current.verified && !(current.canReplaceOwn && store.ownsUpload(sessionId, target.id))) denied()
+        parent = store.list(current, current.verified ? undefined : scopeId).find(row => row.document_id === target.id)
         if (!parent) denied()
       },
     }, (transaction) => {
       const limits = policy()
-      if (target && (target.version !== '1' || parent?.version !== 1 || parent.expires_at <= Date.now())) {
+      if (target && (target.version !== '1' || parent?.version !== 1 || parent.expires_at <= Date.now()
+        || store.list(current).some(row => row.supplements === target.id))) {
         throw new CommandConflictError('Document unavailable')
       }
       if (bytes.length > limits.fileBytes || store.used(sessionId) + bytes.length > limits.sessionBytes) throw new TooLarge()

@@ -476,7 +476,7 @@ describe('W3-30 P1-1: 空草稿组清理与下游退回重签', () => {
 
     const prop1 = await s.propose(edited.rev, 'turn-note-1', [{
       groupKind: 'clinical-note',
-      entries: [{ draftId: 'draft-fu-1', fieldPath: 'clinicalNote.followUp', operation: 'set', value: '三日后复诊' }],
+      entries: [{ draftId: 'draft-fu-1', fieldPath: 'clinicalNote.followUp', operation: 'set', value: '一周后复诊，症状变化提前就诊。' }],
     }])
     expect(prop1.status, await prop1.clone().text()).toBe(200)
     const proposed1 = proposeClinicalChangesetResponseSchema.parse(await prop1.json()).data.changeset

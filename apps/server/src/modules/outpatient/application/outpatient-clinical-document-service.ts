@@ -1,3 +1,4 @@
+import { signedOriginSnapshot } from '../domain/signed-document-origin.ts'
 import { clinicalNoteGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { fhirResourceSchema, type FhirResource } from '@clinmesh/contracts/fhir'
@@ -5,6 +6,8 @@ import {
   cancelClinicalDocumentSignResponseSchema,
   clinicalDocumentAgentFactSchema,
   clinicalDocumentContentSchema,
+  clinicalDocumentOriginSnapshotSchema,
+  type ClinicalDocumentOriginSnapshot,
   clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentRevisionResponseSchema,
@@ -39,6 +42,7 @@ import { freezeCatalogCoverageJson, readConfigInsuranceCoverage } from '../../bi
 import {
   clinicalDocumentBundleIdentifierSystem,
   clinicalDocumentRevisionDefinition,
+  missingRevisionFields,
   clinicalSignExpectedVersionsSchema,
   clinicalVisitKindSystem,
   clinicalVisitTypes,
@@ -90,9 +94,14 @@ export class OutpatientClinicalDocumentService {
     return this.#context.documents.findSignedDocumentRoot(context, caseId) !== undefined
   }
 
-  clinicalDocumentState(context: ActorContext, caseId: string) {
+  clinicalDocumentState(
+    context: ActorContext,
+    caseId: string,
+    investigations: ReturnType<OutpatientWorkflowContext['visitInvestigations']> | undefined,
+  ) {
     const clinicalDocumentDraft = this.#context.documents.findStructuredDocumentDraft(context, caseId)
     const signed = this.structuredClinicalDocuments(context, caseId)
+    const latest = signed.at(-1)
     return {
       clinicalDocument: clinicalDocumentDraft === undefined && signed.length === 0
         ? undefined
@@ -104,6 +113,8 @@ export class OutpatientClinicalDocumentService {
                 version: clinicalDocumentDraft.version,
               },
             }),
+            ...(latest && investigations && this.#context.requiresReportUpdate(context, latest.compositionId, investigations)
+              ? { requiresReportUpdate: true } : {}),
             signed,
           },
       signedCount: signed.length,
@@ -142,7 +153,7 @@ export class OutpatientClinicalDocumentService {
     return Object.keys(drafts).length === 0 ? undefined : drafts
   }
 
-  encounterCompletionPolicy(context: ActorContext, encounterId: string): EncounterCompletionPreview {
+  encounterCompletionPolicy(context: ActorContext, encounterId: string, signing = true): EncounterCompletionPreview {
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
     const access = this.#context.assertCaseReadable(context, outpatientCase.case_id, outpatientCase.patient_id)
     if (access.source === 'unit-pool') {
@@ -161,7 +172,8 @@ export class OutpatientClinicalDocumentService {
     const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed') === true
     const documents = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const signedDocument = documents.at(-1)
-    const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id)
+    const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id, signing)
+    const reports = this.#context.hasDiagnostics ? this.#context.diagnostics.visitReports(context, outpatientCase.case_id) : []
     const medicationConclusion = this.#context.medicationConclusion.evaluate(
       context,
       outpatientCase.case_id,
@@ -197,6 +209,7 @@ export class OutpatientClinicalDocumentService {
       hasPendingDiagnosisDraft,
       hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
     })
+    if (reports.length) basePolicy.reports = reports
     const extraItems = this.#context.encounterCompletionExtension?.evaluateCompletionConditions(
       context,
       outpatientCase.case_id,
@@ -221,15 +234,15 @@ export class OutpatientClinicalDocumentService {
     return this.encounterCompletionPolicy(context, encounterId)
   }
 
-  completeEncounter(input: {
+  async completeEncounter(input: {
     clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
     encounterId: string
     expectedVersions: Record<string, string>
     idempotencyKey: string
-  }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>> {
+  }): Promise<CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>>> {
     const expectedReference = `Encounter/${input.encounterId}`
-    return this.#context.commands.execute({
+    const invocation = {
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -256,9 +269,19 @@ export class OutpatientClinicalDocumentService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'encounter.complete',
-    }, transaction => {
+    }
+    const replay = this.#context.commands.replayIfExists(invocation)
+    if (replay) return replay
+    invocation.authorize()
+    const caseId = this.#context.caseByEncounter(input.context, input.encounterId).case_id
+    const pending = this.#context.hasDiagnostics && this.#context.diagnostics.pendingSameVisitReview(input.context, caseId)
+    const review = pending && pending.length
+      ? await this.#context.diagnostics.prepareSameVisitReview(input.context, caseId, pending)
+      : undefined
+    return this.#context.commands.execute(invocation, transaction => {
       this.#context.assertExpectedVersions(input.expectedVersions, [expectedReference])
-      const policy = this.encounterCompletionPolicy(input.context, input.encounterId)
+      const reviewEffects = review?.(`complete:${input.idempotencyKey}`) ?? []
+      const policy = this.encounterCompletionPolicy(input.context, input.encounterId, false)
       if (!policy.canComplete) {
         const incompleteItems = policy.items.filter(item => item.status === 'incomplete')
         const missing = incompleteItems.map(item => item.statusText)
@@ -365,7 +388,7 @@ export class OutpatientClinicalDocumentService {
           kind: 'updated' as const,
           reference: `Encounter/${input.encounterId}`,
           versionId: completedEncounter.meta.versionId,
-        }, ...handoffEffects, ...quality.effects],
+        }, ...reviewEffects, ...handoffEffects, ...quality.effects],
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
@@ -1115,6 +1138,7 @@ export class OutpatientClinicalDocumentService {
   reviseClinicalDocument(input: {
     compositionId: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     expectedVersions: Record<string, string>
     idempotencyKey: string
@@ -1218,7 +1242,12 @@ export class OutpatientClinicalDocumentService {
           'The structured Clinical Document requires structured revision content',
         )
       }
-      if ('document' in input.revision) {
+      const encounter = transaction.fhir.read(input.context, 'Encounter', source.encounter_id)
+      if ('document' in input.revision && structuredSource) {
+        const afterReports = encounter.status === 'in-progress'
+          && this.#context.requiresReportUpdate(input.context, input.compositionId, this.#context.visitInvestigations(input.context, source.case_id))
+        const missing = missingRevisionFields(structuredSource, input.revision.document, afterReports)
+        if (missing.length) throw new WorkflowError('WORKFLOW_CONFLICT', '请更新' + missing.join('、'))
         this.#assertClinicalHistoryComplete(input.context, source.encounter_id, input.revision.document)
       }
       const now = this.#context.virtualTime(input.context)
@@ -1276,6 +1305,10 @@ export class OutpatientClinicalDocumentService {
         source.document_id,
       ) + 1
       this.#context.documents.insertSignedClinicalDocumentRevision(input.context, {
+        originSnapshotJson: 'document' in input.revision
+          ? signedOriginSnapshot(input.revision.document, input.context.actorId, now, input.originSnapshot,
+            this.structuredClinicalDocuments(input.context, source.case_id).find(doc => doc.documentId === source.document_id))
+          : undefined,
         documentId,
         sourceDocumentId: source.document_id,
         compositionId,
@@ -1284,7 +1317,6 @@ export class OutpatientClinicalDocumentService {
         signedBy: input.context.actorId,
         signedAt: now,
       })
-      const encounter = transaction.fhir.read(input.context, 'Encounter', source.encounter_id)
       const draftEffects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = []
       if (
         'document' in input.revision
@@ -1685,6 +1717,7 @@ export class OutpatientClinicalDocumentService {
   signStructuredClinicalDocument(input: {
     commitToken: string
     context: ActorContext
+    originSnapshot?: ClinicalDocumentOriginSnapshot | undefined
     draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedVersions: Record<string, string>
@@ -1803,6 +1836,7 @@ export class OutpatientClinicalDocumentService {
       })
       const documentId = uuidv7()
       this.#context.documents.insertSignedClinicalDocument(input.context, {
+        originSnapshotJson: signedOriginSnapshot(document, input.context.actorId, now, input.originSnapshot),
         documentId,
         caseId: outpatientCase.case_id,
         compositionId,
@@ -1853,6 +1887,7 @@ export class OutpatientClinicalDocumentService {
       ...(latestSigned === undefined
         ? {}
         : {
+            latestSignedContent: latestSigned.content,
             latestSignedCompositionId: latestSigned.compositionId,
             latestSignedCompositionVersion: latestSigned.compositionVersion,
           }),
@@ -1861,6 +1896,7 @@ export class OutpatientClinicalDocumentService {
   }
 
   executeChangesetClinicalNoteGroup(input: {
+    readonly originSnapshot: ClinicalDocumentOriginSnapshot
     readonly context: ActorContext
     readonly caseId: string
     readonly payload: Record<string, unknown>
@@ -1888,6 +1924,7 @@ export class OutpatientClinicalDocumentService {
     const latestSigned = this.structuredClinicalDocuments(input.context, baseline.caseId).at(-1)
     const baseContent = latestSigned?.content
     const assembledRaw = {
+      disposition: '', followUp: '',
       ...(baseContent === undefined ? {} : baseContent),
       ...(parsedPayload.chiefComplaint !== undefined ? { chiefComplaint: parsedPayload.chiefComplaint } : {}),
       ...(parsedPayload.presentIllness !== undefined ? { historyOfPresentIllness: parsedPayload.presentIllness } : {}),
@@ -1904,10 +1941,14 @@ export class OutpatientClinicalDocumentService {
     }
     const validatedDoc = clinicalDocumentContentSchema.safeParse(assembledRaw)
     if (!validatedDoc.success) {
-      const issueSummary = validatedDoc.error.issues
-        .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
-        .join('；')
-      throw new WorkflowError('WORKFLOW_CONFLICT', `病历内容未达到签署完整度要求：${issueSummary}`)
+      const labels: Record<keyof ClinicalDocumentContent, string> = {
+        chiefComplaint: '主诉', historyOfPresentIllness: '现病史', priorMedicalHistory: '既往史',
+        familyHistory: '家族史', allergyHistory: '过敏史', menstrualHistory: '月经史', obstetricHistory: '孕产史',
+        physicalExamination: '体格检查', auxiliaryExamination: '辅助检查', assessment: '评估',
+        disposition: '处置', followUp: '随访',
+      }
+      const fields = validatedDoc.error.issues.map(issue => labels[issue.path[0] as keyof ClinicalDocumentContent] ?? '病历内容')
+      throw new WorkflowError('WORKFLOW_CONFLICT', `请核对并补全${[...new Set(fields)].join('、')}`)
     }
     const document = validatedDoc.data
 
@@ -1929,6 +1970,7 @@ export class OutpatientClinicalDocumentService {
       }
       input.onBeforeStep?.('revise')
       const revised = this.reviseClinicalDocument({
+        originSnapshot: input.originSnapshot,
         compositionId: latestSigned.compositionId,
         context: input.context,
         draftingAgentActorIds: input.draftingAgentActorIds,
@@ -1986,6 +2028,7 @@ export class OutpatientClinicalDocumentService {
     })
     input.onBeforeStep?.('sign')
     const signResult = this.signStructuredClinicalDocument({
+      originSnapshot: input.originSnapshot,
       commitToken: previewResult.data.commitToken,
       context: input.context,
       draftingAgentActorIds: input.draftingAgentActorIds,
@@ -2135,6 +2178,9 @@ export class OutpatientClinicalDocumentService {
         ...(parent === undefined ? {} : { revisionOfCompositionId: parent.compositionId }),
         ...(revisionReason === undefined ? {} : { revisionReason }),
         signedAt: row.signed_at,
+        ...(row.origin_snapshot_json === null ? {} : {
+          originSnapshot: clinicalDocumentOriginSnapshotSchema.parse(JSON.parse(row.origin_snapshot_json)),
+        }),
       }]
     })
   }

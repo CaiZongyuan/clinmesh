@@ -93,8 +93,9 @@ export interface UseVoiceCaptureResult {
   examBoundary: (revision: number) => void
   cancel: () => void
   stop: () => void
+  stopAndWait: () => Promise<boolean>
   togglePause: () => void
-  beginHold: () => Promise<void>
+  beginHold: (startedAtMs?: number) => Promise<void>
   commitHold: () => void
   cancelHold: (reason?: string) => void
   clearError: () => void
@@ -121,6 +122,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const opening = useRef<AbortController | null>(null)
   const modeRef = useRef<VoiceCaptureMode | null>(null)
   const stopping = useRef(false)
+  const drain = useRef<((completed: boolean) => void) | null>(null)
   const startedAt = useRef(0)
   const wsRef = useRef<WebSocket | null>(null)
   const pcmRef = useRef<Pcm16CaptureHandle | null>(null)
@@ -132,13 +134,14 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     && (latest.current.browserFallbackAllowed ?? latest.current.sttProvider === 'web-speech')
 
   const teardown = useCallback((nextStatus: VoiceCaptureStatus = 'idle') => {
+    drain.current?.(false)
+    drain.current = null
     restartMic.current = null
     flushBrowser.current?.()
     flushBrowser.current = null
     if (microphone?.owner === owner.current) {
       microphone = null
-      const dest = latest.current.destination ?? (latest.current.privateInput ? 'assistant-whisper' : 'consultation')
-      useMicrophoneStatusStore.getState().clearActive(dest)
+      useMicrophoneStatusStore.getState().clearActive()
     }
     opening.current?.abort()
     opening.current = null
@@ -178,9 +181,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     else for (const segment of fresh) latest.current.onFinal(segment.text, [segment])
   }, [])
 
-  const finishLocally = useCallback(() => {
+  const finishLocally = useCallback((confirmed = false) => {
     const mode = modeRef.current
     if (mode) submit(pending.current, mode)
+    drain.current?.(confirmed)
+    drain.current = null
     teardown()
   }, [submit, teardown])
 
@@ -260,7 +265,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         results.clear()
         browserRun += 1
         try { recognition.start() } catch { finishLocally() }
-      } else finishLocally()
+      } else finishLocally(true)
     }
     recognition.onerror = (event) => {
       if (token !== generation.current) return
@@ -281,10 +286,10 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     opening.current?.abort()
     pcmRef.current?.stop(); pcmRef.current = null
     setLevel(0); setStatus('committing')
-    timerRef.current = setTimeout(finishLocally, wsRef.current ? 6_000 : 1_500)
+    timerRef.current = setTimeout(() => finishLocally(), wsRef.current ? 6_000 : 1_500)
     try {
-      if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type }))
-      else if (recognitionRef.current) recognitionRef.current.stop()
+      if (recognitionRef.current) recognitionRef.current.stop()
+      else if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type }))
       else finishLocally()
     } catch { finishLocally() }
   }, [finishLocally])
@@ -329,7 +334,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         openingMicrophone = false
         if (token !== generation.current || stopping.current || latest.current.policyDisabled) { handle.stop(); return }
         pcmRef.current = handle
-        if (!ambient && mode === 'continuous' && microphone?.owner === owner.current) {
+        if (!ambient && !latest.current.privateInput && mode === 'continuous' && microphone?.owner === owner.current) {
           microphone.yieldInput = () => stopCapture('stop')
         }
         if (ambient) restartMic.current = revision => {
@@ -371,7 +376,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         if (mode === 'hold') teardown()
       }
       if (message.type === 'empty') {
-        if (stopping.current) finishLocally()
+        if (stopping.current) finishLocally(true)
         else if (mode === 'hold') { teardown(); setNotice(zh ? '未识别到有效语音内容。' : 'No speech detected.') }
       }
       if (message.type === 'error') {
@@ -395,8 +400,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     ws.onclose = () => { if (token === generation.current) finishLocally() }
   }, [finishLocally, startBrowser, stopCapture, submit, teardown, updatePending, zh])
 
-  const start = useCallback(async (mode: VoiceCaptureMode, binding?: AmbientBinding) => {
-    if (openingMicrophone) return
+  const start = useCallback(async (mode: VoiceCaptureMode, binding?: AmbientBinding, startedAtMs = Date.now()) => {
+    const busy = () => setError(zh ? '麦克风正被占用，请稍后重试。' : 'Microphone busy. Try again later.')
+    if (openingMicrophone || stopping.current) return busy()
     if (latest.current.disabled) return
     if (latest.current.policyDisabled) {
       teardown()
@@ -409,7 +415,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       // 普通连续问诊先停麦并等候尾句定稿。诊间采集不提供 yieldInput，私语接管时走隐私暂停。
       if (mode === 'continuous' && !binding && microphone.yieldInput) microphone.yieldInput()
       else if (latest.current.privateInput && microphone.interrupt) microphone.interrupt()
-      else return
+      else return busy()
     }
     teardown()
     const destination: VoiceMicrophoneDestination = latest.current.destination
@@ -435,7 +441,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       provider: providerKind,
       ...(latest.current.onResumeAfterWhisper ? { onResumeClinical: latest.current.onResumeAfterWhisper } : {}),
     })
-    startedAt.current = Date.now()
+    startedAt.current = startedAtMs
     setError(null); setNeedsVoiceConfig(false); setNotice(null); setSegments([])
     if (binding) startServer(mode, { ...binding, browser: latest.current.sttProvider === 'web-speech' })
     else if (latest.current.sttProvider === 'server') startServer(mode)
@@ -457,6 +463,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     stopCapture('commit')
   }, [stopCapture, teardown, zh])
   const stop = useCallback(() => { setNotice(null); stopCapture('stop') }, [stopCapture])
+  const stopAndWait = () => new Promise<boolean>(resolve => {
+    if (!modeRef.current || drain.current) return resolve(false)
+    drain.current = resolve
+    stop()
+  })
   const togglePause = useCallback(() => {
     teardown(status === 'paused' ? 'idle' : 'paused'); setNotice(null)
   }, [status, teardown])
@@ -477,7 +488,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     status, activeMode, activeProvider, interimText, segments, level, error, needsVoiceConfig, notice, devices,
     isListening: ['connecting', 'listening', 'holding', 'committing'].includes(status), isPaused: status === 'paused',
     examBoundary: revision => restartMic.current?.(revision),
-    startContinuous: binding => start('continuous', binding), cancel: () => teardown(), beginHold: () => start('hold'), stop, togglePause, commitHold, cancelHold,
+    startContinuous: binding => start('continuous', binding), cancel: () => teardown(), beginHold: time => start('hold', undefined, time), stop, stopAndWait, togglePause, commitHold, cancelHold,
     clearError: () => { setError(null); setNeedsVoiceConfig(false); setNotice(null) },
   }
 }

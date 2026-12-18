@@ -38,10 +38,8 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
               content: JSON.stringify(mode === 'invalid'
                 ? { invalid: true }
                 : {
-                    title: '结合已核实病史完善基础评估',
-                    explanation: '患者主诉活动诱发胸部不适，现尚未采信外院冠脉解剖资料，建议结合问诊并完善心电图及实验室基线检查。',
-                    limitation: '单凭主诉与基础体检自述不能确立或排除冠心病。',
-                    changeReason: '首版建议：基于当前已核实预问诊主诉生成。',
+                    judgment: '活动时胸部不适，病程待核实', questions: ['症状如何变化'], missing: ['频率'],
+                    candidateIds: [], keyEvidenceIds: [],
                     citedGuidelineIds: ['coronary-31-2019'],
                   }),
             }
@@ -185,11 +183,14 @@ it(mode === 'manual' ? 'DR-13 逐岗手动收费后回报不快进' : mode === '
     expect(bundle.cards.some(card => card.packId === 'coronary-cad' && card.source.citation)).toBe(false)
     if (query.startsWith('timing=encounter-open')) {
       const history = bundle.adviceHistory
-      expect(history).toMatchObject([{
+      if (mode !== 'model') {
+        expect(history).toEqual([])
+        expect(bundle.adviceRun).toMatchObject({ status: 'failed', failureReason: expect.any(String) })
+      } else expect(history).toMatchObject([{
         encounterId: visit.encounterId, packId: 'coronary-cad', revision: 1,
         guidance: {
           title: expect.any(String),
-          generationMode: mode === 'model' ? 'llm' : 'degraded',
+          generationMode: 'llm',
           previousVersion: null,
           changeReason: expect.any(String),
           guidelineRefs: expect.arrayContaining([expect.objectContaining({ sourceId: expect.any(String), title: expect.any(String), version: expect.any(String) })]),

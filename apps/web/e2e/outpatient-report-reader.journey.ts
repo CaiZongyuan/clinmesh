@@ -75,7 +75,7 @@ export async function makeNextOutpatientStudyUnavailable(page: Page) {
   }, { times: 1 })
 }
 
-/** 门诊 SameVisitReader：逐份打开记录同次查看，第二份写入响应丢失后刷新凭原回执恢复且不重复写入，不改写诊断/摘要/报告版本。 */
+/** 门诊统一阅读器：逐份打开记录同次查看，第二份写入响应丢失后刷新凭原回执恢复且不重复写入，不改写诊断/摘要/报告版本。 */
 export async function runOutpatientReportReaderJourney(page: Page, subject: ReaderSubject, step = async (_caption: string) => {}) {
   const viewAttempts: Array<{ reportId: string; version: string; key: string }> = []
   await page.route(/\/(?:api|clinmesh-api)\/his\/v1\/encounters\/[^/]+\/reports\/actions\/view$/, async route => {
@@ -91,8 +91,8 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     else await route.fulfill({ response })
   })
   try {
-    const trigger = page.getByRole('button', { name: /^(连续阅读报告|查看报告)/ })
-    const reader = page.getByRole('dialog', { name: '本次报告全文', exact: true })
+    const trigger = page.getByRole('button', { name: /^阅读：/ }).first()
+    const reader = page.getByRole('dialog', { name: '本次报告', exact: true })
     await trigger.click()
     await expect(reader).toBeVisible()
     await expect(reader.getByRole('button', { name: /^打开报告：/ })).toHaveCount(3)
@@ -101,7 +101,7 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     // 第一份报告正常提交并记录查看
     await expect.poll(() => viewAttempts.length).toBe(1)
     const firstReport = subject.reports.find(item => item.diagnosticReportId === viewAttempts[0]!.reportId)!
-    await expect(reader.getByRole('button', { name: `打开报告：${firstReport.name}`, exact: true })).toContainText('已查看 · 未复核')
+    await expect(reader.getByRole('button', { name: `打开报告：${firstReport.name}`, exact: true })).toContainText('已查看待复核')
 
     // 第二份报告已提交但响应丢失：显示原回执恢复入口，暂停后续写入
     const secondReport = subject.reports.find(item => item.diagnosticReportId !== firstReport.diagnosticReportId)!
@@ -121,7 +121,7 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     const thirdButton = reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })
     await thirdButton.click()
     await expect(full.getByText(thirdReport.name, { exact: true }).first()).toBeVisible()
-    await expect(thirdButton).toContainText('未查看')
+    await expect(thirdButton).toContainText('待查看')
     expect(viewAttempts).toHaveLength(2)
 
     // 刷新页面后重新进入阅读窗口，凭原 idempotencyKey 查询回执恢复，不重复写入
@@ -137,21 +137,21 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     expect(lookup.searchParams.get('operationId')).toBe('same-visit-report.view')
     expect(lookup.searchParams.get('idempotencyKey')).toBe(viewAttempts[1]!.key)
     await expect(recoverButton).toHaveCount(0)
-    await expect(reader.getByRole('button', { name: `打开报告：${secondReport.name}`, exact: true })).toContainText('已查看 · 未复核')
+    await expect(reader.getByRole('button', { name: `打开报告：${secondReport.name}`, exact: true })).toContainText('已查看待复核')
     expect(viewAttempts).toHaveLength(2)
     const receiptResponse = await page.request.get(`${subject.app.origin}/api/his/v1/command-receipts?${lookup.searchParams}`, {
       headers: await currentRoleHeader(page, subject.app.origin),
     })
     expect(receiptResponse.status()).toBe(200)
     expect(commandReceiptLookupSchema.parse(await receiptResponse.json()).status).toBe('completed')
-    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('未查看')
+    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('待查看')
     await step('刷新后只查询原回执，前两份不会重复写入；余下一份仍须打开记录查看')
 
     // 打开余下第三份报告，仅发一次新写入且使用独立幂等键
     await reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true }).click()
     await expect(full.getByRole('table')).toBeVisible()
     await expect(full.getByText(thirdReport.name, { exact: true }).first()).toBeVisible()
-    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('已查看 · 未复核')
+    await expect(reader.getByRole('button', { name: `打开报告：${thirdReport.name}`, exact: true })).toContainText('已查看待复核')
     await reader.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
     await expect(reader).toBeHidden()
     expect(viewAttempts).toHaveLength(3)
@@ -163,7 +163,7 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     await trigger.click()
     await expect(reader).toBeVisible()
     for (const report of subject.reports) {
-      await expect(reader.getByRole('button', { name: `打开报告：${report.name}`, exact: true })).toContainText('已查看 · 未复核')
+      await expect(reader.getByRole('button', { name: `打开报告：${report.name}`, exact: true })).toContainText('已查看待复核')
     }
     await reader.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
 

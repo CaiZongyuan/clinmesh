@@ -293,3 +293,28 @@
     to { opacity: 1; transform: translateY(0); }
   }
 }
+
+.cm-advice-progress::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 40%;
+  background: var(--info);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-advice-updating] .cm-advice-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 38%, color-mix(in oklab, var(--info) 7%, transparent) 50%, transparent 62%);
+    animation: cm-advice-sweep 3.4s cubic-bezier(.4,0,.2,1) infinite both;
+  }
+  [data-advice-updating] .cm-advice-card:nth-of-type(2)::after { animation-delay: .25s; }
+  [data-advice-updating] .cm-advice-card:nth-of-type(3)::after { animation-delay: .5s; }
+  .cm-advice-progress::after { animation: cm-advice-progress 1.2s ease-in-out infinite; }
+  .cm-advice-card[data-updated] { animation: cm-advice-ring 2.4s ease-out both; }
+}
+@keyframes cm-advice-progress { from { left: -40%; } to { left: 100%; } }
+@keyframes cm-advice-ring { from { box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 55%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+@keyframes cm-advice-sweep { 0% { transform: translateX(-100%); } 45%, 100% { transform: translateX(100%); } }

@@ -44,6 +44,9 @@ test('PF-02 PF-12 PF-06 PF-11 真实入口按回合切换代填、点选并恢�
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
+        if (input.schemaName === 'background_draft') {
+          return { model: input.model, content: JSON.stringify({ summaryZh: '暂无新增书写建议', proposals: [] }) }
+        }
         return { model: input.model, content: JSON.stringify(turns.shift()) }
       },
     },

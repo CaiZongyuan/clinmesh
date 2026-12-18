@@ -213,6 +213,9 @@ export type DocumentRecognition = z.infer<typeof recognitionSchema>
 export const documentReceiptSchema = z.extend(documentVersion, { recognition: z.optional(recognitionSchema) })
 export const patientDocumentsSchema = z.strictObject({
   materialTitle: z.optional(z.string()),
+  replaceable: z.optional(z.array(z.extend(documentVersion, {
+    title: z.optional(reportLabel), uploadedAt: z.iso.datetime(),
+  }))),
   verified: z.boolean(), fileBytes: z.int().check(z.positive()),
   canVerify: z.optional(z.boolean()),
   documents: z.array(z.extend(documentVersion, {

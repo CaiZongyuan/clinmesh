@@ -241,6 +241,7 @@ describe('table-ownership manifest', () => {
       'clinical_risk_assessment',
       'inpatient_guideline_advice',
       'outpatient_advice_revision',
+      'outpatient_advice_run',
     ])
 
     const drgOwnership = getTableOwnership('inpatient_drg_review')

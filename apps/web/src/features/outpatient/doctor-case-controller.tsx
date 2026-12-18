@@ -43,6 +43,7 @@ import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
 import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
+import { useExternalDocuments } from './use-external-documents.ts'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
@@ -54,6 +55,8 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
+  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  listSignableDraftGroups,
   clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
@@ -396,6 +399,7 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     removePrescriptionDraft,
     issueCasePrescription,
     confirmCaseNoMedication,
+    withdrawCaseNoMedication,
     withdrawCasePrescription,
     saveCaseDiagnosis,
     confirmCaseDiagnosis,
@@ -407,6 +411,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     canCorrectReports,
   } = model
   const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const [reading, setReading] = useState<{ caseId: string; reportId: string }>()
+  const openReport = (reportId: string) => {
+    if (activeCaseId) setReading({ caseId: activeCaseId, reportId })
+  }
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -427,7 +435,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     })
   }, [clearActiveEncounter, detail.data, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
-  const completionSignature = stableViewKey(completion.data ?? {})
+  const external = useExternalDocuments(activeCaseId ?? '', pageScope, false)
+  const completionSignature = stableViewKey({
+    preview: completion.data, diagnosis: detail.data?.diagnosis?.confirmation,
+    signed: detail.data?.clinicalDocument?.signed, medication: detail.data?.medicationConclusion,
+    documents: external.data,
+  })
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
   const closeCompletion = () => {
@@ -441,6 +454,13 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
   const showPrevisitHandoff = !detailUnavailable && detail.data !== undefined
     && detail.data.status !== 'awaiting-doctor' && detail.data.status !== 'awaiting-triage'
+  const priorDocument = detail.data?.clinicalDocument?.signed.toSorted((a, b) => b.revisionNumber - a.revisionNumber).at(0)
+  const priorNote = priorDocument && {
+    payload: Object.fromEntries(Object.entries(priorDocument.content).map(([field, value]) =>
+      [CLINICAL_DOCUMENT_TO_NOTE_FIELD[field as keyof typeof CLINICAL_DOCUMENT_TO_NOTE_FIELD], value])),
+    fieldOrigins: priorDocument.originSnapshot?.fieldOrigins,
+  }
+  const previewNoteRef = useRef<() => void>(null)
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
@@ -499,6 +519,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
   const dockConsultationPill = consulting && !completionAction.success
   return (
     <OutpatientChangesetProvider value={{
+      onPreviewSign: () => previewNoteRef.current?.(),
+      previewSignDisabled: Boolean(completionReview) || changesetController.previewSignMutation.isPending
+        || changesetController.signMutation.isPending
+        || !listSignableDraftGroups(changesetController.changeset).some(group => group.groupKind === 'clinical-note'),
       controller: changesetController,
       previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
@@ -514,13 +538,18 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           <WorkspaceActionBar tone="complete" summary={messages.encounterCompleted}
             reason={locale === 'zh-CN' ? '下一步：可在完诊列表回看病例。' : 'Next: review the case in Completed visits.'} />
         </section> : completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined ? <>{completionBar}<DoctorCompletionActionBar
+          detail={detail.data} documents={external.data?.documents}
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
+          onRead={reportId => { setCompletionReview(undefined); openReport(reportId) }}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} /></>
         : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
             key={changesetController.approvalScope}
             fallback={completionBar}
+            previewNoteRef={previewNoteRef}
+            priorNote={priorNote}
+            onConfirmNote={groupId => changesetController.adoptMutation.mutateAsync({ scope: 'section', groupId })}
             getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
@@ -659,9 +688,10 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
           ) : (
             <CaseDetail
               demoPresetNoiseReduction={demoPresetNoiseReduction}
-              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
+              previsit={showPrevisitHandoff ? <PrevisitHandoffPanel key={pageScope} consultationTurns={consulting ? detail.data.consultation?.turns : undefined} patientId={detail.data.patient.id} caseId={detail.data.caseId} scope={pageScope} session={session} zh={locale === 'zh-CN'} canWrite={canWrite} /> : null}
               pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
-              investigationActionContext={{ session, sameVisitReview: !!detail.data.sameVisitReportViews, caseId: detail.data.caseId, patientId: detail.data.patient.id,
+              investigationActionContext={{ session, views: detail.data.sameVisitReportViews, onRead: openReport, onClose: () => setReading(undefined),
+                reading: reading?.caseId === detail.data.caseId ? reading.reportId : undefined, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
               patientActions={!canWrite || demoPresetNoiseReduction ? undefined : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
@@ -1011,6 +1041,12 @@ function DoctorCaseController({ demoPresetNoiseReduction = false, onActiveCaseCh
                     : undefined,
                   success: savePrescription.isSuccess
                     && savePrescription.variables?.caseId === detail.data.caseId,
+                },
+                withdrawNoMedication: {
+                  error: withdrawCaseNoMedication.variables?.caseId === detail.data.caseId
+                    ? withdrawCaseNoMedication.error : null,
+                  onSubmit: conclusionId => withdrawCaseNoMedication.mutate({ caseId: detail.data.caseId, conclusionId }),
+                  pending: withdrawCaseNoMedication.isPending && withdrawCaseNoMedication.variables?.caseId === detail.data.caseId,
                 },
                 withdraw: {
                   error: withdrawCasePrescription.variables?.caseId === detail.data.caseId

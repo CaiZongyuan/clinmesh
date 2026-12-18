@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
-import type { SessionContext } from '@clinmesh/contracts/his'
+import type { DoctorCaseDetail, SessionContext } from '@clinmesh/contracts/his'
 import { previsitSummarySchema } from '@clinmesh/contracts/previsit-summary'
 import type { PrevisitHandoff } from '@clinmesh/contracts/previsit-task'
 import { visitFactsSchema, type VisitFact } from '@clinmesh/contracts/visit-facts'
@@ -77,7 +77,15 @@ function HighlightedText({ text, quotes }: { text: string; quotes: readonly stri
   )
 }
 
+type Answer = Pick<NonNullable<DoctorCaseDetail['consultation']>['turns'][number],
+  'sequence' | 'messageText' | 'speaker' | 'kind' | 'source'>
+
+function consultationSources(fact: VisitFact, caseId: string) {
+  return fact.sources.filter(source => source.kind === 'patient' && source.sessionId === caseId)
+}
+
 function PrevisitRawDialog({
+  answers,
   caseId,
   handoff,
   practitionerRoleId,
@@ -87,7 +95,8 @@ function PrevisitRawDialog({
   close,
 }: {
   caseId: string
-  handoff: PrevisitHandoff
+  handoff: PrevisitHandoff | undefined
+  answers: readonly Answer[]
   practitionerRoleId?: string | undefined
   selectedFact?: VisitFact | undefined
   zh: boolean
@@ -122,13 +131,14 @@ function PrevisitRawDialog({
     })
   }
 
-  const timeRange = formatTimeRange(handoff.messages, zh)
-  const speakerMeta = formatRespondent(handoff, zh)
+  const inConsultation = selectedFact && consultationSources(selectedFact, caseId).length > 0
+  const timeRange = handoff && !inConsultation && formatTimeRange(handoff.messages, zh)
+  const speakerMeta = handoff && !inConsultation && formatRespondent(handoff, zh)
   const metaText = [speakerMeta, timeRange].filter(Boolean).join(' · ')
 
   const quotesForMessage = (sessionId: string, turn: number): string[] => {
     if (!selectedFact) {
-      return handoff.priority ? [handoff.priority.quote] : []
+      return handoff?.priority ? [handoff.priority.quote] : []
     }
     const matching: string[] = []
     for (const source of selectedFact.sources) {
@@ -150,7 +160,7 @@ function PrevisitRawDialog({
 
   return (
     <SourceWindow
-      title={zh ? '预问诊原话' : 'Previsit transcript'}
+      title={inConsultation ? (zh ? '诊中原话' : 'Consultation transcript') : (zh ? '预问诊原话' : 'Previsit transcript')}
       meta={metaText ? <span className="text-xs font-normal text-muted-foreground tabular-nums">{metaText}</span> : null}
       zh={zh}
       restoreTarget={restoreTarget}
@@ -213,7 +223,16 @@ function PrevisitRawDialog({
           </div>
         ) : null}
 
-        {handoff.messages.length === 0 ? (
+        {inConsultation ? answers.map(answer => {
+          const quotes = quotesForMessage(caseId, answer.sequence)
+          if (!quotes.length) return null
+          return (
+            <p key={answer.sequence} className="space-x-2 py-2">
+              <span className="text-xs text-muted-foreground">{zh ? `诊中第 ${answer.sequence} 轮` : `Consultation turn ${answer.sequence}`}</span>
+              <HighlightedText text={answer.messageText} quotes={quotes} />
+            </p>
+          )
+        }) : !handoff?.messages.length ? (
           <p className="py-4 text-xs text-muted-foreground">
             {zh ? '暂无患者原话记录' : 'No raw utterances recorded'}
           </p>
@@ -242,6 +261,7 @@ function PrevisitRawDialog({
 
 export function PrevisitHandoffPanel({
   session,
+  consultationTurns = [],
   caseId,
   zh,
   scope,
@@ -249,6 +269,7 @@ export function PrevisitHandoffPanel({
   canWrite,
 }: {
   session: SessionContext
+  consultationTurns?: readonly Answer[] | undefined
   caseId: string
   zh: boolean
   scope: string
@@ -273,6 +294,17 @@ export function PrevisitHandoffPanel({
       { practitionerRoleId },
     ),
     retry: false,
+  })
+
+  const answers = consultationTurns.filter(turn => turn.kind === 'text' && turn.speaker === 'patient' && turn.source !== 'persona-opening')
+  const currentFacts = useQuery({
+    queryKey: ['visit-facts', scope, caseId, answers.at(-1)?.sequence],
+    enabled: canWrite && answers.length > 0,
+    retry: false,
+    refetchInterval: 5000,
+    queryFn: ({ signal }) => apiGet(
+      `/api/clinical-evidence/cases/${encodeURIComponent(caseId)}/visit-facts`, visitFactsSchema, signal, { practitionerRoleId },
+    ),
   })
 
   const documentsQuery = useQuery({
@@ -315,13 +347,115 @@ export function PrevisitHandoffPanel({
     )
   }
 
+  const live = currentFacts.data?.facts
+  const consultationFacts = live?.filter(fact => consultationSources(fact, caseId).length > 0) ?? []
+  const grouped = groupFactsByStatus(handoff?.organized ? live ?? handoff.visitFacts.facts : consultationFacts)
+  const allFactRows: ReadonlyArray<{
+    readonly key: 'present' | 'absent' | 'unknown' | 'not-asked'
+    readonly label: string
+    readonly items: readonly VisitFact[]
+    readonly variant: 'present' | 'muted' | 'dashed'
+  }> = [
+    { key: 'present', label: zh ? '存在' : 'Present', items: grouped.present, variant: 'present' },
+    { key: 'absent', label: zh ? '否认' : 'Denied', items: grouped.absent, variant: 'muted' },
+    { key: 'unknown', label: zh ? '不详' : 'Unknown', items: grouped.unknown, variant: 'muted' },
+    { key: 'not-asked', label: zh ? '未问及' : 'Not asked', items: grouped.notAsked, variant: 'dashed' },
+  ]
+  const factRows = allFactRows.filter(row => row.items.length > 0)
+
+  const factsList = factRows.length > 0 ? (
+    <div className="border-t border-border/70 px-3.5 py-2">
+      {factRows.map(row => (
+        <div
+          key={row.key}
+          className="grid grid-cols-[52px_1fr] items-baseline gap-2.5 py-1"
+        >
+          <span className="text-[12.5px] text-muted-foreground">{row.label}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {row.items.map(fact => (
+              <Button
+                key={fact.factId}
+                type="button"
+                variant="ghost"
+                size="xs"
+                className={cn(
+                  'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
+                  row.variant === 'present'
+                    && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
+                  row.variant === 'muted'
+                    && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                  row.variant === 'dashed'
+                    && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                )}
+                onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
+                onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
+                onClick={() => openRaw(fact)}
+              >
+                {consultationSources(fact, caseId).length > 0 ? (
+                  <span className="shrink-0 text-[11px] text-info">{zh ? '诊中' : 'Consultation'}</span>
+                ) : null}
+                {fact.subject !== 'self' ? (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {formatFactSubject(fact.subject, zh)}
+                  </span>
+                ) : null}
+                <span>{formatVisitFactLabel(fact, zh)}</span>
+              </Button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  ) : null
+  const modals = (
+    <>
+      {rawView.open ? (
+        <PrevisitRawDialog
+          caseId={caseId}
+          handoff={handoff}
+          answers={answers}
+          practitionerRoleId={practitionerRoleId}
+          selectedFact={rawView.fact}
+          zh={zh}
+          restoreTarget={restoreTarget}
+          close={() => {
+            setRawView({ open: false })
+            setRestoreTarget(undefined)
+          }}
+        />
+      ) : null}
+      {docWindow.open ? (
+        <Documents
+          caseId={caseId}
+          patientId={patientId}
+          scope={scope}
+          canWrite={canWrite}
+          zh={zh}
+          initialDocumentId={docWindow.documentId}
+          restoreTarget={restoreTarget}
+          close={() => {
+            setDocWindow({ open: false })
+            setRestoreTarget(undefined)
+          }}
+        />
+      ) : null}
+    </>
+  )
+
   if (!hasRenderableHandoff(handoff)) {
-    return null
+    if (!factsList) return null
+    return (
+      <>
+        <section aria-label={zh ? '诊中事实' : 'Consultation facts'} className="mb-2 overflow-hidden rounded-lg border border-border bg-card">
+          {factsList}
+        </section>
+        {modals}
+      </>
+    )
   }
 
   const degraded = !handoff.organized
   const handedTime = formatClinicalTime(handoff.handedAt, locale)
-  const grouped = groupFactsByStatus(handoff.visitFacts.facts)
   const respondent = formatRespondent(handoff, zh)
 
   const attachmentsStrip = (activeDocuments.length > 0 || handoff.visitFacts.clues.length > 0) ? (
@@ -379,40 +513,6 @@ export function PrevisitHandoffPanel({
       ))}
     </div>
   ) : null
-
-  const modals = (
-    <>
-      {rawView.open ? (
-        <PrevisitRawDialog
-          caseId={caseId}
-          handoff={handoff}
-          practitionerRoleId={practitionerRoleId}
-          selectedFact={rawView.fact}
-          zh={zh}
-          restoreTarget={restoreTarget}
-          close={() => {
-            setRawView({ open: false })
-            setRestoreTarget(undefined)
-          }}
-        />
-      ) : null}
-      {docWindow.open ? (
-        <Documents
-          caseId={caseId}
-          patientId={patientId}
-          scope={scope}
-          canWrite={canWrite}
-          zh={zh}
-          initialDocumentId={docWindow.documentId}
-          restoreTarget={restoreTarget}
-          close={() => {
-            setDocWindow({ open: false })
-            setRestoreTarget(undefined)
-          }}
-        />
-      ) : null}
-    </>
-  )
 
   if (collapsed) {
     const summaryCounts = degraded
@@ -543,25 +643,13 @@ export function PrevisitHandoffPanel({
             ))}
           </div>
 
+          {factsList}
           {attachmentsStrip}
         </section>
         {modals}
       </>
     )
   }
-
-  const allFactRows: ReadonlyArray<{
-    readonly key: 'present' | 'absent' | 'unknown' | 'not-asked'
-    readonly label: string
-    readonly items: readonly VisitFact[]
-    readonly variant: 'present' | 'muted' | 'dashed'
-  }> = [
-    { key: 'present', label: zh ? '存在' : 'Present', items: grouped.present, variant: 'present' },
-    { key: 'absent', label: zh ? '否认' : 'Denied', items: grouped.absent, variant: 'muted' },
-    { key: 'unknown', label: zh ? '不详' : 'Unknown', items: grouped.unknown, variant: 'muted' },
-    { key: 'not-asked', label: zh ? '未问及' : 'Not asked', items: grouped.notAsked, variant: 'dashed' },
-  ]
-  const factRows = allFactRows.filter(row => row.items.length > 0)
 
   return (
     <>
@@ -638,47 +726,7 @@ export function PrevisitHandoffPanel({
           </div>
         ) : null}
 
-        {factRows.length > 0 ? (
-          <div className="border-t border-border/70 px-3.5 py-2">
-            {factRows.map(row => (
-              <div
-                key={row.key}
-                className="grid grid-cols-[52px_1fr] items-baseline gap-2.5 py-1"
-              >
-                <span className="text-[12.5px] text-muted-foreground">{row.label}</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {row.items.map(fact => (
-                    <Button
-                      key={fact.factId}
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className={cn(
-                        'h-auto min-h-6 gap-1 rounded-[5px] px-2 py-0.5 text-[13px] font-normal whitespace-normal text-left hover:border-info/50',
-                        row.variant === 'present'
-                          && 'border border-transparent bg-secondary text-foreground hover:bg-secondary/80',
-                        row.variant === 'muted'
-                          && 'border border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                        row.variant === 'dashed'
-                          && 'border border-dashed border-border bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-                      )}
-                      onPointerDown={() => setRestoreTarget(captureEditableFocusSnapshot())}
-                      onMouseDown={() => setRestoreTarget(prev => prev ?? captureEditableFocusSnapshot())}
-                      onClick={() => openRaw(fact)}
-                    >
-                      {fact.subject !== 'self' ? (
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
-                          {formatFactSubject(fact.subject, zh)}
-                        </span>
-                      ) : null}
-                      <span>{formatVisitFactLabel(fact, zh)}</span>
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
+        {factsList}
 
         {attachmentsStrip}
       </section>

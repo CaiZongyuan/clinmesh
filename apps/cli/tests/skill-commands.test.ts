@@ -388,6 +388,10 @@ it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿'
   expect(operation.id).toBe('encounter.diagnosis.draft.set')
   expect(operation.version).toBe(2)
   expect(operation.summary).toContain('empty entries discard only the unconfirmed draft')
+  const diagnosis = skill.match(/`diagnosis\.json`[^]*?```json\n([^]*?)\n```/)!
+  expect(operation.input.parse(JSON.parse(diagnosis[1]!))).toMatchObject({
+    entries: [{ role: 'primary', verificationStatus: 'provisional', evidence: [{ kind: 'report', reportId: 'synthetic-report', version: '2' }] }],
+  })
   const example = skill.match(/`diagnosis-discard\.json`[^]*?```json\n([^]*?)\n```/)!
   const input = JSON.parse(example[1]!)
   expect(operation.input.parse(input)).toEqual({ encounterId: 'synthetic-encounter', encounterVersion: '3', expectedDraftVersion: 2, entries: [] })
@@ -1187,6 +1191,13 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
 })
 
 describe('ClinMesh CLI Agent Skills', () => {
+  it('医生技能与病历修订命令都说明报告后首次复签的比较基线', async () => {
+    const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+    const rule = '首份报告回传后首次复签须对照回传前最后一版，逐项更新评估、处置和随访'
+    expect(skill).toContain(rule)
+    expect(getHisOperation('clinical-document.revise').summary).toContain(rule)
+  })
+
   it('keeps document examples aligned with optional family and allergy history', async () => {
     const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
     const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
@@ -1583,8 +1594,8 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['encounter examination-request issue', 'encounter.examination-request.issue'],
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
-    ['examination-report acknowledge', 'examination-report.acknowledge'],
     ['examination-report correct', 'examination-report.correct'],
+    ['doctor case encounter-review get', 'doctor.case.encounter-review.read'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
@@ -1599,7 +1610,6 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
-    ['examination-acknowledgement.json', 'examination-report.acknowledge'],
     ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
@@ -1980,10 +1990,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
   for (const term of [
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
   }
@@ -2013,10 +2019,6 @@ it('keeps high-risk-write confirmation guidance in runtime Skills aligned with h
     'registration.create',
     'doctor.case.bedside-questionnaire.record',
     'encounter.risk-assessment.record',
-    'laboratory-report.acknowledge',
-    'examination-report.acknowledge',
-    'imaging-report.acknowledge',
-    'pathology-report.acknowledge',
     'inpatient.investigation.acknowledge',
     'inpatient.vital-signs.record',
     'inpatient.risk-assessment.record',
@@ -3265,4 +3267,13 @@ it('问诊参与方式仅限责任医生本人明确确认', async () => {
   expect(operation.input.safeParse({ mode: 'face-to-face', caseId: 'case', encounterId: 'visit', expectedConsultationVersion: 2 }).success).toBe(false)
   expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
     grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
+
+it('撤回无需用药示例绑定当前结论和就诊版本', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('encounter.medication-conclusion.withdraw-none')
+  const example = JSON.parse(skill.split('填写 `withdraw-none.json`')[1]!.split('```json')[1]!.split('```')[0]!)
+  expect(operation.input.parse(example)).toEqual(example)
+  expect(operation.input.safeParse({ ...example, conclusionId: undefined }).success).toBe(false)
+  expect(operation.risk).toBe('high-risk-write')
 })

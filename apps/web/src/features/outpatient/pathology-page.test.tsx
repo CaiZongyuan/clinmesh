@@ -375,7 +375,7 @@ describe('doctor pathology consultation page', () => {
     expect(await pending.findByText('乳腺切片病理会诊')).toBeTruthy()
     expect(pending.getByText('助手建议复核病灶切除切片')).toBeTruthy()
     expect(pending.getByText(/乳腺病灶切除术/)).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-path-1', draftId: 'draft-path-1' }])
   })
 
@@ -384,14 +384,14 @@ describe('doctor pathology consultation page', () => {
     const user = userEvent.setup()
     renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [
       request({ report }),
-      request({ id: 'request-2', status: 'acknowledged', report: { ...report, diagnosticReportId: 'report-2', diagnosis: '第二份切片会诊诊断。' } }),
+      request({ id: 'request-2', status: 'acknowledged', report: { ...report, acknowledgement: { acknowledgedAt: report.issuedAt, acknowledgedBy: 'practitioner-1', id: 'ack-2' }, diagnosticReportId: 'report-2', diagnosis: '第二份切片会诊诊断。' } }),
     ] }} />)
 
     expect(await screen.findByText(report.diagnosis)).toBeTruthy()
     expect(screen.queryByText('第二份切片会诊诊断。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加病理会诊' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已复核/ }))
     expect(screen.getByText('第二份切片会诊诊断。')).toBeTruthy()
     expect(screen.queryByText(report.diagnosis)).toBeNull()
   })
@@ -479,7 +479,7 @@ describe('doctor pathology consultation page', () => {
     )
 
     const item = await screen.findByRole('region', { name: '申请详情' })
-    expect(within(item).getByText('待阅')).toBeTruthy()
+    expect(within(item).getByText('待查看')).toBeTruthy()
     expect(within(item).getByText(/第 1 版/)).toBeTruthy()
     expect(within(item).getByText('送检手术：乳房肿块切除术 · 2022-04-01')).toBeTruthy()
     expect(within(item).getByText('既往手术：乳房肿块切除术 · 2022-04-01；HE 染色切片 1 张')).toBeTruthy()
@@ -557,9 +557,9 @@ describe('doctor pathology consultation page', () => {
       method: 'POST', path: '/api/his/v1/pathology-requests/request-1/actions/retry' })
 
     const postCountBeforeCorrection = calls.filter(call => call.method === 'POST').length
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已复核/ }))
     const acknowledged = screen.getByRole('region', { name: '申请详情' })
-    expect(within(acknowledged).getByText('已阅')).toBeTruthy()
+    expect(within(acknowledged).getByText('已复核')).toBeTruthy()
     expect(within(acknowledged).queryByRole('button', { name: '确认已阅' })).toBeNull()
     await user.click(within(acknowledged).getByText('更正报告（管理员）'))
     await user.type(within(acknowledged).getByLabelText('报告内容修订号'), '2')

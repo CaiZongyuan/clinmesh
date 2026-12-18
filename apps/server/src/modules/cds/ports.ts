@@ -1,3 +1,13 @@
+import type { ClinicalCatalog } from '@clinmesh/contracts/his'
+import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
+import type {
+  DismissClinicalChangesetInput,
+  DismissClinicalChangesetResponse,
+  ProposeClinicalChangesetInput,
+  ProposeClinicalChangesetResponse,
+  ReadClinicalChangesetQuery,
+  ReadClinicalChangesetResponse,
+} from '@clinmesh/contracts/clinical-proposal'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
@@ -106,7 +116,26 @@ export class ClinicalPromptCardError extends Error {
   }
 }
 
+interface AdviceCommand<T> {
+  context: ActorContext
+  body: T
+  idempotencyKey: string
+}
+
+export interface AdviceProposalPort {
+  readChangeset(context: ActorContext, query: ReadClinicalChangesetQuery): ReadClinicalChangesetResponse
+  dismiss(command: AdviceCommand<DismissClinicalChangesetInput>): DismissClinicalChangesetResponse
+  propose(command: AdviceCommand<ProposeClinicalChangesetInput>): ProposeClinicalChangesetResponse
+}
+
+export interface AdviceHost {
+  proposal: AdviceProposalPort
+  diagnoses(context: ActorContext): ClinicalCatalog['diagnoses']
+  complaint(context: ActorContext, caseId: string): string
+}
+
 export interface ClinicalPromptCardReadPort {
+  adviceFacts?(context: ActorContext, caseId: string): VisitFacts | undefined
   findOutpatientCaseByEncounter(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     encounterId: string,
@@ -755,6 +784,11 @@ export interface CdsPort {
     effects: CommandEffect[]
     pendingIndications?: ClinicalQualityPendingIndication[]
     receipt?: ClinicalQualityReceipt
+  }
+  attachAdviceHost?(host: AdviceHost): void
+  readAdviceHistory(context: ActorContext, caseId: string): {
+    adviceHistory: NonNullable<ClinicalPromptBundle['adviceHistory']>
+    adviceRuns: NonNullable<ClinicalPromptBundle['adviceRun']>[]
   }
   readOutpatientClinicalPrompts(
     context: ActorContext,

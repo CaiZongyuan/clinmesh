@@ -1,6 +1,7 @@
-import type { EncounterCompletionItem, EncounterCompletionPreview, EncounterCompletionTarget } from '@clinmesh/contracts/his'
+import type { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import type { DoctorCaseDetail, EncounterCompletionItem, EncounterCompletionPreview, EncounterCompletionTarget } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
-import { ArrowRightIcon, CheckCircleIcon } from 'lucide-react'
+import { CircleAlertIcon, CheckCircleIcon } from 'lucide-react'
 import type { WorkspaceLocale, WorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
 const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['code'], string>> = {
@@ -54,56 +55,83 @@ export function completionGoToLabel(item: EncounterCompletionItem, locale: Works
   return completionGoToLabels(item, locale, messages).aria
 }
 
-/**
- * 完诊检查单：呈现全部七项的分层清单。
- * 未完项带项名、服务端状态与“前往对应页签”动作；已完成项折叠为完成清点，不重复展开导航。
- */
-export function EncounterCompletionChecklist({ completion, locale, messages, onNavigate }: {
+type ExternalDocument = typeof externalDocumentsSchema._output.documents[number]
+
+type ReviewRow = {
+  label: string
+  value: string
+  complete: boolean
+  item?: EncounterCompletionItem
+}
+
+export function EncounterCompletionChecklist({ completion, detail, documents, locale, messages, onNavigate }: {
   completion: EncounterCompletionPreview
+  detail?: DoctorCaseDetail | undefined
+  documents?: readonly ExternalDocument[] | undefined
   locale: WorkspaceLocale
   messages: WorkspaceMessages
   onNavigate?: (target: EncounterCompletionTarget) => void
 }): React.JSX.Element {
-  const outstanding = completion.items.filter(item => item.status === 'incomplete')
-  const completed = completion.items.filter(item => item.status === 'complete')
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {outstanding.length === 0 ? null : (
-        <ul className="grid gap-2">
-          {outstanding.map(item => {
-            const goTo = completionGoToLabels(item, locale, messages)
-            return <li className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2" key={item.code}>
-              <span className="flex min-w-0 flex-col">
-                <span className="text-sm font-medium">{encounterCompletionItemLabel(item.code, locale)}</span>
-                <span className="truncate text-xs text-muted-foreground">{item.statusText}</span>
-              </span>
-              {onNavigate === undefined ? null : (
-                <Button aria-label={goTo.aria} className="shrink-0"
-                  onClick={() => { onNavigate(item.target) }} size="sm" type="button" variant="outline">
-                  {goTo.visible}
-                  <ArrowRightIcon aria-hidden="true" data-icon="inline-end" />
-                </Button>
-              )}
-            </li>
-          })}
-        </ul>
-      )}
-      {completed.filter(item => item.code === 'required-reports-acknowledged').map(item => (
-        <p className="text-sm font-medium" key={item.code}>{item.statusText}</p>
-      ))}
-      {completed.length === 0 ? null : (
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <CheckCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="shrink-0">{messages.encounterCompletionCompletedItems
-            .replace('{count}', String(completed.length))
-            .replace('{total}', String(completion.items.length))}</span>
-          <span className="flex min-w-0 flex-wrap gap-x-1.5">
-            {completed.map(item => (
-              <span key={item.code}>{encounterCompletionItemLabel(item.code, locale)}</span>
-            ))}
-          </span>
-        </p>
-      )}
-    </div>
-  )
+  const zh = locale === 'zh-CN'
+  const rows: ReviewRow[] = []
+  const primary = detail?.diagnosis?.confirmation?.entries.find(entry => entry.role === 'primary')
+  const record = detail?.clinicalDocument?.signed.toSorted((a, b) => b.revisionNumber - a.revisionNumber)[0]
+  const medication = detail?.medicationConclusion
+  const reports = completion.reports ?? []
+  const unread = reports.filter(report => report.status === '待查看').length
+  const append = (code: EncounterCompletionItem['code'], label: string, value?: string) => {
+    const item = completion.items.find(candidate => candidate.code === code)
+    if (!item) return
+    const complete = item.status === 'complete'
+    rows.push({ label, item, complete, value: value ?? item.statusText })
+  }
+  const complete = (code: EncounterCompletionItem['code']) =>
+    completion.items.some(item => item.code === code && item.status === 'complete')
+  append('primary-diagnosis-confirmed', zh ? '主诊断' : 'Primary diagnosis',
+    primary && complete('primary-diagnosis-confirmed')
+      ? `${primary.display} ${primary.code} · ${zh ? '已确认' : 'Confirmed'}` : undefined)
+  append('clinical-document-signed', zh ? '门诊病历' : 'Record',
+    record && complete('clinical-document-signed')
+      ? [zh ? `第 ${record.revisionNumber} 版` : `v${record.revisionNumber}`,
+          complete('disposition-complete') && complete('follow-up-complete')
+            ? (zh ? '处置、随访已完善' : 'Plan and follow-up recorded') : undefined].filter(Boolean).join(' · ')
+      : undefined)
+  append('medication-conclusion-recorded', zh ? '用药结论' : 'Medication plan',
+    medication?.noMedication ? messages.noMedicationMode
+      : complete('medication-conclusion-recorded') && medication?.prescription
+        ? `${messages.prescriptionNumber} ${medication.prescription.number}` : undefined)
+  if (detail) {
+    const label = zh ? '外院资料' : 'External records'
+    const current = documents?.filter(doc => !doc.hasSupplement)
+    const value = current?.map(doc => {
+      const status = doc.accepted?.length ? (zh ? '已采信' : 'Accepted')
+        : doc.verifiedByMe ? (zh ? '已核验' : 'Verified') : (zh ? '待核验' : 'Unverified')
+      return `${doc.title ?? label} ${zh ? `第 ${doc.edition ?? doc.version} 版` : `v${doc.edition ?? doc.version}`} · ${status}`
+    }).join('\n')
+    rows.push({ label, complete: current !== undefined && current.every(doc => doc.verifiedByMe || doc.accepted?.length),
+      value: documents === undefined ? '—' : value || (zh ? '无' : 'None') })
+  }
+  append('required-reports-acknowledged', zh ? '报告' : 'Reports', reports.length === 0 ? undefined
+    : unread ? (zh ? `${unread} 份未查看` : `${unread} unread`)
+      : (zh ? `${reports.length} 份已查看` : `${reports.length} viewed`))
+  for (const item of completion.items) {
+    if (rows.some(row => row.item === item) || (detail && item.status === 'complete')) continue
+    append(item.code, encounterCompletionItemLabel(item.code, locale))
+  }
+  return <ul aria-label={zh ? '完诊条件' : 'Completion criteria'} className="divide-y rounded-lg border">
+    {rows.map(({ item, label, value, complete }) => {
+      const goTo = !complete && item && onNavigate && (item.code !== 'required-reports-acknowledged' || !unread)
+        ? completionGoToLabels(item, locale, messages) : undefined
+      return <li key={item?.code ?? 'external'} className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm">
+        {complete
+          ? <CheckCircleIcon aria-label={zh ? '已完成' : 'Complete'} className="size-4 shrink-0 text-success" />
+          : <CircleAlertIcon aria-label={zh ? '待处理' : 'Pending'} className="size-4 shrink-0 text-warning" />}
+        <span className="w-16 shrink-0 sm:w-28 text-muted-foreground">{label}</span>
+        <span className="min-w-0 flex-1 whitespace-pre-line break-words">{value}</span>
+        {goTo && item && <Button aria-label={goTo.aria} onClick={() => onNavigate?.(item.target)} size="xs" type="button" variant="outline">
+          {goTo.visible}
+        </Button>}
+      </li>
+    })}
+  </ul>
 }

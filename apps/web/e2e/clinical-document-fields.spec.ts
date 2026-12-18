@@ -63,6 +63,10 @@ test('restores independent histories across cases and protects unsaved allergy t
     await expect(draft).toHaveValue('整理病史，先不要发送')
     await page.getByRole('button', { name: '诊疗建议', exact: true }).click()
     await expect(page.getByRole('button', { name: '保存病历草稿', exact: true })).toHaveCount(0)
+    for (const name of ['家族史', '月经史', '孕产史']) {
+      await expect(page.getByLabel(name, { exact: true })).toHaveCount(0)
+      await page.getByRole('button', { name, exact: true }).click()
+    }
     await page.getByLabel('月经史', { exact: true }).fill('患者自述月经不规律。')
     await page.getByLabel('孕产史', { exact: true }).fill('患者自述从未妊娠。')
     await allergy.fill('医生记录：药物待核实。')
@@ -89,6 +93,7 @@ test('restores independent histories across cases and protects unsaved allergy t
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(page.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
     await openWorkspaceTab(page, '病历记录')
+    await page.getByRole('button', { name: '家族史', exact: true }).click()
     await expect(family).toHaveValue('')
     await expect(allergy).toHaveValue('')
     for (const label of ['月经史', '孕产史']) {
@@ -97,10 +102,9 @@ test('restores independent histories across cases and protects unsaved allergy t
     const documentForm = page.getByRole('form', { name: '结构化病历', exact: true })
     await expect(documentForm.locator('summary')).toHaveCount(0)
     await expect(documentForm.getByText(/可留空|默认免填/)).toHaveCount(0)
-    await documentForm.getByRole('button', { name: /展开/ }).click()
-    const disclosure = documentForm.locator('[data-reproductive-history-disclosure="expanded"]')
     for (const label of ['月经史', '孕产史']) {
-      await expect(disclosure.getByText(label, { exact: true })).toHaveCount(1)
+      await documentForm.getByRole('button', { name: label, exact: true }).click()
+      await expect(documentForm.getByText(label, { exact: true })).toHaveCount(1)
       await expect(page.getByLabel(label, { exact: true })).toBeVisible()
       await expect(page.getByLabel(label, { exact: true })).toHaveValue('')
       await expect(page.getByLabel(label, { exact: true })).not.toHaveAttribute('required', '')
@@ -119,16 +123,16 @@ test('restores independent histories across cases and protects unsaved allergy t
     expect(menstrualBox.y).toBeLessThan(obstetricBox.y)
     expect(allergyBox.y).toBeLessThan(menstrualBox.y)
     expect(menstrualBox.y).toBeLessThan(examBox.y)
-    await disclosure.getByRole('button', { name: '收起', exact: true }).click()
     for (const label of ['月经史', '孕产史']) {
+      await documentForm.getByRole('button', { name: '收起' + label, exact: true }).click()
       await expect(page.getByLabel(label, { exact: true })).not.toBeVisible()
     }
-    await documentForm.getByRole('button', { name: /展开/ }).click()
+    await documentForm.getByRole('button', { name: '月经史', exact: true }).click()
     const chief = page.getByLabel('主诉', { exact: true })
     const examOffsetBeforeFill = (await exam.boundingBox())!.y - (await chief.boundingBox())!.y
     await page.getByLabel('月经史', { exact: true }).fill('男性病例补充说明。')
     await page.getByLabel('月经史', { exact: true }).blur()
-    await expect(disclosure.getByRole('button', { name: '收起', exact: true })).toHaveCount(0)
+    await expect(documentForm.getByRole('button', { name: '收起月经史', exact: true })).toHaveCount(0)
     const examOffsetAfterFill = (await exam.boundingBox())!.y - (await chief.boundingBox())!.y
     expect(Math.abs(examOffsetAfterFill - examOffsetBeforeFill)).toBeLessThanOrEqual(0.5)
     await expect.poll(async () => (await readNotePayload(second.outpatientCaseId))?.menstrualHistory).toBe('男性病例补充说明。')
@@ -154,6 +158,7 @@ test('restores independent histories across cases and protects unsaved allergy t
     await page.reload()
     await select(first.outpatientCaseId)
     await openWorkspaceTab(page, '病历记录')
+    await page.getByRole('button', { name: '家族史', exact: true }).click()
     await expect(family).toHaveValue('')
     await allergy.fill('医生更新后的过敏核对。')
     await allergy.blur()

@@ -99,6 +99,7 @@ export interface NormalizedHandoff {
 }
 
 export interface NormalizedPrevisitRunObservation {
+  readonly doctor?: Awaited<ReturnType<typeof import('./doctor-driver.ts').driveDoctor>>
   readonly turns: readonly NormalizedPrevisitTurnOutput[]
   readonly patientUtterances: ReadonlyMap<number, string>
   readonly visitDate?: string

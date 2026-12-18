@@ -21,6 +21,15 @@ function medicationDetails(item: { doseText?: string | undefined; frequencyCode?
   ]
 }
 
+export const noteFields = [
+  ['chiefComplaint', '主诉', 'Chief complaint'], ['presentIllness', '现病史', 'Present illness'],
+  ['pastHistory', '既往史', 'Past history'], ['familyHistory', '家族史', 'Family history'],
+  ['allergyHistory', '过敏史', 'Allergies'], ['menstrualHistory', '月经史', 'Menstrual history'],
+  ['obstetricHistory', '孕产史', 'Obstetric history'], ['physicalExamination', '体格检查', 'Physical examination'],
+  ['auxiliaryExamination', '辅助检查', 'Investigations'], ['assessment', '评估', 'Assessment'],
+  ['disposition', '处置', 'Disposition'], ['followUp', '随访', 'Follow-up'],
+] as const
+
 export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getItemName?: SignItemName) {
   const named = (rowId: string, id: string, prefix = '', suffix = '') => {
     const value = getItemName ? getItemName(group, id) : null
@@ -63,7 +72,7 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
           : named(item.rowId, item.catalogItemId))
     case 'diagnosis-set': {
       const statuses = zh
-        ? { unconfirmed: '疑似', provisional: '初步', confirmed: '确诊', refuted: '已排除' }
+        ? { unconfirmed: '初步', provisional: '初步', confirmed: '已确认', refuted: '已排除' }
         : { unconfirmed: 'Suspected', provisional: 'Provisional', confirmed: 'Confirmed', refuted: 'Refuted' }
       return (diagnosisSetGroupPayloadSchema.safeParse(payload).data?.items ?? []).map(item => {
         const role = item.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')
@@ -74,16 +83,8 @@ export function signFacts(group: ClinicalChangesetGroupView, zh: boolean, getIte
     case 'clinical-note': {
       const note = clinicalNoteGroupPayloadSchema.safeParse(payload).data
       if (!note) return []
-      const fields = [
-        ['chiefComplaint', '主诉', 'Chief complaint'], ['presentIllness', '现病史', 'Present illness'],
-        ['pastHistory', '既往史', 'Past history'], ['familyHistory', '家族史', 'Family history'],
-        ['allergyHistory', '过敏史', 'Allergies'], ['menstrualHistory', '月经史', 'Menstrual history'],
-        ['obstetricHistory', '孕产史', 'Obstetric history'], ['physicalExamination', '体格检查', 'Physical examination'],
-        ['auxiliaryExamination', '辅助检查', 'Investigations'], ['assessment', '评估', 'Assessment'],
-        ['disposition', '处置', 'Disposition'], ['followUp', '随访', 'Follow-up'],
-      ] as const
       return [
-        ...fields.flatMap(([rowId, cn, en]) => {
+        ...noteFields.flatMap(([rowId, cn, en]) => {
           const value = note[rowId]?.trim()
           return value ? [{ rowId, unresolved: false, text: (zh ? cn : en) + ' · ' + value }] : []
         }),

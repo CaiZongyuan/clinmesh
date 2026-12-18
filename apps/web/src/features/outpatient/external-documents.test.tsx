@@ -230,7 +230,7 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
     })
   })
 
-  it('原件替换后展示失效提示并禁用采信；PDF 原件预览在换人或隐藏页面时立即撤销并停止展示', async () => {
+  it('PF-03 新版采信一项后可继续核验与更正；原件替换后展示失效提示并禁用采信；PDF 原件预览在换人或隐藏页面时立即撤销并停止展示', async () => {
     const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
     const createdUrls: string[] = []
     const revokedUrls: string[] = []
@@ -278,7 +278,7 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
               size: pdfBytes.length,
               available: true,
               hasSupplement: false,
-              accepted: [],
+              accepted: [{ factId: '55555555-5555-4555-8555-555555555555', metric: '13457-7', description: '核对过的指标' }],
             },
           ],
         })
@@ -298,6 +298,12 @@ describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清
     fireEvent.click(buttons[1]!)
     await waitFor(() => expect(document.querySelector('iframe[title="外院 PDF 原件"]')).toBeTruthy())
     expect(createdUrls).toHaveLength(1)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box)
+    fireEvent.click(screen.getByRole('button', { name: '录入指标' }))
+    expect(screen.getByRole('button', { name: '更正已采信项' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '总胆固醇' }))
+    expect(screen.getByRole('button', { name: '采信此项' })).toBeTruthy()
 
     // 切换患者后立即停止展示并撤销 Blob URL
     view.rerender(

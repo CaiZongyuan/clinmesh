@@ -18,9 +18,9 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { createPortal } from 'react-dom'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { interruptClinicalCapture, useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
+import { interruptClinicalCapture, useUnifiedVoiceButton } from '../voice/index.ts'
 import type { ConsultationPageAction } from './consultation-page.tsx'
-import { FaceToFaceScribePanel } from './face-to-face-scribe-panel.tsx'
+import { FaceToFaceScribePanel, type ScribeDisplay } from './face-to-face-scribe-panel.tsx'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -29,6 +29,7 @@ import {
   useFloatingConsultationStore,
   type ViewportSize,
 } from './floating-consultation-store.ts'
+import { useConsultationInput } from './use-consultation-input.ts'
 import { useConsultationSpeech } from './use-consultation-speech.ts'
 
 const loadConsultation = () => import('./consultation-page.tsx').then(mod => ({ default: mod.ConsultationPage }))
@@ -62,66 +63,38 @@ function readViewport(): ViewportSize {
 
 function ConsultationCollapsedPill({
   action,
-  caseId,
+  input,
+  scribe,
   consultation,
   documentUpdateCount,
   inline = false,
   locale,
   onExpand,
-  onInterruptSpeech,
   onOpenRecord,
   patientName,
   readOnly,
 }: {
   action: ConsultationPageAction
-  caseId: string
+  input: ReturnType<typeof useConsultationInput>
+  scribe?: ScribeDisplay | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   documentUpdateCount: number
   inline?: boolean
   locale: WorkspaceLocale
   onExpand: () => void
-  onInterruptSpeech: () => void
   onOpenRecord: () => void
   patientName: string
   readOnly: boolean
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
-  const voiceSettings = useVoiceSettings()
-  const setDraft = useFloatingConsultationStore(state => state.setDraft)
-
+  const capture = scribe?.capture ?? input.capture
+  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled,
+    policyDisabled: voicePolicyDisabled, unanswered, replyStatus, replyExecuting } = input
   const isFaceToFace = consultation.mode === 'face-to-face'
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
   const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
 
-  const capture = useVoiceCapture({
-    sttProvider: voiceConfig.sttProvider,
-    locale,
-    destination: 'consultation',
-    resetKey: caseId,
-    deviceId: voiceSettings.selectedDeviceId,
-    disabled: readOnly || voiceModuleDisabled || isFaceToFace,
-    policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
-    browserFallbackAllowed: voiceConfig.browserFallbackAllowed,
-    onSpeechStart: onInterruptSpeech,
-    onFinal: transcript => {
-      const cleaned = transcript.trim()
-      if (cleaned.length === 0) return
-      if (!action.pending && !unanswered) {
-        onInterruptSpeech()
-        action.onAsk(cleaned)
-      } else {
-        const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
-        setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
-      }
-    },
-  })
-
-  const voiceActive = capture.isListening || capture.status === 'connecting' || capture.status === 'committing'
+  const { handlers, slideCancelling } = useUnifiedVoiceButton(input.capture, isFaceToFace || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable', zh)
+  const voiceActive = capture.isListening
   const clampedLevel = Math.min(1, Math.max(0, capture.level))
   const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
     ? { '--voice-level': clampedLevel.toFixed(3) }
@@ -132,7 +105,8 @@ function ConsultationCollapsedPill({
   if (voiceActive || capture.interimText.length > 0) {
     previewText = capture.interimText.length > 0
       ? capture.interimText
-      : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
+      : isFaceToFace ? (zh ? '面诊记录中' : 'Recording')
+        : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
     previewTone = 'font-medium text-info'
   } else if (capture.error !== null) {
     previewText = capture.error
@@ -220,20 +194,20 @@ function ConsultationCollapsedPill({
           </Button>
         ) : null}
 
+        {scribe && voiceActive && capture.activeMode === 'continuous' ? (
+          <Button agentResponsibility size="xs" type="button" variant="outline" onClick={scribe.pause}>
+            {zh ? '隐私暂停' : 'Privacy pause'}
+          </Button>
+        ) : null}
         {readOnly || voiceModuleDisabled || isFaceToFace ? null : (
           <Button
             aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
-            aria-pressed={voiceActive}
+            {...handlers}
             className={cn(
-              'rounded-full gap-1',
+              'rounded-full gap-1 touch-none select-none',
               voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
-            disabled={capture.isPaused || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable'}
-            onClick={() => {
-              if (voiceActive) capture.stop()
-              else void capture.startContinuous()
-            }}
             size="xs"
             type="button"
             variant="outline"
@@ -241,7 +215,10 @@ function ConsultationCollapsedPill({
             {voiceActive
               ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
               : <MicIcon aria-hidden="true" className="size-3.5" />}
-            <span>{voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
+            <span>{slideCancelling ? (zh ? '松开取消' : 'Cancel')
+              : capture.activeMode === 'hold' ? (zh ? '松开发送' : 'Release')
+                : capture.isPaused ? (zh ? '恢复' : 'Resume')
+                  : voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
           </Button>
         )}
 
@@ -311,11 +288,10 @@ export function FloatingConsultationWidget({
   const peekOpacityPct = useFloatingConsultationStore(state => state.peekOpacityPct)
   const snap = useFloatingConsultationStore(state => state.snap)
   const rect = useFloatingConsultationStore(state => state.rect)
-  const draft = useFloatingConsultationStore(state => state.draftsByCaseId[caseId] ?? '')
+  const input = useConsultationInput({ action, caseId, consultation, locale, readOnly }, speech.interrupt)
   const setExpanded = useFloatingConsultationStore(state => state.setExpanded)
   const setCompact = useFloatingConsultationStore(state => state.setCompact)
   const setRect = useFloatingConsultationStore(state => state.setRect)
-  const setDraft = useFloatingConsultationStore(state => state.setDraft)
 
   useEffect(() => {
     setPendingMode(undefined)
@@ -417,12 +393,7 @@ export function FloatingConsultationWidget({
     }
   }
 
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
-
+  const { unanswered, replyExecuting } = input
   const portalTarget = resolvePortalContainer(portalContainer)
     ?? anchorRef.current?.ownerDocument.body
     ?? (typeof document === 'undefined' ? undefined : document.body)
@@ -433,30 +404,30 @@ export function FloatingConsultationWidget({
     'human-roleplay': zh ? '独立设备' : 'Device',
   }
 
-  const collapsedPill = (
+  const collapsedPill = (scribe?: ScribeDisplay) => (
     <ConsultationCollapsedPill
       action={action}
-      caseId={caseId}
+      input={input}
+      scribe={scribe}
       consultation={consultation}
       documentUpdateCount={documentUpdateCount}
       inline={pillContainer !== undefined}
       locale={locale}
       onExpand={() => setExpanded(true)}
-      onInterruptSpeech={speech.interrupt}
       onOpenRecord={onOpenRecord}
       patientName={patientName}
       readOnly={readOnly}
     />
   )
 
-  return (
+  const renderDisplay = (scribe?: ScribeDisplay) => (
     <div ref={anchorRef}>
       {!expanded ? (
         pillContainer === undefined
-          ? collapsedPill
+          ? collapsedPill(scribe)
           : pillContainer === null
             ? null
-            : createPortal(collapsedPill, pillContainer)
+            : createPortal(collapsedPill(scribe), pillContainer)
       ) : portalTarget === undefined ? null : createPortal(
         <aside
           aria-label={zh ? '诊室问诊悬浮窗' : 'Floating consultation window'}
@@ -584,25 +555,15 @@ export function FloatingConsultationWidget({
 
           {/* Embedded Consultation body: FaceToFaceScribePanel or AI-patient ConsultationPage */}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
-            {isFaceToFace ? (
-              <FaceToFaceScribePanel
-                caseId={caseId}
-                consultation={consultation}
-                locale={locale}
-                patientName={patientName}
-                readOnly={readOnly}
-              />
-            ) : (
+            {scribe?.panel ?? (
               <ConsultationPage
                 action={action}
-                caseId={caseId}
                 compact
                 consultation={consultation}
-                draft={draft}
+                input={input}
                 key={`consultation:${caseId}`}
                 locale={locale}
                 messages={messages}
-                onDraftChange={next => setDraft(caseId, next)}
                 patientBirthDate={patientBirthDate}
                 patientGender={patientGender}
                 patientName={patientName}
@@ -629,4 +590,16 @@ export function FloatingConsultationWidget({
       )}
     </div>
   )
+
+  return isFaceToFace ? (
+    <FaceToFaceScribePanel
+      key={caseId}
+      caseId={caseId}
+      consultation={consultation}
+      locale={locale}
+      patientName={patientName}
+      readOnly={readOnly}
+      renderDisplay={renderDisplay}
+    />
+  ) : renderDisplay()
 }

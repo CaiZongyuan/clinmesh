@@ -112,6 +112,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   resetRuntimeDisabledModules()
   localStorage.clear()
@@ -153,6 +154,70 @@ describe('floating-consultation-store 几何约束', () => {
 
 describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => {
   const messages = getWorkspaceMessages('zh-CN')
+
+  async function renderSpeakingWidget() {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const { client } = renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk, onRetry: vi.fn(), pending: false }}
+        caseId="voice-case" consultation={makeConsultation(0)} documentUpdateCount={0}
+        locale="zh-CN" messages={messages} onOpenRecord={vi.fn()} patientName="合成患者" readOnly={false}
+      />,
+    )
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
+    return onAsk
+  }
+
+  it('胶囊开始的听写在展开和返回时共享实时文本，收起后仍由同一识别流提交一次', async () => {
+    const onAsk = await renderSpeakingWidget()
+    fireEvent.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    const stream = MockSpeechRecognition.latest!
+    act(() => stream.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '医生实时口述' } }] }))
+    fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect((await screen.findByTestId('voice-continuous-btn')).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('voice-live-status').textContent).toContain('医生实时口述')
+    fireEvent.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).textContent).toContain('医生实时口述')
+    expect(stream.abort).not.toHaveBeenCalled()
+    act(() => stream.emitFinal('医生定稿'))
+    fireEvent.click(screen.getByRole('button', { name: '停止诊室语音听写' }))
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('医生定稿')
+    expect(stream.abort).toHaveBeenCalledOnce()
+  })
+
+  it('胶囊触控取消或空格键按压中失焦均不启动持续收音', async () => {
+    await renderSpeakingWidget()
+    const button = screen.getByRole('button', { name: '开始诊室语音听写' })
+    vi.useFakeTimers()
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    fireEvent.pointerCancel(button, { pointerId: 1 })
+    fireEvent.keyDown(button, { key: ' ' })
+    fireEvent.blur(button)
+    act(() => vi.advanceTimersByTime(600))
+    expect(MockSpeechRecognition.latest).toBeNull()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it.each(['胶囊', '浮窗'])('%s 语音键长按按总时长发送，上滑取消且松开不触发持续收音', async view => {
+    const onAsk = await renderSpeakingWidget()
+    if (view === '浮窗') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    const button = view === '胶囊' ? screen.getByRole('button', { name: '开始诊室语音听写' })
+      : await screen.findByTestId('voice-continuous-btn')
+    vi.useFakeTimers()
+    for (const cancel of [true, false]) {
+      const down = { button: 0, pointerId: 1, clientY: 120 }
+      fireEvent.pointerDown(button, down)
+      act(() => vi.advanceTimersByTime(600))
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      act(() => MockSpeechRecognition.latest!.emitFinal(cancel ? '放弃' : '保留'))
+      expect(onAsk).not.toHaveBeenCalled()
+      fireEvent.pointerUp(button, { ...down, clientY: cancel ? 50 : 120 })
+      fireEvent.click(button)
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+    }
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('保留')
+  })
 
   it.each(['collapsed', 'expanded'] as const)('从 %s 状态切换患者取消采集并丢弃旧尾句及迟到回调', async view => {
     vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)

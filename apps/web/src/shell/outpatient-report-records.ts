@@ -1,4 +1,4 @@
-import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { outpatientReportStatus, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 
 export type ReportRecord = { kind: 'laboratory' | 'examination' | 'imaging' | 'pathology'; title: string; request: NonNullable<DoctorCaseDetail['laboratoryRequests']>['requests'][number]
   | NonNullable<DoctorCaseDetail['examinationRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['imagingRequests']>['requests'][number] | NonNullable<DoctorCaseDetail['pathologyRequests']>['requests'][number] }
@@ -16,8 +16,16 @@ export function reportRecordId(record: ReportRecord): string {
   return `${record.kind}:${record.request.id}`
 }
 
-/** 首屏阶段：有待阅报告先读报告，全部已阅看已阅清单，没有报告时开单。 */
+export function reportStatus(record: ReportRecord, detail: DoctorCaseDetail) {
+  return record.request.report && outpatientReportStatus(record.request.report, detail.sameVisitReportViews)
+}
+
+export function reportStatusLabel(status: ReturnType<typeof outpatientReportStatus>, locale: string) {
+  if (locale === 'zh-CN') return status
+  return { 待查看: 'Unread', 已查看待复核: 'Viewed · pending review', 已复核: 'Reviewed' }[status]
+}
+
 export function investigationStage(detail: DoctorCaseDetail): 'review' | 'done' | 'order' {
-  const statuses = reportRecords(detail, 'zh-CN').map(record => record.request.status)
-  return statuses.includes('reported') ? 'review' : statuses.includes('acknowledged') ? 'done' : 'order'
+  const statuses = reportRecords(detail, 'zh-CN').map(record => reportStatus(record, detail))
+  return statuses.includes('待查看') ? 'review' : statuses.some(Boolean) ? 'done' : 'order'
 }

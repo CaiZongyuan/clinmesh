@@ -339,7 +339,7 @@ describe('doctor imaging page', () => {
     const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
     expect(await pending.findByText('胸部 CT 平扫')).toBeTruthy()
     expect(pending.getByText('助手建议胸部 CT 排查肺结节')).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '采纳' }))
+    await user.click(pending.getByRole('button', { name: '加入' }))
     expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-img-1', draftId: 'draft-img-1' }])
   })
 
@@ -392,7 +392,7 @@ describe('doctor imaging page', () => {
     expect(screen.getByText(/第 1 版/)).toBeTruthy()
     expect(screen.queryByText('胸片报告结论。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加放射检查' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: /胸片.*待阅/ }))
+    await user.click(screen.getByRole('button', { name: /胸片.*待查看/ }))
     expect(screen.getByText('胸片报告结论。')).toBeTruthy()
     expect(screen.queryByText(report.impression)).toBeNull()
   })
@@ -728,7 +728,7 @@ describe('doctor imaging page', () => {
     const reported = (await within(screen.getByRole('region', { name: '放射申请详情' })).findByText('胸部 CT 平扫')).closest('li')!
     await user.click(within(reported).getByRole('button', { name: '打开影像' }))
     expect(await within(reported).findByText(/影像暂不可用/)).toBeTruthy()
-    expect(within(reported).getByRole('button', { name: '确认已阅' })).toHaveProperty('disabled', true)
+    expect(within(reported).queryByRole('button', { name: '确认已阅' })).toBeNull()
     expect(within(reported).getByText('右肺见一实性肿块（Im 85），长径约 31 mm，未见钙化。')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: /胸片.*未出结果/ }))
     const failed = within(screen.getByRole('region', { name: '放射申请详情' })).getByText('胸片').closest('li')!

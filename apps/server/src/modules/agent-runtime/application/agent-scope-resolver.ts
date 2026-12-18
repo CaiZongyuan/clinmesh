@@ -100,19 +100,15 @@ export const BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS = new Set([
 const LAB_STYLE_REQUEST_OPS = new Set([
   'laboratory-request.cancel',
   'laboratory-request.retry-generation',
-  'laboratory-report.acknowledge',
   'laboratory-report.correct',
   'examination-request.cancel',
   'examination-request.retry',
-  'examination-report.acknowledge',
   'examination-report.correct',
   'imaging-request.cancel',
   'imaging-request.retry',
-  'imaging-report.acknowledge',
   'imaging-report.correct',
   'pathology-request.cancel',
   'pathology-request.retry',
-  'pathology-report.acknowledge',
   'pathology-report.correct',
 ])
 

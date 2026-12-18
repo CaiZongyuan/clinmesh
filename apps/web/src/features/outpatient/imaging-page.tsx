@@ -1,5 +1,5 @@
 import { useImagingServices } from './outpatient-reference-queries.ts'
-import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
+import { investigationProgress } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
@@ -43,7 +43,6 @@ import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
@@ -160,8 +159,8 @@ function ImagingReportCorrection({ locale, onChanged, report, request, session }
   )
 }
 
-/** 一条放射申请：状态、报告、影像入口，以及进行中病例的取消、重试与确认已阅。 */
-function ImagingRequestItem({ actionContext, actions, active, locale, readOnly, request, selectedReportId }: {
+/** 一条放射申请：状态、报告、影像入口，以及进行中病例的取消、重试与复核。 */
+function ImagingRequestItem({ actionContext, actions, active, locale, request, selectedReportId }: {
   actionContext?: OutpatientInvestigationActionContext | undefined
   actions: ImagingPageActions
   active: boolean
@@ -184,7 +183,7 @@ function ImagingRequestItem({ actionContext, actions, active, locale, readOnly, 
     queryFn: ({ signal }) => getImagingStudy(studyId!, signal),
     queryKey: ['imaging-study', studyId ?? 'none'],
   })
-  // 显示过影像之后检查又报告不可读时（例如重新读取发现像素缺失），不再开放确认已阅。
+  // 显示过影像之后检查又报告不可读时（例如重新读取发现像素缺失），不再开放复核。
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
@@ -199,7 +198,7 @@ function ImagingRequestItem({ actionContext, actions, active, locale, readOnly, 
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-sm font-medium">{request.service.name}</strong>
         <Badge variant={request.status === 'acknowledged' ? 'success' : request.status === 'generation-failed' ? 'warning' : 'outline'}>
-          {statusLabels[request.status][zh ? 0 : 1]}
+          {investigationProgress(request, actionContext, locale).statusLabel}
         </Badge>
         <span className="text-xs text-muted-foreground">{zh ? '指征：' : 'Indication: '}{request.indication}</span>
       </div>
@@ -213,7 +212,8 @@ function ImagingRequestItem({ actionContext, actions, active, locale, readOnly, 
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'imaging', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || display.shown} />}
+            {actionContext?.onRead && request.report && <Button size="sm" variant="outline"
+              onClick={() => actionContext.onRead?.(request.report!.diagnosticReportId)}>{locale === 'zh-CN' ? '阅读' : 'Read'}</Button>}
             {imagingViewerEnabled ? (
               <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
                 {viewerOpen ? (zh ? '收起影像' : 'Hide images') : (zh ? '打开影像' : 'Open images')}
@@ -673,8 +673,7 @@ export function ImagingPage({
         requests={(state?.requests ?? []).map(request => ({
           id: request.id,
           title: request.service.name,
-          statusLabel: statusLabels[request.status][zh ? 0 : 1],
-          unread: request.status === 'reported',
+          ...investigationProgress(request, actionContext, locale),
           inProgress: request.status === 'issued' || request.status === 'accepted' || request.status === 'in-progress',
         }))}
         selectedRequestId={selectedRequest?.id}

@@ -139,8 +139,8 @@ export function evaluateEncounterCompletionGate(
       code: 'required-reports-acknowledged',
       status: input.requiredReportsAcknowledged ? 'complete' : 'incomplete',
       statusText: input.requiredReportsAcknowledged
-        ? input.handoffCount ? `已出报告已阅，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部确认已阅'
-        : '待确认必要报告已阅',
+        ? input.handoffCount ? `已出报告已查看，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部查看'
+        : '待查看必要报告',
       target: input.firstUnacknowledgedReportKind ?? 'laboratory',
     },
     {
@@ -269,6 +269,13 @@ export function xhtmlTextValue(value: string): string | undefined {
     .replaceAll('&gt;', '>')
     .replaceAll('&lt;', '<')
     .replaceAll('&amp;', '&')
+}
+
+export function missingRevisionFields(previous: ClinicalDocumentContent, next: ClinicalDocumentContent, requiresReportUpdate: boolean) {
+  const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
+  return (['assessment', 'disposition', 'followUp'] as const)
+    .filter(field => !next[field].trim() || (requiresReportUpdate && next[field].trim() === previous[field].trim()))
+    .map(field => labels[field])
 }
 
 export function structuredClinicalDocumentSections(document: ClinicalDocumentContent) {
@@ -794,6 +801,7 @@ export const encounterCompletionResourceSchema = fhirResourceSchema.extend({
 }).loose()
 
 export const signedClinicalDocumentRowSchema = z.object({
+  origin_snapshot_json: z.string().nullable(),
   bundle_id: z.string().min(1),
   composition_id: z.string().min(1),
   document_id: z.string().min(1),

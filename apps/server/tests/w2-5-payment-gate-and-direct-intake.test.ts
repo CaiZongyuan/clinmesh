@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
@@ -7,7 +8,6 @@ import { fileURLToPath } from 'node:url'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
-  acknowledgeExaminationReportResponseSchema,
   billingCaseSchema,
   completeHospitalServiceResponseSchema,
   confirmNoMedicationResponseSchema,
@@ -636,7 +636,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0144_inbound-processed-message.sql',
         '0145_command-delegation-columns.sql',
         '0146_practitioner-role-followup-nurse.sql',
-        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql',
+        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -994,19 +994,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(reported.status).toBe('reported')
       expect(reported.billing?.status).toBe('paid')
 
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status, await ackRes.clone().text()).toBe(200)
-      expect(acknowledgeExaminationReportResponseSchema.parse(await ackRes.json()).data.status).toBe('acknowledged')
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const noMedRes = await runtime.app.request(
         `/api/his/v1/encounters/${intake.encounterId}/medication-conclusion/actions/confirm-no-medication`,
@@ -1112,18 +1103,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(blockedPreview.items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('incomplete')
 
       // 医生确认已阅报告 -> 关闭药房模块下用药结论端口直接通过，完诊成功！
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status, await ackRes.clone().text()).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const readyPreview = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(
         `/api/his/v1/encounters/${intake.encounterId}/completion`,
@@ -1228,18 +1211,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(reported.status).toBe('reported')
       expect(reported.billing).toBeUndefined()
 
-      const ackRes = await runtime.app.request(
-        `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-        {
-          method: 'POST',
-          headers: mutationHeaders(doctorCookie),
-          body: JSON.stringify({
-            expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-            input: { expectedRequestVersion: reported.version },
-          }),
-        },
-      )
-      expect(ackRes.status).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
       const completeRes = await runtime.app.request(`/api/his/v1/encounters/${intake.encounterId}/actions/complete`, {
         method: 'POST',
@@ -1379,17 +1354,10 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     )).json())
     const reported = detailAfterReport.examinationRequests!.requests[0]!
     expect(reported.status).toBe('reported')
-    expect((await runtime.app.request(
-      `/api/his/v1/examination-requests/${reported.id}/reports/${reported.report!.diagnosticReportId}/actions/acknowledge`,
-      {
-        method: 'POST',
-        headers: mutationHeaders(doctorCookie),
-        body: JSON.stringify({
-          expectedVersions: { [`DiagnosticReport/${reported.report!.diagnosticReportId}`]: reported.report!.diagnosticReportVersion },
-          input: { expectedRequestVersion: reported.version },
-        }),
-      },
-    )).status).toBe(200)
+      await openReport(runtime, doctorCookie, intake.encounterId, reported.report!)
+      if (runtime.moduleHost.bootedModules.includes('clinical-proposal')) {
+        await resolveReportDraft(runtime, doctorCookie, intake.caseId, 'discard')
+      }
 
     // 3) 收费关闭但药房开启：签发本院药房处方不写收费表，完诊后药师可直接审方
     runtime.database.driver.prepare(`

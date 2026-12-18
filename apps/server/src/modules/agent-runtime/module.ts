@@ -1,3 +1,4 @@
+import { AmbientRunRepository } from './infra/ambient-run-repository.ts'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import {
@@ -35,6 +36,8 @@ import {
 import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
+  VISIT_FACTS_PORT,
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
   type ClinicalEvidenceFactLedgerPort,
   type ClinicalEvidenceOutpatientContext,
   type ClinicalEvidencePort,
@@ -42,6 +45,7 @@ import {
 import { CDS_PORT, type CdsPort } from '../cds/ports.ts'
 import { CLINICAL_PROPOSAL_PORT, type ClinicalProposalPort } from '../clinical-proposal/ports.ts'
 import {
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_REPORT_VIEWED_HOOK,
   DIAGNOSTICS_SCOPE_LOOKUP_PORT,
   type DiagnosticsScopeLookupPort,
@@ -65,6 +69,7 @@ import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
 import { AgentOutputScorerService } from './application/agent-output-scorer-service.ts'
 import { AgentRuntimeService } from './application/agent-runtime-service.ts'
+import { collectConsultationFacts } from './application/consultation-facts.ts'
 import { AmbientTriggerService } from './application/ambient-trigger-service.ts'
 import { createAgentScopeResolverFromPorts } from './application/agent-scope-resolver.ts'
 import {
@@ -159,7 +164,7 @@ const AGENT_RUNTIME_MODULE_METADATA = {
     OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
   ],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
-  subscribesHooks: [DIAGNOSTICS_REPORT_VIEWED_HOOK],
+  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_VIEWED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
@@ -597,6 +602,23 @@ export function createAgentRuntimeModule(
       }
 
       const ambientTrigger = new AmbientTriggerService({
+        runs: new AmbientRunRepository(database),
+        executeAmbientTurn: input => agentSessions.executeAmbientTurn(input),
+        async collectFacts(actor, caseId, detail, signal) {
+          const resolver = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
+          const facts = context.ports.tryResolve(VISIT_FACTS_PORT)
+          if (resolver && facts) {
+            await collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal)
+          }
+        },
+        readVisitFacts(actor, caseId) {
+          if (!outpatientPortRef || !clinicalEvidencePortRef) return undefined
+          const subject = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)?.resolveOutpatientSubject(actor, caseId)
+          if (!subject?.registrationId) return undefined
+          return context.ports.tryResolve(VISIT_FACTS_PORT)?.read(actor, {
+            patientId: subject.patientId, visitId: subject.registrationId,
+          })
+        },
         modelExecution: kernelModelExecutionPort,
         now: scope => {
           const clockIso = scope ? businessClock.tryNow(scope) : undefined
@@ -712,9 +734,24 @@ export function createAgentRuntimeModule(
           clinicalProposalPortRef = linkContext.isModuleEnabled('clinical-proposal')
             ? linkContext.ports.tryResolve(CLINICAL_PROPOSAL_PORT)
             : undefined
+          clinicalProposalPortRef?.attachDraftSourceReader?.((actor, caseId, reference) =>
+            ambientTrigger.readDraftSourceVersion(actor, caseId, reference))
           cdsPortRef = linkContext.isModuleEnabled('cds')
             ? linkContext.ports.tryResolve(CDS_PORT)
             : undefined
+          const proposal = clinicalProposalPortRef
+          if (proposal && liveOutpatient) cdsPortRef?.attachAdviceHost?.({
+            proposal,
+            diagnoses: actor => liveOutpatient.clinicalCatalog(actor).diagnoses,
+            complaint(actor, caseId) {
+              const { changeset } = proposal.readChangeset(actor, { subjectKind: 'outpatient', subjectId: caseId })
+              const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
+              const complaint = note?.payload?.['chiefComplaint']
+              if (typeof complaint === 'string') return complaint.trim()
+              const document = liveOutpatient.doctorCaseDetail(actor, caseId).clinicalDocument
+              return document?.draft?.chiefComplaint ?? document?.signed.at(-1)?.content.chiefComplaint ?? ''
+            },
+          })
           if (linkContext.isModuleEnabled('clinical-evidence')) {
             const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
             clinicalEvidencePortRef = ce
@@ -731,6 +768,14 @@ export function createAgentRuntimeModule(
           const inTransactionHooks = linkContext.kernel.inTransactionHooks
           if (inTransactionHooks !== undefined && linkContext.isModuleEnabled('diagnostics')) {
             ambientUnsubscribers.push(
+              inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+                subscriberModuleId: 'agent-runtime',
+                handler: payload => {
+                  queueMicrotask(() => {
+                    ambientTrigger.schedule(payload.context, payload.caseId, 'report-published')
+                  })
+                },
+              }),
               inTransactionHooks.register(DIAGNOSTICS_REPORT_VIEWED_HOOK, {
                 subscriberModuleId: 'agent-runtime',
                 handler: (payload) => {
@@ -795,6 +840,7 @@ export function createAgentRuntimeModule(
               ambientUnsubscribers.pop()?.()
             }
             outpatientPortRef = undefined
+            clinicalProposalPortRef?.attachDraftSourceReader?.(undefined)
             clinicalProposalPortRef = undefined
             clinicalEvidencePortRef = undefined
             cdsPortRef = undefined

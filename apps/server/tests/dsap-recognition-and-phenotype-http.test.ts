@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -619,17 +620,8 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     )).json())
     const reportedLipids = detailAfterDispatch.laboratoryRequests!.requests.find(r => r.id === issuedLab.id)!
     expect(reportedLipids.status).toBe('reported')
-    const ackLabRes = await postJson(
-      `/api/his/v1/laboratory-requests/${reportedLipids.id}/reports/${reportedLipids.report!.diagnosticReportId}/actions/acknowledge`,
-      cookies.doctor,
-      {
-        expectedVersions: {
-          [`DiagnosticReport/${reportedLipids.report!.diagnosticReportId}`]: reportedLipids.report!.diagnosticReportVersion,
-        },
-        input: { expectedRequestVersion: reportedLipids.version },
-      },
-    )
-    expect(ackLabRes.status, await ackLabRes.clone().text()).toBe(200)
+    await openReport(ready, cookies.doctor, fhVisit.encounterId, reportedLipids.report!)
+    await resolveReportDraft(ready, cookies.doctor, fhVisit.outpatientCaseId, 'sign')
 
     // Check FH recognition pack activation without E78.01 + recognitionCard clues
     const postLabBundle = diseasePackRuntimeBundleSchema.parse(await (await ready.app.request(

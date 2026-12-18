@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+下述完诊只检查报告闭合的部分由[门诊签署复核决策](2026-12-18-outpatient-report-signature.md)取代。七项预览仍为只读，完诊命令在事务内同时写入剩余报告的复核事实。
+
 以单一门诊 `Encounter` 串联跨岗位交接、各领域独立持久草稿与不可变修订链、只读汇总完诊门禁及责任绑定的已完诊病例库，当前完整合同见[门诊业务流程](../../../architecture/outpatient-workflows.md)、[处方、医嘱与药事](../../../architecture/orders-and-pharmacy.md)及[检验、检查与报告](../../../architecture/examinations-and-reports.md)：
 
 1. **单 Encounter 多岗位闭环、直达接诊与双主体超级管理员代理**：一次门诊由同一个 FHIR R5 `Encounter` 贯穿挂号（原子创建 `Patient`、`Registration`、`Encounter`、候诊 `Task`、`Account` 与挂号 `ChargeItem`）、分诊、医生接诊与完诊；药品支付与药师审方、批次发药在 `Encounter` 完成后继续独立推进并将 `Scenario Run` 置为 `completed`，绝不反向改写临床完诊状态。Virtual Patient 直达接诊原子建立挂号、队列任务与病例责任而不伪造分诊或收费记录；Super Administrator 切换 `Acting Practitioner Context` 时，Command、`AuditEvent` 与 `Provenance` 同时记录真实管理员 Actor 与所代表的 `PractitionerRole`。所有纠错 Command 在校验预期版本前先执行岗位与责任预检，并以结构化 `conflict` 字段返回可本地化冲突原因。

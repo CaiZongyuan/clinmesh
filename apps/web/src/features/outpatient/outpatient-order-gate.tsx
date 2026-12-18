@@ -64,7 +64,7 @@ export function OutpatientOrderGateGuidance({
   if (gate === undefined || (!gate.blocked && !requiresDefinitiveDiagnosis)) return null
   const zh = locale === 'zh-CN'
   const reasonText = requiresDefinitiveDiagnosis && !gate.missingSignedRecord
-    ? (zh ? '开具处方前须有确诊主诊断' : 'A confirmed primary diagnosis is required for prescribing')
+    ? (zh ? '开具处方前须有已确认的主诊断' : 'A confirmed primary diagnosis is required for prescribing')
     : gate.missingSignedRecord && gate.missingConfirmedDiagnosis
     ? (zh ? '开单前须先签署首版病历并确认主诊断' : 'Sign the initial record and confirm a primary diagnosis before issuing')
     : gate.missingSignedRecord

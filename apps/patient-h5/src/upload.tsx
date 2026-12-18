@@ -1,3 +1,5 @@
+import { FileText, RefreshCw } from 'lucide-react'
+import { time } from './task.ts'
 import { useEffect, useRef, useState } from 'react'
 import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
 
@@ -102,9 +104,10 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
     } finally { setBusy(false) }
   }
 
-  async function submit(file?: File, birthDate?: string) {
+  async function submit(file?: File, birthDate?: string, own?: Pick<Target, 'documentId' | 'version'>) {
     if (busy || (!file && !birthDate)) return
-    if (file && (!target || targetIndex < 0 || !data.verified)) return
+    const source = own ?? target
+    if (file && !own && (!target || targetIndex < 0 || !data.verified)) return
     setBusy(true)
     setNotice('')
     const controller = new AbortController()
@@ -115,9 +118,11 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
       let key: string | undefined
       if (file) {
         body = await prepare(file)
-        const scope = JSON.stringify([page, target?.documentId, target?.version, body.type, institution.trim(), date])
-        if (institution.trim()) headers.set('X-Document-Institution', encodeURIComponent(institution.trim()))
-        if (date) headers.set('X-Document-Date', date)
+        const issuer = own ? '' : institution.trim()
+        const reportDate = own ? '' : date
+        const scope = JSON.stringify([page, source?.documentId, source?.version, body.type, issuer, reportDate])
+        if (issuer) headers.set('X-Document-Institution', encodeURIComponent(issuer))
+        if (reportDate) headers.set('X-Document-Date', reportDate)
         const pending = draft.pending ??= new Map()
         const content = crypto.subtle
           ? new Uint8Array(await crypto.subtle.digest('SHA-256', await body.arrayBuffer())).join('-') : body
@@ -134,9 +139,9 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
         pending.set(key, { scope, content })
         headers.set('Content-Type', body.type)
         headers.set('Idempotency-Key', key)
-        if (target) {
-          headers.set('X-Supplements', target.documentId)
-          headers.set('X-Document-Version', String(target.version))
+        if (source) {
+          headers.set('X-Supplements', source.documentId)
+          headers.set('X-Document-Version', String(source.version))
         }
       } else {
         headers.set('Content-Type', 'application/json')
@@ -158,7 +163,7 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
         documentReceiptSchema.parse(await response.json())
         if (key) draft.pending?.delete(key)
         if (controller.signal.aborted) return
-        if (target) onSupplement?.(target.documentId)
+        if (source) onSupplement?.(source.documentId)
         changeTarget()
         setNotice('已上传，等待医生核对。')
       } else patientSessionSchema.parse(await response.json())
@@ -169,6 +174,23 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
 
   const activeFileLabel = photo ? `已拍摄 · ${photo.name}` : pickedName ? `已选择 · ${pickedName}` : ''
   return <div className="supplements">
+    {!!data.replaceable?.length && <div className="sec">
+      <h3>已上传</h3>
+      {data.replaceable.map((item, index) => {
+        const title = item.title ?? '资料 ' + (index + 1)
+        return <label className="doc replace" key={item.documentId}>
+          <span className="thumb"><FileText /></span>
+          <span><span className="t">{title}</span><span className="s">{time(item.uploadedAt)}</span></span>
+          <span className="badge pending"><RefreshCw size={14} /> 换版</span>
+          <input type="file" className="sr-only" accept="image/*,application/pdf,.pdf" aria-label={'换版 ' + title}
+            disabled={busy} onChange={event => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void submit(file, undefined, item)
+            }} />
+        </label>
+      })}
+    </div>}
     {data.materialTitle && !target && (
       <button className="doc" disabled={busy} type="button" onClick={() => void submitMaterial()}>
         <span className="sr-only">角色卡随身外院报告</span>
@@ -193,7 +215,7 @@ export function Upload({ page, data, draft, refresh, onMaterial, onSupplement }:
       <div className="sec">
         <h3>已核对本人 · 资料核对状态</h3>
         <small>原件替换后旧采信依据立即失效，需医生重新核对。</small>
-        {data.documents.map((item, index) => <article className="doc" key={item.documentId}>
+        {data.documents.filter(item => !data.replaceable?.some(own => own.documentId === item.documentId)).map((item, index) => <article className="doc" key={item.documentId}>
           <div>
             <div className="t">{targetLabel(item, index)}</div>
             <div className="s">{new Date(item.uploadedAt).toLocaleString()} · {replaced.has(item.documentId) ? '已有补件' : statusLabel[item.status]}</div>

@@ -938,10 +938,10 @@ export class OutpatientConsultationService {
       }
     }
     const consultation = this.#context.consultationSnapshot(context, row.case_id)
-    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(context, row.case_id)
-    const laboratoryRequests = this.#context.hasDiagnostics
-      ? this.#context.diagnostics.laboratoryState(context, row.case_id)
-      : undefined
+    const investigations = this.#context.visitInvestigations(context, row.case_id, consultation !== undefined)
+    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(
+      context, row.case_id, encounter.status === 'in-progress' ? investigations : undefined,
+    )
     const diagnosisState = this.#context.diagnosisState(context, row.case_id)
     const diagnosisDraft = diagnosisState?.draft_json === null || diagnosisState?.draft_json === undefined
       ? undefined
@@ -993,16 +993,7 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta?.versionId,
       },
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { examinationRequests: this.#context.diagnostics.examinationState(context, row.case_id) }),
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { imagingRequests: this.#context.diagnostics.imagingState(context, row.case_id) }),
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
-      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...investigations,
       ...(this.#context.hasDiagnostics
         ? { timeAdvances: this.#context.diagnostics.timeAdvances?.(context, row.case_id) ?? [],
             sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),
@@ -1166,7 +1157,7 @@ export class OutpatientConsultationService {
     return this.#context.commands.execute({
       context, operation: 'consultation.roleplay.answer', idempotencyKey, expectedVersions: {},
       input: { caseId, ...input }, dataSchema: z.strictObject({ version: z.int().positive() }),
-    }, () => {
+    }, transaction => {
       consume()
       const visit = this.#context.cases.findCaseById(context, caseId)
       const current = this.roleplayQuestion(session)
@@ -1178,6 +1169,9 @@ export class OutpatientConsultationService {
       const { turn, consultationVersion } = this.#insertConsultationTurn(context, caseId, {
         expectedVersion: current.version, kind: 'text', message: input.message, source: 'patient-channel', speaker: 'patient',
       })
+      transaction.onCommit(() => this.#context.emitClinicalEvent({
+        kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+      }))
       return { data: { version: consultationVersion }, effects: [
         { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
         { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(consultationVersion) },
@@ -1204,7 +1198,7 @@ export class OutpatientConsultationService {
         }
         this.#context.assertCaseResponsibility(context, caseId)
       },
-    }, () => {
+    }, transaction => {
       const visit = this.#context.cases.findCaseById(context, caseId)
       const state = this.#context.consultationState(context, caseId)
       if (!visit?.doctor_task_id || visit.status === 'completed' || ('encounterId' in input && input.encounterId !== visit.encounter_id)
@@ -1222,6 +1216,9 @@ export class OutpatientConsultationService {
           expectedVersion: state.version, kind: 'text', message: input.answer.message,
           source: 'patient-in-person', speaker: 'patient',
         })
+        transaction.onCommit(() => this.#context.emitClinicalEvent({
+          kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+        }))
         return { data: { caseId, previousMode: state.mode, mode, version }, effects: [
           { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
           { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) },
@@ -1914,8 +1911,7 @@ export class OutpatientConsultationService {
         ],
       })
     }
-    const prescription = input.medicationConclusion?.prescription
-    if (prescription !== undefined) {
+    for (const prescription of input.medicationConclusion?.prescriptionHistory ?? []) {
       events.push({
         kind: 'prescription-issued',
         occurredAt: prescription.authoredAt,
@@ -1931,14 +1927,21 @@ export class OutpatientConsultationService {
         })
       }
     }
-    const noMedication = input.medicationConclusion?.noMedication
-    if (noMedication !== undefined) {
+    for (const noMedication of input.medicationConclusion?.noMedicationHistory ?? []) {
       events.push({
         kind: 'no-medication-confirmed',
         occurredAt: noMedication.authoredAt,
         reference: `NoMedicationConclusion/${noMedication.id}`,
         relatedReferences: [],
       })
+      if (noMedication.withdrawal !== undefined) {
+        events.push({
+          kind: 'no-medication-withdrawn',
+          occurredAt: noMedication.withdrawal.withdrawnAt,
+          reference: `NoMedicationConclusionWithdrawal/${noMedication.withdrawal.id}`,
+          relatedReferences: [`NoMedicationConclusion/${noMedication.id}`],
+        })
+      }
     }
     events.push({
       kind: 'encounter-completed',

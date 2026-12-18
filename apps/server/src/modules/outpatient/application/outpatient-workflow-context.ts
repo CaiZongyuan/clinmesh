@@ -167,13 +167,15 @@ export class OutpatientWorkflowContext {
     }
 
     this.reportClosure = {
-      evaluate: (context, caseId) => {
+      evaluate: (context, caseId, signing = false) => {
         const extension = this.#reportClosureExtension?.evaluate(context, caseId)
         const sameVisit = this.requiresSameVisitReview(context, caseId)
         if (this.#hasDiagnostics) {
           const statuses = this.#diagnostics.openRequestStatuses(context, caseId)
+          const canReview = signing && statuses.includes('reported')
+            && this.#diagnostics.pendingSameVisitReview(context, caseId) !== undefined
           const allBuiltInClosed = (!sameVisit || statuses.length > 0)
-            && statuses.every(status => status === 'acknowledged')
+            && statuses.every(status => status === 'acknowledged' || (canReview && status === 'reported'))
           const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
           const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
           if (extension?.hasUnclosedClosureTask === true) {
@@ -184,7 +186,7 @@ export class OutpatientWorkflowContext {
               source: extension.source ?? 'closure-task-extension',
             }
           }
-          if (!sameVisit && !allBuiltInClosed && !statuses.includes('reported') && extension?.inFlightClosureSatisfied === true) {
+          if (!sameVisit && !allBuiltInClosed && (canReview || !statuses.includes('reported')) && extension?.inFlightClosureSatisfied === true) {
             return {
               allClosed: true,
               handoffCount: extension.handoffCount,
@@ -263,6 +265,36 @@ export class OutpatientWorkflowContext {
     return this.#hasDiagnostics
   }
 
+  visitInvestigations(context: ActorContext, caseId: string, includeExaminations = true) {
+    const laboratoryRequests = this.hasDiagnostics ? this.diagnostics.laboratoryState(context, caseId) : undefined
+    return {
+      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...(!this.hasDiagnostics || !includeExaminations ? {} : {
+        examinationRequests: this.diagnostics.examinationState(context, caseId),
+        imagingRequests: this.diagnostics.imagingState(context, caseId),
+        pathologyRequests: this.diagnostics.pathologyState(context, caseId),
+      }),
+    }
+  }
+
+  requiresReportUpdate(
+    context: ActorContext,
+    compositionId: string,
+    investigations: ReturnType<OutpatientWorkflowContext['visitInvestigations']>,
+  ) {
+    const requests = [
+      ...(investigations.laboratoryRequests?.requests ?? []),
+      ...(investigations.examinationRequests?.requests ?? []),
+      ...(investigations.imagingRequests?.requests ?? []),
+      ...(investigations.pathologyRequests?.requests ?? []),
+    ]
+    const reportIds = requests.flatMap(request => {
+      if (!request.report || request.status === 'cancelled') return []
+      return [request.report, ...request.previousReports].map(report => report.diagnosticReportId)
+    })
+    return this.fhir.compositionPrecedesFirstReport(context, compositionId, reportIds)
+  }
+
   get hasPharmacy(): boolean {
     return this.#hasPharmacy
   }
@@ -307,9 +339,11 @@ export class OutpatientWorkflowContext {
     })
   }
 
+  factLedger: import('../../clinical-evidence/ports.ts').ClinicalEvidenceFactLedgerPort | undefined
   packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
 
   attachPorts(ports: {
+    readonly factLedger?: OutpatientWorkflowContext['factLedger']
     readonly packSelection?: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
     readonly accessJudgment?: AccessJudgmentPort | undefined
     readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
@@ -325,6 +359,7 @@ export class OutpatientWorkflowContext {
     readonly pharmacy?: PharmacyPort
     readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
+    if ('factLedger' in ports) this.factLedger = ports.factLedger
     if ('packSelection' in ports) this.packSelection = ports.packSelection
     if ('accessJudgment' in ports) {
       this.#accessJudgment = ports.accessJudgment
@@ -619,7 +654,7 @@ export class OutpatientWorkflowContext {
       || (purpose === 'medication' && primary.verificationStatus !== 'confirmed')) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有确诊主诊断。',
+        purpose === 'investigation' ? '开立检查前须先记录一条未排除的主诊断。' : '确认用药结论前须有已确认的主诊断。',
       )
     }
     if (purpose === 'medication' && this.requiresSameVisitReview(context, caseId)
@@ -758,6 +793,7 @@ export class OutpatientWorkflowContext {
           conditionVersion: resource.meta?.versionId ?? '1',
           display: coding.display,
           ...(note === undefined ? {} : { note }),
+          evidence: row.coding_snapshot_json.evidence,
           role: row.role,
           verificationStatus: condition.verificationStatus.coding[0]!.code,
           system: coding.system,

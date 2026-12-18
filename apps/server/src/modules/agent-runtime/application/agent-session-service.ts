@@ -1,4 +1,4 @@
-import { patientPrevisitExtension, previsitExtension, runPrevisitTurn } from './previsit-agent.ts'
+import { ambientExtension, type AmbientTurn, patientPrevisitExtension, previsitExtension, runStructuredTurn } from './previsit-agent.ts'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { isNonClinicalApproval } from '@clinmesh/contracts/agent-capabilities'
 import { randomUUID } from 'node:crypto'
@@ -2062,6 +2062,7 @@ export class AgentSessionService {
       registry.install(ext)
     }
 
+    registry.install(ambientExtension)
     registry.install(previsitExtension)
     registry.install(patientPrevisitExtension)
     const recoveryGuard = live ? await guardLiveRecoveryStorage(storage) : undefined
@@ -5442,8 +5443,16 @@ export class AgentSessionService {
     }, BACKGROUND_CONTEXT)
   }
 
-  executePrevisitTurn(input: Parameters<typeof runPrevisitTurn>[3]) {
-    return runPrevisitTurn(this.#harness, this.#providers, conversation => {
+  executePrevisitTurn(input: Exclude<Parameters<typeof runStructuredTurn>[3], AmbientTurn>) {
+    return this.#runStructuredTurn(input)
+  }
+
+  executeAmbientTurn(input: AmbientTurn) {
+    return this.#runStructuredTurn(input)
+  }
+
+  #runStructuredTurn(input: Parameters<typeof runStructuredTurn>[3]) {
+    return runStructuredTurn(this.#harness, this.#providers, conversation => {
       this.#assertRecoveryReady(conversation.id)
       return this.#ensureProviderSessionId(conversation)
     }, input)

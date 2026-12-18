@@ -1,3 +1,4 @@
+import { openReport, resolveReportDraft } from './fixtures/visit-reports.ts'
 import { execFile, spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -22,7 +23,6 @@ import { startServer } from '../src/server.ts'
 import { z } from 'zod'
 import { pciCaseSourceResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import {
-  acknowledgeLaboratoryReportResponseSchema,
   sendConsultationMessageResponseSchema,
   retryConsultationReplyResponseSchema,
   billingQueueSchema,
@@ -763,7 +763,6 @@ describe('clinmesh CLI process over real HTTP', () => {
       'encounter.laboratory-request.issue',
       'encounter.prescription.draft.set',
       'encounter.prescription.issue',
-      'laboratory-report.acknowledge',
     ], 'cli-cross-role-doctor-grant-1')
     const doctorQueue = cliData(
       await execute(doctorToken, ['doctor', 'queue', 'list']),
@@ -823,7 +822,7 @@ describe('clinmesh CLI process over real HTTP', () => {
     chatProvider.currentModel = 'synthetic-model-c'
     expect(cliData(await execute(doctorToken, retryArgs, retryInput), 'encounter.consultation.reply.retry', retryConsultationReplyResponseSchema)).toEqual(recovered)
     expect(chatProvider.requests).toHaveLength(modelCallCount)
-    return { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem }
+    return { execute, doctorToken, doctorItem, mintGrant, runtime, pending, activeDoctorItem, password, serverOrigin }
   }
 
   async function investigate(consultation: Awaited<ReturnType<typeof consult>>) {
@@ -1001,20 +1000,16 @@ describe('clinmesh CLI process over real HTTP', () => {
     )
     const laboratoryRequest = reportedCase.laboratoryRequests?.requests[0]
     if (laboratoryRequest?.report === undefined) throw new Error('LIS did not create a report')
-    cliData(
-      await execute(doctorToken, [
-        'laboratory-report', 'acknowledge',
-        '--input', '-',
-        '--idempotency-key', 'cli-cross-role-report-ack-1',
-      ], {
-        diagnosticReportId: laboratoryRequest.report.diagnosticReportId,
-        diagnosticReportVersion: laboratoryRequest.report.diagnosticReportVersion,
-        expectedRequestVersion: laboratoryRequest.version,
-        requestId: laboratoryRequest.id,
-      }),
-      'laboratory-report.acknowledge',
-      acknowledgeLaboratoryReportResponseSchema,
-    )
+    // CLI 查询不产生医生查看记录，转由责任医生本人在工作台查看。
+    expect(reportedCase.sameVisitReportViews).toEqual([])
+    const login = await runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: consultation.serverOrigin },
+      body: JSON.stringify({ email: 'doctor@demo.clinmesh.local', password: consultation.password }),
+    })
+    expect(login.status).toBe(200)
+    const doctor = login.headers.getSetCookie()[0]!.split(';', 1)[0]!
+    await openReport(runtime, doctor, doctorItem.encounterId, laboratoryRequest.report, consultation.serverOrigin)
+    await resolveReportDraft(runtime, doctor, doctorItem.caseId, 'discard', consultation.serverOrigin)
 
     return { cashierToken, diagnosis }
   }

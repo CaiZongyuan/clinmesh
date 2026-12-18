@@ -252,6 +252,151 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     }
   })
 
+  async function prepareNoteDrafts(fields: Record<string, string>, empty: string[] = []) {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const doctor = await fetchSessionContext(runtime, doctorCookie)
+    const grant = await issueDoctorAssistGrant(runtime, adminCookie, doctor.actor.practitionerRoleId!,
+      ['clinical-changeset.read', 'clinical-changeset.propose'])
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    async function action(name: string, input: Record<string, unknown>, status = 200) {
+      const response = await runtime.app.request(`/api/his/v1/clinical-changesets/actions/${name}`, {
+        method: 'POST',
+        headers: name === 'propose' ? {
+          authorization: `Bearer ${grant.token}`, 'content-type': 'application/json',
+          'idempotency-key': randomUUID(), origin: ORIGIN,
+        } : name === 'preview-sign' ? previewHeaders(doctorCookie) : commandHeaders(doctorCookie),
+        body: JSON.stringify({ input: { ...subject, ...input } }),
+      })
+      const body: unknown = await response.json()
+      expect(response.status, JSON.stringify(body)).toBe(status)
+      return body
+    }
+    const operations = fullClinicalNoteEditOperations({ presentIllness: '数分钟' })
+      .filter(op => !empty.includes(op.fieldPath))
+    const edited = editClinicalChangesetResponseSchema.parse(await action('edit', {
+      expectedRev: 0, edits: [{ groupKind: 'clinical-note', action: 'patch', operations }],
+    })).data.changeset
+    const groupId = edited.groups.find(group => group.groupKind === 'clinical-note')!.groupId
+    const entries = Object.entries(fields).map(([draftId, value]) => ({
+      draftId, fieldPath: `clinicalNote.${draftId}`, value,
+      sourceReferences: [{ reference: `Encounter/${started.encounterId}`, versionId: started.encounterVersion }],
+    }))
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await action('propose', {
+      expectedRev: edited.rev, turnId: 'note-turn', proposals: [{ groupId, groupKind: 'clinical-note', entries }],
+    })).data.changeset
+    return { action, groupId, proposed, runtime, doctorCookie, started }
+  }
+
+  it('DR-05 全部确认仅合并补句，手写冲突保留原文并阻止签署', async () => {
+    const { action, groupId, proposed } = await prepareNoteDrafts({
+      presentIllness: '约 3–4 分钟', pastHistory: '既往体健。无手术史。',
+    })
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
+      expectedRev: proposed.rev, scope: 'section', groupId,
+    })).data.changeset
+    const note = adopted.groups.find(group => group.groupId === groupId)
+    expect(note?.payload).toMatchObject({ presentIllness: '数分钟', pastHistory: '既往体健。无手术史。' })
+    expect(note?.agentDrafts.map(entry => entry.draftId)).toEqual(['presentIllness'])
+    const selection = { expectedRev: adopted.rev, selectedGroupIds: [groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await action('preview-sign', selection))
+    expect(preview.canSign).toBe(false)
+    expect(preview.groups.find(group => group.groupId === groupId)?.issues).toContainEqual(expect.objectContaining({
+      code: 'CLINICAL_NOTE_DRAFT_CONFLICT', fieldPath: 'clinicalNote.presentIllness', overridable: false,
+    }))
+    await action('sign', { ...selection, previewDigest: preview.payloadDigest }, 409)
+    const replaced = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
+      expectedRev: adopted.rev, scope: 'entry', groupId, draftId: 'presentIllness',
+    })).data.changeset
+    expect(replaced.groups.find(group => group.groupId === groupId)?.payload.presentIllness).toBe('约 3–4 分钟')
+  })
+
+  it('DR-06 DR-07 逐块采纳和直接修改保留出处，未确认项只留审计，修订不改前版来源', async () => {
+    const { action, groupId, proposed, runtime, doctorCookie, started } = await prepareNoteDrafts({
+      assessment: '待进一步评估', disposition: '门诊观察', auxiliaryExamination: '待补充资料',
+    }, ['clinicalNote.assessment', 'clinicalNote.disposition'])
+    const incomplete = previewClinicalChangesetSignResponseSchema.parse(await action('preview-sign', {
+      expectedRev: proposed.rev, selectedGroupIds: [groupId],
+    }))
+    expect(incomplete.canSign).toBe(false)
+    expect(incomplete.groups.flatMap(group => group.issues.map(issue => issue.message))).toContain('请核对并补全评估')
+    const sourceReferences = [{ reference: `Encounter/${started.encounterId}`, versionId: started.encounterVersion }]
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
+      expectedRev: proposed.rev, scope: 'entry', groupId, draftId: 'assessment',
+    })).data.changeset
+    const edited = editClinicalChangesetResponseSchema.parse(await action('edit', {
+      expectedRev: adopted.rev,
+      edits: [{ groupKind: 'clinical-note', groupId, action: 'patch', operations: [{
+        kind: 'set', fieldPath: 'clinicalNote.disposition', value: '留观后复评', adoptedFromDraftId: 'disposition',
+      }] }],
+    })).data.changeset
+    async function signNote(expectedRev: number, id: string) {
+      const selection = { expectedRev, selectedGroupIds: [id] }
+      const preview = previewClinicalChangesetSignResponseSchema.parse(await action('preview-sign', selection))
+      expect(preview.canSign).toBe(true)
+      const signed = signClinicalChangesetResponseSchema.parse(await action('sign', {
+        ...selection, previewDigest: preview.payloadDigest,
+      })).data
+      expect(signed.outcome).toBe('committed')
+      return signed.changeset
+    }
+    async function documents() {
+      const response = await runtime.app.request(`/api/his/v1/doctor/cases/${started.caseId}`, {
+        headers: { cookie: doctorCookie },
+      })
+      expect(response.status).toBe(200)
+      return doctorCaseDetailSchema.parse(await response.json()).clinicalDocument!.signed
+    }
+    const signed = await signNote(edited.rev, groupId)
+    const first = (await documents()).find(doc => doc.revisionNumber === 1)!
+    expect(first.content.auxiliaryExamination).toBeUndefined()
+    expect(first.content.disposition).toBe('留观后复评')
+    expect(first.originSnapshot).toMatchObject({
+      groupId,
+      fieldOrigins: {
+        'clinicalNote.assessment': { adoptionMode: 'ai-adopted', sourceReferences },
+        'clinicalNote.disposition': { adoptionMode: 'ai-edited', sourceReferences },
+        'clinicalNote.presentIllness': { adoptionMode: 'manual' },
+      },
+      omittedDrafts: [{ fieldPath: 'clinicalNote.auxiliaryExamination', draftId: 'auxiliaryExamination', turnId: 'note-turn' }],
+    })
+    const successor = signed.groups.find(group => group.status === 'draft' && group.groupKind === 'clinical-note')!
+    const revised = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
+      expectedRev: signed.rev, scope: 'entry', groupId: successor.groupId, draftId: 'auxiliaryExamination',
+    })).data.changeset
+    const replacement = proposeClinicalChangesetResponseSchema.parse(await action('propose', {
+      expectedRev: revised.rev, turnId: 'revise-turn',
+      proposals: [{ groupId: successor.groupId, groupKind: 'clinical-note', entries: [{
+        draftId: 'revise-history', fieldPath: 'clinicalNote.presentIllness', value: '持续半小时', sourceReferences,
+      }] }],
+    })).data.changeset
+    const bulk = adoptClinicalChangesetResponseSchema.parse(await action('adopt', {
+      expectedRev: replacement.rev, scope: 'all',
+    })).data
+    expect(bulk.adoptedEntries).toEqual([])
+    const blocked = previewClinicalChangesetSignResponseSchema.parse(await action('preview-sign', {
+      expectedRev: bulk.changeset.rev, selectedGroupIds: [successor.groupId],
+    }))
+    expect(blocked.canSign).toBe(false)
+    const retained = dismissClinicalChangesetResponseSchema.parse(await action('dismiss', {
+      expectedRev: bulk.changeset.rev, mode: 'entries', groupId: successor.groupId, draftIds: ['revise-history'],
+    })).data.changeset
+    await signNote(retained.rev, successor.groupId)
+    const versions = await documents()
+    expect(versions.find(doc => doc.documentId === first.documentId)).toEqual(first)
+    expect(versions.find(doc => doc.revisionNumber === 2)?.content.historyOfPresentIllness).toBe('数分钟')
+    expect(versions.find(doc => doc.revisionNumber === 2)?.originSnapshot).toMatchObject({
+      groupId: successor.groupId,
+      fieldOrigins: {
+        'clinicalNote.assessment': { adoptionMode: 'ai-adopted', sourceReferences },
+        'clinicalNote.disposition': { adoptionMode: 'ai-edited', sourceReferences },
+        'clinicalNote.auxiliaryExamination': { adoptionMode: 'ai-adopted', sourceReferences },
+      },
+      omittedDrafts: [],
+    })
+  })
+
   it('executes silent preview with zero DB/outbox residuals, persists lastPreview, serializes per-workspace previews, and degrades to static precheck over 80ms', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
@@ -2356,7 +2501,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
     const draftId = 'draft-locked-follow-up'
     const proposal = await propose(edited.rev, [
-      { groupKind: 'clinical-note', entries: [{ draftId, fieldPath, operation: 'set', value: '明日复诊' }] },
+      { groupKind: 'clinical-note', entries: [{ draftId, fieldPath, operation: 'set', value: '一周后复诊，症状加重及时就诊。' }] },
     ])
     const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
     const ingestReport = async () => {
@@ -2372,13 +2517,14 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       expect(report.status).toBe(200)
       expect(ingestExternalReportResponseSchema.parse(await report.json()).data.outcome).toBe('created')
     }
-    const groupId = proposed.groups[0]!.groupId
+    const groupId = proposed.groups.find(group => group.groupKind === 'clinical-note')!.groupId
     const signNote = async () => {
       const before = await read()
       const selection = { expectedRev: before.rev, selectedGroupIds: [groupId] }
       const preview = previewClinicalChangesetSignResponseSchema.parse(await (
         await post('preview-sign', selection, previewHeaders(doctorCookie))
       ).json())
+      expect(preview.canSign).toBe(true)
       expect(preview.unadoptedAgentDraftCount).toBe(1)
       const sign = await post('sign', { ...selection, previewDigest: preview.payloadDigest })
       const signed = signClinicalChangesetResponseSchema.parse(await sign.json()).data

@@ -411,11 +411,11 @@ it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份
     await user.click(await screen.findByRole('menuitem', { name: /^检验检查/ }))
   }
   if (count) {
-    await screen.findByRole('region', { name: '待阅报告 1 份' })
-    expect(screen.getByText('已阅 0/1')).toBeTruthy()
+    await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })
+    expect(within(screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })).getByText('待查看')).toBeTruthy()
   } else {
     await screen.findByRole('tablist', { name: '检查分类' })
-    expect(screen.queryByRole('region', { name: /待阅报告|报告已全部阅/ })).toBeNull()
+    expect(screen.queryByRole('region', { name: /报告 \d+ 份 · 待查看/ })).toBeNull()
   }
 })
 
@@ -995,7 +995,7 @@ it('等检查自动更新，只有主动点击报告已回患者才切到原就�
   expect(opened).toContain('current')
   expect(opened).not.toContain('other')
   await user.click(screen.getByRole('button', { name: /等报告乙/ }))
-  await screen.findByRole('region', { name: '待阅报告 1 份' })
+  await screen.findByRole('region', { name: '报告 1 份 · 待查看 1' })
   expect(opened.at(-1)).toBe('other')
-  expect(screen.getByText('已阅 0/1')).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: '报告 1 份 · 待查看 1' })).getByText('待查看')).toBeTruthy()
 })

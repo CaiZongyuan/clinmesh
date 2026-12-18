@@ -17,6 +17,7 @@ export const archiveDocumentInputSchema = documentTargetSchema.extend({ caseId: 
 export const archiveDocumentResponseSchema = commandResponseSchema(documentTargetSchema)
 export const externalDocumentsSchema = z.strictObject({ documents: z.array(documentTargetSchema.extend({
   ...documentOriginSchema.shape,
+  edition: z.int().positive().optional(), withdrawn: z.boolean().optional(),
   title: z.string().trim().min(1).max(120).optional(),
   supplementOwner: z.string().optional(), viewedByMe: z.boolean().optional(), verifiedByMe: z.boolean().optional(), patientId: z.string().optional(), hasSupplement: z.boolean().optional(),
   accepted: z.array(z.strictObject({ factId: z.uuid(), metric: z.string(), description: z.string() })).optional(),
@@ -32,14 +33,18 @@ export const documentMetrics = {
   '2160-0': { label: '血清肌酐', units: ['umol/L', 'mg/dL'] },
 }
 const metric = z.enum(['13457-7', '2093-3', '2085-9', '2571-8', '2160-0'])
+const checks = z.strictObject({ identity: z.literal(true), origin: z.literal(true), finding: z.literal(true) }).optional()
 export const metricReviewInputSchema = archiveDocumentInputSchema.extend({
-  patientId: z.string().min(1).max(128), metric, page: z.int().positive().max(9999),
+  checks, patientId: z.string().min(1).max(128), metric, page: z.int().positive().max(9999),
   value: z.number().finite().positive(), unit: z.string().min(1).max(16),
   institution: z.string().trim().min(1).max(120).nullable(), date: z.iso.date().nullable(),
   decision: z.enum(['adopt', 'ignore']), previousFactId: z.uuid().nullable(),
 }).refine(input => (input.decision === 'ignore' || !!input.date) && documentMetrics[input.metric].units.includes(input.unit))
 export const findingReviewInputSchema = archiveDocumentInputSchema.extend({
-  patientId: z.string().min(1).max(128), metric: z.literal('external-report-finding'),
+  checks, patientId: z.string().min(1).max(128), metric: z.literal('external-report-finding'),
+  transcription: documentOriginSchema.required().extend({
+    title: patientMaterialSchema.shape.title, finding: patientMaterialSchema.shape.finding.unwrap(),
+  }).optional(),
   page: z.int().positive().max(9999), decision: z.enum(['verify', 'adopt', 'verify-and-adopt', 'ignore', 'request-supplement']),
 })
 export const documentReviewInputSchema = z.union([metricReviewInputSchema, findingReviewInputSchema])

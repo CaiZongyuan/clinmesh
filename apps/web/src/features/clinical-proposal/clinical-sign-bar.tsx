@@ -1,3 +1,4 @@
+import { NoteOrigins, noteSignReview } from './note-sign-review.tsx'
 import { currentPreview, invalidatesPreview, matchesPreviewScope } from './current-preview.ts'
 import type { AgentActionApproveResponseData, AgentActionProposal, AgentActionRejectResponseData } from '@clinmesh/contracts/agent-actions'
 import {
@@ -41,7 +42,7 @@ import {
   ShieldAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useImperativeHandle, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { locateSignIssues, outpatientSignAction, signFacts, type SignItemName } from './sign-facts.ts'
 import { ClinicalSignPaperSheet, type ClinicalSignPaperMeta } from './clinical-sign-paper.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
@@ -192,6 +193,9 @@ export interface ClinicalSignBarProps {
   readonly previewPending?: boolean | undefined
   readonly signPending?: boolean | undefined
   readonly approvalPending?: boolean | undefined
+  readonly priorNote?: Pick<ClinicalChangesetGroupView, 'payload' | 'fieldOrigins'> | undefined
+  readonly previewNoteRef?: React.Ref<() => void>
+  readonly onConfirmNote?: (groupId: string) => Promise<unknown>
   readonly onPreviewSign: (selectedGroupIds: readonly string[]) => Promise<ClinicalChangesetSignPreviewResult>
   readonly onSign: (input: {
     readonly expectedRev: number
@@ -229,6 +233,9 @@ export function ClinicalSignBar({
   signPending: mutationPending = false,
   approvalPending = false,
   onPreviewSign,
+  priorNote,
+  previewNoteRef,
+  onConfirmNote,
   onSign,
   onApproveActionProposals,
   onRejectActionProposal,
@@ -364,11 +371,6 @@ export function ClinicalSignBar({
   const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
   const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
 
-  // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
-  if (signableCount === 0 && pendingApprovalCount === 0) {
-    return feedback || fallback ? <>{feedback}{fallback}</> : null
-  }
-
   const toggleGroupSelection = (groupId: string, checked: boolean) => {
     setUnselectedIds((prev) => {
       const next = new Set(prev)
@@ -420,11 +422,28 @@ export function ClinicalSignBar({
     }
   }
 
+  const currentNote = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const noteGroup = currentNote && priorNote ? {
+    ...currentNote,
+    payload: { ...priorNote.payload, ...currentNote.payload },
+    fieldOrigins: { ...priorNote.fieldOrigins, ...currentNote.fieldOrigins },
+  } : currentNote
+  useImperativeHandle(previewNoteRef, () => () => {
+    if (noteGroup && !previewPending && !signPending) void runPreviewForGroups([noteGroup.groupId])
+  })
+  const reviewingNote = outpatient && noteGroup && activePreview?.selectedGroupIds.includes(noteGroup.groupId)
+    ? noteSignReview(noteGroup, zh) : null
+  const conflicts = reviewingNote?.conflicts ?? 0
+
+  // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
+  if (signableCount === 0 && pendingApprovalCount === 0) {
+    return feedback || fallback ? <>{feedback}{fallback}</> : null
+  }
+
   const handleBundlePrerequisiteSign = async () => {
     if (prerequisiteNotice === null) return
     const extraIds: string[] = []
     if (!prerequisiteNotice.clinicalNoteSigned) {
-      const noteGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
       if (noteGroup !== undefined) extraIds.push(noteGroup.groupId)
     }
     if (!prerequisiteNotice.primaryDiagnosisConfirmed) {
@@ -462,7 +481,7 @@ export function ClinicalSignBar({
         namesReady = false
         continue
       }
-      const facts = signFacts(selected, zh, getItemName)
+      const facts = signFacts(noteGroup?.groupId === id ? noteGroup : selected, zh, getItemName)
       factsByGroup.set(id, facts)
       if (facts.some(fact => fact.unresolved)) namesReady = false
     }
@@ -541,7 +560,7 @@ export function ClinicalSignBar({
   }
 
   const hasAttentionBlocker = attentionGroups.length > 0
-  const noteDraftGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const noteDraftGroup = noteGroup
   const diagnosisDraftGroup = signableGroups.find(group => group.groupKind === 'diagnosis-set')
   const canBundleSignMissingPrerequisites = prerequisiteNotice !== null
     && (prerequisiteNotice.clinicalNoteSigned || noteDraftGroup !== undefined)
@@ -882,7 +901,7 @@ export function ClinicalSignBar({
           }
         }}
       >
-        <AlertDialogContent className={outpatient ? "data-[size=default]:sm:max-w-2xl" : "sm:max-w-lg"}>
+        <AlertDialogContent className={reviewingNote ? "data-[size=default]:sm:max-w-4xl" : outpatient ? "data-[size=default]:sm:max-w-2xl" : "sm:max-w-lg"}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {outpatient ? (zh ? '签署前核对' : 'Review before signing') : zh
@@ -897,7 +916,7 @@ export function ClinicalSignBar({
           </AlertDialogHeader>
 
           {activePreview !== null ? (
-            <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
+            <div className="flex max-h-[65vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
               {activePreview.reportReview && <section className="rounded-lg border border-info/40 bg-info/5 p-3">
                 <h3 className="font-semibold text-info">{zh ? '本次签署同时复核以下最新报告' : 'Review these current reports with this signature'}</h3>
                 {activePreview.reportReview.reports.map(report => <p className="mt-0.5 text-xs text-foreground" key={report.reportId}>
@@ -939,6 +958,7 @@ export function ClinicalSignBar({
                         data-preview-group-id={group.groupId}
                         aria-label={label}
                       >
+                        <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
                         <ClinicalSignPaperSheet
                           label={label}
                           locale={locale}
@@ -955,8 +975,24 @@ export function ClinicalSignBar({
                               ))}
                             </ul>
                           ) : null}
+                          {reviewingNote?.omitted.map(item => <p className="wrap-anywhere text-muted-foreground" key={item.id}>
+                            {item.label} · <del>{item.text}</del>
+                          </p>)}
                           <SignIssues issues={groupIssues} />
                         </ClinicalSignPaperSheet>
+                        {reviewingNote && <NoteOrigins review={reviewingNote} zh={zh} disabled={signPending || previewPending}
+                          onConfirm={onConfirmNote ? async () => {
+                            setSubmitting(true)
+                            try {
+                              await onConfirmNote(group.groupId)
+                              await runPreviewForGroups(activePreview.selectedGroupIds)
+                            } catch (error) {
+                              setActionError(formatSignBarError(error, locale))
+                            } finally {
+                              setSubmitting(false)
+                            }
+                          } : undefined} />}
+                        </div>
                       </li>
                     )
                   }
@@ -1047,13 +1083,14 @@ export function ClinicalSignBar({
               disabled={
                 activePreview === null
                 || !namesReady
+                || conflicts > 0
                 || !activePreview.canSign
                 || !overrideReady
                 || signPending
               }
               onClick={() => { void executeSign() }}
             >
-              {signPending
+              {conflicts > 0 ? (zh ? `还差：处理 ${conflicts} 处冲突` : `Resolve ${conflicts} conflicts`) : signPending
                 ? (zh ? '签批中…' : 'Signing…')
                 : activePreview?.reportReview
                   ? zh ? `复核 ${activePreview.reportReview.reports.length} 份报告并${signLabel}`

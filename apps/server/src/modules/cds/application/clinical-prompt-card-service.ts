@@ -1,3 +1,6 @@
+import type { AdviceHost } from '../ports.ts'
+import { buildAdviceCandidates, proposeAdviceCandidates } from './outpatient-advice-candidates.ts'
+import type { VisitFacts } from '@clinmesh/contracts/visit-facts'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
@@ -13,6 +16,7 @@ import {
   ASYNC_CLINICAL_PROMPT_TIMINGS,
   SYNC_CLINICAL_PROMPT_TIMINGS,
   type ClinicalPromptBundle,
+  type OutpatientAdvice,
   type ClinicalPromptCard,
   type ClinicalPromptHistoricalReplay,
   type ClinicalPromptOrderCatalogKind,
@@ -120,6 +124,15 @@ import type { ClinicalScoreService } from './clinical-score-service.ts'
 import { generateOutpatientAdviceRevision } from './outpatient-advice-generator.ts'
 
 export { ClinicalPromptCardError, type ClinicalPromptCardReadPort }
+
+type AdviceBasis = {
+  readonly assessment: Omit<OutpatientAdvice, 'guidance' | 'evidence'>
+  readonly visitFacts: VisitFacts
+  readonly availablePacks: { packId: string; packVersion: string; title: string }[]
+  readonly matchedPack: EvaluatedPackForPromptBuild | undefined
+  readonly facts: readonly ClinicalFact[]
+  readonly asOf: string
+}
 
 export interface ClinicalPromptCardServiceOptions {
   clinicalQuality: ClinicalQualityService
@@ -283,6 +296,7 @@ const rawQueryInputSchema = z.object({
   candidateMedicationClasses: z.string().optional(),
   catalogItemId: z.string().optional(),
   includeDismissed: optionalBooleanOrFlag,
+  retryAdvice: optionalBooleanOrFlag,
   reevaluateWithLatestKnowledge: optionalBooleanOrFlag,
   selectedTemplateId: z.string().optional(),
   timing: z.string().optional(),
@@ -304,6 +318,7 @@ export function parsePromptReadQuery(raw: unknown): ClinicalPromptReadQuery {
       ? {}
       : { candidateMedicationClasses: checked.candidateMedicationClasses }),
     ...(checked.catalogItemId === undefined ? {} : { catalogItemId: checked.catalogItemId }),
+    ...(parseQueryBoolean(checked.retryAdvice) === true ? { retryAdvice: true } : {}),
     ...(parseQueryBoolean(checked.includeDismissed) === undefined
       ? {}
       : { includeDismissed: parseQueryBoolean(checked.includeDismissed) }),
@@ -396,12 +411,25 @@ export class ClinicalPromptCardService {
     this.#medicationListPort = port
   }
 
+  adviceHost?: AdviceHost
+
   setModelExecution(port: KernelModelExecutionPort | undefined): void {
     this.#modelExecution = port
   }
 
   get inpatientHost(): ClinicalPromptCardInpatientHost | undefined {
     return this.#inpatient
+  }
+
+  readAdviceHistory(context: ActorContext, caseId: string) {
+    this.#outpatient.assertRole(context, ['outpatient-doctor'])
+    if (this.#outpatient.assertCaseReadable) this.#outpatient.assertCaseReadable(context, caseId)
+    else this.#outpatient.assertCaseResponsibility(context, caseId)
+    const subject = this.#resolveOutpatientSubject(context, caseId)
+    return {
+      adviceHistory: this.#promptCards.listAdviceRevisions(context, caseId, subject.encounterId, subject.patientId, -1).revisions,
+      adviceRuns: this.#promptCards.listAdviceRuns(context, caseId),
+    }
   }
 
   async readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): Promise<ClinicalPromptBundle> {
@@ -433,12 +461,7 @@ export class ClinicalPromptCardService {
           )
         : undefined
       const comparisons = await this.#prepareComparisonResults(context, subject, query, virtualNow)
-      let adviceInput: {
-        readonly assessment: NonNullable<ClinicalPromptBundle['chestPainAssessment']>
-        readonly matchedPack: EvaluatedPackForPromptBuild | undefined
-        readonly facts: readonly ClinicalFact[]
-        readonly asOf: string
-      } | undefined
+      let adviceInput: AdviceBasis | undefined
       let bundle = this.#evaluatePromptsForSubject(
         context,
         subject,
@@ -459,7 +482,20 @@ export class ClinicalPromptCardService {
         comparisons,
       )
       if (adviceInput !== undefined) {
+        const host = this.adviceHost
+        const pack = adviceInput.matchedPack
+        const catalog = pack && host ? buildAdviceCandidates(pack, host.diagnoses(context), this.#buildOrderCatalogLookup(context)) : undefined
+        const { visitFacts } = adviceInput
+        const chiefComplaint = host?.complaint(context, caseId) ?? ''
         const adviceResult = await generateOutpatientAdviceRevision({
+          availablePacks: adviceInput.availablePacks,
+          visitFacts, chiefComplaint, retry: query.retryAdvice === true,
+          commands: this.#commands,
+          candidates: catalog?.candidates ?? [],
+          propose: (selected, previous, watermark, ignoredCandidateSources) => host ? proposeAdviceCandidates({
+            context, caseId, proposal: host.proposal, catalog, previous, watermark, ignoredCandidateSources,
+            selected,
+          }) : [],
           context,
           caseId,
           asOf: adviceInput.asOf,
@@ -472,6 +508,7 @@ export class ClinicalPromptCardService {
         })
         bundle = clinicalPromptBundleSchema.parse({
           ...bundle,
+          adviceRun: adviceResult.adviceRun,
           adviceHistory: adviceResult.adviceHistory,
           llmInvocationCount: bundle.llmInvocationCount + adviceResult.llmInvocationCount,
         })
@@ -2037,12 +2074,7 @@ export class ClinicalPromptCardService {
       readonly baseline?: OutpatientActiveMedicationResolution | undefined
       readonly latest?: OutpatientActiveMedicationResolution | undefined
       readonly medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
-      readonly captureOutpatientAdvice?: ((input: {
-        readonly assessment: NonNullable<ClinicalPromptBundle['chestPainAssessment']>
-        readonly matchedPack: EvaluatedPackForPromptBuild | undefined
-        readonly facts: readonly ClinicalFact[]
-        readonly asOf: string
-      }) => void) | undefined
+      readonly captureOutpatientAdvice?: ((input: AdviceBasis) => void) | undefined
     },
     comparisons?: PreparedComparisonResults,
   ): ClinicalPromptBundle {
@@ -2248,21 +2280,31 @@ export class ClinicalPromptCardService {
       query.asOf !== undefined && query.reevaluateWithLatestKnowledge !== true ? effectiveAsOf : undefined,
     )
 
-    const specialistMatch = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
-      && !isHistoricalReadOnly && !systemBackgroundRefresh && persistSnapshot
-      ? this.#chestPainAssessment(context, subject, activeEvaluatedPacks, effectiveAsOf)
-      : undefined
-    const chestPainAssessment = specialistMatch?.assessment
-    if (chestPainAssessment && query.asOf === undefined) {
-      evaluationContext?.captureOutpatientAdvice?.({
-        assessment: chestPainAssessment,
-        matchedPack: specialistMatch.pack,
-        facts: baseline.ledger.facts,
-        asOf: effectiveAsOf,
-      })
+    const visitFacts = context.agentGrantId === undefined && subject.kind === 'outpatient' && timing === 'encounter-open'
+      && query.asOf === undefined && !systemBackgroundRefresh && persistSnapshot
+      ? this.#readPort.adviceFacts?.(context, subject.id) : undefined
+    const available = activeEvaluatedPacks.filter(({ entry }) => entry.activationStatus === 'active'
+      && !entry.exited && !entry.reviewReason && entry.manualOverride !== 'disabled')
+    const pack = visitFacts && (available.find(({ entry }) => entry.manualOverride === 'enabled' || entry.bindingSource === 'clinician-confirm')
+      ?? available.find(({ entry }) => entry.bindingStatus === 'adopted' && entry.bindingSource === 'specialist-visit'))
+    const assessment = {
+      patientId: subject.patientId, encounterId: subject.encounterId,
+      ...(pack && { packId: pack.entry.packId, packVersion: pack.entry.version,
+        packSource: pack.entry.bindingSource === 'specialist-visit' && pack.entry.manualOverride !== 'enabled'
+          ? 'specialist-visit' as const : 'manual' as const }),
     }
+    // 旧版胸痛证据仅供已发布的读取合同，不参与生成准入和模型输入。
+    const legacy = pack && visitFacts?.facts.some(fact => fact.concept === 'symptom.chest-discomfort')
+      ? this.#readPort.readBoundComplaint?.(context, subject.id, 'symptom.chest-discomfort') : undefined
+    if (visitFacts) evaluationContext?.captureOutpatientAdvice?.({
+      assessment, visitFacts, matchedPack: pack, facts: baseline.ledger.facts, asOf: effectiveAsOf,
+      availablePacks: pack ? [] : activeEvaluatedPacks.flatMap(({ entry }) =>
+        entry.status === 'active' && !entry.exited && !entry.reviewReason && entry.bindingStatus !== 'disabled'
+          && entry.activationStatus !== 'inapplicable'
+          ? [{ packId: entry.packId, packVersion: entry.version, title: entry.titleZh }] : []),
+    })
     return clinicalPromptBundleSchema.parse({
-      ...(chestPainAssessment && { chestPainAssessment }),
+      ...(legacy && { chestPainAssessment: { patientId: subject.patientId, encounterId: subject.encounterId, packId: assessment.packId, packVersion: assessment.packVersion, ...legacy } }),
       blockedAuditCount: Math.max(blockedRecords.length, persistedBlockCount),
       cards: finalizedGroups.cards.map(card => card.sideBySideGroupKey && omittedKeys.has(card.sideBySideGroupKey)
         ? { ...card, sideBySideGroupKey: null }
@@ -2276,24 +2318,6 @@ export class ClinicalPromptCardService {
       subjectId: subject.id,
       subjectKind: subject.kind,
     })
-  }
-
-  #chestPainAssessment(context: ActorContext, subject: PromptSubject, packs: EvaluatedPackForPromptBuild[], asOf: string) {
-    const pack = packs.find(({ entry, effective }) => entry.activationStatus === 'active'
-      && entry.bindingStatus === 'adopted' && entry.bindingSource === 'specialist-visit'
-      && !entry.exited && !entry.reviewReason && effective.pack.manifest.applicability?.specialtyClinicCodes?.includes('CLINIC-CARD-CAD'))
-    if (!pack) return
-    const patient = this.#fhir.read(context, 'Patient', subject.patientId)
-    if (typeof patient.birthDate !== 'string' || resolvePatientGuidelinePopulation(patient.birthDate, asOf) !== 'adult') return
-    const evidence = this.#readPort.readBoundComplaint?.(context, subject.id, 'symptom.chest-discomfort')
-    if (!evidence) return
-    return {
-      pack,
-      assessment: {
-        patientId: subject.patientId, encounterId: subject.encounterId, packId: pack.entry.packId, packVersion: pack.entry.version,
-        ...evidence,
-      },
-    }
   }
 
   #mergePersistedStaleSnapshots(

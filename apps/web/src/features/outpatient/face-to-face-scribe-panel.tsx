@@ -25,7 +25,7 @@ import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { quoteAmbientSegment } from '../assistant/index.ts'
-import { isWebSpeechSttSupported, useVoiceCapture, useVoiceConfig } from '../voice/index.ts'
+import { isWebSpeechSttSupported, useMicrophoneStatusStore, useVoiceCapture, useVoiceConfig } from '../voice/index.ts'
 import { encounterReviewQueryKey } from './encounter-review-store.ts'
 import { bindFocusedField } from './field-dictation.ts'
 import { pauseRecording } from './privacy-pause.ts'
@@ -68,22 +68,31 @@ function formatSegmentTiming(seg: AmbientView['segments'][number], zh: boolean):
   return zh ? `第 ${seg.seq} 段` : `#${seg.seq}`
 }
 
+export interface ScribeDisplay {
+  panel: React.JSX.Element
+  capture: ReturnType<typeof useVoiceCapture>
+  pause: () => void
+}
+
 export function FaceToFaceScribePanel({
   caseId,
   consultation,
   locale,
   patientName,
   readOnly,
+  renderDisplay,
 }: {
   caseId: string
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   locale: WorkspaceLocale
   patientName: string
   readOnly: boolean
+  renderDisplay?: (display: ScribeDisplay) => React.JSX.Element
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
+  const whispering = useMicrophoneStatusStore(state => state.activeDestination === 'assistant-whisper')
   const micSupported = !readOnly && !voiceModuleDisabled && !voicePolicyDisabled && (
     voiceConfig.sttProvider === 'server'
     || (voiceConfig.sttProvider === 'web-speech' && voiceConfig.browserFallbackAllowed && isWebSpeechSttSupported())
@@ -92,12 +101,13 @@ export function FaceToFaceScribePanel({
   const pendingActionRef = useRef<Promise<AmbientSession> | undefined>(undefined)
   const activeSessionRef = useRef<AmbientSession | undefined>(undefined)
   const generationRef = useRef(0)
+  const firstSeq = useRef(0)
 
   const [busy, setBusy] = useState(false)
   const [holdDictation, setHoldDictation] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [quoteFailed, setQuoteFailed] = useState(false)
-  const [manualSpeaker, setManualSpeaker] = useState<'doctor' | 'patient'>('patient')
+  const [speaker, setSpeaker] = useState<'doctor' | 'patient'>('patient')
   const [manualExamLane, setManualExamLane] = useState(false)
   const [manualText, setManualText] = useState('')
   const fieldRef = useRef<ReturnType<typeof bindFocusedField>>(undefined)
@@ -168,31 +178,74 @@ export function FaceToFaceScribePanel({
     }
   }, [caseId, releaseField])
 
-  const control = async (action: AmbientAction, extra: Record<string, unknown> = {}) => {
+  const control = async (action: AmbientAction, extra: Record<string, unknown> = {}, nextSpeaker?: 'doctor' | 'patient') => {
     if (readOnly) return
     if (busy && action !== 'decline' && action !== 'pause') return
+    const opening = action === 'start' || action === 'resume'
+    if (opening && whispering) return
     const token = ++generationRef.current
-    const write = async (revision: number) => (await apiMutation(
-      `${AMBIENT_PATH}/${action}`,
+    const read = () => apiGet(`${AMBIENT_PATH}?caseId=${encodeURIComponent(caseId)}`, ambientViewSchema)
+    const write = async (revision: number, command = action, fields = extra) => (await apiMutation(
+      `${AMBIENT_PATH}/${command}`,
       commandResponseSchema(ambientSessionSchema),
-      { input: { caseId, revision, ...extra } },
+      { input: { caseId, revision, ...fields } },
       { idempotencyKey: crypto.randomUUID() },
     )).data
+    const markRecordedSpeaker = async (expected: AmbientSession) => {
+      const current = await read()
+      if (current.session?.sessionId !== expected.sessionId || current.session.revision !== expected.revision) {
+        throw new Error('面诊记录版本已变化')
+      }
+      // 同一版本只准入一条流。只处理开麦之后的句段，保留手工原话和医生校正。
+      let revision = expected.revision
+      for (const segment of current.segments) {
+        if (generationRef.current !== token) break
+        if (segment.sessionId !== expected.sessionId || segment.seq < firstSeq.current
+          || segment.streamId === 'manual' || segment.speaker !== null) continue
+        pendingActionRef.current = write(revision, 'speaker', { sessionId: segment.sessionId, seq: segment.seq, speaker })
+        const updated = await pendingActionRef.current
+        if (generationRef.current !== token) break
+        activeSessionRef.current = updated
+        revision = updated.revision
+      }
+      return revision
+    }
     setBusy(true)
     setErrorText(null)
     try {
       if (action === 'pause' && activeSessionRef.current) {
-        await pauseRecording(capture.cancel, activeSessionRef.current, pendingActionRef.current, write, async () =>
-          (await apiGet(`${AMBIENT_PATH}?caseId=${encodeURIComponent(caseId)}`, ambientViewSchema)).session)
+        // 私语立即停麦，暂停回执后仅标注已经落库的原话。
+        let paused: AmbientSession | undefined
+        await pauseRecording(capture.cancel, activeSessionRef.current, pendingActionRef.current,
+          async revision => { paused = await write(revision) }, async () => (await read()).session)
+        if (paused && generationRef.current === token) {
+          activeSessionRef.current = paused
+          await markRecordedSpeaker(paused)
+        }
         return
       }
-      if (action !== 'speaker' && action !== 'exam-lane.toggle') capture.cancel()
-      pendingActionRef.current = write(session?.revision ?? 0)
+      let revision = session?.revision ?? 0
+      if (recording && (nextSpeaker || action === 'end')) {
+        const completed = await capture.stopAndWait()
+        if (generationRef.current !== token) return
+        if (!completed || !session) throw new Error('未收到听写结束确认')
+        revision = await markRecordedSpeaker(session)
+        if (generationRef.current !== token) return
+      } else if (action !== 'speaker' && action !== 'exam-lane.toggle') capture.cancel()
+      pendingActionRef.current = write(revision)
       const data = await pendingActionRef.current
       if (generationRef.current !== token) return
       activeSessionRef.current = data
       if (action === 'exam-lane.toggle' && data.examActive) capture.examBoundary(data.revision)
-      if (generationRef.current === token && (action === 'start' || action === 'resume') && micSupported) {
+      if (opening && micSupported) {
+        const current = await read()
+        if (generationRef.current !== token) return
+        if (useMicrophoneStatusStore.getState().activeDestination === 'assistant-whisper') {
+          activeSessionRef.current = await write(data.revision, 'pause')
+          return
+        }
+        firstSeq.current = (current.segments.findLast(segment => segment.sessionId === data.sessionId)?.seq ?? -1) + 1
+        if (nextSpeaker) setSpeaker(nextSpeaker)
         await capture.startContinuous({ caseId, sessionId: data.sessionId, revision: data.revision })
       }
     } catch {
@@ -212,6 +265,13 @@ export function FaceToFaceScribePanel({
     }
   }
   controlRef.current = control
+
+  const selectSpeaker = (next: 'doctor' | 'patient') => {
+    if (busy || speaker === next) return
+    if (next === 'patient') setManualExamLane(false)
+    if (recording) void control('start', {}, next)
+    else setSpeaker(next)
+  }
 
   // Keyboard privacy pause shortcut (P) while actively recording
   useEffect(() => {
@@ -330,13 +390,13 @@ export function FaceToFaceScribePanel({
     const cleaned = manualText.trim()
     if (!cleaned || readOnly || manualSegmentMutation.isPending) return
     manualSegmentMutation.mutate({
-      speaker: manualSpeaker,
+      speaker,
       text: cleaned,
-      examLane: manualSpeaker === 'doctor' && manualExamLane,
+      examLane: speaker === 'doctor' && manualExamLane,
     })
   }
 
-  return (
+  const panel = (
     <section
       aria-label={zh ? '真人面对面面诊记录' : 'Face-to-face ambient scribe'}
       className="flex min-h-0 flex-1 flex-col gap-2"
@@ -402,7 +462,7 @@ export function FaceToFaceScribePanel({
                     type="button"
                     size="xs"
                     variant="default"
-                    disabled={busy || !micSupported}
+                    disabled={busy || !micSupported || whispering}
                     onClick={event => {
                       if (!event.nativeEvent.isTrusted) return
                       void control('resume')
@@ -417,7 +477,7 @@ export function FaceToFaceScribePanel({
                     type="button"
                     size="xs"
                     variant="default"
-                    disabled={busy || !micSupported}
+                    disabled={busy || !micSupported || whispering}
                     onClick={event => {
                       if (!event.nativeEvent.isTrusted) return
                       void control('start')
@@ -433,7 +493,7 @@ export function FaceToFaceScribePanel({
                   size="xs"
                   aria-pressed={holdDictation}
                   variant={holdDictation ? 'secondary' : 'outline'}
-                  disabled={busy || !micSupported}
+                  disabled={busy || !micSupported || whispering}
                   title={zh ? '按住 Alt + Space 向当前焦点病历字段口述' : 'Hold Alt + Space to dictate into focused record field'}
                   onClick={event => {
                     if (!event.nativeEvent.isTrusted) return
@@ -557,30 +617,29 @@ export function FaceToFaceScribePanel({
               <Button
                 type="button"
                 size="xs"
-                aria-pressed={manualSpeaker === 'doctor'}
-                variant={manualSpeaker === 'doctor' ? 'secondary' : 'outline'}
-                onClick={() => setManualSpeaker('doctor')}
+                aria-pressed={speaker === 'doctor'}
+                variant={speaker === 'doctor' ? 'secondary' : 'outline'}
+                disabled={busy}
+                onClick={() => selectSpeaker('doctor')}
               >
                 {zh ? '医生发言' : 'Doctor'}
               </Button>
               <Button
                 type="button"
                 size="xs"
-                aria-pressed={manualSpeaker === 'patient'}
-                variant={manualSpeaker === 'patient' ? 'secondary' : 'outline'}
-                onClick={() => {
-                  setManualSpeaker('patient')
-                  setManualExamLane(false)
-                }}
+                aria-pressed={speaker === 'patient'}
+                variant={speaker === 'patient' ? 'secondary' : 'outline'}
+                disabled={busy}
+                onClick={() => selectSpeaker('patient')}
               >
                 {zh ? '患者原话' : 'Patient'}
               </Button>
             </div>
 
-            <label className={cn('inline-flex items-center gap-1.5 text-xs', manualSpeaker !== 'doctor' && 'opacity-50')}>
+            <label className={cn('inline-flex items-center gap-1.5 text-xs', speaker !== 'doctor' && 'opacity-50')}>
               <Checkbox
-                checked={manualSpeaker === 'doctor' && manualExamLane}
-                disabled={manualSpeaker !== 'doctor'}
+                checked={speaker === 'doctor' && manualExamLane}
+                disabled={speaker !== 'doctor'}
                 aria-label={zh ? '标记为医生口述查体' : 'Mark as clinician oral physical exam'}
                 onCheckedChange={checked => setManualExamLane(checked === true)}
               />
@@ -593,7 +652,7 @@ export function FaceToFaceScribePanel({
               aria-label={zh ? '输入面对面原话' : 'Enter face-to-face utterance'}
               className="min-h-9 max-h-20 flex-1 resize-none py-1.5 text-sm"
               maxLength={2000}
-              placeholder={manualSpeaker === 'doctor'
+              placeholder={speaker === 'doctor'
                 ? (manualExamLane ? (zh ? '输入医生口述查体所见…' : 'Enter clinician oral physical exam…') : (zh ? '连续记录医生问诊原话…' : 'Enter clinician speech…'))
                 : (zh ? '连续记录患者当面原话…' : 'Enter patient verbatim speech…')}
               rows={1}
@@ -621,4 +680,5 @@ export function FaceToFaceScribePanel({
       ) : null}
     </section>
   )
+  return renderDisplay ? renderDisplay({ panel, capture, pause: () => { void control('pause') } }) : panel
 }

@@ -7,6 +7,7 @@ import { planListOutput } from '@clinmesh/contracts/care-plan'
 import { workItemListOutput, workItemReadOutput } from '@clinmesh/contracts/care-work-item'
 import {
   editClinicalChangesetResponseSchema,
+  readClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   signClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -1714,16 +1715,8 @@ export async function runTrajectoryPerformanceProfile() {
     ))
     if (reported?.report === undefined) throw new Error('Performance trajectory report is missing')
     const report = reported.report
-    await measure(() => runtime.workflow.acknowledgeLaboratoryReport({
-      context: doctorContext,
-      diagnosticReportId: report.diagnosticReportId,
-      expectedRequestVersion: reported.version,
-      expectedVersions: {
-        [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion,
-      },
-      idempotencyKey: 'performance-trajectory-lab-acknowledge',
-      requestId: reported.id,
-    }))
+    await measure(() => runtime.workflow.viewReport(doctorContext, started.encounterId,
+      { reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }, 'performance-trajectory-lab-view'))
     const prescriptionDraft = (await measure(() => runtime.workflow.savePrescriptionDraft({
       context: doctorContext,
       encounterId: started.encounterId,
@@ -1746,6 +1739,27 @@ export async function runTrajectoryPerformanceProfile() {
       expectedVersions: { [encounterReference]: diagnosis.encounterVersion },
       idempotencyKey: 'performance-trajectory-prescription-issue',
     }))
+    // 轨迹中由医生手写修订，先放弃同一病历的自动整理草稿。
+    const changesetPath = '/api/his/v1/clinical-changesets'
+    const subjectId = started.outpatientCaseId
+    const draft = await runtime.app.request(`${changesetPath}?subjectKind=outpatient&subjectId=${subjectId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    const { changeset } = readClinicalChangesetResponseSchema.parse(await draft.json())
+    const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+    if (changeset && note) {
+      const discarded = await runtime.app.request(`${changesetPath}/actions/edit`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, 'content-type': 'application/json', origin: performanceOrigin,
+          ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
+          'idempotency-key': 'performance-trajectory-discard-summary' },
+        body: JSON.stringify({ input: {
+          subjectKind: 'outpatient', subjectId, expectedRev: changeset.rev,
+          edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+        } }),
+      })
+      editClinicalChangesetResponseSchema.parse(await discarded.json())
+    }
     await measure(() => runtime.workflow.reviseClinicalDocument({
       compositionId: initialSigned.compositionId,
       context: doctorContext,
@@ -1761,6 +1775,7 @@ export async function runTrajectoryPerformanceProfile() {
           assessment: '多次血压升高，诊断为高血压。',
           auxiliaryExamination: '血常规已报告并确认。',
           disposition: '门诊启动氨氯地平治疗。',
+          followUp: '两周后携家庭血压记录复诊，复查血压和外周水肿。',
         },
       },
     }))

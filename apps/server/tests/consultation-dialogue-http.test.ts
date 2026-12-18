@@ -4,6 +4,7 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { openReport } from './fixtures/visit-reports.ts'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import {
   apiErrorSchema,
@@ -127,10 +128,26 @@ function extractChatRequestMeta(init?: RequestInit): { schemaName: string; trigg
   }
 }
 
-function ambientDraftResponse() {
-  return Response.json({
-    choices: [{ message: { content: JSON.stringify({ summaryZh: '后台整理已核对', proposals: [] }) } }],
-  })
+const consultationTasks = {
+  consultation_history_increment: { changes: [] },
+  doctor_recommendations: {
+    judgment: '尚待补充病史', questions: ['发作时有什么感觉？'], missing: ['发作频率'],
+    candidateIds: [], citedGuidelineIds: [], keyEvidenceIds: [],
+  },
+  background_draft: { summaryZh: '后台整理已核对', proposals: [] },
+}
+function ambientResponse(schemaName: string) {
+  const output = Object.entries(consultationTasks).find(([name]) => name === schemaName)?.[1]
+  if (output) return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] })
+}
+
+function expectConsultationTasks(calls: Array<{ schemaName: string; triggerKind?: string | undefined }>) {
+  expect(calls[0]).toEqual({ schemaName: 'consultation_history_increment' })
+  expect(calls.toSorted((a, b) => a.schemaName.localeCompare(b.schemaName))).toEqual([
+    { schemaName: 'background_draft', triggerKind: 'consultation-answer' },
+    { schemaName: 'consultation_history_increment' },
+    { schemaName: 'doctor_recommendations' },
+  ])
 }
 
 async function waitForAmbientIdle(
@@ -163,9 +180,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const ambientCalls: Array<{ schemaName: string; triggerKind?: string | undefined }> = []
     const upstream = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
       const meta = extractChatRequestMeta(init)
-      if (meta.schemaName === 'background_draft') {
+      const background = ambientResponse(meta.schemaName)
+      if (background) {
         ambientCalls.push(meta)
-        return ambientDraftResponse()
+        return background
       }
       dialogueCalls.push(meta.schemaName)
       return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
@@ -216,8 +234,9 @@ describe('Consultation free dialogue HTTP contract', () => {
     expect(sendConsultationMessageResponseSchema.parse(await allowed.json()).data.patientTurn.messageText).toBe('站起来最晕。')
     await waitForAmbientIdle(runtime, started.outpatientCaseId)
     expect(dialogueCalls).toEqual(['patient_persona', 'patient_dialogue_reply'])
-    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
-    expect(upstream).toHaveBeenCalledTimes(3)
+    expectConsultationTasks(ambientCalls)
+    expect(upstream).toHaveBeenCalledTimes(5)
+    for (const [url] of upstream.mock.calls) expect(url).toEqual(new URL(`${configuredBaseUrl}/chat/completions`))
     expect(upstream).toHaveBeenLastCalledWith(new URL(`${configuredBaseUrl}/chat/completions`), expect.any(Object))
     expect(outsideProvider).not.toHaveBeenCalled()
   })
@@ -294,9 +313,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
       fetch: async (_url, init) => {
         const meta = extractChatRequestMeta(init)
-        if (meta.schemaName === 'background_draft') {
+        const background = ambientResponse(meta.schemaName)
+        if (background) {
           ambientCalls.push(meta)
-          return ambientDraftResponse()
+          return background
         }
         sent++
         return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
@@ -334,7 +354,7 @@ describe('Consultation free dialogue HTTP contract', () => {
     await waitForAmbientIdle(runtime, cases[1]!.outpatientCaseId)
     expect(detail.consultation?.turns.at(-1)?.messageText).toBe('站起来更晕。')
     expect(sent).toBe(3)
-    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
+    expectConsultationTasks(ambientCalls)
   })
 
   it('never automatically resends an interrupted reply after restart or a policy change', async () => {
@@ -402,9 +422,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
       fetch: async (_url, init) => {
         const meta = extractChatRequestMeta(init)
-        if (meta.schemaName === 'background_draft') {
+        const background = ambientResponse(meta.schemaName)
+        if (background) {
           ambientCalls.push(meta)
-          return ambientDraftResponse()
+          return background
         }
         sent++
         return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
@@ -436,7 +457,7 @@ describe('Consultation free dialogue HTTP contract', () => {
     await waitForAmbientIdle(restarted, started.outpatientCaseId)
     expect(completed.consultation?.turns.at(-1)?.messageText).toBe('站起来更晕。')
     expect(sent).toBe(2)
-    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
+    expectConsultationTasks(ambientCalls)
     expect((await restarted.app.request(path, request)).status).toBe(200)
     expect((await read(restarted)).consultation?.turns).toEqual(completed.consultation?.turns)
   })
@@ -448,9 +469,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
       fetch: async (_url, init) => {
         const meta = extractChatRequestMeta(init)
-        if (meta.schemaName === 'background_draft') {
+        const background = ambientResponse(meta.schemaName)
+        if (background) {
           ambientCalls.push(meta)
-          return ambientDraftResponse()
+          return background
         }
         sent++
         return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
@@ -489,7 +511,7 @@ describe('Consultation free dialogue HTTP contract', () => {
     await waitForAmbientIdle(runtime, started.outpatientCaseId)
     expect((await read()).consultation?.turns.map(turn => turn.messageText)).toEqual([persona.openingStatement, '什么时候晕？', '站起来更晕。'])
     expect(sent).toBe(2)
-    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
+    expectConsultationTasks(ambientCalls)
   })
 
   it('retires an orphaned control-blocked reply after restart and permits a new explicit reply', async () => {
@@ -499,9 +521,10 @@ describe('Consultation free dialogue HTTP contract', () => {
     const provider = new OpenAIChatCompletionsClient({ apiKey: 'synthetic', baseUrl: 'https://synthetic.invalid',
       fetch: async (_url, init) => {
         const meta = extractChatRequestMeta(init)
-        if (meta.schemaName === 'background_draft') {
+        const background = ambientResponse(meta.schemaName)
+        if (background) {
           ambientCalls.push(meta)
-          return ambientDraftResponse()
+          return background
         }
         sent++
         return Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] })
@@ -536,7 +559,7 @@ describe('Consultation free dialogue HTTP contract', () => {
     await waitForAmbientIdle(restarted, started.outpatientCaseId)
     expect((await read()).consultation?.turns.map(turn => turn.messageText)).toEqual([persona.openingStatement, '什么时候晕？', '重新补答成功。'])
     expect(sent).toBe(2)
-    expect(ambientCalls).toEqual([{ schemaName: 'background_draft', triggerKind: 'consultation-answer' }])
+    expectConsultationTasks(ambientCalls)
   })
 
   it('joins overlapping ask retransmissions and retry intentions to one patient answer', async () => {
@@ -1231,25 +1254,26 @@ describe('Consultation free dialogue HTTP contract', () => {
       expect(payload).not.toContain(report!.diagnosticReportId)
       expect(dialogueInputs.at(-1)?.userPayload).toMatchObject({ heldReports: [] })
     }
-    async function updateReport(action: 'correct' | 'acknowledge') {
+    async function correctReport() {
       const current = (await read()).laboratoryRequests!.requests.find(item => item.id === request.id)!
       const record = current.report!
-      const auth = action === 'correct' ? await signIn(runtime, 'admin@demo.clinmesh.local') : cookie
-      const response = await runtime.app.request(`/api/his/v1/laboratory-requests/${request.id}/reports/${record.diagnosticReportId}/actions/${action}`, {
+      const auth = await signIn(runtime, 'admin@demo.clinmesh.local')
+      const response = await runtime.app.request(`/api/his/v1/laboratory-requests/${request.id}/reports/${record.diagnosticReportId}/actions/correct`, {
         method: 'POST', headers: { ...headers(), cookie: auth }, body: JSON.stringify({
           expectedVersions: { [`DiagnosticReport/${record.diagnosticReportId}`]: record.diagnosticReportVersion },
-          input: { expectedRequestVersion: current.version, ...(action === 'correct' && {
+          input: {
+            expectedRequestVersion: current.version,
             conclusion: correction, reason: '合成标本复测后更正白细胞计数',
             results: record.results.map(({ code, value }) => ({ code, value: code === '6690-2' ? 9.4 : value })),
-          }) },
+          },
         }),
       })
       expect(response.status, await response.clone().text()).toBe(200)
     }
-    await updateReport('acknowledge')
+    await openReport(runtime, cookie, started.encounterId, report!, origin)
     await ask('抽血后有什么不舒服吗？', false)
     await ask(disclosure, true)
-    await updateReport('correct')
+    await correctReport()
     await ask('您还记得我刚才说过什么吗？', true)
 
   })

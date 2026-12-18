@@ -378,3 +378,32 @@ it('空白交接包（未进行过预问诊）不渲染交接区', async () => {
   await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled())
   expect(screen.queryByRole('region', { name: '诊前交接' })).toBeNull()
 })
+
+it('DR-02 无预问诊时仍显示诊中事实，可按患者回答轮次核对出处', async () => {
+  const client = new QueryClient()
+  const caseId = 'aaaa1111-1111-4111-8111-111111111111'
+  const quote = '走快了胸口像压了块石头。'
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/external-documents')) return Response.json({ documents: [] })
+    if (url.endsWith('/visit-facts')) return Response.json({
+      version: 1, clues: [], facts: [{
+        factId: FACT_MOTHER_DIZZY, version: 1, concept: 'symptom.chest-discomfort', subject: 'self',
+        status: 'present', time: null, q: {}, revisions: [],
+        sources: [{ kind: 'patient', sessionId: caseId, turn: 4, quote }],
+      }],
+    })
+    return Response.json({ sessions: [] })
+  }))
+  render(
+    <QueryClientProvider client={client}>
+      <PrevisitHandoffPanel caseId={caseId} patientId="patient-1" session={session} scope="scope-dr02" canWrite zh
+        consultationTurns={[{ speaker: 'patient', source: 'patient-in-person', kind: 'text', sequence: 4, messageText: quote }]} />
+    </QueryClientProvider>,
+  )
+  const chip = await screen.findByRole('button', { name: /诊中/ })
+  fireEvent.click(chip)
+  const dialog = await screen.findByRole('dialog', { name: /诊中原话/ })
+  expect(dialog.textContent).toContain('第 4 轮')
+  expect(dialog.textContent).toContain(quote)
+  expect(screen.queryByText('患者未核对')).toBeNull()
+})

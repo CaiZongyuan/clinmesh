@@ -3,6 +3,8 @@ import { createContext, useContext, type ReactNode } from 'react'
 import type { ClinicalChangesetController } from '../clinical-proposal/index.ts'
 
 export interface OutpatientChangesetContextValue {
+  readonly onPreviewSign?: (() => void) | undefined
+  readonly previewSignDisabled?: boolean | undefined
   readonly controller: ClinicalChangesetController
   readonly previewResult: ClinicalChangesetSignPreviewResult | null
   readonly clinicalProposalEnabled: boolean

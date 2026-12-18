@@ -1,8 +1,5 @@
 import {
-  acknowledgeExaminationReportRequestSchema,
-  acknowledgeImagingReportRequestSchema,
-  acknowledgeLaboratoryReportRequestSchema, sameVisitReportViewSchema,
-  acknowledgePathologyReportRequestSchema,
+  sameVisitReportViewSchema,
   cancelExaminationRequestRequestSchema,
   cancelImagingRequestRequestSchema,
   cancelLaboratoryRequestRequestSchema,
@@ -347,26 +344,6 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
   })
 
   router.post(
-    '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-    async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = acknowledgeLaboratoryReportRequestSchema.parse(await context.req.json())
-        return context.json(diagnostics.acknowledgeLaboratoryReport({
-          context: await actor(context),
-          diagnosticReportId: context.req.param('diagnosticReportId'),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId: context.req.param('requestId'),
-        }))
-      } catch (error) {
-        return diagnosticsErrorResponse(context, error)
-      }
-    },
-  )
-
-  router.post(
     '/api/his/v1/laboratory-requests/:requestId/reports/:diagnosticReportId/actions/correct',
     async (context) => {
       try {
@@ -558,28 +535,6 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
   })
 
   router.post(
-    '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-    async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = acknowledgeExaminationReportRequestSchema.parse(await context.req.json())
-        const context_ = await actor(context)
-        const requestId = context.req.param('requestId')
-        return context.json(diagnostics.acknowledgeExaminationReport({
-          context: context_,
-          diagnosticReportId: context.req.param('diagnosticReportId'),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId,
-        }))
-      } catch (error) {
-        return diagnosticsErrorResponse(context, error)
-      }
-    },
-  )
-
-  router.post(
     '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct',
     async (context) => {
       try {
@@ -755,28 +710,6 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       return diagnosticsErrorResponse(context, error)
     }
   })
-
-  router.post(
-    '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-    async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = acknowledgeImagingReportRequestSchema.parse(await context.req.json())
-        const context_ = await actor(context)
-        const requestId = context.req.param('requestId')
-        return context.json(await diagnostics.acknowledgeImagingReport({
-          context: context_,
-          diagnosticReportId: context.req.param('diagnosticReportId'),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId,
-        }))
-      } catch (error) {
-        return diagnosticsErrorResponse(context, error)
-      }
-    },
-  )
 
   router.post(
     '/api/his/v1/imaging-requests/:requestId/reports/:diagnosticReportId/actions/correct',
@@ -974,28 +907,6 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       return diagnosticsErrorResponse(context, error)
     }
   })
-
-  router.post(
-    '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge',
-    async (context) => {
-      try {
-        identity.assertTrustedMutation(context.req.raw.headers)
-        const body = acknowledgePathologyReportRequestSchema.parse(await context.req.json())
-        const context_ = await actor(context)
-        const requestId = context.req.param('requestId')
-        return context.json(await diagnostics.acknowledgePathologyReport({
-          context: context_,
-          diagnosticReportId: context.req.param('diagnosticReportId'),
-          expectedRequestVersion: body.input.expectedRequestVersion,
-          expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
-          requestId,
-        }))
-      } catch (error) {
-        return diagnosticsErrorResponse(context, error)
-      }
-    },
-  )
 
   router.post(
     '/api/his/v1/pathology-requests/:requestId/reports/:diagnosticReportId/actions/correct',

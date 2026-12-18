@@ -77,6 +77,15 @@ function setup() {
   return { actions, props }
 }
 
+it('报告回传后提示对照勘误后的签署版本，复签后提示消失', () => {
+  const { props } = setup()
+  const before = { ...inProgressDetail, clinicalDocument: { signed: [signed(1), signed(2)], requiresReportUpdate: true } }
+  const view = render(<ClinicalDocumentPage {...props} detail={before} />)
+  expect(screen.getByText('报告已回传。首次复签时，请对照第 2 版，逐项更新评估、处置和随访。')).toBeTruthy()
+  view.rerender(<ClinicalDocumentPage {...props} detail={inProgressDetail} />)
+  expect(screen.queryByText(/首次复签/)).toBeNull()
+})
+
 it('只有一个签署版本时不提供重复签署历史入口', () => {
   const { props } = setup()
   render(<ClinicalDocumentPage {...props} detail={{ ...detail, clinicalDocument: { signed: [signed(1)] } }} allowRevision={false} />)
@@ -160,11 +169,11 @@ it('allows read-only history review and keeps unsigned drafts free of empty hist
   expect(screen.getByRole('form', { name: '结构化病历' })).toBeTruthy()
 })
 
-it('merges collapsed reproductive history fields without duplicate labels, restores focus and keeps nonblank values expanded', async () => {
+it('病历按需独立展开家族史、月经史、孕产史，收起恢复焦点，修订仍保留成组展开', async () => {
   stubReadyQualityFetch()
   const user = userEvent.setup()
   const { actions, props } = setup()
-  const blankReproductive: ClinicalDocumentContent = { ...content, menstrualHistory: '', obstetricHistory: '' }
+  const blankReproductive: ClinicalDocumentContent = { ...content, familyHistory: '', menstrualHistory: '', obstetricHistory: '' }
   const maleDetail: DoctorCaseDetail = {
     ...inProgressDetail,
     patient: { ...detail.patient, gender: 'male' },
@@ -184,38 +193,28 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
   expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
   expect(form.querySelector('[data-clinical-document-field="chiefComplaint"] [data-required-indicator]')?.textContent).toBe('*')
   expect(form.querySelector('[data-clinical-document-field="familyHistory"] [data-required-indicator]')).toBeNull()
-  expect(form.querySelector('[data-clinical-document-field="allergyHistory"] [data-required-indicator]')).toBeNull()
-  const disclosure = form.querySelector('[data-reproductive-history-disclosure]')!
-  expect(disclosure.getAttribute('data-reproductive-history-disclosure')).toBe('collapsed')
-  expect(within(disclosure as HTMLElement).getByText('月经史、孕产史').classList.contains('text-muted-foreground')).toBe(true)
-  expect(form.querySelector('[data-clinical-document-field="allergyHistory"]')!.compareDocumentPosition(disclosure)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  expect(disclosure.compareDocumentPosition(form.querySelector('[data-clinical-document-field="physicalExamination"]')!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  expect(within(form).getByLabelText('月经史').closest('[hidden]')).toBeTruthy()
-  expect(within(form).getByLabelText('孕产史').closest('[hidden]')).toBeTruthy()
-
-  const expandButton = within(form).getByRole('button', { name: /展开/ })
-  await user.click(expandButton)
-  expect(disclosure.getAttribute('data-reproductive-history-disclosure')).toBe('expanded')
-  expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
-  expect(disclosure.querySelectorAll('[data-required-indicator]')).toHaveLength(0)
-  for (const label of ['月经史', '孕产史']) {
-    expect(within(disclosure as HTMLElement).getByText(label).classList.contains('text-muted-foreground')).toBe(true)
+  for (const field of ['disposition', 'followUp']) {
+    expect(form.querySelector(`[data-clinical-document-field="${field}"] [data-required-indicator]`)).toBeNull()
   }
-  const menstrualInput = within(form).getByLabelText<HTMLTextAreaElement>('月经史')
-  const obstetricInput = within(form).getByLabelText<HTMLTextAreaElement>('孕产史')
-  expect(menstrualInput.closest('[hidden]')).toBeNull()
-  expect(obstetricInput.closest('[hidden]')).toBeNull()
-  expect(document.activeElement).toBe(menstrualInput)
-  expect(within(disclosure as HTMLElement).getAllByText('月经史')).toHaveLength(1)
-  expect(within(disclosure as HTMLElement).getAllByText('孕产史')).toHaveLength(1)
-
-  await user.click(within(disclosure as HTMLElement).getByRole('button', { name: '收起' }))
-  expect(disclosure.getAttribute('data-reproductive-history-disclosure')).toBe('collapsed')
-  expect(document.activeElement).toBe(within(form).getByRole('button', { name: /展开/ }))
-
+  expect(form.querySelector('[data-clinical-document-field="allergyHistory"] [data-required-indicator]')).toBeNull()
+  for (const label of ['家族史', '月经史', '孕产史']) {
+    const expand = within(form).getByRole('button', { name: label })
+    expect(form.querySelector('[data-clinical-document-field="followUp"]')!.compareDocumentPosition(expand)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(within(form).queryByRole('textbox', { name: label })).toBeNull()
+    await user.click(expand)
+    const field = within(form).getByLabelText(label)
+    expect(document.activeElement).toBe(field)
+    expect(within(form).getAllByText(label)).toHaveLength(1)
+    expect(field.closest('[data-clinical-document-field]')!.querySelectorAll('[data-required-indicator]')).toHaveLength(0)
+    expect(field.closest('[hidden]')).toBeNull()
+    if (label !== '家族史') expect(within(form).getByText(label).classList.contains('text-muted-foreground')).toBe(true)
+    await user.click(within(form).getByRole('button', { name: '收起' + label }))
+    expect(document.activeElement).toBe(within(form).getByRole('button', { name: label }))
+  }
+  expect(within(form).queryByText(/可留空|默认免填/)).toBeNull()
   rerender(<ClinicalDocumentPage {...props} detail={maleDetail} workingDocument={{ ...blankReproductive, menstrualHistory: '补充记录。' }} />)
-  expect(disclosure.getAttribute('data-reproductive-history-disclosure')).toBe('expanded')
-  expect(within(disclosure as HTMLElement).queryByRole('button', { name: '收起' })).toBeNull()
+  expect(screen.getByDisplayValue('补充记录。')).toBeTruthy()
+  expect(within(form).queryByRole('button', { name: '收起月经史' })).toBeNull()
 
   const signedBlank = { ...signed(1), content: blankReproductive }
   rerender(<ClinicalDocumentPage {...props} detail={{ ...maleDetail, encounter: { ...detail.encounter, status: 'completed' }, clinicalDocument: { signed: [signedBlank] } }} workingDocument={blankReproductive} />)
@@ -431,10 +430,21 @@ it('病历预填修改过期被拒后可核对并追加', async () => {
   }]))
 })
 
-it('病历首次追加被拒后核对并追加仅拼接一次', async () => {
+function dictatedNoteSuggestion() {
+  const initial = assistantNoteChangeset()
+  const suggestion = initial.groups.find(item => item.groupKind === 'clinical-note')!.agentDrafts.find(item => item.draftId === 'd-suggest-cc')!
+  suggestion.reportedFactReferences = [{ factId: 'fact-ambient-1', sourceReference: 'AmbientScribeSegment/amb-session-1:1', sourceVersion: 'amb-stream-1' }]
+  suggestion.ambientSource = {
+    sessionId: 'amb-session-1', streamId: 'amb-stream-1', seq: 1, text: String(suggestion.value),
+    finalized: true, examLane: false, startMs: 100, endMs: 2200,
+  }
+  return initial
+}
+
+it('听写首次追加被拒后核对并追加仅拼接一次', async () => {
   const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
   render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
-    { initialChangeset: assistantNoteChangeset(), recorder })
+    { initialChangeset: dictatedNoteSuggestion(), recorder })
   const trigger = () => screen.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
   await userEvent.click(trigger())
   recorder.current!.getChangeset()!.groups[0]!.agentDrafts.find(entry => entry.draftId === 'd-suggest-cc')!.stale = true
@@ -466,12 +476,12 @@ it('过期补充建议须本人核对并追加，写入单条确认', async () =
   }])
 })
 
-it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真实病历草稿的%s由本人操作，助手展开建议后仍不能写入或丢弃', async action => {
+it.each(['替换', '追加', '保留', '撤销本轮', '不用', '确认', '全部确认'] as const)('真实病历草稿的%s由本人操作，助手不能写入或丢弃', async action => {
   const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
   render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
-    { initialChangeset: assistantNoteChangeset(), recorder })
-  if (['替换', '追加', '忽略'].includes(action)) {
-    expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
+    { initialChangeset: action === '追加' ? dictatedNoteSuggestion() : assistantNoteChangeset(), recorder })
+  if (action === '追加') {
+    expect(screen.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint').textContent).toContain('补充主诉建议：发热伴咳嗽 2 天。')
     expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '对比', action: 'press' }] })).result.ok).toBe(true)
     expect(screen.getByTestId('draft-suggestion-compare-clinicalNote.chiefComplaint')).toBeTruthy()
   }
@@ -485,7 +495,10 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
   expect(recorder.current!.getChangeset()).toEqual(before)
   expect(button.getAttribute('data-agent-highlight')).toBe('true')
   await userEvent.click(button)
-  if (action === '替换' || action === '追加') {
+  if (action === '确认' || action === '全部确认') {
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups.find(group => group.groupKind === 'clinical-note')?.payload.presentIllness).toBe('助手起草现病史。'))
+    expect(recorder.current!.dismissals).toEqual([])
+  } else if (action === '替换' || action === '追加') {
     const expected = `${action === '追加' ? '医生已写主诉。\n' : ''}补充主诉建议：发热伴咳嗽 2 天。`
     await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.chiefComplaint).toBe(expected))
     expect(recorder.current!.edits).toHaveLength(1)
@@ -494,7 +507,7 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
   } else {
     await waitFor(() => expect(recorder.current!.dismissals).toEqual([action === '撤销本轮'
       ? { mode: 'turn', turnId: 'turn-1' }
-      : { mode: 'entries', groupId: 'grp-note-1', draftIds: [action === '忽略' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
+      : { mode: 'entries', groupId: 'grp-note-1', draftIds: [action === '保留' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
     expect(recorder.current!.edits).toEqual([])
   }
 })
@@ -516,7 +529,7 @@ it('editing one fill leaves the other unadopted and dismissing it restores blank
   expect(history.value).toBe('助手起草现病史。')
   await user.type(screen.getByLabelText('主诉'), '医生补充')
   expect(history.closest('[data-changeset-field]')?.getAttribute('data-changeset-draft-mode')).toBe('fill')
-  await user.click(within(history.closest<HTMLElement>('[data-changeset-field]')!).getByRole('button', { name: '丢弃' }))
+  await user.click(within(history.closest<HTMLElement>('[data-changeset-field]')!).getByRole('button', { name: '不用' }))
   await waitFor(() => expect(history.value).toBe(''))
 })
 
@@ -544,7 +557,7 @@ it('keeps a nonempty working field when a fill arrives and offers it for compari
     workingDocument={{ ...blankDocument, historyOfPresentIllness: '保留现病史' }} />,
   { initialChangeset: assistantNoteChangeset() })
   expect((screen.getByLabelText('现病史') as HTMLTextAreaElement).value).toBe('保留现病史')
-  expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')).toBeTruthy()
+  expect(screen.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness').textContent).toContain('助手整理为 助手起草现病史。')
 })
 
 it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {
@@ -565,12 +578,12 @@ it('writes in-progress single-track edits to clinical-note changeset, handles as
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
   expect(screen.queryByText('未经允许的体格检查代填。')).toBeNull()
 
-  // B1: 助手填空的现病史显示淡色草稿且不贴“助手建议”文字标签
+  // B1: 助手填空的现病史显示待确认草稿且不贴“助手建议”文字标签
   const hpiField = screen.getByLabelText('现病史') as HTMLTextAreaElement
   expect(hpiField.value).toBe('助手起草现病史。')
   expect(screen.queryByText(/助手建议/)).toBeNull()
 
-  // B1: 医生锁定字段不被覆盖，底部直接展示内联轻量差异条并支持追加/替换/忽略与完整对比
+  // B1: 医生锁定字段不被覆盖，原文下方直接对照冲突与替换
   expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('医生已写主诉。')
   expect(screen.getByTestId('draft-suggestion-strip-clinicalNote.chiefComplaint')).toBeTruthy()
   expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
@@ -585,7 +598,7 @@ it('writes in-progress single-track edits to clinical-note changeset, handles as
     })],
   })
 
-  // 医生直接编辑助手起草字段：视同采纳并携带 adoptedFromDraftId 写回待签批变更，淡色立即消失
+  // 医生直接编辑助手起草字段：视同采纳并携带 adoptedFromDraftId 写回待签批变更，待确认状态立即消失
   await user.type(hpiField, '医生复核补充。')
   await user.tab()
   expect(
@@ -737,6 +750,15 @@ it('W3-27 手写、普通建议与听写/口述查体建议共存部分采纳后
 it('医生明确追加问诊原话后保留手改内容和来源，不写入体格检查', async () => {
   const user = userEvent.setup()
   const { props } = setup()
+  // 问诊依据只在建议读取成功且没有建议版本时显示。
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (!url.pathname.endsWith('/clinical-prompts')) return new Response(null, { status: 404 })
+    return Response.json({
+      blockedAuditCount: 0, cards: [], evaluatedAt: '2026-10-20T09:00:00.000Z', historicalReplay: null,
+      llmInvocationCount: 0, sideBySideGroups: [], subjectId: inProgressDetail.caseId, subjectKind: 'outpatient',
+    })
+  }))
   const outlet = document.createElement('section')
   document.body.append(outlet)
   const consultation = { turns: [{
@@ -760,7 +782,7 @@ it('医生明确追加问诊原话后保留手改内容和来源，不写入体�
   }
 })
 
-it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，保留字段直达与暂停/恢复并移除重复「病历变化」按钮', async () => {
+it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病历，保留字段依据与暂停/恢复并移除重复「病历变化」按钮', async () => {
   const user = userEvent.setup()
   const { props } = setup()
   let paused = false
@@ -815,27 +837,25 @@ it('#1013 删除前端正则投影后，问诊原话不经前端直接写入病�
     />,
   )
   // 前端正则已彻底移除：未走服务端 L3 changeset 前绝不凭正则改写表单值
+  await userEvent.click(screen.getByRole('button', { name: '家族史' }))
   expect((screen.getByLabelText('家族史') as HTMLTextAreaElement).value).toBe('')
   expect((screen.getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('否认青霉素过敏')
   expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
 
-  // 重复的「病历变化」按钮已移除，但字段直达「回看依据」与「暂停整理/恢复整理」保留可用
+  // 重复的「病历变化」按钮已移除，字段来源只读，「暂停整理/恢复整理」保留可用
   expect(screen.queryByRole('button', { name: '病历变化' })).toBeNull()
-  const fieldJump = await screen.findByRole('button', { name: '回看依据 · 家族史（待核对）' })
-  await user.click(fieldJump)
-  expect(useEncounterReviewStore.getState()).toMatchObject({
-    open: true,
-    caseId: 'synthetic-case',
-    tab: 'record-changes',
-    focusField: 'familyHistory',
-  })
+  expect(screen.queryByRole('button', { name: '回看依据 · 家族史（待核对）' })).toBeNull()
+  await user.click(screen.getByRole('switch', { name: '来源' }))
+  expect(await screen.findByText('我父亲52岁时得过心梗。')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /回看依据/ })).toBeNull()
+  expect(useEncounterReviewStore.getState().open).toBe(false)
   await user.click(screen.getByRole('button', { name: '暂停整理' }))
   await waitFor(() => expect(pauseCalls).toEqual([true]))
   await user.click(await screen.findByRole('button', { name: '恢复整理' }))
   await waitFor(() => expect(pauseCalls).toEqual([true, false]))
 })
 
-it('此前由后台 AI 采纳并锁定的字段不按来源绕过手改保护，后续草稿以 inlineDiffStrip 增量建议呈现而不覆盖原值', () => {
+it('此前由后台 AI 采纳并锁定的字段不按来源绕过手改保护，后续草稿以冲突对照呈现而不覆盖原值', () => {
   const { props } = setup()
   const base = assistantNoteChangeset()
   const group = base.groups[0]!
@@ -876,7 +896,8 @@ it('此前由后台 AI 采纳并锁定的字段不按来源绕过手改保护，
   expect(hpi.value).toBe('第 1 轮整理：快走时胸闷 3 周。')
   expect(hpi.closest('[data-changeset-field]')?.getAttribute('data-changeset-draft-mode')).toBe('suggestion')
   const strip = screen.getByTestId('draft-suggestion-strip-clinicalNote.presentIllness')
-  expect(strip.textContent).toContain('手改保护 · 增量建议')
+  expect(strip.textContent).toContain('助手整理为')
+  expect(screen.getByText('冲突 1')).toBeTruthy()
   expect(strip.textContent).toContain('第 2 轮增量更新：快走或上坡时胸骨后发紧 3 周')
 })
 
@@ -967,4 +988,76 @@ it('演示预设局部降噪按开关生效：完整医院配置保留初复诊�
     />,
   )
   expect(screen.queryByRole('button', { name: props.messages.clinicalVisitConfirm })).toBeNull()
+})
+
+function renderScribeRecord() {
+  const initialChangeset = assistantNoteChangeset()
+  const group = initialChangeset.groups.find(item => item.groupKind === 'clinical-note')!
+  const example = group.agentDrafts.find(item => item.fieldPath === 'clinicalNote.presentIllness')!
+  group.payload = { presentIllness: '每次数分钟。' }
+  group.lockedFieldPaths = ['clinicalNote.presentIllness']
+  group.agentDrafts = [
+    { ...example, kind: 'suggestion', value: '每次约 3–4 分钟。', rationale: '预问诊 · “三四分钟”' },
+    ...['assessment', 'disposition', 'followUp'].map(key => ({
+      ...example, fieldPath: 'clinicalNote.' + key, draftId: key, value: '报告整理 ' + key, rationale: '心电图 · 第 3 版',
+    })),
+  ]
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<ClinicalDocumentPage {...setup().props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+    workingDocument={blankDocument} />, { initialChangeset, recorder })
+  return recorder
+}
+
+it('DR-05 冲突直接对照原话，全部确认跳过冲突，保留后原文不变', async () => {
+  const recorder = renderScribeRecord()
+  expect(screen.getByText('冲突 1')).toBeTruthy()
+  expect(screen.getByText('待确认 3')).toBeTruthy()
+  expect(screen.getByText('每次约 3–4 分钟。')).toBeTruthy()
+  expect(screen.getByText(/预问诊 · “三四分钟”/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '全部确认' }))
+  await waitFor(() => expect(screen.queryByText('待确认 3')).toBeNull())
+  expect(screen.getByDisplayValue('每次数分钟。')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '保留' }))
+  await waitFor(() => expect(screen.queryByText('冲突 1')).toBeNull())
+  expect(screen.getByDisplayValue('每次数分钟。')).toBeTruthy()
+  expect(recorder.current?.dismissals).toEqual([{ mode: 'entries', groupId: 'grp-note-1', draftIds: ['d-fill-hpi'] }])
+})
+
+it('DR-06 评估、处置和随访直接显示，可看报告版本、逐块确认或直接改写', async () => {
+  const recorder = renderScribeRecord()
+  expect(screen.getByDisplayValue('报告整理 disposition')).toBeTruthy()
+  expect(screen.getByDisplayValue('报告整理 followUp')).toBeTruthy()
+  const assessment = within(screen.getByDisplayValue('报告整理 assessment').closest<HTMLElement>('[data-changeset-field]')!)
+  await userEvent.click(assessment.getByRole('button', { name: '来源' }))
+  expect(assessment.getByText('心电图 · 第 3 版')).toBeTruthy()
+  await userEvent.click(assessment.getByRole('button', { name: '确认' }))
+  await screen.findByText('待确认 2')
+  expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-note-1', draftId: 'assessment' }])
+  fireEvent.change(screen.getByLabelText('处置'), { target: { value: '复核后继续观察' } })
+  await waitFor(() => expect(recorder.current?.edits).toContainEqual([expect.objectContaining({
+    operations: [{ kind: 'set', fieldPath: 'clinicalNote.disposition', value: '复核后继续观察', adoptedFromDraftId: 'disposition' }],
+  })]))
+  expect(screen.getByText('待确认 1')).toBeTruthy()
+})
+
+it('DR-06 手写后的助手补句单独显示，来源开关标出改写字段，确认后并入同一段落', async () => {
+  const initialChangeset = assistantNoteChangeset()
+  const group = initialChangeset.groups.find(item => item.groupKind === 'clinical-note')!
+  group.payload = { presentIllness: '站立后头晕。', assessment: '待复查。' }
+  group.lockedFieldPaths = ['clinicalNote.presentIllness', 'clinicalNote.assessment']
+  group.fieldOrigins = { 'clinicalNote.assessment': {
+    adoptionMode: 'ai-edited', sourceKind: 'ambient-trigger', updatedAt: initialChangeset.updatedAt,
+  } }
+  const draft = group.agentDrafts.find(item => item.fieldPath === 'clinicalNote.presentIllness')!
+  group.agentDrafts = [{ ...draft, kind: 'suggestion', value: '站立后头晕。坐下缓解。' }]
+  render(<ClinicalDocumentPage {...setup().props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+    workingDocument={blankDocument} />, { initialChangeset })
+  expect(screen.getByDisplayValue('站立后头晕。')).toBeTruthy()
+  expect(screen.getByDisplayValue('坐下缓解。')).toBeTruthy()
+  expect(screen.queryByText('基于助手修改')).toBeNull()
+  await userEvent.click(screen.getByRole('switch', { name: '来源' }))
+  expect(screen.getByText('基于助手修改')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '确认' }))
+  expect(await screen.findByDisplayValue('站立后头晕。坐下缓解。')).toBeTruthy()
+  expect(screen.queryByDisplayValue('坐下缓解。')).toBeNull()
 })

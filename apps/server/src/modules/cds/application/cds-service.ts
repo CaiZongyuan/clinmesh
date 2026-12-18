@@ -1,3 +1,4 @@
+import type { AdviceHost } from '../ports.ts'
 import type {
   ClinicalPromptBundle,
   ClinicalPromptCard,
@@ -464,6 +465,14 @@ export class CdsService implements CdsPort {
     receipt?: ClinicalQualityReceipt
   } {
     return this.#clinicalQuality.enforce(context, input)
+  }
+
+  attachAdviceHost(host: AdviceHost) {
+    this.#requirePromptCards().adviceHost = host
+  }
+
+  readAdviceHistory(context: ActorContext, caseId: string) {
+    return this.#requirePromptCards().readAdviceHistory(context, caseId)
   }
 
   readOutpatientClinicalPrompts(

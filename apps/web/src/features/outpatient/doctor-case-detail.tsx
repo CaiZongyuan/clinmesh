@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { chestPainReportsReviewed } from './chest-pain-reports.ts'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
@@ -24,14 +23,14 @@ import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useQuery, type UseQueryResult } from '@tanstack/react-query'
-import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, HistoryIcon, PanelRightOpenIcon } from 'lucide-react'
+import type { useQuery, UseQueryResult } from '@tanstack/react-query'
+import { CheckCircleIcon, CheckIcon, ClipboardPenIcon, FileSignatureIcon, PanelRightOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
+import { diagnosisEvidenceOptions } from './diagnosis-evidence.tsx'
+import { useExternalDocuments } from './use-external-documents.ts'
 import { AdvicePortal, useAssistantRailControls } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
 import {
-  apiGet,
   getClinicalCatalog,
   previewClinicalSign
 } from '../../shell/api-client.ts'
@@ -85,11 +84,11 @@ import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
 import { DoctorHistoryPanel, DocumentEntry } from './doctor-history-panel.tsx'
-import { useEncounterReviewStore } from './encounter-review-store.ts'
-import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './source-window.tsx'
+import { EncounterReviewEntry } from './encounter-review-entry.tsx'
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
+const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'))
 const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
 const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
 const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
@@ -100,7 +99,6 @@ const loadExamination = () => import('./examination-page.tsx').then(mod => ({ de
 const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
 const loadInvestigationOverview = () => import('./investigation-overview.tsx').then(mod => ({ default: mod.InvestigationOverview }))
 const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
-const loadEncounterReviewWindow = () => import('./encounter-review-window.tsx').then(mod => ({ default: mod.EncounterReviewWindow }))
 const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
 const ImagingPage = lazyWorkspace(loadImaging)
 const LaboratoryPage = lazyWorkspace(loadLaboratory)
@@ -108,7 +106,6 @@ const ExaminationPage = lazyWorkspace(loadExamination)
 const PathologyPage = lazyWorkspace(loadPathology)
 const InvestigationOverview = lazyWorkspace(loadInvestigationOverview)
 const OutpatientReportReader = lazyWorkspace(loadReportReader)
-const EncounterReviewWindow = lazyWorkspace(loadEncounterReviewWindow)
 
 export function CaseDetail({
   demoPresetNoiseReduction = false,
@@ -314,31 +311,12 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
-  const reviewFocusRef = useRef<FocusRestoreSnapshot | undefined>(undefined)
   const railControls = useAssistantRailControls()
-  const openEncounterReview = useEncounterReviewStore(state => state.openReview)
-  const setMountedReviewCaseId = useEncounterReviewStore(state => state.setMountedCaseId)
-  const encounterReviewOpen = useEncounterReviewStore(state => state.open && state.caseId === detail.caseId)
-  useEffect(() => {
-    setMountedReviewCaseId(detail.caseId)
-    return () => {
-      if (useEncounterReviewStore.getState().mountedCaseId === detail.caseId) {
-        setMountedReviewCaseId(null)
-      }
-    }
-  }, [detail.caseId, setMountedReviewCaseId])
-  const externalDocsQuery = useQuery({
-    queryKey: ['external-documents', recommendationScope, detail.caseId],
-    gcTime: 0,
-    retry: false,
-    enabled: !visitNotStarted,
-    queryFn: ({ signal }) => apiGet(
-      `/api/his/v1/doctor/cases/${encodeURIComponent(detail.caseId)}/external-documents`,
-      externalDocumentsSchema,
-      signal,
-    ),
-  })
-  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
+  const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted)
+  const [viewDocument, setViewDocument] = useState<string>()
+  const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
+    && (!doc.patientId || doc.patientId === detail.patient.id) && (doc.version > 1 || !!doc.supplements))
+  const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.filter(doc => !doc.hasSupplement).length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。
   const [orderingOpenFor, setOrderingOpenFor] = useState<string>()
@@ -648,6 +626,20 @@ export function CaseDetail({
     previousReports.current = reportVersion
     if (!clinicalReadOnly && clinicalProposalEnabled) void refreshNotes?.().catch(() => {})
   }, [refreshNotes, reportVersion, clinicalReadOnly, clinicalProposalEnabled])
+  const suggestionCounts = { diagnosis: 0, laboratory: 0, prescription: 0 }
+  if (!clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id) {
+    for (const group of changeset.groups) {
+      if (group.status !== 'draft') continue
+      const count = countSafeUnadoptedDraftsInGroup(group)
+      if (group.groupKind === 'diagnosis-set') suggestionCounts.diagnosis += count
+      if (group.groupKind === 'investigation-batch' && !(pathologyDisabled && group.investigationKind === 'pathology')) {
+        suggestionCounts.laboratory += count
+      }
+      if (group.groupKind === 'medication-conclusion' || group.groupKind === 'prescription-sheet') {
+        suggestionCounts.prescription += count
+      }
+    }
+  }
   const openNoteGroup = !clinicalReadOnly && changeset?.subjectId === detail.caseId && changeset.patientId === detail.patient.id
     ? findOpenDraftGroup(changeset, 'clinical-note')
     : undefined
@@ -682,7 +674,7 @@ export function CaseDetail({
       target?.scrollIntoView({ block: 'start', behavior: 'instant' })
     })
   }
-  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale' && chestPainReportsReviewed(detail)
+  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale'
     ? showReportReview : undefined
   const attentionGroups = listAttentionGroups(changeset)
   const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
@@ -751,23 +743,36 @@ export function CaseDetail({
 
   return (
     <DoctorCaseLayout>
+      {investigationActionContext?.reading && investigationActionContext.onClose && (
+        <OutpatientReportReader key={`reader:${detail.caseId}`} summary={noteSummary} onReview={showReportReview}
+          initialId={investigationActionContext.reading} onClose={investigationActionContext.onClose}
+          context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />
+      )}
+      {viewDocument && externalDocsQuery.data?.documents.some(doc => doc.documentId === viewDocument) && <AdviceDocuments
+        caseId={detail.caseId} patientId={detail.patient.id} scope={recommendationScope} initialDocumentId={viewDocument}
+        zh={locale === 'zh-CN'} canWrite={canWrite && !clinicalReadOnly} close={() => setViewDocument(undefined)} />}
       <ReportTimeNotice key={detail.caseId} detail={detail} />
-      {!clinicalReadOnly && detail.consultation !== undefined && usesStructuredClinicalDocument(detail) ? (
+      {!clinicalReadOnly ? (
         <AdvicePortal>
           <ClinicalAdvice
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
             activeSection={activeSection}
+            newDocument={newDocument && {
+              title: newDocument.title ?? externalDocsQuery.data?.documents.find(doc => doc.documentId === newDocument.supplements)?.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
+              version: newDocument.edition ?? newDocument.version,
+              verify: () => setViewDocument(newDocument.documentId),
+            }}
             appendHistory={hasSignedClinicalDocument ? undefined : handleAppendHistoryFromAdvice}
             caseId={detail.caseId}
-            catalog={catalog.data}
             detail={detail}
             history={workingClinicalDocument.historyOfPresentIllness}
             locale={locale}
             onReviewAssessment={onReviewAssessment}
+            onReadReport={investigationActionContext?.onRead}
             patientId={detail.patient.id}
             revision={recommendationRevision}
             scope={recommendationScope}
-            turns={detail.consultation.turns}
+            turns={detail.consultation?.turns ?? []}
           />
         </AdvicePortal>
       ) : null}
@@ -792,28 +797,7 @@ export function CaseDetail({
                 />
               ) : null}
               {!visitNotStarted ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-label={locale === 'zh-CN' ? '诊疗回顾' : 'Review'}
-                  className="gap-1"
-                  onMouseDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
-                  onPointerDown={() => { reviewFocusRef.current = captureEditableFocusSnapshot() }}
-                  onClick={() => {
-                    const restoreTarget = reviewFocusRef.current
-                    reviewFocusRef.current = undefined
-                    openEncounterReview({ caseId: detail.caseId, tab: 'timeline', restoreTarget })
-                  }}
-                >
-                  <HistoryIcon aria-hidden="true" className="size-3.5" />
-                  <span>{locale === 'zh-CN' ? '诊疗回顾' : 'Review'}</span>
-                  {openNoteGroup && countSafeUnadoptedDraftsInGroup(openNoteGroup) > 0 ? (
-                    <Badge aria-hidden="true" className="ml-0.5 px-1 py-0 text-xs tabular-nums" variant="secondary">
-                      {countSafeUnadoptedDraftsInGroup(openNoteGroup)}
-                    </Badge>
-                  ) : null}
-                </Button>
+                <EncounterReviewEntry caseId={detail.caseId} locale={locale} patientName={detail.patient.name} />
               ) : null}
               {railControls !== null && !railControls.open ? (
                 <Button
@@ -890,17 +874,15 @@ export function CaseDetail({
           }}
           items={[
             { value: 'record', label: messages.medicalRecord },
-            { value: 'diagnosis', label: messages.diagnosis },
-            { value: 'laboratory', label: messages.laboratoryAndExamination },
-            { value: 'prescription', label: messages.prescription },
+            { value: 'diagnosis', label: messages.diagnosis, assistant: suggestionCounts.diagnosis },
+            { value: 'laboratory', label: messages.laboratoryAndExamination, assistant: suggestionCounts.laboratory },
+            { value: 'prescription', label: messages.prescription, assistant: suggestionCounts.prescription },
           ].map(item => {
-            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] ?? 0
+            const tabCount = sectionBadgeCounts[item.value as keyof typeof sectionBadgeCounts] - (item.assistant ?? 0)
             return {
-              value: item.value,
-              label: item.label,
+              ...item,
               ...(item.value === activeSection && { status: 'current' as const }),
               ...(tabCount > 0 ? { count: tabCount } : {}),
-
             }
           })}>
 
@@ -917,6 +899,7 @@ export function CaseDetail({
           <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-2">
               {activeSection === 'record' && <VisitReportSummary scope={recommendationScope} revision={recommendationRevision} detail={detail} locale={locale} onOpen={(kind, requestId, reportId) => {
+                if (investigationActionContext?.onRead) return investigationActionContext.onRead(reportId)
                 onSelectInvestigation(kind, requestId, reportId)
                 setActiveSection('laboratory')
               }} />}
@@ -978,6 +961,10 @@ export function CaseDetail({
               ) : (
                 <DiagnosisPage
                   actions={diagnosisActions}
+                  evidenceOptions={diagnosisEvidenceOptions(detail, locale, messages, externalDocsQuery.data, id => {
+                    if (investigationActionContext?.onRead) investigationActionContext.onRead(id)
+                    else setActiveSection('laboratory')
+                  })}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
                   caseId={detail.caseId}
@@ -1016,9 +1003,8 @@ export function CaseDetail({
           <DoctorCasePanel value="laboratory">
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
               groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === visibleInvestigationCategory)} /> : null}
-            {investigationActionContext === undefined ? null : <OutpatientReportReader summary={noteSummary} onReview={showReportReview} context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly}>
-              {open => <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale} onRead={open} readOnly={clinicalReadOnly} />}
-            </OutpatientReportReader>}
+            {investigationActionContext?.onRead && <InvestigationOverview context={investigationActionContext} detail={detail} locale={locale}
+              onRead={investigationActionContext.onRead} readOnly={clinicalReadOnly} />}
             {investigationActionContext === undefined || investigationStage(detail) === 'order' ? null : (
               <Button aria-expanded={!orderingCollapsed} className="h-auto min-h-9 w-full justify-start gap-2 whitespace-normal text-left" onClick={() => setOrderingOpenFor(orderingCollapsed ? detail.caseId : undefined)} variant="outline">
                 <span className="font-semibold">{orderingCollapsed ? (locale === 'zh-CN' ? '继续开单' : 'Continue ordering') : (locale === 'zh-CN' ? '收起开单区' : 'Collapse ordering')}</span>
@@ -1195,6 +1181,9 @@ export function CaseDetail({
                   const request = requests?.find(item => item.report?.diagnosticReportId === reportId
                     || item.previousReports.some(report => report.diagnosticReportId === reportId))
                   if (request !== undefined) {
+                    if (reportId && request.report?.diagnosticReportId === reportId && investigationActionContext?.onRead) {
+                      return investigationActionContext.onRead(reportId)
+                    }
                     onSelectInvestigation(category, request.id, reportId)
                     setOrderingOpenFor(detail.caseId)
                     break
@@ -1216,15 +1205,6 @@ export function CaseDetail({
             readOnly={clinicalReadOnly}
           />
         )}
-        {encounterReviewOpen ? (
-          <EncounterReviewWindow
-            caseId={detail.caseId}
-            hostManaged
-            locale={locale}
-            patientName={detail.patient.name}
-            readOnly={clinicalReadOnly}
-          />
-        ) : null}
       </div>
     </DoctorCaseLayout>
   )

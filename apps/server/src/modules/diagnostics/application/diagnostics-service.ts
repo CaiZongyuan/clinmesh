@@ -1,5 +1,5 @@
 import { pendingReportReviewSchema, type PendingReportReview } from '@clinmesh/contracts/clinical-proposal'
-import { sameVisitReportViewSchema } from '@clinmesh/contracts/his'
+import { outpatientReportStatus, sameVisitReportViewSchema } from '@clinmesh/contracts/his'
 import type { CommandExecutor } from '../../../kernel/index.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
 import { DiagnosticsError, DIAGNOSTICS_REPORT_VIEWED_HOOK, type DiagnosticsContextPort } from '../ports.ts'
@@ -184,31 +184,30 @@ export class DiagnosticsService implements DiagnosticsPort {
     })
   }
 
-  pendingSameVisitReview(context: ActorContext, caseId: string) {
-    const statuses = this.openRequestStatuses(context, caseId)
-    if (!statuses.length) return
-    const requireAllSameVisit = this.#outpatientHost.requiresSameVisitReview?.(context, caseId) === true
+  visitReports(context: ActorContext, caseId: string): ReturnType<DiagnosticsPort['visitReports']> {
     const views = this.sameVisitReportViews(context, caseId)
     const requests = [...(this.laboratoryState(context, caseId)?.requests ?? []),
       ...this.examinationState(context, caseId).requests, ...this.imagingState(context, caseId).requests,
-      ...this.pathologyState(context, caseId).requests].filter(r => r.status !== 'cancelled')
-    if (requests.length !== statuses.length) return
-    const pending: PendingReportReview[] = []
-    for (const request of requests) {
+      ...this.pathologyState(context, caseId).requests]
+    return requests.flatMap<ReturnType<DiagnosticsPort['visitReports']>[number]>(request => {
       const report = request.report
-      if (!report) {
-        if (requireAllSameVisit) return
-        continue
-      }
-      if (request.status === 'acknowledged') continue
-      if (request.status !== 'reported' || !views.some(view => view.reportId === report.diagnosticReportId
-        && view.version === report.diagnosticReportVersion)) return
-      pending.push({
-        name: 'service' in request ? request.service.name : request.laboratoryService?.nameZh ?? '检验报告',
+      if (!report || request.status === 'cancelled') return []
+      return [{
+        status: outpatientReportStatus(report, views),
+        name: 'service' in request ? request.service.name : request.laboratoryService?.nameZh ?? request.referenceConcept?.display ?? request.catalogItemId,
         revision: report.revisionNumber, version: report.diagnosticReportVersion, reportId: report.diagnosticReportId,
-      })
-    }
-    return pending
+      }]
+    })
+  }
+
+  pendingSameVisitReview(context: ActorContext, caseId: string) {
+    const statuses = this.openRequestStatuses(context, caseId)
+    if (!statuses.length) return
+    const reports = this.visitReports(context, caseId)
+    if (reports.length !== statuses.filter(status => status === 'reported' || status === 'acknowledged').length
+      || (this.#outpatientHost.requiresSameVisitReview?.(context, caseId) && reports.length !== statuses.length)
+      || reports.some(report => report.status === '待查看')) return
+    return reports.flatMap(({ status, ...report }) => status === '已查看待复核' ? [report] : [])
   }
 
   async prepareSameVisitReview(context: ActorContext, caseId: string, reports: PendingReportReview[]) {
@@ -398,10 +397,6 @@ export class DiagnosticsService implements DiagnosticsPort {
     return this.#laboratory.retryLaboratoryResultGeneration(input)
   }
 
-  acknowledgeLaboratoryReport(input: Parameters<DiagnosticsPort['acknowledgeLaboratoryReport']>[0]) {
-    return this.#laboratory.acknowledgeLaboratoryReport(input)
-  }
-
   correctLaboratoryReport(input: Parameters<DiagnosticsPort['correctLaboratoryReport']>[0]) {
     return this.#laboratory.correctLaboratoryReport(input)
   }
@@ -438,10 +433,6 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   retryExaminationRequest(input: Parameters<DiagnosticsPort['retryExaminationRequest']>[0]) {
     return this.#examination.retry(input)
-  }
-
-  acknowledgeExaminationReport(input: Parameters<DiagnosticsPort['acknowledgeExaminationReport']>[0]) {
-    return this.#examination.acknowledge(input)
   }
 
   correctExaminationReport(input: Parameters<DiagnosticsPort['correctExaminationReport']>[0]) {
@@ -503,15 +494,6 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   retryImagingRequest(input: Parameters<DiagnosticsPort['retryImagingRequest']>[0]) {
     return this.#imaging.retry(input)
-  }
-
-  async acknowledgeImagingReport(input: Parameters<DiagnosticsPort['acknowledgeImagingReport']>[0]) {
-    const studyAvailable = await this.#externalResolvers.imagingStudyAvailable(
-      input.context.workspaceId,
-      input.context.epoch,
-      input.requestId,
-    )
-    return this.#imaging.acknowledge({ ...input, studyAvailable })
   }
 
   async correctImagingReport(input: Parameters<DiagnosticsPort['correctImagingReport']>[0]) {
@@ -621,15 +603,6 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   retryPathologyRequest(input: Parameters<DiagnosticsPort['retryPathologyRequest']>[0]) {
     return this.#pathology.retry(input)
-  }
-
-  async acknowledgePathologyReport(input: Parameters<DiagnosticsPort['acknowledgePathologyReport']>[0]) {
-    const studyAvailable = await this.#externalResolvers.pathologyStudyAvailable(
-      input.context.workspaceId,
-      input.context.epoch,
-      input.requestId,
-    )
-    return this.#pathology.acknowledge({ ...input, studyAvailable })
   }
 
   async correctPathologyReport(input: Parameters<DiagnosticsPort['correctPathologyReport']>[0]) {

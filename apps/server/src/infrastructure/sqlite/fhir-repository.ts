@@ -1330,6 +1330,21 @@ export class FhirRepository {
     return rows.map(row => row.content_json)
   }
 
+  compositionPrecedesFirstReport(context: RepositoryContext, compositionId: string, reportIds: string[]): boolean {
+    if (!reportIds.length) return false
+    // 虚拟时钟可能停在同一刻，报告签发时间也可能早于回传。只在同一历史表内比较首次写入的顺序。
+    const row = this.#database.driver.prepare(`
+      SELECT MIN(c.rowid) < MIN(r.rowid) AS precedes
+      FROM fhir_history AS c JOIN fhir_history AS r
+        ON r.workspace_id = c.workspace_id AND r.epoch = c.epoch
+      WHERE c.workspace_id = ? AND c.epoch = ?
+        AND c.resource_type = 'Composition' AND c.resource_id = ? AND c.version_id = 1
+        AND r.resource_type = 'DiagnosticReport' AND r.version_id = 1
+        AND r.resource_id IN (SELECT value FROM json_each(?))
+    `).get(context.workspaceId, context.epoch, compositionId, JSON.stringify(reportIds))
+    return z.object({ precedes: z.union([z.literal(0), z.literal(1)]) }).parse(row).precedes === 1
+  }
+
   readRawContentJson(
     context: RepositoryContext,
     resourceType: string,

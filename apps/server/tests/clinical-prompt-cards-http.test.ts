@@ -138,6 +138,13 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
         const payload = JSON.parse(body.messages[1]!.content) as unknown
         modelCalls.push({ payload, schemaName })
         if (!options.onModelCall) {
+          if (schemaName === 'doctor_recommendations') {
+            const advice = { judgment: '现有资料待核对', questions: [], missing: [], candidateIds: [], citedGuidelineIds: [], keyEvidenceIds: [] }
+            return Response.json({
+              choices: [{ message: { content: JSON.stringify(advice) } }], id: 'syn-advice-' + modelCalls.length,
+              model: 'synthetic-s8-model', usage: { completion_tokens: 20, prompt_tokens: 100, total_tokens: 120 },
+            })
+          }
           if (schemaName === 'background_draft') {
             return Response.json({
               choices: [{ message: { content: JSON.stringify({ summaryZh: '后台整理已核对', proposals: [] }) } }],
@@ -177,13 +184,18 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     return { epoch: row.epoch, virtualTime: timeRow.virtual_time, workspaceId: row.workspace_id }
   }
 
-  const expectOnlyExpectedAmbientCalls = (
+  const expectOnlyDraftAndAdvice = (
     calls: ReadonlyArray<{ payload: unknown; schemaName: string }>,
     expectedTriggerKinds: readonly string[],
+    adviceCount: number,
   ) => {
-    expect(calls.filter(call => call.schemaName !== 'background_draft')).toEqual([])
-    expect(
-      calls.map(call => [call.schemaName, (call.payload as { triggerKind?: string }).triggerKind]),
+    const advice = calls.filter(call => call.schemaName === 'doctor_recommendations')
+    expect(advice).toHaveLength(adviceCount)
+    for (const call of advice) {
+      expect(call.payload).toMatchObject({ visitFacts: { version: 0, facts: [] }, verifiedEvidence: expect.any(Array) })
+    }
+    expect(calls.filter(call => call.schemaName !== 'doctor_recommendations')
+      .map(call => [call.schemaName, (call.payload as { triggerKind?: string }).triggerKind]),
     ).toEqual(expectedTriggerKinds.map(kind => ['background_draft', kind]))
   }
 
@@ -500,7 +512,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const withdrawn = await fixture.read('doctor', `${basePath}?timing=report-arrived`, clinicalPromptBundleSchema)
     expect(withdrawn.cards.filter(card => card.category === 'longitudinal-comparison' && !card.stale)).toEqual([])
     expect(withdrawn.cards.some(card => card.category !== 'longitudinal-comparison')).toBe(true)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
   })
 
   it('已采信病例来源历史作为最早基线，与本院复查经真实沙箱比较并保留事实版本', async () => {
@@ -589,7 +601,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       kind: 'comparison', unit: 'mmol/L', baseline: { value: 3.6 }, latest: { value: 1.25 }, delta: -2.35,
     })
     expect(cards[0]!.basedOnFactVersions.map(ref => ref.factId).sort()).toEqual(facts.map(fact => fact.factId).sort())
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
   })
 
   it('比较沙箱失败只降级当前包算子，其他提示继续可用', async () => {
@@ -620,7 +632,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(prompts.cards.length).toBeGreaterThan(0)
     const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ version: '2099.0.0', degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 2, detail: expect.stringContaining('synthetic comparison failure') }] } })
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
   })
 
   it.each(['hospital', 'department'] as const)('表型提示按 %s 范围停用，并使用启用快照的精确版本', async kind => {
@@ -656,7 +668,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const recognition = after.cards.filter(card => card.packId === packId)
     expect(recognition.length).toBeGreaterThan(0)
     expect(recognition.every(card => card.packVersion === artifact.manifest.version)).toBe(true)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 4)
   })
 
   it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
@@ -696,10 +708,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       expect(cards.every(card => card.packVersion === '2099.0.0')).toBe(true)
     }
     if (action === 'disable') expect(snapshots()).toEqual(expect.arrayContaining(retained))
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
   })
 
-  it('sync encounter-open and order-draft-select timings run with 0 LLM calls, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
+  it('接诊与事实变化各生成一次建议，开单提示零模型调用, preserve multi-pack side-by-side cards, trial badges, and audit dismissals', async () => {
     const { fixture, modelCalls } = await setupFixture({
       withGuidelineCorpus: true,
       withSyntheticPack: true,
@@ -737,8 +749,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openBundle.llmInvocationCount).toBe(0)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expect(openBundle.llmInvocationCount).toBe(1)
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     // 门诊不出床旁缺项卡；排雷清单照常出现
     expect(openBundle.cards.some(c => c.category === 'missing-fact')).toBe(false)
@@ -771,7 +783,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderDraftBundle.llmInvocationCount).toBe(0)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 2)
 
     const daptCard = orderDraftBundle.cards.find(
       c => c.category === 'order-set-risk' && c.riskTags.some(t => t.id === 'dapt-bleeding-risk'),
@@ -982,7 +994,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(orderSignPrompts.llmInvocationCount).toBe(0)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start', 'diagnosis-revised'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start', 'diagnosis-revised'], 2)
     const gateCards = orderSignPrompts.cards.filter(c => c.category === 'quality-gate')
     expect(gateCards.some(c => c.blockingTier === 'red-line' && c.indicator === 'critical')).toBe(true)
     expect(gateCards.length).toBe(expectedRxQuality.redLines.length + expectedRxQuality.alerts.length)
@@ -1257,7 +1269,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       clinicalPromptBundleSchema,
     )
     expect(replayBundle.llmInvocationCount).toBe(0)
-    expectOnlyExpectedAmbientCalls(modelCalls, ['encounter-start'])
+    expectOnlyDraftAndAdvice(modelCalls, ['encounter-start'], 1)
     expect(replayBundle.historicalReplay).toMatchObject({
       asOf: '2026-06-15T00:00:00Z',
       baselineSnapshotVersions: { 'coronary-cad': '2026.06.v1' },
@@ -1307,7 +1319,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`,
       clinicalPromptBundleSchema,
     )
-    expect(openPrompts.llmInvocationCount).toBe(0)
+    expect(openPrompts.llmInvocationCount).toBe(1)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'synthetic-test-syndrome')).toBe(true)
     expect(openPrompts.cards.some(c => c.category === 'inapplicable-population' && c.packId === 'coronary-cad' && c.summary.includes('超出本包范围，请医生自行决策'))).toBe(true)
 

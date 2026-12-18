@@ -91,6 +91,7 @@ import {
   type MedicationComposerTarget,
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
+import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
@@ -109,6 +110,11 @@ function ErrorAlert({ message, title }: { message: string; title: string }): Rea
 }
 
 export interface PrescriptionPageActions {
+  withdrawNoMedication?: {
+    error: Error | null
+    onSubmit: (conclusionId: string) => void
+    pending: boolean
+  }
   confirmNoMedication: {
     error: Error | null
     onSubmit: () => void
@@ -215,6 +221,7 @@ function PrescriptionPageContent({
     && (detail.clinicalDocument?.signed.length ?? 0) > 0
     && onReviseRecord !== undefined
 
+  const withdrawNone = actions.withdrawNoMedication
   const state = detail.medicationConclusion
   const prescription = state?.prescription
   const noMedicationConclusion = state?.noMedication
@@ -242,10 +249,11 @@ function PrescriptionPageContent({
   const rxUnadoptedCount = countSafeUnadoptedDraftsInGroup(rxGroup)
   const noMedUnadoptedCount = countSafeUnadoptedDraftsInGroup(noMedGroup)
 
+  const decisionDrafts = safeNoMedDrafts.filter(draft => draft.fieldPath === 'medicationConclusion.decision' && draft.value === 'no-medication')
   const [modeOverride, setModeOverride] = useState<'prescription' | 'no-medication' | null>(null)
   const mode: 'prescription' | 'no-medication' = noMedicationConclusion !== undefined
     ? 'no-medication'
-    : noMedGroup !== undefined
+    : noMedGroup?.payload.decision === 'no-medication' || typeof noMedGroup?.payload.reason === 'string' || (decisionDrafts.length === 0 && safeNoMedDrafts.length > 0)
       ? 'no-medication'
       : rxGroup !== undefined
         ? 'prescription'
@@ -490,11 +498,17 @@ function PrescriptionPageContent({
     return saved
   }
 
+  const removingLast = useRef(false)
   const removeMedicationRow = (rowId: string) => {
     if (!canEditDraft || mutationPending) return
     const remaining = adoptedItems.filter(item => item.rowId !== rowId)
     if (remaining.length === 0 && rxUnadoptedCount === 0) {
-      void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }])
+      if (removingLast.current || !rxGroup) return
+      removingLast.current = true
+      void runEdits(
+        [{ groupKind: 'prescription-sheet', groupId: rxGroup.groupId, action: 'discard-group' }],
+        { expectedRev: controller?.changeset?.rev ?? 0 },
+      ).finally(() => { removingLast.current = false })
       return
     }
     void runEdits([
@@ -1320,6 +1334,24 @@ function PrescriptionPageContent({
         </h3>
         {conclusionModeControl}
       </div>
+      {noMedGroup && !hasActivePrescription && noMedicationConclusion === undefined ? decisionDrafts.map(draft => (
+        <OutpatientSuggestionRow
+          key={draft.draftId}
+          draft={draft}
+          action={zh ? '采用' : 'Adopt'}
+          locale={locale}
+          issues={draft.precheck.issues}
+          disabled={readOnly}
+          pending={mutationPending}
+          onAdopt={confirmStale => controller?.adoptMutation.mutate({
+            scope: 'entry', groupId: noMedGroup.groupId, draftId: draft.draftId,
+            ...(confirmStale ? { confirmStale: true } : {}),
+          })}
+          onDismiss={() => controller?.dismissDraft(noMedGroup.groupId, draft.draftId)}
+        >
+          {zh ? '建议：' : 'Suggested: '}{messages.noMedicationMode}
+        </OutpatientSuggestionRow>
+      )) : null}
 
       {editError === null || composerOpen || (directDisallowedCatalogIds.size > 0 && rejectedIndicationCount > 0) ? null : (
         <ErrorAlert
@@ -1386,6 +1418,26 @@ function PrescriptionPageContent({
           <AlertTitle>{messages.noMedicationConfirmed}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</span>
+            {withdrawNone && allowWithdrawal && !readOnly && detail.encounter.status === 'in-progress' && (
+              <AlertDialog pending={withdrawNone.pending}>
+                <AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={withdrawNone.pending} />}>
+                  <RotateCcwIcon data-icon="inline-start" />{messages.timeline_noMedicationWithdrawn}
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{zh ? '确认撤回无需用药' : 'Withdraw no-medication conclusion?'}</AlertDialogTitle>
+                    <AlertDialogDescription>{messages.authoredAt} · {formatClinicalDateTime(noMedicationConclusion.authoredAt, locale)}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
+                    <AlertDialogAction data-agent-confirm={messages.timeline_noMedicationWithdrawn}
+                      disabled={withdrawNone.pending} onClick={() => withdrawNone.onSubmit(noMedicationConclusion.id)}>
+                      {messages.confirmWithdrawal}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
             {canNavigateToRecordRevision ? (
               <Button
                 className="h-auto max-w-full whitespace-normal py-1 text-left"
@@ -1401,6 +1453,20 @@ function PrescriptionPageContent({
         </Alert>
       )}
 
+      {withdrawNone?.error && <ErrorAlert title={messages.operationFailed} message={getWorkspaceErrorMessage(withdrawNone.error, messages)} />}
+      {state?.noMedicationHistory?.map(item => item.withdrawal && (
+        <p key={item.id} className="text-sm text-muted-foreground">
+          <span>{zh ? '无需用药 · 已撤回' : 'No medication · Withdrawn'}</span> · {formatClinicalDateTime(item.withdrawal.withdrawnAt, locale)}
+        </p>
+      ))}
+      {state?.prescriptionHistory?.map(item => item.id !== prescription?.id && (
+        <details key={item.id} className="text-sm">
+          <summary className="cursor-pointer">{item.number} · {prescriptionStatusLabel(item.status, messages)} · {formatClinicalDateTime(item.withdrawal?.withdrawnAt ?? item.authoredAt, locale)}</summary>
+          {item.items.map(drug => <p key={drug.medicationRequestId} className="mt-1 text-muted-foreground">
+            {drug.display} · {drug.doseText} · {formatMedicationFrequency(drug.frequencyCode, locale)} · {formatMedicationRoute(drug.routeCode, locale)} · {drug.courseDays} {messages.days} · {messages.quantity} {drug.quantity}
+          </p>)}
+        </details>
+      ))}
       <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )

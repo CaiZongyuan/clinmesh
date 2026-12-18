@@ -148,6 +148,10 @@ it('uses current case responsibility for details and isolates every query from o
         const schemaName = body.response_format?.json_schema?.name ?? body.tools?.[0]?.function?.name ?? 'unknown'
         const content = schemaName === 'patient_persona'
           ? persona
+          : schemaName === 'consultation_history_increment'
+            ? { changes: [] }
+          : schemaName === 'doctor_recommendations'
+            ? { judgment: '起立时头晕待核对', missing: [], questions: [], keyEvidenceIds: [], candidateIds: [], citedGuidelineIds: [] }
           : schemaName === 'background_draft'
             ? { summaryZh: '后台整理已核对', proposals: [] }
             : { reply: '站起来的时候会晕。' }
@@ -189,14 +193,16 @@ it('uses current case responsibility for details and isolates every query from o
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(foreign.id, foreign.context.workspaceId, foreign.context.epoch,
       foreign.context.caseId ?? null, foreign.feature, foreign.provider, foreign.requestedModel, foreign.actualModel, foreign.status, foreign.startedAt, JSON.stringify(foreign))
   const adminList = await listFor(admin)
-  expect(adminList.total).toBe(3)
+  expect(adminList.total).toBe(5)
   expect(adminList.items.map(item => item.feature).toSorted()).toEqual([
     'background_draft',
+    'consultation_history_increment',
+    'doctor_recommendations',
     'patient_dialogue_reply',
     'patient_persona',
   ])
   const overview = modelUsageOverviewSchema.parse(await (await runtime.app.request('/api/model-usage/overview', { headers: { cookie: doctor } })).json())
-  expect(overview.totals.requests).toBe(3)
+  expect(overview.totals.requests).toBe(5)
   expect((await runtime.app.request(`/api/model-usage/requests/${foreign.id}`, { headers: { cookie: admin } })).status).toBe(404)
 })
 

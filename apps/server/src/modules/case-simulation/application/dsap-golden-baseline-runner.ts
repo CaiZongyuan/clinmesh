@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackRuntimeBundle } from '@clinmesh/contracts/disease-pack'
+import { editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalQualityCheckSchema, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema, type ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import { guidelineTopicBundleSchema, type GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
@@ -856,7 +857,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
-          const { request: repeatCardiac } = await orderAndRunOutpatientLab(
+          const { request: repeatCardiac, detail: beforeNoMed } = await orderAndRunOutpatientLab(
             afterInitial,
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
@@ -864,17 +865,27 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 
           for (const labReq of [initialCardiac, repeatCardiac]) {
             await requestJson(
-              `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/acknowledge`,
-              cookies.doctor,
-              'POST',
-              {
-                expectedVersions: { [`DiagnosticReport/${labReq.report!.diagnosticReportId}`]: labReq.report!.diagnosticReportVersion },
-                input: { expectedRequestVersion: labReq.version },
-              },
+              `/api/his/v1/encounters/${started.encounterId}/reports/actions/view`,
+              cookies.doctor, 'POST',
+              { input: { reportId: labReq.report!.diagnosticReportId, version: labReq.report!.diagnosticReportVersion } },
             )
           }
 
-          const beforeNoMed = await fetchCaseDetail(started.outpatientCaseId)
+          // 基线保留已签的原病历，明确放弃本次报告生成的修订，复核留到完诊签署。
+          const { changeset } = readClinicalChangesetResponseSchema.parse(await requestJson(
+            `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.outpatientCaseId}`, cookies.doctor,
+          ))
+          const note = changeset?.groups.find(group =>
+            group.groupKind === 'clinical-note' && group.status === 'draft' && group.reportSummary)
+          if (changeset && note) {
+            editClinicalChangesetResponseSchema.parse(await requestJson(
+              '/api/his/v1/clinical-changesets/actions/edit', cookies.doctor, 'POST', { input: {
+                subjectKind: 'outpatient', subjectId: started.outpatientCaseId, expectedRev: changeset.rev,
+                edits: [{ groupKind: note.groupKind, groupId: note.groupId, action: 'discard-group' }],
+              } },
+            ))
+          }
+
           confirmNoMedicationResponseSchema.parse(
             await requestJson(`/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`, cookies.doctor, 'POST', {
               expectedVersions: { [`Encounter/${started.encounterId}`]: beforeNoMed.encounter.versionId },
@@ -902,6 +913,15 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
                   },
             }),
           )
+
+          const completed = await fetchCaseDetail(started.outpatientCaseId)
+          for (const request of [initialCardiac, repeatCardiac]) {
+            const signed = completed.laboratoryRequests?.requests.find(item => item.id === request.id)?.report
+            if (!signed?.acknowledgement || signed.diagnosticReportId !== request.report!.diagnosticReportId
+              || signed.diagnosticReportVersion !== request.report!.diagnosticReportVersion) {
+              throw new Error('完诊未复核本次查看的检验报告版本')
+            }
+          }
 
           const revisitReg = registrationResponseSchema.parse(
             await requestJson('/api/his/v1/registrations/actions/register', cookies.registrar, 'POST', {

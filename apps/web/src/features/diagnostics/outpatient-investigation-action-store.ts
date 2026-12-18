@@ -12,7 +12,10 @@ export interface OutpatientInvestigationActionContext {
   caseId: string
   patientId: string
   encounterId: string
-  sameVisitReview?: boolean
+  views?: { reportId: string; version: string }[] | undefined
+  reading?: string | undefined
+  onRead?: (reportId: string) => void
+  onClose?: () => void
   patientName: string
   onChanged: () => Promise<unknown> | void
 }

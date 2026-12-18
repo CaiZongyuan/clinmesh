@@ -397,6 +397,14 @@ async function controlledRuntime(context: TestContext, generate: ((payload: unkn
       supportsUsageAccounting: true,
       async completeJson(input) {
         calls.push(input)
+        if (input.schemaName === 'background_draft') return {
+          model: input.model, content: JSON.stringify({ summaryZh: '已核对就诊事实', proposals: [] }),
+        }
+        if (input.schemaName === 'doctor_recommendations') return {
+          model: input.model, content: JSON.stringify({
+            judgment: '现有资料待核对', questions: [], missing: [], candidateIds: [], citedGuidelineIds: [], keyEvidenceIds: [],
+          }),
+        }
         if (generate instanceof OpenAIChatCompletionsClient) return generate.completeJson(input)
         const output = generate(input.userPayload)
         return { model: input.model, content: JSON.stringify(output) }

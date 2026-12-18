@@ -475,7 +475,7 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = completeEncounterRequestSchema.parse(await context.req.json())
-      return context.json(outpatient.completeEncounter({
+      return context.json(await outpatient.completeEncounter({
         clinicalOverride: body.input.clinicalOverride,
         context: await actor(context),
         encounterId: context.req.param('encounterId'),

@@ -70,6 +70,7 @@ export function ClinicalFieldIssueList({
  * 区块顶部草稿工具条：仅在该区块存在未采纳助手草稿时显示「全部采纳 / 撤销本轮」。
  */
 export function SectionDraftToolbar({
+  adoptAllLabel,
   unadoptedCount,
   hasNonStaleDrafts,
   latestTurnId,
@@ -79,6 +80,7 @@ export function SectionDraftToolbar({
   onAdoptAll,
   onUndoTurn,
 }: {
+  readonly adoptAllLabel?: string
   readonly unadoptedCount: number
   readonly hasNonStaleDrafts: boolean
   readonly latestTurnId: string | undefined
@@ -103,7 +105,7 @@ export function SectionDraftToolbar({
         variant="outline"
       >
         <CheckCheckIcon aria-hidden="true" className="size-3.5" data-icon="inline-start" />
-        {zh ? '全部采纳' : 'Adopt all'}
+        {adoptAllLabel ?? (zh ? '全部采纳' : 'Adopt all')}
       </Button>
       {latestTurnId !== undefined ? (
         <Button agentResponsibility

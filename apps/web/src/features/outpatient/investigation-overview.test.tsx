@@ -29,7 +29,7 @@ function imaging(status: 'reported' | 'issued' | 'acknowledged', extra = {}) {
   return { id: `imaging-${status}`, previousReports: [], serviceRequestId: `service-request-imaging-${status}`, serviceRequestVersion: '1', status, taskId: `task-imaging-${status}`, taskVersion: '1', version: 1,
     service: imagingService, indication: '合成病例核对', ...extra,
     ...(status === 'issued' ? {} : { report: { diagnosticReportId: `report-imaging-${status}`, diagnosticReportVersion: '1', examinedAt: '2026-10-10T08:00:00+08:00',
-      findings: '合成所见', impression: '合成印象', issuedAt: '2026-10-10T08:00:00+08:00', revisionNumber: 1, status: 'final', studyId: 'study-1', technique: '合成技术' } }) }
+      findings: '合成所见', impression: '合成印象', issuedAt: '2026-10-10T08:00:00+08:00', revisionNumber: 1, status: 'final', studyId: 'study-1', technique: '合成技术', ...(status === 'acknowledged' ? { acknowledgement: { id: 'ack-img', acknowledgedAt: '2026-10-10T08:00:00+08:00', acknowledgedBy: 'practitioner-doctor' } } : {}) } }) }
 }
 function detail(laboratory: unknown[], imagingRequests: unknown[] = []) {
   return doctorCaseDetailSchema.parse({ registrationNumber: null, allergies: [], caseId: 'case-1', consultation: { turns: [], version: 1 },
@@ -58,10 +58,10 @@ it('报告回来后待阅清单按危急值、异常、未见异常、无标签�
   ], [imaging('reported')])
   expect(investigationStage(value)).toBe('review')
   const onRead = mount(value), user = userEvent.setup()
-  const reports = screen.getByRole('region', { name: '待阅报告 5 份' })
+  const reports = screen.getByRole('region', { name: '报告 6 份 · 待查看 5' })
   expect(within(reports).getByText('危急值 1 份')).toBeTruthy()
   expect(within(reports).getByText('异常 2 份')).toBeTruthy()
-  expect(within(reports).getByText('已阅 1/6')).toBeTruthy()
+  expect(within(reports).getAllByText('待查看')).toHaveLength(5)
   const rows = within(reports).getAllByRole('listitem').map(item => item.textContent)
   expect(rows.map(text => text?.match(/合成(肌钙蛋白|血常规|肾功能|肝功能|胸片|血脂)/)?.[0])).toEqual(['合成肌钙蛋白', '合成血常规', '合成肾功能', '合成肝功能', '合成胸片', '合成血脂'])
   expect(rows[0]).toContain('危急值')
@@ -69,12 +69,12 @@ it('报告回来后待阅清单按危急值、异常、未见异常、无标签�
   expect(rows[2]).toContain('异常 2 项')
   expect(rows[3]).toContain('未见异常')
   expect(rows[4]).not.toMatch(/危急值|异常|未见异常/)
-  expect(rows[5]).toContain('已阅')
+  expect(rows[5]).toContain('已复核')
   // 报告行只给入口，不显示指标数值、放行与费用，也不提供确认已阅。
   expect(reports.textContent).not.toMatch(/mg\/L|合成指标|放行|缴费|确认已阅/)
-  await user.click(within(reports).getByRole('button', { name: '连续阅读报告（5）' }))
+  await user.click(within(reports).getByRole('button', { name: '阅读：合成肌钙蛋白' }))
   await user.click(within(reports).getByRole('button', { name: '阅读：合成肾功能' }))
-  await user.click(within(reports).getByRole('button', { name: '查看：合成血脂' }))
+  await user.click(within(reports).getByRole('button', { name: '阅读：合成血脂' }))
   expect(onRead.mock.calls).toEqual([['laboratory:critical'], ['laboratory:abnormal-late'], ['laboratory:read']])
   const pending = screen.getByRole('region', { name: '未完成 1 项' })
   expect(pending.textContent).toContain('待缴费')
@@ -85,10 +85,10 @@ it('全部已阅时首屏为已阅清单，没有报告时只列未完成申请'
   const done = detail([lab('read', '合成血脂', { status: 'acknowledged', values: [{ value: 4 }] })], [imaging('acknowledged')])
   expect(investigationStage(done)).toBe('done')
   mount(done)
-  const reports = screen.getByRole('region', { name: '报告已全部阅' })
-  expect(within(reports).getByText('已阅 2/2')).toBeTruthy()
-  expect(within(reports).getAllByRole('button', { name: /^查看：/ })).toHaveLength(2)
-  expect(within(reports).queryByRole('button', { name: /^阅读：/ })).toBeNull()
+  const reports = screen.getByRole('region', { name: '报告 2 份 · 待查看 0' })
+  expect(within(reports).getAllByText('已复核')).toHaveLength(2)
+  expect(within(reports).getAllByRole('button', { name: /^阅读：/ })).toHaveLength(2)
+  expect(within(reports).queryByRole('button', { name: /^查看：/ })).toBeNull()
   cleanup()
   const ordering = detail([lab('paid', '合成血常规', { status: 'in-progress', extra: { billing: billing('paid') } }), lab('unpaid', '合成凝血', { status: 'issued', extra: { billing: billing('pending') } })])
   expect(investigationStage(ordering)).toBe('order')

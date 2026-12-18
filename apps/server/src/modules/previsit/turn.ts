@@ -1,3 +1,4 @@
+import { change, currentState, omitNulls } from '../../infrastructure/ai/visit-fact-output.ts'
 import { failureReason, schemaFailure, transient, type FallbackReason } from './fallback.ts'
 import type { RegistrationKnowledge } from './knowledge.ts'
 import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
@@ -8,7 +9,7 @@ import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { visitFactConceptNames, visitFactVocabulary, visitFactWriteSchema } from '@clinmesh/contracts/visit-facts'
+import { visitFactConceptNames, visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
 import { previsitTurnSchema, previsitGuideSchema, previsitReferenceSchema, type PrevisitReference } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort } from '../../kernel/index.ts'
@@ -25,11 +26,6 @@ export function rawTurn(): PrevisitTurn {
   }
 }
 
-const change = z.strictObject({
-  quote: z.string().trim().min(1).max(4000),
-  ...visitFactWriteSchema.shape.changes.element.shape,
-  subject: visitFactWriteSchema.shape.changes.element.shape.subject.optional(),
-}).omit({ sources: true })
 const modelSchema = previsitTurnSchema.omit({ presentation: true, mode: true, changes: true }).extend({
   collections: z.array(z.string().max(128)).max(64).optional(),
   changes: z.array(change).max(64),
@@ -81,7 +77,6 @@ const qualifierCodes = {
 
 // 严格输出要求每个属性必填。仅将原合同可省略的字段编码为可空，解码时仍保留 time、gap 等有业务含义的 null。
 // 共享写入合同中的跨字段 refine 不会自动投影。每个词表概念仅暴露它允许的限定。
-const currentState = '仅当原话明确指向说话当下才记录 .now。一般症状陈述、近期发作或描述发作时的情况都不代表此刻仍在发作。'
 const quoteIndex = z.int().nonnegative().max(64)
 const factIndex = z.int().nonnegative()
 const references = { quote: quoteIndex, factId: factIndex.nullable() }
@@ -191,11 +186,6 @@ const jsonSchema = z.toJSONSchema(wireSchema, {
     }
   },
 })
-
-function omitNulls(value: unknown, keys: readonly string[]) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  return Object.fromEntries(Object.entries(value).filter(([key, item]) => item !== null || !keys.includes(key)))
-}
 
 const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'conceptName', 'subject']), change.extend({
   clearQ: z.array(change.shape.q.keyof()).max(Object.keys(change.shape.q.shape).length).optional(),

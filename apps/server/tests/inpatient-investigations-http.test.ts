@@ -1,3 +1,4 @@
+import { openReport, viewReport } from './fixtures/visit-reports.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
 import { isRetiredCapturedTable } from './fixtures/historical-payment-schema.ts'
@@ -529,17 +530,17 @@ describe('住院检查检验 HTTP 合同', () => {
     expect((await s.request(s.nurse,`${s.path}/investigations/send`,{requestId:request.id,expectedRequestVersion:request.version,serviceRequestVersion:request.serviceRequestVersion,taskVersion:request.taskVersion})).status).toBe(200)
     await dispatchAll(s.runtime)
     const current=(await(await s.request(s.doctor,`${s.path}/investigations`)).json())[kind==='laboratory'?'laboratoryRequests':'imagingRequests'][0]
-    const oldWrapper=()=>s.runtime.app.request(`/api/his/v1/${kind==='laboratory'?'laboratory':'imaging'}-requests/${current.id}/reports/${current.report.diagnosticReportId}/actions/acknowledge`,mutation(opDoctor,{expectedVersions:{[`DiagnosticReport/${current.report.diagnosticReportId}`]:current.report.diagnosticReportVersion},input:{expectedRequestVersion:current.version}}))
-    const openDenied=await oldWrapper()
-    expect(openDenied.status).toBe(403);expect((await openDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const viewFromOutpatient = () => viewReport(s.runtime, opDoctor, s.visit.encounterId, current.report)
+    const openDenied=await viewFromOutpatient()
+    expect(openDenied.status).toBe(409);expect((await openDenied.json()).error.code).toBe('WORKFLOW_CONFLICT')
     const input={requestId:current.id,expectedRequestVersion:current.version,serviceRequestVersion:current.serviceRequestVersion,taskVersion:current.taskVersion,diagnosticReportId:current.report.diagnosticReportId,diagnosticReportVersion:current.report.diagnosticReportVersion},key=randomUUID()
     const acknowledged=await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input,key)
     expect(acknowledged.status).toBe(200)
     const receipt=await acknowledged.json()
     // 等价归档状态专测遗留公开入口；首页HTTP另行覆盖真实归档全过程。
     s.runtime.database.driver.prepare("UPDATE inpatient_admission SET record_status='archived' WHERE admission_id=?").run(s.admission.id)
-    const archivedDenied=await oldWrapper()
-    expect(archivedDenied.status).toBe(403);expect((await archivedDenied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const archivedDenied=await viewFromOutpatient()
+    expect(archivedDenied.status).toBe(409);expect((await archivedDenied.json()).error.code).toBe('WORKFLOW_CONFLICT')
     expect(await(await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input,key)).json()).toEqual(receipt)
     const newIntent=await s.request(s.doctor,`${s.path}/investigations/acknowledge`,input)
     expect(newIntent.status).toBe(409);expect((await newIntent.json()).error.code).toBe('INPATIENT_RECORD_ARCHIVED')
@@ -810,7 +811,7 @@ describe('住院检查检验 HTTP 合同', () => {
     await dispatchAll(s.runtime)
     const detail = await (await s.request(opDoctor, `/api/his/v1/doctor/cases/${s.visit.outpatientCaseId}`)).json()
     const request = detail.imagingRequests.requests[0]
-    expect((await s.runtime.app.request(`/api/his/v1/imaging-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`, mutation(opDoctor, { expectedVersions: { [`DiagnosticReport/${request.report.diagnosticReportId}`]: '1' }, input: { expectedRequestVersion: request.version } }))).status).toBe(200)
+    await openReport(s.runtime, opDoctor, s.visit.encounterId, request.report)
     const labDraft = await s.runtime.app.request(`/api/his/v1/encounters/${s.visit.encounterId}/laboratory-request/draft`, mutation(opDoctor, { expectedVersions: opExpectedVersions, input: { expectedDraftVersion: 0, catalogItemId: 'synthetic-inpatient-wbc', indicationCode: 'clinical-assessment' } }, 'PUT'))
     expect(labDraft.status).toBe(200)
     const labIssue = await s.runtime.app.request(`/api/his/v1/encounters/${s.visit.encounterId}/laboratory-request/actions/issue`, mutation(opDoctor, { expectedVersions: opExpectedVersions, input: { expectedDraftVersion: 1 } }))

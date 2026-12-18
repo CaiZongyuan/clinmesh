@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,12 +11,14 @@ import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-is
 import { previsitTaskViewSchema } from '@clinmesh/contracts/previsit-task'
 import type { VisitFact } from '@clinmesh/contracts/visit-facts'
 import { readServerStartupConfig } from '../config.ts'
-import { isServerDevelopmentMode } from '../kernel/deployment-policy.ts'
+import { OpenAIChatCompletionsClient, type JsonChatCompletionsProvider } from '../infrastructure/ai/openai-chat-completions.ts'
+import { DEPLOYMENT_POLICY_PORT, isServerDevelopmentMode } from '../kernel/deployment-policy.ts'
 import { getPresetDefaultEnabledModuleIds } from '../kernel/index.ts'
 import { CLINICAL_EVIDENCE_PORT, VISIT_FACTS_PORT } from '../modules/clinical-evidence/ports.ts'
 import type { BetterAuthPasswordHasher } from '../modules/identity/index.ts'
 import { PREVISIT_TASK_PORT } from '../modules/previsit/ports.ts'
 import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../runtime.ts'
+import { registerGeneral, chestComplaint, driveDoctor } from './doctor-driver.ts'
 import type { AcceptanceCase } from './schema.ts'
 import {
   DEFAULT_PREVISIT_TASK_HTTP_PATH,
@@ -90,14 +93,40 @@ export async function drivePrevisitCaseOverHttp(
   if (!unavailable && !modelOptions) throw new Error('缺少服务端模型配置')
   const tempRoot = mkdtempSync(join(tmpdir(), `clinmesh-accept-${testCase.id}-${attempt}-`))
   const golden = testCase.group === 'E2E'
-  const preset = golden ? 'full-hospital' : 'previsit-only'
+  const doctor = testCase.group === 'DR'
+  const preset = golden || doctor ? 'full-hospital' : 'previsit-only'
   const enabledModules = unavailable
     ? getPresetDefaultEnabledModuleIds({ preset }).filter(id => id !== 'agent-runtime')
     : getPresetDefaultEnabledModuleIds({ preset })
 
+  let failure: string | undefined
+  let lastComplaint: string | undefined
+  const provider: JsonChatCompletionsProvider | undefined = doctor && modelOptions ? {
+    supportsUsageAccounting: true,
+    supportsRequestControl: true,
+    async completeJson(input) {
+      if (failure) throw new Error(failure)
+      const client = new OpenAIChatCompletionsClient({
+        ...modelOptions.ai,
+        assertEndpointAllowed: url => runtime.resolvePort(DEPLOYMENT_POLICY_PORT)
+          .assertLlmEndpointAllowed({ baseUrl: url?.toString() ?? modelOptions.ai.baseUrl }),
+      })
+      try {
+        if (input.schemaName === 'doctor_recommendations') {
+          lastComplaint = z.object({ chiefComplaint: z.string().optional() }).parse(input.userPayload).chiefComplaint
+        }
+        return await client.completeJson({ ...input, model: 'gpt-5.6-luna', maxAttempts: 1, reasoningEffort: 'medium' })
+      } catch (error) {
+        failure = input.schemaName + ' 模型调用失败 ' + (error instanceof Error ? error.name : 'unknown')
+        if (error instanceof Error && 'code' in error && typeof error.code === 'string') failure += ' ' + error.code
+        throw error
+      }
+    },
+  } : undefined
   const runtime = await createClinMeshRuntime({
+    ...(provider && { chatCompletionsProvider: provider }),
     ...(unavailable ? {} : modelOptions),
-    ...(golden && { consultationModel: 'gpt-5.6-luna' }),
+    ...((golden || doctor) && { consultationModel: 'gpt-5.6-luna' }),
     databasePath: join(tempRoot, 'acceptance.sqlite'),
     migrationMode: 'apply',
     demoPassword: SYNTHETIC_DEMO_PASSWORD,
@@ -135,30 +164,47 @@ export async function drivePrevisitCaseOverHttp(
     if (golden) return await driveGoldenPrevisit(runtime, testCase.id, staffCookie, authCtx.actor.practitionerRoleId)
     const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie: staffCookie }))
 
-    const patientId = randomUUID()
-    const visitId = randomUUID()
-    runtime.fhir.create(actor, {
-      resourceType: 'Patient',
-      id: patientId,
-      active: true,
-      name: [{ text: `验收患者-${testCase.id}` }],
-    })
-
     const visitDate = formatShanghaiDate(runtime.businessClock.now(actor))
-    const registration = buildRegistrationFromCase(testCase, visitDate)
+    const registered = doctor && (testCase.id === 'DR-01' || testCase.id === 'DR-03')
+      ? await registerGeneral(runtime, staffCookie, visitDate, authCtx.actor.practitionerRoleId) : undefined
+    async function doctorVisit() {
+      const result = await driveDoctor(runtime, testCase.id, SYNTHETIC_DEMO_PASSWORD, registered)
+      if (failure) result.diffs.push({ rule: 'EXPECT', path: 'model', message: failure })
+      if (testCase.id === 'DR-03' && lastComplaint !== chestComplaint) {
+        result.diffs.push({ rule: 'EXPECT', path: 'chiefComplaint', message: '最新建议未使用手写主诉' })
+      }
+      return { ...result, chiefComplaint: lastComplaint }
+    }
+    if (doctor && testCase.id !== 'DR-01') {
+      const result = await doctorVisit()
+      return { doctor: result, visitFacts: result.visitFacts, turns: [], patientUtterances: new Map(),
+        documentFindings: new Map(), visibleRecords: buildVisibleRecordsFromSetup(undefined), attachments: [], materials: [] }
+    }
+    const patientId = registered?.patientId ?? randomUUID()
+    const visitId = registered?.registrationId ?? randomUUID()
     const tasks = runtime.resolvePort(PREVISIT_TASK_PORT)
     const scope = { visitId, patientId }
-    const setup = testCase.setup
-    tasks.create(actor, {
-      ...scope, visitDate, registration,
-      intake: {
-        respondent: setup?.actor === 'proxy' ? 'family' : 'self',
-        visit: setup?.visit ?? 'first',
-        doctor: setup?.registration?.doctor,
-        visible: setup?.visible,
-        hidden: setup?.hidden,
-      },
-    })
+    if (!registered) {
+      runtime.fhir.create(actor, {
+        resourceType: 'Patient',
+        id: patientId,
+        active: true,
+        name: [{ text: `验收患者-${testCase.id}` }],
+      })
+
+      const registration = buildRegistrationFromCase(testCase, visitDate)
+      const setup = testCase.setup
+      tasks.create(actor, {
+        ...scope, visitDate, registration,
+        intake: {
+          respondent: setup?.actor === 'proxy' ? 'family' : 'self',
+          visit: setup?.visit ?? 'first',
+          doctor: setup?.registration?.doctor,
+          visible: setup?.visible,
+          hidden: setup?.hidden,
+        },
+      })
+    }
 
     const issueRes = await app.request('/api/his/v1/identity/patient-channel/entries', {
       method: 'POST',
@@ -211,7 +257,8 @@ export async function drivePrevisitCaseOverHttp(
     turns.push(opening)
 
     const factsPort = runtime.resolvePort(VISIT_FACTS_PORT)
-    for (const [index, turnSpec] of (testCase.turns ?? []).entries()) {
+    const caseTurns: AcceptanceCase['turns'] = doctor ? [{ say: chestComplaint }] : testCase.turns
+    for (const [index, turnSpec] of (caseTurns ?? []).entries()) {
       if (opening.openingMode !== (unavailable ? 'degraded' : 'model')) break
       const turnNumber = index + 1
       if (turnSpec.upload) {
@@ -294,6 +341,9 @@ export async function drivePrevisitCaseOverHttp(
     })
 
     return {
+      ...(registered && !turns.some(t => t.modelUnavailable) && {
+        doctor: await doctorVisit(),
+      }),
       turns: turns.map(turn => ({ ...turn, fallbackReason: fallbacks.get(turn.turn), processing: processing.get(turn.turn) })),
       visitDate,
       patientUtterances,

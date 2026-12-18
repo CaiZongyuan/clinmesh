@@ -36,6 +36,7 @@ import {
   editClinicalChangesetDataSchema,
   editClinicalChangesetInputSchema,
   inspectDownstreamReturnOccupancy,
+  classifyClinicalNoteDraft,
   parseChangesetFieldPath,
   previewClinicalChangesetSignInputSchema,
   previewClinicalChangesetSignResponseSchema,
@@ -325,6 +326,21 @@ function mergeSourceReferences(
   return [...byRef.values()]
 }
 
+function signedNoteFields(baseline: OutpatientChangesetSignBaseline | undefined) {
+  return baseline?.latestSignedContent ? legacyClinicalDocumentToNotePayload(baseline.latestSignedContent) : {}
+}
+
+function conflictsWithNote(
+  payload: Record<string, unknown>,
+  draft: ChangesetAgentDraftEntry,
+  signed: Record<string, unknown>,
+): boolean {
+  // 医生口述查体是待单独核实的原话，不是对已有查体的替换提议。
+  if (draft.ambientSource?.examLane) return false
+  const path = parseChangesetFieldPath('clinical-note', draft.fieldPath)
+  return path?.kind === 'scalar' && classifyClinicalNoteDraft(payload[path.field] ?? signed[path.field], draft.value) === 'conflict'
+}
+
 export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #accessJudgment: AccessJudgmentPort
   readonly #auditQuery: AuditQuery
@@ -340,6 +356,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #optional: OptionalDependencies = {}
   #testHooks: ClinicalProposalTestHooks | undefined
+  #draftSourceVersion: import('../ports.ts').ReadDraftSourceVersion | undefined
+
+  attachDraftSourceReader(reader: import('../ports.ts').ReadDraftSourceVersion | undefined) {
+    this.#draftSourceVersion = reader
+  }
+
   #ambientSource: AmbientSourcePort | undefined
 
   attachAmbientSource(port: AmbientSourcePort | undefined) {
@@ -472,12 +494,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const diagnostics = this.#optional.diagnostics
     if (!diagnostics) return
     if (!diagnostics.pendingSameVisitReview(context, caseId)) return
-    const labs = diagnostics.laboratoryState(context, caseId)?.requests ?? []
-    const ecgs = diagnostics.examinationState(context, caseId).requests.filter(r => r.service.examCode === 'ecg-12-lead')
-    const sources = objectiveReportSources(labs, ecgs)
+    const requests = [
+      ...diagnostics.examinationState(context, caseId).requests,
+      ...(diagnostics.laboratoryState(context, caseId)?.requests ?? []),
+      ...diagnostics.imagingState(context, caseId).requests,
+      ...diagnostics.pathologyState(context, caseId).requests,
+    ]
+    const sources = objectiveReportSources(requests)
     if (!sources.length) return
 
-    return { sources, historical: objectiveReportSources(labs, ecgs, true) }
+    return { sources, historical: objectiveReportSources(requests, true) }
   }
 
   #reportSummaryStale(context: ActorContext, caseId: string, group: ClinicalChangesetGroupRow): boolean {
@@ -1145,7 +1171,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const directives = this.#repository.listDirectiveReceiptsByChangeset(context, row.changeset_id)
       const now = this.#currentTime(context)
       const view = this.#buildChangesetView(context, row, groups, directives, (drafts) => (
-        this.#evaluateDraftsStale(context, drafts, now).drafts
+        this.#evaluateDraftsStale(context, subject, drafts, now).drafts
       ))
       if (!this.#canRestorePreview(context, subject, view)) view.lastPreview = null
       const response = readClinicalChangesetResponseSchema.parse({
@@ -1368,7 +1394,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             && parsedPath.subField === 'verificationStatus' && entry.value === 'confirmed')) {
             throw new ClinicalProposalError(
               CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
-              '助手不能将建议标记为确诊，请由医生核实后编辑诊断。',
+              '助手不能将建议标记为已确认，请由医生核实后编辑诊断。',
               400,
             )
           }
@@ -1842,13 +1868,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             if (!targetMatches || matches.length !== 1) {
               throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
             }
-            const draft = this.#evaluateDraftsStale(input.context, matches, now).drafts[0]!
+            const draft = this.#evaluateDraftsStale(input.context, subject, matches, now).drafts[0]!
             const confirmed = op.confirmStale === true
             this.#assertStaleConfirmation(draft, confirmed)
             adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale && confirmed))
             if (groupKind === 'clinical-note' && op.kind === 'set') {
               const exactVerbatim = typeof op.value === 'string' && typeof draft.value === 'string' && op.value.trim() === draft.value.trim()
               fieldOrigins[parsedPath.canonicalPath] = {
+                draftId: draft.draftId,
+                sourceReferences: draft.sourceReferences,
+                reportedFactReferences: draft.reportedFactReferences,
                 sourceKind: draft.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
                 adoptionMode: exactVerbatim ? 'ai-adopted' : 'ai-edited',
                 updatedAt: now,
@@ -2024,7 +2053,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           })
 
         // 实时核查所引用资料的最新版本，确保版本漂移的草稿被标为过期
-        const evaluated = this.#evaluateDraftsStale(input.context, rawDrafts, now)
+        const evaluated = this.#evaluateDraftsStale(input.context, subject, rawDrafts, now)
         const drafts = evaluated.drafts
         const matchedIndices: number[] = []
 
@@ -2076,6 +2105,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const fieldOrigins: ChangesetFieldOriginsMap = { ...group.field_origins }
         let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
+        const bulkNote = groupKind === 'clinical-note' && (parsed.scope === 'all' || parsed.scope === 'section')
+        const signed = bulkNote ? signedNoteFields(this.#readOutpatientBaselineIfNeeded(input.context, subject)) : {}
 
         for (const idx of matchedIndices) {
           const entry = drafts[idx]!
@@ -2106,6 +2137,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
           }
 
+          if (bulkNote && conflictsWithNote(payload, entry, signed)) continue
           const applied = applyAgentDraftEntryToPayload(payload, groupKind, entry, {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
@@ -2114,6 +2146,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
           if (groupKind === 'clinical-note') {
             fieldOrigins[entry.fieldPath] = {
+              draftId: entry.draftId,
+              sourceReferences: entry.sourceReferences,
+              reportedFactReferences: entry.reportedFactReferences,
               sourceKind: entry.turnId.startsWith('ambient-trigger:') ? 'ambient-trigger' : 'assistant-chat',
               adoptionMode: 'ai-adopted',
               updatedAt: now,
@@ -2847,6 +2882,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   #evaluateDraftsStale(
     context: ActorContext,
+    subject: ResolvedSubject,
     drafts: readonly ChangesetAgentDraftEntry[],
     now: string,
   ): { readonly drafts: ChangesetAgentDraftEntry[]; readonly changed: boolean } {
@@ -2856,6 +2892,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       for (const ref of entry.sourceReferences) {
         const parsedRef = parseResourceReference(ref.reference)
         if (parsedRef === undefined) continue
+        if (subject.subjectKind === 'outpatient'
+          && (parsedRef.resourceType === 'VisitFact' || parsedRef.resourceType === 'AmbientScribeSegment')) {
+          if (this.#draftSourceVersion?.(context, subject.subjectId, ref.reference) === ref.versionId) continue
+          changed = true
+          return { ...entry, stale: true, staleReason: `referenced-resource-updated:${ref.reference}`, staleDetectedAt: now }
+        }
         const resource = this.#tryReadFhirResource(context, parsedRef.resourceType, parsedRef.id)
         const currentVersion = typeof resource?.meta === 'object' && resource.meta !== null
           ? (resource.meta as { readonly versionId?: unknown }).versionId
@@ -3505,6 +3547,21 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               ? silentOutcome.result.get(plan.group.group_id)!
               : nonInternalResults.get(plan.group.group_id)!
           ))
+        }
+
+        for (const plan of orderedPlans) {
+          if (plan.groupKind !== 'clinical-note') continue
+          const signed = signedNoteFields(outpatientBaseline)
+          const result = groupResults.find(group => group.groupId === plan.group.group_id)!
+          for (const draft of parseAgentDraftsJson(plan.group.agent_draft_json)) {
+            if (!conflictsWithNote(plan.payload, draft, signed)) continue
+            result.status = 'blocked'
+            result.issues.push({
+              severity: 'hard-block', code: 'CLINICAL_NOTE_DRAFT_CONFLICT',
+              message: '病历起草与医生原文冲突，请先选择替换或保留',
+              fieldPath: draft.fieldPath, overridable: false, source: 'domain',
+            })
+          }
         }
 
         const buildResult = (degraded: boolean) => {
@@ -7369,6 +7426,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         )
       }
       return executor.executeClinicalNoteGroup({
+        originSnapshot: {
+          groupId: group.group_id,
+          fieldOrigins: group.field_origins ?? {},
+          omittedDrafts: parseAgentDraftsJson(group.agent_draft_json).map(({ draftId, fieldPath, turnId }) =>
+            ({ draftId, fieldPath, turnId })),
+        },
         context: input.context,
         caseId: input.subject.subjectId,
         payload,

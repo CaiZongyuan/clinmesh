@@ -1,7 +1,7 @@
 import { labDraftEdit, parseAdoptedLabItems } from './laboratory-draft.ts'
 import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
-import { investigationStatusLabels } from '../diagnostics/index.ts'
-import { OutpatientReportAcknowledgement, type OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
+import { investigationProgress } from '../diagnostics/index.ts'
+import { type OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
@@ -792,13 +792,13 @@ function LaboratoryRequestEditor({
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
-          statusLabel: laboratoryRequestStatusLabel(request, locale), unread: request.status === 'reported',
+          ...investigationProgress(request, actionContext, locale),
           inProgress: ['issued', 'accepted', 'in-progress'].includes(request.status) }))}>
         {activeRequest === undefined ? null : (
           <section className="flex min-w-0 flex-col gap-3" aria-label={requestName(activeRequest)} ref={recordRef} tabIndex={-1}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">{requestName(activeRequest)}</h3>
-              <Badge variant="outline">{laboratoryRequestStatusLabel(activeRequest, locale)}</Badge>
+              <Badge variant="outline">{investigationProgress(activeRequest, actionContext, locale).statusLabel}</Badge>
             </div>
             <p className="text-xs text-muted-foreground">{messages.laboratoryIndication}: {indicationLabel(activeRequest.indicationCode, messages)}</p>
             <InvestigationBilling billing={activeRequest.billing} locale={locale} />
@@ -809,7 +809,8 @@ function LaboratoryRequestEditor({
             {activeRequest.status === 'in-progress' ? (
               <Alert><RefreshCwIcon aria-hidden="true" className="animate-spin" /><AlertTitle>{messages.laboratoryResultPending}</AlertTitle></Alert>
             ) : null}
-            {actionContext === undefined || activeRequest.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'laboratory', request: activeRequest, title: requestName(activeRequest) }} locale={locale} readOnly={propReadOnly} ready />}
+            {actionContext?.onRead && activeRequest.report && <Button size="sm" variant="outline"
+              onClick={() => actionContext.onRead?.(activeRequest.report!.diagnosticReportId)}>{locale === 'zh-CN' ? '阅读' : 'Read'}</Button>}
             {activeRequest.report === undefined ? null : (
               <LaboratoryRequestReport correctionAction={actions.correct}
                 itemName={requestName(activeRequest)} key={`report:${activeRequest.id}:${activeRequest.report.diagnosticReportId}`}
@@ -1044,7 +1045,8 @@ function LaboratoryReportCorrectionForm({ action, itemName, messages, report, re
   )
 }
 
-export function LaboratoryReportVersion({ current, locale, messages, report }: {
+export function LaboratoryReportVersion({ current, locale, messages, report, showHeader = true }: {
+  showHeader?: boolean
   current: boolean
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
@@ -1062,16 +1064,18 @@ export function LaboratoryReportVersion({ current, locale, messages, report }: {
   ).replace('{version}', report.revisionNumber.toLocaleString(locale))
   return (
     <div className="flex flex-col gap-3 border-t pt-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={current ? 'secondary' : 'outline'}>{versionLabel}</Badge>
-        {report.acknowledgement === undefined ? null : (
-          <Badge variant="success">{messages.laboratoryReportAcknowledged}</Badge>
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground tabular-nums">
-        {locale === 'zh-CN' ? '报告时间：' : 'Issued: '}{formatClinicalDateTime(report.issuedAt, locale)}
-        {report.acknowledgement === undefined ? '' : `${locale === 'zh-CN' ? ' · 已阅：' : ' · Acknowledged: '}${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
-      </p>
+      {showHeader && <>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={current ? 'secondary' : 'outline'}>{versionLabel}</Badge>
+          {report.acknowledgement === undefined ? null : (
+            <Badge variant="success">{messages.laboratoryReportAcknowledged}</Badge>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {locale === 'zh-CN' ? '报告时间：' : 'Issued: '}{formatClinicalDateTime(report.issuedAt, locale)}
+          {report.acknowledgement === undefined ? '' : `${locale === 'zh-CN' ? ' · 已复核 ' : ' · Acknowledged: '}${formatClinicalDateTime(report.acknowledgement.acknowledgedAt, locale)}`}
+        </p>
+      </>}
       {report.revisionReason === undefined ? null : (
         <p className="text-xs text-muted-foreground">
           <span className="font-medium">{messages.laboratoryReportRevisionReason}: </span>
@@ -1178,9 +1182,6 @@ function laboratoryResultName(
   return fallback
 }
 
-function laboratoryRequestStatusLabel(request: LaboratoryRequest, locale: WorkspaceLocale): string {
-  return investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]
-}
 
 function laboratoryResultValue(
   value: boolean | number | string | { code: string; display: string; system: string },
