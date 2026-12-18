@@ -8,6 +8,8 @@ const change = z.strictObject({
 }).omit({ sources: true })
 const qualifierCodes = {
   trigger: '诱因编码。日常出行或生活用力统一用 exertion，无论强度。明确体育运动后才用 exercise，情绪用 emotion。',
+  additionalTriggers: '同一事实除主诱因 trigger 外的其他诱因，逐项沿用其编码，无对应编码才填原话。',
+  additionalCharacters: '同一事实除主要性质 character 外的其他性质，逐项沿用其编码，无对应编码才填原话。',
   relief: '缓解方式编码。停止活动或休息后缓解统一用 rest。',
   character: '性质编码。既往发作也必须保留已描述的性质。发紧或闷用 tightness，压迫感用 pressure，疼痛用 pain。',
   context: '情境编码。坐位用 sitting。',

@@ -134,3 +134,18 @@ it.each([
   fireEvent.click(card)
   expect(within(card).getByText(display + ' 号')).toBeTruthy()
 })
+
+it('多诱因核对展示主项、补充项和两轮原话', () => {
+  const sessionId = crypto.randomUUID()
+  const sources = ['劳力后胸闷伴痛', '生气和受凉也会'].map((quote, i) => ({ sessionId, turn: i + 1, quote }))
+  const view = taskSchema.parse({
+    ...initial, organized: true, visitFacts: { version: 2, clues: [], facts: [{
+      factId: crypto.randomUUID(), subject: 'self', status: 'present', concept: 'symptom.chest-discomfort', time: null,
+      q: { trigger: 'exertion', additionalTriggers: ['emotion', '受凉'], character: 'tightness', additionalCharacters: ['pain'] },
+      sources, revisions: [{ source: sources[1] }],
+    }] },
+  })
+  expect(summary(view).main).toEqual([{
+    text: '本人 · 存在 · 胸部不适（发紧，疼痛，劳力诱发，情绪变化诱发，受凉诱发）', sources, edited: true,
+  }])
+})

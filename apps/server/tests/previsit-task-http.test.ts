@@ -500,6 +500,36 @@ it('按事件独立记录发作史与当下否认，未涉及不写，按可见�
   expect(calls).toHaveLength(3)
 })
 
+it.for([
+  { name: '首轮多诱因和性质', steps: [
+    { text: '多在快走时胸闷伴痛，生气或受凉也会。', q: {
+      trigger: '日常活动或体力负荷', additionalTriggers: ['情绪变化', { other: '受凉' }],
+      character: '发闷或发紧', additionalCharacters: ['疼痛'],
+    } },
+  ], expected: { trigger: 'exertion', additionalTriggers: ['emotion', '受凉'], character: 'tightness', additionalCharacters: ['pain'] } },
+  { name: '补充第二诱因保留主项', steps: [
+    { text: '快走会胸闷。', q: { trigger: '日常活动或体力负荷' } },
+    { text: '生气也会。', q: { trigger: null, additionalTriggers: ['情绪变化'] } },
+  ], expected: { trigger: 'exertion', additionalTriggers: ['emotion'] } },
+  { name: '更正主诱因保留补充项', steps: [
+    { text: '快走时胸闷，受凉也会。', q: { trigger: '日常活动或体力负荷', additionalTriggers: [{ other: '受凉' }] } },
+    { text: '说错了，主要是生气，不是快走。', q: { trigger: '情绪变化', additionalTriggers: null } },
+  ], expected: { trigger: 'emotion', additionalTriggers: ['受凉'] } },
+])('多诱因 $name', async ({ steps, expected }, context) => {
+  let index = 0
+  const { answer, request, sessionId } = await controlledPage(context, () => ({
+    ...controlled, changes: [historyEvent('symptom.chest-discomfort', { factId: index ? 0 : null, q: steps[index]!.q })],
+  }))
+  for (const step of steps) {
+    await answer(step.text)
+    index++
+  }
+  const { visitFacts } = previsitTaskViewSchema.parse(await request())
+  expect(visitFacts.facts).toHaveLength(1)
+  expect(visitFacts.facts[0]!.q).toEqual(expected)
+  expect(visitFacts.facts[0]!.sources).toEqual(steps.map(({ text }, i) => ({ kind: 'patient', sessionId, turn: i + 1, quote: text })))
+})
+
 it('修订按限定合并，区分未提、改值、不详与撤回，逐版保留对应原话', async context => {
   const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null, now: null } as const
   const empty = Object.fromEntries(Object.keys(visitFactVocabulary.shape[event.concept].shape).map(key => [key, null]))
@@ -695,6 +725,15 @@ it('严格结构化输出与工具回退共用可空字段合同，保留业务�
       character: { description: expect.stringContaining('既往发作也必须保留已描述的性质') },
     } },
   })
+  expect(input.systemPrompt).toContain('禁止把多项拼成一个 other')
+  for (const [key, values] of Object.entries({
+    additionalTriggers: ['日常活动或体力负荷', '明确的体育项目或锻炼', '情绪变化'],
+    additionalCharacters: ['疼痛', '压迫感', '发闷或发紧'],
+  })) {
+    expect(variants.at(-1)!.properties.history.anyOf[0].properties.q.properties[key]).toMatchObject({
+      anyOf: [{ type: 'array', items: { anyOf: [{ enum: values }, { required: ['other'] }] } }, { type: 'null' }],
+    })
+  }
   expect(input.validate?.(result)).toBe(true)
   expect(input.validate?.({ ...result, departmentMismatch: '' })).toBe(false)
   expect(input.validate?.({ ...result, intents: null })).toBe(false)

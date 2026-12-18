@@ -36,7 +36,7 @@ const FACT_MOTHER_DIZZY = '66666666-6666-4666-8666-666666666666'
 
 function makeFullHandoff(overrides: Partial<PrevisitHandoff> = {}): PrevisitHandoff {
   const m1 = '最近两个星期快走或爬楼时胸口发闷，休息三四分钟缓解。'
-  const m2 = '平时没有高血压，也不抽烟，去年体检血脂具体数值记不清了。'
+  const m2 = '生气和受凉也会。平时没有高血压，也不抽烟，去年体检血脂具体数值记不清了。'
   const m3 = '我替我爸问，他头晕几天了。'
   const m4 = '说错了，头晕的是我妈，不是我爸。我想知道是不是心脏的问题。'
   const m5 = '现在胸口压得特别厉害，一身冷汗'
@@ -69,9 +69,10 @@ function makeFullHandoff(overrides: Partial<PrevisitHandoff> = {}): PrevisitHand
           subject: 'self',
           concept: 'symptom.chest-discomfort',
           status: 'present',
-          q: { trigger: 'exertion', relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true } },
+          q: { trigger: 'exertion', additionalTriggers: ['emotion', '受凉'], relief: 'rest', onset: { min: 2, max: 2, unit: 'week', approx: true } },
           time: null,
-          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: '快走或爬楼时胸口发闷，休息三四分钟缓解' }],
+          sources: [{ kind: 'patient', sessionId: SESSION_ID, turn: 1, quote: '快走或爬楼时胸口发闷，休息三四分钟缓解' },
+            { kind: 'patient', sessionId: SESSION_ID, turn: 2, quote: '生气和受凉也会' }],
           revisions: [],
         },
         {
@@ -221,6 +222,12 @@ it('DR-14 诊前交接区按顺序呈现优先、摘要、四态事实、代述�
   expect(region.textContent).toContain('外院冠脉 CTA 文字报告 · 明州市中心医院 · 12-13')
   expect(region.textContent).toContain('待核验')
   expect(screen.getByRole('button', { name: '核验' })).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: /劳力诱发，情绪变化诱发，受凉诱发/ }))
+  const triggers = await screen.findByRole('dialog', { name: '预问诊原话' })
+  expect(triggers.textContent).toContain('快走或爬楼时胸口发闷')
+  expect(triggers.textContent).toContain('生气和受凉也会')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
   // 点击带更正记录的事实条目，回查原话与更正
   fireEvent.click(screen.getByRole('button', { name: /母亲.*头晕/ }))

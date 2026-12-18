@@ -17,10 +17,11 @@ const range = z.strictObject({ min: z.number().nonnegative(), max: z.number().no
 const ordered = ({ min, max }: { min: number; max: number }) => min <= max
 const uncertain = z.strictObject({ numeric: z.literal(false), text: text.optional() })
 const duration = z.union([range.extend({ unit }).refine(ordered), uncertain, text])
+const additional = z.array(text).min(1).max(64)
 const qualifiers = z.strictObject({
-  trigger: text, relief: text, onset: duration, episodeDuration: duration,
+  trigger: text, additionalTriggers: additional, relief: text, onset: duration, episodeDuration: duration,
   frequency: z.union([range.extend({ per: unit }).refine(ordered), uncertain, text]),
-  character: text, severity: z.union([text, z.number().nonnegative(), uncertain]),
+  character: text, additionalCharacters: additional, severity: z.union([text, z.number().nonnegative(), uncertain]),
   context: text, location: text, timing: text, example: text, years: z.union([z.number().nonnegative(), duration]),
   source: text, current: z.boolean(), quitAgo: duration, adherence: text, stoppedAgo: duration,
 }).partial()
@@ -29,16 +30,16 @@ const none = z.strictObject({})
 const medication = qualifiers.pick({ adherence: true, stoppedAgo: true })
 export const visitFactVocabulary = z.strictObject({
   'symptom.chest-discomfort': qualifiers.pick({
-    trigger: true, relief: true, onset: true, episodeDuration: true, frequency: true, character: true, severity: true,
+    trigger: true, additionalTriggers: true, relief: true, onset: true, episodeDuration: true, frequency: true, character: true, additionalCharacters: true, severity: true,
   }),
-  'symptom.chest-discomfort.now': qualifiers.pick({ character: true }),
+  'symptom.chest-discomfort.now': qualifiers.pick({ character: true, additionalCharacters: true }),
   'symptom.chest-discomfort.at-rest': qualifiers.pick({ context: true }),
   'symptom.chest-discomfort.nocturnal': none,
   'symptom.radiation': qualifiers.pick({ location: true }),
   'symptom.diaphoresis': none,
   'symptom.dyspnea': none,
   'symptom.syncope': none,
-  'symptom.dizziness': qualifiers.pick({ onset: true, timing: true, trigger: true }),
+  'symptom.dizziness': qualifiers.pick({ onset: true, timing: true, trigger: true, additionalTriggers: true }),
   'symptom.abdominal-pain': qualifiers.pick({ location: true, onset: true, frequency: true, episodeDuration: true }),
   'symptom.acid-reflux': none,
   'symptom.sleep-disturbance': none,
@@ -64,6 +65,10 @@ export const visitFactConceptSchema = z.string().max(128)
 const conceptName = z.string().max(40).regex(/\p{Script=Han}/u)
   .refine(value => value === value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value))
 
+function validAdditional(primary?: string, items?: string[]) {
+  return !items || (primary !== undefined && new Set([primary, ...items]).size === items.length + 1)
+}
+
 const fact = z.strictObject({
   subject: z.enum(['self', 'mother', 'father', 'brother', 'sister', 'spouse', 'child', 'relative']),
   concept: visitFactConceptSchema,
@@ -76,6 +81,8 @@ const fact = z.strictObject({
   path: ['conceptName'], message: '词表外概念必须提供中文名称，词表内概念统一使用词表名称',
 }).refine(({ concept, q }) => !inVocabulary(concept) || visitFactVocabulary.shape[concept].safeParse(q).success, {
   path: ['q'], message: '限定与词表概念不符',
+}).refine(({ q }) => validAdditional(q.trigger, q.additionalTriggers) && validAdditional(q.character, q.additionalCharacters), {
+  path: ['q'], message: '补充限定须有主项且各项不能重复',
 })
 const clues = z.array(z.strictObject({
   title: text, status: z.literal('not-uploaded'), source: patientSource,

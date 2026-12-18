@@ -59,3 +59,12 @@ it('写入和快照都拒绝非法概念键、缺失或无效的中文名、越�
     expect(visitFactsSchema.safeParse({ version: 1, facts: [{ ...first, ...item }], clues: [] }).success, JSON.stringify(bad)).toBe(false)
   }
 })
+
+it('多诱因与多性质在最终事实中须有主项、无重复且符合概念范围', () => {
+  const accepts = (q: unknown) => visitFactsSchema.safeParse({ version: 1, facts: [{ ...first, q }], clues: [] }).success
+  expect(accepts({ trigger: 'exercise', additionalTriggers: ['emotion', '受凉'] })).toBe(true)
+  expect(accepts({ additionalTriggers: ['emotion'] })).toBe(false)
+  expect(accepts({ trigger: 'exercise', additionalTriggers: ['exercise'] })).toBe(false)
+  expect(accepts({ trigger: 'exercise', additionalTriggers: ['emotion', 'emotion'] })).toBe(false)
+  expect(accepts({ character: 'pain', additionalCharacters: ['pressure'] })).toBe(false)
+})
