@@ -1,4 +1,4 @@
-import type { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import type { getWorkspaceMessages } from './workspace-i18n.ts'
 
 export function indicationLabel(code: string, messages: ReturnType<typeof getWorkspaceMessages>): string {
   if (code === 'fever') return messages.indication_fever

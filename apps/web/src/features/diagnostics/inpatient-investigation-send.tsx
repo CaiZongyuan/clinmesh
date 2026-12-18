@@ -16,7 +16,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '@clinmesh/ui/components/input'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
-import { indicationLabel } from './laboratory-indication.ts'
+import { indicationLabel } from '../../shell/laboratory-indication.ts'
 import {
   investigationSendEntries,
   investigationSendScope,

@@ -14,7 +14,7 @@ import { InpatientItemRow } from '../../shell/inpatient-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
-import { indicationLabel } from './laboratory-indication.ts'
+import { indicationLabel } from '../../shell/laboratory-indication.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { canReviewInvestigationAction, investigationActionEntries, investigationActionName, investigationActionUnavailable,
   sameInvestigationActionSnapshot, useInvestigationActionDrafts, type InvestigationAction, type InvestigationActionFacts, type InvestigationActionSnapshot } from './inpatient-investigation-action-drafts.ts'

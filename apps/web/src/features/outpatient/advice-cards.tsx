@@ -1,7 +1,7 @@
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { SourceLink } from './source-window.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { indicationLabel } from '../diagnostics/index.ts'
+import { indicationLabel } from '../../shell/laboratory-indication.ts'
 import { adviceInvestigationRow, type OutpatientAdviceCandidate, type OutpatientAdviceRevision } from '@clinmesh/contracts/clinical-prompt-cards'
 import { Button } from '@clinmesh/ui/components/button'
 import { BookOpenIcon, ChevronRightIcon, ClockIcon, FileTextIcon, CheckIcon, XIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
