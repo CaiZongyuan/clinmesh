@@ -1166,7 +1166,7 @@ export class OutpatientConsultationService {
     return this.#context.commands.execute({
       context, operation: 'consultation.roleplay.answer', idempotencyKey, expectedVersions: {},
       input: { caseId, ...input }, dataSchema: z.strictObject({ version: z.int().positive() }),
-    }, () => {
+    }, transaction => {
       consume()
       const visit = this.#context.cases.findCaseById(context, caseId)
       const current = this.roleplayQuestion(session)
@@ -1178,6 +1178,9 @@ export class OutpatientConsultationService {
       const { turn, consultationVersion } = this.#insertConsultationTurn(context, caseId, {
         expectedVersion: current.version, kind: 'text', message: input.message, source: 'patient-channel', speaker: 'patient',
       })
+      transaction.onCommit(() => this.#context.emitClinicalEvent({
+        kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+      }))
       return { data: { version: consultationVersion }, effects: [
         { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
         { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(consultationVersion) },
@@ -1204,7 +1207,7 @@ export class OutpatientConsultationService {
         }
         this.#context.assertCaseResponsibility(context, caseId)
       },
-    }, () => {
+    }, transaction => {
       const visit = this.#context.cases.findCaseById(context, caseId)
       const state = this.#context.consultationState(context, caseId)
       if (!visit?.doctor_task_id || visit.status === 'completed' || ('encounterId' in input && input.encounterId !== visit.encounter_id)
@@ -1222,6 +1225,9 @@ export class OutpatientConsultationService {
           expectedVersion: state.version, kind: 'text', message: input.answer.message,
           source: 'patient-in-person', speaker: 'patient',
         })
+        transaction.onCommit(() => this.#context.emitClinicalEvent({
+          kind: 'consultation-answer', context, caseId, encounterId: visit.encounter_id,
+        }))
         return { data: { caseId, previousMode: state.mode, mode, version }, effects: [
           { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
           { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) },

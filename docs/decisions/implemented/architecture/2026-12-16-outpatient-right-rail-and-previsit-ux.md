@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-1. **右栏生命周期上移与双层连续架构**：将 `AdvicePortal` 从 `ClinicalDocumentPage` 上移至 `CaseDetail`，按 `(scope, caseId, encounterId)` 独立持有稳定快照与延迟 300ms 刷新提示，跨患者立即清空；[AdviceReview](../../../../apps/web/src/features/outpatient/advice-review.tsx) 承接常驻临床判断（含可选短读字段 `rationale` / `attention` / `changeSummary` 与基于 `E1..En` 短编号校验映射的 `keyEvidenceRefs`，异常指标强制优先、完整历史收口至 `EncounterReviewWindow`），[ChestPainAdvice](../../../../apps/web/src/features/outpatient/chest-pain-advice.tsx) 收敛为按当前页签适配且允许留空的上下文辅助层；门诊工作台在 [workspace-shell.tsx](../../../../apps/web/src/shell/workspace-shell.tsx) 内统一「诊疗建议 / 助手对话」单一 `<aside>` 外壳与持久化宽度（复用 [use-right-rail-width.ts](../../../../apps/web/src/shell/use-right-rail-width.ts) 与 `ClinicianAssistantSidebar` `embedded` 模式）。
+1. **右栏生命周期**。病例详情挂载建议入口，按工作区、病例与就诊隔离查询和快照。[AdviceCards](../../../../apps/web/src/features/outpatient/advice-cards.tsx) 展示通用与专病段，历史版本由诊疗回顾承接。建议生成和出处核验见[门诊建议决策](2026-12-18-outpatient-advice.md)。门诊工作台在 [workspace-shell.tsx](../../../../apps/web/src/shell/workspace-shell.tsx) 内统一「诊疗建议 / 助手对话」单一 `<aside>` 外壳与持久化宽度（复用 [use-right-rail-width.ts](../../../../apps/web/src/shell/use-right-rail-width.ts) 与 `ClinicianAssistantSidebar` `embedded` 模式）。
 2. 诊前自述按[就诊事实](2026-12-17-visit-facts.md)保存主体、四态及出处。
 3. 患者交流和核对依赖[预问诊会话](2026-12-18-previsit-agent.md)交付的逐轮结果。
 4. **临床微动效与非核心噪音收口**：全部复用 `@clinmesh/ui` 既有 Motion Tokens 并收短 `cm-evidence-arrival` 至 `440ms`；自动语音播报在无系统语音引擎时静默降级为文字（麦克风采集错误仍保留明确提示），后台 Ambient 修订竞态归类为 `superseded` 而非误报 `failed`。

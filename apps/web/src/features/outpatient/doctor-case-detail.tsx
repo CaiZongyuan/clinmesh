@@ -1,5 +1,4 @@
 import { ReportTimeNotice } from './report-time-notice.tsx'
-import { chestPainReportsViewed } from './chest-pain-reports.ts'
 import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { VisitReportSummary } from './visit-report-summary.tsx'
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
@@ -89,6 +88,7 @@ import { captureEditableFocusSnapshot, type FocusRestoreSnapshot } from './sourc
 import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
 
+const AdviceDocuments = lazyWorkspace(() => import('./external-documents.tsx'))
 const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
 const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
 const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
@@ -327,6 +327,9 @@ export function CaseDetail({
     }
   }, [detail.caseId, setMountedReviewCaseId])
   const externalDocsQuery = useExternalDocuments(detail.caseId, recommendationScope, !visitNotStarted)
+  const [viewDocument, setViewDocument] = useState<string>()
+  const newDocument = externalDocsQuery.data?.documents.find(doc => doc.available && !doc.hasSupplement && !doc.verifiedByMe
+    && (!doc.patientId || doc.patientId === detail.patient.id) && (doc.version > 1 || !!doc.supplements))
   const externalDocumentCount = externalDocsQuery.isSuccess ? externalDocsQuery.data.documents.length : 0
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   // 有报告时开单区默认收起；按病例记住展开，完诊、纠正与问诊跳转到检查时自动展开。
@@ -685,7 +688,7 @@ export function CaseDetail({
       target?.scrollIntoView({ block: 'start', behavior: 'instant' })
     })
   }
-  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale' && chestPainReportsViewed(detail)
+  const onReviewAssessment = noteSummary && noteSummary.status !== 'stale'
     ? showReportReview : undefined
   const attentionGroups = listAttentionGroups(changeset)
   const directiveReceipts = listDirectiveReceipts(changeset).map(item => item.directive)
@@ -759,15 +762,22 @@ export function CaseDetail({
           initialId={investigationActionContext.reading} onClose={investigationActionContext.onClose}
           context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />
       )}
+      {viewDocument && externalDocsQuery.data?.documents.some(doc => doc.documentId === viewDocument) && <AdviceDocuments
+        caseId={detail.caseId} patientId={detail.patient.id} scope={recommendationScope} initialDocumentId={viewDocument}
+        zh={locale === 'zh-CN'} canWrite={canWrite && !clinicalReadOnly} close={() => setViewDocument(undefined)} />}
       <ReportTimeNotice key={detail.caseId} detail={detail} />
-      {!clinicalReadOnly && detail.consultation !== undefined && usesStructuredClinicalDocument(detail) ? (
+      {!clinicalReadOnly ? (
         <AdvicePortal>
           <ClinicalAdvice
             key={`encounter-advice:${recommendationScope}:${detail.caseId}:${detail.encounter.id}`}
             activeSection={activeSection}
+            newDocument={newDocument && {
+              title: newDocument.title ?? (locale === 'zh-CN' ? '外院资料' : 'External document'),
+              version: newDocument.version,
+              verify: () => setViewDocument(newDocument.documentId),
+            }}
             appendHistory={hasSignedClinicalDocument ? undefined : handleAppendHistoryFromAdvice}
             caseId={detail.caseId}
-            catalog={catalog.data}
             detail={detail}
             history={workingClinicalDocument.historyOfPresentIllness}
             locale={locale}
@@ -776,7 +786,7 @@ export function CaseDetail({
             patientId={detail.patient.id}
             revision={recommendationRevision}
             scope={recommendationScope}
-            turns={detail.consultation.turns}
+            turns={detail.consultation?.turns ?? []}
           />
         </AdvicePortal>
       ) : null}

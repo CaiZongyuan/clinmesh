@@ -1460,7 +1460,7 @@ export function WorkspaceShell({
                   onPointerMove={rightRailWidth.onPointerMove}
                   onKeyDown={rightRailWidth.onKeyDown}
                 />
-                <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3.5 pb-2.5">
+                <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-3.5">
                   <div className="flex items-center gap-2">
                     <ClinicalSparkles aria-hidden="true" className="size-4.5 text-info" />
                     <span className="text-sm font-semibold">{zh ? '临床助手' : 'Clinical assistant'}</span>
@@ -1476,9 +1476,9 @@ export function WorkspaceShell({
                     <PanelRightCloseIcon aria-hidden="true" className="size-4" />
                   </Button>
                 </div>
-                {agentRuntimeEnabled && hasAdviceContent && <div className="mx-3 mb-2 flex shrink-0 gap-1 rounded-xl bg-muted p-1" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
+                {agentRuntimeEnabled && hasAdviceContent && <div className="mx-3 mb-2.5 flex shrink-0 rounded-lg bg-secondary p-0.5" role="group" aria-label={zh ? '助手模式' : 'Assistant mode'}>
                   <Button
-                    className={cn('flex-1', !chatSelected ? 'bg-card font-semibold text-info shadow-xs' : 'text-muted-foreground')}
+                    className={cn('h-7 flex-1 rounded-md text-[13px]', !chatSelected ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground')}
                     variant="ghost"
                     aria-pressed={!chatSelected}
                     onClick={() => { setChatSelected(false); setAssistantOpen(true) }}
@@ -1486,7 +1486,7 @@ export function WorkspaceShell({
                     {zh ? '诊疗建议' : 'Clinical advice'}
                   </Button>
                   <Button
-                    className={cn('relative flex-1', chatSelected ? 'bg-card font-semibold text-info shadow-xs' : 'text-muted-foreground')}
+                    className={cn('relative h-7 flex-1 rounded-md text-[13px]', chatSelected ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground')}
                     variant="ghost"
                     aria-pressed={chatSelected}
                     onClick={() => { setChatSelected(true); setAssistantOpen(true) }}

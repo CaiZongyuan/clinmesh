@@ -162,8 +162,9 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
     },
   })
   const generated = await runtime.scenarioData.processNextGenerationJob()
-  const caseId = generated?.caseIds[0]
-  if (caseId === undefined) throw new Error('No generated case')
+  assert.equal(generated?.caseIds.length, 1, 'Expected exactly one generated consultation case')
+  const [caseId] = generated!.caseIds
+  assert.ok(caseId)
   await runtime.patientPersona.enqueue({
     caseId,
     context: adminContext,
@@ -180,6 +181,8 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
   const generalLocation = catalog.locations.find(item => item.id === 'location-outpatient')
   assert.ok(generalDepartment, 'Expected department-general-medicine in registration catalog')
   assert.ok(generalLocation, 'Expected location-outpatient in registration catalog')
+  const generalVisit = catalog.visitTypes.find(item => item.id === 'visit-general')
+  assert.ok(generalVisit, 'Expected visit-general in registration catalog')
   const startedResponse = await runtime.app.request(
     `/api/his/v1/synthetic-cases/${encodeURIComponent(caseId)}/actions/start-outpatient-visit`,
     {
@@ -189,7 +192,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
         expectedCaseRevision: 2,
         locationId: generalLocation.id,
         visitDate: catalog.virtualDate,
-        visitTypeId: catalog.visitTypes[0]!.id,
+        visitTypeId: generalVisit.id,
       }),
       headers: { 'content-type': 'application/json', cookie: registrar, 'idempotency-key': randomUUID(), origin, ...practitionerRoleHeader(registrar) },
       method: 'POST',

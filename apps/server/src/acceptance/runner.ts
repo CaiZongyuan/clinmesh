@@ -13,7 +13,7 @@ import type { AcceptanceModelConfig } from './turn-output-adapter.ts'
 
 export interface RunAcceptanceSuiteOptions {
   readonly casesPath: string
-  readonly group?: 'PV' | 'E2E' | 'all' | undefined
+  readonly group?: 'PV' | 'DR' | 'E2E' | 'all' | undefined
   readonly caseIds?: readonly string[] | undefined
   readonly runsPerCase?: number | undefined
   readonly outDir?: string | undefined
@@ -34,7 +34,7 @@ function defaultOutDir(repoRoot: string): string {
 
 function selectTargetCases(
   allCases: readonly AcceptanceCase[],
-  group: 'PV' | 'E2E' | 'all',
+  group: 'PV' | 'DR' | 'E2E' | 'all',
   caseIds?: readonly string[],
 ): AcceptanceCase[] {
   const modelCases = allCases.filter(item => item.mode === 'model' && (group === 'all' || item.group === group))
@@ -99,6 +99,7 @@ export async function runAcceptanceSuite(
           durationMs: Date.now() - attemptStart,
           diffs: evaluation.diffs,
           diagnostics: {
+            ...(observation.doctor && { doctor: observation.doctor }),
             turns: observation.turns,
             visitFacts: observation.visitFacts,
             ...(observation.handoff ? { handoff: observation.handoff } : {}),

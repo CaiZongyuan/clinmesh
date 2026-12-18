@@ -24,12 +24,6 @@ interface GroupedEvidence {
   readonly priority: number
 }
 
-function isLikelyAbnormalText(item: EvidenceItem): boolean {
-  if (item.abnormal === true) return true
-  if (item.comparability === 'incomparable') return true
-  return /异常|升高|降低|重度|中度|狭窄|低平|抬高|压低|阳性/.test(item.value)
-}
-
 function groupEvidenceForSummary(
   evidence: readonly EvidenceItem[],
   keyEvidenceRefs?: ReadonlyArray<{ readonly factId: string; readonly version: string }> | undefined,
@@ -51,7 +45,7 @@ function groupEvidenceForSummary(
   for (const [key, items] of buckets.entries()) {
     const first = items[0]!
     const sourceLabel = first.sourceLabel ?? (first.external ? '外院已采信资料' : '本院资料')
-    const abnormalItems = items.filter(isLikelyAbnormalText)
+    const abnormalItems = items.filter(item => item.abnormal === true)
     const incomparableItem = items.find(item => item.comparability === 'incomparable')
     const comparableItem = items.find(item => item.comparisonSummary)
     const matchesKeyRef = items.some(item => keyRefSet.has(`${item.factId}@${item.version}`))
@@ -59,7 +53,7 @@ function groupEvidenceForSummary(
     let title = first.label
     let summary = first.value
     if (items.length > 1) {
-      title = sourceLabel.includes('检查') ? '本院功能检查' : sourceLabel
+      title = sourceLabel
       if (abnormalItems.length > 0) {
         const preview = abnormalItems
           .slice(0, 2)
@@ -451,7 +445,7 @@ export function AdviceReview({
           )}
           <div className="space-y-1.5">
             <h4 className="font-medium">当时的依据</h4>
-            {(standaloneItem.complaint.facts?.length ? standaloneItem.complaint.facts : [standaloneItem.complaint]).map((fact, index) =>
+            {standaloneItem.complaint && (standaloneItem.complaint.facts?.length ? standaloneItem.complaint.facts : [standaloneItem.complaint]).map((fact, index) =>
               <p key={index} className="text-xs">诊前第 {fact.turn} 轮 · v{fact.version}　{fact.quote}</p>)}
             {standaloneItem.evidence.length > 0 ? (
               <ul className="space-y-1">

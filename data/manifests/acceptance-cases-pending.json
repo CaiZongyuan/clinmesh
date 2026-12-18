@@ -5,7 +5,6 @@
     { "id": "PF-03", "tickets": ["T19"] },
     { "id": "PF-04", "tickets": ["T19", "T12"] },
     { "id": "DR-09", "tickets": ["T18"] },
-    { "id": "DR-10", "tickets": ["T18"] },
-    { "id": "DR-12", "tickets": ["T15", "T16"] }
+    { "id": "DR-10", "tickets": ["T18"] }
   ]
 }

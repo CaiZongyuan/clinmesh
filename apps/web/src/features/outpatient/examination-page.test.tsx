@@ -21,7 +21,7 @@ afterEach(() => {
 
 it('功能检查项目与指征直接写入待签批变更，支持逐项移除与清空且不调用旧草稿或独立开立接口', async () => {
   const request = examinationFixture()
-  const service = request.service
+  const service = { ...request.service, id: 'examination-catalog-local' }
   const detail = doctorCaseDetailSchema.parse({
     registrationNumber: null,
     allergies: [],
@@ -64,6 +64,8 @@ it('功能检查项目与指征直接写入待签批变更，支持逐项移除�
     </QueryClientProvider>,
   )
   const user = userEvent.setup()
+  await within(screen.getByRole('combobox', { name: '功能检查项目' })).findByText(service.name)
+  expect(screen.getByRole('combobox', { name: '功能检查项目' }).textContent).toBe(service.name)
   await user.click(await screen.findByRole('combobox', { name: '功能检查项目' }))
   await user.click(await screen.findByRole('option', { name: service.name }))
   await user.type(screen.getByLabelText('检查指征'), '胸部不适评估')

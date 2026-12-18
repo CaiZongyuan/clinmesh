@@ -11,6 +11,7 @@ import type {
 } from './turn-output-adapter.ts'
 
 export interface AttemptDiagnosticsSnapshot {
+  readonly doctor?: Awaited<ReturnType<typeof import('./doctor-driver.ts').driveDoctor>>
   readonly turns: readonly NormalizedPrevisitTurnOutput[]
   readonly visitFacts: VisitFacts
   readonly handoff?: NormalizedHandoff | undefined
@@ -129,6 +130,9 @@ export function renderMarkdownReport(report: AcceptanceRunReport): string {
       lines.push('```json')
       lines.push(JSON.stringify(attempt.diagnostics.visitFacts, null, 2))
       lines.push('```')
+      if (attempt.diagnostics.doctor) {
+        lines.push('', '#### 诊疗建议与专病包', '', '```json', JSON.stringify(attempt.diagnostics.doctor, null, 2), '```')
+      }
       if (attempt.diagnostics.handoff) {
         lines.push('')
         lines.push('#### 交接包快照（PrevisitHandoff）')

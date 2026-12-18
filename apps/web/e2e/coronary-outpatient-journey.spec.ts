@@ -4,9 +4,10 @@ import { authoredCasePackSummarySchema } from '@clinmesh/contracts/inpatient-pci
 import { coronaryTurn } from '../../server/tests/fixtures/previsit-turn.ts'
 import { journeyOptions, openRole, workspaces } from '../../../scripts/dev/dev-journey.ts'
 import { startHandoff } from '../../../scripts/dev/journey-handoff.ts'
-import type { Page } from '@playwright/test'
+import type { Browser, Page } from '@playwright/test'
 import { billingQueueSchema, commandResponseSchema, registrationQueueSchema, encounterCompletionResponseSchema, encounterCompletionPreviewSchema } from '@clinmesh/contracts/his'
 import { syntheticCaseRegistrationListSchema, startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
+import { externalDocumentsSchema } from '@clinmesh/contracts/external-documents'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
@@ -140,12 +141,35 @@ async function prescribe(doctor: Page) {
   })
 }
 
-function clinicServer(webRoot: string, patientRoot?: string) {
+function clinicServer(webRoot: string, patientRoot?: string, adviceControl = { fail: false }) {
   return startBrowserServer(webRoot, {
     autoDispatchIntervalMs: 250, isDevelopmentMode: true, ...(patientRoot ? { patientRoot } : {}), trustedOrigins: ['http://localhost'],
     chatCompletionsProvider: {
       supportsUsageAccounting: true,
       async completeJson(input) {
+        if (input.schemaName === 'consultation_history_increment') return { model: input.model, content: JSON.stringify({ changes: [] }) }
+        if (input.schemaName === 'doctor_recommendations') {
+          const { candidates, verifiedEvidence, visitFacts } = z.object({
+            visitFacts: z.object({ facts: z.array(z.object({ sources: z.array(z.object({ kind: z.string(), quote: z.string().optional() })) })) }),
+            candidates: z.array(z.object({ id: z.string() })),
+            verifiedEvidence: z.array(z.object({ id: z.string(), external: z.boolean(), sourceLabel: z.string(), label: z.string().optional(), value: z.string() })),
+          }).parse(input.userPayload)
+          const local = verifiedEvidence.filter(item => !item.external)
+          // 该旅程先签一条初步诊断，后续本院证据来自检验与心电图。
+          const studyResults = local.slice(1)
+          if (adviceControl.fail && verifiedEvidence.some(item => item.external)) throw new Error('受控的外院报告采信后更新失败')
+          return { model: input.model, content: JSON.stringify({
+            judgment: studyResults.length
+              ? studyResults.map(item => (item.label ?? item.sourceLabel) + ' · ' + item.value).join('；')
+              : '上坡或快走时胸口发紧，停下两三分钟后缓解，目前无不适。',
+            questions: ['发作时是否同时气短', '平时步行多远会发作', '近期发作频率是否变化'],
+            missing: ['本次发作持续的时间', '既往服药情况'],
+            quote: visitFacts.facts.flatMap(item => item.sources).find(source => source.kind === 'patient')?.quote,
+            ...(!candidates.length && { suggestedPackId: 'coronary-cad' }),
+            candidateIds: candidates.slice(0, 16).map(item => item.id),
+            citedGuidelineIds: [], keyEvidenceIds: verifiedEvidence.slice(0, 3).map(item => item.id),
+          }) }
+        }
         if (input.schemaName === 'previsit_patient') return { content: JSON.stringify({ reply: '胸骨中上段压迫发闷约五分钟，阿托伐他汀已经停了。' }), model: input.model }
         if (input.schemaName === 'patient_dialogue_reply') return { content: JSON.stringify({ reply: '我父亲52岁时得过心梗。' }), model: input.model }
         if (input.schemaName === 'previsit_intake') {
@@ -164,13 +188,8 @@ function clinicServer(webRoot: string, patientRoot?: string) {
   })
 }
 
-test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
-  test.setTimeout(180_000)
-  const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
-  const app = await clinicServer(webRoot, patientRoot)
+async function startGoldenVisit(browser: Browser, app: Awaited<ReturnType<typeof clinicServer>>, pages: Page[], errors: string[], visit: '普通门诊挂号费' | '冠心病专病门诊') {
   const { origin, password } = app
-  const pages: Page[] = []
-  const errors: string[] = []
   const open = async (role: string, path: string) => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     pages.push(page)
@@ -178,32 +197,75 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     await loginStaffPage(page, origin, path, role + '@demo.clinmesh.local', password)
     return page
   }
+  const admin = await open('admin', '/scenario-data')
+  const entry = admin.getByRole('region', { name: '黄金案例' })
+  await entry.getByRole('button', { name: '病例一' }).click()
+  await entry.getByRole('button', { name: '真人面对面' }).click()
+  await entry.getByRole('button', { name: '逐岗核对' }).click()
+  await entry.getByRole('button', { name: '开始体验', exact: true }).click()
+  await expect(entry).toContainText('已就绪')
+  const desk = await open('registrar', '/registration')
+  await expect(desk.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
+  const candidates = syntheticCaseRegistrationListSchema.parse(await (await desk.request.get(origin + '/api/his/v1/registration/synthetic-cases')).json())
+  expect(candidates.items).toHaveLength(1)
+  const { name } = candidates.items[0]!
+  for (const [label, option] of [['科室', '心血管内科'], ['就诊地点', '门诊楼 3 层 02 诊室'], ['号别', visit]] as const) {
+    await desk.getByRole('combobox', { name: label, exact: true }).click()
+    await desk.getByRole('option', { name: option }).click()
+  }
+  const registration = desk.waitForResponse(r => r.url().endsWith('/actions/start-outpatient-visit'))
+  await desk.getByRole('button', { name: '确认挂号', exact: true }).click()
+  const receipt = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await registration).json()).data
+  await desk.getByRole('button', { name: '签发诊前入口', exact: true }).click()
+  const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true })
+  pages.push(phone)
+  phone.on('pageerror', error => errors.push(error.message))
+  await phone.goto(await desk.getByLabel('一次性患者链接').inputValue())
+  await submitPrevisit(phone)
+  const nurse = await open('triage', '/triage')
+  await triage(nurse, name, complaint)
+  const doctor = await open('doctor', '/consultation')
+  await consult(doctor, name)
+  return { doctor, admin, desk, receipt, open }
+}
+
+async function captureAdvice(doctor: Page, state: 'general' | 'pack' | 'updated' | 'error') {
+  expect(doctor.viewportSize()).toEqual({ width: 1440, height: 900 })
+  await doctor.screenshot({ path: test.info().outputPath('advice-' + state + '-1440x900.png'), animations: 'disabled' })
+}
+
+test('普通号接诊只展示通用建议，医生手动启用专病包才显示鉴别', async ({ browser, webRoot }, info) => {
+  const app = await clinicServer(webRoot, await buildPatientH5Bundle(info.outputPath('general-h5')))
+  const pages: Page[] = []
+  const errors: string[] = []
   try {
-    const admin = await open('admin', '/scenario-data')
-    const entry = admin.getByRole('region', { name: '黄金案例' })
-    await entry.getByRole('button', { name: '真人面对面' }).click()
-    await entry.getByRole('button', { name: '逐岗核对' }).click()
-    await entry.getByRole('button', { name: '开始体验', exact: true }).click()
-    await expect(entry).toContainText('已就绪')
-    const desk = await open('registrar', '/registration')
-    await expect(desk.getByRole('combobox', { name: '号别' })).toContainText('冠心病专病门诊')
-    const candidates = syntheticCaseRegistrationListSchema.parse(await (await desk.request.get(origin + '/api/his/v1/registration/synthetic-cases')).json())
-    expect(candidates.items).toHaveLength(1)
-    const { name } = candidates.items[0]!
-    const registration = desk.waitForResponse(r => r.url().endsWith('/actions/start-outpatient-visit'))
-    await desk.getByRole('button', { name: '确认挂号', exact: true }).click()
-    const receipt = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await registration).json()).data
+    const { doctor } = await startGoldenVisit(browser, app, pages, errors, '普通门诊挂号费')
+    const advice = doctor.getByRole('region', { name: '诊疗建议' })
+    await doctor.getByRole('region', { name: '诊前交接' }).getByRole('button', { name: '收起', exact: true }).click()
+    await expect(advice.getByRole('heading')).toHaveText(['当前判断', '建议补问', '缺失信息'])
+    await expect(advice.getByText('可启用：', { exact: false })).toBeVisible()
+    await expect(advice.getByRole('button', { name: '为什么这样建议' })).toBeEnabled()
+    await captureAdvice(doctor, 'general')
+    await advice.getByRole('button', { name: '启用', exact: true }).click()
+    await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
+    await expect(advice).not.toContainText('按号别启用')
+    expect(errors).toEqual([])
+  } finally {
+    await Promise.all(pages.map(page => page.close()))
+    await app.close()
+  }
+})
+
+test('DR-12 冠心病黄金案例在同一次门诊完成预问诊，收起临床助手后独立完成初诊、检验收费、报告复核与签署完诊', async ({ browser, webRoot }, info) => {
+  test.setTimeout(180_000)
+  const patientRoot = await buildPatientH5Bundle(info.outputPath('cad-h5'))
+  const app = await clinicServer(webRoot, patientRoot)
+  const { origin } = app
+  const pages: Page[] = []
+  const errors: string[] = []
+  try {
+    const { doctor, admin, desk, receipt, open } = await startGoldenVisit(browser, app, pages, errors, '冠心病专病门诊')
     const { outpatientCaseId: caseId, patientId, encounterId } = receipt
-    await desk.getByRole('button', { name: '签发诊前入口', exact: true }).click()
-    const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true })
-    pages.push(phone)
-    phone.on('pageerror', error => errors.push(error.message))
-    await phone.goto(await desk.getByLabel('一次性患者链接').inputValue())
-    await submitPrevisit(phone)
-    const nurse = await open('triage', '/triage')
-    await triage(nurse, name, complaint)
-    const doctor = await open('doctor', '/consultation')
-    await consult(doctor, name)
     const handoff = doctor.getByRole('region', { name: '诊前交接' })
     await expect(handoff).toContainText('患者提交')
     await expect(handoff).toContainText('胸部不适（劳力诱发，三个星期，休息缓解）')
@@ -218,6 +280,9 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     await expect(rawDialog).toContainText('5分')
     await rawDialog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(doctor.getByRole('button', { name: '外院资料', exact: true })).toContainText('外院资料 · 2 份')
+    await handoff.getByRole('button', { name: '收起', exact: true }).click()
+    await expect(doctor.getByRole('region', { name: '诊疗建议' })).toContainText('按号别启用')
+    await captureAdvice(doctor, 'pack')
     await verifyCta(doctor)
     await reviewCtaHistory(doctor)
     await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue('劳力性胸闷近三周')
@@ -251,6 +316,11 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     const advice = doctor.getByRole('region', { name: '诊疗建议' })
     await expect(advice.getByRole('textbox')).toHaveCount(0)
     await expect(advice).toBeVisible()
+    await expect(advice.getByRole('heading', { name: '建议补问', exact: true })).toBeVisible()
+    await expect(advice).toContainText('按号别启用')
+    const rail = doctor.getByRole('complementary', { name: '诊疗建议侧栏', exact: true })
+    await rail.getByRole('button', { name: '收起临床助手', exact: true }).click()
+    await expect(rail).toBeHidden()
     await doctor.getByRole('button', { name: '展开问诊记录' }).click()
     const interview = doctor.getByRole('complementary', { name: '诊室问诊悬浮窗' })
     await interview.getByRole('button', { name: 'AI 患者', exact: true }).click()
@@ -284,6 +354,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
     await cashier.locator(`[data-agent-selection="${charge.chargeItemId}"]`).click()
     expect(await submitPayment(cashier)).toMatchObject({ outcome: 'success', amountFen: 1500 })
     await expect(doctor.getByRole('region', { name: '报告 1 份 · 待查看 1', exact: true })).toBeVisible()
+    await expect(rail).toBeHidden()
     const after = await readCase()
     const result = after.laboratoryRequests!.requests.find(r => r.id === labId)!
     expect(result.status, result.generationError?.code).toBe('reported')
@@ -329,6 +400,7 @@ test('冠心病黄金案例在同一次门诊完成预问诊、初诊、检验�
       auxiliaryExamination: expect.stringMatching(/6\.3/), disposition: expect.stringContaining('降脂治疗'),
     })
     expect(reviewed.medicationConclusion?.prescription?.status).toBe('signed')
+    await expect(rail).toBeHidden()
     expect(await completion()).toMatchObject({ encounterId, canComplete: true })
     await doctor.getByRole('button', { name: /^完诊核对 \d+\/\d+$/ }).click()
     const finished = doctor.waitForResponse(r => r.url().endsWith('/actions/complete'))
@@ -366,6 +438,14 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     await admin.getByRole('button', { name: '开始体验', exact: true }).click()
     const { outpatientCaseId: caseId, patientId, encounterId } = commandResponseSchema(startSyntheticCaseResultSchema).parse(await (await receipt).json()).data
     await submitPrevisit(await phone, true)
+    // 初诊暂不支持复诊身份核对与补件。仅在医生端列表模拟同份外院资料入库新版本。
+    await doctor.route('**/doctor/cases/' + caseId + '/external-documents', async route => {
+      const response = await route.fetch()
+      const { documents } = externalDocumentsSchema.parse(await response.json())
+      await route.fulfill({ response, json: externalDocumentsSchema.parse({
+        documents: documents.map(doc => ({ ...doc, version: doc.version + 1 })),
+      }) })
+    })
     await doctor.locator(`[data-agent-selection="${caseId}"]`).click()
     await doctor.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue(/劳力性胸闷.*两周/)
@@ -376,7 +456,9 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     await orderAndReadReports(doctor, handwritten)
     await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(handwritten)
     await doctor.getByRole('button', { name: '追加到辅助检查' }).click()
-    await expect(advice.getByText('待医生判断')).toBeVisible()
+    // 新版使用候选行的操作状态表达待医生选择。
+    await expect(advice.getByRole('button', { name: '本次忽略', exact: true }).first()).toBeEnabled()
+    await expect(advice.getByText('已加入', { exact: true })).toHaveCount(0)
     const findings = doctor.getByLabel('辅助检查', { exact: true })
     await expect(findings).toHaveValue(/心电图[\s\S]*5\.2/)
     await expect(findings).not.toHaveValue(/暂无辅助检查/)
@@ -415,9 +497,15 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
   await doctor.getByLabel('检查指征', { exact: true }).fill('胸部不适评估')
   await doctor.getByRole('button', { name: '添加功能检查', exact: true }).click()
   await signChangesetInWorkspace(doctor, { expectedGroups: 2 })
-  await expect(advice.getByText(/静息心电图 ·/).first()).toBeVisible()
-  await expect(advice.getByText(/5\.2 mmol/).first()).toBeVisible()
+  // 新版按报告原始名称展示结果，实际回报为十二导联心电图。
+  await expect(advice.getByText('十二导联心电图 · 窦性心律（76 次/分）')).toBeVisible()
+  await expect(advice.getByText('低密度脂蛋白胆固醇 (LDL-C) · 5.2 mmol/L')).toBeVisible()
+  await expect(advice.getByRole('heading', { name: '当前判断 有更新' })).toBeVisible()
+  await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
+  await expect(advice.getByRole('button', { name: /查看演变（共 \d+ 版）/ })).toBeVisible()
   if (handwritten) {
+    await expect(advice.getByText('有新资料', { exact: true })).toBeVisible()
+    await captureAdvice(doctor, 'updated')
     await openWorkspaceTab(doctor, '病历记录')
     await doctor.getByRole('button', { name: '修改病历', exact: true }).click()
     const field = doctor.getByLabel('辅助检查', { exact: true })
@@ -425,8 +513,14 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
     await field.blur()
     await openWorkspaceTab(doctor, '检验检查')
   }
-  await doctor.getByRole('button', { name: '阅读：低密度脂蛋白胆固醇测定' }).click()
+  await expect(advice.getByText('低密度脂蛋白胆固醇测定 · 第 1 版待查看', { exact: true })).toBeVisible()
+  await advice.getByRole('button', { name: '阅读本院报告：低密度脂蛋白胆固醇测定' }).click()
   const reader = doctor.getByRole('dialog', { name: '本次报告' })
+  await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('5.2')
+  await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
+  await expect(advice.getByText('低密度脂蛋白胆固醇测定 · 第 1 版已查看待复核', { exact: true })).toBeVisible()
+  await expect(advice.getByText('常规十二导联心电图 · 第 1 版待查看', { exact: true })).toBeVisible()
+  await doctor.getByRole('button', { name: '阅读：低密度脂蛋白胆固醇测定' }).click()
   for (const [name, text] of [['低密度脂蛋白胆固醇测定', '5.2'], ['常规十二导联心电图', '心室率']] as const) {
     await reader.getByRole('button', { name: '打开报告：' + name }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText(text)
@@ -467,7 +561,7 @@ async function reviewCtaHistory(doctor: Page) {
   const history = doctor.getByRole('dialog', { name: '诊疗回顾' })
   await expect(history).toContainText('左前降支近中段钙化伴非钙化混合斑块')
   await history.getByRole('button', { name: /第 1 版/ }).click()
-  await expect(history).toContainText('尚无已采信的外院资料')
+  await expect(history).toContainText('当时尚无已采信的外院报告或本院已回报客观结果。')
   await expect(history).not.toContainText('左前降支近中段钙化伴非钙化混合斑块')
   await history.getByRole('button', { name: '关闭', exact: true }).click()
 }
@@ -486,7 +580,8 @@ async function openDoctorExercise(doctor: Page, app: { origin: string; password:
 
 test('医生独立启动默认黄金案例，核实外院资料并在同次就诊复核两份报告后完诊', async ({ page: doctor, webRoot }) => {
   test.setTimeout(120_000)
-  const app = await clinicServer(webRoot)
+  const adviceControl = { fail: true }
+  const app = await clinicServer(webRoot, undefined, adviceControl)
   try {
     const entry = await openDoctorExercise(doctor, app)
     await entry.getByRole('button', { name: 'AI 自动完成预问诊', exact: true }).click()
@@ -504,7 +599,19 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await expect(handoffPanel).not.toContainText('AI 患者 · 合成原答')
     await expect(doctor.getByLabel('体格检查', { exact: true })).toHaveValue(/^分诊生命体征：T /)
     await expect(doctor.getByLabel('主诉', { exact: true })).toHaveValue('劳力性胸闷近三周')
+    const advice = doctor.getByRole('region', { name: '诊疗建议' })
+    await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
     await verifyCta(doctor)
+    await openWorkspaceTab(doctor, '检验检查')
+    await expect(advice.getByRole('status', { name: '建议生成' })).toContainText('更新未完成，以下为')
+    await expect(advice.getByText('上坡或快走时胸口发紧，停下两三分钟后缓解，目前无不适。')).toBeVisible()
+    await expect(advice.getByRole('heading', { name: '鉴别' })).toBeVisible()
+    await captureAdvice(doctor, 'error')
+    adviceControl.fail = false
+    await advice.getByRole('button', { name: '重试', exact: true }).click()
+    await expect(advice.getByRole('button', { name: /查看演变（共 \d+ 版）/ })).toBeVisible()
+    await reviewCtaHistory(doctor)
+    await openWorkspaceTab(doctor, '病历记录')
     await signFirstAssessment(doctor, true)
     await orderAndReadReports(doctor)
     const findings = doctor.getByLabel('辅助检查', { exact: true })
@@ -566,7 +673,7 @@ test('医生恢复未挂号演练并结束，自动交接时独立签发真人�
     await doctor.getByRole('button', { name: '诊疗回顾', exact: true }).click()
     const reviewDialog = doctor.getByRole('dialog', { name: '诊疗回顾' })
     await reviewDialog.getByRole('tab', { name: /建议与依据/ }).click()
-    await expect(reviewDialog).toContainText('尚无已采信的外院资料')
+    await expect(reviewDialog).toContainText('当时尚无已采信的外院报告或本院已回报客观结果。')
   } finally {
     await Promise.all([phone.close(), doctor.close()])
     await app.close()

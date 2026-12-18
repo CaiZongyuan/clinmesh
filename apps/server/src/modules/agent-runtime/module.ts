@@ -69,6 +69,7 @@ import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
 import { AgentOutputScorerService } from './application/agent-output-scorer-service.ts'
 import { AgentRuntimeService } from './application/agent-runtime-service.ts'
+import { collectConsultationFacts } from './application/consultation-facts.ts'
 import { AmbientTriggerService } from './application/ambient-trigger-service.ts'
 import { createAgentScopeResolverFromPorts } from './application/agent-scope-resolver.ts'
 import {
@@ -603,6 +604,13 @@ export function createAgentRuntimeModule(
       const ambientTrigger = new AmbientTriggerService({
         runs: new AmbientRunRepository(database),
         executeAmbientTurn: input => agentSessions.executeAmbientTurn(input),
+        async collectFacts(actor, caseId, detail, signal) {
+          const resolver = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
+          const facts = context.ports.tryResolve(VISIT_FACTS_PORT)
+          if (resolver && facts) {
+            await collectConsultationFacts(this, commands, resolver, facts, actor, caseId, detail, signal)
+          }
+        },
         readVisitFacts(actor, caseId) {
           if (!outpatientPortRef || !clinicalEvidencePortRef) return undefined
           const subject = context.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)?.resolveOutpatientSubject(actor, caseId)
@@ -731,6 +739,19 @@ export function createAgentRuntimeModule(
           cdsPortRef = linkContext.isModuleEnabled('cds')
             ? linkContext.ports.tryResolve(CDS_PORT)
             : undefined
+          const proposal = clinicalProposalPortRef
+          if (proposal && liveOutpatient) cdsPortRef?.attachAdviceHost?.({
+            proposal,
+            diagnoses: actor => liveOutpatient.clinicalCatalog(actor).diagnoses,
+            complaint(actor, caseId) {
+              const { changeset } = proposal.readChangeset(actor, { subjectKind: 'outpatient', subjectId: caseId })
+              const note = changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')
+              const complaint = note?.payload?.['chiefComplaint']
+              if (typeof complaint === 'string') return complaint.trim()
+              const document = liveOutpatient.doctorCaseDetail(actor, caseId).clinicalDocument
+              return document?.draft?.chiefComplaint ?? document?.signed.at(-1)?.content.chiefComplaint ?? ''
+            },
+          })
           if (linkContext.isModuleEnabled('clinical-evidence')) {
             const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
             clinicalEvidencePortRef = ce

@@ -1194,7 +1194,7 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
         target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
       }
     })()
-    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0199_no-medication-withdrawal.sql'])
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql', '0183_document-material.sql', '0184_outpatient-advice.sql', '0185_same-visit-report-views.sql', '0186_clinician-consultation.sql', '0187_coronary-handoff.sql', '0188_sandbox-simulation-actors.sql', '0189_previsit-rounds-and-coronary-handoff.sql', '0190_visit-facts.sql', '0191_business-clock.sql', '0192_previsit-task.sql', '0193_signed-document-origins.sql', '0194_ambient-runs.sql', '0195_advice-runs.sql', '0199_no-medication-withdrawal.sql'])
     target.transaction(() => {
       target.exec(`UPDATE main.scenario_epoch_state AS target SET wall_anchor_ms = source.wall_anchor_ms
         FROM fixture.scenario_epoch_state AS source
@@ -1204,6 +1204,8 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
       expect(target.prepare('INSERT INTO care_plan_revision SELECT * FROM fixture.care_plan_revision').run().changes).toBe(2)
       // 0177 之前的库没有运行记录和文书来源列，升级后再装入这两份合成快照。
       target.exec('INSERT INTO ambient_trigger_run SELECT * FROM fixture.ambient_trigger_run')
+      target.exec('INSERT INTO outpatient_advice_run SELECT * FROM fixture.outpatient_advice_run')
+      target.exec('INSERT INTO outpatient_advice_revision SELECT * FROM fixture.outpatient_advice_revision')
       target.exec('INSERT OR REPLACE INTO signed_clinical_document SELECT * FROM fixture.signed_clinical_document')
       expect(target.prepare('INSERT INTO previsit_task SELECT * FROM fixture.previsit_task').run().changes).toBe(1)
     })()

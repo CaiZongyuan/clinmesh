@@ -441,6 +441,15 @@ export function useDoctorCaseModel({
       ? requestedIndicationCode ?? ''
       : resolvedLaboratoryItem?.allowedIndicationCodes[0] ?? ''
   const refreshCaseById = async (caseId: string | undefined, startedStatus?: DoctorQueueStatus) => {
+    // 接诊回执已经确定在诊状态。先完成队列切换，避免失效中的待诊缓存盖过回执。
+    const moveToActive = (status: DoctorQueueStatus | undefined) => {
+      if (mountedRef.current && queueView === 'waiting' && caseId !== undefined && activeCaseIdRef.current === caseId
+        && status !== undefined && doctorQueueViewStatusGroups.active.includes(status)) {
+        onSelectedCaseIdChange(caseId)
+        onQueueViewChange('active')
+      }
+    }
+    moveToActive(startedStatus)
     void invalidateDiseasePackSubjectQueries(queryClient, { caseId, kind: 'outpatient' })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['doctor-queue', ...scope] }),
@@ -454,12 +463,7 @@ export function useDoctorCaseModel({
     ])
     // 队列拥有分组；移出待诊时，详情的报告 key 可能已经变化。
     const queuedStatus = queryClient.getQueryData<typeof queue.data>(queueKey)?.items.find(item => item.caseId === caseId)?.status
-    const status = queryClient.getQueryState(queueKey)?.status === 'error' ? startedStatus : queuedStatus ?? startedStatus
-    if (mountedRef.current && queueView === 'waiting' && caseId !== undefined && activeCaseIdRef.current === caseId && status !== undefined
-      && doctorQueueViewStatusGroups.active.includes(status)) {
-      onSelectedCaseIdChange(caseId)
-      onQueueViewChange('active')
-    }
+    if (!startedStatus && queryClient.getQueryState(queueKey)?.status !== 'error') moveToActive(queuedStatus)
   }
   const refreshCompletedCaseDetails = async () => {
     await queryClient.invalidateQueries({ queryKey: completedCaseDetailScopeKey })

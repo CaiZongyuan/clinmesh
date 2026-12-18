@@ -154,10 +154,16 @@ function createUnlinkedPortPlaceholder<T extends object>(token: PortToken<T>): T
 
 function createOutpatientSubjectResolver(
   cases: OutpatientCaseRepository | undefined,
+  consultations?: OutpatientConsultationRepository,
 ): OutpatientSubjectResolverPort {
   return {
     listOpenVisits: (scope, patientId) => cases?.listOpenPackVisits(scope, patientId).map(row => ({ ...row, kind: 'outpatient' as const })) ?? [],
     readPatientTurn(actor, visit, sessionId, turn) {
+      if (sessionId === visit.caseId) {
+        return consultations?.listConsultationTurns(actor, visit.caseId)
+          .find(row => row.sequence === turn && row.kind === 'text' && row.speaker === 'patient'
+            && row.source !== 'persona-opening')?.message_text
+      }
       const session = cases?.boundPrevisit(actor, visit.caseId, visit.patientId)
         .map(row => rowSchema.parse(row))
         .find(row => row.session_id === sessionId && row.visit_id === visit.registrationId)
@@ -730,7 +736,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       )
       context.ports.register(
         OUTPATIENT_SUBJECT_RESOLVER_PORT,
-        createOutpatientSubjectResolver(cases),
+        createOutpatientSubjectResolver(cases, consultations),
         { providerModuleId: 'outpatient' },
       )
       context.ports.register(
