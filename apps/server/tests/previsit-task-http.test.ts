@@ -577,6 +577,27 @@ it('存在性追问后的否认直接写入新事实', async context => {
   expect(turns[1]!.changes).toEqual(visitFacts.facts)
 })
 
+it.for([
+  { name: '局部否认保留体位', text: '我坐在椅子上时没有胸闷。', position: 'sitting' },
+  { name: '整体否认不补体位', text: '静息时从来没有胸闷。', position: null },
+] as const)('静息发作史的$name', async ({ text, position }, context) => {
+  const concept = 'symptom.chest-discomfort.at-rest'
+  const outputs = [
+    { ...controlled, reply: '静息时也会胸闷吗？', gap: concept },
+    { ...controlled, changes: [historyEvent(concept, { status: 'absent', q: { context: position } })] },
+  ]
+  const { answer, request, calls } = await controlledPage(context, () => outputs.shift())
+  await answer('快走时胸闷。')
+  await answer(text)
+  const prompt = calls.at(-1)!.systemPrompt
+  expect(prompt).toContain('情境或体位用 context')
+  expect(prompt).toContain('不得将局部否认扩大为整体否认')
+  const { visitFacts, turns } = previsitTaskViewSchema.parse(await request())
+  expect(visitFacts.facts).toMatchObject([{ concept, status: 'absent', sources: [{ turn: 2, quote: text }] }])
+  expect(visitFacts.facts[0]!.q).toStrictEqual(position ? { context: position } : {})
+  expect(turns[1]!.changes).toEqual(visitFacts.facts)
+})
+
 it('修订按限定合并，区分未提、改值、不详与撤回，逐版保留对应原话', async context => {
   const event = { concept: 'symptom.chest-discomfort', subject: 'self', conceptName: null, now: null } as const
   const empty = Object.fromEntries(Object.keys(visitFactVocabulary.shape[event.concept].shape).map(key => [key, null]))
