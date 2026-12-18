@@ -3,13 +3,13 @@ import { failureReason, schemaFailure, transient, type FallbackReason } from './
 import type { RegistrationKnowledge } from './knowledge.ts'
 import { cardSchema, presentationSchema, type Presentation, type PrevisitRecord } from '@clinmesh/contracts/patient-channel'
 import { intakeRecords, type PrevisitIntake } from './intake.ts'
-import { emptyProcessing, type TurnProcessing } from './diagnostics.ts'
+import { emptyProcessing, rejectSchema, type TurnProcessing } from './diagnostics.ts'
 import { unsafe, guardRule } from './output-guard.ts'
 import type { PrevisitTurn } from '@clinmesh/contracts/previsit-turn'
 
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { visitFactConceptNames, visitFactVocabulary } from '@clinmesh/contracts/visit-facts'
+import { visitFactConceptNames, visitFactVocabulary, visitFactWriteSchema, type VisitFact } from '@clinmesh/contracts/visit-facts'
 import { previsitTurnSchema, previsitGuideSchema, previsitReferenceSchema, type PrevisitReference } from '@clinmesh/contracts/previsit-turn'
 import type { PrevisitTaskView } from '@clinmesh/contracts/previsit-task'
 import { DEFAULT_AI_TIMEOUT_MS, type KernelModelExecutionPort } from '../../kernel/index.ts'
@@ -108,7 +108,7 @@ function eventPeriods(q: z.ZodObject, nowQ = q, medication = false) {
   const status = medication ? medicationStatus : observation.shape.status
   return {
     history: observation.extend({ status, q, clearQ: clearKeys(q) }).nullable().describe('症状本身（包括没有时间信息的主诉）、曾经发作或其他事件。完整保留性质等限定。只有明确仅描述此刻或本轮未涉及、未变才填 null。'),
-    now: z.strictObject({ basis: nowBasis, ...observation.shape, status, q: nowQ, clearQ: clearKeys(nowQ) }).nullable().describe(currentState + '默认 null。需有独立的此刻时间依据，缺少时间指向的症状一律只记 history。先判断回答的维度，仅补充部位、性质等限定不能回答此刻有无，即使上轮问了当前状态也应填 null。'),
+    now: z.strictObject({ basis: nowBasis, ...observation.shape, status, q: nowQ, clearQ: clearKeys(nowQ) }).nullable().describe(currentState + '逐句核对此刻的肯定和否认。原话明确此刻没有该症状时，now 必须记录 absent，即使同句也肯定曾经发作。两个时段可以共用同一引文。缺少此刻时间依据时默认 null。先判断回答的维度，仅补充部位、性质等限定不能回答此刻有无，即使上轮问了当前状态也应填 null。'),
   }
 }
 
@@ -117,7 +117,10 @@ const knownEvents = [...vocabularyByKey].filter(([key]) => !key.endsWith('.now')
     concept: z.enum([concept]), conceptName: z.null(),
     ...eventPeriods(q, vocabularyByKey.get(concept + '.now'), concept.startsWith('med.')),
   }))
-const customEvent = eventHeader.extend({ conceptName: change.shape.conceptName.unwrap(), ...eventPeriods(change.shape.q) })
+const customEvent = eventHeader.extend({
+  concept: change.shape.concept.describe('仅限词表外的新基础键。已有词表键必须选其专用分支，名称填 null，不得借用其他概念的限定。'),
+  conceptName: change.shape.conceptName.unwrap(), ...eventPeriods(change.shape.q),
+})
 const eventEnvelope = eventHeader.extend({
   conceptName: change.shape.conceptName.nullable(), subject: change.shape.subject.nullable(),
   history: z.json(), now: z.json(),
@@ -126,11 +129,18 @@ const periodEnvelope = observation.extend({ q: z.unknown(), clearQ: z.array(z.st
 const nowEnvelope = periodEnvelope.extend({ basis: nowBasis }).transform(({ basis: _basis, ...period }) => period)
 
 // 旧工具直接返回单条事实。新请求只给事件分支，独立检查两个时段，绝不从一个时段推演另一个。
-function expandEvent(entry: unknown): unknown[] {
+function expandEvent(entry: unknown, processing: TurnProcessing): unknown[] {
   if (!entry || typeof entry !== 'object' || !('history' in entry || 'now' in entry)) return [entry]
   const parsed = eventEnvelope.safeParse(entry)
-  if (!parsed.success || parsed.data.concept.endsWith('.now')) return [undefined]
+  if (!parsed.success || parsed.data.concept.endsWith('.now')) {
+    rejectSchema(processing, 'change-schema', entry, parsed.success ? [{ path: ['concept'], code: 'custom' }] : parsed.error.issues)
+    return []
+  }
   const { history, now, concept, ...header } = parsed.data
+  // 名称属于事件基础键，须在映射独立的当前概念前核对。
+  if (vocabularyByKey.has(concept) && header.conceptName === visitFactConceptNames[concept as keyof typeof visitFactConceptNames]) {
+    header.conceptName = null
+  }
   return [history, now].flatMap((value, index): unknown[] => {
     if (value === null) return []
     let input = value
@@ -139,11 +149,18 @@ function expandEvent(entry: unknown): unknown[] {
       if (state.success) input = { ...value, status: medicationStates[state.data] }
     }
     const period = (index === 1 ? nowEnvelope : periodEnvelope).safeParse(input)
-    if (!period.success) return [undefined]
+    if (!period.success) {
+      const q = typeof value === 'object' && 'q' in value ? value.q : undefined
+      rejectSchema(processing, 'change-schema', { concept, q }, period.error.issues)
+      return []
+    }
     // 同一引文、同一明确时间锚不能同时作为当下状态和既往发作史的修订依据。
     if (index === 0 && period.data.factId !== null && period.data.time && vocabularyByKey.has(concept + '.now')) {
       const current = nowEnvelope.safeParse(now)
-      if (current.success && current.data.quote === period.data.quote && current.data.time === period.data.time) return [undefined]
+      if (current.success && current.data.quote === period.data.quote && current.data.time === period.data.time) {
+        rejectSchema(processing, 'change-schema', { concept, q: period.data.q }, [{ path: ['time'], code: 'custom' }])
+        return []
+      }
     }
     const key = index === 1 && vocabularyByKey.has(concept + '.now') ? concept + '.now' : concept
     return [{ ...header, concept: key, ...period.data }]
@@ -207,6 +224,9 @@ const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'concept
     const fields = omitNulls(value, Object.keys(change.shape.q.shape))
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return fields
     const q = Object.fromEntries(Object.entries(fields))
+    for (const key of ['additionalTriggers', 'additionalCharacters']) {
+      if (Array.isArray(q[key]) && !q[key].length) delete q[key]
+    }
     // 旧工具也可能提交纯文本或在“不详”中夹带原话，保留同项的其他有效限定。
     for (const key of ['onset', 'episodeDuration', 'quitAgo', 'stoppedAgo']) {
       const item = q[key]
@@ -218,6 +238,79 @@ const decodedChange = z.preprocess(value => omitNulls(value, ['factId', 'concept
     ]))
   }, change.shape.q),
 }))
+
+export function decodeChanges(entries: unknown[],
+  { sessionId, turn, subject, text, quotes, facts }: {
+    sessionId: string; turn: number; subject: VisitFact['subject']; text: string; quotes: string[]; facts: VisitFact[]
+  },
+  processing: TurnProcessing, reject: (reason: string) => void) {
+  const candidates = entries.flatMap(entry => expandEvent(entry, processing))
+  const invalid = processing.rejected.length
+  if (invalid) reject('change')
+  processing.candidates = candidates.length + invalid
+  const changes = candidates.slice(0, 64).flatMap(entry => {
+    // 严格请求按编号引用。兼容已有工具逐字返回的引文，两条路径都必须通过同一出处校验。
+    if (entry && typeof entry === 'object' && 'quote' in entry) {
+      const index = quoteIndex.safeParse(entry.quote)
+      if (index.success) {
+        if (!quotes[index.data]) {
+          processing.rejected.push('quote')
+          reject('source')
+          return []
+        }
+        entry = { ...entry, quote: quotes[index.data] }
+      }
+    }
+    if (entry && typeof entry === 'object' && 'factId' in entry && typeof entry.factId === 'number') {
+      const index = factIndex.safeParse(entry.factId)
+      const fact = index.success && facts[index.data]
+      if (!fact) {
+        processing.rejected.push('fact-index')
+        reject('change')
+        return []
+      }
+      entry = { ...entry, factId: fact.factId }
+    }
+    const parsed = decodedChange.safeParse(entry)
+    if (parsed.success && text.includes(parsed.data.quote)) {
+      const { clearQ: cleared = [], ...fact } = parsed.data
+      const previous = facts.find(item => item.factId === fact.factId)
+      if (previous && (previous.concept + '.now' === fact.concept || fact.concept + '.now' === previous.concept)) {
+        processing.rejected.push('fact-index')
+        reject('change')
+        return []
+      }
+      // 同概念逐字段覆盖，范围整体替换。更正概念时不把旧概念的限定带入新事实。
+      const q = previous?.concept === fact.concept ? { ...previous.q, ...fact.q } : fact.q
+      if (cleared.length && (previous?.concept !== fact.concept || cleared.some(key => key in fact.q))) {
+        rejectSchema(processing, 'change-schema', fact, [{ path: ['clearQ'], code: 'custom' }])
+        reject('change')
+        return []
+      }
+      for (const key of cleared) delete q[key]
+      const { quote, ...candidate } = fact
+      const checked = visitFactWriteSchema.shape.changes.element.safeParse({
+        ...candidate, q, subject: candidate.subject ?? subject,
+        sources: [...(previous?.sources ?? []), { kind: 'patient', sessionId, turn, quote }],
+      })
+      if (!checked.success) {
+        rejectSchema(processing, 'write-schema', { ...candidate, q }, checked.error.issues)
+        reject('change')
+        return []
+      }
+      return [{ ...fact, q }]
+    }
+    if (parsed.success) processing.rejected.push('quote')
+    else rejectSchema(processing, 'change-schema', entry, parsed.error.issues)
+    reject('source')
+    return []
+  })
+  if (candidates.length > 64) {
+    reject('limit')
+    processing.rejected.push('limit')
+  }
+  return changes
+}
 
 // 宽容接收独立字段，逐项校验后才交给患者命令，避免坏引用吞掉安全回复。
 const envelope = z.preprocess(
@@ -258,7 +351,7 @@ const framework = [
   '3. 核对已有事实和矛盾。changes 仅含新增和实际修订，不重复提交内容未变的已有事实。changes 的 quote 必须选择当前 text 的原话编号。代述按说话者所指亲属标 subject。分清肯定、否认、不详、未问及否认的情境，勿扩展。先将本轮每一处更正或补充逐一对应到原事实，在 changes 的 factId 填对应 visitFacts.facts 项的 index（从 0 开始，不填 UUID），允许同时更正多项和主体，重新评估风险。',
   '同一事实的 q 按限定逐项修订。本轮明确补充或更正的字段填完整新值，覆盖该字段；未涉及的填 null，系统保留旧值。明确不详的数量用 numeric=false 替换原数值。明确撤回或清空某项限定时，该字段填 null 并把键名列入同一时段的 clearQ。不要因本轮未提就清除，未撤回时 clearQ 填 []。',
   '明确代填或切换回本人时写 speakingFor，单纯谈亲属病史不要切换。未写 subject 时沿用代述对象。',
-  'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。空列表用 []，无内容的可空字段填 null，不用空串。',
+  'changes 每项的 quote 填本轮 quotes 数组下标。0 表示整段，后续为单句。依据涉及多句、指代或省略时选 0。选中的原话须保留主体、否定、时间及相关上下文。相同原文可支持多项。questions 也必须是连续原文。新增 factId 为 null，词表内 conceptName 必须为 null，确无对应才创建带中文名的新键。q 只能包含该概念列出的限定键，未说明的允许键填 null。未提及的不生成事实。无内容的可空字段（包括补充列表）填 null，必填空列表用 []，不用空串。',
   '先区分事实本身与它的限定。先判断患者是否在回答上轮问题。仅当确实回应了该问题时，才按 last 的问题和目标理解省略。提问的时间和假设都不是患者的陈述。无法描述具体位置、程度、时长等只表示该限定不确定，保留已经明确的事实及其状态。指示词不能自动绑定到最初的主诉部位，含糊时继续核实。只有患者明确纠正或否认事实本身时才改变其状态。',
   '逐项核对时间与情境。结合上下文理解省略的主体和指代。特定情境的否认只记该情境。只有明确排除了其他部位不适时才记 symptom.radiation absent，排除可以通过明确限定唯一部位表达。仅提到部位而没有排他含义时不得推断。患者陈述完成活动的能力下降或受到限制，即使未说出具体症状，也应记录活动耐量下降并保留活动示例。活动诱发症状、停止后缓解仅说明诱因和缓解方式，不能据此增加活动耐量下降。行为史 status 表示是否曾有该行为，已戒除仍记 present，另填 current=false 和已知的 quitAgo。资料线索写 clues，上传不等于采信。chiefComplaint 仅概括患者本人当前主诉。chiefComplaint 和 summary 面向医生，用第三人称临床口吻简述最新有效事实，区分发作史和当下状态，不添加推断，不得包含对患者的指示。现场求助提醒仅写在 reply。',
   '每项事实独立核实。处方记录不能证明在用，先核实实际服用。患者说正在吃药，且上下文明确指向所治疗的问题时，即使具体药名未知，也要分别提交该问题和对应药物类别在用的事实。不要为了追问药名而漏记已知的在用类别。指向不明时先澄清。',
@@ -369,58 +462,11 @@ export async function suggest(runtime: KernelModelExecutionPort | undefined, ses
     const card = ref.success && presentation ? ref.data : null
     if (raw.card && !card) reject('reference')
     const processing = emptyProcessing()
-    const candidates = raw.changes.flatMap(expandEvent)
-    processing.candidates = candidates.length
-    const changes = candidates.slice(0, 64).flatMap(entry => {
-      // 严格请求按编号引用。兼容已有工具逐字返回的引文，两条路径都必须通过同一出处校验。
-      if (entry && typeof entry === 'object' && 'quote' in entry) {
-        const index = quoteIndex.safeParse(entry.quote)
-        if (index.success) {
-          if (!quotes[index.data]) {
-            processing.rejected.push('quote')
-            reject('source')
-            return []
-          }
-          entry = { ...entry, quote: quotes[index.data] }
-        }
-      }
-      if (entry && typeof entry === 'object' && 'factId' in entry && typeof entry.factId === 'number') {
-        const index = factIndex.safeParse(entry.factId)
-        const fact = index.success && view.visitFacts.facts[index.data]
-        if (!fact) {
-          processing.rejected.push('fact-index')
-          reject('change')
-          return []
-        }
-        entry = { ...entry, factId: fact.factId }
-      }
-      const parsed = decodedChange.safeParse(entry)
-      if (parsed.success && text.includes(parsed.data.quote)) {
-        const { clearQ: cleared = [], ...fact } = parsed.data
-        const previous = view.visitFacts.facts.find(item => item.factId === fact.factId)
-        if (previous && (previous.concept + '.now' === fact.concept || fact.concept + '.now' === previous.concept)) {
-          processing.rejected.push('fact-index')
-          reject('change')
-          return []
-        }
-        // 同概念逐字段覆盖，范围整体替换。更正概念时不把旧概念的限定带入新事实。
-        const q = previous?.concept === fact.concept ? { ...previous.q, ...fact.q } : fact.q
-        if (cleared.length && (previous?.concept !== fact.concept || cleared.some(key => key in fact.q))) {
-          processing.rejected.push('change-schema')
-          reject('change')
-          return []
-        }
-        for (const key of cleared) delete q[key]
-        return [{ ...fact, q }]
-      }
-      processing.rejected.push(parsed.success ? 'quote' : 'change-schema')
-      reject('source')
-      return []
-    })
-    if (candidates.length > 64) {
-      reject('limit')
-      processing.rejected.push('limit')
-    }
+    const changes = decodeChanges(raw.changes, {
+      sessionId: session.sessionId, text, quotes, facts: view.visitFacts.facts,
+      turn: 1 + view.messages.filter(message => message.sessionId === session.sessionId).length,
+      subject: raw.speakingFor ?? view.speakingFor ?? 'self',
+    }, processing, reject)
     const clues = raw.clues?.flatMap(entry => {
       const parsed = modelSchema.shape.clues.unwrap().element.safeParse(entry)
       if (parsed.success && text.includes(parsed.data.quote) && !unsafe(parsed.data.title, terms)) return [parsed.data]

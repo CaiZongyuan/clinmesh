@@ -536,3 +536,25 @@ describe('真实患者入口的受控驱动', () => {
     expect(attempt.diagnostics.attachments).toMatchObject([{ doc: 'checkup-report', status: 'verified' }])
   })
 })
+
+it('拒绝限定时受信快照和日志记录字段问题，患者响应和日志均不携带拒绝值', async context => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const { options } = await stub(context, {
+      ...exercise, changes: [historyEvent('history.hypertension', { q: { trigger: { other: '拒绝值占位' } } })],
+    })
+    const { report, jsonPath } = await runAcceptanceSuite({ ...options, caseIds: ['PV-17'], runsPerCase: 1 })
+    const turn = report.cases[0]!.attempts[0]!.diagnostics.turns.at(-1)!
+    expect(turn.processing?.schemaFailures).toMatchObject([{
+      concept: 'history.hypertension', qualifiers: ['trigger'],
+      issues: expect.arrayContaining([{ path: ['q', 'trigger'], code: 'custom' }]),
+    }])
+    expect(JSON.stringify(turn.raw)).not.toContain('schemaFailures')
+    expect(readFileSync(jsonPath, 'utf8')).toContain('schemaFailures')
+    expect(JSON.stringify(warn.mock.calls)).toContain('history.hypertension')
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('拒绝值占位')
+    expect(readFileSync(jsonPath, 'utf8')).not.toContain('拒绝值占位')
+  } finally {
+    warn.mockRestore()
+  }
+})
