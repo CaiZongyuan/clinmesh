@@ -1517,6 +1517,9 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
     expect(parse).toHaveBeenCalledWith(text)
     expect(readVisionReply({
+      stopReason: 'stop', content: [{ type: 'text', text: text.slice(0, 21) }, { type: 'text', text: text.slice(21) }],
+    }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
+    expect(readVisionReply({
       stopReason: 'stop', content: [{ type: 'text', text: '```json\n' }, { type: 'text', text }, { type: 'text', text: '\n```' }],
     }, parse)).toMatchObject({ status: 'recognized', text: '报告摘录：血红蛋白 137 g/L' })
     expect(readVisionReply({
@@ -1588,7 +1591,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       form.append('kind', kind)
       form.append('file', new File([data], 'private-label.png'))
       const res = await runtime.app.request(path, { method: 'POST', headers, body: form })
-      return previsitIntakeViewSchema.parse(await res.json()).attachments.at(-1)!.attachmentId
+      const view = previsitIntakeViewSchema.parse(await res.json())
+      const ids = view.attachments.filter(ref => ref.kind !== 'other' && ref.mimeType !== 'application/pdf').map(ref => ref.attachmentId)
+      expect(res.headers.get('x-previsit-vision-ids')).toBe(ids.join(','))
+      return view.attachments.at(-1)!.attachmentId
     }
     const medication = await upload('medication-box')
     const damaged = await upload('lab-report', bytes.slice(0, 12))
@@ -1652,6 +1658,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       const view = previsitIntakeViewSchema.parse(await (await runtime.app.request('/api/patient-channel/previsit', { headers })).json())
       expect(view.revision).toBe(5)
       expect(JSON.stringify(view)).not.toContain('左耳听阈')
+      // Explicit retry uses the existing upload and revision, including after an unreadable reply.
+      answer = '{"items":[{"name":"左耳听阈","result":"45 dB HL","extra":1},{"name":"右耳","value":null}]}'
+      expect(await (await recognize(approved)).json()).toMatchObject({ status: 'recognized', text: '报告摘录：左耳听阈 45 dB HL' })
+      expect(transport).toHaveBeenCalledTimes(6)
       deleteDuringRequest = true
       answer = '{"items":[{"name":"左耳听阈","value":"45 dB HL"}]}'
       const stale = await recognize(approved)
@@ -1660,7 +1670,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       const events = runtime.database.driver.prepare(
         "SELECT outcome FROM audit_log WHERE operation = 'outpatient.previsit.attachment.recognize' ORDER BY sequence",
       ).all()
-      expect(events).toEqual(['failed', 'success', 'success', 'failed', 'failed', 'failed', 'failed'].map(outcome => ({ outcome })))
+      expect(events).toEqual(['failed', 'success', 'success', 'failed', 'failed', 'failed', 'success', 'failed'].map(outcome => ({ outcome })))
     } finally {
       transport.mockRestore()
     }

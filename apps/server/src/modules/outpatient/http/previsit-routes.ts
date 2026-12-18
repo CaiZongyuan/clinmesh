@@ -4,6 +4,7 @@ import {
   previsitAssistInputSchema,
   type PrevisitAssistInput,
   previsitIntakeSubmitInputSchema,
+  type PrevisitIntakeView,
   previsitRecognitionInputSchema,
   previsitTrialIssueInputSchema,
   previsitTrialIssueResponseSchema,
@@ -82,6 +83,13 @@ export function createPrevisitRouter(deps: {
   const { identity, channel, previsit } = deps
   const router = new Hono()
 
+  // Keep the JSON compatible with older clients that validate the view with a strict schema.
+  function intakeResponse(context: Context, view: PrevisitIntakeView) {
+    const ids = previsit.visionAllowedAttachmentIds(view)
+    context.header('X-Previsit-Vision-Ids', ids.join(',') || 'none')
+    return context.json(view)
+  }
+
   async function handlePrevisitPost<TInput>(
     context: Context,
     schema: z.ZodType<TInput>,
@@ -132,7 +140,7 @@ export function createPrevisitRouter(deps: {
     try {
       assertNoScopeOverride(context.req.query())
       const session = authenticatePrevisitSession(context, channel)
-      return context.json(previsit.read(session))
+      return intakeResponse(context, previsit.read(session))
     } catch (error) {
       return previsitHttpErrorResponse(context, error)
     }
@@ -232,7 +240,7 @@ export function createPrevisitRouter(deps: {
         ? body.label.trim()
         : fileField.name
       const bytes = new Uint8Array(await fileField.arrayBuffer())
-      return context.json(previsit.uploadAttachment(session, {
+      return intakeResponse(context, previsit.uploadAttachment(session, {
         kind: kindParsed.data,
         label: rawLabel,
         bytes,
@@ -273,7 +281,7 @@ export function createPrevisitRouter(deps: {
       assertNoScopeOverride(context.req.query())
       const session = authenticatePrevisitSession(context, channel, 'write')
       const attachmentId = z.uuid().parse(context.req.param('attachmentId'))
-      return context.json(previsit.deleteAttachment(session, attachmentId))
+      return intakeResponse(context, previsit.deleteAttachment(session, attachmentId))
     } catch (error) {
       return previsitHttpErrorResponse(context, error)
     }

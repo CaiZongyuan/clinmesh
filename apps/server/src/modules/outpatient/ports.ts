@@ -953,7 +953,7 @@ export interface PrevisitAiPort {
 }
 
 export interface PrevisitVisionPort {
-  allows(attachment: PrevisitAttachmentBinary): boolean
+  allows(attachment: Pick<PrevisitAttachmentBinary, 'ref' | 'mimeType'>): boolean
   recognize(input: {
     readonly sessionId?: string
     readonly attachment: PrevisitAttachmentBinary
@@ -1002,6 +1002,7 @@ export interface PrevisitAssistStream {
 }
 
 export interface OutpatientPrevisitChannelPort {
+  visionAllowedAttachmentIds(view: PrevisitIntakeView): string[]
   read(session: PatientChannelSession): PrevisitIntakeView
   write(session: PatientChannelSession, input: PrevisitIntakeSubmitInput): PrevisitIntakeView
   assist(session: PatientChannelSession, input: PrevisitAssistInput, stream?: PrevisitAssistStream): Promise<PrevisitAssistResponse>

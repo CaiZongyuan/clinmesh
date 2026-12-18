@@ -76,7 +76,7 @@ const STARTER_COMPLAINTS: readonly PrevisitOptionCard[] = STARTER_COMPLAINT_IDS
 
 export interface PrevisitContentProps {
   readonly voicePage?: string
-  readonly view: PrevisitIntakeView
+  readonly view: PrevisitIntakeView & { readonly visionAllowedIds?: readonly string[] }
   readonly busy: boolean
   readonly error: string
   readonly onSubmit: (input: PrevisitIntakeSubmitInput) => Promise<boolean>
@@ -100,6 +100,7 @@ interface StreamMessage {
   readonly text: string
   readonly attachments?: readonly PrevisitAttachmentRef[]
   readonly sourceAttachment?: string
+  readonly recognized?: boolean
   readonly report?: PrevisitReport
   readonly previewed?: boolean
   readonly badge?: string
@@ -287,10 +288,13 @@ export function PrevisitContent({
   const [attachSheetOpen, setAttachSheetOpen] = useState(false)
   const [uploadingAttachment, setUploadingAttachment] = useState(false)
   const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null)
-  const { previews, reloadPreview } = useAttachmentPreviews(view.attachments, onLoadAttachmentPreview)
   const visionRequest = useRef<AbortController | null>(null)
   const [recognizing, setRecognizing] = useState(false)
   const [previewModalRef, setPreviewModalRef] = useState<PrevisitAttachmentRef | null>(null)
+  // When the view carries eligibility, fetch image bytes only on an explicit preview.
+  const { previews, reloadPreview } = useAttachmentPreviews(
+    view.attachments, onLoadAttachmentPreview, view.visionAllowedIds === undefined ? undefined : previewModalRef?.attachmentId ?? null,
+  )
   const pendingAttachKindRef = useRef<PrevisitAttachmentKind>('lab-report')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -437,10 +441,15 @@ export function PrevisitContent({
 
   const sentIds = new Set(messages.flatMap(message => message.attachments?.map(item => item.attachmentId) ?? []))
   const pending = view.attachments.filter(item => !sentIds.has(item.attachmentId))
-  const checkVision = (item: PrevisitAttachmentRef) => view.status === 'active' && onRecognizeAttachment
-    && onLoadAttachmentPreview && canRecognize(item)
-  const checking = pending.some(item => checkVision(item) && previews[item.attachmentId] === undefined)
-  const allowed = pending.filter(item => checkVision(item) && previews[item.attachmentId]?.visionAllowed)
+  const visionStatus = (item: PrevisitAttachmentRef) => {
+    if (view.status !== 'active' || !onRecognizeAttachment || !canRecognize(item)) return false
+    if (view.visionAllowedIds !== undefined) return view.visionAllowedIds.includes(item.attachmentId)
+    const preview = previews[item.attachmentId]
+    if (onLoadAttachmentPreview && preview === undefined) return undefined
+    return preview?.visionAllowed === true
+  }
+  const checking = pending.some(item => visionStatus(item) === undefined)
+  const allowed = pending.filter(visionStatus)
   const canSend = !busy && !agentThinking && !uploadingAttachment && !checking && !deletingAttachmentId
     && voiceStatus === 'idle' && (chatInput.trim().length > 0 || pending.length > 0)
 
@@ -510,6 +519,69 @@ export function PrevisitContent({
     }
   }
 
+  async function attachmentReply(
+    file: PrevisitAttachmentRef, index: number, count: number, signal: AbortSignal,
+  ): Promise<StreamMessage> {
+    const title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
+    let text = canRecognize(file)
+      ? '当前未开启图片识别，附件仅供接诊医生查看。'
+      : '该附件仅供接诊医生查看，不参与 AI 识别。'
+    let recognized = false
+    let report: PrevisitReport | undefined
+    if (visionStatus(file) && onRecognizeAttachment) {
+      const result = await onRecognizeAttachment({
+        attachmentId: file.attachmentId, expectedRevision: view.revision, consent: true,
+      }, signal).catch(() => undefined)
+      if (result?.status === 'recognized') {
+        recognized = true
+        report = result.report
+        text = `${result.text}。请对照原图核对，如有出入可直接告诉我。`
+      } else if (result?.reason === 'no-model') {
+        text = '暂未连接可用的视觉模型，图片未发给 AI。附件已保留，可请工作人员检查模型设置。'
+      } else if (result?.reason === 'model-not-found') {
+        text = '模型服务商找不到所选模型，请工作人员核对模型设置。附件已保留。'
+      } else if (result?.reason === 'length') {
+        text = '模型回复被截断，未能完成识别。附件已保留，接诊医生可查看。'
+      } else if (result?.reason === 'provider' || !result) {
+        text = '识别服务暂时不可用。附件已保留，接诊医生可查看。'
+      } else {
+        text = '未能可靠识别此图。附件已保留，可点「重新识别」再试。'
+      }
+    } else if (view.visionAllowedIds === undefined && canRecognize(file) && previews[file.attachmentId] === null) {
+      text = '未能加载图片，未发送给 AI。附件已保留，接诊医生可查看。'
+    }
+    return {
+      id: `m-${++msgSeqRef.current}`, role: 'ai', text,
+      badge: `${title}${count > 1 ? ` ${index + 1}` : ''} · ${recognized ? 'AI 摘录待核对' : '未识别'}`,
+      sourceAttachment: file.attachmentId, recognized,
+      ...(report ? { report } : {}),
+    }
+  }
+
+  async function retryRecognition(file: PrevisitAttachmentRef) {
+    if (busy || agentThinking || uploadingAttachment || deletingAttachmentId || visionRequest.current || !visionStatus(file)) return
+    if (!window.confirm('确认这张图片为合成或已脱敏资料，并同意再次发送给 AI 识别？')) return
+    const controller = new AbortController()
+    visionRequest.current = controller
+    setAgentThinking(true)
+    setRecognizing(true)
+    try {
+      const reply = await attachmentReply(file, 0, 1, controller.signal)
+      if (controller.signal.aborted) return
+      const previous = messages.find(entry => entry.sourceAttachment === file.attachmentId)
+      if (previous?.recognized && !reply.recognized) {
+        setLocalError('本次识别未成功，已保留上次的摘录。')
+        return
+      }
+      setLocalError('')
+      setMessages(history => [...history.filter(entry => entry.sourceAttachment !== file.attachmentId), reply])
+    } finally {
+      visionRequest.current = null
+      setRecognizing(false)
+      setAgentThinking(false)
+    }
+  }
+
   async function dispatchAgentTurn(params: {
     readonly fromComposer?: boolean
     readonly userBubbleText: string
@@ -542,41 +614,8 @@ export function PrevisitContent({
       try {
         for (const [index, file] of files.entries()) {
           if (controller.signal.aborted) return
-          const title = PREVISIT_ATTACHMENT_KIND_META[file.kind].shortLabel
-          let text = canRecognize(file)
-            ? '当前未开启图片识别，附件仅供接诊医生查看。'
-            : '该附件仅供接诊医生查看，不参与 AI 识别。'
-          let recognized = false
-          let report: PrevisitReport | undefined
-          if (allowed.includes(file) && onRecognizeAttachment) {
-            const result = await onRecognizeAttachment({
-              attachmentId: file.attachmentId, expectedRevision: view.revision, consent: true,
-            }, controller.signal).catch(() => undefined)
-            if (controller.signal.aborted) return
-            if (result?.status === 'recognized') {
-              recognized = true
-              report = result.report
-              text = `${result.text}。请对照原图核对，如有出入可直接告诉我。`
-            } else if (result?.reason === 'no-model') {
-              text = '暂未连接可用的视觉模型，图片未发给 AI。附件已保留，可请工作人员检查模型设置。'
-            } else if (result?.reason === 'model-not-found') {
-              text = '模型服务商找不到所选模型，请工作人员核对模型设置。附件已保留。'
-            } else if (result?.reason === 'length') {
-              text = '模型回复被截断，未能完成识别。附件已保留，接诊医生可查看。'
-            } else if (result?.reason === 'provider' || !result) {
-              text = '识别服务暂时不可用。附件已保留，接诊医生可查看。'
-            } else {
-              text = '未能可靠识别此图。可裁出清晰的项目、结果和单位列后重新上传，请遮挡个人信息。原附件仍可供接诊医生查看。'
-            }
-          } else if (checkVision(file) && previews[file.attachmentId] === null) {
-            text = '未能加载图片，未发送给 AI。附件已保留，接诊医生可查看。'
-          }
-          const reply: StreamMessage = {
-            id: `m-${++msgSeqRef.current}`, role: 'ai', text,
-            badge: `${title}${files.length > 1 ? ` ${index + 1}` : ''} · ${recognized ? 'AI 摘录待核对' : '未识别'}`,
-            sourceAttachment: file.attachmentId,
-            ...(report ? { report } : {}),
-          }
+          const reply = await attachmentReply(file, index, files.length, controller.signal)
+          if (controller.signal.aborted) return
           nextMessages.push(reply)
           setMessages([...nextMessages])
         }
@@ -1685,11 +1724,21 @@ export function PrevisitContent({
                   <span className="cm-attach-chip-title">{att.label}</span>
                   <span className="cm-attach-chip-sub">
                     {kindMeta.shortLabel}{sizeText ? ` · ${sizeText}` : ''}
-                    {composing && (checkVision(att) && previews[att.attachmentId] === undefined
+                    {composing && (visionStatus(att) === undefined
                       ? ' · 核验中' : allowed.includes(att) ? ' · AI 识别' : ' · 仅医生查看')}
                   </span>
                 </span>
               </button>
+              {!composing && sentIds.has(att.attachmentId) && visionStatus(att) && (
+                <button
+                  type="button"
+                  className="cm-attach-retry"
+                  disabled={busy || agentThinking || uploadingAttachment || deletingAttachmentId !== null || voiceStatus !== 'idle'}
+                  onClick={() => { void retryRecognition(att) }}
+                >
+                  重新识别
+                </button>
+              )}
               {allowDelete && onDeleteAttachment && (
                 <button
                   type="button"
@@ -1983,7 +2032,10 @@ export function PrevisitContent({
                   report={msg.report}
                   onPreview={() => {
                     const source = view.attachments.find(item => item.attachmentId === msg.sourceAttachment)
-                    if (source) setPreviewModalRef(source)
+                    if (source) {
+                      reloadPreview(source.attachmentId)
+                      setPreviewModalRef(source)
+                    }
                   }}
                 />
               ) : (

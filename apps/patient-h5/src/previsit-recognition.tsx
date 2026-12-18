@@ -15,6 +15,7 @@ export interface AttachmentPreview {
 export function useAttachmentPreviews(
   attachments: readonly PrevisitAttachmentRef[],
   load: ((id: string) => Promise<AttachmentPreview | undefined>) | undefined,
+  requestedId?: string | null,
 ) {
   const [previews, setPreviews] = useState<Record<string, AttachmentPreview | null>>({})
   const [refresh, setRefresh] = useState(0)
@@ -37,6 +38,7 @@ export function useAttachmentPreviews(
     }
     if (removed) setPreviews(Object.fromEntries(cache.current))
     for (const id of ids) {
+      if (requestedId !== undefined && requestedId !== id) continue
       if (cache.current.has(id)) continue
       void load(id).catch(() => undefined).then(preview => {
         if (cancelled) {
@@ -48,7 +50,7 @@ export function useAttachmentPreviews(
       })
     }
     return () => { cancelled = true }
-  }, [attachments, load, refresh])
+  }, [attachments, load, refresh, requestedId])
   function reloadPreview(id: string) {
     if (cache.current.get(id) !== null) return
     cache.current.delete(id)
