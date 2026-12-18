@@ -814,6 +814,13 @@ function ClinicalDocumentPageContent({
                 </div>
               </div>
 
+              {isInProgress && detail.clinicalDocument?.requiresReportUpdate ? (
+                <p className="text-sm" role="status">
+                  {locale === 'zh-CN'
+                    ? `报告已回传。首次复签时，请对照第 ${latestSignedDocument.revisionNumber} 版，逐项更新评估、处置和随访。`
+                    : `Reports are available. For the first revision after their return, update assessment, disposition and follow-up from version ${latestSignedDocument.revisionNumber}.`}
+                </p>
+              ) : null}
               {!revisionOpen ? (
                 signedPaper
               ) : isInProgress && !formalCorrectionMode ? (

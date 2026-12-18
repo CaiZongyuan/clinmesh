@@ -1668,6 +1668,7 @@ export const completedCaseClinicalDocumentSchema = signedClinicalDocumentSchema.
 }).strict()
 
 export const clinicalDocumentStateSchema = z.object({
+  requiresReportUpdate: z.boolean().optional(),
   draft: clinicalDocumentDraftContentSchema.extend({
     updatedAt: z.string().min(1),
     version: z.number().int().positive(),

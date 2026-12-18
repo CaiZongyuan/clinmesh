@@ -938,10 +938,10 @@ export class OutpatientConsultationService {
       }
     }
     const consultation = this.#context.consultationSnapshot(context, row.case_id)
-    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(context, row.case_id)
-    const laboratoryRequests = this.#context.hasDiagnostics
-      ? this.#context.diagnostics.laboratoryState(context, row.case_id)
-      : undefined
+    const investigations = this.#context.visitInvestigations(context, row.case_id, consultation !== undefined)
+    const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(
+      context, row.case_id, encounter.status === 'in-progress' ? investigations : undefined,
+    )
     const diagnosisState = this.#context.diagnosisState(context, row.case_id)
     const diagnosisDraft = diagnosisState?.draft_json === null || diagnosisState?.draft_json === undefined
       ? undefined
@@ -993,16 +993,7 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta?.versionId,
       },
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { examinationRequests: this.#context.diagnostics.examinationState(context, row.case_id) }),
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { imagingRequests: this.#context.diagnostics.imagingState(context, row.case_id) }),
-      ...(consultation === undefined || !this.#context.hasDiagnostics
-        ? {}
-        : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
-      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...investigations,
       ...(this.#context.hasDiagnostics
         ? { timeAdvances: this.#context.diagnostics.timeAdvances?.(context, row.case_id) ?? [],
             sameVisitReportViews: this.#context.diagnostics.sameVisitReportViews(context, row.case_id) } : {}),

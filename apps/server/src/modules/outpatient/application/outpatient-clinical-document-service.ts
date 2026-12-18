@@ -42,6 +42,7 @@ import { freezeCatalogCoverageJson, readConfigInsuranceCoverage } from '../../bi
 import {
   clinicalDocumentBundleIdentifierSystem,
   clinicalDocumentRevisionDefinition,
+  missingRevisionFields,
   clinicalSignExpectedVersionsSchema,
   clinicalVisitKindSystem,
   clinicalVisitTypes,
@@ -93,9 +94,14 @@ export class OutpatientClinicalDocumentService {
     return this.#context.documents.findSignedDocumentRoot(context, caseId) !== undefined
   }
 
-  clinicalDocumentState(context: ActorContext, caseId: string) {
+  clinicalDocumentState(
+    context: ActorContext,
+    caseId: string,
+    investigations: ReturnType<OutpatientWorkflowContext['visitInvestigations']> | undefined,
+  ) {
     const clinicalDocumentDraft = this.#context.documents.findStructuredDocumentDraft(context, caseId)
     const signed = this.structuredClinicalDocuments(context, caseId)
+    const latest = signed.at(-1)
     return {
       clinicalDocument: clinicalDocumentDraft === undefined && signed.length === 0
         ? undefined
@@ -107,6 +113,8 @@ export class OutpatientClinicalDocumentService {
                 version: clinicalDocumentDraft.version,
               },
             }),
+            ...(latest && investigations && this.#context.requiresReportUpdate(context, latest.compositionId, investigations)
+              ? { requiresReportUpdate: true } : {}),
             signed,
           },
       signedCount: signed.length,
@@ -1234,17 +1242,12 @@ export class OutpatientClinicalDocumentService {
           'The structured Clinical Document requires structured revision content',
         )
       }
+      const encounter = transaction.fhir.read(input.context, 'Encounter', source.encounter_id)
       if ('document' in input.revision && structuredSource) {
-        const next = input.revision.document
-        const afterReports = originalComposition.relatesTo === undefined
-          && transaction.fhir.read(input.context, 'Encounter', source.encounter_id).status === 'in-progress'
-          && this.#context.hasDiagnostics && this.#context.diagnostics.visitReports(input.context, source.case_id).length > 0
-        const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
-        const missing = (['assessment', 'disposition', 'followUp'] as const).filter(field =>
-          !next[field] || (afterReports && next[field] === structuredSource[field]))
-        if (missing.length) {
-          throw new WorkflowError('WORKFLOW_CONFLICT', '请更新' + missing.map(field => labels[field]).join('、'))
-        }
+        const afterReports = encounter.status === 'in-progress'
+          && this.#context.requiresReportUpdate(input.context, input.compositionId, this.#context.visitInvestigations(input.context, source.case_id))
+        const missing = missingRevisionFields(structuredSource, input.revision.document, afterReports)
+        if (missing.length) throw new WorkflowError('WORKFLOW_CONFLICT', '请更新' + missing.join('、'))
         this.#assertClinicalHistoryComplete(input.context, source.encounter_id, input.revision.document)
       }
       const now = this.#context.virtualTime(input.context)
@@ -1314,7 +1317,6 @@ export class OutpatientClinicalDocumentService {
         signedBy: input.context.actorId,
         signedAt: now,
       })
-      const encounter = transaction.fhir.read(input.context, 'Encounter', source.encounter_id)
       const draftEffects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = []
       if (
         'document' in input.revision

@@ -1751,6 +1751,7 @@ export async function runTrajectoryPerformanceProfile() {
       const discarded = await runtime.app.request(`${changesetPath}/actions/edit`, {
         method: 'POST',
         headers: { cookie: doctorCookie, 'content-type': 'application/json', origin: performanceOrigin,
+          ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
           'idempotency-key': 'performance-trajectory-discard-summary' },
         body: JSON.stringify({ input: {
           subjectKind: 'outpatient', subjectId, expectedRev: changeset.rev,
@@ -1774,6 +1775,7 @@ export async function runTrajectoryPerformanceProfile() {
           assessment: '多次血压升高，诊断为高血压。',
           auxiliaryExamination: '血常规已报告并确认。',
           disposition: '门诊启动氨氯地平治疗。',
+          followUp: '两周后携家庭血压记录复诊，复查血压和外周水肿。',
         },
       },
     }))

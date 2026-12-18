@@ -1724,7 +1724,12 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
       mutation(doctorCookie, {
         expectedVersions: { ...(await encVer()), [`Composition/${examCompositionId}`]: examCompositionVersion },
         input: {
-          document: { ...defaultOutpatientGateDocument, assessment: '心电图正常，高血压随诊。' },
+          document: {
+            ...defaultOutpatientGateDocument,
+            assessment: '心电图正常，高血压随诊。',
+            disposition: '暂不处方，居家监测血压。',
+            followUp: '一周后携血压记录复诊。',
+          },
           reason: '完诊前更新病历。',
         },
       }),

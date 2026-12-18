@@ -1627,9 +1627,13 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
       { headers: { cookie: doctorCookie } },
     )).json())
     const { qualityControl: _activeQuality, ...clinicalBefore } = caseBefore
+    const { requiresReportUpdate, ...documentBefore } = clinicalBefore.clinicalDocument!
+    expect(requiresReportUpdate).toBe(true)
+    expect(caseAfter.clinicalDocument?.requiresReportUpdate).toBeUndefined()
     expect(caseAfter.qualityControl).toBeUndefined()
     expect(caseAfter).toEqual({
       ...clinicalBefore,
+      clinicalDocument: documentBefore,
       laboratoryRequests: {
         ...clinicalBefore.laboratoryRequests,
         requests: clinicalBefore.laboratoryRequests!.requests.map(request => ({

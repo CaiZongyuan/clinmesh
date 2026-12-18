@@ -265,6 +265,36 @@ export class OutpatientWorkflowContext {
     return this.#hasDiagnostics
   }
 
+  visitInvestigations(context: ActorContext, caseId: string, includeExaminations = true) {
+    const laboratoryRequests = this.hasDiagnostics ? this.diagnostics.laboratoryState(context, caseId) : undefined
+    return {
+      ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
+      ...(!this.hasDiagnostics || !includeExaminations ? {} : {
+        examinationRequests: this.diagnostics.examinationState(context, caseId),
+        imagingRequests: this.diagnostics.imagingState(context, caseId),
+        pathologyRequests: this.diagnostics.pathologyState(context, caseId),
+      }),
+    }
+  }
+
+  requiresReportUpdate(
+    context: ActorContext,
+    compositionId: string,
+    investigations: ReturnType<OutpatientWorkflowContext['visitInvestigations']>,
+  ) {
+    const requests = [
+      ...(investigations.laboratoryRequests?.requests ?? []),
+      ...(investigations.examinationRequests?.requests ?? []),
+      ...(investigations.imagingRequests?.requests ?? []),
+      ...(investigations.pathologyRequests?.requests ?? []),
+    ]
+    const reportIds = requests.flatMap(request => {
+      if (!request.report || request.status === 'cancelled') return []
+      return [request.report, ...request.previousReports].map(report => report.diagnosticReportId)
+    })
+    return this.fhir.compositionPrecedesFirstReport(context, compositionId, reportIds)
+  }
+
   get hasPharmacy(): boolean {
     return this.#hasPharmacy
   }

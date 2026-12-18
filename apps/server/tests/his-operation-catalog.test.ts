@@ -149,7 +149,23 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(352)
+    expect(operations).toHaveLength(353)
+    expect(operations.filter(operation => operation.ownerModule === 'pharmacy')).toHaveLength(27)
+    expect(operations.filter(operation => operation.roles.includes('outpatient-doctor'))).toHaveLength(151)
+    expect(operations.filter(operation => operation.skill === 'clinmesh-doctor')).toHaveLength(133)
+    expect(operations.find(operation => operation.id === 'encounter.medication-conclusion.withdraw-none')).toMatchObject({
+      ownerModule: 'pharmacy',
+      skill: 'clinmesh-doctor',
+      roles: ['outpatient-doctor'],
+      mode: 'command',
+      risk: 'high-risk-write',
+      commandOperation: 'encounter.withdraw-no-medication',
+      requirements: { expectedVersions: true, idempotency: 'required' },
+      http: {
+        method: 'POST',
+        path: '/api/his/v1/encounters/:encounterId/medication-conclusion/actions/withdraw-no-medication',
+      },
+    })
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/doctor/cases/:caseId/external-documents',
       'POST /api/his/v1/doctor/cases/:caseId/external-documents/archive',

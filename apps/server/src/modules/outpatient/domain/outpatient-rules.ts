@@ -271,6 +271,13 @@ export function xhtmlTextValue(value: string): string | undefined {
     .replaceAll('&amp;', '&')
 }
 
+export function missingRevisionFields(previous: ClinicalDocumentContent, next: ClinicalDocumentContent, requiresReportUpdate: boolean) {
+  const labels = { assessment: '评估', disposition: '处置', followUp: '随访' }
+  return (['assessment', 'disposition', 'followUp'] as const)
+    .filter(field => !next[field].trim() || (requiresReportUpdate && next[field].trim() === previous[field].trim()))
+    .map(field => labels[field])
+}
+
 export function structuredClinicalDocumentSections(document: ClinicalDocumentContent) {
   return clinicalDocumentSections.flatMap(section => {
     const value = document[section.field]
