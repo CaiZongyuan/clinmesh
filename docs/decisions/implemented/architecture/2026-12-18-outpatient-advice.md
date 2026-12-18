@@ -14,6 +14,8 @@ Status: implemented
 
 [建议生成](../../../../apps/server/src/modules/cds/application/outpatient-advice-generator.ts)按输入摘要合并同病例的并发请求。通用层只输出判断、补问和缺失项。专病层的模型从[已启用包的候选](../../../../apps/server/src/modules/cds/application/outpatient-advice-candidates.ts)选择编号，应用从原条目还原显示名、出处和提案内容。两栏的采纳与忽略共用变更组，签发仍由医生完成。
 
+包提示和每个候选各自引用患者原话，空引用保持为空。检验检查按条目向模型提供目录可用选项和检验指征，服务端按所属条目核对编号和指征。选项缺失或检验指征未定时只展示建议，医生在[建议卡片](../../../../apps/web/src/features/outpatient/advice-cards.tsx)补选后通过共用变更组编辑加入，避免不完整草稿被批量采纳。指南正文按来源、版本和物理页码精确定位，缺失时保留包内片段。
+
 [运行记录](../../../../apps/server/drizzle/0195_advice-runs.sql)按工作区、纪元和病例关联触发原因、输入事实版本、状态和失败原因。成功时用修订号关联不可变的输出快照。晚到的旧运行不得覆盖新版。重复读取失败的同一输入不会再次推理，显式重试或输入变化才发起新运行。诊疗回顾只读已落盘的快照。
 
 ## Alternatives considered

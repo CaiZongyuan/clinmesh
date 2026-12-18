@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
-import type { OutpatientAdviceCandidate } from '@clinmesh/contracts/clinical-prompt-cards'
+import { adviceInvestigationRow, type OutpatientAdviceCandidate } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { ProposeGroupDraftInput } from '@clinmesh/contracts/clinical-proposal'
 import type { AdviceProposalPort } from '../ports.ts'
 import type { ClinicalCatalog } from '@clinmesh/contracts/his'
@@ -44,20 +45,23 @@ export function buildAdviceCandidates(
     if (!set.scopes.includes('outpatient') || set.unlockCondition) continue
     for (const item of set.items) {
       if (item.unlockCondition || !item.scopes?.includes('outpatient')) continue
-      const option = item.options?.[0]
-      if (option?.kind !== 'examination' && option?.kind !== 'laboratory') continue
-      const match = lookup([option.kind === 'examination' ? option.examCode : option.referenceCode])
-      if (!('catalogItemId' in match) || match.catalogItemKind !== option.kind) continue
+      const options: NonNullable<OutpatientAdviceCandidate['options']> = []
+      for (const [index, option] of (item.options ?? []).entries()) {
+        if (option.kind !== 'examination' && option.kind !== 'laboratory') continue
+        const code = option.kind === 'examination' ? option.examCode : option.referenceCode
+        const match = lookup([code])
+        if (!('catalogItemId' in match) || match.catalogItemKind !== option.kind) continue
+        const optionId = 'O' + (index + 1)
+        if (option.kind === 'examination') {
+          options.push({ optionId, code, kind: option.kind, serviceId: match.reviewedService?.id ?? match.catalogItemId, indication: option.indication })
+        } else if (match.allowedIndicationCodes?.length) {
+          options.push({ optionId, code, kind: option.kind, catalogItemId: match.catalogItemId, allowedIndicationCodes: [...match.allowedIndicationCodes] })
+        }
+      }
       const id = `orderSets/${set.id}/${item.key}`
-      const rowId = digest(manifest.id, id)
-      const indicationCode = match.allowedIndicationCodes?.[0]
-      if (option.kind === 'laboratory' && !indicationCode) continue
-      const value = option.kind === 'examination'
-        ? { rowId, serviceId: match.reviewedService?.id ?? match.catalogItemId, indication: option.indication }
-        : { rowId, catalogItemId: match.catalogItemId, indicationCode }
-      add(id, 'investigation', item.titleZh, {
-        groupKind: 'investigation-batch', investigationKind: option.kind,
-        entries: [{ operation: 'list-add', rowId, fieldPath: `investigation.items[${rowId}]`, value, sourceReferences: [] }],
+      if (options.length && !candidates.some(entry => entry.id === id)) candidates.push({
+        id, kind: 'investigation', label: item.titleZh, options, rowId: digest(manifest.id, id),
+        source: `${manifest.id}@${manifest.version}#${id}`,
       })
     }
   }
@@ -68,6 +72,16 @@ export function buildAdviceCandidates(
     })
   }
   return { candidates, proposals }
+}
+
+function investigationProposal(item: OutpatientAdviceCandidate): ProposeGroupDraftInput | undefined {
+  const row = adviceInvestigationRow(item)
+  if (!row) return
+  const { rowId } = row.value
+  return {
+    groupKind: 'investigation-batch', investigationKind: row.kind,
+    entries: [{ operation: 'list-add', rowId, fieldPath: `investigation.items[${rowId}]`, value: row.value, sourceReferences: [] }],
+  }
 }
 
 export function proposeAdviceCandidates(input: {
@@ -94,12 +108,14 @@ export function proposeAdviceCandidates(input: {
       input.ignoredCandidateSources.push(item.source)
     }
   }
-  const active = previous.filter(item => item.draftId && currentIds.has(item.draftId))
+  const active = previous.filter(item => !item.draftId || currentIds.has(item.draftId))
   const requested = selected.filter(item => !input.ignoredCandidateSources.includes(item.source))
   if (active.length === requested.length && requested.every((item, index) => {
     const prior = active[index]
     return prior?.source === item.source && prior.label === item.label && prior.quote === item.quote
-      && drafts.some(draft => draft.draftId === prior.draftId && !draft.stale)
+      && prior.optionId === item.optionId && prior.indicationCode === item.indicationCode
+      && isDeepStrictEqual(prior.options, item.options)
+      && (!prior.draftId || drafts.some(draft => draft.draftId === prior.draftId && !draft.stale))
   })) return active
 
   const draftIds = active.flatMap(item => item.draftId && currentIds.has(item.draftId) ? [item.draftId] : [])
@@ -113,7 +129,8 @@ export function proposeAdviceCandidates(input: {
   const groups = new Map<string, ProposeGroupDraftInput>()
   const pending: OutpatientAdviceCandidate[] = []
   for (const item of requested) {
-    const group = catalog?.proposals.get(item.id)
+    const group = item.options ? investigationProposal(item) : catalog?.proposals.get(item.id)
+    if (item.options && !group) pending.push(item)
     const entry = group?.entries[0]
     if (!entry || !group) continue
     const key = group.investigationKind ?? group.groupKind
@@ -124,13 +141,14 @@ export function proposeAdviceCandidates(input: {
     groups.set(key, { ...group, entries })
     pending.push({ ...item, draftId, ...(entry.rowId ? { rowId: entry.rowId } : {}) })
   }
-  if (!pending.length) return []
+  if (!groups.size) return pending
   const { data } = proposal.propose({
     context: { ...context, actorKind: 'agent', actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID, delegatingActorId: context.actorId },
     idempotencyKey: `${turnId}-propose-${expectedRev}`,
     body: { ...subject, turnId, expectedRev, proposals: [...groups.values()] },
   })
   return pending.map(item => {
+    if (!item.draftId) return item
     const group = data.changeset.groups.find(group => group.agentDrafts.some(draft => draft.draftId === item.draftId))
     if (!group) throw new Error('诊疗建议未进入待签批变更')
     return { ...item, groupId: group.groupId }
