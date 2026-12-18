@@ -26,7 +26,7 @@ export function Previsit({ view, send, page }: { view: Task; page: string; send:
   const [error, setError] = useState(false)
   const [dismissed, setDismissed] = useState<number>()
   const dismiss = () => setDismissed(view.revision)
-  const { upload, overlay, thread, documents, count, active } = useAttachments(page, dismiss, view.waiting?.phase)
+  const { upload, overlay, thread, documents, count, active } = useAttachments(page, dismiss, view.messages.length + Number(!!view.receipt), view.waiting?.phase)
   async function answer(value: string, guide = false) {
     if (pending || view.receipt || !value.trim()) return
     dismiss()
@@ -49,8 +49,7 @@ export function Previsit({ view, send, page }: { view: Task; page: string; send:
   return (
     <div className="app">
       <Registration view={view} compact={!!view.messages.length || !!pending} family={family} change={change} />
-      <Conversation draft={!!text} view={view} show={!text && dismissed !== view.revision} pending={pending} answer={answer}>
-        {!view.receipt && thread}
+      <Conversation thread={thread} draft={!!text} view={view} show={!text && dismissed !== view.revision} pending={pending} answer={answer}>
         {view.receipt && (
           <div className="receipt">
             <div className="ico">
@@ -65,7 +64,7 @@ export function Previsit({ view, send, page }: { view: Task; page: string; send:
             </button>
           </div>
         )}
-        {view.receipt && thread}
+        {view.receipt && thread.get(view.messages.length + 1)}
       </Conversation>
       {overlay}
       {review && !active && (

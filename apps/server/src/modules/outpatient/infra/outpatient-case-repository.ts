@@ -788,12 +788,14 @@ export class OutpatientCaseRepository {
     ).map(row => row.patient_id)
   }
 
-  listRegistrationQueuePage(context: RepositoryContext, page: number, pageSize: number) {
+  listRegistrationQueuePage(context: RepositoryContext, page: number, pageSize: number, excludedCaseIds: readonly string[] = []) {
+    const excluded = JSON.stringify(excludedCaseIds)
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS count FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ?
-      `).get(context.workspaceId, context.epoch),
+          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))
+      `).get(context.workspaceId, context.epoch, excluded),
     ).count
     const rows = z.array(registrationQueueRowSchema).parse(
       this.#database.driver.prepare(`
@@ -807,9 +809,10 @@ export class OutpatientCaseRepository {
          AND registration.epoch = outpatient_case.epoch
          AND registration.registration_id = outpatient_case.registration_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
+          AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))
         ORDER BY outpatient_case.arrived_at DESC, outpatient_case.case_id
         LIMIT ? OFFSET ?
-      `).all(context.workspaceId, context.epoch, pageSize, (page - 1) * pageSize),
+      `).all(context.workspaceId, context.epoch, excluded, pageSize, (page - 1) * pageSize),
     )
     return { total, rows }
   }
@@ -820,6 +823,7 @@ export class OutpatientCaseRepository {
     page: number,
     pageSize: number,
     options?: {
+      readonly excludedCaseIds?: readonly string[] | undefined
       readonly completedWindow?: {
         readonly dayStartIso: string
         readonly nextDayStartIso: string
@@ -849,6 +853,10 @@ export class OutpatientCaseRepository {
             AND triage_record.epoch = outpatient_case.epoch
             AND triage_record.case_id = outpatient_case.case_id
         )`
+    }
+    if (options?.excludedCaseIds?.length) {
+      filterSql += ' AND outpatient_case.case_id NOT IN (SELECT value FROM json_each(?))'
+      filterParams.push(JSON.stringify(options.excludedCaseIds))
     }
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`

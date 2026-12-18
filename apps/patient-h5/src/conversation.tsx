@@ -115,6 +115,7 @@ export function Conversation({
   show,
   draft,
   answer,
+  thread: attachments,
   children,
 }: {
   view: Task
@@ -122,16 +123,18 @@ export function Conversation({
   show: boolean
   draft: boolean
   answer: (text: string, guide?: boolean) => void
+  thread: Map<number, React.ReactNode[]>
   children?: React.ReactNode
 }) {
   const thread = useRef<HTMLDivElement>(null)
+  const attachmentCount = attachments.get(view.messages.length + Number(!!view.receipt))?.length
   const last = view.turns.at(-1)
   const guides = (last ?? view.opening).guides
   const interactive = !view.receipt && !pending && !view.turns.some((turn) => turn.needsOnsite)
   useEffect(() => {
     const panel = thread.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [view.revision, pending])
+  }, [view.revision, pending, attachmentCount])
   return (
     <div ref={thread} className="thread" aria-label="诊前对话" role="log">
       {view.messages[0] && <div className="time">{time(view.messages[0].at)}</div>}
@@ -139,6 +142,7 @@ export function Conversation({
         <p>{view.opening.reply}</p>
         {view.opening.card && <AssistantCard card={view.opening.card} />}
       </div>
+      {attachments.get(0)}
       {view.messages.map((message, i) => {
         const turn = view.turns[i]
         return (
@@ -156,6 +160,7 @@ export function Conversation({
                 )}
               </div>
             )}
+            {attachments.get(i + 1)}
           </div>
         )
       })}

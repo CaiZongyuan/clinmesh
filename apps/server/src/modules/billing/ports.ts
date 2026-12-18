@@ -262,6 +262,7 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     caseIds: readonly string[],
   ): Map<string, BillingOutpatientCaseBinding>
+  listArchivedCaseIds?(context: ActorContext): readonly string[]
   listCaseIdsForScenarioRun(context: ActorContext): string[]
   readInvestigationRequestState(
     context: RepositoryContext,
@@ -1019,6 +1020,7 @@ export interface BillingOutpatientPeerPort {
   isReturnRegistration(context: RepositoryContext, patientId: string, caseId: string, encounterId: string): boolean
   readCaseBinding(context: RepositoryContext, caseId: string): BillingOutpatientCaseBinding | undefined
   readCaseBindingsByIds(context: RepositoryContext, caseIds: readonly string[]): Map<string, BillingOutpatientCaseBinding>
+  listArchivedCaseIds?(context: ActorContext): readonly string[]
   listCaseIdsForScenarioRun(context: ActorContext): string[]
   completeScenarioIfReady(context: ActorContext): CommandEffect[]
 }

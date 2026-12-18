@@ -20,7 +20,10 @@ export function Registration({
   const [toggle, setToggle] = useState(false)
   const [menu, setMenu] = useState(false)
   const { registration: reg, waiting, speakingFor } = view
-  const number = waiting?.ticketNumber
+  const ticket = waiting?.ticketNumber
+  // 门诊号末段是当日挂号流水。恢复库的编号在日期前另带一段 R + UUID。
+  const serial = ticket?.match(/^CM-OP-(?:R[\da-f-]{36}-)?\d{8}-(\d{6,})$/i)?.[1]
+  const number = serial ? serial.replace(/^0+(?=\d{3})/, '') : ticket
   const count = waiting?.aheadCount
   const received = waiting?.phase === 'received' || view.receipt?.method === 'reception'
   const called = waiting?.phase === 'called'
@@ -123,6 +126,7 @@ export function Registration({
                 {reg.visitDate} {reg.sessionPeriod}
                 <br />
                 {reg.room}
+                {serial && <><br />门诊号 {ticket}</>}
               </span>
               <span className="queue">
                 <span className={'dot ' + (tone || 'live')} />

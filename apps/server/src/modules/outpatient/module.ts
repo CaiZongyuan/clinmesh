@@ -773,6 +773,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           },
           readCaseBinding: (scope, caseId) => cases.readBillingCaseBinding(scope, caseId),
           readCaseBindingsByIds: (scope, caseIds) => cases.readBillingCaseBindingsByIds(scope, caseIds),
+          listArchivedCaseIds: actor => simulationPort?.listArchivedDoctorQueueCaseIds?.(actor) ?? [],
           listCaseIdsForScenarioRun: (actor) => cases.listCaseIdsForScenarioRun(actor),
           completeScenarioIfReady: (actor) => workflowContext.completeScenarioIfReady(actor).effects,
         },

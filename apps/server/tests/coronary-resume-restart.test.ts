@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apiErrorSchema, doctorCaseDetailSchema, doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, billingQueueSchema, doctorCaseDetailSchema, doctorQueueSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
 import {
   authoredCasePackPrepareResponseSchema,
   coronaryActiveRunSchema,
@@ -243,6 +243,12 @@ describe('T06 黄金案例继续上次与重新开始（DR-11）', () => {
     const queueStillOld = doctorQueueSchema.parse((await getJson('/api/his/v1/doctor/queue', doctor)).json)
     expect(queueStillOld.items.some(item => item.caseId === firstCaseId)).toBe(true)
 
+    const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local')
+    const bills = async () => billingQueueSchema.parse((await getJson(
+      '/api/his/v1/billing/queue?category=examination&status=pending', cashier,
+    )).json)
+    expect(await bills()).toMatchObject({ total: 1, items: [{ caseId: firstCaseId }] })
+
     // 确认后（restart=true, confirmPending=true）：结束归档旧体验并启动新体验
     const confirmedRes = await request('/api/sim/v1/synthetic-cases/golden-pack/prepare', doctor, {
       input: {
@@ -257,6 +263,7 @@ describe('T06 黄金案例继续上次与重新开始（DR-11）', () => {
     const secondCaseId = authoredCasePackPrepareResponseSchema.parse(await confirmedRes.json()).data.handoff!.outpatientCaseId!
     expect(secondCaseId).not.toBe(firstCaseId)
 
+    expect(await bills()).toMatchObject({ total: 0, items: [] })
     const queueAfterConfirm = doctorQueueSchema.parse((await getJson('/api/his/v1/doctor/queue', doctor)).json)
     expect(queueAfterConfirm.items.filter(item => item.patient.name === '林婉清')).toHaveLength(1)
     expect(queueAfterConfirm.items.some(item => item.caseId === secondCaseId)).toBe(true)

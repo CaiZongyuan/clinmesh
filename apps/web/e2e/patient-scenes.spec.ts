@@ -80,6 +80,11 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         [1440, 900],
       ] as const) {
         await page.setViewportSize({ width, height })
+        if (id === 'open-first') {
+          const ticket = button('本次挂号')
+          await expect(ticket.locator('.num')).toHaveText('018号')
+          await expect(ticket).toContainText('CM-OP-20261218-000018')
+        }
         if (id === 'review' || id === 'degraded-review') {
           const dialog = page.getByRole('dialog')
           const raw = id === 'degraded-review'
@@ -117,7 +122,7 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         room: '二楼 05 诊室',
         sessionPeriod: '下午',
       },
-      waiting: { phase, doctor: '周医生', ticketNumber: '018', aheadCount: ahead, voiceAllowed: false },
+      waiting: { phase, doctor: '周医生', ticketNumber: 'CM-OP-20261218-000018', aheadCount: ahead, voiceAllowed: false },
     }))
     async function consultation() {
       const started = await startConsultationCase(runtime, server.password)
@@ -357,6 +362,16 @@ for (const group of ['开场和对话', '交接和核对', '资料和降级']) {
         expect(referenced.turns.at(-1)?.presentation).toMatchObject({
           type: 'document', items: [{ id: original.documentId, origin: 'external', ...recognition }],
         })
+        await click('添加资料')
+        await page.getByLabel('拍照').setInputFiles(await file('心电图.png'))
+        await expect(page.getByText('未能识别，医生会查看原图。')).toBeVisible()
+        const log = page.getByRole('log')
+        expect.soft(await log.innerText()).toMatch(/我带了照片[\s\S]*第 1 页[\s\S]*还有一页是什么资料[\s\S]*未能识别/)
+        expect.soft(await button('查看第 1 页').count()).toBe(2)
+        await shot('up-between')
+        await button('查看第 1 页').first().click()
+        await expect(page.getByRole('dialog').getByRole('button', { name: '第 2 页' })).toHaveCount(0)
+        await click('返回')
         await send('我还想问点别的', '', { changes: null })
         await shot('degraded')
         await page.getByText('查看', { exact: true }).click()

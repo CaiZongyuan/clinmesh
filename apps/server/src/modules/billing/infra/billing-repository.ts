@@ -1089,6 +1089,7 @@ export class BillingRepository {
       refundChargeIds: readonly string[]
       excludedWithdrawnSourceRefs: readonly string[]
       excludedCancelledChargeItemIds: readonly string[]
+      excludedCaseIds: readonly string[]
       page: number
       pageSize: number
     },
@@ -1110,10 +1111,12 @@ export class BillingRepository {
       withdrawnClause = ` AND charge.source_reference NOT IN (${input.excludedWithdrawnSourceRefs.map(() => '?').join(', ')})`
       bindings.push(...input.excludedWithdrawnSourceRefs)
     }
+    bindings.push(JSON.stringify(input.excludedCaseIds))
     const whereSql = `
       WHERE charge.workspace_id = ? AND charge.epoch = ? AND charge.category = ?
         AND ((charge.status IN (${statusPlaceholders})${notCancelledClause})${refundClause})
         ${withdrawnClause}
+        AND charge.case_id NOT IN (SELECT value FROM json_each(?))
     `
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.database.driver.prepare(`SELECT COUNT(*) AS count FROM charge_record AS charge ${whereSql}`).get(...bindings),
