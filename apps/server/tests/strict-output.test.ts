@@ -11,7 +11,7 @@ import {
   inpatientDrgExplanationGenerationSchema, inpatientDrgExplanationVerificationSchema,
 } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { strictOutputSchema } from '../src/infrastructure/ai/strict-output.ts'
-import { llmAdviceOutputSchema } from '../src/modules/cds/application/outpatient-advice-generator.ts'
+import { adviceWithoutPatientQuotes, llmAdviceOutputSchema } from '../src/modules/cds/application/outpatient-advice-generator.ts'
 import { replyOutputSchema } from '../src/modules/agent-runtime/application/consultation-dialogue-service.ts'
 import { agentOutputSchema, serviceAgentOutputSchema } from '../src/modules/case-simulation/application/investigation-service.ts'
 import { enrichmentResultSchema } from '../src/modules/hospital-catalog/application/laboratory-service-publisher.ts'
@@ -61,4 +61,12 @@ it('检验可选字段的空值还原为缺省，保留零值', () => {
   expect(enrichmentResultSchema.shape.services.element.shape.results.element.parse({
     allowedValues: null, conceptId: 'test', referenceRange: range, valueType: 'quantity',
   }).allowedValues).toBeUndefined()
+})
+
+it('缺少患者来源时仍允许提示专病包，原话只能为空', () => {
+  checkObjects(adviceWithoutPatientQuotes)
+  expect(adviceWithoutPatientQuotes.properties?.quote).toEqual({ type: 'null' })
+  expect(adviceWithoutPatientQuotes.properties?.suggestedPackId).toMatchObject({
+    anyOf: [{ type: 'string' }, { type: 'null' }],
+  })
 })
