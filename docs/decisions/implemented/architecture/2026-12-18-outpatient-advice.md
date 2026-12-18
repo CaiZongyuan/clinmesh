@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+启用包的排危清单由模型按条目编号逐项判断。条件未问明时展示带原始条件的核实提醒并补问，明确适用时保留建议，已排除或已完成时移除。独立诊疗候选仍须由事实支持。医生手写主诉可用于判断，患者引文只能来自本次事实中的患者来源。
+
 [诊中问答](../../../../apps/server/src/modules/agent-runtime/application/consultation-facts.ts)通过 pi-durable 将模型提取的事实交给就诊事实端口。端口按当前病例的会话和轮次核对患者原话，以轮次编号去重。交接区、病历起草与建议读取同一份现行事实。建议同时读取医生已保存的主诉、报告与已采信外院证据。
 
 [建议生成](../../../../apps/server/src/modules/cds/application/outpatient-advice-generator.ts)按输入摘要合并同病例的并发请求。通用层只输出判断、补问和缺失项。专病层的模型从[已启用包的候选](../../../../apps/server/src/modules/cds/application/outpatient-advice-candidates.ts)选择编号，应用从原条目还原显示名、出处和提案内容。两栏的采纳与忽略共用变更组，签发仍由医生完成。

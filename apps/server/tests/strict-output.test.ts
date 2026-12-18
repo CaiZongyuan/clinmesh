@@ -11,7 +11,7 @@ import {
   inpatientDrgExplanationGenerationSchema, inpatientDrgExplanationVerificationSchema,
 } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { strictOutputSchema } from '../src/infrastructure/ai/strict-output.ts'
-import { adviceWithoutPatientQuotes, llmAdviceOutputSchema } from '../src/modules/cds/application/outpatient-advice-generator.ts'
+import { adviceOutputContract, llmAdviceOutputSchema } from '../src/modules/cds/application/outpatient-advice-generator.ts'
 import { replyOutputSchema } from '../src/modules/agent-runtime/application/consultation-dialogue-service.ts'
 import { agentOutputSchema, serviceAgentOutputSchema } from '../src/modules/case-simulation/application/investigation-service.ts'
 import { enrichmentResultSchema } from '../src/modules/hospital-catalog/application/laboratory-service-publisher.ts'
@@ -64,9 +64,22 @@ it('检验可选字段的空值还原为缺省，保留零值', () => {
 })
 
 it('缺少患者来源时仍允许提示专病包，原话只能为空', () => {
+  const adviceWithoutPatientQuotes = adviceOutputContract([], false).jsonSchema
   checkObjects(adviceWithoutPatientQuotes)
   expect(adviceWithoutPatientQuotes.properties?.quote).toEqual({ type: 'null' })
   expect(adviceWithoutPatientQuotes.properties?.suggestedPackId).toMatchObject({
     anyOf: [{ type: 'string' }, { type: 'null' }],
   })
+})
+
+it('排危清单逐项判断，排除和已完成项不得通过候选数组重新进入建议', () => {
+  const contract = adviceOutputContract(['a', 'b', 'c', 'd'].map(id => ({ id, kind: 'management' })), true)
+  checkObjects(contract.jsonSchema)
+  const output = {
+    judgment: '待核实', questions: [], missing: [], candidateIds: ['c', 'd'], keyEvidenceIds: [], citedGuidelineIds: [],
+    checklist: { a: 'ask', b: 'applicable', c: 'completed', d: 'excluded' },
+  }
+  expect(contract.parse(output)?.candidateIds).toEqual(['a', 'b'])
+  expect(contract.parse({ ...output, checklist: { a: 'ask' } })).toBeUndefined()
+  expect(contract.parse({ ...output, checklist: { ...output.checklist, unknown: 'ask' } })).toBeUndefined()
 })
