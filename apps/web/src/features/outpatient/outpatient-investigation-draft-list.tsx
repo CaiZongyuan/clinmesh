@@ -130,9 +130,9 @@ export function OutpatientInvestigationDraftList({
             latestTurnId={latestTurnId}
             locale={locale}
             onAdoptAll={() => {
+              // 只加入医生此刻看到的建议；服务端若已有新草稿，按所选编号对不上返回冲突而不是一并加入
               if (group && eligible.length) mutation?.mutate({
-                scope: 'section', groupId: group.groupId,
-                ...(eligible.length === group.agentDrafts.length ? {} : { draftIds: eligible.map(draft => draft.draftId) }),
+                scope: 'section', groupId: group.groupId, draftIds: eligible.map(draft => draft.draftId),
               })
             }}
             onUndoTurn={onUndoTurn}

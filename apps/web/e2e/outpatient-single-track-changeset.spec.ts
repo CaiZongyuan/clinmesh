@@ -113,7 +113,7 @@ test('检验一次加入完整建议，待补指征项保留', async ({ page, si
   const adoption = page.waitForResponse(r => r.url().endsWith('/clinical-changesets/actions/adopt'))
   await panel.getByRole('button', { name: '全部加入' }).click()
   const adopted = await adoption
-  expect(adopted.status()).toBe(200)
+  expect(adopted.status(), await adopted.text()).toBe(200)
   expect(adopted.request().postDataJSON().input.draftIds).toEqual(['lab-0', 'lab-1'])
   await expect(panel.getByRole('button', { name: '全部加入' })).toHaveCount(0)
   await expect(panel.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)

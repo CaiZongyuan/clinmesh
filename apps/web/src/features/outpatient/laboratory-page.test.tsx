@@ -469,7 +469,7 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(pending.getByRole('button', { name: '加入' })).toBeTruthy()
     await user.click(pending.getByRole('button', { name: '全部加入' }))
     await waitFor(() => expect(pending.queryByText(/合成检查指征/)).toBeNull())
-    expect(recorder.current?.adoptions).toEqual([{ scope: 'section', groupId: 'grp-lab-1' }])
+    expect(recorder.current?.adoptions).toEqual([{ scope: 'section', groupId: 'grp-lab-1', draftIds: ['draft-lab-1'] }])
   })
 
   it.each(['zh-CN', 'en-US'] as const)('lets a doctor cancel incompatible truth inline without offering a retry in %s', async locale => {
