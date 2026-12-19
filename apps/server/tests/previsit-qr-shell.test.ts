@@ -1035,7 +1035,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
         if (llmMode === 'pure-chat') {
           const chatPayload = {
             action: 'ask',
-            assistantMessage: '收到，平时走快一点或爬楼时胸口发紧会更明显吗？直接回复我就行。',
+            assistantMessage: '收到，平时爬楼时胸口发紧会更明显吗？直接回复我就行。',
             clinicalFocus: '自然对话追问',
             keepCurrentWidgets: false,
             capturedNote: '偶发胸口发紧',
@@ -1092,21 +1092,21 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       chatCompletionsProvider: syntheticProvider,
     })
     const regCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
-    const triaged = await createTriagedCase(runtime, password)
-    const issued = issueEntryResponseSchema.parse(
-      await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
-    )
-    const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
-    const patientCookie = extractPatientCookie(exchanged)
-    const pageId = exchanged.headers.get('x-patient-page')!
-
+    async function newSession() {
+      const triaged = await createTriagedCase(runtime, password)
+      const issued = issueEntryResponseSchema.parse(
+        await (await issueEntry(runtime, regCookie, triaged.registration.registrationId)).json(),
+      )
+      const exchanged = await exchangeEntry(runtime, issued.entryToken!, patientOrigin)
+      return { cookie: extractPatientCookie(exchanged), 'x-patient-page': exchanged.headers.get('x-patient-page')! }
+    }
+    let sessionHeaders = await newSession()
     const postTurn = (body: Record<string, unknown>) => runtime.app.request('/api/patient-channel/previsit/assist', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        cookie: patientCookie,
+        ...sessionHeaders,
         origin: patientOrigin,
-        'x-patient-page': pageId,
       },
       body: JSON.stringify({
         mode: 'turn',
@@ -1145,6 +1145,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(chestTurn.widgets?.[0]?.kind === 'body_atlas' && chestTurn.widgets[0].defaultView).toBe('front')
 
     // 3. 已明确说“右上腹”+拉肚子 -> 跳过位置定位，下发轻量大便性状单选 choice_cards；笼统“肚子痛”问腹部位置选项
+    sessionHeaders = await newSession()
     const giRes = await postTurn({
       selectedComplaints: [],
       latestUserMessage: '拉肚子两天，右上腹隐隐作痛',
@@ -1190,7 +1191,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     llmMode = 'unsafe'
     const unsafeTurnRes = await postTurn({
       selectedComplaints: ['chest_pain'],
-      latestUserMessage: '胸痛是不是心梗？',
+      latestUserMessage: '胸痛，我担心是心梗',
     })
     const unsafeTurn = previsitAssistResponseSchema.parse(await unsafeTurnRes.json())
     expect(unsafeTurn.source).toBe('llm')

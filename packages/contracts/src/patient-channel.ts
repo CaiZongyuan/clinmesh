@@ -495,6 +495,15 @@ export const previsitAgentFactPatchSchema = z.strictObject({
 })
 export type PrevisitAgentFactPatch = z.infer<typeof previsitAgentFactPatchSchema>
 
+// Pure questions preserve the current card. A mixed message still carries patient evidence.
+export function previsitStatement(text: string): string {
+  return text.split(/(?<=[。！？!?；;，,])/u)
+    .map(part => part.trim().replace(/[，,。；;！!]+$/u, ''))
+    .map(part => part.replace(/(?:严不严重|怎么办|正常吗|要紧吗)[？?]?$/u, ''))
+    .filter(part => part && !/^(?:请问|什么是|什么叫|怎么选|怎么填)|(?:什么意思|是什么|有哪些|是不是[^？?]+|吗)[？?]?$/u.test(part))
+    .join('，')
+}
+
 export const previsitAssistInputSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mode: z.literal('followups'),
@@ -518,6 +527,9 @@ export const previsitAssistInputSchema = z.discriminatedUnion('mode', [
     preVisitMedication: safeText(1, 128).optional(),
     latestUserMessage: safeText(0, 400),
     isInterjection: z.boolean().optional(),
+    revisitChange: safeText(1, 64).optional(),
+    revisitAdherence: safeText(1, 64).optional(),
+    revisitNeeds: z.array(safeText(1, 64)).max(8).optional(),
   }).refine(input => Boolean(input.latestUserMessage || input.imageExcerpts?.length), {
     message: '请提供文字或图片摘录',
   }),

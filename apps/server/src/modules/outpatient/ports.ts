@@ -948,6 +948,7 @@ export interface PrevisitAiPort {
     readonly systemPrompt: string
     readonly userPayload: unknown
     readonly signal?: AbortSignal
+    readonly validationFeedback?: () => string
     readonly validate: (value: unknown) => boolean
     readonly usageContext: ModelUsageContext
   }): Promise<{ readonly content: string; readonly model: string } | undefined>

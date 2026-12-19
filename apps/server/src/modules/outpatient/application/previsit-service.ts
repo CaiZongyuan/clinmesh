@@ -1,3 +1,4 @@
+import { groundedInterpretation, safetyField, safetyFields } from '../domain/previsit-intent.ts'
 import { bindPrevisitRecognitionTool } from './previsit-recognition-tool.ts'
 import { preparePrevisitTurn, tracePrevisitTurn } from '../domain/previsit-skills.ts'
 import type { ModelCallDetail, PrevisitChatDetail } from '@clinmesh/contracts/agent-sessions'
@@ -58,6 +59,7 @@ import {
   buildLlmInterjectTurnResponse,
   buildSmartRuleAgentTurn,
   remainingSafetyTurn,
+  requestsCompletion,
   isValidAgentTurnLlmOutput,
   isValidInterjectTurnLlmOutput,
   previsitTurnPreview,
@@ -640,17 +642,54 @@ export class PrevisitService {
     const clinicalContext = isTurn && (!input.isInterjection || input.imageExcerpts)
       ? this.#resolveClinicalContext(session, visit, complaintTextForContext)
       : undefined
-    const plan = isTurn ? preparePrevisitTurn(context, input, clinicalContext,
-      this.chat.latestFacts(session), redactPrevisitText(input.latestUserMessage)) : undefined
-    let result: PrevisitAssistResponse | undefined = plan?.clarification
+    const prior = isTurn ? this.chat.latestFacts(session) : undefined
+    const patientText = isTurn ? redactPrevisitText(input.latestUserMessage) : ''
+    const finish = isTurn && requestsCompletion(patientText)
+    let plan = isTurn ? preparePrevisitTurn(context, input, clinicalContext, prior, patientText) : undefined
     const calls: ModelCallDetail[] = []
-    const repeated = (message: string) => {
+    // Only server-owned transitions may bypass interpretation of a new answer.
+    const fixedChoice = plan?.state.awaiting === '细化起病时间'
+    let result: PrevisitAssistResponse | undefined = finish && isTurn
+      ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
+      : fixedChoice ? plan?.clarification : undefined
+    function repeated(message: string) {
       if (!plan || plan.interruption) return false
-      const question = message.split(/[。！!]/u).find(part => /[？?]/u.test(part)) ?? ''
-      const known = (field: string) => plan.state.facts.some(f => f.field === field && f.status !== 'conflict')
-      return (known('起病方式') && /突然|慢慢|逐渐|起病方式/u.test(question))
-        || (known('病程') && !/每次|单次/u.test(question) && /什么时候开始|多久前|持续多久了|几周前|什么时候出现/u.test(question))
-        || (known('患耳侧别') && /哪只耳|哪侧耳|单侧.*双侧|左耳.*右耳/u.test(question))
+      const question = message.match(/[^。！!?？]*[？?]/u)?.[0].split(/[，,]/u).at(-1) ?? ''
+      const known = (field: string) => plan?.state.facts.some(f => f.field === field && f.status !== 'conflict')
+      return (isTurn && input.selectedComplaints.length > 0 && /主要(?:想看哪|是想看哪|哪里不舒服|哪方面|有什么不适)|最想解决哪/u.test(question))
+        || (known('起病方式') && /起病方式|(?:突然|突发).*(?:逐渐|渐进|慢慢)|(?:逐渐|渐进|慢慢).*突然/u.test(question))
+        || (known('病程') && !/每次|单次/u.test(question) && /什么时候开始|多久前开始|持续多久了|几周前|什么时候出现/u.test(question))
+        || (known('患耳侧别') && /哪只耳|哪侧耳|哪边耳|单侧.*双侧/u.test(question))
+    }
+    let feedback = ''
+    const validateTurn = (value: unknown) => {
+      if (!isTurn || !isValidAgentTurnLlmOutput(value, input) || !value || typeof value !== 'object') {
+        feedback = '每轮只提一个问题。检查工具与组件类型、标题、选项去重、色值和否认摘要是否匹配。'
+        return false
+      }
+      const interpretation = 'interpretation' in value ? groundedInterpretation(value.interpretation, patientText, prior) : undefined
+      if ('interpretation' in value && !interpretation) {
+        feedback = '请重新核对 interpretation。每条 quote 必须逐字来自本轮患者文字，value 取自 quote。无依据时留空。'
+        return false
+      }
+      if (interpretation && 'assistantMessage' in value && typeof value.assistantMessage === 'string') {
+        const { intent, nextField } = interpretation
+        if ((intent === 'finish' && !finish) || (intent === 'question' && !('keepCurrentWidgets' in value && value.keepCurrentWidgets))
+          || (safetyFields.has(nextField) && safetyField(value.assistantMessage) !== nextField)) {
+          feedback = '意图、下一问字段与患者原话或实际问句不一致。仅患者明确要求结束时使用 finish，纯问题需保留原卡。'
+          return false
+        }
+        const answered = interpretation.facts.some(f => f.field === nextField)
+          || prior?.facts.some(f => f.field === nextField && f.status !== 'conflict')
+        if (!answered || !['病程', '患耳侧别', '起病方式', '单次发作时长'].includes(nextField)) return true
+        feedback = '该时间或侧别字段已回答，请改问其他缺失字段。'
+        return false
+      }
+      if ('assistantMessage' in value && typeof value.assistantMessage === 'string' && repeated(value.assistantMessage)) {
+        feedback = '本轮问题重复询问了已核实的字段，请根据 patientFacts 选择尚未回答的内容。'
+        return false
+      }
+      return true
     }
     let reason: PrevisitChatDetail['turns'][number]['reason']
 
@@ -666,7 +705,7 @@ export class PrevisitService {
         const onPartialJson = (snapshot: unknown) => {
           if (!stream || !isTurn || signal.aborted) return
           const text = previsitTurnPreview(snapshot, input)
-          if (text === previous || repeated(text)) return
+          if (text === previous || (text.includes('？') && repeated(text))) return
           previous = text
           stream.onPreview(text)
         }
@@ -682,13 +721,16 @@ export class PrevisitService {
               : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
           schemaName: 'previsit_intake_assist',
           systemPrompt: plan?.prompt ?? (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
-          userPayload: plan?.payload ?? buildDesensitizedAssistPayload(context, input),
+          userPayload: plan && !plan.interruption ? {
+            ...plan.payload, patientFacts: prior?.facts ?? [], awaiting: prior?.awaiting,
+          } : plan?.payload ?? buildDesensitizedAssistPayload(context, input),
+          validationFeedback: () => feedback,
           signal,
           validate: value => (
             isTurnInterjection
               ? isValidInterjectTurnLlmOutput(value)
               : isTurn
-                ? isValidAgentTurnLlmOutput(value, input)
+                ? validateTurn(value)
                 : (isFollowUps
                     ? isValidLlmFollowUpOutput(value)
                     : isValidLlmInterjectOutput(value))
@@ -704,7 +746,16 @@ export class PrevisitService {
           },
         })
         if (completion !== undefined && !signal.aborted) {
-          result = isTurnInterjection
+          if (isTurn && !isTurnInterjection) {
+            const raw: unknown = JSON.parse(completion.content)
+            if (!validateTurn(raw)) {
+              reason = 'validation'
+            } else if (raw && typeof raw === 'object' && 'interpretation' in raw) {
+              const interpretation = groundedInterpretation(raw.interpretation, patientText, prior)
+              plan = preparePrevisitTurn(context, input, clinicalContext, prior, patientText, interpretation)
+            }
+          }
+          result = reason === 'validation' ? undefined : isTurnInterjection
             ? buildLlmInterjectTurnResponse(completion.content)
             : isTurn
               ? buildLlmAgentTurnResponse(completion.content, context, input)
@@ -743,13 +794,13 @@ export class PrevisitService {
     if (plan && (this.chat.latestFacts(session)?.turn ?? 0) !== plan.state.turn - 1) {
       throw new PrevisitConflictError('已有更新的预问诊回答，请重新核对后发送')
     }
-    if (result?.action === 'ask' && !result.keepCurrentWidgets && repeated(result.assistantMessage ?? '')) result = undefined
+    if (!finish && plan?.clarification) result = plan.clarification
     result ??= isTurn
       ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
       : buildRuleAssistResponse(context, input)
     let safetyOverride = false
-    if (isTurn && plan && result.action === 'complete') {
-      const next = remainingSafetyTurn(input, plan.state)
+    if (isTurn && plan && !finish && result.action === 'complete') {
+      const next = remainingSafetyTurn(input, plan.state, context.visitKind)
       if (next) {
         safetyOverride = true
         result = next
@@ -777,10 +828,23 @@ export class PrevisitService {
         },
       )
     }
+    // Only a verified correction may supersede a patient's previously selected onset.
+    if (isTurn && plan && !plan.interruption && !input.imageExcerpts) {
+      const hasOnset = input.duration || input.agentFindings.some(item => /^(病程|起病时间)$/u.test(item.label))
+      if (plan.correctedDuration || (hasOnset && result.factPatch?.inferredDuration)) {
+        result = {
+          ...result,
+          factPatch: {
+            positiveFindings: [], deniedFindings: [], ...result.factPatch,
+            inferredDuration: plan.correctedDuration,
+          },
+        }
+      }
+    }
     onFinal?.(result)
     if (isTurn && plan) {
       const last = calls.at(-1)
-      if (last && result.source === 'rules' && !safetyOverride) {
+      if (last && result.source === 'rules' && !safetyOverride && !plan.clarification) {
         reason ??= 'validation'
         last.status = 'ERROR'
         last.errorMessage = reason === 'timeout' ? '请求超时' : reason === 'validation' ? '输出未通过校验' : '模型调用失败'

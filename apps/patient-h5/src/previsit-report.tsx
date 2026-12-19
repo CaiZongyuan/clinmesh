@@ -64,3 +64,28 @@ export function PrevisitReportCard({ report, onPreview }: {
     </section>
   )
 }
+
+export function PrevisitMedicationCard({ text, onPreview }: {
+  readonly text: string
+  readonly onPreview: () => void
+}) {
+  const entries = text.replace(/^药盒摘录：/u, '').split('；')
+  return (
+    <section aria-label="药盒摘要" className="cm-report">
+      <header className="cm-report-head">
+        <span className="cm-report-symbol"><FileTextIcon /></span>
+        <h3>药盒摘要</h3>
+        <span className="cm-report-source">AI 整理</span>
+      </header>
+      <ul className="cm-report-list">
+        {entries.map((entry, index) => (
+          <li className="cm-report-row" key={index}><strong>{entry}</strong></li>
+        ))}
+      </ul>
+      <footer>
+        <p>请核对药名和包装规格。规格不代表服用剂量。</p>
+        <button type="button" onClick={onPreview}>核对原图</button>
+      </footer>
+    </section>
+  )
+}

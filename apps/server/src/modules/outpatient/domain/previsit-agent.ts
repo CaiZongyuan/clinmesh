@@ -1,8 +1,11 @@
-import { questionToolSchema, runQuestionTool, widgetTools } from './previsit-question-tools.ts'
+import { interpretationSchema } from './previsit-intent.ts'
+import { allergyHistoryWidget, asksAllergyHistory, dizzinessWidget, questionToolSchema, runQuestionTool, widgetTools } from './previsit-question-tools.ts'
 import { z } from 'zod'
 import {
   previsitAssistResponseSchema,
+  previsitStatement,
   previsitWidgetSchema,
+  previsitSwatchToneSchema,
   type PrevisitAssistInput,
   type PrevisitAssistResponse,
   type PrevisitChoiceOption,
@@ -11,8 +14,6 @@ import {
   type PrevisitWidget,
 } from '@clinmesh/contracts/patient-channel'
 import {
-  PREVISIT_DURATIONS,
-  PREVISIT_TIMINGS,
   explainPrevisitUserQuestion,
   resolvePrevisitBodyPartLabels,
   resolvePrevisitComplaintLabels,
@@ -29,24 +30,13 @@ export type PrevisitAgentTurnInput = Extract<PrevisitAssistInput, { readonly mod
 
 export const MAX_AGENT_TURNS = 8
 
-const SWATCH_TONES: ReadonlySet<string> = new Set<PrevisitSwatchTone>([
-  'clear',
-  'white',
-  'yellow',
-  'green',
-  'rust',
-  'red',
-  'black',
-  'brown',
-  'pale',
-  'amber',
-])
-
 const SANITIZE_CHARS = /[<>`{}]/gu
 const UNCERTAIN_OPTION_PATTERN = /^(?:不确定|不清楚|不太清楚|说不清|记不清|不知道)$/u
 
 function sanitizeText(value: string, maxLength: number): string {
-  return value.replace(SANITIZE_CHARS, '').replace(/\s+/gu, ' ').trim().slice(0, maxLength)
+  return value.replace(/<=/gu, '≤').replace(/>=/gu, '≥')
+    .replace(/<(?=\s*\d)/gu, '＜').replace(/>(?=\s*\d)/gu, '＞')
+    .replace(SANITIZE_CHARS, '').replace(/\s+/gu, ' ').trim().slice(0, maxLength)
 }
 
 function sanitizeId(value: string, fallback: string): string {
@@ -81,25 +71,21 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA = {
   required: [
     'action',
     'assistantMessage',
+    'interpretation',
     'clinicalFocus',
     'questionTool',
     'keepCurrentWidgets',
     'capturedNote',
-    'positiveFindings',
-    'deniedFindings',
-    'inferredDuration',
     'widgets',
   ],
   properties: {
     action: { type: 'string', enum: ['ask', 'complete'] },
     assistantMessage: { type: 'string' },
+    interpretation: z.toJSONSchema(interpretationSchema, { target: 'draft-7' }),
     clinicalFocus: { type: 'string' },
     questionTool: { type: 'string', enum: questionToolSchema.options },
     keepCurrentWidgets: { type: 'boolean' },
     capturedNote: { type: 'string' },
-    positiveFindings: { type: 'array', items: { type: 'string' } },
-    deniedFindings: { type: 'array', items: { type: 'string' } },
-    inferredDuration: { type: 'string' },
     widgets: {
       type: 'array',
       maxItems: 1,
@@ -135,7 +121,6 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA = {
               'choice_cards',
               'timeline_pills',
               'swatch_select',
-              'safety_confirm',
             ],
           },
           id: { type: 'string' },
@@ -164,7 +149,7 @@ export const PREVISIT_AGENT_TURN_JSON_SCHEMA = {
                 id: { type: 'string' },
                 title: { type: 'string' },
                 desc: { type: 'string' },
-                swatch: { type: 'string' },
+                swatch: { type: 'string', enum: ['', ...previsitSwatchToneSchema.options] },
                 familyHistory: { type: 'boolean' },
               },
             },
@@ -195,7 +180,6 @@ const rawLlmWidgetSchema = z.strictObject({
     'choice_cards',
     'timeline_pills',
     'swatch_select',
-    'safety_confirm',
   ]),
   id: z.string(),
   title: z.string(),
@@ -225,15 +209,16 @@ const rawLlmWidgetSchema = z.strictObject({
 })
 
 const rawLlmAgentTurnOutputSchema = z.strictObject({
+  interpretation: interpretationSchema.optional(),
   action: z.enum(['ask', 'complete']),
   assistantMessage: z.string().trim().min(4).max(500),
   clinicalFocus: z.string().max(120),
   questionTool: questionToolSchema.optional(),
   keepCurrentWidgets: z.boolean(),
   capturedNote: z.string().max(200),
-  positiveFindings: z.array(z.string()).max(6),
-  deniedFindings: z.array(z.string()).max(6),
-  inferredDuration: z.string().max(64),
+  positiveFindings: z.array(z.string()).max(6).default([]),
+  deniedFindings: z.array(z.string()).max(6).default([]),
+  inferredDuration: z.string().max(64).optional(),
   widgets: z.array(rawLlmWidgetSchema).max(1),
 })
 
@@ -276,7 +261,6 @@ function buildDefaultScaleTicks(
 function normalizeLlmWidget(
   raw: z.infer<typeof rawLlmWidgetSchema>,
   index: number,
-  context: PrevisitIntakeContext,
 ): PrevisitWidget | undefined {
   const rawId = sanitizeId(raw.id, `ai_w_${index + 1}`)
   const id = rawId.startsWith('ask_') ? 'custom_' + rawId : rawId
@@ -292,18 +276,6 @@ function normalizeLlmWidget(
       title,
       ...(hint.length > 0 ? { hint } : {}),
       defaultView,
-    })
-    return candidate.success ? candidate.data : undefined
-  }
-
-  if (raw.kind === 'safety_confirm') {
-    const showFemaleSpecialist = context.sex === 'female'
-      && (context.ageBand === 'adult' || context.ageBand === 'adolescent')
-    const candidate = previsitWidgetSchema.safeParse({
-      kind: 'safety_confirm',
-      id,
-      title,
-      ...(showFemaleSpecialist ? { showFemaleSpecialist: true } : {}),
     })
     return candidate.success ? candidate.data : undefined
   }
@@ -348,8 +320,8 @@ function normalizeLlmWidget(
       kind: 'timeline_pills',
       id,
       title,
-      durationOptions: durationOptions.length >= 2 ? durationOptions : [...PREVISIT_DURATIONS],
-      timingOptions: timingOptions.length > 0 ? timingOptions : [...PREVISIT_TIMINGS],
+      durationOptions,
+      timingOptions,
     })
     return candidate.success ? candidate.data : undefined
   }
@@ -370,14 +342,13 @@ function normalizeLlmWidget(
       let optId = `ai_${sanitizeId(opt.id, `sw_${index}_${optIdx}`)}`.slice(0, 64)
       if (usedIds.has(optId)) optId = `${optId.slice(0, 56)}_${optIdx}`
       usedIds.add(optId)
-      const tone: PrevisitSwatchTone = SWATCH_TONES.has(opt.swatch)
-        ? (opt.swatch as PrevisitSwatchTone)
-        : 'pale'
+      const tone = previsitSwatchToneSchema.safeParse(opt.swatch)
+      if (!tone.success) return undefined
       options.push({
         id: optId,
         title: optTitle,
         ...(optDesc.length > 0 ? { desc: optDesc } : {}),
-        swatch: tone,
+        swatch: tone.data,
       })
       if (options.length >= 6) break
     }
@@ -389,6 +360,7 @@ function normalizeLlmWidget(
       && deniedSummary.length > 0
       && !seenOptionKeys.has(denyKey)
       && !UNCERTAIN_OPTION_PATTERN.test(denyLabel)
+    if ((denyLabel || deniedSummary) && !allowDeny) return undefined
     const candidate = previsitWidgetSchema.safeParse({
       kind: 'swatch_select',
       id,
@@ -424,7 +396,7 @@ function normalizeLlmWidget(
     })
     if (options.length >= 6) break
   }
-  const rawDenyLabel = sanitizeText(raw.denyLabel, 24)
+  const rawDenyLabel = sanitizeText(raw.denyLabel, 48)
   const rawDeniedSummary = sanitizeText(raw.deniedSummary, 160)
   const denyKey = rawDenyLabel.length > 0 ? normalizeChoiceKey(rawDenyLabel) : ''
   const isDuplicateDeny = denyKey.length > 0 && seenOptionKeys.has(denyKey)
@@ -443,7 +415,8 @@ function normalizeLlmWidget(
     finalDenyLabel = rawDenyLabel
     finalDeniedSummary = rawDeniedSummary
   }
-  if (options.length + Number(Boolean(finalDenyLabel)) < 2) return undefined
+  if (!isUncertainDeny && (rawDenyLabel || rawDeniedSummary) && !finalDenyLabel) return undefined
+  if (options.length < 2) return undefined
   const candidate = previsitWidgetSchema.safeParse({
     kind: 'choice_cards',
     id,
@@ -451,8 +424,8 @@ function normalizeLlmWidget(
     ...(hint.length > 0 ? { hint } : {}),
     multi: false,
     layout: 'capsules',
-    options: options.slice(0, 4),
-    ...(options.length < 4 && finalDenyLabel.length > 0 && finalDeniedSummary.length > 0
+    options,
+    ...(finalDenyLabel && finalDeniedSummary
       ? { denyLabel: finalDenyLabel, deniedSummary: finalDeniedSummary }
       : {}),
   })
@@ -470,7 +443,7 @@ export function previsitTurnPreview(snapshot: unknown, input: PrevisitAgentTurnI
   if (!parsed.success) return ''
   if (!input.isInterjection && parsed.data.action !== 'ask') return ''
   const text = parsed.data.assistantMessage
-  if (!input.isInterjection && combinedQuestion.test(text)) return ''
+  if (!input.isInterjection && hasMultipleQuestions(text)) return ''
   const message = !input.isInterjection && /[？?][^？?]*[？?]/u.test(text)
     ? text.slice(0, text.search(/[？?]/u) + 1)
     : text
@@ -480,11 +453,18 @@ export function previsitTurnPreview(snapshot: unknown, input: PrevisitAgentTurnI
   return prefix
 }
 
-const combinedQuestion = /(?:哪只|哪侧|哪边|何时|什么时候|多久|有没有|是否|几分钟|吗)[^。？！?]*[，,；;][^。？！?]*(?:哪只|哪侧|哪边|何时|什么时候|多久|有没有|是否|几分钟|吗)/u
+function hasMultipleQuestions(message: string): boolean {
+  const question = message.match(/[^。！!？?]+[？?]/u)?.[0] ?? message
+  const clauses = question.split(/[，,；;]/u)
+  const asks = clauses.filter(clause =>
+    !/比如|例如|您说|你说|您提到|您描述|记不清/u.test(clause)
+    && /哪只|哪侧|哪边|何时|什么时候|多久|有没有|是否|几分钟|吗/u.test(clause))
+  return asks.length > 1
+}
 
-function isSingleQuestion(turn: z.infer<typeof rawLlmAgentTurnOutputSchema>, input?: PrevisitAgentTurnInput): boolean {
+function isSingleQuestion(turn: z.infer<typeof rawLlmAgentTurnOutputSchema>): boolean {
   if (turn.action !== 'ask') return (!turn.questionTool || turn.questionTool === 'none') && !turn.widgets.length
-  if (/[？?][^？?]*[？?]/u.test(turn.assistantMessage) || combinedQuestion.test(turn.assistantMessage)) return false
+  if (/[？?][^？?]*[？?]/u.test(turn.assistantMessage) || hasMultipleQuestions(turn.assistantMessage)) return false
   if (turn.keepCurrentWidgets) return (!turn.questionTool || turn.questionTool === 'none') && !turn.widgets.length
   // Legacy structured responses predate the tool selector.
   if (turn.questionTool === undefined) return true
@@ -492,20 +472,21 @@ function isSingleQuestion(turn: z.infer<typeof rawLlmAgentTurnOutputSchema>, inp
   if (turn.questionTool === 'ask_free_text') return turn.widgets.length === 0
   const widget = turn.widgets[0]
   if (turn.questionTool in widgetTools) {
+    if (turn.questionTool === 'ask_timeline' && widget?.timingOptions.length) return false
     return widget?.kind === widgetTools[turn.questionTool as keyof typeof widgetTools]
       && (widget.kind !== 'choice_cards' || (widget.options.length >= 2 && widget.options.length <= 4))
   }
-  return !turn.widgets.length && Boolean(runQuestionTool(turn.questionTool, turn.assistantMessage, isEarComplaint(input)))
+  return !turn.widgets.length
 }
 
 function isEarComplaint(input?: PrevisitAgentTurnInput) {
   return Boolean(input && (input.selectedComplaints.includes('ear_hearing')
-    || /耳|听力|听不清/u.test(input.latestUserMessage + (input.freeNote ?? ''))))
+    || /耳|听力|听不清/u.test(input.latestUserMessage + (input.freeNote ?? ''))
+    || input.transcript.some(entry => entry.role === 'user' && /耳鸣|听力下降|左耳|右耳|双耳/u.test(entry.text))))
 }
 
 export function isValidAgentTurnLlmOutput(value: unknown, input?: PrevisitAgentTurnInput): boolean {
-  const parsed = rawLlmAgentTurnOutputSchema.safeParse(value)
-  return parsed.success && isSingleQuestion(parsed.data, input)
+  return normalizeAgentTurn(value, input) !== undefined
 }
 
 export function isValidInterjectTurnLlmOutput(value: unknown): boolean {
@@ -546,7 +527,7 @@ export function buildLlmInterjectTurnResponse(
 
 export function buildLlmAgentTurnResponse(
   rawJson: string,
-  context: PrevisitIntakeContext,
+  _context: PrevisitIntakeContext,
   input: PrevisitAgentTurnInput,
 ): PrevisitAssistResponse | undefined {
   let raw: unknown
@@ -555,18 +536,22 @@ export function buildLlmAgentTurnResponse(
   } catch {
     return undefined
   }
+  return normalizeAgentTurn(raw, input)
+}
+
+function normalizeAgentTurn(raw: unknown, input?: PrevisitAgentTurnInput): PrevisitAssistResponse | undefined {
   const parsed = rawLlmAgentTurnOutputSchema.safeParse(raw)
   if (!parsed.success) return undefined
   const data = parsed.data
-  if (!isSingleQuestion(data, input)) return undefined
+  if (!isSingleQuestion(data)) return undefined
   const closing = data.action === 'complete'
   const keepCurrentWidgets = !closing && data.keepCurrentWidgets
   const normalizedWidgets = closing || keepCurrentWidgets ? [] : data.widgets
-    .map((widget, idx) => normalizeLlmWidget(widget, idx, context))
+    .map((widget, idx) => normalizeLlmWidget(widget, idx))
     .filter((item): item is PrevisitWidget => item !== undefined)
 
   const assistantMessage = sanitizeText(data.assistantMessage, 500)
-  if (!assistantMessage) return undefined
+  if (!assistantMessage || normalizedWidgets.length !== data.widgets.length) return undefined
   if (!closing && !keepCurrentWidgets && data.questionTool && data.questionTool in widgetTools) {
     const widget = normalizedWidgets[0]
     if (!widget) return undefined
@@ -576,10 +561,18 @@ export function buildLlmAgentTurnResponse(
       if (widget.multi) widget.layout = 'cards'
     }
   }
-  if (!closing && !keepCurrentWidgets && data.questionTool !== 'ask_free_text' && normalizedWidgets.length === 0) {
+  if (!closing && !keepCurrentWidgets && normalizedWidgets.length === 0 && data.questionTool !== 'ask_free_text') {
     const widget = runQuestionTool(data.questionTool ?? 'none', assistantMessage, isEarComplaint(input))
     if (widget) normalizedWidgets.push(widget)
     else if (data.questionTool) return undefined
+  }
+  if (data.widgets.length && normalizedWidgets[0]?.kind === 'choice_cards' && asksAllergyHistory(assistantMessage)) {
+    normalizedWidgets[0] = allergyHistoryWidget()
+  }
+  const choice = normalizedWidgets[0]
+  if (choice?.kind === 'choice_cards' && !choice.multi
+    && choice.options.every(option => /^(是的?|不是|有|没有|无|否|不确定|说不清|不清楚)$/u.test(option.title))) {
+    normalizedWidgets[0] = dizzinessWidget(assistantMessage) ?? choice
   }
   const capturedNote = sanitizeText(data.capturedNote, 200)
   const positiveFindings = data.positiveFindings
@@ -590,7 +583,6 @@ export function buildLlmAgentTurnResponse(
     .map(item => sanitizeText(item, 120))
     .filter(item => item.length > 0)
     .slice(0, 6)
-  const inferredDuration = sanitizeText(data.inferredDuration, 64)
   const clinicalFocus = closing ? '' : sanitizeText(data.clinicalFocus, 120)
 
   const response = previsitAssistResponseSchema.safeParse({
@@ -601,7 +593,7 @@ export function buildLlmAgentTurnResponse(
     ...(clinicalFocus.length > 0 ? { clinicalFocus } : {}),
     widgets: normalizedWidgets,
     ...(keepCurrentWidgets ? { keepCurrentWidgets: true } : {}),
-    factPatch: input.imageExcerpts ? {
+    factPatch: input?.imageExcerpts ? {
       ...(keepCurrentWidgets && capturedNote && input.latestUserMessage.includes(capturedNote) ? { capturedNote } : {}),
       positiveFindings: [],
       deniedFindings: [],
@@ -609,7 +601,6 @@ export function buildLlmAgentTurnResponse(
       ...(capturedNote.length > 0 ? { capturedNote } : {}),
       positiveFindings,
       deniedFindings,
-      ...(inferredDuration.length > 0 ? { inferredDuration } : {}),
     },
     redFlags: [],
   })
@@ -820,8 +811,6 @@ function completeRuleTurn(subject: string, clinicalFocus = '诊前摘要已就�
 
 function buildSafetyTailTurn(params: {
   readonly subject: string
-  readonly assistantText: string
-  readonly hasFinding: (fragment: string) => boolean
   readonly preMedDone: boolean
   readonly chronicDone: boolean
   readonly allergyDone: boolean
@@ -832,7 +821,7 @@ function buildSafetyTailTurn(params: {
   readonly skipChronic?: boolean
 }): PrevisitAssistResponse {
   const { subject, redFlags } = params
-  if (!params.skipPreMed && !params.preMedDone && !params.hasFinding('诊前')) {
+  if (!params.skipPreMed && !params.preMedDone) {
     return buildQuickChoiceTurn({
       id: 'tail_pre_med',
       title: '诊前自行用药情况',
@@ -862,37 +851,49 @@ function buildSafetyTailTurn(params: {
       redFlags,
     })
   }
-  if (!params.allergyDone && !params.hasFinding('药物过敏')) {
-    return buildQuickChoiceTurn({
-      id: 'tail_allergy',
-      title: '药物或食物过敏史',
+  if (!params.allergyDone) {
+    return {
+      mode: 'turn', source: 'rules', action: 'ask',
       assistantMessage: `${subject}对什么药物或食物过敏吗？`,
       clinicalFocus: '过敏史核对',
-      options: [
-        { id: 'al_none', title: '无已知药物过敏', allergyStatus: 'none-known' },
-        { id: 'al_beta', title: '青霉素 / 头孢过敏', allergyStatus: 'reported', allergies: ['青霉素类或头孢类，具体待核实'] },
-        { id: 'al_other', title: '其他药物 / 食物过敏', allergyStatus: 'reported', allergies: ['其他药物/食物'] },
-        { id: 'al_unsure', title: '不太清楚', findingLabel: '药物过敏核实', findingValue: '患者暂不确定药物过敏史' },
-      ],
-      redFlags,
-    })
+      widgets: [allergyHistoryWidget()],
+      factPatch: { positiveFindings: [], deniedFindings: [] },
+      redFlags: [...redFlags],
+    }
   }
   return completeRuleTurn(subject)
+}
+
+export function safetyAnswers(
+  input: PrevisitAgentTurnInput,
+  state?: import('@clinmesh/contracts/agent-sessions').PrevisitFactState,
+) {
+  const answered = (field: string, labels: readonly string[]) => state?.facts.some(f => f.field === field && f.status !== 'conflict')
+    || input.agentFindings.some(f => labels.includes(f.label))
+  return {
+    preMedDone: Boolean(input.preVisitMedication) || answered('诊前用药', ['诊前用药', '院前用药']),
+    chronicDone: input.chronicStatus !== 'unanswered' || answered('既往病史', ['既往病史', '慢性病史', '既往慢病史']),
+    allergyDone: input.allergyStatus !== 'unanswered' || answered('过敏史', ['过敏史', '过敏史核实', '药物过敏', '药物过敏核实']),
+  }
+}
+
+export function requestsCompletion(text: string) {
+  return /^(?:我想|我要|请|麻烦)?(?:结束(?:问诊|预问诊)?|不想再?答了|不问了|先到这里|就到这[里吧了]*|先提交|不想再?回答了|直接提交)[。！!吧了]*$/u.test(text.trim())
 }
 
 export function remainingSafetyTurn(
   input: PrevisitAgentTurnInput,
   state: import('@clinmesh/contracts/agent-sessions').PrevisitFactState,
+  visitKind: PrevisitIntakeContext['visitKind'] = 'initial',
 ): PrevisitAssistResponse | undefined {
-  const answered = (field: string) => state.facts.some(f => f.field === field && f.status !== 'conflict')
-    || input.agentFindings.some(f => f.label.includes(field))
-  const preMedDone = Boolean(input.preVisitMedication) || answered('诊前用药')
-  const chronicDone = input.chronicStatus !== 'unanswered' || answered('既往病史')
-  const allergyDone = input.allergyStatus !== 'unanswered' || answered('过敏史') || answered('药物过敏')
+  if (requestsCompletion(input.latestUserMessage)) return undefined
+  const { preMedDone, chronicDone, allergyDone } = safetyAnswers(input, state)
+  if (visitKind === 'revisit' && allergyDone) return undefined
   if (preMedDone && chronicDone && allergyDone) return undefined
   return buildSafetyTailTurn({
-    subject: input.respondent === 'family' ? '患者' : '您', assistantText: '', hasFinding: () => false,
+    subject: input.respondent === 'family' ? '患者' : '您',
     preMedDone, chronicDone, allergyDone, redFlags: [],
+    skipPreMed: visitKind === 'revisit', skipChronic: visitKind === 'revisit',
   })
 }
 
@@ -930,19 +931,9 @@ export function buildSmartRuleAgentTurn(
   const askedText = (marker: string) => assistantText.includes(marker)
 
   const hasDuration = Boolean(input.duration) || hasFinding('病程') || hasFinding('起病时间')
-    || /(?:几小时|半天|\d+\s*(?:小时|分钟|天|周|个?月)|昨天|前天|今天刚|上周|持续.{0,6}(?:天|周|月|年)|发作.{0,6}(?:天|周|月|年)|超过\s*1\s*个月)/u.test(combinedUserText)
+    || (!state && /(?:几小时|半天|\d+\s*(?:小时|分钟|天|周|个?月)|昨天|前天|今天刚|上周|持续.{0,6}(?:天|周|月|年)|发作.{0,6}(?:天|周|月|年)|超过\s*1\s*个月)/u.test(combinedUserText))
   const hasTimingOrTrigger = Boolean(input.timing) || hasFinding('诱因') || hasFinding('规律')
-  const preMedDone = Boolean(input.preVisitMedication)
-    || hasFinding('诊前')
-    || askedText('自己先吃过药')
-    || askedText('滴耳液、感冒药')
-    || askedText('吃过胃药')
-    || askedText('吃过退烧药')
-    || askedText('吃降压或降脂药')
-    || askedText('吃降糖药、降压药')
-    || askedText('吃过什么药吗')
-  const chronicDone = input.chronicStatus !== 'unanswered' || askedText('以前得过哪些病')
-  const allergyDone = input.allergyStatus !== 'unanswered' || askedText('对什么药物或食物过敏吗')
+  const { preMedDone, chronicDone, allergyDone } = safetyAnswers(input, state)
   const hasExplicitAbdomenRegion = /(?:右上腹|左上腹|右下腹|左下腹|上腹正中|下腹正中|肚脐周围|脐周|心窝|阑尾区)/u.test(combinedUserText)
   const hasExplicitChestRegion = /(?:胸骨后|心前区|左侧胸口|右侧胸口)/u.test(combinedUserText)
 
@@ -953,7 +944,7 @@ export function buildSmartRuleAgentTurn(
       assistantMessage: '收到您的资料了，我会整理好供接诊医生查看。',
     }
   }
-  if (input.isInterjection || /[？?]|什么叫|什么是|有哪些|是什么|什么意思|怎么选|怎么填/u.test(input.latestUserMessage)) {
+  if (input.isInterjection || (input.latestUserMessage && !previsitStatement(input.latestUserMessage))) {
     const explained = explainPrevisitUserQuestion(input.latestUserMessage, subject)
     return {
       mode: 'turn',
@@ -970,6 +961,8 @@ export function buildSmartRuleAgentTurn(
       redFlags,
     }
   }
+
+  if (requestsCompletion(input.latestUserMessage)) return completeRuleTurn(subject, '患者主动结束', '已整理您提供的情况，请核对后自行提交。')
 
   // 2. Hard ceiling at turn >= MAX_AGENT_TURNS (8)
   if (input.turnNumber >= MAX_AGENT_TURNS) {
@@ -1036,8 +1029,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1054,7 +1045,7 @@ export function buildSmartRuleAgentTurn(
 
   // ── Route A: Chronic Revisit (4 Focused Conversational Turns) ──
   if (intent === 'revisit') {
-    if (!hasFinding('服药规律性') && !askedText('按时规律吗')) {
+    if (!input.revisitAdherence && !hasFinding('服药规律性') && !askedText('按时规律吗')) {
       return buildQuickChoiceTurn({
         id: 'revisit_adherence',
         title: '近期服药规律性',
@@ -1069,7 +1060,7 @@ export function buildSmartRuleAgentTurn(
         redFlags,
       })
     }
-    if (!hasFinding('复诊诉求') && !askedText('重点处理哪件事')) {
+    if (!input.revisitNeeds?.length && !hasFinding('复诊诉求') && !askedText('重点处理哪件事')) {
       return buildQuickChoiceTurn({
         id: 'revisit_needs',
         title: '本次复诊主要诉求',
@@ -1100,11 +1091,9 @@ export function buildSmartRuleAgentTurn(
         redFlags,
       })
     }
-    if (!allergyDone && !hasFinding('药物过敏')) {
+    if (!allergyDone) {
       return buildSafetyTailTurn({
         subject,
-        assistantText,
-        hasFinding,
         preMedDone: true,
         chronicDone: true,
         allergyDone,
@@ -1169,8 +1158,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1265,8 +1252,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1349,8 +1334,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1431,8 +1414,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1498,8 +1479,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1575,8 +1554,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1634,8 +1611,6 @@ export function buildSmartRuleAgentTurn(
     }
     return buildSafetyTailTurn({
       subject,
-      assistantText,
-      hasFinding,
       preMedDone,
       chronicDone,
       allergyDone,
@@ -1693,8 +1668,6 @@ export function buildSmartRuleAgentTurn(
 
   return buildSafetyTailTurn({
     subject,
-    assistantText,
-    hasFinding,
     preMedDone,
     chronicDone,
     allergyDone,

@@ -961,6 +961,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           usageContext: input.usageContext,
           userPayload: input.userPayload,
           validate: input.validate,
+          validationFeedback: input.validationFeedback,
         }
         if (target.kind === 'active') {
           return target.registry.completeStructuredJson(target.config, {

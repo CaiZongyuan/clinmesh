@@ -306,7 +306,10 @@ export interface ReportParseStats {
 // Distinct fields keep a report row from being accepted as a drug without a strength.
 const combinedMedicationSchema = z.strictObject({
   kind: z.literal('medication-box'),
-  items: z.array(z.strictObject({ drugName: z.string(), strength: z.string().optional() })).min(1).max(5),
+  items: z.array(z.object({
+    drugName: z.string(), strength: z.union([z.string(), z.number()]).nullish(), unit: z.string().nullish(),
+    reference: z.never().optional(), flag: z.never().optional(),
+  })).min(1),
 })
 
 export function parsePrevisitRecognition(

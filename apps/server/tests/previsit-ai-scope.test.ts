@@ -56,6 +56,23 @@ describe('各科预问诊仅采集自述和解释术语', () => {
     expect(isValidAgentTurnLlmOutput({ ...output, action: 'complete' })).toBe(false)
   })
 
+  it('药物和食物过敏史使用明确选项并保留未知状态', () => {
+    const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 6, respondent: 'self', latestUserMessage: '无常见慢病' })
+    if (input.mode !== 'turn') throw new Error('Expected turn')
+    const output = { ...turn, questionTool: 'ask_yes_no', assistantMessage: '既往病史记下来了。最后核对一下：您对药物或食物有过敏的情况吗？' }
+    const result = buildLlmAgentTurnResponse(JSON.stringify(output), {
+      departmentId: 'general', departmentNameZh: '全科', departmentNameEn: 'General',
+      visitKind: 'initial', ageBand: 'adult', sex: 'male',
+    }, input)
+    expect(result?.widgets).toMatchObject([{ id: 'tail_allergy', options: [
+      { title: '无已知过敏', allergyStatus: 'none-known' },
+      { title: '药物过敏', allergyStatus: 'reported' },
+      { title: '食物过敏', allergyStatus: 'reported' },
+      { title: '药物和食物都过敏', allergyStatus: 'reported' },
+      { title: '不确定', allergyStatus: 'unanswered' },
+    ] }])
+  })
+
   it('普通追问只保留一个问题，多个问题触发重试，流式预览不泄出后续问题', () => {
     const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '耳鸣' })
     if (input.mode !== 'turn') throw new Error('Expected turn')
@@ -112,12 +129,34 @@ describe('各科预问诊仅采集自述和解释术语', () => {
       imageExcerpts: [excerpt], collectedFacts: { freeNote: '左耳耳鸣三天' },
     })
     const result = buildLlmAgentTurnResponse(JSON.stringify({
-      ...turn, assistantMessage, keepCurrentWidgets, capturedNote: excerpt, inferredDuration: '一个月',
+      ...turn, assistantMessage, keepCurrentWidgets, questionTool: keepCurrentWidgets ? 'none' : 'ask_yes_no',
+      capturedNote: excerpt, inferredDuration: '一个月',
     }), context, input)
     expect(result?.assistantMessage).toBe(assistantMessage)
     expect(Boolean(result?.keepCurrentWidgets)).toBe(keepCurrentWidgets)
+    expect(result?.widgets).toMatchObject(keepCurrentWidgets ? [] : [{ kind: 'choice_cards', id: 'ask_yes_no' }])
     expect(result?.factPatch).toEqual({ positiveFindings: [], deniedFindings: [] })
     expect(buildSmartRuleAgentTurn(context, input).keepCurrentWidgets).toBe(true)
+  })
+
+  it('图文同发且安全核对完成时可以收尾，图片及药盒不作为患者自述', () => {
+    const context = { departmentId: 'general', departmentNameZh: '全科', departmentNameEn: 'General',
+      visitKind: 'initial', ageBand: 'adult', sex: 'male' } as const
+    const input = previsitAssistInputSchema.parse({
+      mode: 'turn', turnNumber: 7, respondent: 'self', latestUserMessage: '没有药物过敏',
+      freeNote: '左耳耳鸣三天', allergyStatus: 'none-known', chronicStatus: 'none', preVisitMedication: '未用药',
+      imageExcerpts: ['报告摘录：左耳听阈 45 dB HL', '药盒摘录：合成片 10 mg'],
+    })
+    if (input.mode !== 'turn') throw new Error('Expected a conversation turn')
+    const response = buildLlmAgentTurnResponse(JSON.stringify({
+      ...turn, action: 'complete', questionTool: 'none', clinicalFocus: '',
+      assistantMessage: '资料已收到，提交后会交给医生。您说左耳耳鸣三天，没有药物过敏，请核对后提交。',
+      positiveFindings: ['已服用合成片'], capturedNote: '左耳听阈 45 dB HL',
+    }), context, input)
+    expect(response).toMatchObject({
+      action: 'complete', widgets: [], factPatch: { positiveFindings: [], deniedFindings: [] },
+    })
+    expect(response?.factPatch?.capturedNote).toBeUndefined()
   })
 
   it('模型可在不同轮次再次使用部位图', () => {
@@ -240,7 +279,7 @@ describe('各科预问诊仅采集自述和解释术语', () => {
         if (w?.kind === 'choice_cards') {
           expect(w.multi).toBe(false)
           expect(w.layout).toBe('capsules')
-          expect(w.options.length).toBeLessThanOrEqual(4)
+          expect(w.options.length).toBeLessThanOrEqual(w.id === 'tail_allergy' ? 5 : 4)
           const first = w.options[0]!
           askedWidgetKinds.push('choice_cards')
           transcript.push({ role: 'assistant', text: res.assistantMessage ?? '' }, { role: 'user', text: first.title })

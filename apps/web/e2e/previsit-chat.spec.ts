@@ -64,7 +64,7 @@ test('管理员在全屏聊天查看其他设备的试诊、自动刷新和只�
   }
 })
 
-test('心内科试诊先确认耳鸣主诉，患者核实左右耳后保留每轮来源', async ({ request, webRoot }) => {
+test('心内科试诊点选耳鸣后直接询问侧别，患者核实左右耳后保留每轮来源', async ({ request, webRoot }) => {
   const server = await startBrowserServer(webRoot, { previsitTrialEntry: true })
   try {
     const origin = server.origin
@@ -83,9 +83,8 @@ test('心内科试诊先确认耳鸣主诉，患者核实左右耳后保留每�
       return response.json()
     }
     const first = await send('耳鸣 / 听力下降')
-    expect(first.widgets[0].options.map((item: { title: string }) => item.title)).toContain('两者都有')
-    const second = await send('耳鸣或听力下降')
-    expect(second.widgets[0].id).toBe('ear_side')
+    expect(first.widgets[0].id).toBe('ear_side')
+    expect(first.widgets[0].options.map((item: { title: string }) => item.title)).toEqual(['左耳', '右耳', '双耳都有', '说不清哪边'])
     await send('左耳')
     const conflict = await send('右耳')
     expect(conflict.widgets[0].id).toBe('verify_fact')

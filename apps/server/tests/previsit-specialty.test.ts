@@ -14,6 +14,21 @@ function turn(latestUserMessage: string, previous?: PrevisitFactState, extra = {
 }
 
 describe('预问诊专科与患者事实', () => {
+  it.each([
+    ['cardiology', '心内科', 'ear_hearing', '耳鸣 / 听力下降', 'ent'],
+    ['ent', '耳科', 'gen_chest_pain', '胸痛 / 胸闷 / 心慌', 'cardiology'],
+  ])('在 %s 点选明确主诉后直接追问细节', (departmentId, departmentNameZh, id, title, focus) => {
+    const input = previsitAssistInputSchema.parse({
+      mode: 'turn', respondent: 'self', turnNumber: 1, latestUserMessage: title, selectedComplaints: [id],
+    })
+    if (input.mode !== 'turn') throw new Error('turn')
+    const plan = preparePrevisitTurn({ ...context, departmentId, departmentNameZh }, input)
+    expect(plan.clarification).toBeUndefined()
+    expect(plan.state.focus).toBe(focus)
+    expect(plan.skills).toContain(focus + '-intake')
+    expect(plan.prompt).not.toContain('先单独确认本次最想解决的问题')
+  })
+
   it('心内科耳鸣先澄清，确认后不因历史胸痛反复切换', () => {
     const first = turn('耳鸣 / 听力下降')
     expect(first.clarification?.assistantMessage).toContain('主要')
@@ -100,4 +115,112 @@ it('时间回答支持从粗到细，真正矛盾的日期仍须核对', () => {
   expect(detail.state.facts.filter(f => f.field === '病程')).toMatchObject([{ value: '三周' }])
   expect(turn('3周前', detail.state).clarification).toBeUndefined()
   expect(turn('昨天', detail.state).clarification?.widgets?.[0]?.id).toBe('verify_fact')
+})
+
+it('追问单次时长时，患者可以先更正起病时间再回答时长', () => {
+  const first = turn('昨天', { ...turn('胸痛').state, awaiting: '病程' })
+  const corrected = turn('我记错了 是5天前开始痛的', { ...first.state, awaiting: '单次发作时长' }, {
+    duration: '昨天', agentFindings: [{ label: '起病时间', value: '昨天' }],
+  })
+  expect(corrected.payload.collectedFacts).toMatchObject({ duration: '5天', agentFindings: [] })
+  expect(corrected.state.facts.filter(f => f.field === '病程')).toMatchObject([{ value: '5天', status: 'confirmed' }])
+  expect(corrected.pending).toContain('单次发作时长')
+  const next = turn('超过5分钟', { ...corrected.state, awaiting: '单次发作时长' })
+  expect(next.clarification).toBeUndefined()
+  expect(next.state.facts.filter(f => f.field === '单次发作时长')).toMatchObject([{ value: '超过5分钟' }])
+  expect(turn('每次持续20分钟', next.state).clarification?.widgets?.[0]?.id).toBe('verify_fact')
+})
+
+it.each(['5天前开始，每次持续10分钟', '5天前开始每次持续10分钟', '每次持续10分钟，5天前开始'])('同轮区分起病和单次时长：%s', text => {
+  const next = turn(text, { ...turn('胸痛').state, awaiting: '单次发作时长' })
+  expect(next.clarification).toBeUndefined()
+  expect(next.state.facts.find(f => f.field === '病程')?.value).toBe('5天')
+  expect(next.state.facts.find(f => f.field === '单次发作时长')?.value).toBe('10分钟')
+})
+
+it('相对起病时间优先于单位，单次时长可以按天回答', () => {
+  const onset = turn('30分钟前开始', { ...turn('胸痛').state, awaiting: '单次发作时长' })
+  expect(onset.state.facts.find(f => f.field === '病程')?.value).toBe('30分钟')
+  const next = turn('2天', { ...turn('头痛').state, awaiting: '单次发作时长' })
+  expect(next.state.facts.find(f => f.field === '单次发作时长')?.value).toBe('2天')
+})
+
+describe('核对选项按原字段消解', () => {
+  it.each([
+    ['病程', '几天前', '一年'],
+    ['单次发作时长', '2天', '超过5分钟'],
+    ['耳鸣性质', '嘶嘶声（像电流声）', '其他声音'],
+    ['头晕', '头晕', '没有头晕'],
+    ['眩晕', '天旋地转', '没有天旋地转'],
+  ])('%s 核对时不改写其他字段', (field, first, second) => {
+    const state = turn('胸痛').state
+    for (const text of [first, second]) state.facts.push({
+      field, value: text.replace(/^没有/u, ''), quote: text, denied: text.startsWith('没有'),
+      turn: 1, respondent: 'self', status: 'conflict',
+    })
+    for (const answer of [first, second, '说不清']) {
+      const next = turn(answer, state)
+      expect(next.clarification).toBeUndefined()
+      expect(next.state.facts).toHaveLength(2)
+      expect(next.state.facts.at(-1)).toMatchObject({
+        field, quote: answer, denied: answer.startsWith('没有'),
+        status: answer === '说不清' ? 'uncertain' : answer.startsWith('没有') ? 'denied' : 'confirmed',
+      })
+    }
+  })
+})
+
+it.each(['未自行服药', '未自行用药', '还没开始吃药'])('%s 记为否认用药', text => {
+  const state = turn(text).state
+  expect(state.facts).toMatchObject([{ field: '诊前用药', status: 'denied' }])
+  expect(turn('吃过阿司匹林', state).clarification?.widgets?.[0]?.id).toBe('verify_fact')
+})
+
+it.each([
+  ['左耳耳鸣不伴眩晕', '耳鸣', '眩晕'], ['耳鸣无明显眩晕', '耳鸣', '眩晕'],
+  ['右耳耳鸣、无听力下降', '耳鸣', '听力下降'], ['没有胸闷有心慌', '心慌', '胸闷'],
+  ['左耳耳鸣未出现耳痛', '耳鸣', '耳痛'], ['胸闷不心悸', '胸闷', '心悸'],
+])('%s 按局部语义判断否定', (text, yes, no) => {
+  const { facts } = turn(text).state
+  expect(facts.find(f => f.field === yes)?.status).toBe('reported')
+  expect(facts.find(f => f.field === no)?.status).toBe('denied')
+  if (text.startsWith('左耳')) expect(facts.find(f => f.field === '患耳侧别')?.value).toBe('左耳')
+})
+
+it.each(['突然耳聋两天了', '突聋', '耳朵嗡嗡响', '听力减退', '耳堵'])('%s 识别耳科主诉', text => {
+  expect(turn(text, undefined, { selectedComplaints: ['ear_hearing'] }).skills).toContain('ent-intake')
+})
+
+it.each(['高血压5年了', '3年前做过支架', '近 7 天吃过阿司匹林', '24 小时反复 ≥2 次', '一天发作好几次', '一周两三次', '昨天吃了阿司匹林', '每次发作前5分钟有心慌'])('%s 不污染时间字段', text => {
+  expect(turn(text).state.facts.filter(f => ['病程', '单次发作时长'].includes(f.field))).toEqual([])
+})
+
+it.each(['过敏史', '既往病史', '诊前用药'])('纠正起病时间不能代答%s', awaiting => {
+  const state = { ...turn('胸痛昨天开始').state, awaiting }
+  expect(turn('我记错了，是5天之前开始的', state).state.facts.some(f => f.field === awaiting)).toBe(false)
+  expect(turn('不是', state).state.facts.find(f => f.field === awaiting)?.denied).toBe(true)
+})
+
+it.each([['十五天','15天'], ['二十天','20天'], ['半小时','30分钟'], ['五分钟','5分钟'], ['一至五分钟','1～5分钟']])('%s 与 %s 是同一时间', (a, b) => {
+  const first = turn('每次持续' + a)
+  expect(turn('每次持续' + b, first.state).clarification).toBeUndefined()
+})
+
+it('保留宽泛范围并支持细化，自然语言日期可以纠正先前时间', () => {
+  const broad = turn('一年或更早', { ...turn('胸痛').state, awaiting: '病程' })
+  expect(broad.state.facts.at(-1)?.value).toBe('一年或更早')
+  expect(turn('三年了', broad.state).clarification).toBeUndefined()
+  for (const [text, value] of [['是5天之前开始痛的', '5天'], ['上周一开始的', '上周一']] as const) {
+    const next = turn('我记错了，' + text, { ...turn('昨天').state, awaiting: '单次发作时长' })
+    expect(next.state.facts).toMatchObject([{ field: '病程', value, status: 'confirmed' }])
+  }
+  expect(turn('发烧咳嗽三天了').state.facts.find(f => f.field === '病程')?.value).toBe('三天')
+})
+
+it('既往病史、伴随诱因、耳鸣性质和新增专科症状可分别记录', () => {
+  expect(turn('我有高血压').state.facts.find(f => f.field === '既往病史')?.status).toBe('reported')
+  expect(turn('快走也痛', turn('爬楼胸痛').state).clarification).toBeUndefined()
+  expect(turn('还有蝉鸣声', turn('胸痛，耳鸣嗡嗡响').state).clarification).toBeUndefined()
+  const confirmed = turn('耳鸣或听力下降', turn('耳鸣').state)
+  expect(turn('还有胸痛', confirmed.state).state.focus).toBe('both')
 })

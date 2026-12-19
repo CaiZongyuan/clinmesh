@@ -1894,6 +1894,7 @@ export class ClinMeshProviderRegistry {
       readonly systemPrompt: string
       readonly userPayload: unknown
       readonly signal?: AbortSignal | undefined
+      readonly validationFeedback?: (() => string) | undefined
       readonly validate?: ((value: unknown) => boolean) | undefined
       readonly usageContext: ModelUsageContext
       readonly maxAttempts?: 1 | 2 | undefined
@@ -2042,7 +2043,7 @@ export class ClinMeshProviderRegistry {
               },
               {
                 role: 'user',
-                content: '你的上一条输出未能通过 JSON Schema 校验。请仅输出严格符合上述 JSON Schema 的单个 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。',
+                content: (input.validationFeedback?.() || '你的上一条输出未能通过 JSON Schema 校验。') + '请仅输出严格符合上述 JSON Schema 的单个 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。',
                 timestamp: Date.now() + 1,
               },
             )

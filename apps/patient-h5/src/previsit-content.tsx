@@ -14,6 +14,7 @@ import type { VoiceCloseReason } from '@clinmesh/contracts/voice'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   PREVISIT_MAX_ATTACHMENTS,
+  previsitStatement,
   type PrevisitAgentFinding,
   type PrevisitAllergyStatus,
   type PrevisitAssistInput,
@@ -63,7 +64,7 @@ import {
   XIcon,
 } from './icons.tsx'
 import { canRecognize, useAttachmentPreviews, type AttachmentPreview, type RecognizeAttachment } from './previsit-recognition.tsx'
-import { PrevisitReportCard } from './previsit-report.tsx'
+import { PrevisitMedicationCard, PrevisitReportCard } from './previsit-report.tsx'
 import { PrevisitWidgetDeck, type PrevisitWidgetTurnSubmission } from './previsit-widgets.tsx'
 
 const PREVISIT_BRAND_TITLE = '中山医院诊前助手'
@@ -102,6 +103,7 @@ interface StreamMessage {
   readonly sourceAttachment?: string
   readonly recognized?: boolean
   readonly report?: PrevisitReport
+  readonly medication?: boolean
   readonly previewed?: boolean
   readonly badge?: string
   readonly capturedNote?: boolean
@@ -611,7 +613,15 @@ export function PrevisitContent({
       badge: `${title}${count > 1 ? ` ${index + 1}` : ''} · ${recognized ? 'AI 摘录待核对' : '未识别'}`,
       sourceAttachment: file.attachmentId, recognized,
       ...(report ? { report } : {}),
+      medication: recognized && !report && (file.kind === 'medication-box' || file.kind === 'report-or-medication'),
     }
+  }
+
+  function previewSource(id: string | undefined) {
+    const source = view.attachments.find(item => item.attachmentId === id)
+    if (!source) return
+    reloadPreview(source.attachmentId)
+    setPreviewModalRef(source)
   }
 
   async function retryRecognition(file: PrevisitAttachmentRef) {
@@ -732,6 +742,13 @@ export function PrevisitContent({
           chronicStatus: params.nextDraft.chronicStatus,
           ...(params.nextDraft.preVisitMedication ? { preVisitMedication: params.nextDraft.preVisitMedication } : {}),
           latestUserMessage: params.latestMessageForAgent.slice(0, 390),
+          ...(params.fromComposer && params.latestMessageForAgent && !previsitStatement(params.latestMessageForAgent)
+            && !imageExcerpts.length ? { isInterjection: true } : {}),
+          ...(isRevisit ? {
+            ...(params.nextDraft.revisitChange ? { revisitChange: params.nextDraft.revisitChange } : {}),
+            ...(params.nextDraft.revisitAdherence ? { revisitAdherence: params.nextDraft.revisitAdherence } : {}),
+            revisitNeeds: [...params.nextDraft.revisitNeeds],
+          } : {}),
           ...(imageExcerpts.length ? { imageExcerpts } : {}),
         }, text => {
           previewed = text.length > 0
@@ -745,7 +762,7 @@ export function PrevisitContent({
           }])
           return
         }
-        if (params.fromComposer && /[？?]|什么叫|什么是|有哪些|是什么|什么意思|怎么选|怎么填/u.test(params.latestMessageForAgent)) {
+        if (params.fromComposer && !previsitStatement(params.latestMessageForAgent)) {
           setPhase(phase)
           const fallback = explainPrevisitUserQuestion(params.latestMessageForAgent, subjectPronoun)
           setMessages(prev => [
@@ -791,7 +808,10 @@ export function PrevisitContent({
       setDraft({
         ...base,
         freeNote: appendNote ? [base.freeNote.trim(), note].filter(Boolean).join('；') : base.freeNote,
-        duration: base.duration || duration || '',
+        duration: duration || base.duration,
+        agentFindings: duration
+          ? base.agentFindings.filter(item => !/^(病程|起病时间)$/u.test(item.label))
+          : base.agentFindings,
       })
 
       setMessages(prev => [
@@ -854,12 +874,9 @@ export function PrevisitContent({
       selectedComplaints: [option.id],
     }
     setDraft(nextDraft)
-    const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
-      ? `${option.title}，${nextDraft.freeNote.trim()}`
-      : option.title
     void dispatchAgentTurn({
       userBubbleText: option.title,
-      latestMessageForAgent,
+      latestMessageForAgent: option.title,
       nextDraft,
       currentAskedKinds: askedWidgetKinds,
     })
@@ -873,12 +890,9 @@ export function PrevisitContent({
       revisitChange: item,
     }
     setDraft(nextDraft)
-    const latestMessageForAgent = nextDraft.freeNote.trim().length > 0
-      ? `${item}，${nextDraft.freeNote.trim()}`
-      : item
     void dispatchAgentTurn({
       userBubbleText: item,
-      latestMessageForAgent,
+      latestMessageForAgent: item,
       nextDraft,
       currentAskedKinds: askedWidgetKinds,
     })
@@ -1803,7 +1817,7 @@ export function PrevisitContent({
     }
     if (draft.allergyStatus === 'none-known') rows.push({ label: '药物过敏', value: '无已知药物过敏' })
     else if (draft.allergyStatus === 'reported' && draft.selectedAllergies.length > 0) {
-      rows.push({ label: '药物过敏', value: draft.selectedAllergies.join('、') })
+      rows.push({ label: '过敏史', value: draft.selectedAllergies.join('、') })
     }
     if (draft.chronicStatus === 'none') rows.push({ label: '既往慢病', value: '否认常见慢病' })
     else if (draft.chronicStatus === 'reported' && draft.selectedChronic.length > 0) {
@@ -2024,19 +2038,12 @@ export function PrevisitContent({
           ) : (
             <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
               {msg.recognized ? (
-                <details className="cm-ai-bubble">
+                <details className="cm-ai-bubble" open={Boolean(msg.report) || msg.medication}>
                   <summary>{msg.badge}</summary>
                   {msg.report ? (
-                    <PrevisitReportCard
-                      report={msg.report}
-                      onPreview={() => {
-                        const source = view.attachments.find(item => item.attachmentId === msg.sourceAttachment)
-                        if (source) {
-                          reloadPreview(source.attachmentId)
-                          setPreviewModalRef(source)
-                        }
-                      }}
-                    />
+                    <PrevisitReportCard report={msg.report} onPreview={() => previewSource(msg.sourceAttachment)} />
+                  ) : msg.medication ? (
+                    <PrevisitMedicationCard text={msg.text} onPreview={() => previewSource(msg.sourceAttachment)} />
                   ) : <div className="cm-ai-text">{msg.text}</div>}
                 </details>
               ) : (

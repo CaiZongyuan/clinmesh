@@ -211,9 +211,9 @@ test('Preview 周明远二维码预问诊全链路：签发码 → 手机扫码�
   await expect(mobilePage.getByText('已顺手记入病情摘要')).toHaveCount(0)
   await mobilePage.getByRole('button', { name: '高血压 / 高血脂', exact: true }).click()
 
-  // 第 7 轮：药物过敏史选择“不太清楚”（保留 unanswered，验证后端严禁脑补“无过敏”）
-  await expect(mobilePage.getByRole('button', { name: '不太清楚', exact: true })).toBeVisible({ timeout: 10_000 })
-  await mobilePage.getByRole('button', { name: '不太清楚', exact: true }).click()
+  // 第 7 轮：药物过敏史选择“不确定”（保留 unanswered，验证后端严禁脑补“无过敏”）
+  await expect(mobilePage.getByRole('button', { name: '不确定', exact: true })).toBeVisible({ timeout: 10_000 })
+  await mobilePage.getByRole('button', { name: '不确定', exact: true }).click()
   await expect(mobilePage.getByRole('alert')).toHaveCount(0)
 
   // 第 8 轮：完成收尾并确认提交给医生 -> 回执页无任何红旗警告框
@@ -307,7 +307,7 @@ test('双耳耳鸣从更早细化到三周，起病方式只问一次，摘要�
     await click('都没有')
     await click('未自行用药')
     await click('无常见慢病')
-    await click('无已知药物过敏')
+    await click('无已知过敏')
     await expect(page.getByRole('button', { name: '确认提交给医生' })).toBeVisible()
     await expect(page.getByText(/想和您核对一下/)).toHaveCount(0)
     const summary = page.getByText('已为您整理的诊前摘要').locator('../..')
@@ -318,6 +318,60 @@ test('双耳耳鸣从更早细化到三周，起病方式只问一次，摘要�
     await expect(summary).toContainText('药物过敏')
     await expect(summary).not.toContainText('更早')
     await expect(summary).not.toContainText('2 ~ 3 天')
+  } finally {
+    await app.close()
+  }
+})
+
+test('更正起病时间后仍可回答单次时长，下一轮不带旧日期', async ({ page, webRoot, patientRoot }) => {
+  const questions = [
+    ['ask_onset', '什么时候开始的？'],
+    ['ask_duration', '每次发作持续多久？'],
+    ['ask_duration', '更正已收到。每次发作持续多久？'],
+    ['ask_yes_no', '休息后能缓解吗？'],
+  ] as const
+  let index = 0
+  const app = await startBrowserServer(webRoot, {
+    patientRoot, previsitTrialEntry: true, previewMode: true, skipStartupExamVerification: true,
+    chatCompletionsProvider: {
+      async completeJson(input) {
+        const [questionTool, assistantMessage] = questions[index++]!
+        const output = {
+          action: 'ask', assistantMessage, questionTool, clinicalFocus: '时间', keepCurrentWidgets: false,
+          capturedNote: '', widgets: [],
+        }
+        if (index === 3) {
+          const fact = { field: '病程', quote: '上礼拜三才开始', value: '上礼拜三', polarity: 'reported', correction: true }
+          const interpretation = { intent: 'correction', nextField: '单次发作时长', facts: [fact] }
+          expect(input.validate?.({ ...output, interpretation: { ...interpretation, facts: [{ ...fact, value: '一年前' }] } })).toBe(false)
+          expect(input.validate?.({ ...output, interpretation })).toBe(true)
+          return { model: 'synthetic', content: JSON.stringify({ ...output, interpretation }) }
+        }
+        return { model: 'synthetic', content: JSON.stringify(output) }
+      },
+    },
+  })
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(app.origin + '/p/previsit?profile=cardiology')
+    const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+    await page.getByRole('button', { name: /诊前助手/ }).click()
+    await click('本人填写')
+    await click('胸痛 / 胸口发紧')
+    await click('昨天')
+    await expect(page.getByText('每次发作持续多久？', { exact: true })).toBeVisible()
+    await click('切换回文字输入')
+    await page.getByLabel('向医助补充病情或提问').fill('日期得往前挪，上礼拜三才开始')
+    await click('发送')
+    await expect(page.getByText('更正已收到。每次发作持续多久？')).toBeVisible()
+    const next = page.waitForRequest(request => request.url().includes('/previsit/assist') && request.method() === 'POST')
+    await click('超过5分钟')
+    const data = (await next).postDataJSON()
+    expect(data.duration).toBe('上礼拜三')
+    expect(data.agentFindings).toContainEqual({ label: '单次发作时长', value: '超过5分钟' })
+    expect(data.agentFindings).not.toContainEqual({ label: '起病时间', value: '昨天' })
+    await expect(page.getByText('休息后能缓解吗？')).toBeVisible()
+    await expect(page.getByText(/想和您核对一下/)).toHaveCount(0)
   } finally {
     await app.close()
   }
