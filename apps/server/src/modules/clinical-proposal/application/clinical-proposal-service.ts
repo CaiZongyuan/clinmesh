@@ -340,6 +340,15 @@ function alternateNote(a: ChangesetAgentDraftEntry, b: ChangesetAgentDraftEntry)
     && a.turnId.startsWith('ambient-trigger:') !== b.turnId.startsWith('ambient-trigger:')
 }
 
+function hiddenNote(draft: ChangesetAgentDraftEntry, drafts: readonly ChangesetAgentDraftEntry[]) {
+  return draft.turnId.startsWith('ambient-trigger:') && drafts.some(other => alternateNote(draft, other))
+}
+
+function previewDrafts(group: ClinicalChangesetGroupRow) {
+  const drafts = parseAgentDraftsJson(group.agent_draft_json)
+  return group.group_kind === 'clinical-note' ? drafts.filter(draft => !hiddenNote(draft, drafts)) : drafts
+}
+
 function conflictsWithNote(
   group: ClinicalChangesetGroupRow,
   payload: Record<string, unknown>,
@@ -2177,7 +2186,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
           if (bulkNote && (conflictsWithNote(group, payload, entry, signed)
             || group.report_summary?.reviewFields?.some(field => entry.fieldPath === 'clinicalNote.' + field)
-            || (entry.turnId.startsWith('ambient-trigger:') && drafts.some(other => alternateNote(entry, other))))) continue
+            || hiddenNote(entry, drafts))) continue
           const applied = applyAgentDraftEntryToPayload(payload, groupKind, entry, {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
@@ -2323,11 +2332,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       for (const { group, drafts } of targets) {
         if (drafts.length === 0) continue
 
+        const selectedNotes = targetIdSet && group.group_kind === 'clinical-note'
+          ? drafts.filter(entry => targetIdSet.has(entry.draftId)) : []
         const remaining: ChangesetAgentDraftEntry[] = []
         let removedInGroup = false
         for (const entry of drafts) {
           const matches = parsed.mode === 'entries'
-            ? targetIdSet!.has(entry.draftId)
+            ? targetIdSet!.has(entry.draftId) || selectedNotes.some(note => alternateNote(entry, note))
             : entry.turnId === parsed.turnId
           if (matches) {
             dismissedDraftIds.push(entry.draftId)
@@ -2361,7 +2372,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         }
       }
 
-      if (targetIdSet && dismissedDraftIds.length !== targetIdSet.size) {
+      if (targetIdSet && [...targetIdSet].some(id => !dismissedDraftIds.includes(id))) {
         throw new ClinicalProposalError('CHANGESET_DRAFT_NOT_FOUND', '未找到待丢弃的草稿，请核对组与草稿编号', 404)
       }
       if (dismissedDraftIds.length > 0) {
@@ -3396,7 +3407,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           plan: (typeof orderedPlans)[number],
           mode: 'static' | 'degraded',
         ): ChangesetSignPreviewGroupResult => {
-          const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
+          const unadoptedCount = previewDrafts(plan.group).length
           if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
             return {
               groupId: plan.group.group_id,
@@ -3494,7 +3505,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 index,
               })
 
-              const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
+              const unadoptedCount = previewDrafts(plan.group).length
               if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
                 internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,
@@ -3594,7 +3605,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           if (plan.groupKind !== 'clinical-note') continue
           const signed = signedNoteFields(outpatientBaseline)
           const result = groupResults.find(group => group.groupId === plan.group.group_id)!
-          for (const draft of parseAgentDraftsJson(plan.group.agent_draft_json)) {
+          for (const draft of previewDrafts(plan.group)) {
             if (!conflictsWithNote(plan.group, plan.payload, draft, signed)) continue
             result.status = 'blocked'
             result.issues.push({
@@ -3612,7 +3623,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           const hasAnyIssue = groupResults.some(group => group.issues.length > 0)
           const totalUnadoptedDrafts = loaded.allGroups
             .filter(group => group.status === 'draft')
-            .reduce((sum, group) => sum + parseAgentDraftsJson(group.agent_draft_json).length, 0)
+            .reduce((sum, group) => sum + previewDrafts(group).length, 0)
 
           const result = {
             changesetId: loaded.changeset.changeset_id,

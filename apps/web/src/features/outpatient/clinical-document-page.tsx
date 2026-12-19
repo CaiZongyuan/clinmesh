@@ -1,6 +1,6 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@clinmesh/ui/components/popover'
 import { RecordEditing, RecordSuggestionRow } from './record-suggestion-row.tsx'
-import { noteDraftMode, RecordDraftField } from './record-draft-field.tsx'
+import { noteDraftMode, noteFieldLimit, RecordDraftField } from './record-draft-field.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
 import { pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
 import { reportReviewDecision, ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
@@ -576,17 +576,16 @@ function ClinicalDocumentPageContent({
 
   const pendingDrafts: ClinicianFieldEditOperation[] = []
   const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
+  const needsReportReview = (field: keyof ClinicalDocumentContent) =>
+    (field === 'assessment' || field === 'disposition') && reportSummary?.reviewFields?.includes(field)
   let conflictCount = 0
   let reviewCount = reportSummary?.status === 'stale' ? 0 : reportSummary?.reviewFields?.length ?? 0
   for (const [field, resolution] of resolutions) {
     if (resolution.mode === 'none' || localEdits[field]?.adoptedFromDraftId === resolution.draft.draftId) continue
     const mode = noteDraftMode(resolution, mergedDocument[field] ?? '', localEdits[field] ? undefined : noteGroup)
-    if (!resolution.draft.turnId.startsWith('ambient-trigger:') && !resolution.draft.ambientSource
-      && noteGroup?.agentDrafts.some(other => other.fieldPath === resolution.draft.fieldPath && !other.ambientSource
-        && other.proposedByActorId === resolution.draft.proposedByActorId && other.turnId.startsWith('ambient-trigger:'))) reviewCount++
     if (mode === 'conflict') conflictCount++
     else if (!mode) reviewCount++
-    else if ((field !== 'assessment' && field !== 'disposition') || !reportSummary?.reviewFields?.includes(field)) pendingDrafts.push({
+    else if (!needsReportReview(field)) pendingDrafts.push({
       kind: 'set', fieldPath: resolution.draft.fieldPath, value: resolution.draft.value, adoptedFromDraftId: resolution.draft.draftId,
     })
   }
@@ -604,9 +603,9 @@ function ClinicalDocumentPageContent({
   const reportValue = localEdits.auxiliaryExamination?.value ?? (typeof auxiliary === 'string' ? auxiliary : reportSummary?.previous ?? '')
   const proposed = pendingDrafts.find(op => op.fieldPath === 'clinicalNote.auxiliaryExamination')
   const batchValue = proposed?.kind === 'set' ? String(proposed.value) : reportValue
-  const reports = safeReports(reportSummary, batchValue)
+  const reports = localEdits.auxiliaryExamination ? [] : safeReports(reportSummary, reportValue, batchValue)
   reviewCount += reportSummary?.status === 'stale' ? reportSummary.sources.length
-    : pendingReportSources(reportSummary, batchValue).length - reports.length
+    : pendingReportSources(reportSummary, reportValue).length - reports.length
   const count = reports.length + pendingDrafts.length
   const adopt = async (reportChoices: ReportChoice[], operations: ClinicianFieldEditOperation[] = []) => {
     if (!controller || !noteGroup) return
@@ -693,8 +692,7 @@ function ClinicalDocumentPageContent({
     && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
 
   const reportReview = (field: keyof ClinicalDocumentContent) => {
-    if ((field !== 'assessment' && field !== 'disposition') || reportSummary?.status === 'stale'
-      || !reportSummary?.reviewFields?.includes(field)) return
+    if (!reportSummary || reportSummary.status === 'stale' || !needsReportReview(field)) return
     return reportReviewDecision(reportSummary, mergedDocument[field] ?? '', locale === 'zh-CN',
       text => handleFieldChange(field, text), () => jump('review'))
   }
@@ -711,6 +709,7 @@ function ClinicalDocumentPageContent({
           {showSources && ambient.fieldSource(field, label)}
           {field === 'auxiliaryExamination' && reportSummary?.sources.map(item =>
             <ReportSuggestion key={item.reportId + '/' + item.version} source={item} value={reportValue} zh={locale === 'zh-CN'}
+              batchEligible={reports.some(choice => choice.reportId === item.reportId && choice.version === item.version)}
               stale={reportSummary.status === 'stale'} manualEdit={() => document.getElementById('clinical-record-' + detail.caseId + '-' + field)?.focus()}
               disabled={mutationPending || !!localEdits.auxiliaryExamination} submit={choice => void adopt([choice])} />)}
         </>}
@@ -1150,7 +1149,6 @@ function ReproductiveHistoryGroup({
 interface EditorFieldSpec {
   field: keyof ClinicalDocumentContent
   label: string
-  maxLength: number
   multiline: boolean
 }
 
@@ -1216,24 +1214,24 @@ function ClinicalRecordEditor({
     focusTarget.current = `${idPrefix}-${field}${open ? '' : '-expand'}`
   }
   const leadingFields: EditorFieldSpec[] = [
-    { field: 'chiefComplaint', label: messages.chiefComplaint, maxLength: 1_000, multiline: false },
-    { field: 'historyOfPresentIllness', label: messages.historyOfPresentIllness, maxLength: 5_000, multiline: true },
-    { field: 'priorMedicalHistory', label: messages.priorMedicalHistory, maxLength: 4_000, multiline: true },
-    { field: 'familyHistory', label: messages.familyHistory, maxLength: 4_000, multiline: true },
-    { field: 'allergyHistory', label: messages.allergyHistory, maxLength: 4_000, multiline: true },
+    { field: 'chiefComplaint', label: messages.chiefComplaint, multiline: false },
+    { field: 'historyOfPresentIllness', label: messages.historyOfPresentIllness, multiline: true },
+    { field: 'priorMedicalHistory', label: messages.priorMedicalHistory, multiline: true },
+    { field: 'familyHistory', label: messages.familyHistory, multiline: true },
+    { field: 'allergyHistory', label: messages.allergyHistory, multiline: true },
   ]
   const reproductiveFields: EditorFieldSpec[] = [
-    { field: 'menstrualHistory', label: messages.menstrualHistory, maxLength: 4_000, multiline: true },
-    { field: 'obstetricHistory', label: messages.obstetricHistory, maxLength: 4_000, multiline: true },
+    { field: 'menstrualHistory', label: messages.menstrualHistory, multiline: true },
+    { field: 'obstetricHistory', label: messages.obstetricHistory, multiline: true },
   ]
   const trailingFields: EditorFieldSpec[] = [
-    { field: 'physicalExamination', label: messages.physicalExamination, maxLength: 4_000, multiline: true },
-    { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, maxLength: 4_000, multiline: true },
-    { field: 'assessment', label: messages.assessment, maxLength: 4_000, multiline: true },
-    { field: 'disposition', label: messages.disposition, maxLength: 4_000, multiline: true },
-    { field: 'followUp', label: messages.followUp, maxLength: 4_000, multiline: true },
+    { field: 'physicalExamination', label: messages.physicalExamination, multiline: true },
+    { field: 'auxiliaryExamination', label: messages.auxiliaryExamination, multiline: true },
+    { field: 'assessment', label: messages.assessment, multiline: true },
+    { field: 'disposition', label: messages.disposition, multiline: true },
+    { field: 'followUp', label: messages.followUp, multiline: true },
   ]
-  const renderField = ({ field, label, maxLength, multiline }: EditorFieldSpec, collapseAction: ReactNode = null) => {
+  const renderField = ({ field, label, multiline }: EditorFieldSpec, collapseAction: ReactNode = null) => {
     const id = `${idPrefix}-${field}`
     const value = content[field] ?? ''
     const reproductiveHistory = field === 'menstrualHistory' || field === 'obstetricHistory'
@@ -1242,6 +1240,8 @@ function ClinicalRecordEditor({
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = collapseAction
     const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+    const fieldReview = review(field)
+    const maxLength = noteFieldLimit(fieldPath)
     const resolution = resolutions.get(field)!
     const origin = origins?.[fieldPath]
     const assistant = origin && origin.adoptionMode !== 'manual'
@@ -1270,10 +1270,9 @@ function ClinicalRecordEditor({
         </div>
         <div className="min-w-0">
         <RecordDraftField
-          maxLength={maxLength}
           change={resolution.mode === 'none' ? undefined : recordChanges.find(item => item.draftId === resolution.draft.draftId)}
           group={edits[field] ? undefined : group}
-          review={resolution.mode === 'none' ? review(field) : undefined}
+          review={fieldReview}
           currentDoctorValue={value}
           disabled={disabled}
           fieldPath={fieldPath}
@@ -1327,18 +1326,7 @@ function ClinicalRecordEditor({
             {remaining !== value && <div className="px-1 text-sm leading-6 whitespace-pre-wrap peer-focus-within:hidden">{remaining}</div>}
           </div>
         </RecordDraftField>
-        {resolution.mode !== 'none' && group?.agentDrafts.filter(other =>
-          other.fieldPath === fieldPath && other.draftId !== resolution.draft.draftId
-          && other.turnId.startsWith('ambient-trigger:') && !resolution.draft.turnId.startsWith('ambient-trigger:')
-          && other.proposedByActorId === resolution.draft.proposedByActorId && !other.ambientSource && !resolution.draft.ambientSource
-        ).map(other => <RecordDraftField key={other.draftId} alternative
-          maxLength={maxLength} change={recordChanges.find(item => item.draftId === other.draftId)}
-          currentDoctorValue={resolution.mode === 'fill' ? '' : value} disabled={disabled} fieldPath={fieldPath}
-          locale={locale} pending={pending} onAdoptFill={onAdoptFill} onDismissDraft={onDismissDraft}
-          onAppendSuggestion={(draft, next, stale) => onApplySuggestion(field, draft, next, stale)}
-          onReplaceWithSuggestion={(draft, next, stale) => onApplySuggestion(field, draft, next, stale)}
-          resolution={resolveScalarFieldDraftState({ group: { ...group, agentDrafts: [other] }, fieldPath })}>{null}</RecordDraftField>)}
-        {resolution.mode !== 'none' && review(field) && <RecordSuggestionRow decision={review(field)} zh={locale === 'zh-CN'} disabled={disabled || pending} />}
+        {resolution.mode !== 'none' && fieldReview && <RecordSuggestionRow decision={fieldReview} zh={locale === 'zh-CN'} disabled={disabled || pending} />}
             {assistant && <span className="text-xs text-muted-foreground" title={origin.rationale}>
               {locale === 'zh-CN' ? edited ? '基于助手修改' : '采纳助手' : edited ? 'Edited from assistant' : 'Assistant accepted'}
             </span>}

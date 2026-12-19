@@ -360,6 +360,18 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       expect(result.payload).toMatchObject({ followUp: '按约复诊。', familyHistory: '医生手写。' })
       expect(result.fieldOrigins?.['clinicalNote.followUp']).toMatchObject({ turnId: 'chat-rewrite', adoptionMode: 'ai-adopted' })
       expect(result.agentDrafts.map(d => d.fieldPath)).toEqual(['clinicalNote.familyHistory'])
+
+      await propose('chat-ignore', 'clinicalNote.familyHistory', '本轮建议。')
+      await propose('ambient-trigger:independent', 'clinicalNote.followUp', '独立建议。')
+      const current = (await read())!
+      const visible = current.groups.find(group => group.groupId === note.groupId)!.agentDrafts.find(d => d.turnId === 'chat-ignore')!
+      const ignored = await runtime.app.request(path + 'dismiss', mutation(doctor, {
+        input: { ...subject, expectedRev: current.rev, mode: 'entries', groupId: note.groupId, draftIds: [visible.draftId] },
+      }))
+      expect(ignored.status, await ignored.clone().text()).toBe(200)
+      const refreshed = (await read())!.groups.find(group => group.groupId === note.groupId)!
+      expect(refreshed.agentDrafts.map(d => d.value)).toEqual(['独立建议。'])
+      expect(refreshed.payload.familyHistory).toBe('医生手写。')
     }
   })
 

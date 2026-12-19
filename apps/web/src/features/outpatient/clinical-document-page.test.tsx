@@ -1110,7 +1110,7 @@ it('DR-06 手写后的助手补句单独显示，来源开关标出改写字段�
   expect(screen.queryByText('坐下缓解。')).toBeNull()
 })
 
-it('对话与后台并列，仅对话参与全部采纳，手写冲突和报告核对复用固定图标顺序', async () => {
+it('同字段只显示对话稿并只计一次，手写冲突和报告核对复用固定图标顺序', async () => {
   const initialChangeset = assistantNoteChangeset()
   const group = initialChangeset.groups[0]!
   const chat = group.agentDrafts[0]!
@@ -1130,7 +1130,9 @@ it('对话与后台并列，仅对话参与全部采纳，手写冲突和报告�
     for (const button of buttons) expect(button.querySelector('svg')).toBeTruthy()
   }
   check('historyOfPresentIllness', 0, 'border-info', '助手', ['采纳', '修改', '忽略'])
-  check('historyOfPresentIllness', 1, 'border-warning', '整理', ['采纳', '修改', '忽略'])
+  expect(document.querySelectorAll('[data-clinical-document-field="historyOfPresentIllness"] [data-record-decision]')).toHaveLength(1)
+  expect(screen.queryByText('后台稿')).toBeNull()
+  expect(screen.getByText('待核对 1')).toBeTruthy()
   check('chiefComplaint', 0, 'border-warning', '助手', ['替换', '修改', '保留'])
   check('assessment', 0, 'border-warning', '报告 v2', ['确认保留', '修改', '稍后核对'])
   check('auxiliaryExamination', 0, 'border-info', '报告 v2', ['采纳', '修改', '忽略'])
@@ -1141,4 +1143,45 @@ it('对话与后台并列，仅对话参与全部采纳，手写冲突和报告�
   await userEvent.click(actions.getByRole('button', { name: '取消修改' }))
   await userEvent.click(screen.getByRole('button', { name: '全部采纳 2' }))
   expect(recorder.current?.edits[0]?.[0]?.operations).toEqual([{ kind: 'set', fieldPath: chat.fieldPath, value: chat.value, adoptedFromDraftId: chat.draftId }])
+})
+
+it('可批量等价于单条可采纳，后台、轮次、报告共用计数，预检阻断和超长均排除', async () => {
+  const initialChangeset = assistantNoteChangeset()
+  const group = initialChangeset.groups[0]!
+  const draft = group.agentDrafts[0]!
+  group.agentDrafts = [
+    { ...draft, turnId: 'ambient-trigger:first' },
+    { ...draft, draftId: 'visit', fieldPath: 'clinicalNote.followUp', value: '随访安排' },
+    { ...draft, draftId: 'long', fieldPath: 'clinicalNote.assessment', value: '长'.repeat(4001) },
+    { ...draft, draftId: 'blocked', fieldPath: 'clinicalNote.disposition', value: '待核实',
+      precheck: { ...draft.precheck, status: 'blocked' } },
+  ]
+  group.payload.auxiliaryExamination = '文'.repeat(3997)
+  group.reportSummary = { status: 'suggested', previous: '', text: '甲乙', sources: [
+    { name: '首份', line: '甲', reportId: 'first', version: '1' },
+    { name: '次份', line: '乙', reportId: 'second', version: '2' },
+  ] }
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<ClinicalDocumentPage {...setup().props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+    workingDocument={blankDocument} />, { initialChangeset, recorder })
+  const chips = screen.getAllByRole('button', { name: '助手' })
+  expect(chips).toHaveLength(4)
+  for (const chip of chips) expect(chip.querySelector('svg.lucide-sparkles')).toBeTruthy()
+  await userEvent.click(chips[0]!)
+  expect(screen.getByRole('dialog').textContent).not.toMatch(/后台整理|对话|ambient-trigger/)
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(within(screen.getByTestId('draft-field-actions-clinicalNote.followUp')).getByRole('button', { name: '助手' }))
+  expect(screen.getByRole('dialog').textContent).toContain('轮次 turn-1')
+  await userEvent.keyboard('{Escape}')
+  const checks = screen.getAllByRole('button', { name: '采纳' }) as HTMLButtonElement[]
+  expect(checks).toHaveLength(6)
+  const enabled = checks.filter(button => !button.disabled)
+  expect(enabled).toHaveLength(3)
+  const visible = enabled.map(button => button.closest('[data-record-decision]')!.querySelector('ins')!.textContent)
+  expect(visible).toEqual([draft.value, '甲', '随访安排'])
+  await userEvent.click(screen.getByRole('button', { name: '全部采纳 ' + enabled.length }))
+  await waitFor(() => expect(recorder.current?.edits).toHaveLength(1))
+  const edit = recorder.current!.edits[0]![0]!
+  expect(edit.operations?.map(op => op.kind === 'set' && op.value)).toEqual([draft.value, '随访安排'])
+  expect(edit.reportChoices).toEqual([{ reportId: 'first', version: '1', action: 'adopt' }])
 })

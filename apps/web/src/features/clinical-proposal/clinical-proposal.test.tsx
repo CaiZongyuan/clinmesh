@@ -677,6 +677,7 @@ describe('底部签批栏与原位／汇总确认流', () => {
       },
       agentDrafts: [
         makeDraft({ kind: 'suggestion', value: '休息后缓解。无气促。' }),
+        makeDraft({ draftId: 'hidden', turnId: 'ambient-trigger:late', value: '隐藏的改写' }),
         makeDraft({ draftId: 'second', fieldPath: 'clinicalNote.assessment', value: '需复查' }),
         makeDraft({ draftId: 'conflict', fieldPath: 'clinicalNote.chiefComplaint', kind: 'suggestion', value: '约 3–4 分钟' }),
       ],

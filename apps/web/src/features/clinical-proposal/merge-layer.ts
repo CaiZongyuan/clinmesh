@@ -120,7 +120,11 @@ export function filterSafeAgentDrafts(
   groupKind: ClinicalChangesetGroupKind,
   drafts: readonly ChangesetAgentDraftEntry[],
 ): ChangesetAgentDraftEntry[] {
-  return drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry))
+  const safe = drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry))
+  if (groupKind !== 'clinical-note') return safe
+  return safe.filter(entry => entry.ambientSource || !entry.turnId.startsWith('ambient-trigger:')
+    || !safe.some(other => !other.ambientSource && !other.turnId.startsWith('ambient-trigger:')
+      && other.fieldPath === entry.fieldPath && other.proposedByActorId === entry.proposedByActorId))
 }
 
 // 仅供列表行核对。采纳仍提交原 draftId，字段比较和编辑始终读取原始标量。

@@ -5,15 +5,17 @@ import { SourceLink } from './source-window.tsx'
 
 type Source = ClinicalNoteReportSummary['sources'][number]
 
-export function safeReports(summary: ClinicalNoteReportSummary | undefined, value: string) {
+export function safeReports(summary: ClinicalNoteReportSummary | undefined, value: string, batchValue = value) {
   const choices: ReportChoice[] = []
   if (!summary || summary.status === 'stale') return choices
   for (const source of summary.sources) {
     if (source.decision) continue
-    const next = reportLineChange(source, value).value
+    const single = reportLineChange(source, value).value
+    if (single === undefined || single.length > 4000) continue
+    const next = reportLineChange(source, batchValue).value
     if (next === undefined || next.length > 4000) continue
     choices.push({ reportId: source.reportId, version: source.version, action: 'adopt' })
-    value = next
+    batchValue = next
   }
   return choices
 }
@@ -40,9 +42,9 @@ export function reportReviewDecision(summary: ClinicalNoteReportSummary, value: 
   }
 }
 
-export function ReportSuggestion({ source, value, zh, disabled, submit, manualEdit, stale }: {
+export function ReportSuggestion({ source, value, zh, disabled, submit, manualEdit, stale, batchEligible = true }: {
   source: Source; value: string; zh: boolean; disabled: boolean; submit(choice: ReportChoice): void
-  manualEdit?(): void; stale?: boolean
+  manualEdit?(): void; stale?: boolean; batchEligible?: boolean
 }) {
   const { version, reportId, line } = source
   const change = reportLineChange(source, value)
@@ -55,6 +57,7 @@ export function ReportSuggestion({ source, value, zh, disabled, submit, manualEd
     ? (zh ? '合并后超出 4000 字' : 'Over 4000 characters') : undefined
   const reason = stale ? (zh ? '请先阅读新版报告' : 'Read latest report')
     : manual ? (zh ? '旧行含批注，请在原文修改' : 'Edit annotated line in place') : validate(line)
+      ?? (batchEligible ? undefined : zh ? '请先处理其他辅助检查建议' : 'Resolve other investigation suggestions first')
   return <RecordSuggestionRow zh={zh} disabled={disabled} decision={{
     state: reason ? 'review' : 'suggestion', icon: FileTextIcon, source: reportDetails(source),
     dismissReason: stale ? reason : undefined,
