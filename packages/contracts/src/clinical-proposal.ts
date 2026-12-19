@@ -1030,6 +1030,8 @@ export const clinicalNoteReportSummarySchema = z.object({
   previous: z.string(),
   text: z.string().min(1),
   sources: z.array(z.object({
+    previousReports: z.array(z.object({ reportId: z.string().min(1), line: z.string().min(1) }).strict()).optional(),
+    decision: z.enum(['adopt', 'edit', 'ignore']).optional(),
     name: z.string().min(1),
     reportId: z.string().min(1),
     version: z.string().regex(/^[1-9]\d*$/),
@@ -1206,6 +1208,44 @@ export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
 ])
 export type ClinicianFieldEditOperation = z.infer<typeof clinicianFieldEditOperationSchema>
 
+const reportChoiceSchema = z.object({
+  reportId: z.string().min(1),
+  version: z.string().min(1),
+  action: z.enum(['adopt', 'ignore', 'edit']),
+  text: z.string().trim().min(1).max(4000).optional(),
+}).strict().refine(choice => (choice.action === 'edit') === (choice.text !== undefined))
+export type ReportChoice = z.infer<typeof reportChoiceSchema>
+
+// 报告身份由编号和版本确定。文本仅用于判断能否无损地换行。
+export function reportLineChange(source: ClinicalNoteReportSummary['sources'][number], value: string, text = source.line) {
+  const lines = value.split('\n')
+  const old = source.previousReports?.map(report => report.line) ?? []
+  const obsolete = lines.filter(line => old.some(item => line.includes(item)))
+  if (obsolete.some(line => !old.includes(line.trim()))) return { kind: 'manual' } as const
+  if (old.some(line => value.includes(line) && !obsolete.some(item => item.trim() === line))) return { kind: 'manual' } as const
+  const present = value.includes(source.line)
+  if (present && !obsolete.length) return { kind: 'present' } as const
+  let inserted = present
+  const next = lines.flatMap(line => {
+    if (line.trim() === '暂无辅助检查结果。') return []
+    if (!obsolete.includes(line)) return [line]
+    if (inserted) return []
+    inserted = true
+    return [text]
+  })
+  if (!inserted) {
+    if (!value.trim() || value.trim() === '暂无辅助检查结果。') next.length = 0
+    next.push(text)
+  }
+  return { kind: obsolete.length ? 'replace' : 'add', value: next.join('\n') } as const
+}
+
+export function pendingReportSources(summary: ClinicalNoteReportSummary | undefined, value: unknown) {
+  if (!summary || summary.status === 'stale') return []
+  const current = typeof value === 'string' ? value : summary.previous
+  return summary.sources.filter(source => !source.decision && reportLineChange(source, current).kind !== 'present')
+}
+
 export const editGroupInputSchema = z.object({
   returnSource: changesetReturnSourceSchema.optional(),
   groupId: z.string().trim().min(1).max(128).optional(),
@@ -1213,9 +1253,13 @@ export const editGroupInputSchema = z.object({
   investigationKind: clinicalChangesetInvestigationKindSchema.optional(),
   orderAction: clinicalChangesetOrderActionSchema.optional(),
   action: z.enum(['patch', 'discard-group']).default('patch'),
+  reportChoices: z.array(reportChoiceSchema).min(1).optional(),
   operations: z.array(clinicianFieldEditOperationSchema).min(1).max(64).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.action === 'patch' && (value.operations === undefined || value.operations.length === 0)) {
+  if (value.reportChoices && (value.action !== 'patch' || value.groupKind !== 'clinical-note')) {
+    ctx.addIssue({ code: 'custom', path: ['reportChoices'], message: 'Report choices require a clinical note patch' })
+  }
+  if (value.action === 'patch' && !value.reportChoices && (value.operations === undefined || value.operations.length === 0)) {
     ctx.addIssue({
       code: 'custom',
       path: ['operations'],

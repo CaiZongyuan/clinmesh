@@ -271,7 +271,7 @@
   [data-workspace-id='outpatient-doctor'] .clinmesh-card-action-center > * { max-width: 21rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .cm-report-receipt, .cm-evidence-arrival {
+  .cm-evidence-arrival {
     animation: cm-report-arrival var(--cm-duration-step, 440ms) var(--cm-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
   }
   .cm-advice-surface {

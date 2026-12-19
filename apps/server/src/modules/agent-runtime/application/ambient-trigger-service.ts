@@ -1,6 +1,7 @@
 import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import type { AmbientRunRepository } from '../infra/ambient-run-repository.ts'
 import { randomUUID } from 'node:crypto'
+import { pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
 import type {
   AmbientSourceLocator,
   ChangesetSourceReference,
@@ -1204,7 +1205,8 @@ export class AmbientTriggerService {
         })
       }
 
-      if (noteGroup.reportSummary) {
+      const pendingReports = pendingReportSources(noteGroup.reportSummary, noteGroup.payload.auxiliaryExamination)
+      if (noteGroup.reportSummary && pendingReports.length) {
         recordChanges.push({
           id: `report-summary:${noteGroup.groupId}`,
           field: 'auxiliaryExamination',
@@ -1212,10 +1214,10 @@ export class AmbientTriggerService {
           at: noteGroup.updatedAt,
           actorLabel: '系统 · 报告客观摘要',
           sourceKind: 'report-summary',
-          status: noteGroup.reportSummary.status === 'applied' ? 'auto-applied' : 'pending-review',
+          status: 'pending-review',
           currentValue: currentFields.auxiliaryExamination ?? '',
           previousValue: noteGroup.reportSummary.previous,
-          proposedValue: noteGroup.reportSummary.text,
+          proposedValue: pendingReports.map(source => source.line).join('\n'),
           rationale: '全部必要报告已查看后按原值整理的客观报告摘要',
         })
       }

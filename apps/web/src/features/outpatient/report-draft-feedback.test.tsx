@@ -2,47 +2,53 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ReportDraftFeedback, ReportFieldReview } from './report-draft-feedback.tsx'
+import { ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
 
 afterEach(cleanup)
 const summary = {
-  status: 'applied' as const, previous: '原辅助检查', text: '心电图结果\n血脂结果',
+  status: 'suggested' as const, previous: '原辅助检查', text: '心电图结果\n血脂结果',
   sources: [
     { name: '心电图', reportId: 'ecg', version: '1', line: '心电图结果' },
-    { name: '血脂', reportId: 'lipids', version: '2', line: '血脂结果' },
+    { name: '血脂', reportId: 'lipids', previousReports: [{ reportId: 'old', line: '血脂旧值' }], version: '2', line: '血脂结果' },
   ],
 }
-it('明确提示两份报告已经进入未签病历，只有主动点击才能定位到病历', async () => {
-  const onReview = vi.fn()
-  const view = render(<ReportDraftFeedback summary={summary} onReview={onReview} zh />)
-  expect(screen.getByRole('status').textContent).toContain('已整理 2 份报告')
-  expect(screen.getByRole('status').textContent).toContain('辅助检查')
-  expect(onReview).not.toHaveBeenCalled()
-  await userEvent.setup().click(screen.getByRole('button', { name: '核对病历' }))
-  expect(onReview).toHaveBeenCalledOnce()
-  view.rerender(<ReportDraftFeedback summary={{ ...summary, status: 'stale' }} onReview={onReview} zh />)
-  expect(screen.getByRole('status').textContent).toContain('已修订')
-  expect(screen.queryByText('核对病历')).toBeNull()
-})
-it('手改与报告分开核对，不直接替换医生的辅助检查，来源可追溯', async () => {
-  const append = vi.fn()
+
+it('来源按编号和版本显示，只有主动采纳才提交，已失效的建议不能批量写入', async () => {
+  const submit = vi.fn()
   const user = userEvent.setup()
-  const view = render(<ReportFieldReview summary={{ ...summary, status: 'suggested' }} value="医生保留的描述" onChange={append} zh />)
-  expect(append).not.toHaveBeenCalled()
-  await user.click(screen.getByRole('button', { name: '查看报告出处' }))
-  expect(screen.getByRole('dialog').textContent).toContain('第 2 版')
+  const source = summary.sources[1]!
+  const view = render(<ReportSuggestion source={source} value="医生补充" submit={submit} zh disabled={false} />)
+  expect(submit).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: /血脂 · v2/ }))
+  expect(screen.getByRole('dialog').textContent).toContain('lipids · v2')
   await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: '追加到辅助检查' }))
-  expect(append).toHaveBeenCalledWith('医生保留的描述\n心电图结果\n血脂结果')
-  view.rerender(<ReportFieldReview summary={{ ...summary, status: 'stale' }} value="医生保留的描述" onChange={append} zh />)
-  expect(screen.queryByText('追加到辅助检查')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '采纳' }))
+  expect(submit).toHaveBeenCalledWith({ reportId: 'lipids', version: '2', action: 'adopt' })
+  view.rerender(<ReportSuggestion source={source} value="血脂结果" submit={submit} zh disabled={false} />)
+  expect(screen.queryByText('采纳')).toBeNull()
+  expect(safeReports({ ...summary, status: 'stale' }, '')).toEqual([])
 })
 
-it('换版时只替换旧的自动行，保留医生的原话和未变的报告', async () => {
-  const onChange = vi.fn()
-  const updated = { ...summary, status: 'suggested' as const, obsoleteLines: ['血脂旧值'] }
-  render(<ReportFieldReview summary={updated} value={'本人补充。\n心电图结果\n血脂旧值'} onChange={onChange} zh />)
-  expect(screen.queryByText('追加到辅助检查')).toBeNull()
-  await userEvent.setup().click(screen.getByRole('button', { name: '仅更新修订的报告' }))
-  expect(onChange).toHaveBeenCalledWith('本人补充。\n心电图结果\n血脂结果')
+it('修订与新增并存，带批注的旧行只能手动核对，超长和已采纳的同义改写不重复追加', () => {
+  expect(safeReports(summary, '本人补充。\n血脂旧值')).toHaveLength(2)
+  const value = '血脂旧值（批注）'
+  expect(safeReports(summary, value).map(item => item.reportId)).toEqual(['ecg'])
+  render(<ReportSuggestion source={summary.sources[1]!} value={value} submit={vi.fn()} zh disabled={false} />)
+  expect(screen.getByText(/手动核对/)).toBeTruthy()
+  expect(screen.queryByText('采纳')).toBeNull()
+  expect(safeReports(summary, '文'.repeat(4000))).toEqual([])
+  expect(safeReports({ ...summary, sources: [{ ...summary.sources[0]!, decision: 'edit' }] }, '心电检查所见')).toEqual([])
+})
+
+it('单条修改和忽略只针对当前版本', async () => {
+  const submit = vi.fn()
+  const user = userEvent.setup()
+  render(<ReportSuggestion source={summary.sources[1]!} value="血脂旧值" submit={submit} zh disabled={false} />)
+  expect(screen.getByText(/替换旧版/)).toBeTruthy()
+  await user.click(screen.getByText('修改'))
+  await user.type(screen.getByLabelText('修改报告建议'), '补充')
+  await user.click(screen.getByText('采纳'))
+  expect(submit).toHaveBeenCalledWith({ reportId: 'lipids', version: '2', action: 'edit', text: '血脂结果补充' })
+  await user.click(screen.getByText('忽略'))
+  expect(submit).toHaveBeenCalledWith({ reportId: 'lipids', version: '2', action: 'ignore' })
 })

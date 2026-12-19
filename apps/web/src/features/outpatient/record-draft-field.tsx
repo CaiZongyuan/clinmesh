@@ -40,7 +40,7 @@ export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWr
   return <div data-changeset-field={fieldPath} data-changeset-draft-mode={resolution.mode}
     className="min-w-0">
     {append && children}
-    <div className={cn('group/block min-w-0 rounded-sm hover:bg-muted/40', draft && 'border-s-[3px] border-info/70 ps-2', conflict && 'border-s-[3px] border-warning/80 ps-2')}>
+    <div className={cn('group/block min-w-0 rounded-sm hover:bg-muted/40', draft && 'bg-muted/50 ps-2', conflict && 'bg-muted/50 ps-2')}>
     <div className="flex items-start gap-2">
       <div className="min-w-0 flex-1">
         <div className="group/original relative">
@@ -60,10 +60,10 @@ export function RecordDraftField(props: ComponentProps<typeof InlineDraftFieldWr
         <div className="flex text-muted-foreground transition-opacity pointer-fine:opacity-0 group-focus-within/block:opacity-100 group-hover/block:opacity-100">
           <Button type="button" variant="ghost" size="xs" aria-expanded={open} onClick={() => setOpen(!open)}>{zh ? '来源' : 'Source'}</Button>
           <Button agentResponsibility type="button" variant="ghost" size="xs" disabled={pending}
-            onClick={() => props.onDismissDraft(draft.draftId)}>{zh ? '不用' : 'Dismiss'}</Button>
+            onClick={() => props.onDismissDraft(draft.draftId)}>{zh ? '忽略' : 'Ignore'}</Button>
         </div>
         <Button agentResponsibility type="button" variant="ghost" size="xs" className="text-info" disabled={pending}
-          onClick={() => props.onAdoptFill(draft, false)}>{zh ? '确认' : 'Confirm'}</Button>
+          onClick={() => props.onAdoptFill(draft, false)}>{zh ? '采纳' : 'Adopt'}</Button>
       </div>}
       {conflict && !disabled && <div className="flex gap-1">
         <Button agentResponsibility type="button" size="xs" variant="outline" disabled={pending}

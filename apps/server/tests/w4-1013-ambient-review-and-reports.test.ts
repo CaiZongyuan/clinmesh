@@ -265,7 +265,8 @@ describe('W4 #1013 统一全门诊报告复核、L4 Ambient Trigger 与四视图
       )).json(),
     ).changeset!
     const noteGroup = changeset.groups.find(group => group.groupKind === 'clinical-note')!
-    expect(noteGroup.reportSummary?.status).toBe('applied')
+    expect(noteGroup.reportSummary?.status).toBe('suggested')
+    expect(noteGroup.payload.auxiliaryExamination).toBeUndefined()
     expect(noteGroup.reportSummary?.sources).toMatchObject([{
       reportId: report.diagnosticReportId, version: String(report.revisionNumber),
     }])

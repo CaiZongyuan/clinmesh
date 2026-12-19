@@ -124,6 +124,8 @@ async function reviseDiagnosis(doctor: Page, coronary = false) {
 async function signReassessment(doctor: Page) {
   await reviseDiagnosis(doctor, true)
   await openWorkspaceTab(doctor, '病历记录')
+  await expect(doctor.getByLabel('辅助检查', { exact: true })).not.toHaveValue(/6\.3/)
+  await doctor.getByRole('button', { name: /^全部采纳/ }).click()
   await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(/6\.3/)
   await doctor.getByLabel('评估', { exact: true }).fill('劳力性胸闷伴已核实外院 CTA 左前降支重度狭窄，诊断冠状动脉粥样硬化性心脏病，合并高胆固醇血症。')
   await doctor.getByLabel('处置', { exact: true }).fill('降脂治疗，尽快心内科评估心肌缺血及后续治疗，胸闷持续或加重立即急诊。')
@@ -468,7 +470,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await doctor.getByRole('button', { name: '阅读：低密度脂蛋白胆固醇测定' }).click()
     const reader = doctor.getByRole('dialog', { name: '本次报告' })
     await expect(reader.getByRole('table').getByText('5.2', { exact: true })).toBeVisible()
-    await expect(reader.getByText('已整理 1 份报告')).toBeVisible()
+    await expect(reader.getByRole('button', { name: '核对病历' })).toBeVisible()
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     expect((await readCase()).sameVisitReportViews).toEqual([{ reportId: report.diagnosticReportId, version: report.diagnosticReportVersion }])
     expect((await completion()).items.find(item => item.code === 'required-reports-acknowledged')?.status).toBe('complete')
@@ -485,7 +487,7 @@ test('DR-12 PF-04 冠心病黄金案例在同一次门诊完成预问诊，收�
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('6.3')
     await expect(reader.getByRole('button', { name: '打开报告：低密度脂蛋白胆固醇测定' })).toContainText('已查看待复核')
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('已查看待复核')
-    await expect(reader.getByText('已整理 1 份报告')).toBeVisible()
+    await expect(reader.getByRole('button', { name: '核对病历' })).toBeVisible()
     await reader.getByRole('button', { name: '关闭阅读窗口' }).click()
     const rechecked = await readCase()
     expect(rechecked.sameVisitReportViews).toHaveLength(2)
@@ -561,7 +563,7 @@ test('患者局部更正后自动交接，心电图和检验均主动查看才�
     await signFirstAssessment(doctor)
     await orderAndReadReports(doctor, handwritten)
     await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(handwritten)
-    await doctor.getByRole('button', { name: '追加到辅助检查' }).click()
+    await doctor.getByRole('button', { name: /^全部采纳/ }).click()
     // 新版使用候选行的操作状态表达待医生选择。
     await expect(advice.getByRole('button', { name: '本次忽略', exact: true }).first()).toBeEnabled()
     await expect(advice.getByText('已加入', { exact: true })).toHaveCount(0)
@@ -638,9 +640,9 @@ async function orderAndReadReports(doctor: Page, handwritten?: string) {
     await reader.getByRole('button', { name: '打开报告：' + name }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText(text)
     await expect(reader.getByRole('checkbox')).toHaveCount(0)
-    if (text === '5.2') await expect(reader.getByText('已整理 2 份报告')).toHaveCount(0)
+    if (text === '5.2') await expect(reader.getByRole('button', { name: '核对病历' })).toHaveCount(0)
   }
-  await expect(reader.getByText('已整理 2 份报告')).toBeVisible()
+  await expect(reader.getByRole('button', { name: '核对病历' })).toBeVisible()
   await reader.getByRole('button', { name: '核对病历' }).click()
 }
 
@@ -804,6 +806,7 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await openWorkspaceTab(doctor, '病历记录')
     await signFirstAssessment(doctor, true)
     await orderAndReadReports(doctor)
+    await doctor.getByRole('button', { name: /^全部采纳/ }).click()
     const findings = doctor.getByLabel('辅助检查', { exact: true })
     await expect(findings).toHaveValue(/心电图[\s\S]*5\.2/)
     const assessment = doctor.getByLabel('评估', { exact: true })
@@ -1061,8 +1064,9 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     }
     await reader.getByRole('button', { name: '打开报告：高敏心肌肌钙蛋白I测定' }).click()
     await expect(reader.getByRole('article', { name: '当前报告全文' })).toContainText('肌钙蛋白')
-    await expect(reader.getByText('已整理 2 份报告')).toBeVisible()
+    await expect(reader.getByRole('button', { name: '核对病历' })).toBeVisible()
     await reader.getByRole('button', { name: '核对病历' }).click()
+    await doctor.getByRole('button', { name: /^全部采纳/ }).click()
     await expect(doctor.getByLabel('辅助检查', { exact: true })).toHaveValue(/心电图/)
     await doctor.getByLabel('评估', { exact: true }).fill('胸痛，结合外院冠脉 CTA 与本院心电图排除冠心病。')
     await doctor.getByLabel('处置', { exact: true }).fill('暂无需用药，观察症状变化。')

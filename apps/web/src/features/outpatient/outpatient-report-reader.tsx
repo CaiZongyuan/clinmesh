@@ -1,7 +1,6 @@
 import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
 import { XIcon } from 'lucide-react'
 import { useReportViewerDisplay } from './use-report-viewer-display.ts'
-import { ReportDraftFeedback } from './report-draft-feedback.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { sameVisitReportViewResponseSchema, type DoctorCaseDetail } from '@clinmesh/contracts/his'
@@ -204,7 +203,7 @@ export function OutpatientReportReader({ initialId, onClose: close, context, det
           <span className="text-xs text-muted-foreground">{records.length}{zh ? ' 份' : ' reports'}</span>
           <DialogClose render={<Button className="ml-auto" size="icon-sm" variant="ghost" aria-label={zh ? '关闭阅读窗口' : 'Close reading window'} />}><XIcon /></DialogClose>
         </DialogHeader>
-        {summary && onReview && !readOnly && <ReportDraftFeedback summary={summary} zh={zh} onReview={() => { close(); onReview() }} />}
+        {summary && summary.status !== "stale" && onReview && !readOnly && <Button size="sm" variant="outline" onClick={() => { close(); onReview() }}>{zh ? "核对病历" : "Review record"}</Button>}
         {pendingIntent !== null ? (
           <div className="px-4 pt-2">
             <Alert>

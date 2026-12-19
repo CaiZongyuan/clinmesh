@@ -1,66 +1,52 @@
-import type { ClinicalNoteReportSummary } from '@clinmesh/contracts/clinical-proposal'
+import { reportLineChange, type ClinicalNoteReportSummary, type ReportChoice } from '@clinmesh/contracts/clinical-proposal'
 import { Button } from '@clinmesh/ui/components/button'
-import { ArrowRightIcon, CircleAlertIcon, FileCheck2Icon } from 'lucide-react'
+import { Textarea } from '@clinmesh/ui/components/textarea'
+import { useState } from 'react'
 import { SourceLink } from './source-window.tsx'
 
-type Props = { summary: ClinicalNoteReportSummary; zh: boolean }
+type Source = ClinicalNoteReportSummary['sources'][number]
 
-export function ReportDraftFeedback({ summary, onReview, zh }: Props & { onReview(): void }) {
-  const { status, sources } = summary
-  const reviewCount = summary.reviewFields?.length ?? 0
-  const stale = status === 'stale'
-  const Icon = stale ? CircleAlertIcon : FileCheck2Icon
-  return <div className={`cm-report-receipt flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm ${status === 'applied' && !reviewCount
-    ? 'border-success/30 bg-success/5 text-success' : 'border-warning/30 bg-warning/5 text-warning'}`}>
-    <Icon className="size-5" aria-hidden="true" />
-    <div role="status" aria-atomic="true" className="min-w-36 flex-1">
-      <strong className="font-semibold">{stale ? (zh ? '报告已修订，请重新复核' : 'Report revised. Review required.')
-        : (zh ? `已整理 ${sources.length} 份报告` : `${sources.length} reports summarized`)}</strong>
-      <span className="text-foreground"> · {stale ? (zh ? '旧版摘要暂停使用' : 'Old summary unavailable')
-        : reviewCount > 0 ? (zh ? `报告修订，${reviewCount} 个字段待复核` : `Review ${reviewCount} entries`)
-          : status === 'applied' ? (zh ? '已写入辅助检查草稿' : 'Added to the investigation draft')
-          : (zh ? '辅助检查保留手改，待核对' : 'Your investigation notes are preserved')}</span>
-    </div>
-    {!stale && <Button size="sm" variant="outline" onClick={onReview}>
-      {zh ? '核对病历' : 'Review record'} <ArrowRightIcon aria-hidden="true" />
-    </Button>}
-  </div>
+export function safeReports(summary: ClinicalNoteReportSummary | undefined, value: string) {
+  const choices: ReportChoice[] = []
+  if (!summary || summary.status === 'stale') return choices
+  for (const source of summary.sources) {
+    if (source.decision) continue
+    const next = reportLineChange(source, value).value
+    if (next === undefined || next.length > 4000) continue
+    choices.push({ reportId: source.reportId, version: source.version, action: 'adopt' })
+    value = next
+  }
+  return choices
 }
 
-export function ReportFieldReview({ summary, value, onChange, zh }: Props & { value: string; onChange(value: string): void }) {
-  if (summary.status === 'stale') return <p role="alert" className="text-sm text-warning">
-    {zh ? '引用的报告已变化。请重新阅读并确认最新版本。' : 'Review and acknowledge the revised report.'}
-  </p>
-  const obsolete = summary.obsoleteLines?.filter(line => value.includes(line)) ?? []
-  const retained = value.split('\n').filter(line => !obsolete.includes(line.trim()))
-  const lines = new Set(retained.map(line => line.trim()))
-  const additions = summary.sources.filter(source => !lines.has(source.line.trim()))
-  const manual = retained.some(line => obsolete.some(old => line.includes(old)))
-  const next = [retained.join('\n'), ...additions.map(item => item.line)].filter(Boolean).join('\n')
-  return <section className="space-y-2 rounded-lg border border-success/20 bg-success/5 px-3 py-2 text-sm">
-    <div className="flex flex-wrap items-center gap-2">
-      <FileCheck2Icon aria-hidden="true" className="size-4 text-success" />
-      <span className="font-medium text-success">{!additions.length && !obsolete.length
-        ? (zh ? '已整理到草稿' : 'Added to draft') : (zh ? '保留当前记录 · 待核对' : 'Edits preserved · Review')}</span>
-      <span className="text-xs text-muted-foreground">{summary.sources.map(s => `${s.name} v${s.version}`).join(' · ')}</span>
-      <SourceLink zh={zh} title={zh ? '报告出处' : 'Report sources'} label={zh ? '查看报告出处' : 'View sources'}>
-        {summary.sources.map(s => <section key={s.reportId}>
-          <h3 className="font-semibold">{s.name} · {zh ? `第 ${s.version} 版` : `v${s.version}`}</h3>
-          <p>{s.line}</p>
-        </section>)}
-      </SourceLink>
-    </div>
-    {obsolete.length > 0 && <p role="alert" className="text-warning">
-      {manual ? (zh ? '旧版结果含手写批注，请在正文核对并更新。' : 'Review edited lines in the note.')
-        : (zh ? '报告已修订，更新时将保留其他记录。' : 'The report was revised. Other notes will be preserved.')}
-    </p>}
-    {(additions.length > 0 || obsolete.length > 0) && <>
-      {additions.map(s => <p key={s.reportId}>{s.line}</p>)}
-      <div className="flex flex-wrap gap-2">
-        {!manual && <Button agentResponsibility size="xs" variant="outline" disabled={next.length > 4000} onClick={() => onChange(next)}>
-          {obsolete.length ? (zh ? '仅更新修订的报告' : 'Update revised reports') : (zh ? '追加到辅助检查' : 'Append findings')}
-        </Button>}
-      </div>
+export function ReportSuggestion({ source, value, zh, disabled, submit }: {
+  source: Source; value: string; zh: boolean; disabled: boolean; submit(choice: ReportChoice): void
+}) {
+  const [edit, setEdit] = useState<string>()
+  const { version, reportId, line, name } = source
+  const change = reportLineChange(source, value, edit?.trim())
+  if (source.decision || change.kind === 'present') return null
+  const manual = change.kind === 'manual'
+  const long = change.value !== undefined && change.value.length > 4000
+  return <div className="flex flex-wrap items-center gap-1 rounded-sm bg-muted/50 px-2 py-1 text-sm text-muted-foreground">
+    <SourceLink zh={zh} title={zh ? '报告出处' : 'Report source'} label={name + ' · v' + version}>
+      <p>{reportId} · v{version}</p><p>{line}</p>
+    </SourceLink>
+    <span className="min-w-0 flex-1 basis-40 wrap-anywhere">
+      {manual ? (zh ? '旧行含批注，请手动核对' : 'Review annotated line manually')
+        : change.kind === 'replace' ? (zh ? '替换旧版' : 'Replace prior version') : (zh ? '新增 1 行' : 'Add one line')}
+      {' · '}{line}
+    </span>
+    {edit !== undefined && <Textarea aria-label={zh ? '修改报告建议' : 'Edit report suggestion'} className="basis-full" disabled={disabled}
+      value={edit} onChange={event => setEdit(event.currentTarget.value)} />}
+    {long && <span className="text-warning">{zh ? '超出 4000 字' : 'Over 4000 characters'}</span>}
+    {!manual && <>
+      <Button agentResponsibility variant="ghost" size="xs" disabled={disabled || long || (edit !== undefined && !edit.trim())}
+        onClick={() => submit({ reportId, version, ...(edit === undefined ? { action: 'adopt' } : { action: 'edit', text: edit }) })}>{zh ? '采纳' : 'Adopt'}</Button>
+      <Button variant="ghost" size="xs" disabled={disabled} onClick={() => setEdit(edit === undefined ? line : undefined)}>
+        {edit === undefined ? (zh ? '修改' : 'Edit') : (zh ? '取消' : 'Cancel')}</Button>
     </>}
-  </section>
+    <Button agentResponsibility variant="ghost" size="xs" disabled={disabled}
+      onClick={() => submit({ reportId, version, action: 'ignore' })}>{zh ? '忽略' : 'Ignore'}</Button>
+  </div>
 }

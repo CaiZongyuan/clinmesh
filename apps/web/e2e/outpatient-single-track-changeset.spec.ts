@@ -866,7 +866,7 @@ test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可�
   const adopt = async (field: string) => {
     const container = page.locator(`[data-changeset-field="clinicalNote.${field}"]`)
     await container.hover()
-    await container.getByRole('button', { name: '确认', exact: true }).click()
+    await container.getByRole('button', { name: '采纳', exact: true }).click()
     await expect(container).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   }
   const sign = async (remaining: number) => {
