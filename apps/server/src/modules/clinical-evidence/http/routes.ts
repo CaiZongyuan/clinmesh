@@ -15,7 +15,6 @@ import {
 } from '@clinmesh/contracts/external-reports'
 import {
   diseasePackCatalogQuerySchema,
-  diseasePackRuntimeBundleSchema,
   adminDiseasePackEnableBodySchema,
   adminDiseasePackDisableBodySchema,
   diseasePackSlugSchema,
@@ -49,8 +48,6 @@ import {
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
-  assertDemoProfileCapabilityAllowed,
-  isDemoProfileCapabilityDisabled,
   type DemoProfileId,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
@@ -859,24 +856,6 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
       const actor = await resolveActor(context)
       const caseId = context.req.param('caseId')
       const packId = diseasePackSlugSchema.parse(context.req.param('packId'))
-      if (
-        body.overrideMode === 'enabled'
-        && isDemoProfileCapabilityDisabled(deps.demoProfile, 'longitudinal-enrollment-and-multi-pack')
-      ) {
-        const current = diseasePackRuntimeBundleSchema.parse(
-          await clinicalEvidence.readOutpatientDiseasePacks(actor, caseId),
-        )
-        const hasOtherActivePack = current.packs.some(
-          entry => entry.packId !== packId && entry.activationStatus === 'active',
-        )
-        if (hasOtherActivePack) {
-          assertDemoProfileCapabilityAllowed(
-            deps.demoProfile,
-            'longitudinal-enrollment-and-multi-pack',
-            'multi-pack-toggle',
-          )
-        }
-      }
       return context.json(clinicalEvidence.toggleOutpatientDiseasePack(
         actor,
         caseId,

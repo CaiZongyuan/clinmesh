@@ -176,28 +176,25 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
   useEffect(() => {
     if (current?.candidates?.some(item => item.draftId)) void refresh?.().catch(() => {})
   }, [current?.revision, current?.candidates, refresh])
-  const eligible = entries.filter(entry => entry.status === 'active' && !entry.exited && !entry.reviewReason && entry.activationStatus !== 'inapplicable')
-  const adopted = eligible.filter(entry => entry.activationStatus === 'active' && entry.manualOverride !== 'disabled')
-  const active = adopted.find(entry => entry.manualOverride === 'enabled' || entry.bindingSource === 'clinician-confirm')
-    ?? adopted.find(entry => entry.bindingSource === 'specialist-visit' && entry.bindingStatus === 'adopted')
-  const matching = active && current && active.packId === current.packId && active.version === current.packVersion
+  const active = entries.find(entry => entry.outpatientSelection?.forAdvice)
+    ?? entries.find(entry => entry.outpatientSelection?.state === 'adopted')
+  const matching = active?.outpatientSelection?.forAdvice && current && active.packId === current.packId && active.version === current.packVersion
   const [change, setChange] = useState(false)
-  const suggestions = eligible.filter(entry => entry.bindingStatus !== 'disabled' && entry.manualOverride !== 'disabled')
+  const eligible = entries.filter(entry => entry.outpatientSelection?.actions.some(action => action === 'enable' || action === 'replace'))
+  const suggestions = eligible.filter(entry => entry.outpatientSelection?.state === 'candidate')
   const recommendation = current?.suggestedPack
   const primary = recommendation
     ? suggestions.find(entry => entry.packId === recommendation.packId && entry.version === recommendation.packVersion)
     : suggestions.find(entry => entry.bindingStatus === 'suggested') ?? (eligible.length === 1 ? suggestions[0] : undefined)
-  const choices = change ? eligible.filter(entry => entry !== active) : !active && primary ? [primary] : []
+  const choices = change ? eligible : !active && primary ? [primary] : []
   const togglePack = async (entry: typeof eligible[number], enable: boolean) => {
     if (toggle.isPending) return
-    const disable = (pack: typeof entry) => toggle.mutateAsync({
-      packId: pack.packId, expectedVersion: pack.manualOverrideVersion, overrideMode: 'disabled',
+    await toggle.mutateAsync({
+      packId: entry.packId, expectedVersion: entry.manualOverrideVersion, overrideMode: enable ? 'enabled' : 'disabled',
+      ...(active && enable && entry.outpatientSelection?.actions.includes('replace') && {
+        replace: { packId: active.packId, expectedVersion: active.manualOverrideVersion },
+      }),
     })
-    if (active && enable) await disable(active)
-    if (enable) await toggle.mutateAsync({
-      packId: entry.packId, expectedVersion: entry.manualOverrideVersion, overrideMode: 'enabled',
-    })
-    else await disable(entry)
     setChange(false)
     await refresh?.()
   }
@@ -248,14 +245,14 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
       {reports}
       {active && <div className="flex shrink-0 items-center gap-1.5 px-0.5 pt-1.5 text-[12.5px]">
         <BookOpenIcon className="size-3.5" /><b className="font-semibold">{zh ? active.titleZh : active.titleEn}</b>
-        <span className="text-muted-foreground">· {(active.manualOverride !== 'enabled' && active.bindingSource === 'specialist-visit')
+        <span className="text-muted-foreground">· {(active.bindingSource === 'specialist-visit')
           ? (zh ? '按号别启用' : 'By registration') : (zh ? '手动启用' : 'Manual')}</span>
         <Button className="ml-auto" variant="ghost" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>{zh ? '更换' : 'Change'}</Button>
       </div>}
       {!active && !primary && eligible.length > 0 && <Button variant="outline" size="xs" aria-expanded={change} onClick={() => setChange(!change)}>
         {zh ? '选择专病包' : 'Choose pack'}
       </Button>}
-      {active && change && <Button variant="outline" size="xs" disabled={toggle.isPending} data-agent-confirm={zh ? '停用' : 'Disable'}
+      {active?.outpatientSelection?.actions.includes('disable') && change && <Button variant="outline" size="xs" disabled={toggle.isPending} data-agent-confirm={zh ? '停用' : 'Disable'}
         onClick={() => { void togglePack(active, false).catch(() => {}) }}>
         {zh ? '停用' : 'Disable'}
       </Button>}
@@ -268,7 +265,7 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
         <Button className="ml-auto" size="xs" variant="outline" disabled={toggle.isPending}
           data-agent-confirm={zh ? '启用' : 'Enable'}
           onClick={() => { void togglePack(entry, true).catch(() => {}) }}>{zh ? '启用' : 'Enable'}</Button>
-        {!change && <Button className="px-1 opacity-0 group-hover:opacity-100 focus:opacity-100" size="xs" variant="ghost"
+        {!change && entry.outpatientSelection?.actions.includes('ignore') && <Button className="px-1 opacity-0 group-hover:opacity-100 focus:opacity-100" size="xs" variant="ghost"
           data-agent-confirm={zh ? '本次忽略' : 'Ignore this time'} disabled={toggle.isPending}
           aria-label={zh ? '本次忽略' : 'Ignore this time'} title={zh ? '本次忽略' : 'Ignore this time'}
           onClick={() => { void togglePack(entry, false).catch(() => {}) }}><XIcon /></Button>}
@@ -285,7 +282,13 @@ export function AdviceCards({ detail, reports, newDocument, caseId, scope, revis
             disabled={updating || refreshError || toggle.isPending} />)}</div>
         </AdviceCard>
       })}
-      {toggle.isError && <p role="alert" className="text-xs text-destructive">{zh ? '专病包更新失败' : 'Pack update failed'}</p>}
+      {(toggle.isError || packs.isError) && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+        {toggle.error?.message || packs.error?.message || (zh ? '专病包更新失败' : 'Pack update failed')}
+        <Button size="xs" variant="outline" disabled={packs.isFetching} onClick={() => {
+          toggle.reset()
+          void packs.refetch()
+        }}>{zh ? '刷新专病包' : 'Refresh packs'}</Button>
+      </div>}
     </div>
     <div className="shrink-0 border-t px-3 py-2">
       <Button variant="ghost" size="sm" className="w-full justify-between text-[13px] text-info" disabled={!current}

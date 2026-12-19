@@ -134,6 +134,11 @@ export const diseasePackRuntimeEntrySchema = z.object({
   localizations: hospitalOverlayLocalizationsSchema,
   manualOverride: z.enum(['enabled', 'disabled']).nullable(),
   manualOverrideNote: z.string().trim().min(1).max(500).nullable().optional(),
+  outpatientSelection: z.strictObject({
+    state: z.enum(['adopted', 'candidate', 'disabled', 'unavailable']),
+    actions: z.array(z.enum(['enable', 'disable', 'replace', 'ignore'])),
+    forAdvice: z.boolean(),
+  }).optional(),
   bindingStatus: z.enum(['suggested', 'adopted', 'disabled']).optional(),
   bindingSource: z.enum(['trigger-suggestion', 'clinician-confirm', 'legacy-subject', 'specialist-visit', 'hospital-enrollment', 'confirmed-diagnosis', 'performed-procedure']).optional(),
   reviewReason: z.enum(['hospital-revoked', 'hospital-expired', 'inapplicable', 'source-invalid', 'exit-condition']).optional(),
@@ -172,6 +177,7 @@ export const diseasePackToggleBodySchema = z.object({
   expectedVersion: z.number().int().nonnegative().optional(),
   note: z.string().trim().min(1).max(500).optional(),
   overrideMode: diseasePackToggleModeSchema,
+  replace: z.strictObject({ packId: diseasePackSlugSchema, expectedVersion: z.number().int().positive() }).optional(),
 }).strict()
 export type DiseasePackToggleBody = z.infer<typeof diseasePackToggleBodySchema>
 

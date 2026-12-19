@@ -113,7 +113,7 @@ async function signFirstAssessment(doctor: Page, coronary = false) {
 
 async function reviseDiagnosis(doctor: Page, coronary = false) {
   await openWorkspaceTab(doctor, '诊断')
-  await doctor.getByRole('button', { name: '修改已确认诊断' }).click()
+  await doctor.getByRole('button', { name: '修改签批诊断' }).click()
   await doctor.getByRole('button', { name: coronary ? '编辑 冠状动脉粥样硬化性心脏病' : '编辑 血脂异常', exact: true }).click()
   const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
   await edit.getByText('已确认', { exact: true }).click()
@@ -1069,7 +1069,7 @@ test('DR-12 病例二收栏后核验阴性 CTA、复核心电图，以胸痛为�
     await doctor.getByLabel('随访', { exact: true }).fill('一周内复诊，胸痛持续或加重立即急诊。')
     await doctor.getByLabel('随访', { exact: true }).blur()
     await openWorkspaceTab(doctor, '诊断')
-    await doctor.getByRole('button', { name: '修改已确认诊断' }).click()
+    await doctor.getByRole('button', { name: '修改签批诊断' }).click()
     await doctor.getByRole('button', { name: '编辑 胸痛', exact: true }).click()
     const edit = doctor.getByRole('dialog', { name: '编辑诊断' })
     await edit.getByText('已确认', { exact: true }).click()

@@ -478,8 +478,8 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.getByText('鉴别 · 初步')).toBeTruthy()
     expect(recorder.current?.edits).toHaveLength(0)
 
-    // 显式点击「修改已确认诊断」才将正式记录载入待签批变更
-    await user.click(list.getByRole('button', { name: '修改已确认诊断' }))
+    // 显式点击「修改签批诊断」才将正式记录载入待签批变更
+    await user.click(list.getByRole('button', { name: '修改签批诊断' }))
     expect(recorder.current?.edits).toHaveLength(1)
     expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(2)
   })
@@ -497,7 +497,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     const { unmount } = render(<DiagnosisPage {...page} />, { recorder })
     const user = userEvent.setup()
 
-    await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
+    await user.click(screen.getByRole('button', { name: '修改签批诊断' }))
     const dialog = await openComposer(user, '编辑 合成诊断1')
     expect(dialog.getByRole('button', { name: '选择 合成诊断2 SYN-2' }).hasAttribute('disabled')).toBe(true)
     await user.click(dialog.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
@@ -510,7 +510,7 @@ describe('outpatient single-track diagnosis workspace', () => {
 
     render(<DiagnosisPage {...props({ readOnly: true, state: confirmedDiagnosisState() })} />)
     expect(screen.queryByRole('button', { name: '添加诊断' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '修改已确认诊断' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '修改签批诊断' })).toBeNull()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
   })
 

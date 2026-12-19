@@ -93,6 +93,7 @@ export interface EncounterCompletionGateInput {
   readonly encounterId: string
   readonly encounterStatus: 'in-progress' | 'completed'
   readonly encounterVersion: string
+  readonly primaryDiagnosisPreliminary?: boolean
   readonly primaryDiagnosisConfirmed: boolean
   readonly signedDocumentContent: ClinicalDocumentContent | undefined
   readonly handoffCount?: number | undefined
@@ -126,7 +127,7 @@ export function evaluateEncounterCompletionGate(
     {
       code: 'primary-diagnosis-confirmed',
       status: input.primaryDiagnosisConfirmed ? 'complete' : 'incomplete',
-      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : '待确认主诊断',
+      statusText: input.primaryDiagnosisConfirmed ? '已确认主诊断' : input.primaryDiagnosisPreliminary ? '主诊断仍为初步' : '待确认主诊断',
       target: 'diagnosis',
     },
     {
@@ -659,6 +660,12 @@ export function isInpatientHistoryEntry(entryId: string): boolean {
 }
 
 // ── Shared Outpatient Schemas ───────────────────────────────────────────────
+
+export function primaryDiagnosisState(entries?: readonly { role: string; verificationStatus?: string | undefined }[]) {
+  const primary = entries?.find(entry => entry.role === 'primary')
+  if (!primary || primary.verificationStatus === 'refuted') return 'missing'
+  return primary.verificationStatus === 'confirmed' ? 'confirmed' : 'preliminary'
+}
 
 export const diagnosisCatalogRowSchema = z.object({
   code: z.string().min(1),

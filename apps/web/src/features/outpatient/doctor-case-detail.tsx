@@ -351,8 +351,11 @@ export function CaseDetail({
       const target = root?.querySelector<HTMLElement>(`#${encounterCompletionTargetElementIds[pendingNavigation.target]}`)
       if (!target) return
       observer.disconnect()
-      target.focus()
-      target.scrollIntoView?.({ block: 'start' })
+      const control = pendingNavigation.source === 'checklist' && pendingNavigation.target === 'diagnosis'
+        ? target.querySelector<HTMLElement>('[data-primary-verification]') : null
+      const focus = control ?? target
+      focus.focus()
+      focus.scrollIntoView?.({ block: 'start' })
       if (pendingNavigation.source === 'correction') onCorrectionNavigationHandled()
       setPendingNavigation(undefined)
     }

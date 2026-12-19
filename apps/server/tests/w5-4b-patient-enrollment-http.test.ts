@@ -303,6 +303,7 @@ it('W5-4e 登记号别按目录编码和版本自动采用', async () => {
   const response = await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, { headers: { cookie: world.doctor.cookie } })
   const entry = diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === 'coronary-cad')
   expect(entry).toMatchObject({ bindingSource: 'specialist-visit', activationReason: 'automatic-adoption', manualOverride: null })
+  expect(entry?.outpatientSelection).toEqual({ state: 'adopted', actions: ['disable'], forAdvice: true })
   expect(entry?.manualOverrideNote).toBeUndefined()
 })
 

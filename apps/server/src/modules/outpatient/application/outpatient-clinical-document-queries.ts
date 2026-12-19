@@ -11,6 +11,7 @@ import {
   documentDraftContentSchema,
   encounterCompletionResourceSchema,
   evaluateEncounterCompletionGate,
+  primaryDiagnosisState,
   firstVisitDraftContentSchema,
   hasPendingClinicalDocumentRevisionDraft,
   hasReturnOrigin,
@@ -111,7 +112,7 @@ export class OutpatientClinicalDocumentQueries {
       this.#context.fhir.read(context, 'Encounter', encounterId),
     )
     const diagnosis = this.#context.confirmedDiagnoses(context, outpatientCase.case_id)
-    const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed') === true
+    const primary = primaryDiagnosisState(diagnosis?.entries)
     const documents = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const signedDocument = documents.at(-1)
     const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id, signing)
@@ -138,7 +139,8 @@ export class OutpatientClinicalDocumentQueries {
       encounterId,
       encounterStatus: encounter.status,
       encounterVersion: encounter.meta.versionId,
-      primaryDiagnosisConfirmed,
+      primaryDiagnosisConfirmed: primary === 'confirmed',
+      primaryDiagnosisPreliminary: primary === 'preliminary',
       signedDocumentContent: signedDocument?.content,
       requiredReportsAcknowledged: reportClosure.allClosed,
       handoffCount: reportClosure.handoffCount,

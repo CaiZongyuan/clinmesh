@@ -913,7 +913,7 @@ const zhCN = {
   removeDiagnosis: '移除诊断',
   saveDiagnosisDraft: '保存诊断草稿',
   confirmDiagnosis: '确认诊断',
-  diagnosisConfirmed: '诊断已签署',
+  diagnosisConfirmed: '已签批诊断',
   diagnosisConfirmedAt: '确认时间',
   diagnosisPrimaryRequiredDescription: '必须且只能选择一个主诊断。',
   diagnosisCode: '诊断编码',
