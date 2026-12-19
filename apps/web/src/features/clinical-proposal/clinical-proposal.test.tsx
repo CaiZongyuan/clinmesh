@@ -1601,7 +1601,7 @@ describe('刷新保焦点、保实例与保滚动位置', () => {
   })
 })
 
-it('检验建议未通过载荷预检时，单条和全部加入均不发请求，仍可忽略', () => {
+it('检验建议未通过载荷预检时，不提供单条或全部加入，显示拦截原因，仍可忽略', () => {
   const draft = makeDraft({
     fieldPath: 'investigation.items[lab-1]', rowId: 'lab-1', kind: 'list-add',
     value: { rowId: 'lab-1', serviceId: 'synthetic', indication: '合成说明' },
@@ -1616,13 +1616,15 @@ it('检验建议未通过载荷预检时，单条和全部加入均不发请求�
     group={makeGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', agentDrafts: [draft] })}
     adoptedRows={[]} agentAddRows={[{ draft, title: '合成建议', rowId: 'lab-1' }]}
     locale="zh-CN" readOnly={false} emptyText="空" regionLabel="检验"
-    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={adopt} onAdoptAll={adopt} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
+    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={adopt} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
   />)
-  for (const name of ['加入', '全部加入']) {
-    const button = screen.getByRole('button', { name })
-    expect(button.hasAttribute('disabled')).toBe(true)
-    fireEvent.click(button)
+  expect(screen.queryByRole('button', { name: '加入' })).toBeNull()
+  const addAll = screen.queryByRole('button', { name: '全部加入' })
+  if (addAll) {
+    expect(addAll.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(addAll)
   }
+  expect(screen.getByText('检验项目缺少目录编码')).toBeTruthy()
   expect(adopt).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '忽略' }))
   expect(dismiss).toHaveBeenCalledWith(draft.draftId)
