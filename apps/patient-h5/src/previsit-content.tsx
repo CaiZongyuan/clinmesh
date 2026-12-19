@@ -123,12 +123,8 @@ function IntakeProgress({ needsRespondent, phase, turnNumber }: {
   const stage = needsRespondent ? '确认填写人' : phase === 'ready' ? '核对摘要'
     : turnNumber === 0 ? '描述病情' : `第 ${turnNumber} 轮追问`
   return (
-    <div className="cm-intake-progress" role="progressbar" aria-label="问诊进度" aria-valuenow={progress} aria-valuetext={stage}>
-      <span>问诊进度</span>
-      <span className="cm-progress-segments" aria-hidden="true">
-        {[20, 40, 60, 80, 100].map(step => <span key={step} data-filled={step <= progress} />)}
-      </span>
-      <span>{stage}</span>
+    <div className="cm-progress-rail" role="progressbar" aria-label="问诊进度" aria-valuenow={progress} aria-valuetext={stage}>
+      <div className="cm-progress-rail-fill" data-progress={progress} />
     </div>
   )
 }
@@ -573,7 +569,7 @@ export function PrevisitContent({
       } else if (result?.reason === 'provider' || !result) {
         text = '识别服务暂时不可用。附件已保留，接诊医生可查看。'
       } else {
-        text = '未能可靠识别此图。附件已保留，可点「重新识别」再试。'
+        text = '未能可靠识别此图。原件已保留，提交后会交给接诊医生查看。'
       }
     } else if (view.visionAllowedIds === undefined && canRecognize(file) && previews[file.attachmentId] === null) {
       text = '未能加载图片，未发送给 AI。附件已保留，接诊医生可查看。'
@@ -876,7 +872,7 @@ export function PrevisitContent({
         ...draft.agentFindings.filter(
           existing => !submission.agentFindings.some(nextItem => nextItem.label === existing.label),
         ),
-        ...submission.agentFindings,
+        ...submission.agentFindings.filter(item => !(item.value === '更早' && /病程|起病时间/u.test(item.label))),
       ].slice(0, 16),
       ...(submission.allergyStatus !== undefined ? { allergyStatus: submission.allergyStatus } : {}),
       ...(submission.selectedAllergies !== undefined ? { selectedAllergies: submission.selectedAllergies } : {}),
@@ -1542,6 +1538,7 @@ export function PrevisitContent({
           )}
         </div>
       </div>
+      {!showReceipt && <IntakeProgress needsRespondent={needsRespondent} phase={phase} turnNumber={turnNumber} />}
     </header>
   )
 
@@ -1771,7 +1768,11 @@ export function PrevisitContent({
       rows.push({ label: '时程规律', value: [draft.duration, draft.timing].filter(Boolean).join(' · ') })
     }
     for (const f of draft.agentFindings) {
-      rows.push({ label: f.label, value: f.value })
+      if (f.value === '更早' && /起病时间|病程/u.test(f.label)) continue
+      if (draft.duration && /^(病程|起病时间)$/u.test(f.label) && draft.duration === f.value) continue
+      const label = f.label.replace(/^(?:想(?:再)?问一下|请问|再确认一下)[，：:]?\s*/u, '')
+        .replace(/^(?:您|患者)/u, '').replace(/[吗呢？?]+$/u, '')
+      rows.push({ label: label || f.label, value: f.value })
     }
     const displayed = new Set(rows.map(row => row.value))
     const extra = [...new Set(draft.dynamicFollowUpAnswers.map(item => item.label))].filter(label => !displayed.has(label))
@@ -2004,7 +2005,9 @@ export function PrevisitContent({
           ) : (
             <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
               {msg.recognized ? (
-                <details className="cm-ai-bubble">
+                <div className="cm-ai-bubble">
+                  {msg.report && <p>已收到报告，提交后会交给接诊医生查看。</p>}
+                  <details>
                   <summary>{msg.badge}</summary>
                   {msg.report ? (
                     <PrevisitReportCard
@@ -2018,7 +2021,8 @@ export function PrevisitContent({
                       }}
                     />
                   ) : <div className="cm-ai-text">{msg.text}</div>}
-                </details>
+                  </details>
+                </div>
               ) : (
                 <div className="cm-ai-bubble" role="status">
                   {msg.badge && <span className="cm-msg-caption">{msg.badge}</span>}
@@ -2297,7 +2301,6 @@ export function PrevisitContent({
           )
         })()}
 
-        <IntakeProgress needsRespondent={needsRespondent} phase={phase} turnNumber={turnNumber} />
         <div className="cm-composer-inner">
           {voiceAvailable && (
             voiceInputMode ? (

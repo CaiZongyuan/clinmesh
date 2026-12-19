@@ -836,13 +836,13 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_pre_med',
       title: '诊前自行用药情况',
-      assistantMessage: params.medQuestion ?? `症状和主要特点我都记下来了，接下来进入最后两步「用药与安全底线」核对。来院前${subject}有没有自己先吃过药，或平时一直规律吃着什么药？这能帮医生了解现在的不适是否受药物影响，记不清药名可直接拍药盒上传：`,
+      assistantMessage: params.medQuestion ?? `来院前${subject}用过哪些药？可以直接输入药名。`,
       clinicalFocus: '诊前用药核对',
       options: params.medOptions ?? [
         { id: 'pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
         { id: 'pm_otc', title: '吃过止痛 / 感冒药', preVisitMedication: '吃过止痛或感冒药' },
-        { id: 'pm_regular', title: '规律服慢病药', preVisitMedication: '已按时服降压/降脂药' },
-        { id: 'pm_other', title: '用过其他对症药', preVisitMedication: '来院前已自行对症用药' },
+        { id: 'pm_regular', title: '规律服慢病药', preVisitMedication: '规律服慢病药，药名待核对' },
+        { id: 'pm_other', title: '记不清', preVisitMedication: '用药情况记不清' },
       ],
       redFlags,
     })
@@ -851,12 +851,12 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_chronic',
       title: '既往慢病史',
-      assistantMessage: `用药情况清楚了，紧接着核对倒数第二步「既往病史」。${subject}平时有没有高血压、糖尿病、高血脂、冠心病，或需要长年吃药的基础病？记清这些能帮接诊医生更全面评估整体情况：`,
+      assistantMessage: `${subject}以前得过哪些病或做过哪些手术？可以直接输入具体病名。`,
       clinicalFocus: '既往慢病核对',
       options: [
         { id: 'ch_none', title: '无常见慢病', chronicStatus: 'none' },
-        { id: 'ch_htn', title: '高血压 / 高血脂', chronicStatus: 'reported', chronicItems: ['高血压', '高血脂'] },
-        { id: 'ch_dm', title: '糖尿病 / 冠心病', chronicStatus: 'reported', chronicItems: ['糖尿病', '冠心病'] },
+        { id: 'ch_htn', title: '高血压 / 高血脂', chronicStatus: 'reported', chronicItems: ['高血压或高血脂，具体待核实'] },
+        { id: 'ch_dm', title: '糖尿病 / 冠心病', chronicStatus: 'reported', chronicItems: ['糖尿病或冠心病，具体待核实'] },
         { id: 'ch_other', title: '其他慢病 / 手术史', chronicStatus: 'reported', chronicItems: ['其他慢病或既往手术史'] },
       ],
       redFlags,
@@ -866,11 +866,11 @@ function buildSafetyTailTurn(params: {
     return buildQuickChoiceTurn({
       id: 'tail_allergy',
       title: '药物或食物过敏史',
-      assistantMessage: `马上就能整理好提交啦，最后一步确认「过敏史」：${subject}平时对青霉素、头孢、阿司匹林或其他药物／食物有过敏吗？哪怕只是以前起过药疹、风团或眼皮水肿也算：`,
+      assistantMessage: `${subject}对什么药物或食物过敏吗？`,
       clinicalFocus: '过敏史核对',
       options: [
         { id: 'al_none', title: '无已知药物过敏', allergyStatus: 'none-known' },
-        { id: 'al_beta', title: '青霉素 / 头孢过敏', allergyStatus: 'reported', allergies: ['青霉素类', '头孢类'] },
+        { id: 'al_beta', title: '青霉素 / 头孢过敏', allergyStatus: 'reported', allergies: ['青霉素类或头孢类，具体待核实'] },
         { id: 'al_other', title: '其他药物 / 食物过敏', allergyStatus: 'reported', allergies: ['其他药物/食物'] },
         { id: 'al_unsure', title: '不太清楚', findingLabel: '药物过敏核实', findingValue: '患者暂不确定药物过敏史' },
       ],
@@ -880,11 +880,27 @@ function buildSafetyTailTurn(params: {
   return completeRuleTurn(subject)
 }
 
+export function remainingSafetyTurn(
+  input: PrevisitAgentTurnInput,
+  state: import('@clinmesh/contracts/agent-sessions').PrevisitFactState,
+): PrevisitAssistResponse | undefined {
+  const answered = (field: string) => state.facts.some(f => f.field === field && f.status !== 'conflict')
+    || input.agentFindings.some(f => f.label.includes(field))
+  const preMedDone = Boolean(input.preVisitMedication) || answered('诊前用药')
+  const chronicDone = input.chronicStatus !== 'unanswered' || answered('既往病史')
+  const allergyDone = input.allergyStatus !== 'unanswered' || answered('过敏史') || answered('药物过敏')
+  if (preMedDone && chronicDone && allergyDone) return undefined
+  return buildSafetyTailTurn({
+    subject: input.respondent === 'family' ? '患者' : '您', assistantText: '', hasFinding: () => false,
+    preMedDone, chronicDone, allergyDone, redFlags: [],
+  })
+}
+
 export function buildSmartRuleAgentTurn(
   context: PrevisitIntakeContext,
   input: PrevisitAgentTurnInput,
   clinicalContext?: PrevisitClinicalContextSnapshot,
-  focus?: import('@clinmesh/contracts/agent-sessions').PrevisitFactState['focus'],
+  state?: import('@clinmesh/contracts/agent-sessions').PrevisitFactState,
 ): PrevisitAssistResponse {
   const subject = input.respondent === 'family' ? '患者' : '您'
   const redFlags: string[] = []
@@ -908,10 +924,12 @@ export function buildSmartRuleAgentTurn(
     .map(entry => entry.text)
     .join(' ')
 
+  const focus = state?.focus
   const hasFinding = (fragment: string) => input.agentFindings.some(item => item.label.includes(fragment))
+    || Boolean(state?.facts.some(f => f.field === fragment && f.status !== 'conflict'))
   const askedText = (marker: string) => assistantText.includes(marker)
 
-  const hasDuration = Boolean(input.duration)
+  const hasDuration = Boolean(input.duration) || hasFinding('病程') || hasFinding('起病时间')
     || /(?:几小时|半天|\d+\s*(?:小时|分钟|天|周|个?月)|昨天|前天|今天刚|上周|持续.{0,6}(?:天|周|月|年)|发作.{0,6}(?:天|周|月|年)|超过\s*1\s*个月)/u.test(combinedUserText)
   const hasTimingOrTrigger = Boolean(input.timing) || hasFinding('诱因') || hasFinding('规律')
   const preMedDone = Boolean(input.preVisitMedication)
@@ -923,8 +941,8 @@ export function buildSmartRuleAgentTurn(
     || askedText('吃降压或降脂药')
     || askedText('吃降糖药、降压药')
     || askedText('吃过什么药吗')
-  const chronicDone = input.chronicStatus !== 'unanswered' || askedText('平时有没有高血压、糖尿病、高血脂')
-  const allergyDone = input.allergyStatus !== 'unanswered' || askedText('其他药物／食物有过敏吗')
+  const chronicDone = input.chronicStatus !== 'unanswered' || askedText('以前得过哪些病')
+  const allergyDone = input.allergyStatus !== 'unanswered' || askedText('对什么药物或食物过敏吗')
   const hasExplicitAbdomenRegion = /(?:右上腹|左上腹|右下腹|左下腹|上腹正中|下腹正中|肚脐周围|脐周|心窝|阑尾区)/u.test(combinedUserText)
   const hasExplicitChestRegion = /(?:胸骨后|心前区|左侧胸口|右侧胸口)/u.test(combinedUserText)
 
@@ -1024,7 +1042,7 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `接下来进入最后两步「用药与安全底线」核对。平时有没有在规律吃降糖药、降压药或阿司匹林，最近按时吃着吗？记不清药名可直接拍药盒照片上传：`,
+      medQuestion: `接下来核对用药情况。平时有没有在规律吃降糖药、降压药或阿司匹林，最近按时吃着吗？记不清药名可直接拍药盒照片上传：`,
       medOptions: [
         { id: 'met_pm_none', title: '未自行用药', preVisitMedication: '未自行服药' },
         { id: 'met_pm_reg', title: '规律服降糖/降压药', preVisitMedication: '已按时规律服降糖/降压药' },
@@ -1506,22 +1524,25 @@ export function buildSmartRuleAgentTurn(
         redFlags,
       })
     }
-    if ((!hasDuration || !hasFinding('起病方式')) && !askedText('怎么起来的')) {
+    if (!hasDuration && !askedText('耳部不适是从什么时候开始')) {
       return buildQuickChoiceTurn({
-        id: 'ear_onset_duration',
-        title: '起病方式与病程',
-        assistantMessage: `侧别清楚了。耳部不适是突然一下发生还是慢慢拖出来的，对医生了解起病节奏很关键。请问这次持续大概多久了，怎么起来的（是突然一觉醒来就这样，还是慢慢加重的）？`,
-        clinicalFocus: '耳部起病与病程',
-        options: [
-          { id: 'ear_sud_3d', title: '突然出现（1～3天）', duration: '2 ~ 3 天', findingLabel: '起病方式', findingValue: '突然出现（一觉醒来或某一刻）' },
-          { id: 'ear_grad_w', title: '慢慢加重（1～2周）', duration: '1 周以上', findingLabel: '起病方式', findingValue: '慢慢加重' },
-          { id: 'ear_fluc_m', title: '时好时坏（1月以上）', duration: '反复发作多年', findingLabel: '起病方式', findingValue: '时好时坏' },
-          { id: 'ear_today', title: '今天几小时刚出现', duration: '刚出现（几小时内）', findingLabel: '起病方式', findingValue: '突然出现（几小时内）' },
-        ],
-        redFlags,
+        id: 'ask_onset', title: '病程', clinicalFocus: '病程',
+        assistantMessage: '耳部不适是从什么时候开始的？',
+        options: ['今天', '昨天', '更早', '说不清'].map((title, i) => ({
+          id: 'onset_' + i, title, findingLabel: '病程', findingValue: title,
+        })),
       })
     }
-    if (!hasFinding('耳部症状性质') && !askedText('哪种声音或表现')) {
+    if (!hasFinding('起病方式') && !/突然|慢慢加重|逐渐出现/u.test(combinedUserText) && !askedText('当时是突然出现')) {
+      return buildQuickChoiceTurn({
+        id: 'ear_onset_mode', title: '起病方式', clinicalFocus: '起病方式',
+        assistantMessage: '当时是突然出现的，还是逐渐出现的？',
+        options: ['突然出现', '逐渐出现', '时好时坏', '说不清'].map((title, i) => ({
+          id: 'onset_mode_' + i, title, findingLabel: '起病方式', findingValue: title,
+        })),
+      })
+    }
+    if (!hasFinding('耳部症状性质') && !hasFinding('耳鸣性质') && !askedText('哪种声音或表现')) {
       return buildQuickChoiceTurn({
         id: 'ear_character',
         title: '声音性质与听力变化',
@@ -1560,13 +1581,6 @@ export function buildSmartRuleAgentTurn(
       chronicDone,
       allergyDone,
       redFlags,
-      medQuestion: `耳部表现和诱因都理清楚啦，现在进入用药、既往耳病与过敏史收尾核对。来之前用过滴耳液、感冒药、消炎药或阿司匹林吗？记不清药名或做过听力检查，可直接拍药盒或检查单上传：`,
-      medOptions: [
-        { id: 'ear_pm_none', title: '未用过药、无耳病史', preVisitMedication: '未自行服药', findingLabel: '诊前与耳病史', findingValue: '未用相关药物，无明确既往耳病史' },
-        { id: 'ear_pm_drop', title: '用过滴耳 / 感冒药', preVisitMedication: '用过滴耳液或感冒药', findingLabel: '诊前与耳病史', findingValue: '用过滴耳液或感冒药' },
-        { id: 'ear_pm_oto', title: '用过止痛 / 抗生素药', preVisitMedication: '近期用过止痛药或抗生素等药物', findingLabel: '诊前与耳病史', findingValue: '近期用过可能影响听力的药物' },
-        { id: 'ear_pm_hist', title: '以前有耳病 / 测过听力', findingLabel: '诊前与耳病史', findingValue: '既往有耳病史或曾测过听力' },
-      ],
     })
   }
 

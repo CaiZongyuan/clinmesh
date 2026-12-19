@@ -16,6 +16,7 @@ function TurnTrace({ turn, zh, inInspector = false }: { turn: Turn; zh: boolean;
     [zh ? '问诊重点' : 'Focus', state && (zh ? { ent: '耳鼻喉科', cardiology: '心内科', both: '耳鼻喉科与心内科', general: '通用问诊', clarify: '主诉待确认' }[state.focus] : state.focus)],
     [zh ? '选择依据' : 'Reason', state?.reason],
     [zh ? '事实操作' : 'Fact tools', state?.changes.join(' · ')],
+    [zh ? '患者实际看到的回复' : 'Reply shown to patient', inInspector ? turn.assistant : undefined],
     [zh ? '问答方式' : 'Interaction', trace.interaction],
     [zh ? '读取工具' : 'Context tools', trace.reads.join(' · ')],
     ['Skills', trace.skills.join(' · ')],

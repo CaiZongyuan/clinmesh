@@ -62,9 +62,10 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
       busy={false} error="" onSubmit={onSubmit} onAssist={onAssist} />)
     const header = container.querySelector('header')!
     expect(header.textContent).not.toMatch(/本人|家属/)
-    expect(header.querySelector('.cm-progress-rail, [role="progressbar"]')).toBeNull()
     const progress = screen.getByRole('progressbar', { name: '问诊进度' })
-    expect(progress.closest('footer')).toBeTruthy()
+    expect(progress.closest('header')).toBe(header)
+    expect(progress.querySelector('.cm-progress-rail-fill')?.getAttribute('data-progress')).toBe('0')
+    expect(progress.textContent).toBe('')
     expect(progress.getAttribute('aria-valuetext')).toBe('确认填写人')
     expect(screen.getByText(/是患者本人填写，还是家属代填/)).toBeTruthy()
     expect(screen.queryByRole('group', { name: '常见主诉快捷选项' })).toBeNull()
@@ -123,7 +124,7 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     expect(recognize).not.toHaveBeenCalled()
   })
 
-  it('报告卡片先看重点，可展开其余结果并核对原图，不自动写入自述', async () => {
+  it('报告仅显示收件提示和可展开的识别结果，保留核对原图', async () => {
     const onAssist = vi.fn().mockResolvedValue({
       source: 'llm', mode: 'turn', action: 'ask', keepCurrentWidgets: true, assistantMessage: '收到，会整理给医生查看。',
     })
@@ -148,10 +149,9 @@ describe('PrevisitContent Agent 自主挑组件动态预问诊', () => {
     await screen.findByText(/发送后将由 AI 识别/)
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     fireEvent.click(await screen.findByText(/AI 摘录待核对/))
-    expect(await screen.findByRole('region', { name: '检验报告解读' })).toBeTruthy()
-    expect(screen.getByText('低于报告参考下限 115。')).toBeTruthy()
-    expect(screen.queryByText('白细胞')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '全部 4' }))
+    expect(await screen.findByRole('region', { name: '检验报告识别结果' })).toBeTruthy()
+    expect(screen.getByText('已收到报告，提交后会交给接诊医生查看。')).toBeTruthy()
+    expect(screen.queryByText('低于报告参考下限 115。')).toBeNull()
     expect(screen.getByText('白细胞')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '展开其余 1 项' }))
     expect(screen.getByText('总胆固醇')).toBeTruthy()

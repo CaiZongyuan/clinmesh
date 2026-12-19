@@ -413,6 +413,25 @@ main {
   border-bottom: 1px solid var(--cm-divider);
 }
 
+.cm-progress-rail {
+  height: 2px;
+  width: 100%;
+  background: var(--cm-divider);
+}
+
+.cm-progress-rail-fill {
+  height: 100%;
+  background: var(--cm-info);
+  width: 0;
+  transition: width 240ms ease;
+}
+
+.cm-progress-rail-fill[data-progress="20"] { width: 20%; }
+.cm-progress-rail-fill[data-progress="40"] { width: 40%; }
+.cm-progress-rail-fill[data-progress="60"] { width: 60%; }
+.cm-progress-rail-fill[data-progress="80"] { width: 80%; }
+.cm-progress-rail-fill[data-progress="100"] { width: 100%; }
+
 .cm-head-bar {
   padding: 10px 14px;
   display: flex;
@@ -1226,8 +1245,7 @@ main {
 
 .cm-report .cm-report-head,
 .cm-report-line,
-.cm-report footer,
-.cm-report-views {
+.cm-report footer {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1263,10 +1281,6 @@ main {
   font-size: var(--cm-fs-sub);
 }
 
-.cm-report-summary {
-  padding: 10px 14px 12px;
-}
-
 .cm-report button {
   background: transparent;
   border: 0;
@@ -1275,25 +1289,6 @@ main {
   font-size: var(--cm-fs-sub);
   min-height: 38px;
   cursor: pointer;
-}
-
-.cm-report-views {
-  margin: 0 12px 6px;
-  background: var(--cm-canvas);
-  padding: 3px;
-  border-radius: 9px;
-}
-
-.cm-report-views button {
-  flex: 1;
-  border-radius: 7px;
-  color: var(--cm-muted);
-}
-
-.cm-report-views button[aria-pressed="true"] {
-  background: var(--cm-card);
-  color: var(--cm-info);
-  box-shadow: 0 1px 3px var(--cm-border);
 }
 
 .cm-report-list {
@@ -1324,11 +1319,6 @@ main {
   font-weight: 650;
   font-size: 1.15em;
   margin: 2px 0;
-}
-
-.cm-report .cm-report-explanation {
-  margin-top: 6px;
-  font-size: var(--cm-fs-sub);
 }
 
 .cm-report-expand {
@@ -1933,33 +1923,6 @@ main {
   .cm-attach-sheet-grid {
     grid-template-columns: 1fr;
   }
-}
-
-.cm-intake-progress {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  color: var(--cm-muted);
-  font-size: var(--cm-fs-sub);
-  line-height: 1.35;
-}
-
-.cm-progress-segments {
-  display: flex;
-  gap: 3px;
-  width: 88px;
-}
-
-.cm-progress-segments > span {
-  flex: 1;
-  height: 5px;
-  border-radius: 99px;
-  background: var(--cm-divider);
-}
-
-.cm-progress-segments > [data-filled="true"] {
-  background: var(--cm-info);
 }
 
 .cm-composer-inner {

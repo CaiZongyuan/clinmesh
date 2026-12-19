@@ -1355,10 +1355,10 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       source: 'llm', action: 'ask',
       widgets: [{ kind: 'choice_cards', title: '声音最明显的时候', options: [{ title: '安静时' }, { title: '运动后' }] }],
     })
-    expect(await turn(3, '安静时')).toMatchObject({ source: 'llm', action: 'complete', widgets: [] })
+    expect(await turn(3, '安静时')).toMatchObject({ source: 'rules', action: 'ask', widgets: [{ id: 'tail_pre_med' }] })
     expect(await turn(1, '耳鸣')).toMatchObject({
       source: 'rules',
-      widgets: [{ kind: 'choice_cards', id: 'ear_side', multi: false, layout: 'capsules' }],
+      widgets: [{ kind: 'choice_cards', id: 'ask_onset', multi: false, layout: 'capsules' }],
     })
     const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const read = (cookie: string, suffix = '') => runtime.app.request('/api/agents/previsit' + suffix, { headers: { cookie } })
@@ -1370,7 +1370,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(await (await read(admin, '?q=unrelated')).json()).toEqual([])
     expect((await read(registrar, '/' + sessionId)).status).toBe(403)
     const detail = await (await read(admin, '/' + sessionId)).json()
-    expect(detail.turns.map((t: { source: string }) => t.source)).toEqual(['llm', 'llm', 'llm', 'rules'])
+    expect(detail.turns.map((t: { source: string }) => t.source)).toEqual(['llm', 'llm', 'rules', 'rules'])
     expect(detail.turns[1].patient).toBe('只有左侧')
     expect(detail.turns[0].trace).toMatchObject({
       skills: expect.arrayContaining(['chief-complaint', 'patient-communication']),
@@ -1378,7 +1378,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
       interaction: 'ask_ear_side', callIds: [detail.calls[0].id],
     })
     expect(detail.turns[1].trace.interaction).toBe('ask_choice')
-    expect(detail.turns[2].trace.interaction).toBe('complete')
+    expect(detail.turns[2].trace.interaction).toBe('ask_choice')
     expect(detail.turns[0].trace.patientState.facts).toContainEqual(expect.objectContaining({ field: '耳鸣', quote: '耳鸣', turn: 1 }))
     expect(detail.turns[1].trace.patientState.facts).toContainEqual(expect.objectContaining({ field: '患耳侧别', value: '左耳', quote: '只有左侧', turn: 2 }))
     expect(detail.calls[3].status).toBe('ERROR')

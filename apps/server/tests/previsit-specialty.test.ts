@@ -77,3 +77,27 @@ it('否认过敏不叠加否定词，过长的核对内容保留文字作答', (
   expect(JSON.stringify(conflict.clarification)).not.toContain('没有没有')
   expect(turn('没有' + '药物'.repeat(48) + '过敏', first.state).clarification?.widgets).toEqual([])
 })
+
+it('更早是时间范围的入口，三周前补充病程，突然出现只记录起病方式', () => {
+  const initial = turn('双耳耳鸣，胸痛')
+  const broad = turn('更早', { ...initial.state, awaiting: '病程' })
+  expect(broad.state.facts.some(f => f.field === '病程')).toBe(false)
+  expect(broad.clarification?.widgets?.[0]).toMatchObject({ id: 'onset_range' })
+  const exact = turn('三周前', broad.state)
+  expect(exact.clarification).toBeUndefined()
+  const onset = turn('突然出现', exact.state)
+  expect(onset.clarification).toBeUndefined()
+  expect(onset.state.facts.filter(f => f.field === '病程')).toMatchObject([{ value: '三周' }])
+  expect(onset.state.facts.find(f => f.field === '起病方式')?.value).toBe('突然出现')
+  expect(onset.pending).not.toContain('病程')
+  expect(onset.pending).not.toContain('起病方式')
+})
+
+it('时间回答支持从粗到细，真正矛盾的日期仍须核对', () => {
+  const old = { ...turn('双耳耳鸣').state }
+  old.facts.push({ field: '病程', value: '更早', quote: '更早', status: 'reported', turn: 1, respondent: 'self', denied: false })
+  const detail = turn('三周前', old)
+  expect(detail.state.facts.filter(f => f.field === '病程')).toMatchObject([{ value: '三周' }])
+  expect(turn('3周前', detail.state).clarification).toBeUndefined()
+  expect(turn('昨天', detail.state).clarification?.widgets?.[0]?.id).toBe('verify_fact')
+})

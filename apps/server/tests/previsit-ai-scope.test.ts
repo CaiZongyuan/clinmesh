@@ -223,7 +223,7 @@ describe('各科预问诊仅采集自述和解释术语', () => {
         })
         if (input.mode !== 'turn') throw new Error('Expected turn')
         const res = buildSmartRuleAgentTurn(context, input)
-        expect((res.assistantMessage ?? '').length).toBeGreaterThanOrEqual(45)
+        expect(res.assistantMessage?.trim()).toBeTruthy()
         if (res.action === 'complete') break
         const w = res.widgets?.[0]
         if (msg === '胸口发闷痛了一周' && t === 1) {

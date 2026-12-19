@@ -77,7 +77,7 @@ describe('预问诊规则引擎耳部追问', () => {
     const message = '左耳突然听不清、耳鸣，有点恶心'
 
     const first = widgetsOf(turnInput(message))
-    expect(first.map(w => w.id)).toEqual(['ear_onset_duration'])
+    expect(first.map(w => w.id)).toEqual(['ask_onset'])
     const onset = first[0]
     expect(onset?.kind === 'choice_cards' && !onset.multi && onset.layout === 'capsules').toBe(true)
     expect(onset?.kind === 'choice_cards' && onset.options.length).toBeLessThanOrEqual(4)

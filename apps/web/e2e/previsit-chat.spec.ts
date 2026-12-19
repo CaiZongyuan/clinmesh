@@ -44,6 +44,8 @@ test('管理员在全屏聊天查看其他设备的试诊、自动刷新和只�
     await page.getByRole('button', { name: '查看上下文' }).first().click()
     await expect(page.getByTestId('context-inspector-overlay')).toBeVisible()
     const trace = page.getByTestId('context-inspector-right-col').getByTestId('previsit-turn-trace')
+    await expect(trace).toContainText('患者实际看到的回复')
+    await expect(trace).toContainText('请问什么时候开始？')
     await expect(trace).toContainText('ask_onset')
     await expect(trace).toContainText('chief-complaint')
     await expect(trace).toContainText('ent-intake')

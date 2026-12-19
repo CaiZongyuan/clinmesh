@@ -56,6 +56,7 @@ import {
   buildLlmAgentTurnResponse,
   buildLlmInterjectTurnResponse,
   buildSmartRuleAgentTurn,
+  remainingSafetyTurn,
   isValidAgentTurnLlmOutput,
   isValidInterjectTurnLlmOutput,
   previsitTurnPreview,
@@ -644,6 +645,14 @@ export class PrevisitService {
       this.chat.latestFacts(session), redactPrevisitText(input.latestUserMessage)) : undefined
     let result: PrevisitAssistResponse | undefined = plan?.clarification
     const calls: ModelCallDetail[] = []
+    const repeated = (message: string) => {
+      if (!plan || plan.interruption) return false
+      const question = message.split(/[。！!]/u).find(part => /[？?]/u.test(part)) ?? ''
+      const known = (field: string) => plan.state.facts.some(f => f.field === field && f.status !== 'conflict')
+      return (known('起病方式') && /突然|慢慢|逐渐|起病方式/u.test(question))
+        || (known('病程') && !/每次|单次/u.test(question) && /什么时候开始|多久前|持续多久了|几周前|什么时候出现/u.test(question))
+        || (known('患耳侧别') && /哪只耳|哪侧耳|单侧.*双侧|左耳.*右耳/u.test(question))
+    }
     let reason: PrevisitChatDetail['turns'][number]['reason']
 
     if (!result && this.#ai !== undefined) {
@@ -658,7 +667,7 @@ export class PrevisitService {
         const onPartialJson = (snapshot: unknown) => {
           if (!stream || !isTurn || signal.aborted) return
           const text = previsitTurnPreview(snapshot, input)
-          if (text === previous) return
+          if (text === previous || repeated(text)) return
           previous = text
           stream.onPreview(text)
         }
@@ -735,9 +744,18 @@ export class PrevisitService {
     if (plan && (this.chat.latestFacts(session)?.turn ?? 0) !== plan.state.turn - 1) {
       throw new PrevisitConflictError('已有更新的预问诊回答，请重新核对后发送')
     }
+    if (result?.action === 'ask' && !result.keepCurrentWidgets && repeated(result.assistantMessage ?? '')) result = undefined
     result ??= isTurn
-      ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state.focus)
+      ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state)
       : buildRuleAssistResponse(context, input)
+    let safetyOverride = false
+    if (isTurn && plan && result.action === 'complete') {
+      const next = remainingSafetyTurn(input, plan.state)
+      if (next) {
+        safetyOverride = true
+        result = next
+      }
+    }
     if (session.trial === undefined) {
       this.#commands?.recordAuditEvent(
         createPatientChannelAuditActor(session),
@@ -763,7 +781,7 @@ export class PrevisitService {
     onFinal?.(result)
     if (isTurn && plan) {
       const last = calls.at(-1)
-      if (last && result.source === 'rules') {
+      if (last && result.source === 'rules' && !safetyOverride) {
         reason ??= 'validation'
         last.status = 'ERROR'
         last.errorMessage = reason === 'timeout' ? '请求超时' : reason === 'validation' ? '输出未通过校验' : '模型调用失败'
