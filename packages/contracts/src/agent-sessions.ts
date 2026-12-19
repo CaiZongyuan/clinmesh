@@ -960,7 +960,41 @@ export const previsitChatRowSchema = z.strictObject({
 })
 export type PrevisitChatRow = z.infer<typeof previsitChatRowSchema>
 
+export const previsitPatientFactSchema = z.strictObject({
+  field: z.string().min(1).max(48),
+  value: z.string().min(1).max(160),
+  quote: z.string().min(1).max(400),
+  turn: z.int().positive(),
+  respondent: z.enum(['self', 'family']),
+  status: z.enum(['reported', 'denied', 'confirmed', 'uncertain', 'conflict']),
+  denied: z.boolean(),
+})
+export type PrevisitPatientFact = z.infer<typeof previsitPatientFactSchema>
+export const previsitFactStateSchema = z.strictObject({
+  turn: z.int().positive(),
+  facts: z.array(previsitPatientFactSchema).max(64),
+  focus: z.enum(['ent', 'cardiology', 'both', 'clarify', 'general']),
+  reason: z.string().max(120),
+  changes: z.array(z.enum(['record_symptom', 'record_denial', 'record_medication', 'record_allergy',
+    'record_family_history', 'correct_patient_fact', 'detect_contradiction'])),
+  awaiting: z.string().max(48).optional(),
+})
+export type PrevisitFactState = z.infer<typeof previsitFactStateSchema>
+
+export const previsitTurnTraceSchema = z.strictObject({
+  patientState: previsitFactStateSchema.optional(),
+  skills: z.array(z.string().regex(/^[a-z-]+$/)).max(16),
+  reads: z.array(z.string().regex(/^get_[a-z_]+$/)).max(12),
+  collected: z.array(z.string().max(32)).max(12),
+  pending: z.array(z.string().max(32)).max(12),
+  interaction: z.string().regex(/^[a-z_]+$/),
+  callIds: z.array(z.string().min(1)),
+  omittedImageContext: z.boolean(),
+})
+export type PrevisitTurnTrace = z.infer<typeof previsitTurnTraceSchema>
+
 export const previsitChatTurnSchema = z.strictObject({
+  trace: previsitTurnTraceSchema.optional(),
   patient: z.string(),
   assistant: z.string(),
   options: z.array(z.string()),

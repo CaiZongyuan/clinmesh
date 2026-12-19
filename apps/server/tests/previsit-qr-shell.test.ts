@@ -1161,7 +1161,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     expect(vagueAbdTurn.widgets?.map(w => w.kind)).toEqual(['choice_cards'])
     expect(vagueAbdTurn.widgets?.[0]?.id).toBe('abdomen_loc')
 
-    // 4. LLM 自主下发单个痰液色卡 OR 纯自然对话追问（widgets=[] 不再强塞降级表单）
+    // 4. 保留痰液色卡，缺少选项的普通是非问句补上快捷回复
     llmMode = 'ok-sputum'
     const llmTurnRes = await postTurn({
       selectedComplaints: [],
@@ -1182,7 +1182,9 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const pureChatTurn = previsitAssistResponseSchema.parse(await pureChatRes.json())
     expect(pureChatTurn.source).toBe('llm')
     expect(pureChatTurn.action).toBe('ask')
-    expect(pureChatTurn.widgets).toEqual([])
+    expect(pureChatTurn.widgets).toMatchObject([{
+      kind: 'choice_cards', multi: false, options: [{ title: '是的' }, { title: '不是' }, { title: '说不清' }],
+    }])
 
           // 内容由提示词引导，校验结构
     llmMode = 'unsafe'
@@ -1336,7 +1338,7 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     }
     const first = await turn(1, '耳鸣')
     expect(schemas[0]).toMatchObject({ properties: { action: { enum: ['ask', 'complete'] } } })
-    expect(first).toMatchObject({ source: 'llm', assistantMessage: '方便说说是单侧还是双侧吗？', widgets: [] })
+    expect(first).toMatchObject({ source: 'llm', assistantMessage: '方便说说是单侧还是双侧吗？', widgets: [{ options: [{ title: '左耳' }, { title: '右耳' }, { title: '双耳' }, { title: '说不清' }] }] })
     expect(payloads[0]).toMatchObject({
       patientBackground: {
         matchedDiseasePacks: [
@@ -1370,6 +1372,15 @@ describe('二维码预问诊全链路外壳 (previsit-qr-shell)', () => {
     const detail = await (await read(admin, '/' + sessionId)).json()
     expect(detail.turns.map((t: { source: string }) => t.source)).toEqual(['llm', 'llm', 'llm', 'rules'])
     expect(detail.turns[1].patient).toBe('只有左侧')
+    expect(detail.turns[0].trace).toMatchObject({
+      skills: expect.arrayContaining(['chief-complaint', 'patient-communication']),
+      reads: expect.arrayContaining(['get_visit_context', 'get_missing_fields']),
+      interaction: 'ask_ear_side', callIds: [detail.calls[0].id],
+    })
+    expect(detail.turns[1].trace.interaction).toBe('ask_choice')
+    expect(detail.turns[2].trace.interaction).toBe('complete')
+    expect(detail.turns[0].trace.patientState.facts).toContainEqual(expect.objectContaining({ field: '耳鸣', quote: '耳鸣', turn: 1 }))
+    expect(detail.turns[1].trace.patientState.facts).toContainEqual(expect.objectContaining({ field: '患耳侧别', value: '左耳', quote: '只有左侧', turn: 2 }))
     expect(detail.calls[3].status).toBe('ERROR')
     const path = '/' + sessionId + '/' + detail.calls[0].id
     expect((await read(registrar, path)).status).toBe(403)

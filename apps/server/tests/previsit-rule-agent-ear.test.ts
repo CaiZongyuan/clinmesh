@@ -97,7 +97,8 @@ describe('预问诊规则引擎耳部追问', () => {
         { label: '耳部症状性质', value: '持续嗡嗡声或蝉鸣声' },
       ],
     }))
-    expect(third.assistantMessage).toContain('睡眠情绪')
+    expect(third.assistantMessage).toContain('天旋地转')
+    expect(third.widgets?.[0]).toMatchObject({ deniedSummary: '眩晕或站不稳、耳痛流脓、近期感冒鼻塞' })
     const companions = third.widgets?.[0]
     expect(companions?.id).toBe('ear_companions')
     expect(companions?.kind === 'choice_cards' && companions.denyLabel).toBe('都没有')

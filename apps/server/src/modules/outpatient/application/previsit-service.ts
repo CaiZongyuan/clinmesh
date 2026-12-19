@@ -1,3 +1,4 @@
+import { preparePrevisitTurn, tracePrevisitTurn } from '../domain/previsit-skills.ts'
 import type { ModelCallDetail, PrevisitChatDetail } from '@clinmesh/contracts/agent-sessions'
 import { PrevisitChat, redactPrevisitText } from '../infra/previsit-chat.ts'
 import { randomUUID } from 'node:crypto'
@@ -51,11 +52,7 @@ import {
 } from '../../identity/ports.ts'
 import {
   PREVISIT_AGENT_TURN_JSON_SCHEMA,
-  PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
   PREVISIT_INTERJECT_TURN_JSON_SCHEMA,
-  PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT,
-  buildDesensitizedAgentTurnPayload,
-  buildDesensitizedInterjectTurnPayload,
   buildLlmAgentTurnResponse,
   buildLlmInterjectTurnResponse,
   buildSmartRuleAgentTurn,
@@ -640,20 +637,22 @@ export class PrevisitService {
           ...resolvePrevisitComplaintLabels(input.selectedComplaints, blueprint),
           input.freeNote ?? '',
         ].join(' ')
-    const clinicalContext = isTurn
+    const clinicalContext = isTurn && (!input.isInterjection || input.imageExcerpts)
       ? this.#resolveClinicalContext(session, visit, complaintTextForContext)
       : undefined
-    let result: PrevisitAssistResponse | undefined
+    const plan = isTurn ? preparePrevisitTurn(context, input, clinicalContext,
+      this.chat.latestFacts(session), redactPrevisitText(input.latestUserMessage)) : undefined
+    let result: PrevisitAssistResponse | undefined = plan?.clarification
     const calls: ModelCallDetail[] = []
     let reason: PrevisitChatDetail['turns'][number]['reason']
 
-    if (this.#ai !== undefined) {
+    if (!result && this.#ai !== undefined) {
       const controller = new AbortController()
       const timeoutMs = isTurn ? this.#turnAiTimeoutMs : this.#aiTimeoutMs
       const timeout = setTimeout(() => controller.abort(), timeoutMs)
       try {
         const isFollowUps = input.mode === 'followups'
-        const isTurnInterjection = isTurn && !input.imageExcerpts && input.isInterjection === true
+        const isTurnInterjection = plan?.interruption
         const signal = stream ? AbortSignal.any([controller.signal, stream.signal]) : controller.signal
         let previous = ''
         const onPartialJson = (snapshot: unknown) => {
@@ -674,22 +673,14 @@ export class PrevisitService {
               ? PREVISIT_AGENT_TURN_JSON_SCHEMA
               : (isFollowUps ? PREVISIT_LLM_FOLLOWUPS_JSON_SCHEMA : PREVISIT_LLM_INTERJECT_JSON_SCHEMA),
           schemaName: 'previsit_intake_assist',
-          systemPrompt: isTurnInterjection
-            ? PREVISIT_INTERJECT_TURN_SYSTEM_PROMPT
-            : isTurn
-              ? PREVISIT_AGENT_TURN_SYSTEM_PROMPT
-              : (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
-          userPayload: isTurnInterjection
-            ? buildDesensitizedInterjectTurnPayload(context, input)
-            : isTurn
-              ? buildDesensitizedAgentTurnPayload(context, input, clinicalContext)
-              : buildDesensitizedAssistPayload(context, input),
+          systemPrompt: plan?.prompt ?? (isFollowUps ? PREVISIT_FOLLOWUPS_SYSTEM_PROMPT : PREVISIT_INTERJECT_SYSTEM_PROMPT),
+          userPayload: plan?.payload ?? buildDesensitizedAssistPayload(context, input),
           signal,
           validate: value => (
             isTurnInterjection
               ? isValidInterjectTurnLlmOutput(value)
               : isTurn
-                ? isValidAgentTurnLlmOutput(value)
+                ? isValidAgentTurnLlmOutput(value, input)
                 : (isFollowUps
                     ? isValidLlmFollowUpOutput(value)
                     : isValidLlmInterjectOutput(value))
@@ -741,8 +732,11 @@ export class PrevisitService {
     }
 
     stream?.signal.throwIfAborted()
+    if (plan && (this.chat.latestFacts(session)?.turn ?? 0) !== plan.state.turn - 1) {
+      throw new PrevisitConflictError('已有更新的预问诊回答，请重新核对后发送')
+    }
     result ??= isTurn
-      ? buildSmartRuleAgentTurn(context, input, clinicalContext)
+      ? buildSmartRuleAgentTurn(context, input, clinicalContext, plan?.state.focus)
       : buildRuleAssistResponse(context, input)
     if (session.trial === undefined) {
       this.#commands?.recordAuditEvent(
@@ -753,6 +747,7 @@ export class PrevisitService {
           registrationId: session.scopeId,
           mode: input.mode,
           source: result.source,
+          ...(plan ? { factRevision: plan.state.turn, factChanges: plan.state.changes } : {}),
           ...(result.action === undefined ? {} : { action: result.action }),
           ...(result.widgets === undefined ? {} : { widgetCount: result.widgets.length }),
           redFlagCount: result.redFlags.length,
@@ -766,7 +761,7 @@ export class PrevisitService {
       )
     }
     onFinal?.(result)
-    if (isTurn) {
+    if (isTurn && plan) {
       const last = calls.at(-1)
       if (last && result.source === 'rules') {
         reason ??= 'validation'
@@ -776,10 +771,11 @@ export class PrevisitService {
       }
       this.chat.append(session, {
         turn: {
+          trace: tracePrevisitTurn(plan, input, result, calls.map(call => call.id)),
           patient: redactPrevisitText(input.latestUserMessage || '上传图片'),
           assistant: redactPrevisitText(result.assistantMessage ?? ''),
           options: (result.widgets ?? []).flatMap(widget => widget.kind === 'choice_cards'
-            ? widget.options.map(option => redactPrevisitText(option.title))
+            ? [...widget.options.map(option => option.title), ...(widget.denyLabel ? [widget.denyLabel] : [])].map(redactPrevisitText)
             : [redactPrevisitText(widget.title)]),
           source: result.source, reason, callId: last?.id,
         },

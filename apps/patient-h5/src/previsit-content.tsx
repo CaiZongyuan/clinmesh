@@ -765,9 +765,6 @@ export function PrevisitContent({
         duration: base.duration || duration || '',
       })
 
-      const badgeText = response.clinicalFocus
-        ?? (response.source === 'llm' && !response.keepCurrentWidgets && response.action === 'ask' ? '动态追问' : undefined)
-
       setMessages(prev => [
         ...prev,
         {
@@ -775,7 +772,6 @@ export function PrevisitContent({
           role: 'ai',
           previewed,
           text: response.assistantMessage ?? response.explanation ?? '收到，我们继续。',
-          ...(badgeText ? { badge: badgeText } : {}),
           ...(recordedNote ? { capturedNote: true } : {}),
         },
       ])
@@ -1894,7 +1890,6 @@ export function PrevisitContent({
         {/* The opening exchange sets respondent only. It is never a clinical answer. */}
         {view.respondent === null && (
           <div className="cm-msg-row cm-msg-ai">
-            <div className="cm-ai-avatar" aria-hidden="true"><SparklesIcon /></div>
             <div className="cm-ai-bubble">
               <div className="cm-ai-text">
                 你好，我是{PREVISIT_BRAND_TITLE}。<br />
@@ -1928,9 +1923,8 @@ export function PrevisitContent({
               </div>
             )}
             <div className="cm-msg-row cm-msg-ai cm-turn-enter">
-              <div className="cm-ai-avatar" aria-hidden="true"><SparklesIcon /></div>
               <div className="cm-ai-bubble">
-                {isRevisit && <span className="cm-ai-tag">复诊极速</span>}
+                {isRevisit && <span className="cm-msg-caption">复诊极速</span>}
                 <div className="cm-ai-text">
                   {isRevisit ? (
                     <strong>这次复诊，{subjectPronoun}最近的情况有什么变化？</strong>
@@ -2009,9 +2003,6 @@ export function PrevisitContent({
             </div>
           ) : (
             <div key={msg.id} className={`cm-msg-row cm-msg-ai${msg.previewed ? '' : ' cm-turn-enter'}`}>
-              <div className="cm-ai-avatar" aria-hidden="true">
-                <SparklesIcon />
-              </div>
               {msg.recognized ? (
                 <details className="cm-ai-bubble">
                   <summary>{msg.badge}</summary>
@@ -2030,7 +2021,7 @@ export function PrevisitContent({
                 </details>
               ) : (
                 <div className="cm-ai-bubble" role="status">
-                  {msg.badge && <span className="cm-ai-tag">{msg.badge}</span>}
+                  {msg.badge && <span className="cm-msg-caption">{msg.badge}</span>}
                   <div className="cm-ai-text">{msg.text}</div>
                   {msg.capturedNote && (
                     <div className="cm-captured-pill">
@@ -2047,9 +2038,6 @@ export function PrevisitContent({
         {/* A preview stays outside the transcript and draft until the validated turn arrives. */}
         {agentThinking && (
           <div className="cm-msg-row cm-msg-ai cm-turn-enter">
-            <div className="cm-ai-avatar" aria-hidden="true">
-              <SparklesIcon />
-            </div>
             {previewText ? (
               <div className="cm-ai-bubble" role="status" aria-busy="true">
                 <div className="cm-ai-text">{previewText}<span className="cm-stream-cursor" aria-hidden="true" /></div>

@@ -34,19 +34,22 @@ export class PrevisitChat {
     private readonly trials: ReadonlyMap<string, PrevisitIntakeRow>,
   ) {}
 
+  latestFacts(session: PatientChannelSession) {
+    if (session.trial) return this.#trials.get(session.sessionId)?.entries.at(-1)?.turn.trace?.patientState
+    const row = z.object({ turn_json: z.string() }).optional().parse(this.db.driver.prepare(`
+      SELECT turn_json FROM previsit_chat_turn
+      WHERE workspace_id = ? AND epoch = ? AND session_id = ? AND patient_id = ?
+      ORDER BY id DESC LIMIT 1
+    `).get(session.workspaceId, session.epoch, session.sessionId, session.patientId))
+    return row && previsitChatTurnSchema.parse(JSON.parse(row.turn_json)).trace?.patientState
+  }
+
   forget(sessionId: string) {
     this.#trials.delete(sessionId)
   }
 
   append(session: PatientChannelSession, entry: Entry) {
-    try {
-      this.#store(session, entry)
-    } catch {
-      console.warn('[previsit-chat] skipped unavailable snapshot storage')
-    }
-  }
-
-  #store(session: PatientChannelSession, entry: Entry) {
+    previsitChatTurnSchema.parse(entry.turn)
     const { workspaceId, epoch, sessionId, expiresAt } = session
     const updatedAt = new Date().toISOString()
     if (session.trial) {

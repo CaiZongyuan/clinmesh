@@ -53,7 +53,7 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
       async completeJson(input) {
         if (input.schemaName !== 'previsit_intake_assist') throw new Error('unexpected model request')
         const content = JSON.stringify({
-          action: 'ask', assistantMessage: answer, clinicalFocus: '起病时间', keepCurrentWidgets: false,
+          action: 'ask', assistantMessage: answer, questionTool: 'ask_onset', clinicalFocus: '起病时间', keepCurrentWidgets: false,
           capturedNote: '', positiveFindings: [], deniedFindings: [], inferredDuration: '', widgets: [],
         })
         const cut = content.indexOf(first) + first.length
@@ -80,7 +80,10 @@ test('预问诊通过真实 POST 流提前显示首句，终帧到达后才允�
     await expect(composer).toBeDisabled()
     release()
     await expect(page.getByText(answer, { exact: true })).toBeVisible()
-    await expect(page.getByText('起病时间')).toBeVisible()
+    await expect(page.getByText('起病时间')).toHaveCount(0)
+    await expect(page.locator('.cm-ai-avatar, .cm-ai-tag')).toHaveCount(0)
+    await expect(page.locator('.cm-quick-reply-btn')).toHaveCount(4)
+    await expect(page.getByRole('button', { name: '今天', exact: true })).toBeVisible()
     await expect(page.locator('.cm-stream-cursor')).toHaveCount(0)
     await expect(composer).toBeEnabled()
     await expect(page.locator('footer').getByRole('progressbar', { name: '问诊进度' })).toHaveAttribute('aria-valuenow', '40')

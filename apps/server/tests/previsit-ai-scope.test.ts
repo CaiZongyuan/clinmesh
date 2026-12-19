@@ -1,15 +1,21 @@
+import { preparePrevisitTurn } from '../src/modules/outpatient/domain/previsit-skills.ts'
 import { describe, expect, it } from 'vitest'
 import { previsitAssistInputSchema, type PrevisitWidgetKind } from '@clinmesh/contracts/patient-channel'
 import {
-  PREVISIT_AGENT_TURN_SYSTEM_PROMPT,
   buildLlmAgentTurnResponse,
-  buildDesensitizedAgentTurnPayload,
   buildSmartRuleAgentTurn,
   isValidAgentTurnLlmOutput,
   isValidInterjectTurnLlmOutput,
   previsitTurnPreview,
 } from '../src/modules/outpatient/domain/previsit-agent.ts'
 import { isValidLlmFollowUpOutput, isValidLlmInterjectOutput } from '../src/modules/outpatient/domain/previsit-ai.ts'
+
+const promptInput = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '耳鸣' })
+if (promptInput.mode !== 'turn') throw new Error('Expected a conversation turn')
+const { prompt: PREVISIT_AGENT_TURN_SYSTEM_PROMPT } = preparePrevisitTurn({
+  departmentId: 'general', departmentNameZh: '全科', departmentNameEn: 'General',
+  visitKind: 'initial', ageBand: 'adult', sex: 'male',
+}, promptInput)
 
 const turn = {
   action: 'ask', assistantMessage: '这种感觉从什么时候开始？', clinicalFocus: '起病时间',
@@ -30,6 +36,36 @@ describe('各科预问诊仅采集自述和解释术语', () => {
     expect(previsitTurnPreview({ capturedNote: message }, interjection)).toBe('')
     expect(previsitTurnPreview({ assistantMessage: '建议您尽快服用阿司匹林。' }, interjection)).toBe('建议您尽快服用阿司匹林。')
     expect(previsitTurnPreview({ ...turn, assistantMessage: '目前还没有说完' }, input)).toBe('')
+  })
+
+  it.each([
+    ['ask_onset', '第一次出现是什么时候？', ['今天', '昨天', '更早', '说不清']],
+    ['ask_duration', '每次大概持续多久？', ['不到1分钟', '1～5分钟', '超过5分钟', '说不清']],
+    ['ask_ear_side', '哪边耳朵有声音？', ['左耳', '右耳', '双耳', '说不清']],
+    ['ask_yes_no', '休息后能缓解吗？', ['是的', '不是', '说不清']],
+  ] as const)('通过 %s 生成单题快捷回复，拒绝未知工具和收尾调用', (questionTool, assistantMessage, expected) => {
+    const context = { departmentId: 'general', departmentNameZh: '全科', departmentNameEn: 'General',
+      visitKind: 'initial', ageBand: 'adult', sex: 'male' } as const
+    const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '耳鸣' })
+    if (input.mode !== 'turn') throw new Error('Expected turn')
+    const output = { ...turn, questionTool, assistantMessage }
+    const result = buildLlmAgentTurnResponse(JSON.stringify(output), context, input)
+    expect(result?.widgets).toMatchObject([{ kind: 'choice_cards', multi: false, layout: 'capsules',
+      options: expected.map(title => ({ title })) }])
+    expect(isValidAgentTurnLlmOutput({ ...output, questionTool: 'unknown' })).toBe(false)
+    expect(isValidAgentTurnLlmOutput({ ...output, action: 'complete' })).toBe(false)
+  })
+
+  it('普通追问只保留一个问题，多个问题触发重试，流式预览不泄出后续问题', () => {
+    const input = previsitAssistInputSchema.parse({ mode: 'turn', turnNumber: 1, respondent: 'self', latestUserMessage: '耳鸣' })
+    if (input.mode !== 'turn') throw new Error('Expected turn')
+    const multiple = { ...turn, assistantMessage: '哪只耳朵？持续多久？' }
+    expect(isValidAgentTurnLlmOutput(multiple)).toBe(false)
+    expect(isValidAgentTurnLlmOutput({ ...multiple, keepCurrentWidgets: true })).toBe(false)
+    expect(isValidAgentTurnLlmOutput({ ...turn, assistantMessage: '哪只耳朵不舒服，持续多久了？' })).toBe(false)
+    expect(isValidAgentTurnLlmOutput({ ...turn, assistantMessage: '头痛是单侧还是双侧？', questionTool: 'ask_ear_side' }, input)).toBe(false)
+    expect(isValidAgentTurnLlmOutput({ ...turn, questionTool: 'ask_ear_side' })).toBe(false)
+    expect(previsitTurnPreview(multiple, input)).toBe('哪只耳朵？')
   })
 
   it('内容由提示词引导，完整句和结构化回复不再按医学关键词拒绝', () => {
@@ -72,7 +108,7 @@ describe('各科预问诊仅采集自述和解释术语', () => {
       mode: 'turn', turnNumber: 2, respondent: 'self', latestUserMessage: '', freeNote: '左耳耳鸣三天', imageExcerpts: [excerpt],
     })
     if (input.mode !== 'turn') throw new Error('Expected a conversation turn')
-    expect(buildDesensitizedAgentTurnPayload(context, input)).toMatchObject({
+    expect(preparePrevisitTurn(context, input).payload).toMatchObject({
       imageExcerpts: [excerpt], collectedFacts: { freeNote: '左耳耳鸣三天' },
     })
     const result = buildLlmAgentTurnResponse(JSON.stringify({
@@ -376,7 +412,7 @@ describe('各科预问诊仅采集自述和解释术语', () => {
     const w1 = res1?.widgets?.[0]
     expect(w1?.kind).toBe('choice_cards')
     if (w1?.kind === 'choice_cards') {
-      expect(w1).toMatchObject({ multi: true, layout: 'cards' })
+      expect(w1).toMatchObject({ multi: false, layout: 'capsules' })
       expect(w1.options.map(o => o.title)).toEqual(['有', '没有', '不确定'])
       expect(w1.denyLabel).toBeUndefined()
       expect(w1.deniedSummary).toBeUndefined()

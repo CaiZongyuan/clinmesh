@@ -16,6 +16,7 @@ export interface ContextInspectorOverlayProps {
   readOnlySource?: {
     key: readonly unknown[]
     calls: ModelCallSummary[]
+    renderCallInfo?: (callId: string) => React.ReactNode
     load: typeof getAgentModelCallDetail
     refresh: () => void
   }
@@ -244,6 +245,7 @@ export function ContextInspectorOverlay({
           </div>
 
           <div className="cm-ctx-right-col cm-assistant-scroll" data-testid="context-inspector-right-col">
+            {resolvedSelectedCall && readOnlySource?.renderCallInfo?.(resolvedSelectedCall.id)}
             <ContextBrowser
               detail={callDetailQuery.isError ? null : callDetailQuery.data?.modelCall ?? null}
               loading={callDetailQuery.isLoading || contextQuery.isLoading}

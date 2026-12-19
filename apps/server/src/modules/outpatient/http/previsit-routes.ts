@@ -189,7 +189,7 @@ export function createPrevisitRouter(deps: {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`))
         }
         try {
-          await previsit.assist(session, input, {
+          const result = await previsit.assist(session, input, {
             signal,
             onPreview(text) {
               if (signal.aborted) return
@@ -200,11 +200,12 @@ export function createPrevisitRouter(deps: {
                 cancellation.abort(error)
               }
             },
-          }, result => {
+          }, response => {
             signal.throwIfAborted()
             authenticatePrevisitSession(context, channel)
-            send({ type: 'final', response: result })
+            previsitAssistEventSchema.parse({ type: 'final', response })
           })
+          send({ type: 'final', response: result })
         } catch (error) {
           if (!cancelled && !context.req.raw.signal.aborted) {
             send({ type: 'error', expired: error instanceof IdentityError })
