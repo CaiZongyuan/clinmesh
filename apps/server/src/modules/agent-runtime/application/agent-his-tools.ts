@@ -133,7 +133,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   'outpatient-e2e-write': [
     '# 门诊草稿与提议',
     '读取病例与目录后，通过 clinical_changeset_propose 提出临床草稿；医生在中栏采纳并签批。',
-    '问诊追问通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
+    '问诊追问在提供 ask_patient 时可直接代问，否则通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院草稿与提议',

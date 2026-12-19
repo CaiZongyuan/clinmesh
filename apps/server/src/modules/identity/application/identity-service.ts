@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../domain/system-principals.ts'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
@@ -438,6 +440,54 @@ export class IdentityService implements IdentityPort {
 
   attachDelegatedSessionVerifier(verifier: DelegatedSessionVerifierPort | undefined): void {
     this.#delegatedSessionVerifier = verifier ?? this.#defaultDelegatedSessionVerifier
+  }
+
+  consultationGrant(context: ActorContext, encounterId: string) {
+    const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
+    if (!workspace || this.#resolveWorldMode(workspace.worldMode) !== 'sandbox'
+      || context.roleCode !== 'outpatient-doctor' || !context.practitionerRoleId
+      || this.modelTaskContextStatus(context) !== 'active') return undefined
+    return this.#repository.consultationGrant(context, encounterId, workspace.policyVersion,
+      this.#catalogHash, this.#now().toISOString()) ?? null
+  }
+
+  changeConsultationGrant(context: ActorContext, encounterId: string, enabled: boolean, idempotencyKey: string) {
+    const practitionerRoleId = context.practitionerRoleId
+    if ((context.actorKind ?? 'human') !== 'human' || !practitionerRoleId || context.delegatingActorId) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '仅医生本人可更改代问授权')
+    }
+    this.#commands.execute({
+      context, idempotencyKey, expectedVersions: {}, input: { encounterId, enabled },
+      operation: enabled ? 'consultation.assistant.grant' : 'consultation.assistant.revoke',
+      dataSchema: z.object({ grantId: z.uuid().nullable() }),
+    }, () => {
+      const current = this.consultationGrant(context, encounterId)
+      const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
+      if (current === undefined || !workspace) throw new IdentityError('ROLE_NOT_ALLOWED', '无法更改代问授权')
+      if (!!current === enabled) return { data: { grantId: current }, effects: [] }
+      const createdAt = this.#now().toISOString()
+      const grantId = current ?? randomUUID()
+      if (enabled) {
+        let agentClientId = this.#repository.assistantClientId(context.workspaceId)
+        if (!agentClientId) {
+          agentClientId = randomUUID()
+          this.#repository.insertAgentClient({ agentClientId, workspaceId: context.workspaceId,
+            actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID, name: '内置临床助手', createdAt, createdByActorId: context.actorId })
+        }
+        // 内置授权只随就诊有效，不签发可供外部客户端使用的令牌。
+        this.#repository.insertAgentGrant({
+          agentClientId, grantId, createdAt, createdByActorId: context.actorId, practitionerRoleId,
+          workspaceId: context.workspaceId, epoch: context.epoch, scenarioRunId: context.scenarioRunId,
+          consultationEncounterId: encounterId, operationIds: ['encounter.consultation.ask'], purpose: 'assist',
+          catalogHash: this.#catalogHash, policyVersion: workspace.policyVersion,
+          tokenHash: randomBytes(32).toString('hex'), expiresAt: '9999-12-31T23:59:59.999Z',
+        })
+      } else {
+        this.#repository.revokeAgentGrant(context.workspaceId, context.epoch, grantId, createdAt)
+      }
+      return { data: { grantId }, effects: [{ kind: enabled ? 'created' : 'updated',
+        reference: `AgentGrant/${grantId}`, versionId: enabled ? '1' : '2' }] }
+    })
   }
 
   hasStoredAssistantBinding(input: Parameters<IdentityRepository['hasStoredAssistantBinding']>[0]): boolean {

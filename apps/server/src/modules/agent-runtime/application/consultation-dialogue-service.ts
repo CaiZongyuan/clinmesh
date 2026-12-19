@@ -1,3 +1,4 @@
+import type { AskPatient } from './ask-patient.ts'
 import { strictOutputSchema } from '../../../infrastructure/ai/strict-output.ts'
 import { respondAsSimulatedPatient } from './simulated-patient.ts'
 import {
@@ -113,6 +114,7 @@ function mapPiDurableErrorToDialogueError(errorMessage: string): ConsultationDia
 }
 
 export class ConsultationDialogueService {
+  readonly askPatient: AskPatient | undefined
   readonly #commands: CommandExecutor
   readonly #fhir: FhirRepository
   #personaResponder: PatientPersonaResponderPort | undefined
@@ -132,6 +134,7 @@ export class ConsultationDialogueService {
   readonly #contextStatus: (context: ActorContext) => string
 
   constructor(input: {
+    askPatient?: AskPatient
     database: ClinMeshDatabase
     personaResponder?: PatientPersonaResponderPort | (() => PatientPersonaResponderPort | undefined) | undefined
     commands: CommandExecutor
@@ -144,6 +147,7 @@ export class ConsultationDialogueService {
     canResume?: (workspaceId: string, taskId: string) => boolean
     contextStatus?: (context: ActorContext) => string
   }) {
+    this.askPatient = input.askPatient
     this.#database = input.database
     this.#canResume = input.canResume ?? (() => true)
     this.#contextStatus = input.contextStatus ?? (() => 'active')
@@ -277,6 +281,7 @@ export class ConsultationDialogueService {
   }): Promise<z.infer<typeof consultationQuestionResponseSchema>> {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId)
+    this.askPatient?.assertActive(input.context, input.encounterId)
     const doctorTurnKey = `${input.idempotencyKey}:doctor-turn`
     const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', doctorTurnKey)
     const human = this.#workflow.humanRoleplay(input.context, caseId)
@@ -540,6 +545,7 @@ export class ConsultationDialogueService {
     signal: AbortSignal,
     llmHeaders: Headers | undefined,
   ) {
+    this.askPatient?.assertActive(input.context, input.encounterId)
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId, input.doctorSequence, attempt.attempt_id)
     const binding = this.#workflow.casePersonaBinding(input.context, caseId)
     if (binding === undefined) {
@@ -637,6 +643,7 @@ export class ConsultationDialogueService {
     }
     signal.throwIfAborted()
     this.#workflow.authorizeConsultation(input.context, input.encounterId, input.doctorSequence, attempt.attempt_id)
+    this.askPatient?.assertActive(input.context, input.encounterId)
     return this.#workflow.appendPatientConsultationTurn({
       context: input.context,
       encounterId: input.encounterId,
@@ -734,6 +741,7 @@ export class ConsultationDialogueService {
       usageKind: 'initial' | 'format-repair',
     ): Promise<string> => {
       this.#workflow.authorizeConsultation(context, detail.encounter.id, doctorSequence, attemptId)
+      this.askPatient?.assertActive(context, detail.encounter.id)
       const payload = { ...isolated, knownConditions }
       const userPayloadJson = JSON.stringify(payload)
       const requestId = `patient:${attemptId}:${usageKind}:${randomUUID()}`
@@ -778,6 +786,7 @@ export class ConsultationDialogueService {
         const result = await this.#provider!.completeJson({
           onBeforeRequest: () => {
             signal.throwIfAborted()
+            this.askPatient?.assertActive(context, detail.encounter.id)
             this.#workflow.authorizeConsultation(context, detail.encounter.id, doctorSequence, attemptId)
           },
           usageKind,

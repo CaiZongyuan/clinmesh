@@ -1539,6 +1539,23 @@ export class OutpatientConsultationService {
     return this.#context.caseByEncounter(context, encounterId).case_id
   }
 
+  assistantConsultationTarget(context: ActorContext, encounterId: string) {
+    const visit = this.#context.caseByEncounter(context, encounterId)
+    const taskId = visit.doctor_task_id
+    if (!taskId || visit.status === 'completed' || visit.status === 'awaiting-doctor') return
+    const caseId = this.authorizeConsultation(context, encounterId)
+    const state = this.#context.consultationState(context, caseId)
+    if (state?.mode !== 'simulated-agent') return
+    const encounter = this.#context.fhir.read(context, 'Encounter', encounterId)
+    if (encounter.status !== 'in-progress' || !encounter.meta?.versionId) return
+    const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [taskId]).get(taskId)
+    if (!taskVersion) return
+    return {
+      caseId, expectedConsultationVersion: state.version,
+      expectedVersions: { [`Encounter/${encounterId}`]: encounter.meta.versionId, [`Task/${taskId}`]: taskVersion },
+    }
+  }
+
   authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertActiveWorkspaceContext(context)
@@ -1665,10 +1682,12 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Consultation Record version has changed')
     }
     const turnId = uuidv7()
+    const assistantGrantId = context.delegatingActorId ? context.agentGrantId : undefined
     const recordedAt = this.#context.virtualTime(context)
     const sequence = state.version
     const consultationVersion = state.version + 1
     this.#context.consultations.insertConsultationTurn(context, {
+      assistantGrantId,
       turnId,
       caseId,
       sequence,
@@ -1694,6 +1713,7 @@ export class OutpatientConsultationService {
     return {
       consultationVersion,
       turn: {
+        ...(assistantGrantId ? { assistantGrantId } : {}),
         actorId: context.actorId,
         practitionerId: context.practitionerId ?? null,
         id: turnId,

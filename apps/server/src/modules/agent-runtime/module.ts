@@ -77,6 +77,7 @@ import {
   type CodemodeRuntimeLoader,
 } from './application/agent-session-service.ts'
 import { ArtifactService } from './application/artifact-service.ts'
+import { AskPatient } from './application/ask-patient.ts'
 import { ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
 import { GenerationModelBinding } from './application/generation-model-binding.ts'
 import {
@@ -442,7 +443,9 @@ export function createAgentRuntimeModule(
         (workspaceId, epoch) => workspaces.getActiveScenarioRunId(workspaceId, epoch),
       )
 
+      const askPatient = new AskPatient(identity, attachableOutpatient.port, (): ConsultationDialogueService => consultationDialogue)
       const agentSessions = await AgentSessionService.open({
+        askPatient,
         accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         database,
         ...(options.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: options.sessionDatabasePath }),
@@ -479,6 +482,7 @@ export function createAgentRuntimeModule(
       }
 
       const consultationDialogue = new ConsultationDialogueService({
+        askPatient,
         canResume: (workspaceId, taskId) => modelTasks.ready(workspaceId, taskId),
         contextStatus: actor => identity.modelTaskContextStatus(actor, ['consultation.ask-question', 'consultation.reply.retry']),
         database,

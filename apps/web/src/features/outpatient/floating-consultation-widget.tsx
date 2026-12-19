@@ -29,6 +29,7 @@ import {
   useFloatingConsultationStore,
   type ViewportSize,
 } from './floating-consultation-store.ts'
+import { ConsultationGrantSwitch } from './consultation-grant-switch.tsx'
 import { useConsultationInput } from './use-consultation-input.ts'
 import { useConsultationSpeech } from './use-consultation-speech.ts'
 
@@ -41,6 +42,7 @@ export interface FloatingConsultationWidgetProps {
   action: ConsultationPageAction
   caseId: string
   consultation: NonNullable<DoctorCaseDetail['consultation']>
+  grantTarget?: { scope: string; encounterId: string } | undefined
   documentUpdateCount: number
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
@@ -251,6 +253,7 @@ function ConsultationCollapsedPill({
 }
 
 export function FloatingConsultationWidget({
+  grantTarget,
   action,
   caseId,
   consultation,
@@ -480,6 +483,9 @@ export function FloatingConsultationWidget({
               ) : null}
             </div>
 
+            {!readOnly && currentMode === 'simulated-agent' && grantTarget && (
+              <ConsultationGrantSwitch key={grantTarget.scope} {...grantTarget} zh={zh} />
+            )}
             <div className="flex shrink-0 items-center gap-1">
               {!readOnly && action.participate ? (
                 <div className="inline-flex items-center gap-0.5 rounded-md border border-border/80 bg-background/80 p-0.5" role="group" aria-label={zh ? '问诊模式切换' : 'Consultation mode'}>

@@ -377,6 +377,10 @@ export class OutpatientService implements OutpatientPort {
     return this.consultation.humanRoleplay(context, caseId)
   }
 
+  assistantConsultationTarget(context: ActorContext, encounterId: string) {
+    return this.consultation.assistantConsultationTarget(context, encounterId)
+  }
+
   authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string) {
     return this.consultation.authorizeConsultation(context, encounterId, doctorSequence, attemptId)
   }

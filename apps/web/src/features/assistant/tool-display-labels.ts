@@ -9,6 +9,7 @@ interface BilingualLabel {
 }
 
 const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
+  ask_patient: { zh: '向患者提问', en: 'Ask the patient' },
   clinical_changeset_propose: { zh: '在中栏起草临床建议', en: 'Draft clinical suggestions' },
   clinical_changeset_read: { zh: '核对待签批内容', en: 'Review pending changes' },
   agent_action_propose: { zh: '提出操作建议', en: 'Propose an action' },

@@ -47,6 +47,14 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 <a id="72-page-context"></a>
 
+### 本次就诊的助手代问
+
+沙盘中的责任医生在诊室问诊浮窗开启或收回“允许助手直接提问”。仅在诊且绑定有效 AI 患者时可开启。职工会话通过 `GET /api/agents/consultation/:encounterId/grant` 读取状态，通过同路径的 `POST` 提交带幂等键的显式命令。服务端校验来源与医生身份，复用 `Agent Capability Grant` 记录工作区、运行、就诊、医生和执业岗位，限定 `encounter.consultation.ask`。内置授权不签发外部令牌。完诊、退号、真人模式和 live 世界均不可用。
+
+临床助手配置对话工具时按委托会话检查授权，仅向已授权的助手提供 `ask_patient`。模型只提交问题文本，服务端绑定就诊和版本，执行和患者回答写入前复核授权。收回后保留已提交的问题，再次授权产生新编号，旧回答不能写入。授权变更和代问均由 Command 审计，代问的问答轮次以 `assistantGrantId` 关联 `audit_log.agent_grant_id`，委托医生由 `delegating_actor_id` 标识。
+
+代问与医生输入共用诊中问答、模型额度、超时、就诊事实和后台整理。患者代理保留独立工具集，只接收人设、亲历和已告知的对话。右栏展示工具返回的原问原答，浮窗按来源标注助手代问。
+
 ### SSE 与 Park + Signal UI 桥接
 
 浏览器与服务端 `pi-durable` 任务之间通过同源 SSE（`GET /api/agents/sessions/:sessionId/events`）加受 CSRF 保护的 POST 端点协同，不维护额外的 UI 专用长连接 WebSocket 状态机；建连仅校验访问权限后下发首包权威 `snapshot`（`seq: 1`，消除双次全量投影），`GET` 与 `watch` 统一采用最新 500 条 transcript entry 窗口口径，40ms 高频流式输出期间通过 `live-delta` 仅推送活跃流式消息与受影响工具块、通过同步 `harness.observeCommits()` 零读盘推送自定义 `ClinMesh*Doc`（审批、`mutationVersion`、UI Bridge、Open Artifact 唤醒与开发反思）的 `status-patch`，并在轮次结束、压缩、分叉、重置或模型调用快照落库时下发权威 `snapshot` 校准；前端消费者遇到 `seq` 断层、帧解析失败或重连时自动回退 `GET /api/agents/sessions/:sessionId` 对齐（架构取舍见[已实施 Note：Agent SSE 增量投影、语音限流护栏与开发反思边界](../decisions/implemented/architecture/2026-12-01-agent-sse-voice-guardrails-and-dev-reflection-boundaries.md)）：

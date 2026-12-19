@@ -699,6 +699,9 @@ export interface OutpatientPort {
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }>
   priorConsultationAttempt(context: ActorContext, operation: 'ask' | 'retry', key: string): ConsultationReplyAttempt | undefined
   humanRoleplay(context: ActorContext, caseId: string): boolean
+  assistantConsultationTarget(context: ActorContext, encounterId: string): {
+    caseId: string; expectedConsultationVersion: number; expectedVersions: Record<string, string>
+  } | undefined
   authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string
   casePersonaBinding(
     context: ActorContext,

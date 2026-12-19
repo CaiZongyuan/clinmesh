@@ -928,6 +928,9 @@ export interface ModelUsageRouterPort {
 }
 
 export interface ConsultationDialoguePort {
+  readonly askPatient?: {
+    state(context: ActorContext, encounterId: string, change?: { enabled: boolean; key: string }): { available: boolean; enabled: boolean }
+  } | undefined
   readonly configured: boolean
   ask(input: {
     context: ActorContext

@@ -529,6 +529,14 @@ export function ClinicianAssistantSidebar({
   useEffect(() => {
     for (const message of activeDetail?.messages ?? []) {
       for (const block of message.blocks) {
+        if (block.type === 'tool-call' && block.name === 'ask_patient'
+          && (block.status === 'done' || block.status === 'error')) {
+          const key = `${selectedSessionId}:${block.callId}`
+          if (!completedProposalCalls.current.has(key)) {
+            completedProposalCalls.current.add(key)
+            void queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
+          }
+        }
         if (block.type !== 'tool-call' || block.status !== 'done' || block.isError
           || !['clinical_changeset_propose', 'agent_action_propose'].includes(block.name)) continue
         const key = `${selectedSessionId}:${block.callId}`

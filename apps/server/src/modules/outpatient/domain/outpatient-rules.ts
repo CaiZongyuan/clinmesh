@@ -746,6 +746,7 @@ export const medicationCourseDefaultsSchema = z.object({
 }).passthrough()
 
 export const consultationTurnRowSchema = z.object({
+  assistant_grant_id: z.uuid().nullish(),
   actor_id: z.string().nullable(),
   practitioner_id: z.string().nullable(),
   case_id: z.string().min(1),
@@ -774,6 +775,7 @@ export type ConsultationTurnDto = z.infer<typeof consultationTurnSchema>
 
 export function consultationTurnDto(row: z.infer<typeof consultationTurnRowSchema>): ConsultationTurnDto {
   return {
+    ...(row.assistant_grant_id ? { assistantGrantId: row.assistant_grant_id } : {}),
     actorId: row.actor_id,
     practitionerId: row.practitioner_id,
     id: row.turn_id,

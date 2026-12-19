@@ -130,7 +130,7 @@ export function ConsultationPage({
                     <Message align={turn.speaker === 'doctor' ? 'end' : 'start'}>
                       <MessageContent>
                         <MessageHeader className="flex flex-wrap items-center gap-2">
-                          <span>{turn.speaker === 'doctor' ? messages.doctorQuestion : patientName}{turn.source === 'patient-in-person' ? ' · 面对面' : turn.source === 'patient-channel' ? ' · 独立设备' : turn.source === 'patient-agent' ? ' · AI' : ''}</span>
+                          <span>{turn.speaker === 'doctor' ? (turn.assistantGrantId ? (locale === 'zh-CN' ? '助手代问' : 'Assistant') : messages.doctorQuestion) : patientName}{turn.source === 'patient-in-person' ? ' · 面对面' : turn.source === 'patient-channel' ? ' · 独立设备' : turn.source === 'patient-agent' ? ' · AI' : ''}</span>
                           <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale)}</time>
                           {!voiceModuleDisabled && turn.speaker === 'patient' && turn.kind === 'text' ? (
                             <Button
