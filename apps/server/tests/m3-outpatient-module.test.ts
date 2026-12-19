@@ -182,7 +182,7 @@ describe('M3.5 Outpatient module', () => {
     }
   })
 
-  it('keeps modules/outpatient/domain pure, enforces 37-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
+  it('keeps modules/outpatient/domain pure, enforces 39-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
     const outpatientDir = resolve(SERVER_SRC_DIR, 'modules/outpatient')
     const files = globSync('**/*.ts', { cwd: outpatientDir })
       .map(item => item.replaceAll('\\', '/'))
@@ -223,11 +223,12 @@ describe('M3.5 Outpatient module', () => {
     expect(legacyWorkflowSource.split('\n').length).toBeLessThan(1_000)
     expect(legacyWorkflowSource).not.toMatch(/\.prepare\s*\(/)
 
-    // Strict 38-table ownership
+    // Strict 39-table ownership
     const ownedTables = getTablesByOwner('outpatient')
-    expect(ownedTables).toHaveLength(38)
+    expect(ownedTables).toHaveLength(39)
     expect(ownedTables).toContain('outpatient_consultation_clue_state')
     expect(ownedTables).toContain('previsit_intake_session')
+    expect(ownedTables).toContain('previsit_chat_turn')
     const ownedTableSet = new Set(ownedTables)
 
     const sqlTableRegex = /(?<!\bDO\s)\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
@@ -262,7 +263,7 @@ describe('M3.5 Outpatient module', () => {
         )
       } else {
         const cteNames = new Set(
-          [...source.matchAll(/\bWITH(?:\s+RECURSIVE)?\s+([a-z][a-z0-9_]*)(?:\s*\([^)]*\))?\s+AS\b/gi)]
+          [...source.matchAll(/(?:\bWITH(?:\s+RECURSIVE)?|\),)\s+([a-z][a-z0-9_]*)(?:\s*\([^)]*\))?\s+AS\s*\(/gi)]
             .map(m => m[1]?.toLowerCase())
             .filter((name): name is string => name !== undefined),
         )
@@ -502,7 +503,7 @@ describe('M3.5 Outpatient module', () => {
     expect(health.checks['outpatient']).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 38,
+        ownedTableCount: 39,
         domainEventCount: 6,
       },
     })
