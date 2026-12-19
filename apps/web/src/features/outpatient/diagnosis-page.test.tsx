@@ -240,6 +240,20 @@ describe('outpatient single-track diagnosis workspace', () => {
     await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: 'diagnosis-1', note: '医生未保存的备注' })]))
   })
 
+  it('报告后加入鉴别仍可核实原主诊断，不覆盖待签批鉴别', async () => {
+    const item = { rowId: 'dx-2', catalogItemId: 'diagnosis-2', role: 'secondary' as const }
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props({ state: confirmedDiagnosisState() })} />, {
+      recorder, initialChangeset: makeDiagnosisChangeset({ items: [item] }),
+    })
+    expect(screen.getByText('必须且只能选择一个主诊断。')).toBeTruthy()
+    const dialog = await openComposer(userEvent.setup(), '核实主诊断 · 合成诊断1')
+    expect(dialog.getByText('已确认')).toBeTruthy()
+    expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([
+      item, expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }),
+    ])
+  })
+
   it('dx 主诊断置顶，只允许鉴别项排除，已确认的诊断可以引用报告', async () => {
     const initialChangeset = makeDiagnosisChangeset({
       items: [

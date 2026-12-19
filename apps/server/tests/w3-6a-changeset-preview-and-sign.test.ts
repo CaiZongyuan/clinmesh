@@ -668,6 +668,49 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(snapshotDatabaseCounts(runtime)).toEqual(countsBeforeDegraded)
   })
 
+  it('检验整组采纳兼容通用行，缺少指征时保留原建议', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const doctorSession = await fetchSessionContext(runtime, doctorCookie)
+    const grant = await issueDoctorAssistGrant(
+      runtime,
+      adminCookie,
+      doctorSession.actor.practitionerRoleId!,
+      ['clinical-changeset.read', 'clinical-changeset.propose'],
+    )
+
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    const entries = [
+      { serviceId: 'lab-cbc', indication: 'fever' },
+      { catalogItemId: 'lab-other' },
+      { catalogItemId: 'lab-third', indicationCode: 'evaluation' },
+    ].map((item, i) => ({
+      draftId: 'lab-' + i, rowId: 'row-' + i, operation: 'list-add', fieldPath: 'investigation.items',
+      value: { ...item, rowId: 'row-' + i },
+    }))
+    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: ORIGIN },
+      body: JSON.stringify({ input: { ...subject, expectedRev: 0, turnId: randomUUID(),
+        proposals: [{ groupKind: 'investigation-batch', investigationKind: 'laboratory', entries }],
+      } }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { groups, rev } = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+    const adopted = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...subject, expectedRev: rev, scope: 'section', groupId: groups[0]!.groupId } }),
+    })
+    expect(adopted.status, await adopted.clone().text()).toBe(200)
+    const data = adoptClinicalChangesetResponseSchema.parse(await adopted.json()).data
+    expect(data.adoptedEntries).toHaveLength(2)
+    expect(data.changeset.groups[0]!.payload.items).toEqual([
+      { rowId: 'row-0', catalogItemId: 'lab-cbc', indicationCode: 'fever' }, entries[2]!.value,
+    ])
+    expect(data.changeset.groups[0]!.agentDrafts.map(entry => entry.draftId)).toEqual(['lab-1'])
+  })
+
   it('propagates Encounter version across groups, rejects external concurrent Encounter updates with 409, enforces legacy draft guard bypass, records drafting agents in Provenance, and signs clinical-note revisions', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)

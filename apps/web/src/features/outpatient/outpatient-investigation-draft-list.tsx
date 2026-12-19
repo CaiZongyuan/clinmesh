@@ -19,6 +19,7 @@ import {
   latestTurnIdInGroup,
 } from '../clinical-proposal/index.ts'
 
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { OutpatientSuggestionRow } from './outpatient-suggestion-row.tsx'
 
 export interface InvestigationAdoptedRowDisplay {
@@ -84,9 +85,13 @@ export function OutpatientInvestigationDraftList({
   readonly onUndoTurn: (turnId: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const mutation = useOutpatientChangeset()?.controller.adoptMutation
+  const adoptionError = group && mutation?.variables?.groupId === group.groupId ? mutation.error?.message : undefined
   const safeDrafts = group === undefined ? [] : filterSafeAgentDrafts(group.groupKind, group.agentDrafts)
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(group)
-  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+  const incomplete = safeDrafts.filter(draft => draft.kind === 'list-add'
+    && !agentAddRows.some(row => row.draft.draftId === draft.draftId))
+  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale && !incomplete.includes(draft))
   const latestTurnId = latestTurnIdInGroup(group)
 
   const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
@@ -134,15 +139,23 @@ export function OutpatientInvestigationDraftList({
         )}
       </div>
 
-      {errorMessage ? (
+      {errorMessage || adoptionError ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{zh ? '待签批变更未保存' : 'Changeset update failed'}</AlertTitle>
-          <AlertDescription>{errorMessage}</AlertDescription>
+          <AlertDescription>{errorMessage || adoptionError}</AlertDescription>
         </Alert>
       ) : null}
 
-      {expiredRemovals.length === 0 && adoptedRows.length === 0 && agentAddRows.length === 0 ? (
+      {incomplete.map(draft => (
+        <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm" key={draft.draftId}>
+          <span className="min-w-0 flex-1 break-words">{draft.rationale || draft.rowId}</span>
+          <span className="text-warning">{zh ? '待补选项目或指征' : 'Select item or indication'}</span>
+          {!readOnly && <Button agentResponsibility disabled={pending} onClick={() => onDismissDraft(draft.draftId)}
+            type="button" size="xs" variant="ghost">{zh ? '忽略' : 'Ignore'}</Button>}
+        </div>
+      ))}
+      {incomplete.length === 0 && expiredRemovals.length === 0 && adoptedRows.length === 0 && agentAddRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">{emptyText}</p>
       ) : (
         <div className="flex flex-col gap-2">

@@ -835,6 +835,13 @@ test('医生独立启动默认黄金案例，核实外院资料并在同次就�
     await expect(doctor.getByRole('tab', { name: '病历记录', exact: true })).toBeVisible()
     await expect(doctor.getByRole('tablist').filter({ hasText: '病历记录' })).not.toContainText(/待办 \d+ 项/)
     await doctor.screenshot({ path: test.info().outputPath('W20.png'), animations: 'disabled' })
+    await openQueue(doctor)
+    await doctor.getByRole('tab', { name: '完诊', exact: true }).click()
+    const loaded = doctor.waitForResponse(response => response.url().endsWith('/doctor/completed-cases/' + visit.caseId))
+    await doctor.getByRole('button', { name: '查看病例 ' + visit.patient.name, exact: true }).click()
+    expect((await loaded).status()).toBe(200)
+    await expect(doctor.getByRole('region', { name: '已完诊病例详情' })).toBeVisible()
+    await doctor.screenshot({ path: test.info().outputPath('completed.png'), animations: 'disabled' })
   } finally {
     await doctor.close()
     await app.close()

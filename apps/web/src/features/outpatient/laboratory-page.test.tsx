@@ -437,6 +437,15 @@ describe('outpatient single-track laboratory workspace', () => {
         updatedAt: '2026-12-09T10:00:00+08:00',
       }],
     }
+    const group = initialChangeset.groups[0]!
+    const incomplete = { ...group.agentDrafts[0]!, draftId: 'incomplete', rowId: 'missing',
+      fieldPath: 'investigation.items[missing]', rationale: '待核对项目', value: { rowId: 'missing' } }
+    const first = render(<LaboratoryPage {...props()} />, { initialChangeset: {
+      ...initialChangeset, groups: [{ ...group, agentDrafts: [...group.agentDrafts, incomplete] }],
+    } })
+    expect(screen.getByText('待补选项目或指征')).toBeTruthy()
+    expect(screen.getByText('待核对项目')).toBeTruthy()
+    first.unmount()
     render(<LaboratoryPage {...props()} />, { initialChangeset, recorder })
     const user = userEvent.setup()
 

@@ -382,8 +382,9 @@ export function DiagnosisPage({
 
   const editConfirmedEntries = (verifyPrimary = false) => {
     if (readOnly || mutationPending || state?.confirmation === undefined) return
-    if (adoptedItems.length > 0) return
-    const operations: ClinicianFieldEditOperation[] = state.confirmation.entries.map((entry) => {
+    const entries = adoptedItems.length === 0 ? state.confirmation.entries
+      : state.confirmation.entries.filter(entry => entry.role === 'primary' && !usedCatalogItemIds.has(entry.catalogItemId))
+    const operations: ClinicianFieldEditOperation[] = entries.map((entry) => {
       referenceDisplayCache.current.set(entry.catalogItemId, {
         code: entry.code,
         display: entry.display,
@@ -419,6 +420,12 @@ export function DiagnosisPage({
 
   const confirmedEntries = state?.confirmation?.entries.toSorted(primaryFirst) ?? []
 
+  const signedPrimary = confirmedEntries.find(entry => entry.role === 'primary')
+  const bringPrimary = signedPrimary && primaryCount === 0 && !usedCatalogItemIds.has(signedPrimary.catalogItemId)
+    && (adoptedItems.length > 0 || signedPrimary.verificationStatus !== 'confirmed')
+  const adoptionError = dxGroup && controller?.adoptMutation.variables?.groupId === dxGroup.groupId
+    ? controller.adoptMutation.error : null
+  const primaryIssue = previewGroup?.issues.find(issue => issue.code === 'DIAGNOSIS_PRIMARY_REQUIRED')
   const composerTarget = useMemo<DiagnosisComposerTarget | undefined>(() => {
     if (composerEditRowId === undefined) return undefined
     const target = adoptedItems.find(item => item.rowId === composerEditRowId)
@@ -456,6 +463,12 @@ export function DiagnosisPage({
           <Badge variant="outline">{zh ? '草稿' : 'Draft'}</Badge>
         </h3>
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {bringPrimary && signedPrimary ? (
+            <Button agentResponsibility data-diagnosis-action="" size="sm" type="button"
+              disabled={mutationPending || adoptedItems.length >= 8} onClick={() => editConfirmedEntries(true)}>
+              {zh ? '核实主诊断' : 'Verify primary'} · {signedPrimary.display}
+            </Button>
+          ) : null}
           <Button
             aria-label={messages.addDiagnosis}
             data-agent-catalog-trigger="diagnosis"
@@ -491,7 +504,7 @@ export function DiagnosisPage({
       {!readOnly && adoptedItems.length > 0 && primaryCount !== 1 ? (
         <Alert variant="destructive">
           <CircleAlertIcon />
-          <AlertTitle>{messages.diagnosisPrimaryRequiredDescription}</AlertTitle>
+          <AlertTitle>{primaryIssue?.message ?? messages.diagnosisPrimaryRequiredDescription}</AlertTitle>
         </Alert>
       ) : null}
 
@@ -617,6 +630,7 @@ export function DiagnosisPage({
                   !readOnly && removeDraft === undefined ? (
                     <div className="flex items-center gap-1">
                       <Button
+                        data-diagnosis-edit=""
                         data-primary-verification={entry.role === 'primary' ? '' : undefined}
                         aria-label={`${zh ? '编辑' : 'Edit'} ${info.display}`}
                         disabled={mutationPending}
@@ -628,7 +642,7 @@ export function DiagnosisPage({
                         type="button"
                         variant="ghost"
                       >
-                        {zh ? '状态' : 'Status'}
+                        {primaryCount === 0 ? (zh ? '类别' : 'Role') : (zh ? '状态' : 'Status')}
                       </Button>
                       <Button
                         agentResponsibility
@@ -741,6 +755,7 @@ export function DiagnosisPage({
       id={elementId}
       tabIndex={-1}
     >
+      {adoptionError ? <Alert variant="destructive"><AlertDescription>{adoptionError.message}</AlertDescription></Alert> : null}
       {editError === null || composerOpen ? null : (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />

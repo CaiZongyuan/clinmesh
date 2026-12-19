@@ -384,6 +384,7 @@ const enUS = {
   permissionDeniedDescription: 'Switch to an authorized role and try again.',
   authenticationRequired: 'Your sign-in has expired',
   authenticationRequiredDescription: 'Sign in again to continue.',
+  invalidReadDescription: 'Invalid read request. Refresh and try again.',
   invalidInputDescription: 'Check the submitted values and try again.',
   activationCodeInvalidDescription: 'The activation code is invalid or has already been used.',
   activationCodeExpiredDescription: 'The activation code has expired (valid for 24 hours). Contact an administrator.',

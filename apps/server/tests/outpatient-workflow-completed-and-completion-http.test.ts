@@ -1239,6 +1239,10 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
     const review = receipt.effects.find(effect => effect.reference.startsWith('ReportAcknowledgement/'))!
     expect(review).toBeDefined()
 
+    // 生成失败后取消的申请仍保留执行错误，但归档详情不接收该字段。
+    runtime.database.driver.prepare(
+      'UPDATE laboratory_request SET generation_error_code = ?, generation_error_message = ? WHERE request_id = ?',
+    ).run('INVESTIGATION_UNSUPPORTED', '合成检验无法生成报告', requestToCancel.id)
     const libraryDetailResponse = await runtime.app.request(
       `/api/his/v1/doctor/completed-cases/${candidate.started.caseId}`,
       { headers: { cookie: candidate.doctorCookie } },

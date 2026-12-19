@@ -14,7 +14,7 @@ import type {
   ClinicalReportedFactsPort,
   ExternalDocumentEvidenceChangedHookPayload,
 } from '../../clinical-evidence/ports.ts'
-import { ambientSegmentReference, isAllowedAmbientField, type AmbientDraftSource, type AmbientSourceLocator } from '@clinmesh/contracts/clinical-proposal'
+import { laboratoryBatchItemSchema, serviceIndicationBatchItemSchema, ambientSegmentReference, isAllowedAmbientField, type AmbientDraftSource, type AmbientSourceLocator } from '@clinmesh/contracts/clinical-proposal'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CHANGESET_GROUP_STEP_NO,
@@ -283,7 +283,15 @@ interface ResolvedSubject {
 }
 
 function addressableDrafts(group: ClinicalChangesetGroupRow, requested?: ReadonlySet<string>) {
-  const drafts = parseAgentDraftsJson(group.agent_draft_json)
+  const drafts = parseAgentDraftsJson(group.agent_draft_json).map(entry => {
+    // 旧建议可能使用通用检查行。只转换完整的字段对，不猜测项目或指征。
+    if (group.investigation_kind !== 'laboratory' || entry.kind !== 'list-add') return entry
+    const service = serviceIndicationBatchItemSchema.safeParse(entry.value)
+    if (!service.success) return entry
+    const { rowId, serviceId, indication } = service.data
+    const item = laboratoryBatchItemSchema.safeParse({ rowId, catalogItemId: serviceId, indicationCode: indication })
+    return item.success ? { ...entry, value: item.data } : entry
+  })
   const used = new Set<string>()
   const duplicates = new Set<string>()
   for (const { draftId } of drafts) {
@@ -2164,6 +2172,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             investigationKind: group.investigation_kind,
             orderAction: group.order_action,
           })
+          if (groupKind === 'investigation-batch' && entry.kind === 'list-add' && !isSingleTargetScope
+            && !validateChangesetGroupPayload(groupKind, applied.payload, { investigationKind: group.investigation_kind }).success) continue
           payload = applied.payload
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
           if (groupKind === 'clinical-note') {

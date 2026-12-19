@@ -751,6 +751,29 @@ describe('底部签批栏与原位／汇总确认流', () => {
     expect(within(screen.getByRole('alertdialog')).getByRole('button', { name: '签发处方（1 种药）' })).toBeTruthy()
   })
 
+  it('报告后预演阻断可回到病历修订字段或核实主诊断', () => {
+    const note = makeGroup({ payload: { assessment: '原评估' } })
+    const dx = makeGroup({ groupId: 'dx', groupKind: 'diagnosis-set', payload: { items: [
+      { rowId: 'dx1', catalogItemId: 'synthetic', role: 'secondary' },
+    ] } })
+    const base = makePreview().groups[0]!
+    const block = { severity: 'hard-block', source: 'executor', overridable: false } as const
+    const preview = makePreview({ selectedGroupIds: [note.groupId, dx.groupId], canSign: false, groups: [
+      { ...base, status: 'blocked', issues: [{ ...block, code: 'WORKFLOW_CONFLICT', message: '请更新评估', fieldPath: 'clinicalNote.assessment' }] },
+      { ...base, groupId: 'dx', groupKind: 'diagnosis-set', status: 'blocked', issues: [
+        { ...block, code: 'DIAGNOSIS_PRIMARY_REQUIRED', message: '必须且只能选择一个主诊断。' },
+      ] },
+    ] })
+    const navigate = vi.fn()
+    render(<ClinicalSignBar changeset={{ ...makeChangeset([note, dx]), lastPreview: preview, lastPreviewRev: 1, lastPreviewAt: NOW }}
+      locale="zh-CN" pendingActionProposals={[]} onNavigateToSection={navigate} onPreviewSign={vi.fn()} onSign={vi.fn()}
+      onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    expect(screen.getByText('请更新评估')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '更新病历' }))
+    fireEvent.click(screen.getByRole('button', { name: '核对主诊断' }))
+    expect(navigate.mock.calls).toEqual([['record'], ['diagnosis']])
+  })
+
   it('门诊签批明细只列所选医生层项目，逐行定位问题并保留组级拦截', async () => {
     const lab = makeGroup({ groupId: 'lab', groupKind: 'investigation-batch', investigationKind: 'laboratory',
       payload: { items: ['血常规', '肝功能'].map((catalogItemId, i) => ({ rowId: 'r' + i, catalogItemId, indicationCode: 'I' })) },

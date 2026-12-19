@@ -384,6 +384,7 @@ const zhCN = {
   permissionDeniedDescription: '请切换到有权限的岗位后重试。',
   authenticationRequired: '登录状态已失效',
   authenticationRequiredDescription: '请重新登录后继续。',
+  invalidReadDescription: '读取请求无效，请刷新后重试。',
   invalidInputDescription: '提交内容不符合要求，请检查后重试。',
   activationCodeInvalidDescription: '激活码无效或已被使用，请核对后重试或联系管理员重新签发。',
   activationCodeExpiredDescription: '激活码已超过 24 小时有效期，请联系管理员重新签发。',
