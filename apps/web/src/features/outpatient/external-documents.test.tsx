@@ -32,6 +32,35 @@ function encodeJsonBytes(value: unknown) {
 }
 
 describe('#962 ExternalDocuments 模拟报告单排版、2 步核验采信、清理旧补件按钮与浮窗光标恢复', () => {
+  it.each([
+    { title: '听力报告', finding: '双侧已测。右侧复测。', conclusion: '请复查右耳。', stenosis: undefined },
+    { title: '无结论报告', finding: '所见第一行。末句仅为所见。', conclusion: undefined, stenosis: 'moderate' },
+    { title: '复核报告', finding: '部分显示欠清。', conclusion: '本次不能判定程度。', stenosis: 'severe' },
+  ])('$title 的诊断印象仅展示原件结论或缺失状态', async (source) => {
+    const original = { ...ctaReportPayload, ...source }
+    const bytes = encodeJsonBytes(original)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/external-documents')
+        ? Response.json({ documents: [{
+            documentId: DOC_ID, version: 1, patientId: original.patientId,
+            institution: original.institution, date: original.date, mediaType: 'application/json',
+            source: 'patient-upload', uploadedAt: UPLOADED_AT, supplements: null, size: bytes.length, available: true,
+          }] })
+        : new Response(bytes)))
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ExternalDocuments caseId="case-962" patientId={original.patientId} scope="scope-962" close={() => {}} canWrite zh />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '查看原件' }))
+    const heading = await screen.findByText('诊断印象')
+    expect(heading.nextElementSibling?.textContent).toBe(source.conclusion ?? '原件未提供结论')
+    expect(screen.getByText(source.finding)).toBeTruthy()
+    expect(screen.getByText(source.conclusion
+      ? '已核对关键检查所见与诊断印象，确认纳入本次临床依据'
+      : '已核对关键检查所见，确认纳入本次临床依据')).toBeTruthy()
+  })
+
   it('以仿真医院检查报告单纸面排版展示外院资料，彻底取代原始 JSON 文本框，且不再展示缺页补件待办按钮', async () => {
     const missingBytes = encodeJsonBytes({ ...ctaReportPayload, finding: null, stenosis: undefined })
     const fullBytes = encodeJsonBytes(ctaReportPayload)

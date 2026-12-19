@@ -1,3 +1,4 @@
+import { beginChatCompletionUsage, settleChatCompletionUsage } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -306,6 +307,17 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
         const name = input.schemaName === 'previsit_patient' && Object.hasOwn(input.userPayload as object, 'reply')
           ? 'previsit_patient_review' : input.schemaName
         requests.push({ name, schema: input.jsonSchema })
+        if (!blockNextTurn && input.schemaName === 'previsit_patient') {
+          const attempt = beginChatCompletionUsage(input, {
+            provider: 'synthetic', model: input.model, outputLimit: null, kind: 'initial',
+            reservationBoundary: { adapter: 'openai-chat', version: 'openai-chat-v1', inputTokens: null,
+              outputTokens: null, reason: 'output-limit-unbounded' },
+          })
+          settleChatCompletionUsage(input, attempt, {
+            status: 'succeeded', actualModel: input.model,
+            usage: { inputTokens: 2, outputTokens: 1, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 3, mapping: 'openai-v1' },
+          })
+        }
         if (blockNextTurn && name === blocked) {
           blockedSignal = input.signal
           slowTurnStarted?.()
@@ -399,6 +411,22 @@ for (const blocked of ['previsit_patient', 'previsit_patient_review', 'previsit_
   expect(requests.map(request => request.name)).toEqual([
     'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake', 'previsit_patient', 'previsit_patient_review', 'previsit_intake',
   ])
+  const ledger = runtime.database.driver.prepare(`
+    SELECT record_json FROM model_usage_attempt WHERE feature = 'previsit_patient' ORDER BY rowid
+  `).all() as { record_json: string }[]
+  expect(ledger).toHaveLength(4)
+  const records = ledger.map(row => JSON.parse(row.record_json))
+  for (const [answer, review] of [[records[0], records[1]], [records[2], records[3]]]) {
+    expect(answer).toMatchObject({
+      status: 'succeeded', context: {
+        workspaceId: scenario.workspaceId, epoch: scenario.epoch, actorId: 'system:patient-channel',
+        stage: 'previsit', trigger: 'automatic', taskId: expect.stringMatching(/^previsit-patient-/),
+      },
+    })
+    expect(review).toMatchObject({ status: 'succeeded', context: answer.context })
+    expect(review.id).not.toBe(answer.id)
+  }
+  expect(records[0].context.taskId).not.toBe(records[2].context.taskId)
   for (const { schema } of requests.filter(request => request.name === 'previsit_patient')) {
     expect(schema).toMatchObject({
       type: 'object', additionalProperties: false, required: ['reply', 'done'],

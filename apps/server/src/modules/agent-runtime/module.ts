@@ -554,6 +554,14 @@ export function createAgentRuntimeModule(
       })
 
       const kernelModelExecutionPort: KernelModelExecutionPort = {
+        ...(chatCompletions?.supportsUsageAccounting ? {
+          async executeStructuredOnce(input) {
+            input.signal.throwIfAborted()
+            const result = await chatCompletions.completeJson({ ...input, maxAttempts: 1 })
+            input.signal.throwIfAborted()
+            return result.content
+          },
+        } : {}),
         executePrevisitTurn: input => agentSessions.executePrevisitTurn(input),
         hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
           modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),

@@ -1,4 +1,4 @@
-import type { JsonChatCompletionsProvider } from '../infrastructure/ai/openai-chat-completions.ts'
+import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../infrastructure/ai/openai-chat-completions.ts'
 import type { OutboxHandlerInput, OutboxHandlerResult } from './outbox-dispatcher.ts'
 import { createPortToken } from './unit-of-work.ts'
 
@@ -41,6 +41,9 @@ export interface KernelModelBoundRuntime {
 }
 
 export interface KernelModelExecutionPort {
+  /** 仅在可计量时提供。调用方传入本轮共用的截止与中止信号。 */
+  executeStructuredOnce?(input: Pick<JsonChatCompletionInput, 'model' | 'reasoningEffort' | 'schemaName' | 'systemPrompt' | 'userPayload' | 'jsonSchema'>
+    & Required<Pick<JsonChatCompletionInput, 'usageContext' | 'signal' | 'validate'>>): Promise<string>
   executePrevisitTurn?(input: { agent?: 'patient' | 'assistant'; taskKey: string; requestId: string; instructions: string; payload: string; signal: AbortSignal; invoke: () => Promise<string> }): Promise<string>
   /** Returns whether `model_task_step` has an in-flight/unknown step for `taskId`. */
   hasPendingModelTaskStep(workspaceId: string, taskId: string, epoch?: string): boolean

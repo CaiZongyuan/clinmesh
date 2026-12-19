@@ -98,6 +98,7 @@ export function createClinicalProposalModule(
       const { businessClock, commands, database, workspaces, fhir: rootFhir } = context.unitOfWork
       const fhir = rootFhir.forModule('clinical-proposal')
       const service = new ClinicalProposalService({
+        demoProfile: context.demoProfile,
         accessJudgment,
         businessClock,
         commands,
