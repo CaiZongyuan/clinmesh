@@ -1028,6 +1028,12 @@ it('全部采纳一次保存同值、补句、空字段和安全报告，跳过�
   const recorder = { current: null as OutpatientChangesetTestRecorder | null }
   render(<ClinicalDocumentPage {...setup().props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
     workingDocument={blankDocument} />, { initialChangeset, recorder })
+  const row = screen.getByDisplayValue('随访安排').closest<HTMLElement>('[data-changeset-field]')!
+  await userEvent.hover(row)
+  expect(within(row).getByRole('button', { name: '采纳' })).toBeTruthy()
+  expect(within(row).getByRole('button', { name: '忽略' })).toBeTruthy()
+  expect(screen.getByText('待核对 2')).toBeTruthy()
+  expect(screen.getByText('已整理 2 份报告')).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: '全部采纳（4）' }))
   await waitFor(() => expect(recorder.current?.edits).toHaveLength(1))
   expect(recorder.current!.edits[0]).toMatchObject([{

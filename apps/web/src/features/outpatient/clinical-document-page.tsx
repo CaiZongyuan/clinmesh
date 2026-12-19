@@ -1,6 +1,7 @@
 import { noteDraftMode, RecordDraftField } from './record-draft-field.tsx'
 import { ClinicalDocumentPaper } from './clinical-document-paper.tsx'
-import { ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
+import { pendingReportSources } from '@clinmesh/contracts/clinical-proposal'
+import { ReportReceipt, ReportSuggestion, safeReports } from './report-draft-feedback.tsx'
 import { useAmbientRecordControls } from './consultation-record.tsx'
 import { AdvicePortal } from '../../shell/advice-slot.tsx'
 import { ClinicalAdvice } from './clinical-advice.tsx'
@@ -567,22 +568,27 @@ function ClinicalDocumentPageContent({
   }, [controller, flushEdits, onDocumentChange, workingDocument])
 
   const pendingDrafts: ClinicianFieldEditOperation[] = []
+  const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
   let conflictCount = 0
+  let reviewCount = reportSummary?.reviewFields?.length ?? 0
   for (const [field, resolution] of resolutions) {
     if (resolution.mode === 'none' || localEdits[field]?.adoptedFromDraftId === resolution.draft.draftId) continue
     const mode = noteDraftMode(resolution, mergedDocument[field] ?? '')
     if (mode === 'conflict') conflictCount++
-    else if (mode) pendingDrafts.push({
+    else if (!mode) reviewCount++
+    else if ((field !== 'assessment' && field !== 'disposition') || !reportSummary?.reviewFields?.includes(field)) pendingDrafts.push({
       kind: 'set', fieldPath: resolution.draft.fieldPath, value: resolution.draft.value, adoptedFromDraftId: resolution.draft.draftId,
     })
   }
   const [showSources, setShowSources] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const reportSummary = readOnly ? undefined : noteGroup?.reportSummary
   const auxiliary = noteGroup?.payload.auxiliaryExamination
   const reportValue = localEdits.auxiliaryExamination?.value ?? (typeof auxiliary === 'string' ? auxiliary : reportSummary?.previous ?? '')
   const proposed = pendingDrafts.find(op => op.fieldPath === 'clinicalNote.auxiliaryExamination')
-  const reports = safeReports(reportSummary, proposed?.kind === 'set' ? String(proposed.value) : reportValue)
+  const batchValue = proposed?.kind === 'set' ? String(proposed.value) : reportValue
+  const reports = safeReports(reportSummary, batchValue)
+  reviewCount += reportSummary?.status === 'stale' ? reportSummary.sources.length
+    : pendingReportSources(reportSummary, batchValue).length - reports.length
   const count = reports.length + pendingDrafts.length
   const adopt = async (reportChoices: ReportChoice[], operations: ClinicianFieldEditOperation[] = []) => {
     if (!controller || !noteGroup) return
@@ -675,7 +681,7 @@ function ClinicalDocumentPageContent({
     const value = mergedDocument[field] ?? ''
     const update = (next: string) => handleFieldChange(field, next)
     if (field === 'auxiliaryExamination') {
-      return <>{source}{reportSummary.status !== 'stale' && reportSummary.sources.map(item =>
+      return <>{source}<ReportReceipt summary={reportSummary} zh={zh} />{reportSummary.status !== 'stale' && reportSummary.sources.map(item =>
         <ReportSuggestion key={item.reportId + '/' + item.version} source={item} value={reportValue} zh={zh}
           disabled={mutationPending || !!localEdits.auxiliaryExamination} submit={choice => void adopt([choice])} />)}</>
     }
@@ -761,7 +767,7 @@ function ClinicalDocumentPageContent({
       {demoPresetNoiseReduction ? null : (
         <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       )}
-      <div className="flex flex-wrap items-center gap-1 text-xs">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 bg-background py-1 text-xs">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{locale === 'zh-CN' ? '门诊病历' : messages.structuredClinicalDocument}</h3>
         {!readOnly && <Badge variant="outline">{locale === 'zh-CN' ? '草稿 · 第 ' + (controller?.changeset?.rev ?? 0) + ' 版' : 'Draft v' + (controller?.changeset?.rev ?? 0)}</Badge>}
         {ambient.toolbar}
@@ -771,6 +777,7 @@ function ClinicalDocumentPageContent({
           <CheckIcon />{locale === 'zh-CN' ? '全部采纳' : 'Adopt all'}（{count}）
         </Button>}
         {!readOnly && conflictCount > 0 && <Badge variant="outline" className="bg-warning/10 text-warning">{locale === 'zh-CN' ? '冲突' : 'Conflicts'} {conflictCount}</Badge>}
+        {!readOnly && reviewCount > 0 && <Badge variant="outline" className="text-warning">{locale === 'zh-CN' ? '待核对' : 'Review'} {reviewCount}</Badge>}
         {!readOnly && <label className="inline-flex items-center gap-1 text-xs text-muted-foreground">
           <Switch checked={showSources} onCheckedChange={setShowSources} />{locale === 'zh-CN' ? '来源' : 'Sources'}
         </label>}

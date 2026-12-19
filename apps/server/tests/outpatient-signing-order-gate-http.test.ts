@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { getCookiePractitionerRole } from './fixtures/request-role.ts'
 import { encounterReviewResponseSchema } from '@clinmesh/contracts/encounter-review'
 import { previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { rm } from 'node:fs/promises'
@@ -290,6 +292,55 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     const result = await command('sign', { ...sign, confirmReportReview: true })
     expect(result.status, await result.clone().text()).toBe(200)
     expect((await detail()).laboratoryRequests!.requests[0]!.report?.acknowledgement).toBeDefined()
+  })
+
+  it.each([false, true])('助手病历提案一次写入并逐字段保留来源（混合后台整理和报告 %s）', async mixed => {
+    const { read, view, runtime, admin, doctor, outpatientCaseId } = await setupCadReports()
+    const adminHeaders = new Headers(mutation(admin, {}).headers)
+    const client = await runtime.identity.createAgentClient(adminHeaders, { name: '病历整理测试' }, randomUUID())
+    const grant = await runtime.identity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId, operationIds: ['clinical-changeset.propose'],
+      practitionerRoleId: getCookiePractitionerRole(doctor)!, purpose: 'assist', ttlSeconds: 3600,
+    }, randomUUID())
+    const subject = { subjectKind: 'outpatient', subjectId: outpatientCaseId }
+    const path = '/api/his/v1/clinical-changesets/actions/'
+    async function propose(turnId: string, fieldPath: string, value: string) {
+      const response = await runtime.app.request(path + 'propose', {
+        method: 'POST', headers: { origin: 'http://localhost', 'content-type': 'application/json',
+          'idempotency-key': randomUUID(), authorization: 'Bearer ' + grant.token },
+        body: JSON.stringify({ input: { ...subject, expectedRev: (await read())?.rev ?? 0, turnId,
+          proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath, operation: 'set', value }] }] } }),
+      })
+      expect(response.status, await response.clone().text()).toBe(200)
+    }
+    if (mixed) {
+      await view('laboratory')
+      await view('examination')
+      await propose('ambient-trigger:record', 'clinicalNote.familyHistory', '已核对家族史。')
+    }
+    await propose('chat-record', 'clinicalNote.followUp', '门诊复查。')
+    const before = (await read())!
+    const note = before.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')!
+    const reportChoices = note.reportSummary?.sources.map(({ reportId, version }) => ({ reportId, version, action: 'adopt' }))
+    const operations = note.agentDrafts.map(({ fieldPath, value, draftId }) => ({
+      kind: 'set', fieldPath, value, adoptedFromDraftId: draftId,
+    }))
+    const response = await runtime.app.request(path + 'edit', mutation(doctor, {
+      input: { ...subject, expectedRev: before.rev, edits: [{ groupKind: 'clinical-note', groupId: note.groupId, operations, reportChoices }] },
+    }))
+    expect(response.status, await response.clone().text()).toBe(200)
+    const after = (await read())!
+    expect(after.rev).toBe(before.rev + 1)
+    const saved = after.groups.find(group => group.groupId === note.groupId)!
+    expect(saved.agentDrafts).toEqual([])
+    expect(saved.payload.followUp).toBe('门诊复查。')
+    expect(saved.fieldOrigins?.['clinicalNote.followUp']).toMatchObject({ sourceKind: 'assistant-chat', adoptionMode: 'ai-adopted' })
+    if (mixed) {
+      expect(saved.payload.familyHistory).toBe('已核对家族史。')
+      expect(saved.fieldOrigins?.['clinicalNote.familyHistory']?.sourceKind).toBe('ambient-trigger')
+      expect(saved.fieldOrigins?.['clinicalNote.auxiliaryExamination']?.sourceKind).toBe('report-summary')
+      expect(saved.fieldOrigins?.['clinicalNote.auxiliaryExamination']?.sourceReferences).toHaveLength(2)
+    }
   })
 
   it('主动采纳报告时替换空状态，保留医生手写的外院说明', async () => {

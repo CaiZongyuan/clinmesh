@@ -7,6 +7,7 @@ import { type ReactNode } from 'react'
 import { CLINICAL_DOCUMENT_TO_NOTE_FIELD } from '../clinical-proposal/index.ts'
 import {
   useEncounterReviewQuery,
+  useEncounterReviewStore,
   usePauseAmbientTrigger,
   useRetryAmbientTrigger,
 } from './encounter-review-store.ts'
@@ -55,9 +56,14 @@ export function useAmbientRecordControls(caseId: string, options: {
       ) : paused ? (
         <Badge variant="outline" role="status">{zh ? '已暂停后台整理' : 'Auto-draft paused'}</Badge>
       ) : completed?.finishedAt && (completed.status === 'completed' || completed.status === 'needs-review') ? (
+        <>
         <time aria-label={summary} title={summary} dateTime={completed.finishedAt}>
-          {zh ? '整理完成' : 'Draft completed'} {formatClinicalTime(completed.finishedAt, zh ? 'zh-CN' : 'en-US', now)}
+          {formatClinicalTime(completed.finishedAt, zh ? 'zh-CN' : 'en-US', now)} {summary}
         </time>
+        <Button type="button" variant="ghost" size="xs" onClick={() => useEncounterReviewStore.getState().openReview({ caseId, tab: "record-changes" })}>
+          {zh ? "查看变化" : "View changes"}
+        </Button>
+        </>
       ) : null}
 
       <Button

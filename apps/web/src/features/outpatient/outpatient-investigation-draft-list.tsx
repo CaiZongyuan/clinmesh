@@ -87,6 +87,7 @@ export function OutpatientInvestigationDraftList({
   const safeDrafts = group === undefined ? [] : filterSafeAgentDrafts(group.groupKind, group.agentDrafts)
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(group)
   const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+    && !safeDrafts.some(draft => !draft.stale && draft.precheck.issues.some(issue => issue.code === 'CHANGESET_PAYLOAD_SCHEMA_INVALID'))
   const latestTurnId = latestTurnIdInGroup(group)
 
   const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)

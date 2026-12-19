@@ -1576,3 +1576,30 @@ describe('刷新保焦点、保实例与保滚动位置', () => {
     expect(scrollBox.scrollTop).toBe(42)
   })
 })
+
+it('检验建议未通过载荷预检时，单条和全部加入均不发请求，仍可忽略', () => {
+  const draft = makeDraft({
+    fieldPath: 'investigation.items[lab-1]', rowId: 'lab-1', kind: 'list-add',
+    value: { rowId: 'lab-1', serviceId: 'synthetic', indication: '合成说明' },
+    precheck: { status: 'blocked', checkedAt: NOW, cdsEvaluated: false, issues: [
+      { code: 'CHANGESET_PAYLOAD_SCHEMA_INVALID', source: 'schema', severity: 'hard-block', message: '检验项目缺少目录编码' },
+    ] },
+  })
+  const adopt = vi.fn()
+  const dismiss = vi.fn()
+  render(<OutpatientInvestigationDraftList
+    investigationKind="laboratory"
+    group={makeGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', agentDrafts: [draft] })}
+    adoptedRows={[]} agentAddRows={[{ draft, title: '合成建议', rowId: 'lab-1' }]}
+    locale="zh-CN" readOnly={false} emptyText="空" regionLabel="检验"
+    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={adopt} onAdoptAll={adopt} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
+  />)
+  for (const name of ['加入', '全部加入']) {
+    const button = screen.getByRole('button', { name })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(button)
+  }
+  expect(adopt).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '忽略' }))
+  expect(dismiss).toHaveBeenCalledWith(draft.draftId)
+})

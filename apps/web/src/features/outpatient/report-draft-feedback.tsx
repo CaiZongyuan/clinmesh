@@ -25,7 +25,13 @@ export function ReportSuggestion({ source, value, zh, disabled, submit }: {
   const [edit, setEdit] = useState<string>()
   const { version, reportId, line, name } = source
   const change = reportLineChange(source, value, edit?.trim())
-  if (source.decision || change.kind === 'present') return null
+  if (source.decision || change.kind === 'present') return <div className="flex items-center gap-1 text-xs text-muted-foreground">
+    <SourceLink zh={zh} title={zh ? '报告出处' : 'Report source'} label={name + ' · v' + version}>
+      <p>{reportId} · v{version}</p><p>{line}</p>
+    </SourceLink>
+    {source.decision === 'ignore' ? (zh ? '已忽略' : 'Ignored')
+      : source.decision === 'edit' ? (zh ? '已修改' : 'Edited') : (zh ? '已整理到草稿' : 'Added to draft')}
+  </div>
   const manual = change.kind === 'manual'
   const long = change.value !== undefined && change.value.length > 4000
   return <div className="flex flex-wrap items-center gap-1 rounded-sm bg-muted/50 px-2 py-1 text-sm text-muted-foreground">
@@ -49,4 +55,16 @@ export function ReportSuggestion({ source, value, zh, disabled, submit }: {
     <Button agentResponsibility variant="ghost" size="xs" disabled={disabled}
       onClick={() => submit({ reportId, version, action: 'ignore' })}>{zh ? '忽略' : 'Ignore'}</Button>
   </div>
+}
+
+export function ReportReceipt({ summary, zh }: { summary: ClinicalNoteReportSummary; zh: boolean }) {
+  const { sources, status } = summary
+  const review = summary.reviewFields?.length ?? 0
+  if (status === 'stale') return <span role="alert" className="text-xs text-warning">
+    {zh ? '报告已修订，旧版摘要暂停使用，请重新阅读' : 'Report revised. Read the latest version.'}
+  </span>
+  return <span role="status" className="text-xs text-muted-foreground">
+    {zh ? `已整理 ${sources.length} 份报告` : `${sources.length} reports summarized`}
+    {review > 0 && <span className="text-warning">{zh ? ` · 报告修订，${review} 个字段待复核` : ` · Review ${review} fields`}</span>}
+  </span>
 }

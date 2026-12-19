@@ -249,7 +249,9 @@ describe('#1013 四视图诊疗回顾、面诊记录与 A4 签批预览', () => 
     const completed = await screen.findByLabelText('已整理 1 个字段')
     expect(completed.textContent).toContain('09:06')
     expect(completed.tagName).toBe('TIME')
-    expect(screen.queryByRole('button', { name: /查看变化/ })).toBeNull()
+    expect(completed.textContent).toContain('已整理 1 个字段')
+    await userEvent.click(screen.getByRole('button', { name: '查看变化' }))
+    expect(useEncounterReviewStore.getState()).toMatchObject({ open: true, tab: 'record-changes', caseId: data.caseId })
   })
 
   it('DR-07 四视图诊疗回顾仅展示持久记录、支持切换、放大还原及关闭恢复中栏光标', async () => {
